@@ -1419,6 +1419,56 @@ mod tests {
         assert_eq!(db.project_map(SPACE, &ghe).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":1}"#));
     }
 
+    async fn link(db: &Database, space: &str, key: &str, id: &str, path: &str) {
+        let at = DateTime::parse_from_rfc3339("2026-12-20T10:00:00Z").unwrap().with_timezone(&Utc);
+        let row = crate::db::project_map::LinkedFolderRow { space_id: space.into(), repo_key: key.into(), id: id.into(), path: path.into(), added_at: at, added_by: "person".into() };
+        assert!(db.add_linked_folder(&row).await.unwrap());
+    }
+
+    async fn folders(db: &Database, space: &str, key: &str) -> Vec<(String, String, String)> {
+        db.linked_folders(space, key).await.unwrap().into_iter().map(|r| (r.repo_key, r.id, r.path)).collect()
+    }
+
+    #[tokio::test]
+    async fn rekeying_a_repo_moves_its_linked_folders() {
+        let (db, _tmp) = db().await;
+        let gh = repo_key("github.com", "demo-org/app");
+        let ghe = repo_key("ghe.example.com", "demo-org/app");
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_MIGRATION).await.unwrap();
+        link(&db, SPACE, &gh, "core", "/w/core").await;
+        link(&db, SPACE, &gh, "lib", "/w/lib").await;
+        // Another space's folder under the same key stays where it is
+        link(&db, "space_other", &gh, "core", "/w/other-core").await;
+        assert!(db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        let s = |t: &str| t.to_string();
+        assert_eq!(folders(&db, SPACE, &ghe).await, [(ghe.clone(), s("core"), s("/w/core")), (ghe.clone(), s("lib"), s("/w/lib"))]);
+        assert!(folders(&db, SPACE, &gh).await.is_empty(), "nothing stays under the old key");
+        assert_eq!(folders(&db, "space_other", &gh).await, [(gh.clone(), s("core"), s("/w/other-core"))]);
+        // A refused rekey (taken key) moves no folder
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        link(&db, SPACE, &gh, "docs", "/w/docs").await;
+        assert!(!db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        assert_eq!(folders(&db, SPACE, &gh).await, [(gh.clone(), s("docs"), s("/w/docs"))]);
+        assert_eq!(folders(&db, SPACE, &ghe).await, [(ghe.clone(), s("core"), s("/w/core")), (ghe.clone(), s("lib"), s("/w/lib"))]);
+    }
+
+    #[tokio::test]
+    async fn rekeying_replaces_stale_linked_folders_at_the_new_key() {
+        let (db, _tmp) = db().await;
+        let gh = repo_key("github.com", "demo-org/app");
+        let ghe = repo_key("ghe.example.com", "demo-org/app");
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_MIGRATION).await.unwrap();
+        link(&db, SPACE, &gh, "core", "/w/core").await;
+        // Orphan folders at the new key, with no repo row (removing a repo leaves its folders):
+        // one with the moved folder's id, one with its path, one with neither
+        link(&db, SPACE, &ghe, "core", "/w/orphan-core").await;
+        link(&db, SPACE, &ghe, "old", "/w/core").await;
+        link(&db, SPACE, &ghe, "stray", "/w/stray").await;
+        assert!(db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        assert_eq!(folders(&db, SPACE, &ghe).await, [(ghe.clone(), "core".to_string(), "/w/core".to_string())], "the moved repo's folders replace the orphans, as its map does");
+        assert!(folders(&db, SPACE, &gh).await.is_empty());
+    }
+
     #[tokio::test]
     async fn rekeying_replaces_a_stale_map_at_the_new_key() {
         let (db, _tmp) = db().await;
