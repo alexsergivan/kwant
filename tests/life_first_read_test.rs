@@ -415,9 +415,15 @@ async fn first_read_makes_no_send_drafts() {
     // No step ran: no draft, no reminder, nothing sent
     assert_eq!(count(&env, "SELECT COUNT(*) FROM life_steps WHERE space_id = ?").await, 0);
     assert_eq!(count(&env, "SELECT COUNT(*) FROM life_reminders WHERE space_id = ?").await, 0);
-    let shown = serde_json::to_string(&p).unwrap();
-    assert!(!shown.contains("\"draft\""), "no draft block: {shown}");
-    assert!(!shown.contains("draft, not sent"), "{shown}");
+    let shown = serde_json::to_value(&p).unwrap();
+    for card in shown["moments"].as_array().unwrap() {
+        for line in card["lines"].as_array().unwrap() {
+            assert_eq!(line["draft"], false, "no line is a draft: {line}");
+        }
+    }
+    let text = shown.to_string();
+    assert!(!text.contains("\"kind\":\"draft\""), "no draft block: {text}");
+    assert!(!text.contains("draft, not sent"), "{text}");
 }
 
 #[tokio::test]
