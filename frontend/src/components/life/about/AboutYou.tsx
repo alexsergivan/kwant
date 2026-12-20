@@ -30,6 +30,7 @@ import {
   personLine,
   sortAbout,
 } from '../../../life/aboutYou';
+import { useFocusAfterRender } from '../../../focusAfterRender';
 import { AboutList, PersonEditor, RowShell, SourceChip, UndoToast, useForgetUndo } from './AboutRows';
 import { BadMsg, Host, Tick } from '../onboarding/ui';
 
@@ -41,7 +42,7 @@ type Load<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; v: T };
 function Group({ title, children, id }: { title: string; children: React.ReactNode; id: string }) {
   return (
     <section aria-labelledby={`about-${id}`} className="grid gap-2" data-about-group={id}>
-      <h3 id={`about-${id}`} className="text-meta font-semibold uppercase tracking-wide text-muted">
+      <h3 id={`about-${id}`} className="text-meta font-semibold text-muted">
         {title}
       </h3>
       {children}
@@ -239,6 +240,8 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
   const [allNote, setAllNote] = useState<{ ok: boolean; text: string } | null>(null);
   const undo = useForgetUndo();
   const allBtn = useRef<HTMLButtonElement>(null);
+  // Focus waits for the render that shows its target (focusAfterRender.ts), never a timer.
+  const focusAfter = useFocusAfterRender();
   const allKeep = useRef<HTMLButtonElement>(null);
 
   const loadFacts = useCallback(() => {
@@ -313,7 +316,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
     loadFacts();
     loadPeople();
     setAllNote(failed ? { ok: false, text: 'Some of it is still here. Try Forget all again in a moment.' } : { ok: true, text: FORGET_ALL_DONE });
-    window.setTimeout(() => allBtn.current?.focus(), 0);
+    focusAfter(() => allBtn.current);
   };
 
   const typed = people.kind === 'ok' ? people.v.filter((p) => !isFromContacts(p)) : [];
@@ -330,7 +333,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
         editing={editing === `person:${p.id}`}
         setEditing={(on) => {
           setEditing(on ? `person:${p.id}` : null);
-          if (!on) window.setTimeout(() => (document.querySelector(`[data-about-row="person:${CSS.escape(p.id)}"] [data-row-change]`) as HTMLElement | null)?.focus(), 0);
+          if (!on) focusAfter(() => document.querySelector<HTMLElement>(`[data-about-row="person:${CSS.escape(p.id)}"] [data-row-change]`));
         }}
         onSaved={(next) => setPeople((old) => old.map((x) => (x.id === next.id ? next : x)))}
         onForget={() => forgetPerson(p)}
@@ -459,7 +462,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
                   disabled={allBusy}
                   onClick={() => {
                     setConfirmAll(false);
-                    window.setTimeout(() => allBtn.current?.focus(), 0);
+                    focusAfter(() => allBtn.current);
                   }}
                 >
                   Keep it

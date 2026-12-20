@@ -112,8 +112,8 @@
 /* The done ring: a foil hairline around the host (Mira's onboard.css .buddy.ring-done). Still under reduced motion. */
 .kw-ob-buddy.ring-done::after { content: ''; position: absolute; inset: -4.5px; border-radius: calc(var(--kw-r-md) + 4px);
   padding: 2.5px; background: var(--kw-holo-foil); pointer-events: none;
-  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+  -webkit-mask: linear-gradient(rgb(var(--kw-black)) 0 0) content-box exclude, linear-gradient(rgb(var(--kw-black)) 0 0);
+  mask: linear-gradient(rgb(var(--kw-black)) 0 0) content-box exclude, linear-gradient(rgb(var(--kw-black)) 0 0); }
 .kw-ob-buddy.ring-done .kw-mood { top: -9px; right: -9px; }
 
 /* Step 6 reading rows (.scan): the row's lettermark lifts 2 px while its spinner turns; still under reduced motion. */
