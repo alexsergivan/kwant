@@ -194,6 +194,11 @@ impl Database {
         Ok(())
     }
 
+    /// [red proof] G1h's one-run-per-space lock, as an empty shell.
+    pub fn life_first_read_begin(&self, _space: &SpaceId) -> Option<std::sync::Arc<()>> {
+        unimplemented!("G1h")
+    }
+
     /// The ids of the space's Life sources: their secrets are in the vault under these names.
     pub async fn life_source_ids(&self, space: &SpaceId) -> Result<Vec<String>, DbError> {
         Ok(sqlx::query_scalar("SELECT id FROM life_sources WHERE space_id = ? ORDER BY id").bind(space.as_str()).fetch_all(&self.pool).await?)

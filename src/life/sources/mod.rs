@@ -574,8 +574,29 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
 pub struct Synced {
     pub status: &'static str,
     pub signals: usize,
+    pub events: usize,
     pub error: Option<String>,
 }
+
+// [red proof] The G1h API's empty shell, so the tests compile: nothing here does anything yet.
+#[derive(Clone)]
+pub struct SyncCtx {
+    pub started: Started,
+    pub reader: Option<std::sync::Arc<dyn LifeReader>>,
+    pub calls: Option<std::sync::Arc<CallBudget>>,
+}
+
+impl SyncCtx {
+    pub fn reader(&self, _state: &AppState) -> std::sync::Arc<dyn LifeReader> {
+        unimplemented!("G1h")
+    }
+    pub fn claim_call(&self) -> bool {
+        unimplemented!("G1h")
+    }
+}
+
+#[derive(Debug)]
+pub struct CallBudget;
 
 async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<(usize, Option<ReadError>), String> {
     let cfg: MailboxConfig = serde_json::from_str(&row.config).map_err(|_| "The mailbox settings are unreadable. Add the mailbox again.".to_string())?;
@@ -622,9 +643,9 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
         _ => Ok((0, None)),
     };
     let synced = match result {
-        Ok((signals, None)) => Synced { status: "ok", signals, error: None },
-        Ok((signals, Some(e))) => Synced { status: "waiting", signals, error: Some(e.line()) },
-        Err(e) => Synced { status: "error", signals: 0, error: Some(e) },
+        Ok((signals, None)) => Synced { status: "ok", signals, events: 0, error: None },
+        Ok((signals, Some(e))) => Synced { status: "waiting", signals, events: 0, error: Some(e.line()) },
+        Err(e) => Synced { status: "error", signals: 0, events: 0, error: Some(e) },
     };
     if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
         tracing::warn!("life sources: couldn't record a sync: {e}");
