@@ -84,8 +84,9 @@ fn short_id(prefix: &str) -> String {
 
 /// The server's base URL (scheme, host, port) and the one-time code from a pasted sign-in link:
 /// `https://host[:port]/#kwnt_token=kl1.…` (or `http://`), or a bare code with `url` beside it.
-/// The link may come with words around it (the whole line `kwnt signin-link` prints): the first
-/// whitespace-separated http(s):// token is the link.
+/// The link may come with words around it (the whole line `kwnt signin-link` prints, or both lines
+/// `kwnt serve` prints at start-up, the listening address first): the first whitespace-separated
+/// http(s):// token that carries a code is the link.
 pub fn parse_link(link: &str, url: Option<&str>) -> Option<(String, String)> {
     let link = link.trim();
     let good_code = |c: &str| !c.is_empty() && c.len() <= 512 && !c.chars().any(|ch| ch.is_whitespace() || ch.is_control());
@@ -95,19 +96,21 @@ pub fn parse_link(link: &str, url: Option<&str>) -> Option<(String, String)> {
         }
         return Some((base_url(url?.trim())?, link.to_string()));
     }
-    let link = link.split_whitespace().find(|t| {
-        let t = t.to_ascii_lowercase();
-        t.starts_with("http://") || t.starts_with("https://")
+    let (link, code) = link.split_whitespace().find_map(|t| {
+        let lower = t.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return None;
+        }
+        let parsed = url::Url::parse(t).ok()?;
+        let code = parsed
+            .fragment()
+            .into_iter()
+            .chain(parsed.query())
+            .flat_map(|part| part.split('&'))
+            .find_map(|kv| kv.strip_prefix("kwnt_token="))?;
+        let code = percent_decode(code);
+        good_code(&code).then_some((t, code))
     })?;
-    let parsed = url::Url::parse(link).ok()?;
-    let code = parsed
-        .fragment()
-        .into_iter()
-        .chain(parsed.query())
-        .flat_map(|part| part.split('&'))
-        .find_map(|kv| kv.strip_prefix("kwnt_token="))?;
-    let code = percent_decode(code);
-    good_code(&code).then_some(())?;
     Some((base_url(link)?, code))
 }
 
@@ -1503,6 +1506,31 @@ mod tests {
             Some(("https://home-mini.tail1234.ts.net:8799".into(), "kl1.abc_DEF-1".into()))
         );
         assert_eq!(parse_link("link: HTTPS://Box.example:8799/#kwnt_token=kl1.q", None), Some(("https://box.example:8799".into(), "kl1.q".into())));
+        // Both lines `kwnt serve` prints at start-up (serve.rs), pasted as they are: the listening
+        // address comes first and carries no code, so the sign-in link is the one with the code.
+        assert_eq!(
+            parse_link(
+                "⚡ kwant: your team of super-intelligent bots, listening at http://0.0.0.0:8799\n🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): http://192.168.1.20:8799/#kwnt_token=kl1.abc",
+                None
+            ),
+            Some(("http://192.168.1.20:8799".into(), "kl1.abc".into()))
+        );
+        // The dialog's one-line field drops the line break (Chrome), so the two lines arrive joined.
+        assert_eq!(
+            parse_link(
+                "⚡ kwant: your team of super-intelligent bots, listening at http://0.0.0.0:8799🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): http://192.168.1.20:8799/#kwnt_token=kl1.abc",
+                None
+            ),
+            Some(("http://192.168.1.20:8799".into(), "kl1.abc".into()))
+        );
+        assert_eq!(
+            parse_link(
+                "⚡ kwant: your team of super-intelligent bots, listening at https://box.example (and http://0.0.0.0:8799 on this machine)\n🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): https://box.example/#kwnt_token=kl1.d",
+                None
+            ),
+            Some(("https://box.example".into(), "kl1.d".into()))
+        );
+        assert_eq!(parse_link("listening at http://0.0.0.0:8799 and https://box.example/#other=1", None), None);
         assert_eq!(parse_link("see ftp://x/#kwnt_token=kl1.a", None), None);
     }
 
