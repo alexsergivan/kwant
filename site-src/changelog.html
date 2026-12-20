@@ -33,9 +33,21 @@ card_art: team
       <p class="kicker">New in 0.12.27</p>
       <h2>See the bot's plan as it works</h2>
     </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="work-tab">See the bot's plan as it works</h3>
+        <p>The new Work tab, first in the Panel and a full-height sheet on the phone, shows what the bot has done, what it is doing now and what comes next. When a bot wrote no plan, it says so.</p>
+      </div>
+      <div class="frame">{{shot:v01227-work-tab|The Work tab in the Panel: done steps folded into one line, the step the bot is on, and what comes next}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="work-path">Know which step the bot is on</h3>
+        <p>While a bot works through a plan, the strip above the box you type in says which step it is on and what comes next. See plan opens the whole list.</p>
+      </div>
+      <div class="frame">{{shot:v01227-work-path|The strip above the composer: Step 4 of 7, Next: run the checkout tests, with a See plan button}}</div>
+    </div>
     <ul class="flist">
-      <li id="work-tab" class="span3"><h3>See the bot's plan as it works</h3><p>The new Work tab, first in the Panel and a full-height sheet on the phone, shows what the bot has done, what it is doing now and what comes next. When a bot wrote no plan, it says so.</p></li>
-      <li id="work-path" class="span3"><h3>Know which step the bot is on</h3><p>While a bot works through a plan, the strip above the box you type in says which step it is on and what comes next. See plan opens the whole list.</p></li>
       <li id="fixes-01227" class="span3"><h3>Smaller changes in 0.12.27</h3><p>When a bot asks whether to let a push kwant held go through and you say yes, the push goes ahead for that commit, just like Push anyway. A new test that only skips when a tool is missing no longer blocks a push. While a bot works, its name shows once in the reply header, and the working scene and the Sent to line say what is happening. Screen readers still hear the name. The watchdog no longer flags a lower-case path, URL or email written where a placeholder usually goes as a secret leaving. Search (Ctrl K) now finds a channel whose name starts with team- when no team owns it, as the sidebar already lists it. A team's own chat still shows once, under Bots & teams. The pre-push check now notices push words in other forms in a command's arguments (pushed, releasing, merged, tagged, or heroku releases) and asks before the command runs.</p></li>
     </ul>
   </div>
