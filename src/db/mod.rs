@@ -84,6 +84,7 @@ pub mod bot_email;
 pub mod life;
 pub mod life_nudge;
 pub mod life_onboarding;
+pub mod life_first_read;
 pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;

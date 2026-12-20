@@ -20,6 +20,24 @@ pub struct LifeOn {
     pub(super) on: AtomicBool,
     /// Held by every writer of the switch (and by onboarding's hello → on, `super::life_onboarding`).
     pub(super) writes: tokio::sync::Mutex<()>,
+    /// The spaces whose first read is running (onboarding spec §6: one at a time per space).
+    first_reads: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+/// Holds a space's first read: the space is free again when the last clone is dropped (the
+/// route's own run and every sync it left running detached).
+#[derive(Debug)]
+pub struct FirstReadHeld {
+    life_on: std::sync::Arc<LifeOn>,
+    space: String,
+}
+
+impl Drop for FirstReadHeld {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.life_on.first_reads.lock() {
+            running.remove(&self.space);
+        }
+    }
 }
 
 /// One space's Life switch and settings, as `GET /api/spaces/:id/life` returns them.
@@ -192,6 +210,16 @@ impl Database {
             .await?;
         }
         Ok(())
+    }
+
+    /// Starts `space`'s first read, or `None` while one is running there. Held until the returned
+    /// value is dropped; [`Database`] clones share it.
+    pub fn life_first_read_begin(&self, space: &SpaceId) -> Option<std::sync::Arc<FirstReadHeld>> {
+        let mut running = self.life_on.first_reads.lock().ok()?;
+        if !running.insert(space.as_str().to_string()) {
+            return None;
+        }
+        Some(std::sync::Arc::new(FirstReadHeld { life_on: self.life_on.clone(), space: space.as_str().to_string() }))
     }
 
     /// The ids of the space's Life sources: their secrets are in the vault under these names.

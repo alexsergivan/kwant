@@ -7,6 +7,10 @@
 //!   An unknown field is 422. Leaving hello ("Let's go") turns Life on in the same transaction,
 //!   every other Life setting kept, and sends the `life` event like the switch does.
 //!
+//! - `POST /api/life/onboarding/first-read` → "Here's what I found" (spec §6, slice G1h,
+//!   [`crate::life::first_read`]). 409 `running` while one runs for the space, 409 `life_off`
+//!   before Life is on.
+//!
 //! `?space=` picks the space (none is the default space). Person-only by path (`/api/life/…`,
 //! `auth::person_only`), and every handler refuses a bot's turn token again on its own.
 
@@ -19,7 +23,7 @@ use crate::life::onboarding::{self, Change, OnboardingState, QuickConnect, Step}
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -27,7 +31,9 @@ use serde_json::{json, Value};
 const REFUSAL: &str = "only the person goes through Get to know you";
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/life/onboarding", get(get_state).put(put_state))
+    Router::new()
+        .route("/api/life/onboarding", get(get_state).put(put_state))
+        .route("/api/life/onboarding/first-read", post(first_read))
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -126,5 +132,22 @@ pub async fn put_state(State(state): State<AppState>, headers: HeaderMap, RawQue
     match answer(&state, &space, &changed.state).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
+    }
+}
+
+/// `POST /api/life/onboarding/first-read`: syncs the space's sources now, bounded, and answers
+/// with what is stored (spec §6).
+async fn first_read(State(state): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    let space = match guard(&state, &headers, query.as_deref()).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    use crate::life::first_read::{self, Limits, Refused, Sources};
+    let reader = crate::life::reader::server_reader(&state);
+    match first_read::run(&state, &space, std::sync::Arc::new(Sources), reader, Limits::default()).await {
+        Ok(preview) => Json(preview).into_response(),
+        Err(Refused::Running) => error(StatusCode::CONFLICT, "running", "kwant is already reading your sources for this space"),
+        Err(Refused::LifeOff) => error(StatusCode::CONFLICT, "life_off", "kwant Life is off for this space"),
+        Err(Refused::Failed(e)) => internal(e),
     }
 }
