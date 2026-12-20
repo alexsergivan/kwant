@@ -265,15 +265,31 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
         <span id="ob-focus-label" className={labelCls}>
           What should I get ready first?
         </span>
-        <div role="group" aria-labelledby="ob-focus-label" className="flex flex-wrap gap-2">
-          {FOCUS.map((f) => (
+        <div
+          role="radiogroup"
+          aria-labelledby="ob-focus-label"
+          className="flex flex-wrap gap-2"
+          onKeyDown={(e) => {
+            const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+            if (!step) return;
+            e.preventDefault();
+            const at = FOCUS.findIndex((x) => x.key === focus);
+            const next = FOCUS[(at + step + FOCUS.length) % FOCUS.length];
+            setFocus(next.key as Focus);
+            (e.currentTarget.querySelector(`[data-focus-key="${next.key}"]`) as HTMLElement | null)?.focus();
+          }}
+        >
+          {FOCUS.map((f, i) => (
             <Chip
               key={f.key}
               phone={phone}
+              radio
+              data={f.key}
+              tabStop={focus ? focus === f.key : i === 0}
               on={focus === f.key}
               icon={FOCUS_ICON[f.key]}
               onClick={() => {
-                setFocus(focus === f.key ? null : f.key);
+                setFocus(focus === f.key ? null : (f.key as Focus));
                 play('happy', 600);
               }}
             >
@@ -790,7 +806,7 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
           <p id="ob-where" className="text-ui font-semibold text-ink">
             Where should nudges go?
           </p>
-          <div role="group" aria-labelledby="ob-where" className="flex flex-wrap gap-1 rounded-[var(--kw-r-sm)] bg-sunken p-[3px] ring-1 ring-inset ring-hairline-strong">
+          <div role="group" aria-labelledby="ob-where" className="grid grid-cols-3 gap-1 rounded-[var(--kw-r-sm)] bg-sunken p-[3px] ring-1 ring-inset ring-hairline-strong min-[480px]:flex">
             {(
               [
                 ['phone', 'My phone', <Smartphone key="i" size={14} aria-hidden="true" />],
@@ -803,11 +819,11 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
                 type="button"
                 aria-pressed={where === k}
                 onClick={() => pick(k)}
-                className={`kw-ob-seg kw-focus inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] px-2 text-ui ${phone ? 'min-h-[44px]' : 'min-h-[38px]'} ${
+                className={`kw-ob-seg kw-focus inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2 text-center text-ui min-[480px]:whitespace-nowrap ${phone ? '' : 'min-[480px]:min-h-[38px]'} ${
                   where === k ? 'bg-accent font-semibold text-on-accent' : 'text-ink2'
                 }`}
               >
-                {ic}
+                <span className="hidden min-[480px]:contents">{ic}</span>
                 {label}
               </button>
             ))}

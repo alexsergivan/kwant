@@ -58,11 +58,31 @@ export const Talk = forwardRef<HTMLHeadingElement, { moment: Moment; title: stri
 });
 
 /** A pick chip (aria-pressed). 44 px on a phone, 40 on desktop. */
-export function Chip({ on, onClick, children, phone, icon }: { on: boolean; onClick: () => void; children: React.ReactNode; phone: boolean; icon?: React.ReactNode }) {
+/** A pick chip. `radio` makes it one of a radiogroup (aria-checked, one tab stop); otherwise it toggles (aria-pressed). */
+export function Chip({
+  on,
+  onClick,
+  children,
+  phone,
+  icon,
+  radio,
+  tabStop,
+  data,
+}: {
+  on: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+  phone: boolean;
+  icon?: React.ReactNode;
+  radio?: boolean;
+  tabStop?: boolean;
+  data?: string;
+}) {
   return (
     <button
       type="button"
-      aria-pressed={on}
+      {...(radio ? { role: 'radio', 'aria-checked': on, tabIndex: tabStop ? 0 : -1 } : { 'aria-pressed': on })}
+      data-focus-key={data}
       onClick={onClick}
       className={`kw-focus inline-flex items-center gap-2 rounded-full px-3.5 text-ui ${phone ? 'min-h-[44px]' : 'min-h-[40px]'} ${
         on ? 'bg-accent-tint font-semibold text-ink ring-2 ring-inset ring-accent' : 'bg-sunken text-ink2 ring-1 ring-inset ring-hairline-strong'

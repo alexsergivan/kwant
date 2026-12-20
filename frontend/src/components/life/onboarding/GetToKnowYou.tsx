@@ -166,7 +166,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
       <div data-life-onboarding={step} className="flex h-full min-h-0 flex-col bg-canvas text-ink">
         <header className="flex h-14 shrink-0 items-center gap-1 px-1">
           {step === 'hello' ? (
-            <button type="button" aria-label="Close, finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
+            <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
               <X size={20} aria-hidden="true" />
             </button>
           ) : (
@@ -188,7 +188,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
             </button>
           ) : null}
           {step !== 'hello' ? (
-            <button type="button" aria-label="Close, finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
+            <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
               <X size={20} aria-hidden="true" />
             </button>
           ) : null}

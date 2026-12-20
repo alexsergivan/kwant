@@ -434,7 +434,9 @@ function AppTile(p: TileProps) {
 
       {view === 'needs_key' || view === 'needs_project_key' ? (
         <p className="text-meta text-ink2">
-          Quick connect needs a free Composio key first. Get one, about a minute, or {t.group === 'calendar' ? 'use a calendar link' : 'add any mailbox by IMAP'} with no account.
+          {t.id === 'notion'
+            ? 'Quick connect needs a free Composio key first. Get one, about a minute, or paste a Notion token below.'
+            : `Quick connect needs a free Composio key first. Get one, about a minute, or ${t.group === 'calendar' ? 'use a calendar link' : 'add any mailbox by IMAP'} with no account.`}
         </p>
       ) : null}
       {view === 'skipped' ? <p className="text-meta text-muted">Skipped. I won’t ask again; connect it any time.</p> : null}
@@ -618,7 +620,7 @@ function LinkForm(p: TileProps) {
       className="grid gap-2"
     >
       <label htmlFor={id} className="text-ui font-semibold text-ink">
-        {todoist ? 'Your Todoist calendar feed' : 'Your calendar’s secret link'}
+        {todoist ? 'Your Todoist calendar feed' : 'Your calendar’s private link'}
       </label>
       <input
         ref={ref}

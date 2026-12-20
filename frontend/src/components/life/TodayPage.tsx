@@ -204,7 +204,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           ) : load.kind === 'error' || !today ? (
             <ErrorCard onRetry={() => fetchToday(false)} />
           ) : mode === 'empty' ? (
-            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} onStart={ob && showStart(ob) ? startFlow : undefined} />
+            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} onStart={ob && showStart(ob) ? startFlow : undefined} resuming={!!resume} />
           ) : (
             <>
               <Greeting today={today} phone={phone} ready={ready.length} />
@@ -579,6 +579,7 @@ function EmptyToday({
   onExample,
   onConnectCalendar,
   onStart,
+  resuming = false,
 }: {
   today: LifeToday;
   phone: boolean;
@@ -586,6 +587,8 @@ function EmptyToday({
   onConnectCalendar?: () => void;
   /** Get to know you never started: the start card takes the place of Connect a calendar (design 11). */
   onStart?: () => void;
+  /** The Finish later chip is up: it already invites the apps, so the sub-line doesn't repeat it (Mira, #2481 must-fix B). */
+  resuming?: boolean;
 }) {
   const name = (today.hello.name ?? '').trim();
   return (
@@ -601,7 +604,9 @@ function EmptyToday({
           <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
             {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
           </h2>
-          <p className="mt-2 max-w-[520px] text-body text-ink2">Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.</p>
+          <p className="mt-2 max-w-[520px] text-body text-ink2">
+            {resuming ? 'Tell me one thing. I’ll prepare it and you just say yes.' : 'Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.'}
+          </p>
         </>
       )}
       {onConnectCalendar && !onStart ? (
