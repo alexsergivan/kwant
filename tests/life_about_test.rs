@@ -15,6 +15,7 @@ use axum::{
 };
 use common::{call, invocations_with, send_direct, setup, setup_with, wait_for, Env};
 use kwnt::db::{Database, DbError};
+use kwnt::server::{continuity::SelfScope, mcp_runtime};
 use kwnt::pocket::{self, guest, listener};
 use mock_telegram::Person;
 use serde_json::{json, Value};
@@ -816,9 +817,9 @@ async fn move_out_leaves_no_about_facts_or_life_rows() {
     let space = new_space(&mac, "Home life").await;
     let (s, v) = about_put(&mac, Some(&space), json!({"name": "Mirabel", "home": "Ljubljana", "birthday": "07-14"})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, archive) = raw(&mac.app, &mac.state.api_token.reveal(), "GET", &format!("/api/spaces/{space}/move/archive"), "application/json", vec![]).await;
+    let (s, archive) = raw(&mac.app, mac.state.api_token.reveal(), "GET", &format!("/api/spaces/{space}/move/archive"), "application/json", vec![]).await;
     assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&archive));
-    let (s, got) = raw(&server.app, &server.state.api_token.reveal(), "POST", "/api/spaces/move/import", "application/zip", archive).await;
+    let (s, got) = raw(&server.app, server.state.api_token.reveal(), "POST", "/api/spaces/move/import", "application/zip", archive).await;
     let got: Value = serde_json::from_slice(&got).unwrap_or(Value::Null);
     assert_eq!(s, StatusCode::CREATED, "{got}");
     let moved = got["space_id"].as_str().unwrap().to_string();
@@ -948,4 +949,45 @@ async fn sqlite_master_detection_matches_main_text() {
     sqlx::query("CREATE TRIGGER knowledge_facts_no_delete BEFORE DELETE ON knowledge_facts BEGIN SELECT 1; END").execute(&db).await.unwrap();
     Database::init(&data).await.unwrap();
     assert_eq!(guards(&db).await, life, "a hand-edited body is replaced");
+}
+
+/// A bot's fact tool, as a live turn of `bot` calls it: (text, is_error).
+async fn fact_tool(env: &Env, bot: &str, name: &str, args: Value) -> (String, bool) {
+    let k = env.state.db.get_kwant(bot).await.unwrap().unwrap();
+    let turn_id = format!("t-{}", uuid::Uuid::new_v4());
+    let scope = SelfScope { kwant_id: k.id.clone(), kwant_name: k.name.clone(), turn_id: Some(turn_id.clone()), ..Default::default() };
+    let token = mcp_runtime::prepare_turn_with_self(&env.state, &k, Some(turn_id), None, Some(scope)).await.expect("kwnt's tools").1;
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/mcp/self")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = env.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v: Value = serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == json!(true))
+}
+
+/// review-G1b S1: About facts reach bots only through the `[About the person]` block (never on
+/// an outsider turn), so `fact_search` and `fact_get` never return them; the bot's own note
+/// still comes back (control).
+#[tokio::test]
+async fn fact_tools_never_return_about_facts() {
+    let env = setup().await;
+    ledger_on(&env).await;
+    let db = pool(&env).await;
+    put_ok(&env, json!({"name": "Mirabel", "home": "Ljubljana"})).await;
+    let home = about_fact(&db, "home").await;
+    let note = bot_fact(&env, &db, &env.a, "The person likes Ljubljana coffee.").await;
+    let (found, err) = fact_tool(&env, &env.a, "fact_search", json!({"q": "Ljubljana"})).await;
+    assert!(!err, "{found}");
+    assert!(found.contains(&note), "the bot's own note still shows: {found}");
+    assert!(!found.contains(&home) && !found.contains("Lives in Ljubljana"), "About fact leaked: {found}");
+    let (got, err) = fact_tool(&env, &env.a, "fact_get", json!({"id": home})).await;
+    assert!(err && !got.contains("Ljubljana"), "fact_get gave an About fact: {got}");
+    let (named, _) = fact_tool(&env, &env.a, "fact_search", json!({"q": "Mirabel"})).await;
+    assert!(!named.contains("Mirabel"), "the name fact leaked: {named}");
 }
