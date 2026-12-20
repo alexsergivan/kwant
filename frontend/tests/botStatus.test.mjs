@@ -100,6 +100,8 @@ test('a bot fixing its own held push in Dev mode is not Waiting for you; App bui
   assert.match(app, /const needsYouListed = useMemo\(\s*\(\) => needsYouListedIds\(awayItems, prepush\.cards, devOn,/);
   assert.match(app, /\[awayItems, prepush\.cards, devOn, humanSteps, kwants\]/);
   assert.match(app, /botStatuses\(\{[^}]*listed: needsYouListed \}\)/);
+  // The header 'N working' pill uses the same listed set as the dot.
+  assert.match(app, /const monitorNeeds = new Set\(\[\.\.\.needsYouListed, \.\.\.needsYouNow\]\)/);
 });
 
 test('priority order is Needs you > Working > Queued > Can\'t run > Available', () => {
