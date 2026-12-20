@@ -137,7 +137,12 @@ async function serve(page, m) {
     if (p === '/api/life/about') {
       if (method === 'GET') return json(200, { facts: m.about });
       if (body.home && body.apply_everywhere === undefined) return json(200, { location_differs: 'Berlin' });
-      for (const [k, v] of Object.entries(body)) if (k !== 'apply_everywhere') m.about = [...m.about.filter((f) => f.key !== k), { key: k, value: v }];
+      // As G1b's about.rs: work_hours is exactly {from, to, days} (deny_unknown_fields) and comes back as one string.
+      const w = body.work_hours;
+      if (w && (Object.keys(w).sort().join() !== 'days,from,to' || !Array.isArray(w.days))) return json(422, { error: 'unknown field in work_hours', code: 'bad_value' });
+      const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+      const stored = (k, v) => (k === 'work_hours' && v ? `${v.from}-${v.to} ${DAYS.filter((d) => v.days.includes(d)).join(',')}` : v);
+      for (const [k, v] of Object.entries(body)) if (k !== 'apply_everywhere') m.about = [...m.about.filter((f) => f.key !== k), ...(v === null ? [] : [{ key: k, value: stored(k, v) }])];
       return json(200, {});
     }
     if (p === '/api/life/people' && method === 'GET') return json(200, { people: m.people });
@@ -203,6 +208,7 @@ async function open(cfg, m) {
     timezoneId: 'Europe/Berlin',
     colorScheme: cfg.theme,
     reducedMotion: cfg.reduced ? 'reduce' : 'no-preference',
+    permissions: ['clipboard-read', 'clipboard-write'],
   });
   const page = await ctx.newPage();
   page.log = [];
@@ -325,6 +331,19 @@ async function walk(cfg) {
     await link.press('Enter');
     expect(cfg, await page.getByText('That’s the address of the calendar page').isVisible(), 'a calendar page link is not refused with its reason');
     await look(cfg, page, '04b-apps-link');
+    // "Send me these steps": the share sheet where there is one, else a copy; never a server call.
+    const sendSteps = page.locator('[data-ob-send-steps]');
+    const mode = await sendSteps.getAttribute('data-ob-send-steps');
+    const before = m.calls.length;
+    await sendSteps.getByRole('button', { name: mode === 'share' ? 'Send me these steps' : 'Copy these steps' }).click();
+    if (mode === 'copy') {
+      expect(cfg, await sendSteps.getByText('Copied. Paste them into a note or a message to yourself.').waitFor({ timeout: 2000 }).then(() => true, () => false), 'Copy these steps did not say Copied');
+      const copied = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+      expect(cfg, /calendar\.google\.com/.test(copied) && copied.includes(new URL(page.url()).origin), `copied steps were ${JSON.stringify(copied.slice(0, 80))}`);
+    }
+    expect(cfg, m.calls.length === before, 'Send me these steps called the server');
+    await sendSteps.scrollIntoViewIfNeeded();
+    await look(cfg, page, '04b2-apps-send-steps');
     await link.fill('webcal://example.com/basic.ics');
     await link.press('Enter');
     const cal = page.locator('[data-ob-tile="calendar_link"][data-ob-view="connected"]');
@@ -427,6 +446,40 @@ async function resume(cfg) {
   }
 }
 
+/** Saved Mon–Fri 09:00–18:00 pre-fills You; a change goes back as {from, to, days} and reads back after a reload. */
+async function hours(cfg) {
+  const m = model({ step: 'you', started_at: '2026-12-14T13:00:00Z', later_at: '2026-12-14T13:05:00Z', about: [{ key: 'name', value: 'Oleks' }, { key: 'work_hours', value: '09:00-18:00 mon,tue,wed,thu,fri', statement: 'Usually works 09:00–18:00 on Monday, Tuesday, Wednesday, Thursday and Friday.' }] });
+  const { ctx, page } = await open(cfg, m);
+  const toYou = async () => {
+    const chip = page.locator('[data-ob-resume]');
+    await chip.waitFor({ timeout: 6000 });
+    await chip.getByRole('button', { name: 'Continue' }).click();
+    await page.locator('[data-life-onboarding] h1', { hasText: 'Nice to meet you' }).waitFor({ timeout: 4000 });
+  };
+  try {
+    await toYou();
+    const row = page.locator('[data-ob-work]');
+    expect(cfg, (await row.getAttribute('data-ob-work')) === 'told', 'a saved 09:00-18:00 mon–fri does not show as told');
+    await page.getByRole('button', { name: /Change work hours/ }).click();
+    expect(cfg, (await page.getByText('Work hours, Monday to Friday').count()) === 1, 'saved days do not read as Monday to Friday');
+    await page.locator('[data-ob-work="edit"] input[type=time]').first().fill('08:30');
+    await page.getByRole('button', { name: 'Keep these hours' }).click();
+    await primary(page).click();
+    await page.locator('[data-life-onboarding] h1', { hasText: 'Who matters most?' }).waitFor({ timeout: 4000 });
+    const put = m.calls.find((c) => c.p === '/api/life/about' && c.method === 'PUT' && c.body?.work_hours);
+    expect(cfg, JSON.stringify(put?.body.work_hours) === JSON.stringify({ from: '08:30', to: '18:00', days: ['mon', 'tue', 'wed', 'thu', 'fri'] }), `work_hours sent ${JSON.stringify(put?.body)}`);
+    expect(cfg, m.about.find((f) => f.key === 'work_hours')?.value === '08:30-18:00 mon,tue,wed,thu,fri', `server kept ${JSON.stringify(m.about)}`);
+    // Back on Today and in again: the new hours read back from the server's string.
+    m.step = 'you';
+    await page.goto(`${origin}/?theme=${cfg.theme}`);
+    await toYou();
+    const label = await page.getByRole('button', { name: /Change work hours/ }).getAttribute('aria-label');
+    expect(cfg, /8:30/.test(label) && (await page.locator('[data-ob-work]').getAttribute('data-ob-work')) === 'told', `after a reload work hours read ${label}`);
+  } finally {
+    await ctx.close();
+  }
+}
+
 const configs = [
   { name: 'phone-dark', width: 390, theme: 'dark' },
   { name: 'phone-light', width: 390, theme: 'light' },
@@ -446,6 +499,11 @@ for (const cfg of configs) {
     await resume(cfg);
   } catch (e) {
     fail(cfg, `resume threw: ${e.message.split('\n')[0]}`);
+  }
+  try {
+    await hours(cfg);
+  } catch (e) {
+    fail(cfg, `hours threw: ${e.message.split('\n')[0]}`);
   }
 }
 await browser.close();

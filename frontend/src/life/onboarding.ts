@@ -78,17 +78,60 @@ export interface AboutFact {
   updated_at?: string;
 }
 
-/** Weekday mask, Monday = bit 0. Mon–Fri = 31. */
-export const WEEKDAYS = 0b0011111;
-export const WORK_DEFAULT = { from: '09:00', to: '18:00', days: WEEKDAYS };
+/** Day keys in the server's order (G1b `about.rs` DAYS). */
+export const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+export type DayKey = (typeof DAY_KEYS)[number];
+export const WEEKDAYS: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri'];
+
+/** G1b's `work_hours`, both ways: PUT sends this object (`deny_unknown_fields`). */
+export interface WorkHours {
+  from: string;
+  to: string;
+  days: DayKey[];
+}
+export const WORK_DEFAULT: WorkHours = { from: '09:00', to: '18:00', days: WEEKDAYS };
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Days kept in the server's order, unknown ones dropped, no repeats. */
+const orderDays = (days: readonly string[]): DayKey[] => DAY_KEYS.filter((d) => days.includes(d));
+
+/**
+ * A saved `work_hours` fact's value as GET /api/life/about hands it back: `"09:00-18:00 mon,tue,wed,thu,fri"`
+ * (G1b `about.rs` work_hours). Anything else reads as not told, so the step falls back to the 9–18 pre-fill.
+ */
+export function parseWorkHours(v: unknown): WorkHours | null {
+  if (typeof v !== 'string') return null;
+  const m = /^(\d{2}:\d{2})-(\d{2}:\d{2}) ([a-z,]+)$/.exec(v.trim());
+  if (!m || !HHMM.test(m[1]) || !HHMM.test(m[2]) || m[1] === m[2]) return null;
+  const days = orderDays(m[3].split(','));
+  return days.length ? { from: m[1], to: m[2], days } : null;
+}
+
+/** The PUT body's `work_hours`, exactly `{from, to, days}`. */
+export const workHoursBody = (w: WorkHours): WorkHours => ({ from: w.from, to: w.to, days: orderDays(w.days) });
+
+const DAY_NAMES: Record<DayKey, string> = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
+
+/** "Monday to Friday" for the usual week, else "Monday, Wednesday and Friday". */
+export function workDaysText(days: readonly string[]): string {
+  const d = orderDays(days);
+  if (d.join() === WEEKDAYS.join()) return 'Monday to Friday';
+  if (d.length === 7) return 'every day';
+  const names = d.map((k) => DAY_NAMES[k]);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? 'Monday to Friday';
+}
+
+export const sameWorkHours = (a: WorkHours | null, b: WorkHours | null): boolean =>
+  !!a && !!b && a.from === b.from && a.to === b.to && orderDays(a.days).join() === orderDays(b.days).join();
 
 export interface AboutPatch {
   name?: string | null;
   home?: string | null;
   apply_everywhere?: boolean;
   focus?: Focus | null;
-  /** `HH:MM-HH:MM` plus the weekday mask (spec §2.1); sent only after the person confirms it. */
-  work_hours?: { hours: string; days: number } | null;
+  /** G1b's shape, `{from:"09:00", to:"18:00", days:["mon",…]}`; sent only after the person confirms it. */
+  work_hours?: WorkHours | null;
 }
 
 export interface Person {
@@ -346,3 +389,21 @@ export const APP_GROUPS: Array<{ key: string; label: string }> = [
 ];
 /** Under "More apps" (design.md: any mailbox, Todoist). */
 export const MORE_TILES = new Set(['mailbox', 'todoist']);
+
+/**
+ * "Send me these steps" (design state 8): the steps as plain text for the device share sheet, or the clipboard where
+ * there's no share sheet. Nothing goes through the server and nothing is mailed. Google's own label is quoted as is.
+ */
+export function linkStepsText(app: 'google' | 'todoist'): string {
+  const steps =
+    app === 'todoist'
+      ? ['Open Todoist on a computer.', 'Go to Settings, then Integrations, then Calendar feed.', 'Copy the link it shows.', 'Paste it on the Apps step of Get to know you, under Todoist.']
+      : [
+          'Open calendar.google.com on a computer.',
+          'On the left, point at your calendar, click the three dots, then Settings and sharing.',
+          'Scroll down to Integrate calendar.',
+          'Copy "Secret address in iCal format" (not "Public address").',
+          'Paste it on the Apps step of Get to know you, under Any calendar, by its link.',
+        ];
+  return `${app === 'todoist' ? 'How to find your Todoist feed link' : 'How to find your calendar’s private link'}\n${steps.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
+}

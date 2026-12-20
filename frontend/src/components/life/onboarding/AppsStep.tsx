@@ -8,12 +8,14 @@ import { KeyField, type KeyPhase } from '../../FindTool';
 import { Sheet } from '../PrepSheets';
 import { CalendarHelpSheet } from '../CalendarHelpSheet';
 import { CALENDAR_WHY, LifeApiError, checkCalendarLink } from '../../../life/settings';
+import { canWebShare } from '../../../pocketShare';
 import {
   APP_GROUPS,
   GMAIL_NOTE,
   MAX_PAGES,
   MORE_TILES,
   guessImapHost,
+  linkStepsText,
   lettermark,
   mailboxSource,
   metaParts,
@@ -435,7 +437,7 @@ function AppTile(p: TileProps) {
       {view === 'needs_key' || view === 'needs_project_key' ? (
         <p className="text-meta text-ink2">
           {t.id === 'notion'
-            ? 'Quick connect needs a free Composio key first. Get one, about a minute, or paste a Notion token below.'
+            ? 'Quick connect needs a free Composio key first. Get one, about a minute, or use a token below.'
             : `Quick connect needs a free Composio key first. Get one, about a minute, or ${t.group === 'calendar' ? 'use a calendar link' : 'add any mailbox by IMAP'} with no account.`}
         </p>
       ) : null}
@@ -658,9 +660,48 @@ function LinkForm(p: TileProps) {
           Where do I find my calendar link?
         </button>
       )}
-      <p className="text-meta text-muted">{todoist ? 'Todoist' : 'Google'} shows this link only on a computer.</p>
+      <SendSteps app={todoist ? 'todoist' : 'google'} />
       {help ? <CalendarHelpSheet phone={p.phone} onClose={() => setHelp(false)} /> : null}
     </form>
+  );
+}
+
+/**
+ * "Google shows this link only on a computer. Send me these steps": the device share sheet with the steps and kwant's
+ * address, so a phone user can send them to themselves. Without a share sheet it copies them instead.
+ */
+function SendSteps({ app }: { app: 'google' | 'todoist' }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const share = canWebShare();
+  const go = async () => {
+    const text = linkStepsText(app);
+    const url = typeof location !== 'undefined' ? `${location.origin}/` : undefined;
+    try {
+      if (share) {
+        await navigator.share({ title: 'Calendar link steps', text, url });
+        setSaid(null);
+        return;
+      }
+      await navigator.clipboard.writeText(url ? `${text}\n${url}` : text);
+      setSaid('Copied. Paste them into a note or a message to yourself.');
+    } catch (e) {
+      // Closing the share sheet is not an error.
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      setSaid(share ? 'That didn’t open. Try again in a moment.' : 'I couldn’t copy them. Open this page on a computer instead.');
+    }
+  };
+  return (
+    <div className="grid gap-1" data-ob-send-steps={share ? 'share' : 'copy'}>
+      <p className="text-meta text-muted">
+        {app === 'todoist' ? 'Todoist' : 'Google'} shows this link only on a computer.{' '}
+        <button type="button" className="kw-focus inline-flex min-h-[44px] items-center rounded-[var(--kw-r-sm)] font-semibold text-accent-ink underline underline-offset-2" onClick={go}>
+          {share ? 'Send me these steps' : 'Copy these steps'}
+        </button>
+      </p>
+      <p role="status" className="text-meta text-ink2 empty:hidden">
+        {said}
+      </p>
+    </div>
   );
 }
 

@@ -43,10 +43,15 @@ import {
   hoursText,
   initialOf,
   onboardingSource,
+  parseWorkHours,
+  sameWorkHours,
   tzCity,
+  workDaysText,
+  workHoursBody,
   type AboutPatch,
   type Focus,
   type Person,
+  type WorkHours,
 } from '../../../life/onboarding';
 import { BROWSER_NOTIFY_KEY, notificationPermission } from '../../../continuity';
 import { subscribePush, swRegistration } from '../../../push';
@@ -112,16 +117,7 @@ const FOCUS_ICON: Record<string, React.ReactNode> = {
   bills: <Receipt size={16} />,
 };
 
-type Work = { from: string; to: string; days: number };
-
-/** `work_hours` as the server may hand it back: `{hours:"09:00-18:00", days}` or the bare `"09:00-18:00"`. */
-function readWork(v: unknown): Work | null {
-  const hours = typeof v === 'string' ? v : v && typeof v === 'object' && typeof (v as { hours?: unknown }).hours === 'string' ? (v as { hours: string }).hours : null;
-  const m = hours ? /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(hours) : null;
-  if (!m) return null;
-  const days = v && typeof v === 'object' && typeof (v as { days?: unknown }).days === 'number' ? (v as { days: number }).days : WORK_DEFAULT.days;
-  return { from: m[1], to: m[2], days };
-}
+type Work = WorkHours;
 
 export function YouStep({ spaceId, phone, headingRef, setSaver, advance, defaultName }: StepProps & { defaultName?: string }) {
   const [moment, play] = useMoment('rest');
@@ -146,7 +142,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
         const n = typeof get('name') === 'string' ? (get('name') as string) : '';
         const h = typeof get('home') === 'string' ? (get('home') as string) : '';
         const f = FOCUS.some((x) => x.key === get('focus')) || get('focus') === 'everything' ? (get('focus') as Focus) : null;
-        const w = readWork(get('work_hours'));
+        const w = parseWorkHours(get('work_hours'));
         saved.current = { name: n, home: h, focus: f, work: w };
         if (n) setName(n);
         setHome(h);
@@ -171,7 +167,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
     if (h !== saved.current.home) p.home = h || null;
     if (focus !== saved.current.focus) p.focus = focus;
     const w = saved.current.work;
-    if (workTold && (!w || w.from !== work.from || w.to !== work.to || w.days !== work.days)) p.work_hours = { hours: `${work.from}-${work.to}`, days: work.days };
+    if (workTold && !sameWorkHours(w, work)) p.work_hours = workHoursBody(work);
     return p;
   };
 
@@ -312,7 +308,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
             play('happy', 600);
           }}
         >
-          <p className="text-ui font-semibold text-ink">Work hours, Monday to Friday</p>
+          <p className="text-ui font-semibold text-ink">Work hours, {workDaysText(draftWork.days)}</p>
           <div className="flex flex-wrap items-end gap-3">
             <label htmlFor={ids.from} className="grid gap-1 text-meta text-muted">
               From
