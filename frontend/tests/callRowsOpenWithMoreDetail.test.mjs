@@ -121,3 +121,71 @@ test('the line under the reply still opens its step after that row was closed by
     await draw({ openRequest: 1, focusStep: 's1' });
     assert.equal(row('s1').open, false, 'a re-render of the same ask does not reopen it');
   }));
+
+// show-command-once (Mira's follow-up on #2233): a shell step with a recorded call already shows its command in the
+// call's Input, so "Show command" under it isn't drawn as well; the command is in the row once. A shell step with no
+// recorded call keeps its button. A command with a quote or a newline counts too (the Input holds it JSON-escaped).
+const shellTitle = (cmd) => `Running \`${cmd.length > 80 ? `${cmd.slice(0, 80)}…` : cmd}\``;
+const QUOTED = 'git commit -m "fix: one\ntwo"';
+const LONG = 'curl -s -o /dev/null -w "%{http_code}" https://shop.example.com/health?key=abc&region=eu-west-1&retry=3';
+const shellSteps = [
+  { id: 'c1', kind: 'tool', tool: 'Bash', call_id: 'call_C', status: 'ok', title: shellTitle('npm test'), detail: 'npm test', started_at: at(0), duration_ms: 900 },
+  { id: 'c2', kind: 'tool', tool: 'Bash', call_id: 'call_D', status: 'ok', title: shellTitle(QUOTED), detail: QUOTED, started_at: at(2), duration_ms: 400 },
+  // A failed step: its detail is the error, so its command is the title's, cut at 80 with "…".
+  { id: 'c4', kind: 'tool', tool: 'Bash', call_id: 'call_E', status: 'failed', title: shellTitle(LONG), detail: 'exit 1', started_at: at(3), duration_ms: 700 },
+  // No recorded call behind this one.
+  { id: 'c3', kind: 'tool', tool: 'Bash', status: 'ok', title: shellTitle('ls -la'), detail: 'ls -la', started_at: at(4), duration_ms: 100 },
+];
+const shellCalls = [
+  { id: 'call_C', name: 'Bash', tool: 'Bash', arguments: { command: 'npm test' }, status: 'ok', result: '12 passing', duration_ms: 880 },
+  { id: 'call_D', name: 'Bash', tool: 'Bash', arguments: { command: QUOTED }, status: 'ok', result: '[main 1a2b3c4] fix: one', duration_ms: 390 },
+  { id: 'call_E', name: 'Bash', tool: 'Bash', arguments: { command: LONG }, status: 'failed', result: 'exit 1', duration_ms: 690 },
+];
+
+async function withShellReply(on, run) {
+  localStorage.clear();
+  setMoreDetail(on);
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const root = m.createRoot(el);
+  try {
+    m.flushSync(() => root.render(m.React.createElement(m.SavedActivityList, { activity: { steps: shellSteps.map((s) => ({ ...s })), dropped: 0 }, idBase: 'k', defaultOpen: true, toolCalls: JSON.stringify(shellCalls) })));
+    await settle();
+    await run((id) => document.getElementById(`k-steps-${id}`));
+  } finally {
+    root.unmount();
+    el.remove();
+  }
+}
+const buttons = (li) => li.querySelectorAll('[data-show-command] button').length;
+const count = (s, w) => s.split(w).length - 1;
+
+for (const on of [true, false])
+  test(`show-command-once, Show more detail ${on ? 'on' : 'off'}: a shell step with a recorded call shows its command once, in Input, with no "Show command"`, () =>
+    withShellReply(on, (li) => {
+      assert.equal(li('c1').querySelector('details').open, on);
+      assert.equal(buttons(li('c1')), 0, 'no Show command');
+      assert.equal(count(li('c1').textContent, 'Show command'), 0);
+      assert.equal(count(li('c1').textContent, 'npm test'), 1, 'the command once');
+      assert.ok(li('c1').querySelector('[data-call-part="input"]').textContent.includes('npm test'), 'in the Input');
+    }));
+
+test('show-command-once: a command with a quote and a newline (escaped in Input) still shows no "Show command"', () =>
+  withShellReply(true, (li) => {
+    const input = li('c2').querySelector('[data-call-part="input"]').textContent;
+    assert.ok(input.includes('git commit -m \\"fix: one\\ntwo\\"'), `escaped in the Input: ${input}`);
+    assert.equal(buttons(li('c2')), 0, 'no Show command');
+  }));
+
+test('show-command-once: a failed step whose title cuts the command at 80 ("…") shows no "Show command" when Input holds the whole command', () =>
+  withShellReply(true, (li) => {
+    assert.ok(LONG.length > 80);
+    assert.ok(li('c4').querySelector('[data-call-part="input"]').textContent.includes('https://shop.example.com/health'), 'the whole command in Input');
+    assert.equal(buttons(li('c4')), 0, 'no Show command');
+  }));
+
+test('show-command-once: a shell step with no recorded call keeps its "Show command" button', () =>
+  withShellReply(true, (li) => {
+    assert.equal(li('c3').querySelector('[data-call-part]'), null, 'no call parts');
+    assert.equal(buttons(li('c3')), 1);
+  }));
