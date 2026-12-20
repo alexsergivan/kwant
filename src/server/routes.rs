@@ -3974,6 +3974,8 @@ async fn run_kwant_turn_inner(
             !opts.fresh_eyes,
             // prompt-blocks-scoped (#2055): these two turns' tool lists leave the Pocket tools out
             !opts.fresh_eyes && opts.purpose.as_deref() != Some(super::missions::watch::PURPOSE),
+            // kwant Life G1b: a guest, a customer or a Santa maker never gets [About the person]
+            super::outsider_turns::is_outsider(&opts),
         )
         .await;
         let skills = super::skills::prompt_block(state, &target_kwant.id, &prompt, with_tools).await;

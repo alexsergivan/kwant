@@ -1361,6 +1361,21 @@ need nothing. A703732 deletes a bot's facts without a permit, so before rolling 
 `DELETE_GUARDS_DOWN` (drops `knowledge_facts_no_delete` and `fact_events_no_delete`), or deleting a bot
 fails; the next start of a later build puts them back.
 
+**About you (kwant Life G1b).** The four guards (`knowledge_facts_no_delete`, `fact_events_no_delete`,
+`fact_disputes_no_delete`, `knowledge_facts_terminal`) also let an About fact (`scope = 'space'`,
+`source_ref GLOB 'life_about:*'`, the person's) be deleted, and a fact it superseded lose its
+`superseded_by`, while `fact_purge_permits` holds `'life_about:' || space_id`. Only `PURGE_LIFE_ABOUT`
+(forget a key, Forget my Life data, deleting a moved-in half copy) writes that permit, in its own
+transaction, and removes it before commit. Every start checks the four bodies in `sqlite_master` and
+puts the Life text in, whatever an earlier build left (main's text, none, or a hand edit); after
+`DELETE_GUARDS_DOWN` the next start puts them back with the Life branch. **Rollback** to a build
+before G1b: nothing to run. Its first start recreates its own four bodies (it rewrites every ledger
+trigger on start), so the Life branch is gone; even before that it can't open, because that build
+never writes a `life_about:` permit. About facts then stay in the ledger as ordinary person-accepted
+space facts (that build can't forget them and doesn't refuse promote, expire or resolve on them).
+`life_about` and `life_spaces.wrote_location` stay and are ignored; going forward again re-applies
+the Life bodies and forget works on the rows left.
+
 **Known limits.** Taint is per turn and coarse: a tool call that was asked about and then denied still
 taints, and a bot can save text it read in an earlier turn from a clean one, or re-add a removed
 `outside` note in other words. Notes from before the
