@@ -111,7 +111,9 @@ test('no Archived row without archived channels, nor from an older server', asyn
 test('the open archived channel shows its row, and the Archived row can still be closed', async () => {
   const { host } = await mount(sidebar([GENERAL, OLD], { selectedId: 'c-old' }));
   const toggle = host.querySelector('[data-archived-toggle]');
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  // The row opens in a passive effect (Sidebar: setArchivedOpen when the open channel is archived), whose render
+  // React schedules for later; on a busy runner it can land after mount()'s one tick, so wait for it.
+  await until('Archived row open', () => toggle.getAttribute('aria-expanded') === 'true');
   assert.equal(rowsWith(host, OLD.name)[0].getAttribute('aria-current'), 'page');
   await act(() => toggle.click());
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
