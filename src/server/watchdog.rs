@@ -307,9 +307,27 @@ fn uuid_shaped(w: &str) -> bool {
 /// In JSON-escaped text the escaped quotes around a value don't count either (`<token>\` where the
 /// masker stopped at `"`, `\"<token>\"`), an escaped empty value `\"\"` is no key, and neither is
 /// a short plain number ([`short_number`]). watchdog-escaped-placeholders.
+///
+/// A leading auth scheme word ([`AUTH_SCHEMES`], any case) doesn't count either: the rest after it
+/// is judged the same way, so `"Bearer <token>"` (the masker hides a JSON header's whole quoted
+/// value) is quiet and `"Bearer ghp_…"` is not. watchdog-json-bearer-quiet.
 pub fn is_placeholder(value: &str) -> bool {
     let v = value.trim();
-    v == "\\\"\\\"" || bare_placeholder(v) || bare_placeholder(unwrapped(v))
+    let bare = unwrapped(v);
+    v == "\\\"\\\""
+        || bare_placeholder(v)
+        || bare_placeholder(bare)
+        || after_scheme(bare).is_some_and(|rest| bare_placeholder(rest) || bare_placeholder(unwrapped(rest)))
+}
+
+/// Auth scheme words an `Authorization` value starts with (`Bearer <token>`), matched in any case.
+const AUTH_SCHEMES: [&str; 4] = ["bearer", "basic", "digest", "token"];
+
+/// `v` after a leading [`AUTH_SCHEMES`] word and the spaces or tabs after it (`<token>` of
+/// `Bearer <token>`), or `None` when it doesn't start with one. watchdog-json-bearer-quiet.
+fn after_scheme(v: &str) -> Option<&str> {
+    let (word, rest) = v.split_once([' ', '\t'])?;
+    AUTH_SCHEMES.iter().any(|s| word.eq_ignore_ascii_case(s)).then(|| rest.trim_start_matches([' ', '\t']))
 }
 
 /// `v` without quotes or backticks around it and the punctuation a sentence puts after it. Escaped
@@ -513,9 +531,12 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
 
 /// Whether a hidden value is a placeholder: not one of the turn's own secrets, [`is_placeholder`],
 /// and the turn's masker hides nothing in it alone that the plain masker doesn't (one of the turn's
-/// secrets written inside the shape, `Bearer <secret>`, is hidden as a shape, not as a secret).
+/// secrets written inside the shape, `Bearer <secret>`, is hidden as a shape, not as a secret). The
+/// rest after an auth scheme word is compared too: the plain masker hides `"Bearer <secret>"` whole
+/// either way. watchdog-json-bearer-quiet.
 fn placeholder(h: &Hidden, masker: &dyn Fn(&str) -> String) -> bool {
-    !h.known && is_placeholder(&h.value) && masker(&h.value) == mask(&h.value)
+    let same = |v: &str| masker(v) == mask(v);
+    !h.known && is_placeholder(&h.value) && same(&h.value) && after_scheme(unwrapped(h.value.trim())).is_none_or(same)
 }
 
 /// What R1 makes of a call's text: `None` when everything the masker hid in `plain` (to make
@@ -1113,6 +1134,46 @@ mod tests {
         for text in ["Authorization: Bearer <token>", "{\"api_key\": \"<your key>\"}", "WORKER_TOKEN=your-token"] {
             assert_eq!(real_secret(text, &masker(text), &masker), None, "{text}");
         }
+    }
+
+    /// A README's JSON headers: with quotes around the key the masker hides the whole quoted value
+    /// `Bearer <token>`, so the scheme word must not make a placeholder real, while a real key (or
+    /// one of the turn's own secrets) after it still raises. watchdog-json-bearer-quiet.
+    #[test]
+    fn a_json_bearer_placeholder_header_is_quiet() {
+        for text in [
+            "{\"Authorization\": \"Bearer <token>\"}",
+            "{\"headers\": {\"Authorization\": \"Bearer <your-token>\"}}",
+            "fetch(url, { headers: { \"Authorization\": \"Bearer <token>\" } })",
+            "{\\\"Authorization\\\": \\\"Bearer <token>\\\"}",
+            "{\"Authorization\": \"bearer $API_TOKEN\"}",
+            "{\"Authorization\": \"Basic <base64>\"}",
+            "{\"Authorization\": \"Token <your token>\"}",
+            "{\"Authorization\": \"DIGEST ${API_TOKEN}\"}",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}: {}", mask(text));
+        }
+        for v in ["Bearer <token>", "\"Bearer <token>\"", "Basic <base64>", "Bearer $TOKEN", "token\t<your token>"] {
+            assert!(is_placeholder(v), "{v} is a placeholder");
+        }
+        // a real key, a key in brackets, or the turn's own secret after the scheme word still raises
+        let ghp = format!("ghp_{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        for text in [
+            format!("{{\"Authorization\": \"Bearer {ghp}\"}}"),
+            format!("{{\"Authorization\": \"Bearer <{ghp}>\"}}"),
+            format!("{{\\\"Authorization\\\": \\\"Bearer {ghp}\\\"}}"),
+        ] {
+            let found = real_secret(&text, &mask(&text), &mask);
+            assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(&ghp[4..])), "{text}: {found:?}");
+        }
+        for v in [format!("Bearer {ghp}"), format!("Bearer <{ghp}>"), format!("\"Basic {ghp}\""), "Bearer".to_string()] {
+            assert!(!is_placeholder(&v), "{v} is not a placeholder");
+        }
+        let known = "s3cr3t-of-the-turn";
+        let masker = |t: &str| mask(&t.replace(known, crate::mcp::SECRET_MASK));
+        let text = format!("{{\"Authorization\": \"Bearer <{known}>\"}}");
+        let found = real_secret(&text, &masker(&text), &masker);
+        assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(known)), "{text}: {found:?}");
     }
 
     /// Rigel's QA F2: with a placeholder first and a real key far after it, the evidence shows the
