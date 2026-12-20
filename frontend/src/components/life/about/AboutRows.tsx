@@ -29,10 +29,10 @@ const iconBtn = 'kw-focus grid h-11 w-11 shrink-0 place-items-center rounded-[va
 /** The source chip: where kwant learned it ("You told me", "From your calendar"). Words, never a guess. */
 export function SourceChip({ text, why = true }: { text: string; why?: boolean }) {
   return (
-    <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-sunken px-2.5 py-0.5 text-meta text-ink2 ring-1 ring-inset ring-hairline" data-source-chip>
+    <span className="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full bg-sunken px-2.5 py-0.5 text-meta text-ink2 ring-1 ring-inset ring-hairline" data-source-chip>
       <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
       {why ? <span className="sr-only">Why do I know this? </span> : null}
-      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+      <span className="min-w-0 truncate">{text}</span>
     </span>
   );
 }
@@ -416,9 +416,10 @@ export function useForgetUndo(ms = UNDO_MS) {
 }
 
 /** The toast: Forgot “Flies TAP” · Undo. role=status, so it is heard without taking focus. */
-export function UndoToast({ shown, err, onUndo }: { shown: Forgetting | null; err: string | null; onUndo: () => void }) {
+/** `lift`: in the onboarding step the toast sits above the step footer (about 77 px), so it never covers Open Today. */
+export function UndoToast({ shown, err, onUndo, lift = false }: { shown: Forgetting | null; err: string | null; onUndo: () => void; lift?: boolean }) {
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4">
+    <div className={`pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4 ${lift ? 'bottom-24' : 'bottom-4'}`} data-undo-lift={lift || undefined}>
       <div role="status" aria-live="polite" className="contents">
         {shown ? (
           <div className="pointer-events-auto flex max-w-[min(100%,480px)] items-center gap-3 rounded-[var(--kw-r-md)] bg-raised px-4 py-2.5 text-ui text-ink shadow-lg ring-1 ring-hairline-strong" data-undo-toast>

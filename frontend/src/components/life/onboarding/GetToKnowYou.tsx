@@ -154,10 +154,12 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
 
   const quietLabel = QUIET[step]?.[phone ? 0 : 1];
   const note = NOTE[step];
+  // G1k: while step 6 still reads, skipping is a quiet button, never the loudest thing on screen (design-check fix 6).
+  const skipping = step === 'found' && !!renderFound && foundLabel === 'Skip to Today';
   const primaryBtn = (
     <button
       type="button"
-      className={`kw-button kw-button-primary ${phone ? 'min-h-[48px] w-full text-body' : 'min-h-[44px]'}`}
+      className={`kw-button ${skipping ? 'kw-button-quiet kw-button-edge text-accent-ink' : 'kw-button-primary'} ${phone ? 'min-h-[48px] w-full text-body' : 'min-h-[44px]'}`}
       disabled={busy}
       aria-busy={busy || undefined}
       onClick={step === 'found' ? () => void change({ step: 'done' }) : primary}

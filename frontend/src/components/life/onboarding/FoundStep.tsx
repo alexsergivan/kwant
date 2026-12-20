@@ -15,6 +15,7 @@ import {
   KNOW_SIDE,
   READING_HEAD,
   READING_SUB,
+  ERROR_SUB,
   READING_TIME,
   READ_FAILED,
   READ_FAILED_WHY,
@@ -122,10 +123,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
                   <span className="block text-body font-semibold text-ink">{t.name}</span>
                   {t.reads ? <span className="block text-meta text-muted">{t.reads}</span> : null}
                 </span>
-                <span className="flex shrink-0 items-center gap-2 text-meta text-ink2">
-                  <span className="kw-ob-spin" aria-hidden="true" />
-                  Reading
-                </span>
+                <span className="shrink-0 text-meta text-muted">Reading</span>
               </li>
             ))}
             <li className="kw-ob-rd flex items-center gap-3 border-t border-hairline px-3.5 py-3 first:border-t-0" data-reading="people">
@@ -133,13 +131,14 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
                 <Contact size={18} aria-hidden="true" />
               </span>
               <span className="min-w-0 flex-1 text-body font-semibold text-ink">Your people</span>
-              <span className="flex shrink-0 items-center gap-2 text-meta text-ink2">
-                <span className="kw-ob-spin" aria-hidden="true" />
-                Reading
-              </span>
+              <span className="shrink-0 text-meta text-muted">Reading</span>
             </li>
           </ul>
-          <p className="text-meta text-muted">{READING_TIME}</p>
+          {/* One spinner for the whole read (Mira's design-check fix 1): there is one POST, so no row finishes first. */}
+          <p className="flex items-center gap-2 text-meta text-muted" data-reading-hint>
+            <span className="kw-ob-spin shrink-0" aria-hidden="true" />
+            {READING_TIME}
+          </p>
         </div>
       </>
     );
@@ -148,7 +147,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
   if (read.kind === 'error') {
     return (
       <>
-        <Talk ref={headingRef} moment="rest" phone={phone} title={READING_HEAD} sub={READING_SUB} />
+        <Talk ref={headingRef} moment="rest" phone={phone} title={READING_HEAD} sub={ERROR_SUB} />
         <div className="kw-msg kw-msg--bad" role="alert" data-problem="first-read" data-found="error">
           <div className="kw-msg-body">
             <p className="kw-msg-head">{read.running ? READ_RUNNING : read.message}</p>
@@ -159,7 +158,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
           </button>
         </div>
         <Know spaceId={spaceId} facts={facts} setFacts={setFacts} forget={undo.forget} onSeeAll={onSeeAll} />
-        <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} />
+        <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} lift />
       </>
     );
   }
@@ -206,7 +205,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
         )}
       </div>
       <Know spaceId={spaceId} facts={facts} setFacts={setFacts} forget={undo.forget} onSeeAll={onSeeAll} />
-      <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} />
+      <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} lift />
     </>
   );
 }
@@ -258,7 +257,7 @@ function Know({
         </p>
       ) : facts.length === 0 ? (
         <p className="rounded-[var(--kw-r-lg)] bg-raised px-4 py-3 text-ui text-ink2 ring-1 ring-hairline-strong" data-know-empty>
-          Nothing yet. Tell me about you any time in Settings › Life › About you.
+          Nothing yet.
         </p>
       ) : (
         <AboutList spaceId={spaceId} facts={facts} setFacts={(f) => setFacts((old) => (typeof f === 'function' ? f(old ?? []) : f))} forget={forget} data="found" />

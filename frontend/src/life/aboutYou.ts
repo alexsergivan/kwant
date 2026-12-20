@@ -137,6 +137,8 @@ export const FORGET_ALL_SUB = 'Clears this page. Your apps stay connected.';
 export const FORGET_ALL_BUTTON = 'Forget all';
 export const FORGET_ALL_CONFIRM = 'Forget everything on this page? kwant and your bots stop knowing it. Your apps stay connected.';
 export const FORGET_ALL_DONE = 'Done. This page is clear, and your apps are still connected.';
+/** On a failed first read the subtitle drops "Reading what you connected." (Mira's design-check fix 7). */
+export const ERROR_SUB = 'Only you see what I find.';
 export const NOTHING_YET = 'Nothing yet. What you tell me in Get to know you shows up here.';
 export const NO_PEOPLE = 'Nobody yet. Add the people who matter in Get to know you.';
 export const NO_APPS = 'No apps connected yet.';
@@ -156,6 +158,10 @@ const TOOLKIT_NAMES: Record<string, string> = {
   todoist: 'Todoist',
 };
 export const toolkitName = (tk: string): string => TOOLKIT_NAMES[tk] ?? tk.charAt(0).toUpperCase() + tk.slice(1);
+/** The kit message's second line under composioLeftLine (Mira's design-check fix 10). */
+export const COMPOSIO_LEFT_WHY = 'Composio didn’t answer, so I couldn’t remove it for you.';
+/** A fact an app told kwant (any source but "you told me") belongs in "From your apps", not "You" (design-check fix 3). */
+export const fromAnApp = (f: { source?: string }): boolean => !!f.source && f.source.trim().toLowerCase() !== 'you told me';
 export const composioLeftLine = (tk: string): string => `Remove kwant Life’s ${toolkitName(tk)} at composio.dev too`;
 
 /** The fixed keys first, in G1b's order, then notes. */

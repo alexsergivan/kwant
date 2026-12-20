@@ -25,14 +25,16 @@ import {
   NO_APPS,
   NO_PEOPLE,
   appRow,
+  COMPOSIO_LEFT_WHY,
   composioLeftLine,
+  fromAnApp,
   isFromContacts,
   personLine,
   sortAbout,
 } from '../../../life/aboutYou';
 import { useFocusAfterRender } from '../../../focusAfterRender';
 import { AboutList, PersonEditor, RowShell, SourceChip, UndoToast, useForgetUndo } from './AboutRows';
-import { BadMsg, Host, Tick } from '../onboarding/ui';
+import { BadMsg, Tick } from '../onboarding/ui';
 
 /** The round initial avatars of step 3 (token tints only). */
 const FACES = ['bg-bad/20 text-bad', 'bg-ok/20 text-ok', 'bg-working/20 text-working', 'bg-warn/20 text-warn'];
@@ -73,11 +75,19 @@ export function ComposioLeft({ left }: { left: string[] }) {
   return (
     <div className="kw-msg kw-msg--warn" role="status" data-composio-left={left.join(' ')}>
       <div className="kw-msg-body">
-        {left.map((tk) => (
-          <p key={tk} className="kw-msg-head">
-            {composioLeftLine(tk)}
-          </p>
-        ))}
+        {left.map((tk) => {
+          const [before, after] = composioLeftLine(tk).split('composio.dev');
+          return (
+            <p key={tk} className="kw-msg-head">
+              {before}
+              <a href="https://composio.dev" target="_blank" rel="noopener noreferrer" className="kw-focus underline">
+                composio.dev
+              </a>
+              {after}
+            </p>
+          );
+        })}
+        <p className="kw-msg-why">{COMPOSIO_LEFT_WHY}</p>
       </div>
     </div>
   );
@@ -101,6 +111,7 @@ function PersonRow({
   onForget: () => void;
 }) {
   const line = personLine(person, birthdayText(person.birthday));
+  const inFile = isFromContacts(person);
   return (
     <RowShell
       data={`person:${person.id}`}
@@ -113,9 +124,11 @@ function PersonRow({
         <>
           {line}
           {person.email ? <span className="block text-meta text-ink2 [overflow-wrap:anywhere]">{person.email}</span> : null}
+          {/* Under the contacts row the parent names the source once (design-check fix 4); a screen reader still hears it. */}
+          {inFile ? <span className="sr-only">, from your contacts file</span> : null}
         </>
       }
-      chip={isFromContacts(person) ? 'From your contacts file' : 'You told me'}
+      chip={inFile ? undefined : 'You told me'}
       changeLabel={`Change ${person.name}`}
       forgetLabel={`Forget ${person.name}`}
       onChange={() => setEditing(true)}
@@ -225,10 +238,11 @@ function AppRow({ spaceId, tile, onGone }: { spaceId: string; tile: Tile; onGone
 
 export interface AboutYouProps {
   spaceId: string;
+  /** Kept for LifeSettings; the page no longer draws its own host, so it lays out the same at every width. */
   phone?: boolean;
 }
 
-export function AboutYou({ spaceId, phone }: AboutYouProps) {
+export function AboutYou({ spaceId }: AboutYouProps) {
   const [facts, setFactsLoad] = useState<Load<AboutFact[]>>({ kind: 'loading' });
   const [people, setPeopleLoad] = useState<Load<Person[]>>({ kind: 'loading' });
   const [apps, setAppsLoad] = useState<Load<Tile[]>>({ kind: 'loading' });
@@ -240,6 +254,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
   const [allNote, setAllNote] = useState<{ ok: boolean; text: string } | null>(null);
   const undo = useForgetUndo();
   const allBtn = useRef<HTMLButtonElement>(null);
+  const allNoteRef = useRef<HTMLParagraphElement>(null);
   // Focus waits for the render that shows its target (focusAfterRender.ts), never a timer.
   const focusAfter = useFocusAfterRender();
   const allKeep = useRef<HTMLButtonElement>(null);
@@ -316,9 +331,13 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
     loadFacts();
     loadPeople();
     setAllNote(failed ? { ok: false, text: 'Some of it is still here. Try Forget all again in a moment.' } : { ok: true, text: FORGET_ALL_DONE });
-    focusAfter(() => allBtn.current);
+    focusAfter(() => allBtn.current ?? allNoteRef.current);
   };
 
+  const told = facts.kind === 'ok' ? facts.v.filter((f) => !fromAnApp(f)) : [];
+  const learned = facts.kind === 'ok' ? facts.v.filter(fromAnApp) : [];
+  // Once nothing is left to forget, Forget all goes and the Done line stays (design-check fix 9).
+  const clear = facts.kind === 'ok' && facts.v.length === 0 && people.kind === 'ok' && people.v.length === 0;
   const typed = people.kind === 'ok' ? people.v.filter((p) => !isFromContacts(p)) : [];
   const fromFile = people.kind === 'ok' ? people.v.filter(isFromContacts) : [];
   const fileBirthdays = fromFile.filter((p) => birthdayText(p.birthday)).length;
@@ -342,8 +361,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
 
   return (
     <div className="grid gap-6 pb-24 lg:grid-cols-2 lg:items-start lg:gap-x-8" data-about-you>
-      <header className="flex items-center gap-3.5 lg:col-span-2">
-        <Host moment="rest" size={phone ? 48 : 56} />
+      <header className="lg:col-span-2">
         <div className="min-w-0">
           <h2 className="text-title font-semibold text-ink">{ABOUT_HEAD}</h2>
           <p className="text-ui text-ink2">{ABOUT_SUB}</p>
@@ -356,10 +374,10 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
           <Loading what="you" />
         ) : facts.kind === 'error' ? (
           <BadMsg head="I couldn’t load what you told me" why="Nothing is lost. Try again in a moment." action="Try again" onAction={loadFacts} data="about" />
-        ) : facts.v.length === 0 ? (
+        ) : told.length === 0 ? (
           <Quiet data="you">{NOTHING_YET}</Quiet>
         ) : (
-          <AboutList spaceId={spaceId} facts={facts.v} setFacts={setFacts} forget={undo.forget} data="settings" />
+          <AboutList spaceId={spaceId} facts={told} setFacts={setFacts} forget={undo.forget} data="settings" />
         )}
       </Group>
 
@@ -411,6 +429,8 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
       <div className="grid min-w-0 gap-6">
       <Group title={GROUP_APPS} id="apps">
         <ComposioLeft left={left} />
+        {/* What an app told me sits here, above the app it came from (Mira's mockup 10; design-check fix 3). */}
+        {learned.length ? <AboutList spaceId={spaceId} facts={learned} setFacts={setFacts} forget={undo.forget} data="settings-apps" /> : null}
         {apps.kind === 'loading' ? (
           <Loading what="apps" />
         ) : apps.kind === 'error' ? (
@@ -428,6 +448,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
                   setLeft(l);
                   setAppsLoad((old) => (old.kind === 'ok' ? { kind: 'ok', v: old.v.filter((x) => x.id !== t.id) } : old));
                   loadPeople();
+                  loadFacts();
                 }}
               />
             ))}
@@ -442,7 +463,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
               <p className="text-body font-semibold text-ink">{FORGET_ALL_HEAD}</p>
               <p className="text-ui text-ink2">{FORGET_ALL_SUB}</p>
             </div>
-            {!confirmAll ? (
+            {!confirmAll && !clear ? (
               <button ref={allBtn} type="button" className="kw-button kw-button-edge min-h-[44px]" onClick={() => setConfirmAll(true)} data-forget-all>
                 {FORGET_ALL_BUTTON}
               </button>
@@ -471,7 +492,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
             </div>
           ) : null}
           {allNote ? (
-            <p role={allNote.ok ? 'status' : 'alert'} className={`text-ui ${allNote.ok ? 'text-ink2' : 'text-bad'}`} data-forget-all-note>
+            <p ref={allNoteRef} tabIndex={-1} role={allNote.ok ? 'status' : 'alert'} className={`text-ui focus:outline-none ${allNote.ok ? 'text-ink2' : 'text-bad'}`} data-forget-all-note>
               {allNote.text}
             </p>
           ) : null}
