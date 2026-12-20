@@ -1115,6 +1115,30 @@ mod tests {
         }
     }
 
+    /// Rigel's QA O1 (watchdog-long-placeholder-key): a key inside a `{{ … }}` value longer than a
+    /// placeholder raises, and the evidence keeps none of it. Short references stay quiet.
+    #[test]
+    fn a_key_in_a_long_template_value_stays_out_of_the_evidence() {
+        let key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for text in [
+            format!("token: {{{{ default \"{key}\" .Values.token }}}}"),
+            format!("values:\n  token: {{{{ default \"{key}\" .Values.token }}}}\n  url: x\n"),
+            format!("API_TOKEN=${{{{ format('{{0}}', '{key}') || secrets.API_TOKEN }}}} run"),
+        ] {
+            let (shown, nth) = real_secret(&text, &mask(&text), &mask).unwrap_or_else(|| panic!("{text}: a real key"));
+            let ev = secret_evidence("mcp__github__push_files", &shown, nth);
+            for part in key.split('/') {
+                assert!(!shown.contains(part) && !ev.contains(part), "{text}: {part} in {ev}");
+            }
+            // only the value is cut: what follows it stays readable
+            assert!(!text.contains("url: x") || ev.contains("url: x"), "{text}: {ev}");
+        }
+        // short references stay quiet
+        for text in ["GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n", "token: {{ .Values.token }}"] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+    }
+
     /// Rigel's QA F2: with a placeholder first and a real key far after it, the evidence shows the
     /// key's mask, not the placeholder.
     #[test]
