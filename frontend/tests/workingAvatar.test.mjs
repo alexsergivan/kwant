@@ -58,6 +58,18 @@ test('36d: a shell step names the host in bright type, draws the command glyph, 
   assert.match(plain, /data-glyph="lines"/);
   assert.match(plain, /aria-label="1 call" data-scene-steps=""/, 'one call is singular, in the name too');
   assert.match(plain, /<span>1 call<\/span>/);
+  // F1: only tool rows are calls. Thinking, a question, a sign-in step or a waiting approval is not one.
+  const mixed = { ...live, steps: [
+    { id: 'k', kind: 'thinking', status: 'ok', title: 'Thinking', started_at: '2026-11-25T00:00:00Z' },
+    { id: 'a', kind: 'tool', status: 'ok', title: 'Using `Read` (a.md)', started_at: '2026-11-25T00:00:01Z' },
+    { id: 'q', kind: 'question', status: 'waiting', title: 'Which store?', started_at: '2026-11-25T00:00:02Z' },
+    { id: 'h', kind: 'human_step', status: 'waiting', title: 'Sign in to GitHub', started_at: '2026-11-25T00:00:03Z' },
+    { id: 'p', kind: 'approval', status: 'waiting', tool: 'Bash', title: 'Run `ls`?', started_at: '2026-11-25T00:00:04Z' },
+    { id: 'b', kind: 'tool', status: 'running', title: 'Using `Read` (b.md)', started_at: '2026-11-25T00:00:05Z' },
+  ] };
+  assert.match(scene('Quant', { live: mixed }), /aria-label="2 calls" data-scene-steps=""[^>]*><span>2 calls<\/span>/);
+  const thinking = scene('Quant', { live: { ...live, steps: [{ id: 'k', kind: 'thinking', status: 'running', title: 'Thinking', started_at: '2026-11-25T00:00:00Z' }] } });
+  assert.match(thinking, /aria-label="Details" data-scene-steps=""[^>]*><span>Details<\/span>/, 'no call yet: no "1 call" for Thinking');
 });
 
 test('the bot is the real creature, without its ground shadow, and the paw wears its body colour', () => {

@@ -248,9 +248,13 @@ test('phone sheet: a dialog with a 44 px close, Esc closes and focus returns to 
   assert.equal(sheet.getAttribute('aria-modal'), 'true');
   const close = host.querySelector('[data-work-sheet-close]');
   assert.match(close.className, /w-11 h-11/);
-  // work-tab-labels N2: 44 px tall, at least 44 wide, and a visible "Work" caption like Edit and Browser beside it.
+  // work-tab-labels N2/A1: sized like Edit and Browser (ChatView's headPhone): a stacked 44 x 44 target below 640 px,
+  // their short pill from 640 to 767 px (no bare h-11), and a visible "Work" caption.
   const workBtn = host.querySelector('[data-work-button]');
-  assert.match(workBtn.className, /\bh-11 min-w-11\b/);
+  for (const c of ['max-sm:flex-col', 'max-sm:gap-0.5', 'max-sm:h-11', 'max-sm:min-w-11', 'max-sm:px-1', 'py-1']) assert.ok(workBtn.classList.contains(c), c);
+  assert.ok(!workBtn.classList.contains('h-11') && !workBtn.classList.contains('min-w-11'), 'no 44 px box at 640-767 px');
+  const head = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  assert.match(head, /const headPhone = 'max-sm:flex-col max-sm:gap-0\.5 max-sm:h-11 max-sm:min-w-11 max-sm:px-1';/, 'the neighbours still size this way');
   assert.equal(workBtn.textContent, 'Work', 'the label shows, not only the icon');
   assert.equal(workBtn.getAttribute('aria-label'), 'Work', 'the accessible name is the visible word');
   assert.ok(workBtn.querySelector('[data-head-caption]'), 'the caption uses the header captions hook');
