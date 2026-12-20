@@ -57,7 +57,7 @@ const META_COMPOSIO = 'Reads to learn · sign-in kept by Composio';
 const META_ONLY = 'Reads only · stays in your kwant';
 const TILES = [
   { id: 'google_calendar', group: 'calendar', kind: 'composio_calendar', name: 'Google Calendar', reads: 'Your events and invitations', sends: true, kept: 'composio', route: 'quick', meta: META_SENDS },
-  { id: 'calendar_link', group: 'calendar', kind: 'ics', name: 'Calendar link', reads: 'Events from any calendar’s secret link', sends: false, kept: 'kwant', route: 'link', meta: META_ONLY },
+  { id: 'calendar_link', group: 'calendar', kind: 'ics', name: 'Calendar link', reads: 'Events from any calendar’s private link', sends: false, kept: 'kwant', route: 'link', meta: META_ONLY },
   { id: 'gmail', group: 'email', kind: 'composio_gmail', name: 'Gmail', reads: 'Only bookings, tickets and receipts', sends: true, kept: 'composio', route: 'quick', meta: META_SENDS },
   { id: 'notion', group: 'notes', kind: 'composio_notion', name: 'Notion', reads: 'Only the pages you pick', sends: false, kept: 'composio', route: 'quick', meta: META_COMPOSIO },
   { id: 'notion_token', group: 'notes', kind: 'notion_token', name: 'Notion token', reads: 'Only the pages you pick', sends: false, kept: 'kwant', route: 'token', meta: META_ONLY },
@@ -213,6 +213,8 @@ async function open(cfg, m) {
 }
 
 async function look(cfg, page, name) {
+  // Park the pointer: a click leaves it over the next screen's button, and the shot would show a hover that isn't there.
+  await page.mouse.move(1, 1);
   await page.waitForTimeout(cfg.reduced ? 50 : 700);
   const f = await page.evaluate((phone) => {
     const vis = (e) => {
@@ -276,8 +278,13 @@ async function walk(cfg) {
     const nameBox = page.getByLabel('What should I call you?');
     expect(cfg, (await nameBox.inputValue()) === 'Oleks', 'name is not prefilled from what kwant knows');
     await page.getByLabel('Where’s home?').fill('Ljubljana');
-    await page.getByRole('button', { name: 'Trips' }).click();
-    expect(cfg, (await page.getByRole('button', { name: 'Trips' }).getAttribute('aria-pressed')) === 'true', 'Trips chip is not pressed');
+    const trips = page.getByRole('radio', { name: 'Trips' });
+    await trips.click();
+    expect(cfg, (await trips.getAttribute('aria-checked')) === 'true', 'Trips is not picked');
+    await trips.click();
+    expect(cfg, (await trips.getAttribute('aria-checked')) === 'false', 'tapping the picked focus again does not clear it');
+    await trips.click();
+    expect(cfg, (await page.getByRole('radiogroup', { name: 'What should I get ready first?' }).count()) === 1, 'focus is not a radiogroup');
     await page.getByRole('button', { name: /Change work hours/ }).click();
     await look(cfg, page, '02b-you-work');
     await page.getByRole('button', { name: 'Cancel' }).click();
@@ -313,7 +320,7 @@ async function walk(cfg) {
     for (const t of await page.locator('[data-ob-tile] li').allTextContents()) if (/I only read|never send/i.test(t)) fail(cfg, `banned words on a tile: ${t}`);
     // Calendar link: the calendar page is refused with its reason, a webcal link connects.
     await page.locator('[data-ob-tile="calendar_link"]').getByRole('button', { name: /Add link/ }).click();
-    const link = page.getByLabel('Your calendar’s secret link');
+    const link = page.getByLabel('Your calendar’s private link');
     await link.fill('https://calendar.google.com/calendar/r');
     await link.press('Enter');
     expect(cfg, await page.getByText('That’s the address of the calendar page').isVisible(), 'a calendar page link is not refused with its reason');
@@ -360,6 +367,17 @@ async function walk(cfg) {
 
     // 5 Nudges: saved values, one change, "I prepare, you tap Send" is locked.
     await stepIs(cfg, page, 'How should I nudge you?', '05-nudges');
+    const nudge = await page.evaluate((phone) => {
+      const segs = [...document.querySelectorAll('[aria-labelledby="ob-where"] button')];
+      const skip = document.querySelector('[data-ob-quiet]');
+      return {
+        clipped: segs.filter((b) => b.scrollWidth > b.clientWidth + 1 || (phone && b.getBoundingClientRect().height < 44)).map((b) => b.textContent),
+        inside: segs.every((b) => b.getBoundingClientRect().right <= b.parentElement.getBoundingClientRect().right - 2),
+        skipBg: skip ? getComputedStyle(skip).backgroundColor : 'none',
+      };
+    }, cfg.width < 800);
+    expect(cfg, nudge.clipped.length === 0 && nudge.inside, `Where should nudges go? segments don't fit: ${JSON.stringify(nudge)}`);
+    expect(cfg, /rgba\(0, 0, 0, 0\)|transparent|none/.test(nudge.skipBg), `Skip is filled at rest on Nudges: ${nudge.skipBg}`);
     expect(cfg, m.skipped.includes('apps') && m.skipped_tiles.includes('google_calendar') && m.skipped_tiles.includes('notion') && !m.skipped_tiles.includes('gmail'), `Skip for now kept ${JSON.stringify({ skipped: m.skipped, tiles: m.skipped_tiles })}`);
     expect(cfg, await page.getByText('I prepare, you tap Send').isVisible(), 'no "I prepare, you tap Send"');
     await page.getByRole('button', { name: 'More nudges' }).click();
@@ -396,7 +414,7 @@ async function resume(cfg) {
     expect(cfg, (await page.locator('[data-ob-tile="gmail"]').count()) === 0, 'cloud_off still lists Gmail quick connect');
     expect(cfg, await page.getByText('On kwant Cloud, Google connects by its private link for now.').isVisible(), 'no cloud line');
     // Finish later goes back to Today with the chip; × hides it, and it stays hidden after a reload.
-    await page.getByRole('button', { name: cfg.width < 800 ? 'Close, finish later' : 'Finish later' }).click();
+    await page.getByRole('button', { name: 'Finish later' }).click();
     await chip.waitFor({ timeout: 3000 });
     await chip.getByRole('button', { name: 'Hide until I open Settings › Life' }).click();
     expect(cfg, (await chip.count()) === 0, 'the resume chip did not hide');
