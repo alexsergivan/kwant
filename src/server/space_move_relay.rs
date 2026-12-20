@@ -1503,6 +1503,31 @@ mod tests {
             Some(("https://home-mini.tail1234.ts.net:8799".into(), "kl1.abc_DEF-1".into()))
         );
         assert_eq!(parse_link("link: HTTPS://Box.example:8799/#kwnt_token=kl1.q", None), Some(("https://box.example:8799".into(), "kl1.q".into())));
+        // Both lines `kwnt serve` prints at start-up (serve.rs), pasted as they are: the listening
+        // address comes first and carries no code, so the sign-in link is the one with the code.
+        assert_eq!(
+            parse_link(
+                "⚡ kwant: your team of super-intelligent bots, listening at http://0.0.0.0:8799\n🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): http://192.168.1.20:8799/#kwnt_token=kl1.abc",
+                None
+            ),
+            Some(("http://192.168.1.20:8799".into(), "kl1.abc".into()))
+        );
+        // The dialog's one-line field drops the line break (Chrome), so the two lines arrive joined.
+        assert_eq!(
+            parse_link(
+                "⚡ kwant: your team of super-intelligent bots, listening at http://0.0.0.0:8799🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): http://192.168.1.20:8799/#kwnt_token=kl1.abc",
+                None
+            ),
+            Some(("http://192.168.1.20:8799".into(), "kl1.abc".into()))
+        );
+        assert_eq!(
+            parse_link(
+                "⚡ kwant: your team of super-intelligent bots, listening at https://box.example (and http://0.0.0.0:8799 on this machine)\n🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): https://box.example/#kwnt_token=kl1.d",
+                None
+            ),
+            Some(("https://box.example".into(), "kl1.d".into()))
+        );
+        assert_eq!(parse_link("listening at http://0.0.0.0:8799 and https://box.example/#other=1", None), None);
         assert_eq!(parse_link("see ftp://x/#kwnt_token=kl1.a", None), None);
     }
 
