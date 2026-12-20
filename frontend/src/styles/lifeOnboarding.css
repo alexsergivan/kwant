@@ -1,0 +1,125 @@
+/* kwant Life "Get to know you" (G1j): the host's moments, ported from Lumi's moments-hooks.css (design/moments/,
+   Dec 20 2026) with kw-ob- class names. Steps 0-4 only: m-found, m-calm and the scan belong to step 6 (Iris, G1k).
+   Only transform and opacity move. ModernAvatar draws the frames with `frames` (no idle clock), and the app's own
+   reduced-motion rules (modern.css) keep them hidden, so under reduce the host shows its still rest face.
+   Every m-* class also sits on the host wrapper as data-moment, for the browser check. */
+
+.kw-ob-buddy .kw-life { display: inline; opacity: 0; }
+.kw-ob-buddy .kw-avatar-body { transform-box: view-box; }
+
+/* m-wave: Hello step opens (once a session). 760 ms, plays once, then the rest face.
+   0 perk + hop | 120 perk | 240 happy, antenna waves | 360 happy + hop, antenna back | 480 happy | 600 blink | 720 rest */
+.kw-ob-buddy.m-wave .kw-avatar-body { animation: kw-m-wave-hop 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-life-perk { animation: kw-m-wave-perk 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-life-happy { animation: kw-m-wave-happy 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-life-closed { animation: kw-m-wave-blink 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-face-eyes { animation: kw-m-wave-eyes 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-face-mouth { animation: kw-m-wave-mouth 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-life-twitch { animation: kw-m-wave-tw 760ms step-end both; }
+.kw-ob-buddy.m-wave .kw-tw-hide { animation: kw-m-wave-twhide 760ms step-end both; }
+@keyframes kw-m-wave-hop { 0% { transform: translateY(-1px); } 15.789% { transform: none; } 47.368% { transform: translateY(-1px); } 63.158%, 100% { transform: none; } }
+@keyframes kw-m-wave-perk { 0% { opacity: 1; } 31.579%, 100% { opacity: 0; } }
+@keyframes kw-m-wave-happy { 0% { opacity: 0; } 31.579% { opacity: 1; } 78.947%, 100% { opacity: 0; } }
+@keyframes kw-m-wave-blink { 0% { opacity: 0; } 78.947% { opacity: 1; } 94.737%, 100% { opacity: 0; } }
+@keyframes kw-m-wave-eyes { 0% { opacity: 0; } 94.737%, 100% { opacity: 1; } }
+@keyframes kw-m-wave-mouth { 0% { opacity: 0; } 78.947%, 100% { opacity: 1; } }
+@keyframes kw-m-wave-tw { 0% { opacity: 0; } 31.579% { opacity: 1; } 47.368%, 100% { opacity: 0; } }
+@keyframes kw-m-wave-twhide { 0% { opacity: 1; } 31.579% { opacity: 0; } 47.368%, 100% { opacity: 1; } }
+
+/* m-listen: a field on You or Your people has focus (on focus, off on blur). Perk 160 ms once, then the eyes rest on
+   the field (glanceR), with a 120 ms blink every 5 s while it stays on. Nothing reacts per keystroke.
+   A field left with a value (or a chip picked): swap to m-happy without a .kw-ob-say for 600 ms. */
+.kw-ob-buddy.m-listen .kw-life-perk { animation: kw-m-once 160ms step-end both; }
+.kw-ob-buddy.m-listen .kw-face-mouth { animation: kw-m-after 160ms step-end both; }
+.kw-ob-buddy.m-listen .kw-face-eyes { opacity: 0; }
+.kw-ob-buddy.m-listen .kw-life-glanceR { animation: kw-m-look 5000ms step-end 160ms infinite; }
+.kw-ob-buddy.m-listen .kw-life-closed { animation: kw-m-blink 5000ms step-end 160ms infinite; }
+@keyframes kw-m-once { 0% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes kw-m-after { 0% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes kw-m-look { 0% { opacity: 1; } 97.6% { opacity: 0; } }
+@keyframes kw-m-blink { 0% { opacity: 0; } 97.6% { opacity: 1; } }
+
+/* m-think: a sign-in is open in another tab, or step 6 is reading. Mood "thinking": eyes up, flat mouth, the 3-dot
+   badge (shipped kw-mood-dot, 1.2 s). It breathes (up one cell for 120 ms every 2.4 s) and blinks every 4.8 s.
+   Loops only while the class is on; drop it when the tile turns connected, failed, or "Still waiting" (2 min). */
+.kw-ob-buddy.m-think .kw-avatar-body { animation: kw-m-breath 2400ms step-end infinite; }
+.kw-ob-buddy.m-think .kw-life-closed { animation: kw-m-blink2 4800ms step-end infinite; }
+.kw-ob-buddy.m-think .kw-face-eyes { animation: kw-m-blink2-rest 4800ms step-end infinite; }
+.kw-ob-buddy.m-think .kw-mood-dot { animation: kw-m-dot 1200ms ease-in-out infinite; }
+.kw-ob-buddy.m-think .kw-mood-dot-1 { animation-delay: 200ms; }
+.kw-ob-buddy.m-think .kw-mood-dot-2 { animation-delay: 400ms; }
+@keyframes kw-m-breath { 0% { transform: none; } 95% { transform: translateY(-1px); } 100% { transform: none; } }
+@keyframes kw-m-blink2 { 0% { opacity: 0; } 97.5% { opacity: 1; } }
+@keyframes kw-m-blink2-rest { 0% { opacity: 1; } 97.5% { opacity: 0; } }
+@keyframes kw-m-dot { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+/* m-happy: an app connects and its first read returns (and, without a .kw-ob-say, a field filled on You or Your people).
+   3000 ms, once: 0 perk | 60 happy + hop | 180 happy held, the .kw-ob-say pops | 3000 rest face (the words stay). No badge. */
+.kw-ob-buddy.m-happy .kw-avatar-body { animation: kw-m-happy-hop 3000ms step-end both; }
+.kw-ob-buddy.m-happy .kw-life-perk { animation: kw-m-happy-perk 3000ms step-end both; }
+.kw-ob-buddy.m-happy .kw-life-happy { animation: kw-m-happy-face 3000ms step-end both; }
+.kw-ob-buddy.m-happy :is(.kw-face-eyes, .kw-face-mouth) { animation: kw-m-after 3000ms step-end both; }
+@keyframes kw-m-happy-hop { 0% { transform: none; } 2% { transform: translateY(-1px); } 6%, 100% { transform: none; } }
+@keyframes kw-m-happy-perk { 0% { opacity: 1; } 2%, 100% { opacity: 0; } }
+@keyframes kw-m-happy-face { 0% { opacity: 0; } 2% { opacity: 1; } 100% { opacity: 0; } }
+
+/* .kw-ob-say: kwant's speech bubble. Pops from its tail (bottom left): opacity 0 to 1, rise 4 px, scale .96 to 1, 180 ms,
+   pop easing. It waits for the host: after the second hop on Hello, after the happy hop on a connect or a find. */
+.kw-ob-say { transform-origin: 0 100%; animation: kw-m-say 180ms var(--kw-ease-pop) var(--kw-say-delay, 0ms) both; }
+.kw-ob-talk.center .kw-ob-say { transform-origin: 50% 0; }
+.kw-ob-buddy.m-wave ~ .kw-ob-say { --kw-say-delay: 480ms; }
+.kw-ob-buddy.m-happy ~ .kw-ob-say { --kw-say-delay: 180ms; }
+@keyframes kw-m-say { from { opacity: 0; transform: translateY(4px) scale(0.96); } to { opacity: 1; transform: none; } }
+
+/* .kw-ob-app.flip: a tile connects (split-flap on the horizontal axis). JS: add .flip-out (120 ms, in-out: Connecting
+   turns away to edge-on); on its animationend render the connected tile with .flip (120 ms, pop: turns in from the
+   other edge and settles). Then "Connected" pops (160 ms at 120) and what kwant saw rises in (160 ms at 200). Once.
+   Error, needs a key and the calendar link never flip. */
+.kw-ob-app.flip-out { animation: kw-m-flipout 120ms var(--kw-ease-in-out) both; }
+.kw-ob-app.flip { animation: kw-m-flipin 120ms var(--kw-ease-pop) both; }
+.kw-ob-app.flip .kw-ob-stat { animation: kw-m-pop 160ms var(--kw-ease-pop) 120ms both; }
+.kw-ob-app.flip .kw-ob-saw { animation: kw-m-rise 160ms var(--kw-ease-out) 200ms both; }
+@keyframes kw-m-flipout { from { transform: perspective(800px) rotateX(0deg); } to { transform: perspective(800px) rotateX(90deg); } }
+@keyframes kw-m-flipin { from { transform: perspective(800px) rotateX(-90deg); } to { transform: perspective(800px) rotateX(0deg); } }
+@keyframes kw-m-pop { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: none; } }
+@keyframes kw-m-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* .kw-ob-bub.pop: a person joins (step 3). The face pops from .6 (180 ms, pop), name and note fade in 120 ms at 80 ms.
+   Contacts arrive as one group: all of that group's bubbles pop together, never a stagger. Once.
+   .kw-ob-bub.pop-out: removing a person, the same pop reversed in 140 ms; remove the node on animationend. */
+.kw-ob-bub.pop .kw-ob-face { animation: kw-m-bub 180ms var(--kw-ease-pop) both; }
+.kw-ob-bub.pop :is(b, small) { animation: kw-m-fade 120ms var(--kw-ease-out) 80ms both; }
+.kw-ob-bub.pop-out { animation: kw-m-bub 140ms var(--kw-ease-in-out) reverse both; }
+@keyframes kw-m-bub { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: none; } }
+@keyframes kw-m-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---------- reduced motion ----------
+   Lumi's still frames are "happy face, still" for m-wave/m-happy. In the app the life frames are display:none under
+   reduce (modern.css, both the OS setting and data-motion), so here the host keeps the rest face for every moment:
+   nothing moves, and the face is never blank. The bubble shows at once; a tile swaps in with an 80 ms fade. */
+@media (prefers-reduced-motion: reduce) {
+  .kw-ob-buddy[class*="m-"] *, .kw-ob-say, .kw-ob-app.flip-out, .kw-ob-app.flip *, .kw-ob-bub.pop *, .kw-ob-bub.pop-out { animation: none !important; transition: none !important; }
+  .kw-ob-buddy[class*="m-"] .kw-life { opacity: 0; }
+  .kw-ob-buddy[class*="m-"] :is(.kw-face-eyes, .kw-face-mouth, .kw-tw-hide) { opacity: 1; }
+  .kw-ob-buddy.m-think .kw-mood-dot { opacity: 0.8; }
+  .kw-ob-app.flip { animation: kw-m-fade 80ms linear both !important; }
+}
+:root[data-motion='reduce'] :is(.kw-ob-buddy[class*="m-"] *, .kw-ob-say, .kw-ob-app.flip-out, .kw-ob-app.flip *, .kw-ob-bub.pop *, .kw-ob-bub.pop-out) { animation: none !important; transition: none !important; }
+:root[data-motion='reduce'] .kw-ob-buddy[class*="m-"] .kw-life { opacity: 0; }
+:root[data-motion='reduce'] .kw-ob-buddy[class*="m-"] :is(.kw-face-eyes, .kw-face-mouth, .kw-tw-hide) { opacity: 1; }
+:root[data-motion='reduce'] .kw-ob-buddy.m-think .kw-mood-dot { opacity: 0.8; }
+:root[data-motion='reduce'] .kw-ob-app.flip { animation: kw-m-fade 80ms linear both !important; }
+
+/* ---------- layout bits Tailwind can't say ---------- */
+/* The talk bubble: radius 18 18 18 6, the tail corner toward the host (design.md "Shell"). */
+.kw-ob-bubble { border-radius: 18px 18px 18px 6px; }
+.kw-ob-talk.center .kw-ob-bubble { border-radius: 18px; }
+/* The six-segment progress (aria-hidden; "n of 6" is the words). */
+.kw-ob-seg { transition: background-color 160ms var(--kw-ease-out); }
+@media (prefers-reduced-motion: reduce) { .kw-ob-seg { transition: none; } }
+:root[data-motion='reduce'] .kw-ob-seg { transition: none; }
+/* The connecting spinner (a ring with an accent top); still under reduced motion, where the words carry it. */
+.kw-ob-spin { width: 16px; height: 16px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--kw-hairline-strong); border-top: 2px solid var(--kw-accent); animation: kw-ob-spin 900ms linear infinite; }
+@keyframes kw-ob-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .kw-ob-spin { animation: none; } }
+:root[data-motion='reduce'] .kw-ob-spin { animation: none; }

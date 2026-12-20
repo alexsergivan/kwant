@@ -104,6 +104,11 @@ const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
 // Work tab (Mira's work-transparency/design.md, Trust): a solid tick is kwant's own check, so kwant is the one who checked.
 const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 
+// kwant Life Get to know you (G1j; Mira's autonomy/kwant-life/onboarding/design/design.md, Steps and copy, Key sheet,
+// Notion picker, Accessibility): kwant introduces itself on Hello and is the place things are kept, and the talk bubble's
+// group is "kwant says". Ruled as these phrases, nothing wider.
+const RULED_ONBOARD = /\bHi, I’m kwant\b|\b[Ss]tays? in your kwant\b|\b[Kk]ept in your kwant’s vault\b|\bPick the pages kwant may read\b|^kwant says$|\bOn kwant Cloud\b/g;
+
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
@@ -115,7 +120,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_ONBOARD, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
