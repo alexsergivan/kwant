@@ -113,9 +113,10 @@ impl Kind {
         self.as_str().starts_with("composio_")
     }
 
-    /// Whether `POST /api/life/sources` adds this kind yet. Each new kind's own slice (People,
-    /// the Composio reads, the Notion token) turns it on with its add path; until then the
-    /// route answers `bad_kind`, as for any kind it doesn't know.
+    /// Whether `POST /api/life/sources` adds this kind yet. Each new kind's own slice (the
+    /// Composio reads, the Notion token) turns it on with its add path; until then the route
+    /// answers `bad_kind`, as for any kind it doesn't know. People is never added there: the
+    /// first `POST /api/life/people` makes it (G1d).
     pub fn addable(self) -> bool {
         matches!(self, Kind::Ics | Kind::Vcard | Kind::Mailbox | Kind::Letters)
     }
@@ -451,32 +452,53 @@ pub fn ics_signal(e: &crate::life::ics::Event, source_id: &str, observed: DateTi
     })
 }
 
+/// One person's birthday, from a contacts file or the People list.
+pub struct Birthday<'a> {
+    /// Already clipped, never empty.
+    pub name: &'a str,
+    /// The person's stable key at the source (`<uid>`, `name:<name>`, `people:<id>`); the
+    /// signal's strong key is `<key>#<year>`.
+    pub key: &'a str,
+    pub bday: crate::life::vcard::Bday,
+    /// What the birthday fact quotes (the `BDAY` line, or what the person typed).
+    pub quote: String,
+    pub source_label: &'a str,
+    pub parsed_by: &'a str,
+}
+
+/// The birthday as a signal when its next date (on or after `today`) falls inside the window.
+pub fn birthday_signal(b: Birthday<'_>, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Option<NewSignal> {
+    let next = b.bday.next_on_or_after(today)?;
+    if (next - today).num_days() > WINDOW_AHEAD_DAYS {
+        return None;
+    }
+    let starts_at = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n))?;
+    let key = format!("{}#{}", b.key, next.year());
+    let name = b.name.to_string();
+    let mut fields = BTreeMap::new();
+    fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
+    fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), b.quote, false));
+    Some(NewSignal {
+        source_id: source_id.into(),
+        source_ref: key.clone(),
+        kind: SignalKind::Birthday,
+        strong_key: Some(key),
+        fields,
+        source_label: b.source_label.into(),
+        parsed_by: b.parsed_by.into(),
+        observed_at: observed,
+        moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
+    })
+}
+
 /// The birthdays in a contacts file that fall inside the window, as signals.
 pub fn vcard_signals(text: &str, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Vec<NewSignal> {
     let mut out = Vec::new();
     for c in crate::life::vcard::parse(text).cards {
         let (Some(name), Some(bday), Some(line)) = (c.name.as_deref().map(|n| clip(n, 120)).filter(|n| !n.is_empty()), c.bday, c.bday_line.clone()) else { continue };
-        let Some(next) = bday.next_on_or_after(today) else { continue };
-        if (next - today).num_days() > WINDOW_AHEAD_DAYS {
-            continue;
-        }
-        let Some(starts_at) = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n)) else { continue };
         let key = c.uid.clone().unwrap_or_else(|| format!("name:{}", crate::life::moments::normalize(&name)));
-        let key = format!("{key}#{}", next.year());
-        let mut fields = BTreeMap::new();
-        fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
-        fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), line, false));
-        out.push(NewSignal {
-            source_id: source_id.into(),
-            source_ref: key.clone(),
-            kind: SignalKind::Birthday,
-            strong_key: Some(key),
-            fields,
-            source_label: "your contacts".into(),
-            parsed_by: "vcard".into(),
-            observed_at: observed,
-            moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
-        });
+        let b = Birthday { name: &name, key: &key, bday, quote: line, source_label: "your contacts", parsed_by: "vcard" };
+        out.extend(birthday_signal(b, source_id, today, tz, observed));
     }
     out
 }
@@ -665,6 +687,13 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
         },
         "mailbox" => sync_mailbox(state, &space, row).await,
         "letters" => ingest_letters(state, &space, row).await.map(|n| (n, None)).map_err(|_| "kwant couldn't read your letters.".to_string()),
+        "people" => match crate::life::people::sync_people(state, &space, row).await {
+            Ok((n, new_etag)) => {
+                etag = new_etag;
+                Ok((n, None))
+            }
+            Err(_) => Err("kwant couldn't read your people.".to_string()),
+        },
         _ => Ok((0, None)),
     };
     let synced = match result {

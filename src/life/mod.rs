@@ -14,6 +14,7 @@ pub mod event_ics;
 pub mod geo;
 pub mod ics;
 pub mod moments;
+pub mod people;
 pub mod nudge;
 pub mod playbook;
 pub mod runner;

@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/spaces/:id/life", get(get_settings).put(put_settings))
         .route("/api/spaces/:id/life/data", delete(forget))
         .merge(super::today_routes::router())
+        .merge(super::people_routes::router())
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {

@@ -450,7 +450,10 @@ async fn old_binary_ignores_new_kinds() {
     }
 
     let due = e.state.db.life_sources_due(now() + chrono::Duration::days(1), 100).await.unwrap();
-    assert_eq!(due.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), vec!["ics"], "only a kind kwant reads is ever due");
+    let mut kinds = due.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>();
+    kinds.sort_unstable();
+    // People is read since G1d (no network: its sync reads the People list)
+    assert_eq!(kinds, vec!["ics", "people"], "only a kind kwant reads is ever due");
 
     for row in rows.iter().filter(|r| r.kind != "ics") {
         let synced = sources::sync(&e.state, row).await;

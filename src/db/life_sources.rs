@@ -125,7 +125,7 @@ impl Database {
         Ok(sqlx::query_as::<_, LifeSourceRow>(
             "SELECT s.id, s.space_id, s.kind, s.label, s.config, s.enabled, s.etag, s.last_sync_at, s.last_status, s.last_error, s.created_at \
              FROM life_sources s JOIN life_spaces l ON l.space_id = s.space_id AND l.on_ = 1 \
-             WHERE s.enabled = 1 AND s.kind IN ('ics', 'vcard', 'mailbox', 'letters') \
+             WHERE s.enabled = 1 AND s.kind IN ('ics', 'vcard', 'mailbox', 'letters', 'people') \
                AND (s.last_sync_at IS NULL OR s.last_sync_at < ?) \
              ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?",
         )

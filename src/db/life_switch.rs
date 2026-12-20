@@ -80,6 +80,8 @@ pub struct Forgot {
     pub receipts: u64,
     pub kind_prefs: u64,
     pub nudges: u64,
+    /// The People list (G1d).
+    pub people: u64,
     pub secrets: u64,
 }
 
@@ -207,6 +209,8 @@ impl Database {
             ("life_facts", Some(&mut forgot.facts)),
             ("life_signals", Some(&mut forgot.signals)),
             ("life_moments", Some(&mut forgot.moments)),
+            // G1d's People list, whose imported rows name a source
+            ("life_people", Some(&mut forgot.people)),
             ("life_sources", Some(&mut forgot.sources)),
             ("life_kind_prefs", Some(&mut forgot.kind_prefs)),
             ("life_spaces", None),

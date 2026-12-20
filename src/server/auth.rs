@@ -1122,6 +1122,12 @@ mod tests {
         assert!(person_only(&put, "/api/spaces/spc_a/life"));
         assert!(person_only(&del, "/api/spaces/spc_a/life/data"));
         assert!(person_only(&get, "/api/life/today"));
+        // G1d: the People list and its .vcf import
+        assert!(person_only(&get, "/api/life/people"));
+        assert!(person_only(&post, "/api/life/people"));
+        assert!(person_only(&Method::PATCH, "/api/life/people/lpp_a"));
+        assert!(person_only(&del, "/api/life/people/lpp_a"));
+        assert!(person_only(&post, "/api/life/people/import"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
