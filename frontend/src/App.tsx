@@ -130,7 +130,7 @@ import { browserTabDoc, createTabSignal } from './tabSignal';
 import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
-import { openSearchPick, readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
+import { openSearchPick, readRecentChats, rememberChat, searchPages, shownChat, type PlaceTarget } from './searchPlaces';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
@@ -6691,6 +6691,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             teams={teams}
             pages={searchPages({ missionBoard, devDesk: devOn, ideaJar: true, pocketApps: true, parallel: true, plugins: true, life: lifeOn })}
             recent={readRecentChats(space.id)}
+            openChat={shownChat({ page, settingsOpen: !!spaceSettingsTab, threadOpen: !!openThreadId, phoneList: isPhone && phoneView !== 'chat', selectedId, isChannel, teamId: selectedTeamId })}
             onOpenPlace={(place: PlaceTarget) => openSearchPick({ place }, searchPickTo)}
             onJump={(hit) => openSearchPick({ hit }, searchPickTo)}
             onOpenNote={(kwantId, noteId) => {
