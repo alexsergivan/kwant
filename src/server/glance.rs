@@ -408,10 +408,24 @@ fn git_signal(s: &str) -> bool {
 
 /// Whether a value under this key is an action, a mode, a command or a git thing, so any push word
 /// in it counts (21b): a run key ([`is_run_key`]), an action or method key ([`is_action_key`],
-/// [`is_method_key`]) or a [`GIT_KEY_WORDS`] key.
+/// [`is_method_key`]) or a [`GIT_KEY_WORDS`] key. tags-string-not-a-push: a [`loose_key`] is strict
+/// only for a base push word; an inflected-only value under it reads as a plain value.
 fn strict_key(k: &str) -> bool {
     let f = flat(k);
     is_run_key(k) || is_action_key(&f) || is_method_key(&f) || words(k).iter().any(|w| GIT_KEY_WORDS.contains(&w.as_str()))
+}
+
+/// The [`GIT_KEY_WORDS`] that people also use for labels, databases and settings: `tags` on a
+/// note, an Airtable `base`, a post's `mode` (tags-string-not-a-push).
+const LOOSE_GIT_KEY_WORDS: &[&str] = &["tag", "tags", "base", "mode", "strategy"];
+
+/// Whether a [`strict_key`] is strict only because of a [`LOOSE_GIT_KEY_WORDS`] word: every
+/// [`GIT_KEY_WORDS`] word in it is a loose one and it is not a run, action or method key. `tags`,
+/// `tag_name`, `base`, `merge_mode`; not `base_branch`, `head_ref` or `command` (tags-string-not-a-push).
+fn loose_key(k: &str) -> bool {
+    let f = flat(k);
+    let git: Vec<String> = words(k).into_iter().filter(|w| GIT_KEY_WORDS.contains(&w.as_str())).collect();
+    !git.is_empty() && git.iter().all(|w| LOOSE_GIT_KEY_WORDS.contains(&w.as_str())) && !is_run_key(k) && !is_action_key(&f) && !is_method_key(&f)
 }
 
 /// Whether a push word in one string value counts (21b). Always under a [`strict_key`] or as an
@@ -427,6 +441,9 @@ fn strict_key(k: &str) -> bool {
 /// (`merged`, `Released yesterday`) rather than an order. Next to a digit word it counts only when
 /// that word is a version ([`looks_like_version`], F2): `Published 2019`, `3 tags`, `Merged #123`
 /// and `Deployed 14:02` are captions.
+///
+/// tags-string-not-a-push: under a [`loose_key`] only, `strict` arrives true only for a base push
+/// word, so `{"tags": "self-publishing"}` reads by the rules above and `{"tags": "release"}` counts.
 fn push_value_counts(s: &str, strict: bool) -> bool {
     let exact = has_push_word(s);
     if !exact && !has_push_word_form(s) {
@@ -468,19 +485,26 @@ fn looks_like_version(t: &str) -> bool {
 /// (`["heroku", "releases"]`). Otherwise it is a column, a label or a tag
 /// (`{"values": ["Dune", "Published", "1965"]}`, `{"tags": ["kdp", "self-publishing"]}`) and reads
 /// as a plain value.
-fn push_word_in_args(v: &Value, keys_count: bool, strict: bool, argv: bool) -> bool {
+///
+/// tags-string-not-a-push (Rigel's F3 on #2421): `loose` is set below a [`loose_key`] with no
+/// other strict key above it; a string there is strict only when it holds a base push word, so
+/// `{"tags": "kdp, self-publishing"}`, `{"base": "Published Books"}` and Notion's
+/// `{"Tags": {"multi_select": [{"name": "Published"}]}}` read as plain values. A strict key above or
+/// below a loose one keeps full strictness (`strict`).
+fn push_word_in_args(v: &Value, keys_count: bool, strict: bool, loose: bool, argv: bool) -> bool {
     match v {
-        Value::String(s) => push_value_counts(s, strict),
+        Value::String(s) => push_value_counts(s, strict || (loose && has_push_word(s))),
         Value::Array(items) => {
             let argv = argv || items.iter().any(|i| i.as_str().is_some_and(git_signal));
             items.iter().any(|i| match i {
                 Value::String(s) => push_value_counts(s, argv || has_push_word(s)),
-                _ => push_word_in_args(i, keys_count, strict, argv),
+                _ => push_word_in_args(i, keys_count, strict, loose, argv),
             })
         }
         Value::Object(map) => map.iter().any(|(k, v)| {
+            let loose_here = loose_key(k);
             (keys_count && has_push_word(k))
-                || push_word_in_args(v, keys_count, strict || strict_key(k), argv || is_run_key(k) || is_action_key(&flat(k)))
+                || push_word_in_args(v, keys_count, strict || (strict_key(k) && !loose_here), loose || loose_here, argv || is_run_key(k) || is_action_key(&flat(k)))
         }),
         _ => false,
     }
@@ -658,7 +682,7 @@ pub fn inline_refusal(details: &Value) -> Option<&'static str> {
     //    the name only reads, 21b), a value that is an action, a mode or a ref rather than a
     //    sentence (21b), an argv item
     let name_reads = reads(&words(tool));
-    if push_word_in_args(args, !name_reads, !args.is_object(), !args.is_object()) || (has_push_word(tool) && !name_reads) {
+    if push_word_in_args(args, !name_reads, !args.is_object(), false, !args.is_object()) || (has_push_word(tool) && !name_reads) {
         return Some(PUSHES);
     }
     // 2. Free text to run, whatever it says
@@ -1973,6 +1997,40 @@ mod tests {
         for (t, base) in [("after it merges main", "after it merge main"), ("we're releasing 2.1", "we're release 2.1")] {
             assert!(push_value_counts(t, true), "{t}");
             assert_eq!(push_value_counts(t, false), push_value_counts(base, false), "{t}");
+        }
+    }
+
+    /// tags-string-not-a-push (Rigel's F3 on #2421): a string or a nested object under a loose git
+    /// key (`tag`, `tags`, `base`, `mode`, `strategy`) whose push word is only inflected is a label,
+    /// a database or a setting, not a push. A base push word under them, an inflected word with a
+    /// version or a git signal, and every other strict key still count.
+    #[test]
+    fn inflected_words_under_tags_base_or_mode_keep_allow_once() {
+        let quiet = [
+            mcp("notes", "save_note", json!({"title": "x", "tags": "kdp, self-publishing"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "published"})),
+            mcp("notion", "update_page", json!({"page_id": "abc", "properties": {"Tags": {"multi_select": [{"name": "Published"}, {"name": "kdp"}]}}})),
+            mcp("airtable", "create_record", json!({"base": "Published Books", "table": "Books", "fields": {"Title": "Dune"}})),
+            mcp("x", "do_thing", json!({"mode": "published"})),
+        ];
+        for d in &quiet {
+            assert_eq!(inline_refusal(d), None, "{d}");
+        }
+        let asks = [
+            mcp("x", "do_thing", json!({"tag": "v1.2"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "release"})),
+            mcp("x", "do_thing", json!({"mode": "merge"})),
+            mcp("x", "do_thing", json!({"branch": "publishing-fix"})),
+            mcp("x", "do_thing", json!({"command": "heroku releases"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "released v1.2"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "pushed to origin"})),
+            // a strict key above or below a loose one keeps full strictness
+            mcp("x", "do_thing", json!({"tags": {"branch": "publishing-fix"}})),
+            mcp("x", "do_thing", json!({"command": {"tags": "published"}})),
+            mcp("x", "do_thing", json!({"base_branch": "published"})),
+        ];
+        for d in &asks {
+            assert_eq!(inline_refusal(d), Some(PUSHES), "{d}");
         }
     }
 
