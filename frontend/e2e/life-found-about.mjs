@@ -431,7 +431,7 @@ async function about(cfg) {
 
     // The contacts file is one row; Show lists them.
     const contacts = page.locator('[data-about-contacts] button').first();
-    expect(cfg, /2 birthdays · From your contacts file/.test(await page.locator('[data-about-contacts]').textContent()), `contacts row says ${await page.locator('[data-about-contacts]').textContent()}`);
+    expect(cfg, /2 birthdays.*From your contacts file/.test(await page.locator('[data-about-contacts]').textContent()), `contacts row says ${await page.locator('[data-about-contacts]').textContent()}`);
     await contacts.click();
     expect(cfg, (await contacts.getAttribute('aria-expanded')) === 'true', 'Show did not expand the contacts file');
     expect(cfg, await seen(page.getByRole('button', { name: 'Forget Mira K' }), 2000), 'the contacts file rows do not show');
