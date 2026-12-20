@@ -358,7 +358,9 @@ async function walk(cfg) {
     let popup = page.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
     await sheet.getByRole('button', { name: 'Save key and connect Gmail' }).click();
     await (await popup)?.close();
-    expect(cfg, await sheet.getByText('Life uses its own Composio project').isVisible(), 'the bots’ project key is not refused with Ada’s line');
+    // The refusal comes after the key check answers; the popup opens before it, so wait for the line (CI is slower).
+    const refused = sheet.getByText('That key is your bots’ project. Life uses its own Composio project, so your bots can’t reach these apps.');
+    expect(cfg, await refused.waitFor({ timeout: 3000 }).then(() => true, () => false), 'the bots’ project key is not refused with Ada’s line');
     await keyBox.fill('ak_life_project');
     popup = page.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
     await sheet.getByRole('button', { name: 'Save key and connect Gmail' }).click();
