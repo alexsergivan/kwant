@@ -1109,6 +1109,53 @@ async fn navigate_rewrites_loopback_to_kwnts_own_address_when_the_browser_is_els
     }
 }
 
+/// browser-localhost-site-rules: the site rules read the rewritten address by the host the bot
+/// typed. A bot kept to `localhost` opens its own app (red before the fix: "172.18.0.3 isn't on
+/// this bot's allowed sites"), a `localhost` block entry refuses it again naming `localhost`
+/// before anything is sent, and an allow-list without `localhost` still refuses it.
+#[tokio::test]
+async fn site_rules_know_the_rewritten_workspace_address_as_localhost() {
+    use kwnt::sandbox::site_guard::{SiteRules, ALLOWED, BLOCKED};
+    let sites = |allowed: &[&str], blocked: &[&str]| SiteRules {
+        allowed: allowed.iter().map(|s| s.to_string()).collect(),
+        blocked: blocked.iter().map(|s| s.to_string()).collect(),
+        block_private: false,
+    };
+    let (ctrl, log) = recording_browser(json!(null)).await;
+    ctrl.set_browser_elsewhere(true);
+    ctrl.set_own_address_for_test("172.18.0.3".parse().unwrap());
+    let sent = |log: &[(String, Value)]| log.iter().filter(|(m, _)| m == "Page.navigate").map(|(_, p)| p["url"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+
+    ctrl.site_guard.set_rules_for_test(sites(&["localhost"], &[]));
+    let nav = ctrl.navigate("http://localhost:3000/").await.unwrap_or_else(|e| panic!("allowed localhost: {e}"));
+    assert_eq!(nav.url, "http://172.18.0.3:3000/");
+    assert_eq!(sent(&log.lock().await), ["http://172.18.0.3:3000/"]);
+
+    log.lock().await.clear();
+    ctrl.site_guard.set_rules_for_test(sites(&[], &["localhost"]));
+    match ctrl.navigate("http://localhost:3000/").await {
+        Err(BrowserError::SiteRule(no)) => {
+            assert_eq!((no.rule, no.entry.as_deref()), (BLOCKED, Some("localhost")));
+            assert!(no.message.contains("localhost (172.18.0.3)"), "{}", no.message);
+        }
+        other => panic!("blocked localhost should refuse: {other:?}"),
+    }
+    assert!(sent(&log.lock().await).is_empty(), "nothing was opened");
+
+    ctrl.site_guard.set_rules_for_test(sites(&["example.com"], &[]));
+    match ctrl.navigate("http://localhost:3000/").await {
+        Err(BrowserError::SiteRule(no)) => assert_eq!(no.rule, ALLOWED),
+        other => panic!("an allow-list without localhost should refuse: {other:?}"),
+    }
+    // Typing the own address itself isn't a rewrite: no alias, so `localhost` doesn't cover it
+    ctrl.site_guard.set_rules_for_test(sites(&["localhost"], &[]));
+    match ctrl.navigate("http://172.18.0.3:3000/").await {
+        Err(BrowserError::SiteRule(no)) => assert_eq!(no.rule, ALLOWED),
+        other => panic!("the own address typed directly isn't localhost: {other:?}"),
+    }
+    assert!(sent(&log.lock().await).is_empty(), "nothing was opened");
+}
+
 /// When the browser is "elsewhere" in name only — its CDP endpoint, like the fake one here, is
 /// actually reached on loopback too (e.g. a loopback-published container port, or
 /// `KWNT_BROWSER_CDP_URL` pointed at `127.0.0.1`) — kwnt's own address toward it is loopback as
