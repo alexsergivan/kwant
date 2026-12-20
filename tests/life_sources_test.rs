@@ -293,3 +293,181 @@ async fn what_the_person_tells_is_confirmed() {
     assert!(sources::tell(&e.state, &space, &"x".repeat(sources::MAX_TELL_CHARS + 1), reader.as_ref()).await.is_err());
     assert_eq!(stub.calls(), 1);
 }
+
+// ---- Life onboarding G1c (onboarding spec §4): the kind CHECK rebuild ----
+
+/// `life_sources` exactly as main made it before G1c: the old kind CHECK.
+const LIFE_SOURCES_BEFORE_G1C: &str = "CREATE TABLE life_sources ( \
+       id TEXT PRIMARY KEY, space_id TEXT NOT NULL, \
+       kind TEXT NOT NULL CHECK (kind IN ('ics','vcard','mailbox','bot_email','composio_gmail','composio_calendar','letters','chat')), \
+       label TEXT NOT NULL, config TEXT NOT NULL, \
+       enabled INTEGER NOT NULL DEFAULT 1, etag TEXT, last_sync_at TIMESTAMP, \
+       last_status TEXT, last_error TEXT, created_at TIMESTAMP NOT NULL)";
+
+/// The kinds G1c adds to the CHECK.
+const NEW_KINDS: [&str; 7] =
+    ["composio_notion", "composio_outlook_mail", "composio_outlook_calendar", "notion_token", "people", "composio_gmail", "composio_calendar"];
+
+async fn raw_pool(data: &std::path::Path) -> sqlx::SqlitePool {
+    let url = format!("sqlite://{}", data.join("kwnt.db").display());
+    sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap()
+}
+
+/// Every row of `life_sources` as SQLite stores it: rowid, then each column's `quote()` (which
+/// tells 1 from '1', NULL from '' and shows a BLOB's bytes), in rowid order.
+async fn stored_sources(p: &sqlx::SqlitePool) -> (Vec<String>, Vec<Vec<String>>) {
+    let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('life_sources') ORDER BY cid").fetch_all(p).await.unwrap();
+    let cols: Vec<String> = cols.into_iter().map(|(c,)| c).collect();
+    let select = cols.iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join(", ");
+    let rows: Vec<sqlx::sqlite::SqliteRow> =
+        sqlx::query(&format!("SELECT quote(rowid), {select} FROM life_sources ORDER BY rowid")).fetch_all(p).await.unwrap();
+    use sqlx::Row;
+    let rows = rows.iter().map(|r| (0..=cols.len()).map(|i| r.get::<String, _>(i)).collect()).collect();
+    (cols, rows)
+}
+
+#[tokio::test]
+async fn life_sources_rebuild_keeps_old_rows_byte_equal() {
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    drop(Database::init(&data).await.unwrap());
+
+    // The database as a kwant from before G1c left it: the old CHECK, no marker, and rows of
+    // every old kind with every column used (NULLs, text that looks like a number, a number
+    // stored as text, quotes and non-ASCII), added out of id order, with a gap in the rowids
+    let p = raw_pool(&data).await;
+    sqlx::query("DROP TABLE life_sources").execute(&p).await.unwrap();
+    sqlx::query(LIFE_SOURCES_BEFORE_G1C).execute(&p).await.unwrap();
+    sqlx::query("DELETE FROM settings WHERE key = 'life_sources_kinds_v2'").execute(&p).await.unwrap();
+    let t = "2026-12-14T12:00:00+00:00";
+    for (id, kind, label, config, enabled, etag, synced, status, error) in [
+        ("src-z", "ics", "Google Calendar · …a3f9", r#"{"origin":"https://calendar.google.com","hint":"…a3f9"}"#, "1", Some("W/\"e1\""), Some(t), Some("ok"), None),
+        ("src-a", "vcard", "Kontakte · Šrečko \"Ž\"", r#"{"origin":"https://dav.example","hint":"…77"}"#, "0", None, None, None, None),
+        ("src-gone", "letters", "Your letters", "{}", "1", None, None, None, None),
+        ("src-m", "mailbox", "ana@example.com · mail", r#"{"imap":{"host":"imap.example.com","port":993}}"#, "1", None, Some(t), Some("error"), Some("The mail server said no.")),
+        ("src-c", "chat", "You", "{}", "1", None, None, None, None),
+        ("src-b", "bot_email", "Bot email", "{}", "1", Some("42"), None, Some("waiting"), None),
+        ("src-g", "composio_gmail", "Gmail", r#"{"toolkit":"gmail"}"#, "1", None, Some("2026-12-14 12:00:00"), Some("reconnect"), None),
+        ("src-k", "composio_calendar", "Google Calendar", r#"{"toolkit":"googlecalendar"}"#, "1", None, None, None, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO life_sources (id, space_id, kind, label, config, enabled, etag, last_sync_at, last_status, last_error, created_at) \
+             VALUES (?, 'default', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id).bind(kind).bind(label).bind(config).bind(enabled.parse::<i64>().unwrap()).bind(etag).bind(synced).bind(status).bind(error).bind(t)
+        .execute(&p)
+        .await
+        .unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    // A number kept as text stays text
+    sqlx::query("UPDATE life_sources SET last_error = '007' WHERE id = 'src-c'").execute(&p).await.unwrap();
+    sqlx::query("DELETE FROM life_sources WHERE id = 'src-gone'").execute(&p).await.unwrap();
+    assert!(
+        sqlx::query("INSERT INTO life_sources (id, space_id, kind, label, config, created_at) VALUES ('x', 'default', 'people', 'People', '{}', ?)")
+            .bind(t)
+            .execute(&p)
+            .await
+            .is_err(),
+        "the old CHECK refuses a new kind"
+    );
+    let before = stored_sources(&p).await;
+    p.close().await;
+
+    // The next start rebuilds the table once
+    drop(Database::init(&data).await.unwrap());
+    let p = raw_pool(&data).await;
+    let after = stored_sources(&p).await;
+    assert_eq!(after.0, before.0, "the same columns, in the same order");
+    assert_eq!(after.1, before.1, "every old row is byte-equal, rowid included");
+    let (sql,): (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'life_sources'").fetch_one(&p).await.unwrap();
+    for kind in NEW_KINDS {
+        assert!(sql.contains(&format!("'{kind}'")), "the CHECK takes {kind}: {sql}");
+    }
+    let (marker,): (String,) = sqlx::query_as("SELECT value FROM settings WHERE key = 'life_sources_kinds_v2'").fetch_one(&p).await.unwrap();
+    assert_eq!(marker, "1");
+    let (leftover,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE name = 'life_sources_v2'").fetch_one(&p).await.unwrap();
+    assert_eq!(leftover, 0, "no half-built table is left");
+    for (i, kind) in NEW_KINDS.iter().enumerate() {
+        sqlx::query("INSERT INTO life_sources (id, space_id, kind, label, config, created_at) VALUES (?, 'default', ?, ?, '{}', ?)")
+            .bind(format!("new-{i}"))
+            .bind(kind)
+            .bind(kind)
+            .bind(t)
+            .execute(&p)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+    assert!(
+        sqlx::query("INSERT INTO life_sources (id, space_id, kind, label, config, created_at) VALUES ('y', 'default', 'composio_contacts', 'x', '{}', ?)")
+            .bind(t)
+            .execute(&p)
+            .await
+            .is_err(),
+        "a kind the spec dropped is still refused"
+    );
+    let with_new = stored_sources(&p).await;
+    p.close().await;
+
+    // It runs once: a third start changes nothing
+    drop(Database::init(&data).await.unwrap());
+    let p = raw_pool(&data).await;
+    assert_eq!(stored_sources(&p).await, with_new);
+    p.close().await;
+}
+
+/// What an older kwant (or this one, before each kind's own slice) does with a source of a new
+/// kind: the row sits idle. It is listed, never due, a sync of it reads nothing and makes no
+/// signal, and the add route doesn't make one.
+#[tokio::test]
+async fn old_binary_ignores_new_kinds() {
+    let e = env().await;
+    let space = SpaceId::default_space();
+    let p = raw_pool(&e.state.config.data_dir).await;
+    sqlx::query("INSERT INTO life_spaces (id, space_id, on_, updated_at) VALUES ('ls-1', ?, 1, ?)")
+        .bind(space.as_str())
+        .bind(now())
+        .execute(&p)
+        .await
+        .unwrap();
+    p.close().await;
+    let mut rows = Vec::new();
+    for kind in ["ics"].into_iter().chain(NEW_KINDS) {
+        let row = LifeSourceRow {
+            id: format!("src-{kind}"),
+            space_id: space.as_str().to_string(),
+            kind: kind.into(),
+            label: kind.into(),
+            config: if kind == "ics" { r#"{"origin":"https://calendar.example","hint":"…1"}"#.into() } else { r#"{"toolkit":"x"}"#.into() },
+            enabled: true,
+            etag: None,
+            last_sync_at: None,
+            last_status: None,
+            last_error: None,
+            created_at: now(),
+        };
+        e.state.db.life_source_add(&row).await.unwrap_or_else(|err| panic!("a {kind} row fits the table: {err}"));
+        rows.push(row);
+    }
+
+    let due = e.state.db.life_sources_due(now() + chrono::Duration::days(1), 100).await.unwrap();
+    assert_eq!(due.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), vec!["ics"], "only a kind kwant reads is ever due");
+
+    for row in rows.iter().filter(|r| r.kind != "ics") {
+        let synced = sources::sync(&e.state, row).await;
+        assert_eq!((synced.status, synced.signals, synced.error.clone()), ("ok", 0, None), "{}: a sync reads nothing", row.kind);
+    }
+    let p = raw_pool(&e.state.config.data_dir).await;
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM life_signals").fetch_one(&p).await.unwrap();
+    assert_eq!(n, 0, "no signal from a kind kwant doesn't read");
+    p.close().await;
+
+    let (s, v) = call(&e.app, "GET", "/api/life/sources", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["sources"].as_array().map(Vec::len), Some(1 + NEW_KINDS.len()), "every row is listed: {v}");
+
+    for kind in NEW_KINDS {
+        let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": kind}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{kind}: {v}");
+        assert_eq!(v["error"], "bad_kind", "{kind}: its own slice brings the add path");
+    }
+}
