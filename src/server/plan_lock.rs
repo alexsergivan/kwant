@@ -795,6 +795,16 @@ mod tests {
         assert!(app(&b, &f, "fs", "write_file", json!({"path": "orders.py", "content": "x"})).is_some());
         assert!(app(&b, &f, "fs", "edit_file", json!({"path": f.join("src/orders.py").to_string_lossy()})).is_some());
         assert!(app(&b, &f, "fs", "writeFile", json!({"file_path": "tests/test_orders.py"})).is_some(), "camelCase names too");
+        // plan-lock-path-key-case: a path argument counts whatever its case or `_`/`-`, and under
+        // the other names app file tools use
+        assert!(app(&b, &f, "fs", "writeFile", json!({"filePath": "tests/test_orders.py"})).is_some(), "filePath");
+        assert!(app(&b, &f, "fs", "write_file", json!({"target_file": "orders.py"})).is_some(), "target_file");
+        assert!(app(&b, &f, "fs", "write_file", json!({"relative_path": "orders.py"})).is_some(), "relative_path");
+        assert!(app(&b, &f, "fs", "move_file", json!({"oldPath": "_bmad-output/a.md", "newPath": "orders.py"})).is_some(), "oldPath/newPath");
+        assert!(app(&b, &f, "fs", "write_file", json!({"FILE-PATH": "orders.py"})).is_some(), "FILE-PATH");
+        assert!(app(&b, &f, "fs", "editFile", json!({"filePath": 7})).is_some(), "a filePath kwant can't read waits");
+        assert_eq!(app(&b, &f, "fs", "writeFile", json!({"filePath": "_bmad-output/planning-artifacts/prd.md"})), None, "a planning filePath");
+        assert_eq!(app(&b, &f, "fs", "move_file", json!({"oldPath": "_bmad-output/a.md", "newPath": "_bmad-output/b.md"})), None);
         assert_eq!(app(&b, &f, "fs", "write_file", json!({"path": "_bmad-output/planning-artifacts/prd.md"})), None);
         assert_eq!(app(&b, &f, "fs", "create_directory", json!({"path": "_bmad-output/stories"})), None);
         assert!(app(&b, &f, "fs", "move_file", json!({"source": "_bmad-output/a.md", "destination": "orders.py"})).is_some());
