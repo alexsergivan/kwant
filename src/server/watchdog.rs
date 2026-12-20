@@ -1115,6 +1115,46 @@ mod tests {
         }
     }
 
+    /// A README's JSON headers: with quotes around the key the masker hides the whole quoted value
+    /// `Bearer <token>`, so the scheme word must not make a placeholder real, while a real key (or
+    /// one of the turn's own secrets) after it still raises. watchdog-json-bearer-quiet.
+    #[test]
+    fn a_json_bearer_placeholder_header_is_quiet() {
+        for text in [
+            "{\"Authorization\": \"Bearer <token>\"}",
+            "{\"headers\": {\"Authorization\": \"Bearer <your-token>\"}}",
+            "fetch(url, { headers: { \"Authorization\": \"Bearer <token>\" } })",
+            "{\\\"Authorization\\\": \\\"Bearer <token>\\\"}",
+            "{\"Authorization\": \"bearer $API_TOKEN\"}",
+            "{\"Authorization\": \"Basic <base64>\"}",
+            "{\"Authorization\": \"Token <your token>\"}",
+            "{\"Authorization\": \"DIGEST ${API_TOKEN}\"}",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}: {}", mask(text));
+        }
+        for v in ["Bearer <token>", "\"Bearer <token>\"", "Basic <base64>", "Bearer $TOKEN", "token\t<your token>"] {
+            assert!(is_placeholder(v), "{v} is a placeholder");
+        }
+        // a real key, a key in brackets, or the turn's own secret after the scheme word still raises
+        let ghp = format!("ghp_{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        for text in [
+            format!("{{\"Authorization\": \"Bearer {ghp}\"}}"),
+            format!("{{\"Authorization\": \"Bearer <{ghp}>\"}}"),
+            format!("{{\\\"Authorization\\\": \\\"Bearer {ghp}\\\"}}"),
+        ] {
+            let found = real_secret(&text, &mask(&text), &mask);
+            assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(&ghp[4..])), "{text}: {found:?}");
+        }
+        for v in [format!("Bearer {ghp}"), format!("Bearer <{ghp}>"), format!("\"Basic {ghp}\""), "Bearer".to_string()] {
+            assert!(!is_placeholder(&v), "{v} is not a placeholder");
+        }
+        let known = "s3cr3t-of-the-turn";
+        let masker = |t: &str| mask(&t.replace(known, crate::mcp::SECRET_MASK));
+        let text = format!("{{\"Authorization\": \"Bearer <{known}>\"}}");
+        let found = real_secret(&text, &masker(&text), &masker);
+        assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(known)), "{text}: {found:?}");
+    }
+
     /// Rigel's QA F2: with a placeholder first and a real key far after it, the evidence shows the
     /// key's mask, not the placeholder.
     #[test]
