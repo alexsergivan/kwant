@@ -1976,6 +1976,40 @@ mod tests {
         }
     }
 
+    /// tags-string-not-a-push (Rigel's F3 on #2421): a string or a nested object under a loose git
+    /// key (`tag`, `tags`, `base`, `mode`, `strategy`) whose push word is only inflected is a label,
+    /// a database or a setting, not a push. A base push word under them, an inflected word with a
+    /// version or a git signal, and every other strict key still count.
+    #[test]
+    fn inflected_words_under_tags_base_or_mode_keep_allow_once() {
+        let quiet = [
+            mcp("notes", "save_note", json!({"title": "x", "tags": "kdp, self-publishing"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "published"})),
+            mcp("notion", "update_page", json!({"page_id": "abc", "properties": {"Tags": {"multi_select": [{"name": "Published"}, {"name": "kdp"}]}}})),
+            mcp("airtable", "create_record", json!({"base": "Published Books", "table": "Books", "fields": {"Title": "Dune"}})),
+            mcp("x", "do_thing", json!({"mode": "published"})),
+        ];
+        for d in &quiet {
+            assert_eq!(inline_refusal(d), None, "{d}");
+        }
+        let asks = [
+            mcp("x", "do_thing", json!({"tag": "v1.2"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "release"})),
+            mcp("x", "do_thing", json!({"mode": "merge"})),
+            mcp("x", "do_thing", json!({"branch": "publishing-fix"})),
+            mcp("x", "do_thing", json!({"command": "heroku releases"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "released v1.2"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "pushed to origin"})),
+            // a strict key above or below a loose one keeps full strictness
+            mcp("x", "do_thing", json!({"tags": {"branch": "publishing-fix"}})),
+            mcp("x", "do_thing", json!({"command": {"tags": "published"}})),
+            mcp("x", "do_thing", json!({"base_branch": "published"})),
+        ];
+        for d in &asks {
+            assert_eq!(inline_refusal(d), Some(PUSHES), "{d}");
+        }
+    }
+
     #[test]
     fn push_word_look_alikes_and_statuses_keep_allow_once() {
         // Not an inflection: other words that start like a push word, even under a strict key
