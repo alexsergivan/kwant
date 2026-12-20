@@ -686,8 +686,8 @@ test('parseMap reads read_partly per linked folder; a map without it, or with a 
 test('readPartlyLine says only part of the folder was read and what may be missing, with the reason from limits', () => {
   const tail = ', so some of its files and links may be missing.';
   assert.equal(map.readPartlyLine(['time']), `Only part of this folder was read (listing stopped after a time limit)${tail}`);
-  assert.equal(map.readPartlyLine(['paths']), `Only part of this folder was read (it has more files than kwant lists)${tail}`);
-  assert.equal(map.readPartlyLine(['time', 'paths']), `Only part of this folder was read (listing stopped after a time limit, and it has more files than kwant lists)${tail}`);
+  assert.equal(map.readPartlyLine(['paths']), `Only part of this folder was read (it has more files than can be listed)${tail}`);
+  assert.equal(map.readPartlyLine(['time', 'paths']), `Only part of this folder was read (listing stopped after a time limit, and it has more files than can be listed)${tail}`);
   // A limit this app doesn't know yet (Juno's "tree") still gets the plain line.
   assert.equal(map.readPartlyLine(['tree']), `Only part of this folder was read${tail}`);
 });

@@ -397,7 +397,7 @@ export const removedToast = (folder: string, project: string) => ({ title: `${fo
 export const readPartlyOf = (m: ProjectMap, folder: string): string[] | null =>
   m.read_partly && Object.prototype.hasOwnProperty.call(m.read_partly, folder) ? m.read_partly[folder] : null;
 
-const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stopped after a time limit', paths: 'it has more files than kwant lists' };
+const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stopped after a time limit', paths: 'it has more files than can be listed' };
 /** The muted line under a linked folder read only in part (map-tab-says-read-partly; Mira's words, design-check.md).
  *  The folder's name is already in the head above it; a limit this app doesn't know yet gets the plain sentence. */
 export function readPartlyLine(limits: string[]): string {
