@@ -770,8 +770,13 @@ fn all_tools() -> Vec<Value> {
 /// Whether `kwant` may read `f` (already in its space): its own notes unless its notes are off
 /// (memory-off-per-bot, #2055), and its teams' and space's facts. A team or space fact still
 /// `proposed` stays with the bot that proposed it until the person confirms it, so no other bot
-/// quotes what the person hasn't seen yet.
+/// quotes what the person hasn't seen yet. An About-you fact (life-about, G1b) is never one: it
+/// reaches bots only through the `[About the person]` block, which outsider turns (a guest, a
+/// Telegram customer, a Santa maker) never get, so a fact tool can't hand it to one either.
 fn bot_may_see(kwant: &Kwant, teams: &[String], f: &Fact) -> bool {
+    if f.scope == "space" && crate::db::life_about::is_about_ref(f.source_ref.as_deref()) {
+        return false;
+    }
     let in_scope = match f.scope.as_str() {
         "bot" => return f.scope_id == kwant.id && !kwant.memory_mode.is_off(),
         "space" => true,
