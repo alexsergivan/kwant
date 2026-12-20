@@ -6,7 +6,11 @@
 //! only the person ever types an email, the email check refuses header tricks, the table moves with its space
 //! (its `origin_source_id` remapped to the carried source) and Forget my Life data clears it.
 //!
-//! Everything goes through the HTTP routes and plain SQL reads, so this file compiles on a kwant without G1d.
+//! Round 2 (G1h F1, "nothing lands after a forget"): a people sync or a .vcf import that races Forget my Life
+//! data writes nothing. Those two tests stop the write at an exact point through G1d's API
+//! (`people::ensure_source`, `Database::life_people_import`, `people::sync_people_with` and its
+//! `AfterBirthday` seam); every other test goes through the HTTP routes and plain SQL reads. Every wait in
+//! them is bounded by [`within`], so a hang names what it waited for.
 
 mod common;
 
@@ -16,7 +20,13 @@ use axum::{
 };
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use common::*;
+use kwnt::db::life::source_gone;
+use kwnt::db::life_people::ImportedPerson;
+use kwnt::db::spaces::SpaceId;
+use kwnt::life::people::{self, AfterBirthday};
 use serde_json::{json, Value};
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt;
 
 const PEOPLE: &str = "/api/life/people";
@@ -28,6 +38,11 @@ EMAIL;TYPE=home:ana.private@example.com\r\nTEL;TYPE=cell:+386 40 123 456\r\n\
 ADR;TYPE=home:;;Trubarjeva 7;Ljubljana;;1000;Slovenia\r\nNOTE:allergic to nuts\r\nEND:VCARD\r\n\
 BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bo Leap\r\nBDAY:--0229\r\nEMAIL:bo@example.com\r\nEND:VCARD\r\n\
 BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Cy Nobirthday\r\nEMAIL:cy@example.com\r\nTEL:+386 1 555 000\r\nEND:VCARD\r\n";
+
+/// Bounds one wait at 60 s; a hang panics with the wait's name instead of stalling the run.
+async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(60), f).await.unwrap_or_else(|_| panic!("timed out after 60 s waiting for: {what}"))
+}
 
 async fn raw_pool(env: &Env) -> sqlx::SqlitePool {
     sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data").join("kwnt.db").display())).await.unwrap()
@@ -387,4 +402,89 @@ async fn forget_clears_life_people() {
     assert_eq!(v["forgot"]["people"], json!(1), "Forget counts the people it deleted: {v}");
     assert!(people_rows(&env, "spc_default").await.is_empty(), "Forget my Life data deletes life_people");
     assert_eq!(people_rows(&env, &work).await.len(), 1, "the other space keeps its own");
+}
+
+/// Zero rows for `space` in every `life_*` table that has a `space_id` (G1h's check).
+async fn assert_no_life_rows(env: &Env, space: &str) {
+    let pool = raw_pool(env).await;
+    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'life\\_%' ESCAPE '\\'")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(tables.iter().any(|t| t == "life_people"), "{tables:?}");
+    assert!(tables.len() >= 10, "{tables:?}");
+    for t in &tables {
+        let cols: Vec<String> = sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{t}')")).fetch_all(&pool).await.unwrap();
+        if !cols.iter().any(|c| c == "space_id") {
+            continue;
+        }
+        let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {t} WHERE space_id = ?")).bind(space).fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 0, "{t} still has rows for the forgotten space");
+    }
+}
+
+async fn forget(env: &Env) {
+    let (s, v) = within("Forget my Life data", call(&env.app, "DELETE", "/api/spaces/spc_default/life/data", None)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn forget_between_ensure_source_and_import_keeps_nothing() {
+    let env = setup().await;
+    let space = SpaceId::new("spc_default");
+    let source = within("ensure_source", people::ensure_source(&env.state, &space)).await.expect("the people source is made");
+    // Forget lands after the route made the source and before the import's transaction
+    forget(&env).await;
+    let found = vec![
+        ImportedPerson { name: "Ana Novak".into(), birthday: in_days(5).1, origin_ref: "ana-1".into() },
+        ImportedPerson { name: "Bo Leap".into(), birthday: "02-29".into(), origin_ref: "name:bo leap".into() },
+    ];
+    let res = within("life_people_import", env.state.db.life_people_import("spc_default", &source.id, &found)).await;
+    match res {
+        Err(e) => assert!(source_gone(&e), "the import answers source gone: {e}"),
+        Ok(n) => panic!("the import wrote {n:?} into a forgotten space"),
+    }
+    assert!(people_rows(&env, "spc_default").await.is_empty(), "no imported name or birthday is kept");
+    assert_no_life_rows(&env, "spc_default").await;
+}
+
+/// Forgets once, right after the people sync wrote its `at`-th birthday.
+struct ForgetAfter<'a> {
+    env: &'a Env,
+    at: usize,
+    fired: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl AfterBirthday for ForgetAfter<'_> {
+    async fn after(&self, written: usize) {
+        if written == self.at && self.fired.fetch_add(1, Ordering::SeqCst) == 0 {
+            forget(self.env).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn forget_mid_people_sync_leaves_nothing() {
+    let env = setup().await;
+    let space = SpaceId::new("spc_default");
+    for (name, days) in [("Ana", 5), ("Bo", 9), ("Cy", 13)] {
+        add(&env, PEOPLE, json!({"name": name, "birthday": in_days(days).1})).await;
+    }
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM life_moments WHERE space_id = 'spc_default'").await, 3, "each birthday made a Moment");
+    // The tick read the source before Forget: a snapshot that is due to write every birthday again
+    let mut row = within("the people source", env.state.db.life_source_of_kind("spc_default", "people"))
+        .await
+        .unwrap()
+        .expect("the first add made the people source");
+    row.etag = None;
+    let pause = ForgetAfter { env: &env, at: 1, fired: AtomicUsize::new(0) };
+    let res = within("sync_people_with", people::sync_people_with(&env.state, &space, &row, &pause)).await;
+    assert_eq!(pause.fired.load(Ordering::SeqCst), 1, "Forget ran mid-sync, after the first birthday");
+    match res {
+        Err(e) => assert!(source_gone(&e), "the sync ends with source gone: {e}"),
+        Ok(n) => panic!("the sync went on after Forget: {n:?}"),
+    }
+    assert_no_life_rows(&env, "spc_default").await;
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM life_signals WHERE strong_key LIKE 'people:%'").await, 0, "no birthday signal came back");
 }

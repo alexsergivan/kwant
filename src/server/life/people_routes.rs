@@ -9,7 +9,8 @@
 //! - `DELETE /api/life/people/:id` → 204. Their future birthday Moment goes `gone`.
 //! - `POST /api/life/people/import` with a `text/vcard` body (≤ 2 MB, else 413; another type
 //!   415) → `{imported, skipped, people}`. Only name + birthday are kept, never an email, phone,
-//!   address or note.
+//!   address or note. 409 `gone` when "Forget your life" (or a source delete) landed during the
+//!   import: nothing from the file is kept.
 //!
 //! Every write syncs the people source at once. All take `?space=<id>` (Default otherwise), are
 //! the person's by path (`auth::person_only`) and refuse a bot's turn token again here.
@@ -47,6 +48,11 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 fn internal(e: impl std::fmt::Display) -> Response {
     tracing::warn!("life people: {e}");
     error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "kwant could not read or save your people")
+}
+
+/// A write raced "Forget your life" or a source delete and kept nothing (G1h F1).
+fn gone() -> Response {
+    error(StatusCode::CONFLICT, "gone", "Your Life data was just forgotten, so kwant kept nothing from that file.")
 }
 
 fn not_found() -> Response {
@@ -220,6 +226,8 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Scope(space):
     };
     let (imported, over_cap) = match state.db.life_people_import(space.as_str(), &source.id, &found).await {
         Ok(n) => n,
+        // Forgotten (or the source deleted) since ensure_source: nothing was kept
+        Err(e) if crate::db::life::source_gone(&e) => return gone(),
         Err(e) => return internal(e),
     };
     if let Err(r) = synced(&state, &space).await {

@@ -177,9 +177,21 @@ impl Database {
     /// Imported contacts from `source_id`, upserted by `(source, origin_ref)`: only name and
     /// birthday are written, so a typed relation or email stays. New rows stop at the cap.
     /// `(imported, skipped for the cap)`.
+    ///
+    /// G1h F1 ("nothing lands after a forget"): the same `BEGIN IMMEDIATE` transaction first
+    /// checks `source_id` is still a row of this space. Forget and source delete remove that row
+    /// in their own transaction, so either the import commits first (and Forget deletes what it
+    /// wrote) or it finds no source, writes nothing and answers [`DbError::Conflict`] with
+    /// [`super::life::SOURCE_GONE`] ([`super::life::source_gone`]).
     pub async fn life_people_import(&self, space: &str, source_id: &str, people: &[ImportedPerson]) -> Result<(usize, usize), DbError> {
         let now = crate::clock::now();
         let mut tx = self.begin_write().await?;
+        let there: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM life_sources WHERE id = ? AND space_id = ?").bind(source_id).bind(space).fetch_optional(&mut *tx).await?;
+        if there.is_none() {
+            tx.rollback().await?;
+            return Err(DbError::Conflict(super::life::SOURCE_GONE.into()));
+        }
         let mut n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM life_people WHERE space_id = ?").bind(space).fetch_one(&mut *tx).await?;
         let (mut imported, mut skipped) = (0, 0);
         for p in people {

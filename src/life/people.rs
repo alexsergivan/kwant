@@ -86,11 +86,11 @@ pub async fn ensure_source(state: &AppState, space: &SpaceId) -> Result<LifeSour
     Ok(row)
 }
 
-/// Syncs the space's people source now (after a write), recording it like any sync.
+/// Syncs the space's people source now (after a write), recording it like any sync. It never
+/// makes the source: when Forget (or a source delete) removed it since the write, there is
+/// nothing to sync and nothing is written.
 pub async fn sync_now(state: &AppState, space: &SpaceId) -> Result<(), DbError> {
-    let source = ensure_source(state, space).await?;
-    // Read again: the etag is the last sync's
-    let row = state.db.life_source(space.as_str(), &source.id).await?.unwrap_or(source);
+    let Some(row) = state.db.life_source_of_kind(space.as_str(), "people").await? else { return Ok(()) };
     crate::life::sources::sync(state, &row, &crate::life::sources::SyncCtx::background()).await;
     Ok(())
 }
@@ -116,7 +116,31 @@ fn bday_of(mmdd: &str) -> Option<Bday> {
 /// and a future birthday Moment whose person was deleted, or whose birthday was cleared or
 /// moved, goes `gone` (`life_ingest_signal` has no "signal withdrawn" path, so the sync applies
 /// `Cancelled`). An unchanged list writes nothing. `(signals written, etag)`.
+///
+/// Every birthday goes through the guarded ingest (G1h F1): once Forget or a source delete has
+/// removed the people source, the next write finds it gone, writes nothing and the sync ends
+/// with [`crate::db::life::SOURCE_GONE`] (the caller records status `gone`).
 pub async fn sync_people(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<(usize, Option<String>), DbError> {
+    sync_people_with(state, space, row, &NoPause).await
+}
+
+/// Test seam: runs after each birthday a people sync wrote, with how many it has written. The
+/// server passes [`NoPause`]; a test can Forget at an exact point of a sync.
+#[async_trait::async_trait]
+pub trait AfterBirthday: Send + Sync {
+    async fn after(&self, written: usize);
+}
+
+/// The server's [`AfterBirthday`]: nothing.
+pub struct NoPause;
+
+#[async_trait::async_trait]
+impl AfterBirthday for NoPause {
+    async fn after(&self, _written: usize) {}
+}
+
+/// [`sync_people`] with a [`AfterBirthday`] seam.
+pub async fn sync_people_with(state: &AppState, space: &SpaceId, row: &LifeSourceRow, pause: &dyn AfterBirthday) -> Result<(usize, Option<String>), DbError> {
     let now = crate::clock::now();
     let today = now.date_naive();
     let tz = person_tz(state).await;
@@ -133,9 +157,11 @@ pub async fn sync_people(state: &AppState, space: &SpaceId, row: &LifeSourceRow)
         let b = Birthday { name: &p.name, key: &key, bday, quote, source_label: SIGNAL_LABEL, parsed_by: "person" };
         let Some(signal) = birthday_signal(b, &row.id, today, &tz, now) else { continue };
         live.extend(signal.strong_key.clone());
-        let ingested = state.db.life_ingest_signal(space, signal).await?;
+        // Guarded: a forgotten or deleted source ends the sync here (SOURCE_GONE), nothing written
+        let ingested = state.db.life_ingest_from_source(space, signal).await?;
         state.db.life_confirm_person_facts(space.as_str(), &ingested.signal_id).await?;
         n += 1;
+        pause.after(n).await;
     }
     let from = Utc.from_utc_datetime(&today.and_hms_opt(0, 0, 0).unwrap_or_default());
     for moment in state.db.life_people_withdrawn(space.as_str(), &row.id, &live, from).await? {
