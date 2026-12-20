@@ -35,6 +35,15 @@ async fn pool(env: &Env) -> SqlitePool {
     SqlitePool::connect(&format!("sqlite://{}", path.display())).await.unwrap()
 }
 
+/// One connection, for DDL. SQLite checks "already exists" / "IF EXISTS" when a statement is
+/// prepared, against that connection's cached schema; on a many-connection pool a DROP on one
+/// connection and a CREATE on another can see a schema from before the DROP. A single connection
+/// sees its own DDL, and each `sqlite_master` read refreshes it after another pool's changes.
+async fn pool1(env: &Env) -> SqlitePool {
+    let path = env.state.config.data_dir.join("kwnt.db");
+    sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&format!("sqlite://{}", path.display())).await.unwrap()
+}
+
 async fn ok(env: &Env, method: &str, uri: &str, body: Option<Value>) -> Value {
     let (s, v) = call(&env.app, method, uri, body).await;
     assert!(s.is_success(), "{method} {uri}: {s} {v}");
@@ -281,6 +290,13 @@ async fn about_block_absent_on_guest_and_customer_turns() {
 
     for tag in ["g1b_out_guest", "g1b_out_santa", "g1b_out_cust"] {
         let p = prompt_with(&format!("REPLYTAG:{tag}"));
+        // `home` also fills the install's `location` (spec §2.2), which main's [Current date]
+        // block names on every turn, outsiders' included. Only those two lines may name it.
+        let p: String = p
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("The person is in ") && !l.trim_start().starts_with("Give measurements in "))
+            .collect::<Vec<_>>()
+            .join("\n");
         for s in secret {
             assert!(!p.contains(s), "{tag}'s prompt has {s:?}: {p}");
         }
@@ -328,7 +344,9 @@ async fn every_outsider_purpose_is_listed() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server");
     let outsider = std::fs::read_to_string(root.join("outsider_turns.rs")).unwrap();
     let list_at = outsider.find("const OUTSIDER_PURPOSES").expect("OUTSIDER_PURPOSES in outsider_turns.rs");
-    let list = &outsider[list_at..list_at + outsider[list_at..].find(';').unwrap()];
+    // From the `=` to the closing `];`: the type (`[&str; N]`) has a `;` of its own
+    let list = &outsider[list_at..];
+    let list = &list[list.find('=').expect("OUTSIDER_PURPOSES = [...]")..list.find("];").expect("OUTSIDER_PURPOSES ends with ];")];
     let mut files = Vec::new();
     rust_files(&root, &mut files);
     let mut callers = 0;
@@ -927,7 +945,7 @@ async fn guards(db: &SqlitePool) -> Vec<String> {
 #[tokio::test]
 async fn sqlite_master_detection_matches_main_text() {
     let env = setup().await;
-    let db = pool(&env).await;
+    let db = pool1(&env).await;
     let data = env.state.config.data_dir.clone();
     for (name, sql) in MAIN_GUARDS {
         sqlx::query(&format!("DROP TRIGGER IF EXISTS {name}")).execute(&db).await.unwrap();
