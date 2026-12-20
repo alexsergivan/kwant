@@ -356,10 +356,10 @@ test('a failed, blocked or needs-you task still says What went wrong over its fa
   }
 });
 
-test('a retried task that is working again or verified shows its failure as earlier history', () => {
+test('a retried task that is working again or verified shows its failure as the last one, not what is wrong now', () => {
   for (const state of ['working', 'verified', 'review']) {
     const html = ui.failure({ task: failed({ state, autofix: attempt({ status: 'succeeded' }) }), now: NOW });
-    assert.equal(heading(html), 'Earlier failure', state);
+    assert.equal(heading(html), 'Last failure', state);
     assert.doesNotMatch(html, /What went wrong/, state);
     assert.match(html, /npm test: 2 tests failed/, `${state}: the body still says what failed`);
   }

@@ -1573,7 +1573,7 @@ export const FailureBox: React.FC<{
     <section aria-labelledby="fail-h" className="space-y-2" data-failure={live ? 'now' : 'earlier'}>
       <h4 id="fail-h" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
         <Wrench size={13} className="text-zinc-400" aria-hidden="true" />
-        {live ? 'What went wrong' : 'Earlier failure'}
+        {live ? 'What went wrong' : 'Last failure'}
       </h4>
       <div className={`${card} px-3 py-2.5 space-y-2 text-meta`}>
         {f && (
