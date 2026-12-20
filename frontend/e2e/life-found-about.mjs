@@ -195,6 +195,8 @@ async function serve(page, m) {
     if (src && method === 'DELETE') {
       let tk = null;
       for (const [k, v] of Object.entries(m.connected)) if (v === src[1]) (delete m.connected[k], (tk = k));
+      // forget=true drops what that app told me (spec §8.3), as the server does.
+      if (tk === 'gmail' && /forget=true/.test(u.search)) m.about = m.about.filter((f) => f.source !== 'from Gmail');
       return json(200, { composio_left: tk === 'gmail' ? ['gmail'] : tk === 'google_calendar' ? ['googlecalendar'] : [] });
     }
     if (p === '/api/spaces/sp1/life') {
@@ -223,6 +225,7 @@ const expect = (cfg, ok, msg) => {
   return ok;
 };
 const seen = (loc, ms = 4000) => loc.waitFor({ timeout: ms }).then(() => true, () => false);
+const gone = (loc, ms = 4000) => loc.waitFor({ state: 'detached', timeout: ms }).then(() => true, () => false);
 
 async function open(cfg, m, view = '') {
   const mobile = cfg.width < 800;
@@ -308,6 +311,10 @@ async function found(cfg) {
     await headingIs(cfg, page, 'Having a look', '06-reading');
     expect(cfg, (await page.locator('[data-found="reading"] [data-reading]').count()) === 3, 'reading shows no row per connected app and your people');
     expect(cfg, (await primary(page).textContent()).includes('Skip to Today'), `reading primary says ${await primary(page).textContent()}`);
+    // Mira's design-check: one spinner for the read (on the hint line), and skipping is a quiet button.
+    const spins = await page.locator('[data-found="reading"] .kw-ob-spin').count();
+    expect(cfg, spins === 1 && (await page.locator('[data-reading-hint] .kw-ob-spin').count()) === 1, `reading shows ${spins} spinners, not one on the hint line`);
+    expect(cfg, !/kw-button-primary/.test((await primary(page).getAttribute('class')) ?? ''), 'Skip to Today is a filled primary button');
     await headingIs(cfg, page, 'Here’s what I found', '06-found');
     expect(cfg, (await primary(page).textContent()).includes('Open Today'), `found primary says ${await primary(page).textContent()}`);
     expect(cfg, (await page.locator('.kw-ob-buddy.ring-done').count()) === 1, 'the host has no done ring after a real find');
@@ -319,6 +326,10 @@ async function found(cfg) {
     await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).click();
     expect(cfg, await seen(page.locator('[data-undo-toast]'), 2000), 'no Undo toast after forget');
     expect(cfg, (await page.locator('[data-about-list="found"] [data-about-row="travel"]').count()) === 0, 'the forgotten row is still on screen');
+    // The toast sits above the step footer, so Open Today stays visible and clickable.
+    const toastBox = await page.locator('[data-undo-toast]').boundingBox();
+    const primaryBox = await primary(page).boundingBox();
+    expect(cfg, toastBox && primaryBox && toastBox.y + toastBox.height <= primaryBox.y, `the Undo toast covers Open Today (${JSON.stringify({ toastBox, primaryBox })})`);
     await look(cfg, page, '06b-found-undo');
     await page.locator('[data-undo]').click();
     expect(cfg, (await page.locator('[data-about-list="found"] [data-about-row="travel"]').count()) === 1, 'Undo did not put the row back');
@@ -416,6 +427,10 @@ async function about(cfg) {
     expect(cfg, await seen(page.locator('[data-about-group="you"] [data-about-row="name"]'), 4000), 'About you has no You rows');
     const groups = await page.locator('[data-about-group]').evaluateAll((els) => els.map((e) => e.getAttribute('data-about-group')));
     expect(cfg, JSON.stringify(groups) === JSON.stringify(['you', 'people', 'apps', 'start-over']), `groups ${JSON.stringify(groups)}`);
+    // Mira's design-check: no second host under the Life header; what Gmail told me sits in From your apps.
+    expect(cfg, (await page.locator('[data-about-you] .kw-ob-buddy').count()) === 0, 'About you draws a second host');
+    expect(cfg, (await page.locator('[data-about-group="you"] [data-about-row="travel"]').count()) === 0, 'a fact from Gmail is listed under You');
+    expect(cfg, (await page.locator('[data-about-group="apps"] [data-about-list="settings-apps"] [data-about-row="travel"]').count()) === 1, 'a fact from Gmail is not in From your apps');
     await look(cfg, page, '10a-about-you-top');
 
     // A person's email: PATCH with just what changed.
@@ -435,6 +450,10 @@ async function about(cfg) {
     await contacts.click();
     expect(cfg, (await contacts.getAttribute('aria-expanded')) === 'true', 'Show did not expand the contacts file');
     expect(cfg, await seen(page.getByRole('button', { name: 'Forget Mira K' }), 2000), 'the contacts file rows do not show');
+    const fileChips = await page.locator('[data-about-contacts] [data-source-chip]').count();
+    expect(cfg, fileChips === 1, `the contacts file names its source ${fileChips} times, not once`);
+    const tall = await page.locator('[data-source-chip]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().height > 32).length);
+    expect(cfg, tall === 0, `${tall} source chips wrap onto two lines`);
 
     // Forget a person: nothing sent before 6 s, the DELETE after.
     await page.getByRole('button', { name: 'Forget Ben' }).click();
@@ -455,6 +474,7 @@ async function about(cfg) {
     expect(cfg, await seen(left, 3000), 'no composio.dev line after disconnecting Gmail');
     expect(cfg, /Remove kwant Life’s Gmail at composio\.dev too/.test(await left.textContent()), `composio line says ${await left.textContent()}`);
     expect(cfg, sent(m, 'DELETE', /^\/api\/life\/sources\/src_gmail$/).some((c) => /forget=true/.test(c.search)), 'disconnect did not ask to forget');
+    expect(cfg, await gone(page.locator('[data-about-row="travel"]'), 3000), 'what Gmail told me stays after Disconnect and forget');
     await look(cfg, page, '10d-about-you-composio');
 
     // Forget all: confirm first, then everything on this page goes.
@@ -465,6 +485,7 @@ async function about(cfg) {
     expect(cfg, await seen(page.locator('[data-forget-all-note]'), 4000), 'no note after Forget all');
     expect(cfg, m.about.length === 0 && m.people.length === 0, `left after Forget all: ${JSON.stringify({ about: m.about, people: m.people })}`);
     expect(cfg, await seen(page.locator('[data-about-group="you"] [data-about-empty]'), 3000), 'You does not say nothing yet after Forget all');
+    expect(cfg, (await page.locator('[data-forget-all]').count()) === 0, 'Forget all is still offered on a clear page');
     await look(cfg, page, '10f-about-you-cleared');
   } finally {
     await ctx.close();
