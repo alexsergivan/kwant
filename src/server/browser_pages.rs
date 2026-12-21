@@ -42,7 +42,8 @@
 //! `net::ERR_EMPTY_RESPONSE`, BROWSER_BUSY).
 //!
 //! [`make_browser_room`] first asks the container itself how many processes and threads it really
-//! holds ([`crate::sandbox::service::BrowserService::real_pids`], a `docker stats` read): the live
+//! holds ([`crate::sandbox::service::BrowserService::real_pids`], a `docker stats` read, skipped
+//! while the browser priced in full is under half its budget, [`REAL_PIDS_READ_FROM`]): the live
 //! case that the estimate missed was eight idle team pages never freed, each still charged its
 //! full new-context price long after going to about:blank. `real_pids` reads `None` when kwant
 //! doesn't run its own browser container (an external `browser_cdp_url`, as on kwant.jumpin.games,
@@ -102,6 +103,23 @@ pub const BLANKED_TEAM_PAGE_PIDS: u64 = 26;
 /// may hold: the same headroom as [`PAGE_PID_BUDGET`] without subtracting the idle baseline, since
 /// the real count already includes it.
 pub const REAL_PIDS_BUDGET: u64 = BROWSER_PIDS_LIMIT - PIDS_HEADROOM;
+/// browser-open-real-pids-every-time: [`make_browser_room`] asks the container for its real
+/// count (a `docker stats` read, measured 1.15 s, paid under the lock every team's page open
+/// waits on) only once the whole browser, priced in full, would reach this with the new page
+/// open: [`BROWSER_IDLE_PIDS`] plus [`pids_with`] (every team page at [`TEAM_PAGE_PIDS`], with no
+/// credit for one at about:blank). Below it the browser is nearly empty, and the real count would
+/// have to be more than twice that full-price estimate to refuse the page — the most measured on
+/// kwnt-browser:v5 is about 1.6 times it (a job page at 32 of its 20, a team page at 54 of its
+/// 40, idle at 116 of its 120), so skipping the read never opens a page the read would have
+/// refused. The live case behind the real count (a blanked team page still holding its context)
+/// is priced in full here, so it can only make the read happen sooner.
+pub const REAL_PIDS_READ_FROM: u64 = REAL_PIDS_BUDGET / 2;
+
+/// Whether opening `key` beside the `open` pages brings the browser's full-price estimate to
+/// [`REAL_PIDS_READ_FROM`], so [`make_browser_room`] reads the real count before deciding.
+fn needs_real_count(open: &[String], key: &str) -> bool {
+    BROWSER_IDLE_PIDS + pids_with(open, key) >= REAL_PIDS_READ_FROM
+}
 
 /// What one open page holds of the budget.
 pub fn page_pids(key: &str) -> u64 {
@@ -241,6 +259,8 @@ pub struct JobPages {
     /// the browser service for real. `Some(None)` simulates it being unreadable (falls back to
     /// the estimate); `Some(Some(n))` simulates a real reading of `n`.
     real_pids: std::sync::Mutex<Option<Option<u64>>>,
+    /// How many times [`make_browser_room`] has read the real count (or its test override).
+    real_reads: AtomicU64,
 }
 
 impl JobPages {
@@ -312,6 +332,12 @@ impl JobPages {
     /// browser service for real).
     pub fn real_pids_override(&self) -> Option<Option<u64>> {
         *self.real_pids.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many times [`make_browser_room`] has read the browser's real process count (each one a
+    /// `docker stats` call outside tests); tests check a nearly empty browser makes none.
+    pub fn real_pids_reads(&self) -> u64 {
+        self.real_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -582,8 +608,9 @@ pub async fn make_room(state: &AppState, team: &str, key: &str) -> bool {
 
 /// browser-full (was 31b): before a new job page `key` opens: asks the browser's real process
 /// count ([`crate::sandbox::service::BrowserService::real_pids`], a test can override it with
-/// [`JobPages::set_real_pids`]) and, only when that can't be read, falls back to the estimate
-/// ([`JobPages::page_budget`], [`pids_with_rest`]). When still over, makes room by closing, least
+/// [`JobPages::set_real_pids`]) once the browser is about half full ([`REAL_PIDS_READ_FROM`]) and,
+/// below that or when it can't be read, goes by the estimate ([`JobPages::page_budget`],
+/// [`pids_with_rest`]). When still over, makes room by closing, least
 /// recently used first: an idle job page of any team that can be closed ([`closable`]), or a team
 /// page idle past [`IDLE_BLANK`] with none of its own job pages left open and that may be put to
 /// rest ([`restable`]) — never `key`'s own team page, and never another team's page while its
@@ -598,17 +625,23 @@ pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
         return true;
     }
     let budget = state.job_pages.page_budget();
-    let real = match state.job_pages.real_pids_override() {
-        Some(fake) => fake,
-        None => state.browser_service.real_pids().await,
-    };
     let pages = state.browser_service.live_pages().await;
+    let mut open: Vec<String> = pages.iter().map(|(k, ..)| k.clone()).collect();
+    // A nearly empty browser skips the docker read: the estimate decides, as when it can't be read
+    let real = if needs_real_count(&open, key) {
+        state.job_pages.real_reads.fetch_add(1, Ordering::Relaxed);
+        match state.job_pages.real_pids_override() {
+            Some(fake) => fake,
+            None => state.browser_service.real_pids().await,
+        }
+    } else {
+        None
+    };
     let blanked: std::collections::HashSet<String> = pages
         .iter()
         .filter(|(k, _, live_blank)| *live_blank || state.browser_service.rest_of(k) == Some(Rest::Blank))
         .map(|(k, ..)| k.clone())
         .collect();
-    let mut open: Vec<String> = pages.iter().map(|(k, ..)| k.clone()).collect();
     if !still_over_budget(&blanked, real, 0, budget, &open, key) {
         return true;
     }
@@ -916,6 +949,39 @@ mod tests {
         assert_eq!(pages.page_budget(), PAGE_PID_BUDGET);
         pages.set_page_budget(60);
         assert_eq!(pages.page_budget(), 60);
+    }
+
+    /// browser-open-real-pids-every-time: the real count is read only once the browser priced in
+    /// full is about half full, and wherever the read is skipped, even every page holding the most
+    /// measured on kwnt-browser:v5 still leaves the real budget room for the new page.
+    #[test]
+    fn the_real_count_is_read_only_once_the_browser_is_about_half_full() {
+        assert!(2 * REAL_PIDS_READ_FROM <= REAL_PIDS_BUDGET);
+        // an empty browser, and a team's first few pages, skip the docker read
+        assert!(!needs_real_count(&[], "t#k#c"));
+        assert!(!needs_real_count(&["t".into(), "t#k#a".into()], "t#k#c"));
+        assert!(!needs_real_count(&["t".into(), "t#k#a".into(), "t#k#b".into()], "t#k#c"));
+        // two other teams with a page each: read
+        assert!(needs_real_count(&["u".into(), "u#k#a".into(), "v".into(), "v#k#a".into()], "t#k#c"));
+        // a blanked team page counts in full here (Kit's live case): blanking never delays the read
+        assert!(needs_real_count(&["u".into(), "v".into()], "t#k#c"), "two other teams' pages, blanked or not, count in full");
+        // worst measured case wherever the read is skipped: still under the real budget
+        const IDLE_MAX: u64 = 116;
+        const TEAM_MAX: u64 = 54;
+        const JOB_MAX: u64 = 32;
+        for teams in 0..=8u64 {
+            for jobs in 0..=(teams * MAX_JOB_PAGES_PER_TEAM as u64) {
+                let mut open: Vec<String> = (0..teams).map(|t| format!("t{t}")).collect();
+                open.extend((0..jobs).map(|j| format!("t{}#k#c{j}", j % teams.max(1))));
+                for (key, team_too) in [("new#k#c".to_string(), true), ("t0#k#new".to_string(), teams == 0)] {
+                    if needs_real_count(&open, &key) {
+                        continue;
+                    }
+                    let worst = IDLE_MAX + teams * TEAM_MAX + jobs * JOB_MAX + JOB_MAX + if team_too { TEAM_MAX } else { 0 };
+                    assert!(worst <= REAL_PIDS_BUDGET, "{teams} teams, {jobs} job pages, {key}: {worst}");
+                }
+            }
+        }
     }
 
     #[test]
