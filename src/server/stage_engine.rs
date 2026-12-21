@@ -3240,6 +3240,27 @@ mod tests {
         }
     }
 
+    /// framework-approval-wrong-card (Rigel's replay, framework-runs-itself qa.md): a polite phrase
+    /// ("ok to", "go ahead", "proceed", "start the") on a card about one action inside the step is
+    /// no sign-off, so a plain yes to it doesn't finish a `never` step.
+    #[test]
+    fn a_yes_to_a_card_about_another_action_does_not_approve() {
+        for action in [
+            "OK to delete the old migrations?",
+            "Should I go ahead and delete X?",
+            "Shall I proceed with deleting X?",
+            "Should I start the dev server?",
+            "Ready to delete the old branch?",
+            "Proceeding with deleting the old branch, OK?",
+        ] {
+            assert!(!asks_approval(action), "{action}");
+        }
+        // Still a sign-off when the phrase is about the step's work, not an action verb
+        for asks in ["Can I go ahead with the build?", "Ready to move on?", "Shall I proceed to the review?", "Ready to start the build?"] {
+            assert!(asks_approval(asks), "{asks}");
+        }
+    }
+
     // ── steps-honour-always-merge ───────────────────────────────────────────────────────────
 
     /// Dec 18 07:43: song-studio's Superpowers Finish said "Never merge … wait for them" although
