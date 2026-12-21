@@ -166,6 +166,14 @@ pub fn browser_full_message() -> String {
         .to_string()
 }
 
+/// What the person watching a job's live view reads when the browser is full. The view opens its
+/// page once with no wait and never retries, so it doesn't say kwant "kept retrying this step"
+/// (that's [`browser_full_message`], for a bot's call): one plain line that the browser is full and
+/// to try again later.
+pub fn browser_full_view_message() -> String {
+    "The browser is full right now: every page is in use. Try again in a few minutes.".to_string()
+}
+
 /// Most job pages one team keeps open at once.
 pub const MAX_JOB_PAGES_PER_TEAM: usize = 4;
 /// A job page unused this long is closed (unless a step holds it).
@@ -916,6 +924,29 @@ mod tests {
         assert_eq!(pages.page_budget(), PAGE_PID_BUDGET);
         pages.set_page_budget(60);
         assert_eq!(pages.page_budget(), 60);
+    }
+
+    #[test]
+    fn the_live_view_says_the_browser_is_full_in_its_own_words_not_the_bots() {
+        let view = browser_full_view_message();
+        let lower = view.to_lowercase();
+        // the view never retries, and "this step" means nothing to a person
+        assert!(!lower.contains("retrying"), "{view}");
+        assert!(!lower.contains("step"), "{view}");
+        assert!(lower.contains("browser is full"), "{view}");
+        assert!(lower.contains("try again"), "{view}");
+        // one short line, never what to close or to say "continue"
+        assert!(!view.contains('\n'), "{view}");
+        assert!(!lower.contains("close") && !lower.contains("continue"), "{view}");
+        assert_ne!(view, browser_full_message());
+        // the bot's text is unchanged, byte for byte
+        assert_eq!(
+            browser_full_message(),
+            "The browser is full: it has as many pages open as it can run, and every one is in use by a \
+             job or waiting for a person. Kwant already made room where it could and kept retrying this \
+             step on its own for a few minutes; that wasn't enough this time. Try again in a few minutes; \
+             nothing is wrong with the browser."
+        );
     }
 
     #[test]
