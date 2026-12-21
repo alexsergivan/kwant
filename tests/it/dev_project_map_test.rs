@@ -8,6 +8,10 @@
 //! project-map-copy-refresh: the person's Redraw fetches each repo copy again before the turn;
 //! one that fails keeps the old copy byte for byte and says so; local folders are never touched.
 //!
+//! rekey-copies-match-by-link: after a project is re-keyed, its repo copy (folder named for the
+//! old key) is still its link's copy: the map shows it linked, Add makes no second copy, and
+//! Redraw refreshes it in its own folder; a link whose ref or address changed still doesn't match.
+//!
 //! No model runs: Draw's turn is held, and the test calls the tool the way the turn would.
 //! The repo is a throwaway `git init` with no remote.
 
@@ -1402,6 +1406,114 @@ async fn a_refresh_out_of_time_starts_no_copy_and_marks_each_one() {
     assert!(note(&copy).get("refresh_failed").is_none());
     assert_ne!(git(&copy, &["rev-parse", "HEAD"]), old_head);
     assert!(folder(&w.get().await["map"], "indicators").unwrap()["repo"].get("stale_line").is_none());
+}
+
+// rekey-copies-match-by-link ----------------------------------------------------------------------
+
+/// Rewrites one field of the copy's side note.
+fn set_note(copy: &Path, field: &str, value: Value) {
+    let mut n = note(copy);
+    n[field] = value;
+    std::fs::write(linked::source_file(copy), n.to_string()).unwrap();
+}
+
+/// The map of `w`'s app at `?repo=` `q`.
+async fn map_at(w: &World, q: &str) -> Value {
+    let (status, body) = call(&w.app, "GET", &uri(&format!("dev/map{q}")), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["map"].clone()
+}
+
+/// Copies `w`'s repo link `indicators`, then re-keys the project as the 0.7.1 migration does
+/// (`rekey_dev_repo`): the row moves to the new key, the copy keeps its folder, whose name hashes
+/// the old key. Returns the new key's `?repo=`, the new key and the copy.
+async fn rekeyed_copy(w: &World) -> (String, String, std::path::PathBuf) {
+    let sp = SpaceId::default_space();
+    assert_eq!(w.add(json!({"link_id": "indicators"}), None).await.0, StatusCode::OK);
+    let copy = std::path::PathBuf::from(&w.state.db.linked_folders(sp.as_str(), &w.key).await.unwrap()[0].path);
+    let to = format!("ghe.example.com/{}", w.key);
+    assert!(w.state.db.rekey_dev_repo(sp.as_str(), &w.key, &to, "ghe.example.com").await.unwrap());
+    let rows = w.state.db.linked_folders(sp.as_str(), &to).await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), vec![copy.display().to_string()], "the row moved, the folder didn't");
+    // The folder the link would get now is another one
+    let map: Value = serde_json::from_str(&w.state.db.project_map(sp.as_str(), &to).await.unwrap().and_then(|m| m.map).unwrap()).unwrap();
+    let plan = linked::clone_of(&w.state.config.data_dir, sp.as_str(), &to, link(&map, "indicators")).unwrap();
+    assert_ne!(plan.dest.file_name(), copy.file_name());
+    (format!("?repo={}", to.replace('/', "%2F")), to, copy)
+}
+
+#[tokio::test]
+async fn a_rekeyed_projects_repo_copy_stays_its_links_copy_on_the_map_and_for_add() {
+    let _one = INDICATORS.lock().await;
+    let w = World::new("you/rekeyed").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+    let (q, to, copy) = rekeyed_copy(&w).await;
+    let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+
+    // The map: the moved copy is this link's copy
+    let map = map_at(&w, &q).await;
+    let l = link(&map, "indicators");
+    assert_eq!((l["linked"].clone(), l["can_add"].clone(), l["why_not"].clone()), (json!(true), json!(true), Value::Null), "{l}");
+    assert_eq!(folder(&map, "indicators").unwrap()["repo"]["ref"], json!("v0.4"));
+
+    // Add: linked already, no second copy under the new key's name
+    let (status, again) = call_with(&w.app, "POST", &uri(&format!("dev/map/linked{q}")), None, Some(json!({"link_id": "indicators"}))).await;
+    assert_eq!((status, again["code"].clone(), again["error"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("cant_add"), json!(linked::REPO_LINKED_ALREADY)), "{again}");
+    assert_eq!(copies(&w), vec![name.clone()]);
+    assert_eq!(w.state.db.linked_folders(space.as_str(), &to).await.unwrap().len(), 1);
+
+    // A copy whose link changed its ref or address since Add, or another link's: not this link's copy
+    let kept = note(&copy);
+    for (field, was) in [("ref", json!("v0.3")), ("url", json!("github.com/you/elsewhere")), ("link_id", json!("engine-core"))] {
+        set_note(&copy, field, was);
+        let map = map_at(&w, &q).await;
+        assert_eq!(link(&map, "indicators")["linked"], json!(false), "{field}");
+        std::fs::write(linked::source_file(&copy), kept.to_string()).unwrap();
+    }
+    assert_eq!(link(&map_at(&w, &q).await, "indicators")["linked"], json!(true));
+    assert_eq!(copies(&w), vec![name]);
+}
+
+#[tokio::test]
+async fn redraw_refreshes_a_rekeyed_projects_repo_copy_in_its_own_folder() {
+    let _one = INDICATORS.lock().await;
+    let w = World::new("you/rekeyed-refresh").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    let source = upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+    let (_q, to, copy) = rekeyed_copy(&w).await;
+    let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+    let rows = w.state.db.linked_folders(space.as_str(), &to).await.unwrap();
+    let linked_now: Vec<(String, std::path::PathBuf)> = rows.iter().map(|r| (r.id.clone(), std::path::PathBuf::from(&r.path))).collect();
+    let budget = std::time::Duration::from_secs(120);
+
+    // The source moves on at the copy's tag: the refresh fetches it into the copy's own folder
+    let old_head = git(&copy, &["rev-parse", "HEAD"]);
+    let new_head = move_tag(&source, "moved on\n");
+    assert_ne!(new_head, old_head);
+    assert_eq!(linked::refresh_copies_within(&w.state, &space, &to, &linked_now, budget).await, 1, "the moved copy is refreshed");
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), new_head);
+    let n = note(&copy);
+    assert!(n["refreshed_at"].is_string() && n.get("refresh_failed").is_none(), "{n}");
+    assert_eq!(copies(&w), vec![name.clone()], "no copy under the new key's name");
+
+    // A link whose ref or address changed since Add: not this copy's link, left as it is
+    move_tag(&source, "newer still\n");
+    let kept = note(&copy);
+    for (field, was) in [("ref", json!("v0.3")), ("url", json!("github.com/you/elsewhere"))] {
+        set_note(&copy, field, was);
+        let before = snapshot(&copy);
+        assert_eq!(linked::refresh_copies_within(&w.state, &space, &to, &linked_now, budget).await, 0, "{field}");
+        assert_eq!(snapshot(&copy), before, "{field}");
+        assert_eq!(git(&copy, &["rev-parse", "HEAD"]), new_head, "{field}");
+        assert!(note(&copy).get("refresh_failed").is_none(), "{field}");
+        std::fs::write(linked::source_file(&copy), kept.to_string()).unwrap();
+    }
+    assert_eq!(copies(&w), vec![name]);
 }
 
 #[test]
