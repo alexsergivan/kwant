@@ -50,7 +50,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// The person's time zone (Settings), or UTC.
-async fn zone(state: &AppState) -> String {
+pub(in crate::server) async fn zone(state: &AppState) -> String {
     let saved = state.db.get_setting(super::super::bot_actions::TIMEZONE_SETTING).await.ok().flatten();
     saved.filter(|z| !z.trim().is_empty()).unwrap_or_else(|| "UTC".into())
 }
@@ -205,6 +205,17 @@ async fn accept(State(state): State<AppState>, headers: HeaderMap, Scope(space):
         if !left_out.iter().any(|(k, _)| *k == step.key) {
             let mode = if step.mode == crate::life::playbook::Mode::Ask { "ask" } else { "auto" };
             left_out.push((step.key.as_str(), mode));
+        }
+    }
+    // A kept send step goes out only through its Send tap (onboarding spec §5.7.5); one that
+    // already went out counts as settled
+    if m.state() == Some(Moment::Ready) {
+        match state.db.life_send_unsent_steps(&space, &id).await {
+            Ok(steps) if steps.iter().any(|k| !left_out.iter().any(|(l, _)| l == k)) => {
+                return conflict("tap_send", "This card sends something. Tap Send to check what goes out.", m.version);
+            }
+            Ok(_) => {}
+            Err(e) => return internal(e),
         }
     }
     // Left out before the yes, so nothing the yes starts can run a step the person took out

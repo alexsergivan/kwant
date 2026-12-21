@@ -42,7 +42,9 @@ fn source_err(e: SourceError) -> Response {
     let status = match e {
         SourceError::BadKind | SourceError::BadConfig(_) => StatusCode::BAD_REQUEST,
         SourceError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        SourceError::TooMany | SourceError::AlreadyAdded | SourceError::NotConnected | SourceError::NeedsKey(_) => StatusCode::CONFLICT,
+        SourceError::TooMany | SourceError::AlreadyAdded | SourceError::NotConnected | SourceError::NeedsKey(_) | SourceError::Sending => {
+            StatusCode::CONFLICT
+        }
         SourceError::Composio => StatusCode::BAD_GATEWAY,
         SourceError::VaultLocked => StatusCode::LOCKED,
         SourceError::NotFound => StatusCode::NOT_FOUND,

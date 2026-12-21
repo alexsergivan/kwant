@@ -144,6 +144,8 @@ pub enum SourceError {
     NeedsKey(&'static str),
     /// Composio couldn't be asked.
     Composio,
+    /// A send through it is held or going out (Disconnect and forget waits; the card offers Undo).
+    Sending,
 }
 
 impl SourceError {
@@ -161,6 +163,7 @@ impl SourceError {
             SourceError::NotConnected => "not_connected",
             SourceError::NeedsKey(reason) => reason,
             SourceError::Composio => "composio_unreachable",
+            SourceError::Sending => "sending",
         }
     }
 
@@ -177,12 +180,16 @@ impl SourceError {
             SourceError::NotConnected => "Sign in on composio.dev first, then add it again.".into(),
             SourceError::NeedsKey(_) => "Life needs its Composio key first.".into(),
             SourceError::Composio => "Composio couldn't be reached; try again in a minute.".into(),
+            SourceError::Sending => "A message is going out through it. Undo it or wait a few seconds, then try again.".into(),
         }
     }
 }
 
 impl From<DbError> for SourceError {
     fn from(e: DbError) -> Self {
+        if matches!(&e, DbError::Conflict(c) if c == crate::db::life_sends::SENDING) {
+            return SourceError::Sending;
+        }
         tracing::warn!("life sources: {e}");
         SourceError::Db
     }
@@ -473,6 +480,10 @@ fn app_name(toolkit: &str) -> &'static str {
 /// source taught Life goes too ([`crate::db::Database::life_source_forget`], §5.6).
 pub async fn delete(state: &AppState, space: &SpaceId, id: &str, forget: bool) -> Result<Removed, SourceError> {
     let row = state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
+    // Before the secret goes: a send through it that's held or going out waits (§5.6)
+    if forget && state.db.life_sends_in_flight(space.as_str(), Some(id)).await? {
+        return Err(SourceError::Sending);
+    }
     forget_secret(state, id).await?;
     let mut removed = Removed::default();
     if let Some(kind) = Kind::parse(&row.kind).filter(|k| k.is_composio()) {

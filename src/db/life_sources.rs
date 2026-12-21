@@ -183,11 +183,17 @@ impl Database {
     /// once that table is here. A sync still running sees no source and writes nothing (§6).
     pub async fn life_source_forget(&self, space: &str, id: &str) -> Result<SourceForgot, DbError> {
         let people = self.life_table_has("life_people", "origin_source_id").await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM life_sources WHERE id = ? AND space_id = ?").bind(id).bind(space).fetch_optional(&mut *tx).await?;
         if exists.is_none() {
             return Ok(SourceForgot::default());
         }
+        // A send through it is held or going out: the person Undoes it first (409 `sending`)
+        if super::life_sends::in_flight_in(&mut tx, space, Some(id)).await? {
+            return Err(DbError::Conflict(super::life_sends::SENDING.into()));
+        }
+        // Its drafts (G1m): nothing it would have sent stays
+        sqlx::query("DELETE FROM life_sends WHERE space_id = ? AND source_id = ? AND state = 'draft'").bind(space).bind(id).execute(&mut *tx).await?;
         let mut forgot = SourceForgot { source: true, ..SourceForgot::default() };
         let moments: Vec<(String,)> = sqlx::query_as(
             "SELECT DISTINCT moment_id FROM life_signals WHERE space_id = ?1 AND source_id = ?2 AND moment_id IS NOT NULL \
@@ -205,7 +211,7 @@ impl Database {
             .await?
             .rows_affected();
         for (moment,) in &moments {
-            for table in ["life_facts", "life_steps", "life_receipts", "life_nudges", "life_watch", "life_reminders", "life_step_retries"] {
+            for table in ["life_sends", "life_facts", "life_steps", "life_receipts", "life_nudges", "life_watch", "life_reminders", "life_step_retries"] {
                 sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ? AND moment_id = ?")).bind(space).bind(moment).execute(&mut *tx).await?;
             }
             forgot.moments += sqlx::query("DELETE FROM life_moments WHERE space_id = ? AND id = ?").bind(space).bind(moment).execute(&mut *tx).await?.rows_affected();

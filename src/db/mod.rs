@@ -88,6 +88,7 @@ pub mod life_switch;
 pub mod life_reads;
 pub mod life_composio;
 pub mod life_mail_threads;
+pub mod life_sends;
 pub mod life_sources;
 pub mod life_today;
 pub mod memory_tidy;
@@ -463,6 +464,9 @@ impl Database {
         db.migrate_life_composio().await?;
         // kwant Life's Gmail reply addresses per signal (G1f, add-only, no foreign key, not moved)
         db.migrate_life_mail_threads().await?;
+        // kwant Life's sends (G1m): draft → held → sending → an end, one live row per step
+        // (add-only, no foreign key, on the Forget list, not moved: bound to this install)
+        db.migrate_life_sends().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
         db.migrate_life_nudge().await?;

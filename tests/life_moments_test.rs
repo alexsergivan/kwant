@@ -484,7 +484,8 @@ fn only_the_accept_writes_person() {
     }
     assert_eq!(writes.len(), 1, "the person's yes is written in one place: {writes:?}");
     assert_eq!(writes[0].0, "db/life.rs");
-    assert!(writes[0].1.contains("fn life_accept("), "{writes:?}");
+    // G1m: the yes itself is `life_accept_in`, which `life_accept` and the Send tap share
+    assert!(writes[0].1.contains("fn life_accept(") || writes[0].1.contains("fn life_accept_in("), "{writes:?}");
 }
 
 #[tokio::test]

@@ -308,6 +308,41 @@ pub(super) async fn load_moment(conn: &mut SqliteConnection, space: &SpaceId, id
         .await
 }
 
+/// The yes itself, on a connection the caller holds: [`Database::life_accept`] on its own, and
+/// the Send tap (`life_send_approve`) inside the `BEGIN IMMEDIATE` that also holds the send, so
+/// a refused hold leaves no yes behind.
+pub(crate) async fn life_accept_in(conn: &mut SqliteConnection, space: &SpaceId, id: &str, version: i64) -> Result<AcceptOutcome, sqlx::Error> {
+    let now = crate::clock::now();
+    let Some(m) = load_moment(conn, space, id).await? else { return Ok(AcceptOutcome::Missing) };
+    if m.version != version {
+        return Ok(AcceptOutcome::Stale { current: m.version });
+    }
+    let state = m.state().unwrap_or(State::Gone);
+    if next(state, &Event::Accept).is_err() {
+        return Ok(AcceptOutcome::Refused(state));
+    }
+    let res = sqlx::query(
+        "UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ?, state_at = ?, updated_at = ?, changed = 0 WHERE id = ? AND space_id = ? AND version = ? AND state = 'ready'",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .bind(id)
+    .bind(space.as_str())
+    .bind(version)
+    .execute(&mut *conn)
+    .await?;
+    if res.rows_affected() == 1 {
+        return Ok(AcceptOutcome::Accepted);
+    }
+    // It moved between the read and the write
+    Ok(match load_moment(conn, space, id).await? {
+        None => AcceptOutcome::Missing,
+        Some(m) if m.version != version => AcceptOutcome::Stale { current: m.version },
+        Some(m) => AcceptOutcome::Refused(m.state().unwrap_or(State::Gone)),
+    })
+}
+
 /// The Moment this signal belongs to, if there is one (§1.4 order: strong key, then kind key).
 async fn find_moment(
     conn: &mut SqliteConnection,
@@ -576,7 +611,7 @@ impl Database {
     async fn ingest_signal(&self, space: &SpaceId, signal: NewSignal, guard: bool) -> Result<Ingested, DbError> {
         let fields = serde_json::to_string(&signal.fields)?;
         let now = crate::clock::now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if guard {
             super::life_sources::source_alive(&mut tx, space.as_str(), &signal.source_id).await?;
         }
@@ -725,6 +760,7 @@ impl Database {
                 .bind(space.as_str())
                 .execute(&mut *tx)
                 .await?;
+            super::life_sends::cancel_live_in(&mut tx, space.as_str(), &m.id, super::life_sends::LINE_GONE, now).await?;
             tx.commit().await?;
             return Ok(Ingested { signal_id, moment_id: Some(m.id), created: false, version: Some(m.version), changed: true });
         }
@@ -763,38 +799,11 @@ impl Database {
         Ok(Ingested { signal_id, moment_id: Some(m.id), created: false, version: Some(version), changed: version != m.version })
     }
 
-    /// The person's Looks good, at the version their card showed. The only writer of the yes.
+    /// The person's Looks good, at the version their card showed. The only writer of the yes
+    /// (with [`life_accept_in`], which the Send tap runs inside its own transaction).
     pub async fn life_accept(&self, space: &SpaceId, id: &str, version: i64) -> Result<AcceptOutcome, DbError> {
-        let now = crate::clock::now();
         let mut conn = self.pool.acquire().await?;
-        let Some(m) = load_moment(&mut conn, space, id).await? else { return Ok(AcceptOutcome::Missing) };
-        if m.version != version {
-            return Ok(AcceptOutcome::Stale { current: m.version });
-        }
-        let state = m.state().unwrap_or(State::Gone);
-        if next(state, &Event::Accept).is_err() {
-            return Ok(AcceptOutcome::Refused(state));
-        }
-        let res = sqlx::query(
-            "UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ?, state_at = ?, updated_at = ?, changed = 0 WHERE id = ? AND space_id = ? AND version = ? AND state = 'ready'",
-        )
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .bind(space.as_str())
-        .bind(version)
-        .execute(&mut *conn)
-        .await?;
-        if res.rows_affected() == 1 {
-            return Ok(AcceptOutcome::Accepted);
-        }
-        // It moved between the read and the write
-        Ok(match load_moment(&mut conn, space, id).await? {
-            None => AcceptOutcome::Missing,
-            Some(m) if m.version != version => AcceptOutcome::Stale { current: m.version },
-            Some(m) => AcceptOutcome::Refused(m.state().unwrap_or(State::Gone)),
-        })
+        Ok(life_accept_in(&mut conn, space, id, version).await?)
     }
 
     /// Every move but the yes: the runner's (lead reached, steps settled, after-yes started and
@@ -806,7 +815,7 @@ impl Database {
             return Ok(Err(Refused::PersonOnly));
         }
         let now = crate::clock::now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let Some(m) = load_moment(&mut tx, space, id).await? else { return Ok(Err(Refused::Missing)) };
         let Some(from) = m.state() else { return Ok(Err(Refused::Missing)) };
         let to = match next(from, &event) {
@@ -842,6 +851,16 @@ impl Database {
         .await?;
         if res.rows_affected() != 1 {
             return Ok(Err(Refused::NotFrom { from, event: event.name() }));
+        }
+        // The card ended: no send of it goes out (§5.7.9), in this same transaction
+        let line = match event {
+            Event::Cancelled | Event::Ended => Some(super::life_sends::LINE_GONE),
+            Event::NeverForKind => Some(super::life_sends::LINE_NEVER),
+            Event::PersonDone => Some(super::life_sends::LINE_DONE),
+            _ => None,
+        };
+        if let Some(line) = line {
+            super::life_sends::cancel_live_in(&mut tx, space.as_str(), id, line, now).await?;
         }
         if event == Event::PersonDone {
             // They did it themselves: nothing left to remind them of
@@ -897,6 +916,7 @@ impl Database {
                 "life_watch",
                 "life_reminders",
                 "life_step_retries",
+                "life_sends",
             ] {
                 sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ? AND moment_id = ?"))
                     .bind(space.as_str())

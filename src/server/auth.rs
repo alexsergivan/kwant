@@ -1127,6 +1127,12 @@ mod tests {
         assert!(person_only(&del, "/api/life/composio/key"));
         assert!(person_only(&post, "/api/life/composio/gmail/link"));
         assert!(person_only(&get, "/api/life/composio/gmail/status"));
+        // G1m: the send door is the person's alone, every path of it
+        assert!(person_only(&get, "/api/life/sends/lsend_a"));
+        assert!(person_only(&Method::PATCH, "/api/life/sends/lsend_a"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/approve"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/undo"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/again"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

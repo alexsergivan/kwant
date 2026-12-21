@@ -14,6 +14,7 @@
 
 use crate::config::Config;
 use crate::db::{Database, DbError};
+use crate::life::send;
 use crate::life::sources::Kind;
 use crate::mcp::composio::{self, ComposioApi, ComposioError, Via};
 use crate::server::AppState;
@@ -309,11 +310,14 @@ pub async fn run(life: &Life<'_>, kind: Kind, session: Option<&str>, call: LifeC
     }
 }
 
-/// Sends with exactly one [`SEND_AFTER_YES`] slug, directly for `account_id` of Life's user.
-/// Counted in the month's `sends`, never blocked by the read budget. Its only caller will be
-/// `life::send::run_approved` (G1m), which passes the approved send instead of `slug` + `args`.
-#[allow(dead_code)]
-pub(crate) async fn run_send(life: &Life<'_>, kind: Kind, slug: &str, args: &Value, account_id: Option<&str>) -> Result<Value, LifeComposioError> {
+/// Sends an approved send with its one [`SEND_AFTER_YES`] slug, directly for the connected
+/// account recorded on the approved payload. Counted in the month's `sends`, never blocked by the
+/// read budget. Takes only a [`send::Approved`], which only `life::send` can build from a row the
+/// person approved, and its only caller is `life::send::run_approved` (G1m; a source scan in
+/// `tests/life_send_test.rs` keeps it that way).
+#[allow(dead_code)] // run_approved's caller, the send worker, is G1m part 2
+pub(crate) async fn run_send(life: &Life<'_>, approved: &send::Approved) -> Result<Value, LifeComposioError> {
+    let (kind, slug) = (approved.source_kind(), approved.slug());
     if !send_allowed(kind, slug) {
         tracing::warn!("life composio refused {} send", kind.as_str());
         return Err(LifeComposioError::Refused);
@@ -323,7 +327,7 @@ pub(crate) async fn run_send(life: &Life<'_>, kind: Kind, slug: &str, args: &Val
     let _permit = gate.acquire().await.map_err(|_| LifeComposioError::Error(COULD_NOT_READ.into()))?;
     let body = life
         .api
-        .execute_tool(life.key, life.user, slug, args, Via::Direct { connected_account_id: account_id })
+        .execute_tool(life.key, life.user, slug, approved.args(), Via::Direct { connected_account_id: approved.account_id() })
         .await
         .map_err(from_composio)?;
     answer(body)
@@ -362,11 +366,55 @@ mod tests {
         assert!(!db.life_composio_claim_read("default", 1, now).await.unwrap(), "the read budget is used up");
         let read = run(&life, Kind::ComposioGmail, Some("sess_1"), LifeCall { slug: "GMAIL_FETCH_EMAILS", args: serde_json::json!({}) }).await;
         assert_eq!(read, Err(LifeComposioError::Budget));
-        let sent = run_send(&life, Kind::ComposioGmail, "GMAIL_SEND_EMAIL", &serde_json::json!({"to": "a@example.com"}), Some("ca_1")).await;
+        let mut row = sending_row();
+        let approved = send::approved(&row).expect("an approved row in sending");
+        let sent = run_send(&life, &approved).await;
         assert_eq!(sent, Ok(serde_json::json!({"id": "sent-1"})));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(db.life_composio_calls("default", now).await.unwrap(), (1, 1));
-        assert_eq!(run_send(&life, Kind::ComposioGmail, "GMAIL_FETCH_EMAILS", &serde_json::json!({}), None).await, Err(LifeComposioError::Refused));
-        assert_eq!(hits.load(Ordering::SeqCst), 1, "a read slug never goes through the send door");
+        // Nothing but an approved row in `sending` becomes something run_send takes
+        row.state = "held".into();
+        assert!(send::approved(&row).is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "only an approved send goes through the send door");
+    }
+
+    fn sending_row() -> crate::db::life_sends::LifeSendRow {
+        let payload = send::canonical(&send::Payload {
+            v: 1,
+            kind: "email.new".into(),
+            source_id: Some("lsrc_gmail".into()),
+            account_id: Some("ca_1".into()),
+            to: vec!["a@example.com".into()],
+            cc: vec![],
+            subject: "Hello".into(),
+            body: "Hi".into(),
+            thread_id: None,
+            in_reply_to: None,
+            event: None,
+        })
+        .unwrap();
+        let hash = send::hash(&payload);
+        let now = Utc::now();
+        crate::db::life_sends::LifeSendRow {
+            id: "lsend_1".into(),
+            space_id: "default".into(),
+            moment_id: "lmom_1".into(),
+            step_key: "card".into(),
+            kind: "email.new".into(),
+            source_id: Some("lsrc_gmail".into()),
+            payload,
+            hash: hash.clone(),
+            recipients: "[]".into(),
+            dropped: 0,
+            state: "sending".into(),
+            approved_hash: Some(hash),
+            approved_at: Some(now),
+            send_at: Some(now),
+            moment_version: Some(1),
+            result: None,
+            expires_at: now,
+            created_at: now,
+            updated_at: now,
+        }
     }
 }

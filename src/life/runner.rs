@@ -105,7 +105,20 @@ pub enum AfterYes {
     Missing,
     /// The yes stopped standing part way (a fact changed): nothing more ran.
     Stopped,
-    Done { done: usize, failed: usize },
+    /// `waiting`: send steps left `doing` while their send is held or going out (§5.7.10);
+    /// the worker moves them on, and the Moment stays `doing` until then.
+    Done { done: usize, failed: usize, waiting: usize },
+}
+
+/// What [`finish_if_settled`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// `AfterYesFinished`: the Moment is `done`.
+    Finished,
+    /// A send is live (`draft`, `held` or `sending`) or a step is `doing`: the Moment stays.
+    Waiting,
+    /// The Moment couldn't finish (it isn't `doing` any more).
+    Refused,
 }
 
 /// What one Undo did.
@@ -858,9 +871,21 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
     }
     let rows: HashMap<String, LifeStep> = db.life_steps(space, id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
     let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
-    let (mut done, mut failed) = (0, 0);
+    let (mut done, mut failed, mut waiting) = (0, 0, 0);
     for step in p.ask_steps() {
         let Some(row) = rows.get(&step.key) else { continue };
+        // A step with `life_sends` rows is a send step: its rows say where it is, and only the
+        // send worker sends (keyed on the rows, not the verb, so this lands before G1n's verbs)
+        if let Some(send) = db.life_send_newest(space, id, &step.key).await? {
+            match send_step(db, space, id, row, &send, version, now).await? {
+                SendStep::Waiting => waiting += 1,
+                SendStep::Done => done += 1,
+                SendStep::Failed => failed += 1,
+                SendStep::Skip => {}
+                SendStep::Stopped => return Ok(AfterYes::Stopped),
+            }
+            continue;
+        }
         if row.state == "doing" {
             // An earlier pass stopped part way: never run it twice (a second calendar item or
             // reminder), say so instead
@@ -902,11 +927,100 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
             failed += 1;
         }
     }
-    Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {
-        Ok(_) => AfterYes::Done { done, failed },
-        Err(_) => AfterYes::Stopped,
+    Ok(match finish_if_settled(db, space, id).await? {
+        Settled::Finished | Settled::Waiting => AfterYes::Done { done, failed, waiting },
+        Settled::Refused => AfterYes::Stopped,
     })
 }
+
+/// The Moment's `AfterYesFinished`, once nothing is left to wait for: no live `life_sends` row
+/// (`draft`, `held` or `sending`) and no step `doing`. `after_yes` ends with it, and the send
+/// worker, Undo and the sweeps call it after they move a send step on (§5.7.10).
+pub async fn finish_if_settled(db: &Database, space: &SpaceId, id: &str) -> Result<Settled, RunError> {
+    if db.life_send_any_live(space, id).await? || db.life_steps(space, id).await?.iter().any(|s| s.state == "doing") {
+        return Ok(Settled::Waiting);
+    }
+    Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {
+        Ok(_) => Settled::Finished,
+        Err(_) => Settled::Refused,
+    })
+}
+
+/// Where one send step stands after a pass of [`after_yes`].
+enum SendStep {
+    /// Held or going out: left `doing` for the worker.
+    Waiting,
+    Done,
+    Failed,
+    /// Nothing to do or count (a draft waits for its tap, the step is already settled).
+    Skip,
+    Stopped,
+}
+
+/// One send step in [`after_yes`], read from its newest `life_sends` row. Nothing here sends.
+/// - `held`/`sending`: the step goes (or stays) `doing` and waits for the worker; a second pass
+///   during the hold never turns it into "stopped part way".
+/// - `sent`: the step is `done` (F1c: a `failed` step too, after a Change), or `failed` with
+///   the "went out" line when the yes no longer stands (Q18).
+/// - `failed`/`unknown`/`expired`: a `doing` or open step is `failed`.
+/// - `draft`/`cancelled`: a `doing` step goes back to `ready` (Undo won, or a crash); it waits
+///   for a new tap and isn't counted.
+async fn send_step(
+    db: &Database,
+    space: &SpaceId,
+    id: &str,
+    row: &LifeStep,
+    send: &crate::db::life_sends::LifeSendRow,
+    version: i64,
+    now: DateTime<Utc>,
+) -> Result<SendStep, RunError> {
+    let key = row.step_key.as_str();
+    let open = matches!(row.state.as_str(), "ready" | "pending" | "doing");
+    let stands = |m: Option<LifeMoment>| m.is_some_and(|m| yes_stands(&m, version));
+    Ok(match send.state.as_str() {
+        "held" | "sending" if row.state == "doing" => SendStep::Waiting,
+        "held" | "sending" if open => {
+            if !stands(db.life_moment(space, id).await?) {
+                return Ok(SendStep::Stopped);
+            }
+            match db.life_step_put(space, id, key, "ask", "doing", row.result.as_deref(), None, now).await {
+                Ok(true) => SendStep::Waiting,
+                Ok(false) => SendStep::Skip,
+                Err(e) => {
+                    tracing::warn!("kwant Life: step {key} of {id} refused: {e}");
+                    SendStep::Stopped
+                }
+            }
+        }
+        "sent" if open || row.state == "failed" => {
+            let result = row.result.as_deref();
+            if stands(db.life_moment(space, id).await?) && db.life_step_put(space, id, key, "ask", "done", result, None, now).await.is_ok() {
+                SendStep::Done
+            } else if row.state == "failed" {
+                // F1c: the yes was cleared meanwhile; it stays failed
+                return Ok(SendStep::Stopped);
+            } else {
+                db.life_step_put(space, id, key, "ask", "failed", result, Some(WENT_OUT_CHANGED), now).await?;
+                SendStep::Failed
+            }
+        }
+        "failed" | "unknown" | "expired" if open => {
+            let line = send.result.as_deref().unwrap_or(NOT_SENT);
+            db.life_step_put(space, id, key, "ask", "failed", None, Some(line), now).await?;
+            SendStep::Failed
+        }
+        "draft" | "cancelled" if row.state == "doing" => {
+            db.life_step_put(space, id, key, "ask", "ready", row.result.as_deref(), None, now).await?;
+            SendStep::Skip
+        }
+        _ => SendStep::Skip,
+    })
+}
+
+/// A send went out, but the yes no longer stands (Q18): the receipt stays, and the next yes
+/// puts the step `done`.
+const WENT_OUT_CHANGED: &str = "It went out, but a detail changed after your yes. Check the card.";
+const NOT_SENT: &str = "Not sent. Check the card and try again.";
 
 fn plural(n: u32, one: &str) -> String {
     if n == 1 {
