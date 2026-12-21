@@ -3,8 +3,9 @@
 //! one `BEGIN IMMEDIATE`), Undo, Try again, the 20-a-day cap, the runner's waiting send steps and
 //! every path that ends a card or forgets data.
 //!
-//! Nothing here reaches Composio: no route sends, and the worker (part 2) is the only caller of
-//! `run_approved`. Addresses are made up (`example.com`).
+//! Nothing here reaches Composio: no route sends, and the send worker is the only caller of
+//! `run_approved` (its tests are in `tests/life_send_worker_test.rs`). Addresses are made up
+//! (`example.com`).
 
 mod common;
 
@@ -166,7 +167,7 @@ async fn count(pool: &SqlitePool, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
-/// What the worker (part 2) does after the hold: `held → sending → <end>`. Raw SQL, through
+/// What the send worker does after the hold: `held → sending → <end>`. Raw SQL, through
 /// the triggers.
 async fn worker_ends(pool: &SqlitePool, id: &str, end: &str) {
     sqlx::query("UPDATE life_sends SET state = 'sending' WHERE id = ?").bind(id).execute(pool).await.unwrap();
@@ -260,6 +261,8 @@ async fn send_routes_are_person_only() {
         ("POST", format!("/api/life/sends/{id}/approve"), Some(json!({"hash": "x"}))),
         ("POST", format!("/api/life/sends/{id}/undo"), Some(json!({}))),
         ("POST", format!("/api/life/sends/{id}/again"), Some(json!({}))),
+        ("GET", format!("/api/life/sends/{id}/mailto"), None),
+        ("GET", format!("/api/life/sends/{id}/event.ics"), None),
     ];
     for (method, uri, body) in calls {
         let (s, v) = call_with(&env.app, method, &uri, body, &[("authorization", &format!("Bearer {BOT}")), ("x-life-version", "1")]).await;
@@ -927,7 +930,7 @@ async fn undo_keeps_moment_doing_until_draft_ends() {
     assert_eq!(runner::finish_if_settled(db, &home(), "lmom_a").await.unwrap(), Settled::Waiting);
     assert_eq!(moment(&env, "lmom_a").await.state(), Some(State::Doing));
     assert_eq!(get(&env, &fresh).await["state"], "draft");
-    // The draft ends (the expiry sweep comes in part 2): the card can finish
+    // The draft ends (the worker's expiry sweep: life_send_worker_test): the card can finish
     sqlx::query("UPDATE life_sends SET state = 'expired' WHERE id = ?").bind(&fresh).execute(&pool).await.unwrap();
     sqlx::query("UPDATE life_steps SET state = 'failed' WHERE step_key = ?").bind(STEP).execute(&pool).await.unwrap();
     assert_eq!(runner::finish_if_settled(db, &home(), "lmom_a").await.unwrap(), Settled::Finished);

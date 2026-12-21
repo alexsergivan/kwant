@@ -310,27 +310,90 @@ pub async fn run(life: &Life<'_>, kind: Kind, session: Option<&str>, call: LifeC
     }
 }
 
+/// How one send call ended when it didn't surely go out (§5.7.6). Only the kind of end is
+/// kept: never Composio's body, an address or a subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendFail {
+    /// Not on the send list for this kind: no request was made.
+    Refused,
+    /// Composio refused the key, or the Google account isn't connected: nothing went out.
+    Reconnect,
+    /// Google Calendar can't write for this account (a 403 or an insufficient scope): nothing
+    /// went out, and the card offers the `.ics` file instead (§5.7.9).
+    Scope,
+    /// A definite refusal (a 4xx, or Composio's own `successful: false`): nothing went out.
+    Rejected,
+    /// A timeout, a 5xx or no answer: it may have gone out, so it is never retried.
+    Unknown,
+}
+
+fn scope_words(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    ["insufficient", "scope", "permission_denied", "permission denied", "forbidden", "403"].iter().any(|w| t.contains(w))
+}
+
+fn send_fail(e: ComposioError, calendar: bool) -> SendFail {
+    match e {
+        ComposioError::KeyRefused => SendFail::Reconnect,
+        // Composio's 403: for Calendar the scope fallback (harmless if it was the key: the
+        // card offers the file and the tile says reconnect)
+        ComposioError::KeyNoAccess if calendar => SendFail::Scope,
+        ComposioError::KeyNoAccess => SendFail::Reconnect,
+        ComposioError::Upstream(_, m) if no_account(&m) => SendFail::Reconnect,
+        ComposioError::Upstream(_, m) if calendar && scope_words(&m) => SendFail::Scope,
+        // Too large or unreadable after a 2xx, a timeout status or a server error: maybe sent
+        ComposioError::Upstream(s, _) if (200..300).contains(&s) || s == 408 || s >= 500 => SendFail::Unknown,
+        // A bad slug (0) or a 4xx: Composio refused it before anything went out
+        ComposioError::Upstream(_, _) => SendFail::Rejected,
+        ComposioError::Unreachable => SendFail::Unknown,
+    }
+}
+
+/// The send's answer envelope. Composio ran the tool and Google answered: an error there is
+/// definite (nothing went out).
+fn send_answer(body: Value, calendar: bool) -> Result<Value, SendFail> {
+    let error = match &body["error"] {
+        Value::Null => None,
+        Value::String(s) if s.trim().is_empty() => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    };
+    if let Some(e) = error {
+        return Err(if no_account(&e) {
+            SendFail::Reconnect
+        } else if calendar && scope_words(&e) {
+            SendFail::Scope
+        } else {
+            SendFail::Rejected
+        });
+    }
+    if body["successful"] == Value::Bool(false) {
+        return Err(SendFail::Rejected);
+    }
+    Ok(body.get("data").cloned().unwrap_or(Value::Null))
+}
+
 /// Sends an approved send with its one [`SEND_AFTER_YES`] slug, directly for the connected
 /// account recorded on the approved payload. Counted in the month's `sends`, never blocked by the
 /// read budget. Takes only a [`send::Approved`], which only `life::send` can build from a row the
 /// person approved, and its only caller is `life::send::run_approved` (G1m; a source scan in
-/// `tests/life_send_test.rs` keeps it that way).
-#[allow(dead_code)] // run_approved's caller, the send worker, is G1m part 2
-pub(crate) async fn run_send(life: &Life<'_>, approved: &send::Approved) -> Result<Value, LifeComposioError> {
+/// `tests/life_send_test.rs` keeps it that way). One request, never retried.
+pub(crate) async fn run_send(life: &Life<'_>, approved: &send::Approved) -> Result<Value, SendFail> {
     let (kind, slug) = (approved.source_kind(), approved.slug());
     if !send_allowed(kind, slug) {
         tracing::warn!("life composio refused {} send", kind.as_str());
-        return Err(LifeComposioError::Refused);
+        return Err(SendFail::Refused);
     }
+    let calendar = kind == Kind::ComposioCalendar;
     let _ = life.db.life_composio_count_send(life.space, life.now).await;
     let gate = in_flight(life.space);
-    let _permit = gate.acquire().await.map_err(|_| LifeComposioError::Error(COULD_NOT_READ.into()))?;
+    let _permit = gate.acquire().await.map_err(|_| SendFail::Rejected)?;
     let body = life
         .api
         .execute_tool(life.key, life.user, slug, approved.args(), Via::Direct { connected_account_id: approved.account_id() })
         .await
-        .map_err(from_composio)?;
-    answer(body)
+        .map_err(|e| send_fail(e, calendar))?;
+    send_answer(body, calendar)
 }
 
 #[cfg(test)]

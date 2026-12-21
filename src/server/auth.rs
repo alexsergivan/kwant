@@ -1133,6 +1133,8 @@ mod tests {
         assert!(person_only(&post, "/api/life/sends/lsend_a/approve"));
         assert!(person_only(&post, "/api/life/sends/lsend_a/undo"));
         assert!(person_only(&post, "/api/life/sends/lsend_a/again"));
+        assert!(person_only(&get, "/api/life/sends/lsend_a/mailto"));
+        assert!(person_only(&get, "/api/life/sends/lsend_a/event.ics"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

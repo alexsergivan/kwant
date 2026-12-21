@@ -811,6 +811,8 @@ impl Database {
                 })?;
             }
         }
+        // §13e S7: a mid-send Moment's `life_sends` rows stayed behind, so it arrives `ready`
+        super::life_sends::arrive_ready_mid_send_in(&mut tx, plan.space.as_str(), &send_keys, chrono::Utc::now()).await?;
         let mut refused = None;
         if let Some(keys) = keys {
             sqlx::query("SAVEPOINT move_keys").execute(&mut *tx).await?;
@@ -1241,6 +1243,21 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's send step keys: no built-in playbook has a send verb before G1n.
+    static TEST_SEND_KEYS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The playbook's send step keys for the S7 pass.
+fn send_keys(playbook: &str, kind: &str) -> Vec<String> {
+    #[cfg(test)]
+    if let Some(keys) = TEST_SEND_KEYS.with(|k| k.borrow().clone()) {
+        return keys;
+    }
+    crate::life::playbook::send_step_keys(playbook, kind)
+}
+
 /// `row` with its id, space and references moved to the plan's ids.
 /// The error a step that was mid-run on the other kwant arrives with.
 pub const STEP_STOPPED_BY_MOVE: &str = "Stopped when this space moved. Run it again here if it's still needed.";
@@ -1580,5 +1597,68 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(hooks, vec![("Hooked".to_string(), None), ("Plain".to_string(), None)]);
+    }
+
+    /// §13e S7: a Moment that left mid-send arrives `ready` without its yes, its send step
+    /// `failed` with the moved line; a sent or left-out send step keeps the Moment's yes.
+    #[tokio::test]
+    async fn move_out_mid_send_arrives_ready() {
+        use super::super::life_sends::LINE_MOVED;
+        assert!(crate::life::playbook::send_step_keys("trip", "trip").is_empty(), "no built-in sends before G1n");
+        TEST_SEND_KEYS.with(|k| *k.borrow_mut() = Some(vec!["ooo".into()]));
+        let at = "2026-12-21T05:00:00Z";
+        let moment = |id: &str, state: &str| {
+            serde_json::json!({"id": id, "space_id": "old", "kind": "trip", "dedupe_key": id, "title": "Lisbon",
+                "starts_at": at, "tz": "UTC", "state": state, "state_at": at, "playbook": "trip", "playbook_version": 1,
+                "version": 3, "accepted_at": at, "accepted_by": YES_BY, "changed": 0, "created_at": at, "updated_at": at})
+        };
+        let step = |id: &str, m: &str, state: &str| {
+            serde_json::json!({"id": id, "space_id": "old", "moment_id": m, "step_key": "ooo", "mode": "ask", "state": state, "updated_at": at})
+        };
+        let mut rows = rows_of("life_moments", vec![moment("m-send", "doing"), moment("m-sent", "doing"), moment("m-out", "accepted")]);
+        rows.extend(rows_of("life_steps", vec![step("s-send", "m-send", "doing"), step("s-sent", "m-sent", "done"), step("s-out", "m-out", "left_out")]));
+        let plan = plan_ids(&rows).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let moved = NewMovedSpace {
+            name: "Moved".into(),
+            icon: "box".into(),
+            color: None,
+            approvals: super::super::approval_modes::NEW_SPACE.into(),
+            approvals_chosen: false,
+            source_space_id: "old".into(),
+            source_version: env!("CARGO_PKG_VERSION").into(),
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            counts: Counts::default(),
+        };
+        db.import_moved_space(&moved, &rows, &plan).await.unwrap();
+        TEST_SEND_KEYS.with(|k| *k.borrow_mut() = None);
+        let of = |old: &str| plan.ids[old].clone();
+        let m = |id: String| {
+            let db = &db;
+            async move {
+                sqlx::query_as::<_, (String, Option<String>, Option<String>)>("SELECT state, accepted_by, accepted_at FROM life_moments WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let st = |id: String| {
+            let db = &db;
+            async move {
+                sqlx::query_as::<_, (String, Option<String>)>("SELECT state, error FROM life_steps WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(m(of("m-send")).await, ("ready".into(), None, None), "a mid-send Moment arrives ready, without the yes");
+        assert_eq!(st(of("s-send")).await, ("failed".into(), Some(LINE_MOVED.into())));
+        assert_eq!(m(of("m-sent")).await.0, "accepted", "a sent step keeps the yes");
+        assert_eq!(st(of("s-sent")).await, ("done".into(), None));
+        assert_eq!(m(of("m-out")).await.0, "accepted", "a left-out send step keeps the yes");
+        assert_eq!(st(of("s-out")).await.0, "left_out");
     }
 }

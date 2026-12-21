@@ -636,3 +636,416 @@ impl Database {
         Ok(in_flight_in(&mut conn, space, source).await?)
     }
 }
+
+// ---- The send worker (part 2, §5.7.6) ----
+
+/// Stale holds: a `held` row this far past its `send_at` is never sent (a stalled worker, a
+/// sleeping laptop).
+pub const STALE_SECS: i64 = 60;
+
+/// Stale hold, and a `held` row at boot.
+pub const LINE_STALE: &str = "Not sent: it waited too long. Tap Send again.";
+/// Timeout, 5xx, network, and a `sending` row at boot: never retried.
+pub const LINE_UNKNOWN: &str = "I couldn't tell if it went out. Check your Sent folder before trying again.";
+/// A definite 4xx.
+pub const LINE_REJECTED: &str = "Not sent: Google refused it. Check the addresses and tap Try again.";
+/// The source is off, on another account, or the key was refused.
+pub const LINE_RECONNECT: &str = "Not sent: reconnect your Google account and tap Send again.";
+/// Calendar 403 for scope (§5.7.9): the card offers the .ics instead.
+pub const LINE_SCOPE: &str = "Not added: kwant can't write to your Google Calendar. Add it from the file, or reconnect.";
+/// The slug isn't in `SEND_AFTER_YES` (never expected).
+pub const LINE_REFUSED: &str = "Not sent: kwant doesn't send this kind.";
+/// The worker's Moment check (§5.7.6 step 3).
+pub const LINE_CHANGED: &str = "This card changed, tap Send again";
+/// The 10-minute draft sweep (§5.7.10).
+pub const LINE_DRAFT_EXPIRED: &str = "Not sent: the draft expired.";
+/// A moved space's send step (§13e S7): its rows stay behind.
+pub const LINE_MOVED: &str = "Not sent: moved from your other kwant. Tap Change to make the draft here.";
+/// A send that went out after the yes stopped standing (S2, Q18).
+pub const LINE_WENT_OUT_CHANGED: &str = "It went out, but a detail changed after your yes. Check the card.";
+
+/// How one send ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendEnd {
+    /// 2xx: the provider's message or event id, when it gave one.
+    Sent { provider_id: Option<String> },
+    /// A definite no: kwant's line.
+    Failed(&'static str),
+    /// Maybe sent: never retried.
+    Unknown,
+}
+
+impl SendEnd {
+    pub fn state(&self) -> &'static str {
+        match self {
+            SendEnd::Sent { .. } => "sent",
+            SendEnd::Failed(_) => "failed",
+            SendEnd::Unknown => "unknown",
+        }
+    }
+}
+
+/// What the worker's claim did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// `held → sending`: send exactly this row (boxed: the row is far larger than the others).
+    Go(Box<LifeSendRow>),
+    /// The Moment check cancelled it (nothing is sent); the caller settles the Moment.
+    Cancelled { moment_id: String, redraft: Redraft },
+    /// Not held, not due, or past the 60 s bound (Undo won, or the stale pass takes it).
+    Lost,
+}
+
+/// A receipt's lines and where it belongs, written in the same transaction as the end.
+#[derive(Debug, Clone)]
+pub struct SendReceipt {
+    pub action: &'static str,
+    pub summary: String,
+}
+
+/// The one writer of `sending`: `held → sending` only while due and inside the 60 s bound.
+async fn claim_in(conn: &mut SqliteConnection, id: &str, now: DateTime<Utc>) -> Result<bool, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE life_sends SET state = 'sending', updated_at = ? WHERE id = ? AND state = 'held' AND send_at <= ? AND send_at > ?",
+    )
+    .bind(now)
+    .bind(id)
+    .bind(now)
+    .bind(now - Duration::seconds(STALE_SECS))
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected() == 1)
+}
+
+async fn receipt_in(
+    conn: &mut SqliteConnection,
+    row: &LifeSendRow,
+    action: &str,
+    summary: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    // Only `{send_id, kind}`: the card reads recipients from the row while it exists (§5.7.6)
+    let detail = serde_json::json!({"send_id": row.id, "kind": row.kind}).to_string();
+    sqlx::query(
+        "INSERT INTO life_receipts (id, space_id, moment_id, step_key, action, summary, detail, undo, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'not_undoable', ?)",
+    )
+    .bind(new_id("lrcpt"))
+    .bind(&row.space_id)
+    .bind(&row.moment_id)
+    .bind(&row.step_key)
+    .bind(action)
+    .bind(summary)
+    .bind(detail)
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The send step after a `sent` end: `done` from `doing`/`ready`/`pending`. When the yes was
+/// cleared during the call (S2), `life_steps_ask_needs_yes` refuses `done` (that statement
+/// only), and the step goes `failed` with the "went out" line; the row and receipt stay.
+async fn step_sent_in(conn: &mut SqliteConnection, row: &LifeSendRow, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE life_steps SET state = 'done', error = NULL, updated_at = ? \
+         WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state IN ('pending', 'ready', 'doing')",
+    )
+    .bind(now)
+    .bind(&row.space_id)
+    .bind(&row.moment_id)
+    .bind(&row.step_key)
+    .execute(&mut *conn)
+    .await;
+    match done {
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(_)) => {
+            step_failed_in(conn, &row.space_id, &row.moment_id, &row.step_key, LINE_WENT_OUT_CHANGED, now).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// §13e S7, inside the move import's transaction before `COMMIT`: a moved Moment in `accepted`
+/// (a mid-run Moment arrives `accepted`, `space_move::remap_row`) whose playbook has a kept send
+/// step that isn't `done` arrives `ready` without its yes, and that step `failed` with
+/// [`LINE_MOVED`]: its `life_sends` rows stayed on the other kwant, so there is nothing to send
+/// here until a Change makes the draft. `send_keys(playbook, kind)` names the playbook's send
+/// steps (life_steps has no verb column). Returns how many Moments it moved back.
+pub(crate) async fn arrive_ready_mid_send_in(
+    conn: &mut SqliteConnection,
+    space: &str,
+    send_keys: &(dyn Fn(&str, &str) -> Vec<String> + Sync),
+    now: DateTime<Utc>,
+) -> Result<usize, sqlx::Error> {
+    let moments: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, playbook, kind FROM life_moments WHERE space_id = ? AND state = 'accepted'")
+            .bind(space)
+            .fetch_all(&mut *conn)
+            .await?;
+    let mut moved = 0;
+    for (id, playbook, kind) in moments {
+        let keys = send_keys(&playbook, &kind);
+        if keys.is_empty() {
+            continue;
+        }
+        let mut stuck = Vec::new();
+        for key in &keys {
+            let state: Option<String> = sqlx::query_scalar("SELECT state FROM life_steps WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+                .bind(space)
+                .bind(&id)
+                .bind(key)
+                .fetch_optional(&mut *conn)
+                .await?;
+            if state.as_deref().is_some_and(|s| !matches!(s, "done" | "left_out")) {
+                stuck.push(key);
+            }
+        }
+        if stuck.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "UPDATE life_moments SET state = 'ready', state_at = ?, accepted_by = NULL, accepted_at = NULL, updated_at = ? \
+             WHERE id = ? AND space_id = ? AND state = 'accepted'",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(&id)
+        .bind(space)
+        .execute(&mut *conn)
+        .await?;
+        for key in stuck {
+            sqlx::query(
+                "UPDATE life_steps SET state = 'failed', error = ?, updated_at = ? \
+                 WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state NOT IN ('done', 'left_out')",
+            )
+            .bind(LINE_MOVED)
+            .bind(now)
+            .bind(space)
+            .bind(&id)
+            .bind(key)
+            .execute(&mut *conn)
+            .await?;
+        }
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+impl Database {
+    /// Step 1 of every tick: `held` rows past the 60 s bound go `expired` with "Tap Send
+    /// again", and each one's step `failed`. No receipt: nothing went out. Returns the
+    /// `(space, moment)` pairs to settle after `COMMIT`.
+    pub async fn life_send_expire_stale(&self, now: DateTime<Utc>) -> Result<Vec<(String, String, String)>, DbError> {
+        let mut tx = self.begin_write().await?;
+        let stale: Vec<LifeSendRow> = sqlx::query_as(&format!("SELECT {COLS} FROM life_sends WHERE state = 'held' AND send_at <= ?"))
+            .bind(now - Duration::seconds(STALE_SECS))
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut out = Vec::new();
+        for row in stale {
+            let res = sqlx::query("UPDATE life_sends SET state = 'expired', result = ?, updated_at = ? WHERE id = ? AND state = 'held'")
+                .bind(LINE_STALE)
+                .bind(now)
+                .bind(&row.id)
+                .execute(&mut *tx)
+                .await?;
+            if res.rows_affected() == 1 {
+                step_failed_in(&mut tx, &row.space_id, &row.moment_id, &row.step_key, LINE_STALE, now).await?;
+                out.push((row.space_id, row.moment_id, row.kind));
+            }
+        }
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    /// `held` rows due now and inside the 60 s bound, oldest first.
+    pub async fn life_sends_due(&self, now: DateTime<Utc>) -> Result<Vec<LifeSendRow>, DbError> {
+        Ok(sqlx::query_as(&format!(
+            "SELECT {COLS} FROM life_sends WHERE state = 'held' AND send_at <= ? AND send_at > ? ORDER BY send_at, rowid"
+        ))
+        .bind(now)
+        .bind(now - Duration::seconds(STALE_SECS))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Steps 2 and 3 (§5.7.6), in one `BEGIN IMMEDIATE`: the Moment check, then the claim.
+    /// - Gone or never (or missing, snoozed, noticed) → `cancelled` with kwant's line, no new
+    ///   draft, the step `failed` (S1's second wall).
+    /// - A changed card (`ready`/`preparing` after a `FactChanged`, another version, or no
+    ///   person's yes) → `cancelled` with "This card changed, tap Send again", a new draft, the
+    ///   step `ready`, exactly as Undo does.
+    /// - `accepted`/`doing`/`done` at the approved version with the person's yes → `sending`.
+    pub async fn life_send_claim(&self, space: &str, id: &str, now: DateTime<Utc>) -> Result<Claim, DbError> {
+        let mut tx = self.begin_write().await?;
+        let Some(row) = get_in(&mut tx, space, id).await? else { return Ok(Claim::Lost) };
+        let due = row.send_at.is_some_and(|at| at <= now && at > now - Duration::seconds(STALE_SECS));
+        if row.state != "held" || !due {
+            return Ok(Claim::Lost);
+        }
+        let m: Option<(String, i64, Option<String>)> =
+            sqlx::query_as("SELECT state, version, accepted_by FROM life_moments WHERE id = ? AND space_id = ?")
+                .bind(&row.moment_id)
+                .bind(space)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let cancel = match &m {
+            None => Some((LINE_GONE, Redraft::No)),
+            Some((state, version, by)) => match state.as_str() {
+                "gone" => Some((LINE_GONE, Redraft::No)),
+                "never" => Some((LINE_NEVER, Redraft::No)),
+                "snoozed" | "noticed" => Some((LINE_CHANGED, Redraft::No)),
+                "ready" | "preparing" => Some((LINE_CHANGED, Redraft::Yes)),
+                _ if Some(*version) != row.moment_version || by.as_deref() != Some("person") => Some((LINE_CHANGED, Redraft::Yes)),
+                _ => None,
+            },
+        };
+        if let Some((line, redraft)) = cancel {
+            let done = cancel_held_in(&mut tx, &row, line, redraft, now).await?;
+            tx.commit().await?;
+            return Ok(match done {
+                Some(_) => Claim::Cancelled { moment_id: row.moment_id, redraft },
+                None => Claim::Lost,
+            });
+        }
+        if !claim_in(&mut tx, id, now).await? {
+            return Ok(Claim::Lost);
+        }
+        let row = get_in(&mut tx, space, id).await?;
+        tx.commit().await?;
+        Ok(row.map(|r| Claim::Go(Box::new(r))).unwrap_or(Claim::Lost))
+    }
+
+    /// The end of one send, in one `BEGIN IMMEDIATE` (rev 5): `sending → sent|failed|unknown`
+    /// with `result` (the provider id when sent, else kwant's line), its receipt, and the step
+    /// (`done` on sent, falling back to `failed` when the yes was cleared during the call;
+    /// `failed` with the line otherwise). The caller runs `finish_if_settled` after this returns.
+    /// `false` when the row wasn't `sending` (nothing written).
+    pub async fn life_send_finish(&self, row: &LifeSendRow, end: &SendEnd, receipt: &SendReceipt, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let result = match end {
+            SendEnd::Sent { provider_id } => provider_id.as_deref().map(|s| s.chars().take(200).collect::<String>()),
+            SendEnd::Failed(line) => Some((*line).to_string()),
+            SendEnd::Unknown => Some(LINE_UNKNOWN.to_string()),
+        };
+        let mut tx = self.begin_write().await?;
+        let res = sqlx::query("UPDATE life_sends SET state = ?, result = ?, updated_at = ? WHERE id = ? AND state = 'sending'")
+            .bind(end.state())
+            .bind(&result)
+            .bind(now)
+            .bind(&row.id)
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() != 1 {
+            return Ok(false);
+        }
+        receipt_in(&mut tx, row, receipt.action, &receipt.summary, now).await?;
+        match end {
+            SendEnd::Sent { .. } => step_sent_in(&mut tx, row, now).await?,
+            SendEnd::Failed(line) => step_failed_in(&mut tx, &row.space_id, &row.moment_id, &row.step_key, line, now).await?,
+            SendEnd::Unknown => step_failed_in(&mut tx, &row.space_id, &row.moment_id, &row.step_key, LINE_UNKNOWN, now).await?,
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The restart rule (§5.7.6), run before the worker's first tick: every `held` row goes
+    /// `expired` (a restart never sends on its own) and every `sending` row `unknown` with its
+    /// receipt (`receipt(row)` gives its lines), each one's step `failed`. Returns the
+    /// `(space, moment)` pairs touched, and every `doing` send step with no live row (S4), for
+    /// the caller to settle after `COMMIT`.
+    pub async fn life_send_boot_sweep(
+        &self,
+        receipt: &(dyn Fn(&LifeSendRow) -> SendReceipt + Sync),
+        now: DateTime<Utc>,
+    ) -> Result<BootSwept, DbError> {
+        let mut tx = self.begin_write().await?;
+        let rows: Vec<LifeSendRow> = sqlx::query_as(&format!("SELECT {COLS} FROM life_sends WHERE state IN ('held', 'sending')"))
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut out = BootSwept::default();
+        for row in rows {
+            let (to, line) = if row.state == "held" { ("expired", LINE_STALE) } else { ("unknown", LINE_UNKNOWN) };
+            sqlx::query("UPDATE life_sends SET state = ?, result = ?, updated_at = ? WHERE id = ? AND state = ?")
+                .bind(to)
+                .bind(line)
+                .bind(now)
+                .bind(&row.id)
+                .bind(&row.state)
+                .execute(&mut *tx)
+                .await?;
+            if to == "unknown" {
+                let r = receipt(&row);
+                receipt_in(&mut tx, &row, r.action, &r.summary, now).await?;
+            }
+            step_failed_in(&mut tx, &row.space_id, &row.moment_id, &row.step_key, line, now).await?;
+            out.ended.push((row.space_id, row.moment_id, row.kind, to));
+        }
+        out.doing = sqlx::query_as(
+            "SELECT t.space_id, t.moment_id, t.step_key FROM life_steps t WHERE t.state = 'doing' \
+             AND EXISTS (SELECT 1 FROM life_sends s WHERE s.space_id = t.space_id AND s.moment_id = t.moment_id AND s.step_key = t.step_key) \
+             AND NOT EXISTS (SELECT 1 FROM life_sends s WHERE s.space_id = t.space_id AND s.moment_id = t.moment_id AND s.step_key = t.step_key \
+                             AND s.state IN ('held', 'sending'))",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    /// The 10-minute draft sweep (§5.7.3, §5.7.10): drafts past `expires_at` go `expired` with
+    /// "Not sent: the draft expired.". The step fails with that line only when the card has its
+    /// yes (`accepted`/`doing`, after Undo): a `ready` card's step stays `ready` with no line
+    /// (S8), and the next Change drafts again. Returns the `(space, moment)` pairs to settle.
+    pub async fn life_send_expire_drafts(&self, now: DateTime<Utc>) -> Result<Vec<(String, String)>, DbError> {
+        let mut tx = self.begin_write().await?;
+        let rows: Vec<LifeSendRow> = sqlx::query_as(&format!("SELECT {COLS} FROM life_sends WHERE state = 'draft' AND expires_at <= ?"))
+            .bind(now)
+            .fetch_all(&mut *tx)
+            .await?;
+        let mut out = Vec::new();
+        for row in rows {
+            let res = sqlx::query("UPDATE life_sends SET state = 'expired', result = ?, updated_at = ? WHERE id = ? AND state = 'draft'")
+                .bind(LINE_DRAFT_EXPIRED)
+                .bind(now)
+                .bind(&row.id)
+                .execute(&mut *tx)
+                .await?;
+            if res.rows_affected() != 1 {
+                continue;
+            }
+            let yes: Option<String> =
+                sqlx::query_scalar("SELECT state FROM life_moments WHERE id = ? AND space_id = ? AND state IN ('accepted', 'doing')")
+                    .bind(&row.moment_id)
+                    .bind(&row.space_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if yes.is_some() {
+                step_failed_in(&mut tx, &row.space_id, &row.moment_id, &row.step_key, LINE_DRAFT_EXPIRED, now).await?;
+                out.push((row.space_id, row.moment_id));
+            }
+        }
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    /// Calendar 403 for scope (§5.7.9): the source's `config.can_write = false`, so the tile
+    /// asks to reconnect and the card offers the .ics.
+    pub async fn life_source_cannot_write(&self, space: &str, source_id: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE life_sources SET config = json_set(config, '$.can_write', json('false')) WHERE id = ? AND space_id = ?")
+            .bind(source_id)
+            .bind(space)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+/// What the boot sweep ended, for the caller to log and settle after `COMMIT`.
+#[derive(Debug, Default)]
+pub struct BootSwept {
+    /// `(space, moment, kind, expired|unknown)`.
+    pub ended: Vec<(String, String, String, &'static str)>,
+    /// `(space, moment, step)`: `doing` send steps with rows and none live (S4).
+    pub doing: Vec<(String, String, String)>,
+}

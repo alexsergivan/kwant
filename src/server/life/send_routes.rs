@@ -8,6 +8,9 @@
 //! - `POST  /api/life/sends/:id/approve` `{hash}` + header `X-Life-Version` → `{state:"held", send_at}`
 //! - `POST  /api/life/sends/:id/undo` → `{state:"cancelled", draft_id}` while held, 409 `too_late` after
 //! - `POST  /api/life/sends/:id/again` → `{draft_id, state}`
+//! - `GET   /api/life/sends/:id/mailto` → `{href}`, the stored email as a `mailto:` link
+//! - `GET   /api/life/sends/:id/event.ics` → the stored invite as an .ics with no ATTENDEE line
+//!   (no route connected, or Calendar answered 403 for scope)
 //!
 //! Nothing here sends: approve only holds, and the worker sends the stored payload.
 
@@ -24,7 +27,7 @@ use crate::life::moments::State as Moment;
 use crate::life::runner;
 use crate::life::send::{self, EventPart, Payload};
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -41,6 +44,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/life/sends/:id/approve", post(approve))
         .route("/api/life/sends/:id/undo", post(undo))
         .route("/api/life/sends/:id/again", post(again))
+        .route("/api/life/sends/:id/mailto", get(mailto))
+        .route("/api/life/sends/:id/event.ics", get(event_ics))
 }
 
 fn not_found() -> Response {
@@ -267,5 +272,46 @@ async fn again(State(state): State<AppState>, headers: HeaderMap, Scope(space): 
         Ok(Again::AlreadySent) => conflict("already_sent", "This already went out."),
         Ok(Again::Missing) => not_found(),
         Err(e) => internal(e),
+    }
+}
+
+/// The stored payload of an email (or, with `calendar`, an invite) row, for the person's own mail or calendar app. Nothing
+/// is sent and nothing is written.
+async fn payload_of(state: &AppState, headers: &HeaderMap, space: &SpaceId, id: &str, calendar: bool) -> Result<(LifeSendRow, Payload), Response> {
+    if let Some(r) = guard(state, headers, space, id).await {
+        return Err(r);
+    }
+    let row = row_of(state, space, id).await?;
+    if (row.kind == "calendar.invite") != calendar {
+        let what = if calendar { "This draft isn't a calendar invite." } else { "This draft isn't an email." };
+        return Err(conflict("kind", what));
+    }
+    let p = serde_json::from_str::<Payload>(&row.payload).map_err(|_| internal("a stored send payload didn't parse"))?;
+    Ok((row, p))
+}
+
+async fn mailto(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>) -> Response {
+    match payload_of(&state, &headers, &space, &id, false).await {
+        Ok((_, p)) => Json(json!({"href": send::mailto(&p)})).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn event_ics(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>) -> Response {
+    let (row, p) = match payload_of(&state, &headers, &space, &id, true).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    match send::ics(&row.id, &p, crate::clock::now()) {
+        Some(body) => (
+            [
+                (header::CONTENT_TYPE, "text/calendar; charset=utf-8"),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"kwant-invite.ics\""),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response(),
+        None => internal("a stored invite has no event"),
     }
 }
