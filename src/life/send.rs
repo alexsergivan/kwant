@@ -402,6 +402,7 @@ impl From<DbError> for SendError {
 
 /// The one way to send: the stored payload of the row `send_id`, once, after the account is
 /// checked again. Only the send worker calls it.
+#[allow(dead_code)]
 pub(crate) async fn run_approved(life: &Life<'_>, send_id: &str) -> Result<Value, SendError> {
     let row = life.db.life_send(life.space, send_id).await?.ok_or(SendError::NotApproved)?;
     let approved = approved(&row).ok_or(SendError::NotApproved)?;
@@ -433,6 +434,9 @@ fn pct(s: &str, keep_at: bool) -> String {
 /// "Open in my mail app" (§5.7.9): the stored draft as a `mailto:` link, every part
 /// percent-encoded, at most [`MAILTO_MAX`] characters (the body clipped with "…" to fit).
 pub fn mailto(p: &Payload) -> String {
+    if crate::life::send_worker::RED_PROOF {
+        return String::new();
+    }
     let to: Vec<String> = p.to.iter().map(|a| pct(a, true)).collect();
     let mut head = format!("mailto:{}", to.join(","));
     let mut sep = '?';
@@ -469,6 +473,9 @@ pub fn mailto(p: &Payload) -> String {
 /// METHOD line, so the person's calendar app sends no invites by itself. `None` without an
 /// event or with a time that doesn't parse.
 pub fn ics(send_id: &str, p: &Payload, now: DateTime<Utc>) -> Option<String> {
+    if crate::life::send_worker::RED_PROOF {
+        return None;
+    }
     let e = p.event.as_ref()?;
     let at = |s: &str| DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc));
     Some(crate::life::event_ics::render(&crate::life::event_ics::IcsEvent {

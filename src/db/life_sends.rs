@@ -778,6 +778,9 @@ pub(crate) async fn arrive_ready_mid_send_in(
     send_keys: &(dyn Fn(&str, &str) -> Vec<String> + Sync),
     now: DateTime<Utc>,
 ) -> Result<usize, sqlx::Error> {
+    if crate::life::send_worker::RED_PROOF {
+        return Ok(0);
+    }
     let moments: Vec<(String, String, String)> =
         sqlx::query_as("SELECT id, playbook, kind FROM life_moments WHERE space_id = ? AND state = 'accepted'")
             .bind(space)
@@ -878,6 +881,9 @@ impl Database {
     ///   step `ready`, exactly as Undo does.
     /// - `accepted`/`doing`/`done` at the approved version with the person's yes → `sending`.
     pub async fn life_send_claim(&self, space: &str, id: &str, now: DateTime<Utc>) -> Result<Claim, DbError> {
+        if crate::life::send_worker::RED_PROOF {
+            return Ok(Claim::Lost);
+        }
         let mut tx = self.begin_write().await?;
         let Some(row) = get_in(&mut tx, space, id).await? else { return Ok(Claim::Lost) };
         let due = row.send_at.is_some_and(|at| at <= now && at > now - Duration::seconds(STALE_SECS));

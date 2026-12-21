@@ -23,6 +23,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::time::Duration;
 
+/// Red proof only (not for merge): part 2's behaviour is switched off at its entry points.
+pub(crate) const RED_PROOF: bool = true;
+
 /// The worker's beat.
 pub const TICK: Duration = Duration::from_secs(1);
 /// The one call's bound: past it the send is `unknown`, never retried.
@@ -163,6 +166,9 @@ async fn send_one(state: &AppState, row: &LifeSendRow, tz: &str, now: DateTime<U
 /// One beat at `now`: stale holds expire, then each due row is claimed and sent, one call
 /// each, the call bounded by `limit` (15 s in the loop; tests pass less).
 pub async fn tick(state: &AppState, now: DateTime<Utc>, limit: Duration) {
+    if RED_PROOF {
+        return;
+    }
     match state.db.life_send_expire_stale(now).await {
         Ok(stale) => {
             for (space, moment, kind) in stale {
@@ -191,6 +197,9 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>, limit: Duration) {
 /// The 10-minute draft sweep: drafts past `expires_at` go `expired`; a card with its yes gets
 /// the step `failed` and settles.
 pub async fn sweep_drafts(state: &AppState, now: DateTime<Utc>) {
+    if RED_PROOF {
+        return;
+    }
     match state.db.life_send_expire_drafts(now).await {
         Ok(ended) => {
             for (space, moment) in ended {
@@ -205,6 +214,9 @@ pub async fn sweep_drafts(state: &AppState, now: DateTime<Utc>) {
 /// receipt), each step `failed`; then every `doing` send step with no live row is moved on from
 /// its newest row (S4, Q18), and each Moment settles. A restart never sends on its own.
 pub async fn boot_sweep(state: &AppState, now: DateTime<Utc>) {
+    if RED_PROOF {
+        return;
+    }
     let tz = sources::person_tz(state).await;
     let receipt = |row: &LifeSendRow| receipt_for(row, &SendEnd::Unknown, &tz, now);
     let BootSwept { ended, doing } = match state.db.life_send_boot_sweep(&receipt, now).await {
