@@ -16,7 +16,7 @@ use axum::{
 };
 use common::{call, setup_with, Env};
 use kwnt::{
-    db::{mcp_suggestions::NewMcpSuggestion, models::McpServer, spaces::NewSpace, spaces::SpaceId},
+    db::{mcp_suggestions::NewMcpSuggestion, models::McpServer, spaces::NewSpace, spaces::SpaceId, spaces::DEFAULT_SPACE_ID},
     life::{composio as lc, key_guard},
     mcp::{composio::ComposioApi, registry::McpRegistry},
     sandbox::credentials::CredentialStore,
@@ -157,7 +157,7 @@ async fn life_key_cannot_equal_bots_key() {
     same_as_life("add url", s, &v);
     assert!(hits(&fake).is_empty(), "a refused add calls Composio");
     assert!(rows(&env).await.is_empty(), "a refused add stores a server");
-    assert_eq!(env.state.db.get_setting("composio_session:default").await.unwrap(), None);
+    assert_eq!(env.state.db.get_setting(&format!("composio_session:{DEFAULT_SPACE_ID}")).await.unwrap(), None);
 
     // A setup from an MCP URL with the bots' key, so switch and replace have something to change
     let old_url = "https://backend.composio.dev/v3/mcp/abc/mcp?user_id=u-old";
@@ -175,7 +175,7 @@ async fn life_key_cannot_equal_bots_key() {
     assert_eq!(hits(&fake).len(), hits_before, "a refused switch or replace calls Composio");
     let after = rows(&env).await;
     assert_eq!((after[0].url.as_deref(), after[0].headers.get("x-api-key").map(String::as_str)), (Some(old_url), Some(BOTS)));
-    assert_eq!(env.state.db.get_setting("composio_session:default").await.unwrap(), None);
+    assert_eq!(env.state.db.get_setting(&format!("composio_session:{DEFAULT_SPACE_ID}")).await.unwrap(), None);
 
     // The negative: the bots' own key switches, and another key replaces it
     let (s, v) = call(app, "POST", "/api/connections/composio/switch", Some(json!({"api_key": BOTS}))).await;
@@ -237,7 +237,7 @@ async fn life_key_cannot_equal_bots_key() {
     for (name, header) in [(KEYED_REMOTE, true), (KEYED_LOCAL, false)] {
         let entry = env.state.mcp_registry.get_latest(name).await.unwrap().unwrap();
         let new = NewMcpSuggestion {
-            space_id: "default".into(),
+            space_id: DEFAULT_SPACE_ID.into(),
             kwant_id: env.a.clone(),
             turn_id: None,
             channel_id: None,
