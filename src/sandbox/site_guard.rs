@@ -175,8 +175,13 @@ impl SiteRules {
         let Some(host) = web_host(&parsed) else {
             return Ok(());
         };
-        // The host the bot typed, when this is the address its loopback host was rewritten to
-        let typed = alias.filter(|a| !host.is_empty() && a.own == host).map(|a| a.typed.as_str());
+        // The host the bot typed, when this is the address its loopback host was rewritten to,
+        // and only where the rewrite itself would have opened it: never kwnt's own ports or API
+        // (`rewrite_loopback_for_workspace` refuses those, and so the alias doesn't cover them)
+        let rewritable = parsed
+            .port_or_known_default()
+            .is_some_and(|port| !crate::mcp::shell_risk::kwnt_url(&format!("http://127.0.0.1:{port}{}", parsed.path())));
+        let typed = alias.filter(|a| !host.is_empty() && a.own == host && rewritable).map(|a| a.typed.as_str());
         let covers = |entry: &String| site_matches(entry, &host) || typed.is_some_and(|t| site_matches(entry, t));
         let shown = match typed {
             Some(t) => format!("{t} ({host})"),
@@ -289,8 +294,13 @@ impl SiteGuard {
         self.lock().driver.clone()
     }
 
+    /// A different bot taking the browser over doesn't inherit the previous bot's alias.
     pub fn set_driver(&self, kwant_id: &str) {
-        self.lock().driver = Some(kwant_id.to_string());
+        let mut state = self.lock();
+        if state.driver.as_deref() != Some(kwant_id) {
+            state.alias = None;
+        }
+        state.driver = Some(kwant_id.to_string());
     }
 
     pub fn rules(&self) -> Option<Arc<SiteRules>> {
@@ -762,8 +772,47 @@ mod tests {
         // A block entry for another name doesn't catch the own address through the alias
         assert_eq!(rules(&[], &["example.com"], false).check_as("http://172.18.0.3:3000/", Some(&own()), &fake), Ok(()));
         // The private-network block stays exactly as it was: the own address is private
-        let r = rules(&["localhost"], &[], true);
+        let r = rules(&[], &[], true);
         assert_eq!(r.check_as("http://172.18.0.3:3000/", Some(&own()), &fake).unwrap_err().rule, PRIVATE);
+    }
+
+    /// kwnt's own ports and API on the own address, which the loopback rewrite never opens.
+    const KWNT_ON_OWN: [&str; 4] =
+        ["http://172.18.0.3:8799/", "http://172.18.0.3:8800/", "http://172.18.0.3:3000/api/x", "http://172.18.0.3:3000/api"];
+
+    // Guards, green before and after the fix: the alias covers only what the rewrite opens, so a
+    // redirect or click to kwnt's own port or API on the own address is refused as before
+    #[test]
+    fn the_alias_never_covers_kwnt_own_ports_or_api() {
+        let r = rules(&["localhost"], &[], false);
+        for url in KWNT_ON_OWN {
+            let no = r.check_as(url, Some(&own()), &fake).unwrap_err();
+            assert_eq!((no.rule, no.host.as_str()), (ALLOWED, "172.18.0.3"), "{url}");
+            assert!(!no.message.contains("localhost (172.18.0.3)"), "{url}: {}", no.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_guard_refuses_kwnt_own_ports_or_api_with_the_alias_set() {
+        let guard = SiteGuard::default();
+        let _ = guard.set_rules(rules(&["localhost"], &[], false));
+        guard.set_alias(Some(own()));
+        for url in KWNT_ON_OWN {
+            assert_eq!(guard.check(url).await.unwrap_err().rule, ALLOWED, "{url}");
+        }
+    }
+
+    // Guard, green before and after the fix: another bot driving the browser starts without the
+    // previous bot's alias; the same bot keeps it
+    #[test]
+    fn a_new_driver_does_not_inherit_the_alias() {
+        let guard = SiteGuard::default();
+        guard.set_driver("kw_a");
+        guard.set_alias(Some(own()));
+        guard.set_driver("kw_a");
+        assert_eq!(guard.alias().as_deref(), Some(&own()));
+        guard.set_driver("kw_b");
+        assert_eq!(guard.alias(), None);
     }
 
     #[test]
