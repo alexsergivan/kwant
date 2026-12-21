@@ -1276,8 +1276,25 @@ fn is_or_typo_of(word: &str, known: &str) -> bool {
     prev[b.len()] <= allowed
 }
 
+/// The [`LANDING_WORDS`] that join two actions: "open" right after one is a verb ("commit the
+/// changes and open the PR").
+const OPEN_JOINERS: &[&str] = &["and", "then", "to"];
+/// What "open" as a verb takes right after it ("open the PR", "open a PR").
+const OPEN_OBJECTS: &[&str] = &["the", "a", "an"];
+
+/// landing-open-the-pr: whether `words[i]`, "open", is the verb "open a PR", not the "open" of
+/// "merge all open PRs": the clause's first word, right after [`OPEN_JOINERS`], or right before
+/// [`OPEN_OBJECTS`]. "open PRs" after "all", "the" or "my" names PRs to land.
+fn opens_something(words: &[String], i: usize) -> bool {
+    words[i] == "open"
+        && (i == 0
+            || OPEN_JOINERS.contains(&words[i - 1].as_str())
+            || words.get(i + 1).is_some_and(|w| OPEN_OBJECTS.contains(&w.as_str())))
+}
+
 /// One clause of a request to land work: a landing verb ([`RULE_VERBS`], [`LANDING_VERBS`]) and
 /// nothing but [`RULE_FILLER`], [`RULE_NOUNS`] and [`LANDING_WORDS`] (or typos of them) beside it.
+/// A clause that asks to open something ([`opens_something`]) asks for new work, so it is none.
 fn landing_clause(words: &[String]) -> bool {
     let verb = |w: &str| RULE_VERBS.contains(&w) || LANDING_VERBS.contains(&w);
     let other = |w: &str| {
@@ -1285,7 +1302,9 @@ fn landing_clause(words: &[String]) -> bool {
             // a typo of a word is no typo of a change verb: "fix" stays "fix"
             && !crate::router::delivery::CHANGE_VERBS.contains(&w)
     };
-    words.iter().any(|w| verb(w)) && words.iter().all(|w| verb(w) || other(w))
+    words.iter().any(|w| verb(w))
+        && words.iter().all(|w| verb(w) || other(w))
+        && !(0..words.len()).any(|i| opens_something(words, i))
 }
 
 /// landing-request-no-change: whether the person's `text` only asks to land work that is already
@@ -3427,5 +3446,33 @@ mod tests {
         assert!(!landing_request("push and remove everything"));
         assert!(!is_or_typo_of("it", "is") && !is_or_typo_of("pages", "main"));
         assert!(!is_or_typo_of("theme", "these") && !is_or_typo_of("light", "right") && !is_or_typo_of("render", "remote"));
+    }
+
+    /// landing-open-the-pr (Rigel's N3 in landing-request-no-change/qa.md): "commit the changes and
+    /// open the PR" read as a landing request ("open" is allowed for "merge all open PRs"), so the
+    /// bot was told there was no new PR to open and pushed only. "open" as a verb asks for new work.
+    #[test]
+    fn asking_to_open_a_pr_is_no_landing_request() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for change in [
+            "commit the changes and open the PR",
+            "push it and open the PR",
+            "merge it then open a pull request",
+            "open the PR",
+            "commit and open PR",
+            "push the branch and open PRs",
+            "Commit everything, then open the PR.",
+            "open the PR and push it",
+            "push it to open a PR",
+        ] {
+            assert!(!landing_request(change), "{change}");
+            if change != "open the PR" {
+                assert_eq!(keyword_plan(change, &[]).kind, Deliverable::Change, "{change}");
+            }
+        }
+        // "open" naming the PRs to land stays a landing request
+        for land in ["merge all open PRs", "go ahead and merge the open PRs", "merge my open PRs", "merge open PRs"] {
+            assert!(landing_request(land), "{land}");
+        }
     }
 }
