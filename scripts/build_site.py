@@ -862,7 +862,8 @@ CLOSEUPS = {"v69-signin-card", "v69-working-card", "v611-reply-close", "v611-hum
             "v098-done-check-card",
             "v099-update-off-race-card",
             "v0913-browser-upload-card",
-            "v01230-prepush-compared"}
+            "v01230-prepush-compared",
+            "v01231-failure-last"}
 
 
 def shot(root, name, alt, sizes):
