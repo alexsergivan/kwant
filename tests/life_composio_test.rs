@@ -13,7 +13,7 @@ use common::call;
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{spaces::SpaceId, Database},
+    db::{spaces::{SpaceId, DEFAULT_SPACE_ID as DEF}, Database},
     life::composio::{self as lc, LifeCall, LifeComposioError},
     life::sources::Kind,
     mcp::composio::{space_user_id, ComposioApi},
@@ -72,11 +72,11 @@ impl Bench {
     }
 
     fn life<'a>(&'a self, user: &'a str, cap: i64, now: DateTime<Utc>) -> lc::Life<'a> {
-        lc::Life { api: &self.api, db: &self.db, key: LIFE_KEY, user, space: "default", reads_cap: cap, now }
+        lc::Life { api: &self.api, db: &self.db, key: LIFE_KEY, user, space: DEF, reads_cap: cap, now }
     }
 }
 
-const USER: &str = "kwant-life-0a1b2c3d-default";
+const USER: &str = "kwant-life-0a1b2c3d-spc_default";
 
 /// A kwant with the fake Composio, hosted or self-hosted.
 struct Kwant {
@@ -158,7 +158,7 @@ async fn allowlist_refuses_everything_else() {
         assert!(refused > 0, "{toolkit}");
     }
     assert!(hits(&b.fake).is_empty(), "no request for a refused slug: {:?}", hits(&b.fake));
-    assert_eq!(b.db.life_composio_calls("default", now).await.unwrap(), (0, 0), "a refusal claims no read");
+    assert_eq!(b.db.life_composio_calls(DEF, now).await.unwrap(), (0, 0), "a refusal claims no read");
 }
 
 #[test]
@@ -257,15 +257,15 @@ async fn one_item_per_call() {
     b.fake.lock().unwrap().stale.insert(ran.session_id.clone());
     let again = lc::run(&life, Kind::ComposioGmail, Some(&ran.session_id), read("GMAIL_FETCH_EMAILS")).await.unwrap();
     assert_ne!(again.session_id, ran.session_id);
-    assert_eq!(b.db.life_composio_calls("default", life.now).await.unwrap(), (2, 0));
+    assert_eq!(b.db.life_composio_calls(DEF, life.now).await.unwrap(), (2, 0));
 }
 
 #[tokio::test]
 async fn life_user_is_not_the_bots_user() {
     let b = Bench::new().await;
     let install = lc::install_id(&b.db).await.unwrap();
-    let user = lc::life_user(&install, "default");
-    assert_ne!(user, space_user_id("default"));
+    let user = lc::life_user(&install, DEF);
+    assert_ne!(user, space_user_id(DEF));
     assert!(user.starts_with("kwant-life-"), "{user}");
     lc::run(&b.life(&user, 3000, Utc::now()), Kind::ComposioGmail, None, read("GMAIL_FETCH_EMAILS")).await.unwrap();
     let created = session_creates(&b.fake);
@@ -281,12 +281,12 @@ async fn life_user_is_not_the_bots_user() {
     let install = k.state.db.get_setting(lc::INSTALL_SETTING).await.unwrap().expect("an install id");
     let created = session_creates(&k.fake);
     assert_eq!(created.len(), 1, "{:?}", hits(&k.fake));
-    assert_eq!(created[0].body["user_id"], json!(format!("kwant-life-{install}-default")));
-    assert_ne!(created[0].body["user_id"], json!(space_user_id("default")));
+    assert_eq!(created[0].body["user_id"], json!(format!("kwant-life-{install}-{DEF}")));
+    assert_ne!(created[0].body["user_id"], json!(space_user_id(DEF)));
     assert!(hits(&k.fake).iter().all(|h| h.key == LIFE_KEY));
     let (s, v) = call(&k.app, "GET", "/api/life/composio/gmail/status", None).await;
     assert_eq!((s, v["connected"].clone()), (StatusCode::OK, json!(false)), "{v}");
-    k.fake.lock().unwrap().connected.insert((format!("kwant-life-{install}-default"), "gmail".into()));
+    k.fake.lock().unwrap().connected.insert((format!("kwant-life-{install}-{DEF}"), "gmail".into()));
     let (s, v) = call(&k.app, "GET", "/api/life/composio/gmail/status", None).await;
     assert_eq!((s, v["connected"].clone()), (StatusCode::OK, json!(true)), "{v}");
     let (s, v) = call(&k.app, "GET", "/api/life/composio/slack/status", None).await;
@@ -324,7 +324,7 @@ async fn budget_claimed_before_call() {
     }
     assert_eq!(lc::run(&life, Kind::ComposioGmail, Some("sess_1"), read("GMAIL_FETCH_EMAILS")).await, Err(LifeComposioError::Budget));
     assert_eq!(hits(&b.fake).len(), 2, "the third read made no request");
-    assert_eq!(b.db.life_composio_calls("default", now).await.unwrap(), (2, 0));
+    assert_eq!(b.db.life_composio_calls(DEF, now).await.unwrap(), (2, 0));
     assert_eq!(LifeComposioError::Budget.message(), "I've read a lot this month; I'll look again on the 1st.");
     assert_eq!(LifeComposioError::Budget.status(), "waiting");
 
@@ -351,8 +351,8 @@ async fn budget_resets_monthly() {
     lc::run(&b.life(USER, 1, dec), Kind::ComposioGmail, Some("sess_1"), read("GMAIL_FETCH_EMAILS")).await.unwrap();
     assert_eq!(lc::run(&b.life(USER, 1, dec), Kind::ComposioGmail, Some("sess_1"), read("GMAIL_FETCH_EMAILS")).await, Err(LifeComposioError::Budget));
     lc::run(&b.life(USER, 1, jan), Kind::ComposioGmail, Some("sess_1"), read("GMAIL_FETCH_EMAILS")).await.unwrap();
-    assert_eq!(b.db.life_composio_calls("default", dec).await.unwrap(), (1, 0));
-    assert_eq!(b.db.life_composio_calls("default", jan).await.unwrap(), (1, 0));
+    assert_eq!(b.db.life_composio_calls(DEF, dec).await.unwrap(), (1, 0));
+    assert_eq!(b.db.life_composio_calls(DEF, jan).await.unwrap(), (1, 0));
     assert_eq!(hits(&b.fake).len(), 2);
 }
 
@@ -378,12 +378,12 @@ async fn life_sessions_not_in_bots_session_setting() {
     let (s, v) = call(&k.app, "POST", "/api/life/composio/googlecalendar/link", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let install = lc::install_id(&k.state.db).await.unwrap();
-    let user = lc::life_user(&install, "default");
+    let user = lc::life_user(&install, DEF);
     let lc::KeySource::Vault(key) = lc::key(&k.state).await else { panic!("Life's key comes from the vault") };
-    let life = lc::Life { api: &k.state.composio_api, db: &k.state.db, key: &key, user: &user, space: "default", reads_cap: 10, now: Utc::now() };
+    let life = lc::Life { api: &k.state.composio_api, db: &k.state.db, key: &key, user: &user, space: DEF, reads_cap: 10, now: Utc::now() };
     lc::run(&life, Kind::ComposioCalendar, None, read("GOOGLECALENDAR_EVENTS_LIST")).await.unwrap();
     assert_eq!(session_creates(&k.fake).len(), 2);
-    assert_eq!(k.state.db.get_setting("composio_session:default").await.unwrap(), None, "the bots' session setting is untouched");
+    assert_eq!(k.state.db.get_setting(&format!("composio_session:{DEF}")).await.unwrap(), None, "the bots' session setting is untouched");
     assert!(k.state.db.list_mcp_servers(&SpaceId::default_space()).await.unwrap().is_empty());
 }
 
@@ -393,12 +393,12 @@ async fn forget_clears_life_composio_calls() {
     let db = Database::init(tmp.path()).await.unwrap();
     let now = Utc::now();
     let other = SpaceId::new("spc_other");
-    assert!(db.life_composio_claim_read("default", 10, now).await.unwrap());
-    db.life_composio_count_send("default", now).await.unwrap();
+    assert!(db.life_composio_claim_read(DEF, 10, now).await.unwrap());
+    db.life_composio_count_send(DEF, now).await.unwrap();
     assert!(db.life_composio_claim_read(other.as_str(), 10, now).await.unwrap());
-    assert_eq!(db.life_composio_calls("default", now).await.unwrap(), (1, 1));
+    assert_eq!(db.life_composio_calls(DEF, now).await.unwrap(), (1, 1));
     db.life_forget(&SpaceId::default_space()).await.unwrap();
-    assert_eq!(db.life_composio_calls("default", now).await.unwrap(), (0, 0), "Forget clears this space's counts");
+    assert_eq!(db.life_composio_calls(DEF, now).await.unwrap(), (0, 0), "Forget clears this space's counts");
     assert_eq!(db.life_composio_calls(other.as_str(), now).await.unwrap(), (1, 0), "another space keeps its own");
 }
 
@@ -420,7 +420,7 @@ async fn life_key_never_in_mcp_headers_or_cli_config() {
     let (_, servers) = call(&k.app, "GET", "/api/mcp/servers", None).await;
     assert_eq!(servers, json!([]), "Life's key makes no MCP server");
     assert!(k.state.db.all_mcp_server_values().await.unwrap().is_empty());
-    assert_eq!(k.state.db.get_setting("composio_session:default").await.unwrap(), None);
+    assert_eq!(k.state.db.get_setting(&format!("composio_session:{DEF}")).await.unwrap(), None);
     let (_, list) = call(&k.app, "GET", "/api/connections", None).await;
     assert!(!list.to_string().contains(LIFE_KEY));
     for (path, bytes) in files(k.tmp.path()) {
