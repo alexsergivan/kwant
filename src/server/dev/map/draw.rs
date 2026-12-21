@@ -832,6 +832,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_linked_repo_git_cant_list_says_so_and_not_that_it_is_large() {
+        // linked-git-read-fails-silently: nothing was read, so it isn't "large" and "part of it" would be untrue
+        assert_eq!(
+            read_partly_line("engine-core", &["tree"]),
+            "engine-core: git couldn't list its files, so kwant read none of it; its files and links are missing from the map."
+        );
+    }
+
     #[tokio::test]
     async fn a_map_turn_only_reads_and_saves() {
         let a = MapApprover { inner: Arc::new(crate::mcp::FixedApprover(true)) };
