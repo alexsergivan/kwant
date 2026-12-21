@@ -181,7 +181,9 @@ impl SiteRules {
         let rewritable = parsed
             .port_or_known_default()
             .is_some_and(|port| !crate::mcp::shell_risk::kwnt_url(&format!("http://127.0.0.1:{port}{}", parsed.path())));
-        let typed = alias.filter(|a| !host.is_empty() && a.own == host && rewritable).map(|a| a.typed.as_str());
+        // RED PROOF (never merge): the API shell without the fix, the alias is ignored as before
+        let _ = (alias, rewritable);
+        let typed: Option<&str> = None;
         let covers = |entry: &String| site_matches(entry, &host) || typed.is_some_and(|t| site_matches(entry, t));
         let shown = match typed {
             Some(t) => format!("{t} ({host})"),
