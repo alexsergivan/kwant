@@ -32,6 +32,9 @@ pub struct Fake {
     pub connected: BTreeSet<(String, String)>,
     /// session id → user
     pub sessions: HashMap<String, String>,
+    /// What a session execute answers as `data` (G1f): keyed `SLUG:<message_id>` for one Gmail
+    /// message, else `SLUG`. A slug with no answer gets `{"slug": SLUG}` (G1e's tests).
+    pub answers: HashMap<String, Value>,
     next: usize,
 }
 
@@ -100,10 +103,20 @@ async fn execute(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>, 
     if let Some(r) = refused(&key_of(&h)) {
         return r;
     }
-    if f.lock().unwrap().stale.contains(&id) {
+    let fake = f.lock().unwrap();
+    if fake.stale.contains(&id) {
         return (StatusCode::NOT_FOUND, Json(json!({"error": {"message": "session not found"}})));
     }
-    (StatusCode::OK, Json(json!({"data": {"slug": body["tool_slug"]}, "error": null, "log_id": "log_1"})))
+    let slug = body["tool_slug"].as_str().unwrap_or_default();
+    let answer = body["arguments"]["message_id"]
+        .as_str()
+        .and_then(|m| fake.answers.get(&format!("{slug}:{m}")))
+        .or_else(|| fake.answers.get(slug))
+        .cloned();
+    match answer {
+        Some(data) => (StatusCode::OK, Json(json!({"data": data, "error": null, "successful": true, "log_id": "log_1"}))),
+        None => (StatusCode::OK, Json(json!({"data": {"slug": body["tool_slug"]}, "error": null, "log_id": "log_1"}))),
+    }
 }
 
 async fn link(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {

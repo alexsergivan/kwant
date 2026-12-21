@@ -307,6 +307,13 @@ const LIFE_SOURCES_BEFORE_G1C: &str = "CREATE TABLE life_sources ( \
 /// The kinds G1c adds to the CHECK.
 const NEW_KINDS: [&str; 7] =
     ["composio_notion", "composio_outlook_mail", "composio_outlook_calendar", "notion_token", "people", "composio_gmail", "composio_calendar"];
+/// The new kinds G1f reads, adds and syncs (Gmail and Google Calendar): `life_composio_google_test`.
+const G1F_KINDS: [&str; 2] = ["composio_gmail", "composio_calendar"];
+
+/// The new kinds no slice reads yet.
+fn idle_kinds() -> impl Iterator<Item = &'static str> {
+    NEW_KINDS.into_iter().filter(|k| !G1F_KINDS.contains(k))
+}
 
 async fn raw_pool(data: &std::path::Path) -> sqlx::SqlitePool {
     let url = format!("sqlite://{}", data.join("kwnt.db").display());
@@ -431,7 +438,7 @@ async fn old_binary_ignores_new_kinds() {
         .unwrap();
     p.close().await;
     let mut rows = Vec::new();
-    for kind in ["ics"].into_iter().chain(NEW_KINDS) {
+    for kind in ["ics"].into_iter().chain(idle_kinds()) {
         let row = LifeSourceRow {
             id: format!("src-{kind}"),
             space_id: space.as_str().to_string(),
@@ -463,9 +470,9 @@ async fn old_binary_ignores_new_kinds() {
 
     let (s, v) = call(&e.app, "GET", "/api/life/sources", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["sources"].as_array().map(Vec::len), Some(1 + NEW_KINDS.len()), "every row is listed: {v}");
+    assert_eq!(v["sources"].as_array().map(Vec::len), Some(1 + idle_kinds().count()), "every row is listed: {v}");
 
-    for kind in NEW_KINDS {
+    for kind in idle_kinds() {
         let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": kind}))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{kind}: {v}");
         assert_eq!(v["error"], "bad_kind", "{kind}: its own slice brings the add path");

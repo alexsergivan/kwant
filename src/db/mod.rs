@@ -87,6 +87,7 @@ pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;
 pub mod life_composio;
+pub mod life_mail_threads;
 pub mod life_sources;
 pub mod life_today;
 pub mod memory_tidy;
@@ -152,6 +153,11 @@ pub enum DbError {
 
     #[error("{0}")]
     Conflict(String),
+
+    /// A Life sync wrote for a source that is gone (removed or forgotten meanwhile): nothing
+    /// was written (onboarding spec §6 "Nothing lands after a forget").
+    #[error("the Life source is gone")]
+    Gone,
 }
 
 /// pool-idle-batch: one pooled connection kept for a few reads in a row. sqlx gives a
@@ -455,6 +461,8 @@ impl Database {
         db.migrate_life_reads().await?;
         // kwant Life's monthly Composio call budget (add-only, no foreign key, not moved)
         db.migrate_life_composio().await?;
+        // kwant Life's Gmail reply addresses per signal (G1f, add-only, no foreign key, not moved)
+        db.migrate_life_mail_threads().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
         db.migrate_life_nudge().await?;

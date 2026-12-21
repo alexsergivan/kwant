@@ -563,9 +563,23 @@ impl Database {
     /// new version, a cancel makes it gone, and otherwise a new Moment starts as noticed (unless
     /// the person said Never for its kind).
     pub async fn life_ingest_signal(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, false).await
+    }
+
+    /// [`Self::life_ingest_signal`] for a sync: inside the same transaction the signal's source
+    /// must still be one of the space's (onboarding spec §6). A sync that outlived its source
+    /// gets [`DbError::Gone`] and writes nothing.
+    pub async fn life_ingest_signal_from_source(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, true).await
+    }
+
+    async fn ingest_signal(&self, space: &SpaceId, signal: NewSignal, guard: bool) -> Result<Ingested, DbError> {
         let fields = serde_json::to_string(&signal.fields)?;
         let now = crate::clock::now();
         let mut tx = self.pool.begin().await?;
+        if guard {
+            super::life_sources::source_alive(&mut tx, space.as_str(), &signal.source_id).await?;
+        }
 
         let existing: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT id, fields, strong_key, moment_id FROM life_signals \

@@ -200,6 +200,8 @@ impl Database {
             ("life_mail_seen", None),
             // G1e's monthly Composio call budget (§5.8)
             ("life_composio_calls", None),
+            // G1f's Gmail reply addresses (§5.7.4)
+            ("life_mail_threads", None),
             ("life_nudges", Some(&mut forgot.nudges)),
             ("life_watch", None),
             ("life_reminders", None),
