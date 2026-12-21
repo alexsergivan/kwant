@@ -183,7 +183,9 @@ impl PostAttempt<'_> {
     /// after [`Self::pause`] if that fails, logging each failure (delegation-result-post-retries).
     /// When the retry fails too but message `id` is there (the first insert landed though it
     /// reported an error), that message is the result, so a card is never posted twice. `None`
-    /// only when neither try saved it: the hand-off's message is lost, and the log says so.
+    /// only when neither try saved it: the hand-off's message is lost, and the log says so; for a
+    /// result message (`delegation_result`) the hand-off's row says so too
+    /// ([`crate::db::Database::note_delegation_result_lost`]).
     async fn save<F, Fut>(&self, db: &crate::db::Database, id: &str, mut insert: F) -> Option<Message>
     where
         F: FnMut() -> Fut,
@@ -202,6 +204,12 @@ impl PostAttempt<'_> {
                 Ok(Some(saved)) => Some(saved),
                 _ => {
                     tracing::error!(delegation = %delegation_id, kind, role, message_id = id, error = %e, "result not posted: the hand-off's message is lost");
+                    // The hand-off itself says so, not only this log (delegation-result-lost-says-so)
+                    if *kind == "delegation_result" {
+                        if let Err(e) = db.note_delegation_result_lost(delegation_id).await {
+                            tracing::error!(delegation = %delegation_id, error = %e, "couldn't note the lost result on the hand-off");
+                        }
+                    }
                     None
                 }
             },
