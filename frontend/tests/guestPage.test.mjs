@@ -1059,7 +1059,8 @@ test('built: phone files at most 81 KB gzipped (JS + CSS + HTML + font); the big
   // the lazy kit chunks, plus the largest one. Shared chunks still count in full, which keeps it on the safe side.
   const entry = readFileSync(new URL('index.html', dist), 'utf8').match(/g-[\w-]+\.js/)?.[0];
   // pa12 P2: one chunk can be imported from several places (the made kit serves the phone, the screen and the remote), so each counts once.
-  const lazy = [...new Set([...readFileSync(new URL(entry, dist), 'utf8').matchAll(/import\("\.\/(g-[\w-]+\.js)"\)/g)].map((m) => m[1]))]
+  // vite-8: Vite 8's minifier (Oxc) writes import(`./g-x.js`) with backticks; esbuild wrote double quotes.
+  const lazy = [...new Set([...readFileSync(new URL(entry, dist), 'utf8').matchAll(/import\(["`]\.\/(g-[\w-]+\.js)["`]\)/g)].map((m) => m[1]))]
     .filter((f) => !f.startsWith('g-screen-') && !f.startsWith('g-remote-'));
   // trip-split-kit: a kit's own CSS (the manifest's `css` for its chunk) loads with its JS and only then, so it counts
   // with its kit, not in full: a phone pays one kit's JS + CSS. CSS shared by several kits, or by none, still counts in full.
