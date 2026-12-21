@@ -129,9 +129,9 @@ function mermaidConfig(theme: Theme): Record<string, unknown> {
     labelTextColor: token('zinc-100'),
     fontFamily: DIAGRAM_FONT,
     fontSize: '13px',
-    // mermaid 13 (Mira, katex-mermaid-latest M1): the pie's legend is its only key, so slices are solid token colours
-    // (sky-500, zinc-400, zinc-500, repeating) split by gaps in the card colour.
-    ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`pie${i + 1}`, token(['sky-500', 'zinc-400', 'zinc-500'][i % 3])])),
+    // mermaid 13 (Mira, katex-mermaid-latest M1/M3): the pie's legend is its only key, so slices are solid token colours
+    // (sky-500, zinc-200, zinc-500, repeating) split by gaps in the card colour.
+    ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`pie${i + 1}`, token(['sky-500', 'zinc-200', 'zinc-500'][i % 3])])),
     pieOpacity: 1,
     pieSectionTextColor: token('zinc-950'),
     pieTitleTextColor: token('zinc-100'),
@@ -144,6 +144,8 @@ function mermaidConfig(theme: Theme): Record<string, unknown> {
       [`cScaleLabel${i}`, token('zinc-100')],
       [`cScaleInv${i}`, token('zinc-600')],
     ]).flat()),
+    // M4: the mindmap root's text and the gitgraph branch names read gitBranchLabel0..7, black when unset.
+    ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`gitBranchLabel${i}`, token('zinc-100')])),
   };
   return {
     startOnLoad: false,
