@@ -1397,6 +1397,10 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               // Decision A: the batch card is one row of Needs you, so the section's n is the one number.
               const count = rows.length + deskRows.length + extra + (withBatch ? 1 : 0);
               const sec = SECTION[key];
+              // inbox-needs-zero-stays-calm (Mira): amber says something waits, so "Needs you · 0" is zinc-500. A strip
+              // above the list that needs you (data-needs-you, the same rule that hides the empty line) makes it amber again.
+              const headTone =
+                key === 'needs' && count === 0 ? 'text-zinc-500 [[data-section=needs]:has([data-needs-strips]_[data-needs-you])_&]:text-warn' : sec.head;
               const row = (i: InboxItem) => (
                 <QueueRow
                   key={`${i.kind}:${i.id}`}
@@ -1424,7 +1428,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               return (
                 <div key={key} role="group" aria-labelledby={`inbox-${key}`} data-section={key}>
                   <h3 id={`inbox-${key}`} className="mb-2 flex items-center gap-1.5 text-meta font-semibold">
-                    <span className={`inline-flex items-center gap-1.5 ${sec.head}`}>
+                    <span className={`inline-flex items-center gap-1.5 ${headTone}`}>
                       {sec.icon}
                       {sec.label}
                     </span>{' '}

@@ -2210,9 +2210,12 @@ impl BrowserController {
     /// container, never the bot's workspace.
     pub async fn navigate(&self, target_url: &str) -> Result<NavigationResult, BrowserError> {
         let _permit = self.control.try_read().map_err(|_| BrowserError::HumanControl)?;
-        let address = web_address(target_url)?.into_owned();
-        let (address, workspace) = self.rewrite_loopback_for_workspace(address).await;
+        let typed = web_address(target_url)?.into_owned();
+        let (address, workspace) = self.rewrite_loopback_for_workspace(typed.clone()).await;
         self.site_guard.set_actor(super::site_guard::Actor::Bot);
+        // After a rewrite the site rules still know kwnt's own address by the host the bot typed
+        let alias = workspace.as_ref().and_then(|_| super::site_guard::Alias::between(&typed, &address));
+        self.site_guard.set_alias(alias);
         self.site_guard.check(&address).await.map_err(BrowserError::SiteRule)?;
         let _ = self.site_guard.take_refusal();
         let navigated = self.navigate_unlocked(&address).await;

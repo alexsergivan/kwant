@@ -367,6 +367,24 @@ fn is_copy_at(data_dir: &Path, space: &str, r: &LinkedFolderRow, dest: &Path) ->
     p.file_name().is_some() && p.file_name() == dest.file_name() && git::is_linked_clone(data_dir, space, p)
 }
 
+/// Whether folder `copy` is the copy kwant made of git repo link `link`, which [`clone_of`] plans
+/// as `plan` now: one of `space`'s copies that is in `plan.dest`, or whose side note names this
+/// link at the same address and ref. The note is what finds a copy whose project was re-keyed
+/// since Add (the folder's name hashes the key it was added under). A link whose address or ref
+/// changed since Add matches neither: its copy is another one.
+fn is_copy_of(data_dir: &Path, space: &str, copy: &Path, link: &Value, plan: &CloneOf) -> bool {
+    if copy.file_name().is_none() || !git::is_linked_clone(data_dir, space, copy) {
+        return false;
+    }
+    if copy.file_name() == plan.dest.file_name() {
+        return true;
+    }
+    let Some(note) = read_source(copy).filter(|n| n["link_id"].is_string() && n["link_id"] == link["id"]) else { return false };
+    // The note keeps the link's address as the map had it: worked out the way Add did
+    let then = json!({"id": link["id"], "where": {"url": note["url"], "ref": note["ref"]}});
+    clone_of(data_dir, space, "", &then).is_ok_and(|c| c.url == plan.url && c.git_ref == plan.git_ref)
+}
+
 /// Deletes copy `dir` and its side note, if it is one of `space`'s copies.
 async fn delete_copy(data_dir: &Path, space: &str, dir: &Path) {
     if git::remove_linked_clone(data_dir, space, dir).await {
@@ -502,7 +520,7 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
     for l in links.iter_mut().filter(|l| l["kind"] == "git_repo") {
         let (is_linked, can_add, why_not) = match clone_of(&data_dir, sp, key, l) {
             Err(line) => (false, false, json!(line)),
-            Ok(c) if rows.iter().any(|r| is_copy_at(&data_dir, sp, r, &c.dest)) => (true, true, Value::Null),
+            Ok(c) if rows.iter().any(|r| is_copy_of(&data_dir, sp, Path::new(&r.path), l, &c)) => (true, true, Value::Null),
             Ok(_) if rows.len() >= MAX_LINKED => (false, false, json!(TOO_MANY)),
             Ok(_) => (false, true, Value::Null),
         };
@@ -892,12 +910,17 @@ pub async fn refresh_copies_within(state: &AppState, space: &SpaceId, key: &str,
             continue;
         };
         let plan = clone_of(&data_dir, sp, key, link);
-        // A link whose address or ref changed since Add names another folder: this copy isn't its
-        if matches!(&plan, Ok(c) if c.dest.file_name() != path.file_name()) {
+        // A link whose address or ref changed since Add: this copy isn't its
+        if matches!(&plan, Ok(c) if !is_copy_of(&data_dir, sp, path, link, c)) {
             continue;
         }
-        let lock_at = plan.as_ref().map_or_else(|_| path.clone(), |c| c.dest.clone());
-        let _one = git::linked_lock(&lock_at).await;
+        // Fetched into this copy's own folder: one whose project was re-keyed since Add keeps the
+        // folder named for the old key, so `plan.dest` names another one
+        let dest = match &plan {
+            Ok(c) if c.dest.file_name() == path.file_name() => c.dest.clone(),
+            _ => path.clone(),
+        };
+        let _one = git::linked_lock(&dest).await;
         // Removed (or Removed and added again, or refreshed) while this waited: nothing to do
         let still_linked = state.db.linked_folders(sp, key).await.is_ok_and(|rows| rows.iter().any(|r| r.id == *id && is_copy_at(&data_dir, sp, r, path)));
         let Some(note) = read_source(path).filter(|_| still_linked && path.is_dir()) else { continue };
@@ -916,7 +939,7 @@ pub async fn refresh_copies_within(state: &AppState, space: &SpaceId, key: &str,
         }
         tried += 1;
         let done = match plan {
-            Ok(c) => git::clone_linked(&c.dest, &c.url, c.git_ref.as_deref(), crate::server::dev::mirror_cap()).await.map_err(|e| clone_line(e, c.git_ref.as_deref())),
+            Ok(c) => git::clone_linked(&dest, &c.url, c.git_ref.as_deref(), crate::server::dev::mirror_cap()).await.map_err(|e| clone_line(e, c.git_ref.as_deref())),
             Err(line) => Err(line),
         };
         let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -1047,7 +1070,7 @@ async fn add_repo(state: &AppState, space: &SpaceId, row: &crate::db::dev_mode::
         Ok(r) => r,
         Err(e) => return internal(e),
     };
-    if rows.iter().any(|r| is_copy_at(&data_dir, sp, r, &c.dest)) {
+    if rows.iter().any(|r| is_copy_of(&data_dir, sp, Path::new(&r.path), link, &c)) {
         return cant(REPO_LINKED_ALREADY);
     }
     if rows.len() >= MAX_LINKED {
