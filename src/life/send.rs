@@ -13,7 +13,7 @@
 
 use crate::db::life_sends::LifeSendRow;
 use crate::db::DbError;
-use crate::life::composio::{self, Life, LifeComposioError};
+use crate::life::composio::{self, Life, SendFail};
 use crate::life::sources::Kind;
 use chrono::{DateTime, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -250,6 +250,8 @@ pub struct EmailArgs {
     pub subject: String,
     pub body: String,
     pub is_html: bool,
+    /// Off: Composio's default appends the Gmail signature, and the stored draft goes out as is.
+    pub include_signature: bool,
 }
 
 /// Gmail's reply in a thread. Plain text only; no BCC and no attachment field exists.
@@ -261,6 +263,8 @@ pub struct ReplyArgs {
     pub cc: Vec<String>,
     pub message_body: String,
     pub is_html: bool,
+    /// Off, as for a new message.
+    pub include_signature: bool,
 }
 
 /// Google Calendar's new event: guests only from the approved card.
@@ -271,10 +275,14 @@ pub struct EventArgs {
     pub start_datetime: String,
     pub end_datetime: String,
     pub timezone: String,
+    /// Left out when the card has no place (the schema's `location` is a string).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
     pub attendees: Vec<String>,
     /// `all` with guests, else `none`.
     pub send_updates: String,
+    /// Off: Composio's default adds a Google Meet link the card never showed.
+    pub create_meeting_room: bool,
 }
 
 /// The Composio arguments of a stored payload: built from it alone, field by field.
@@ -289,6 +297,7 @@ pub fn args_for(p: &Payload) -> Option<Value> {
             subject: p.subject.clone(),
             body: p.body.clone(),
             is_html: false,
+            include_signature: false,
         })
         .ok()?,
         SendKind::EmailReply => serde_json::to_value(ReplyArgs {
@@ -298,6 +307,7 @@ pub fn args_for(p: &Payload) -> Option<Value> {
             cc: p.cc.clone(),
             message_body: p.body.clone(),
             is_html: false,
+            include_signature: false,
         })
         .ok()?,
         SendKind::CalendarInvite => {
@@ -311,6 +321,7 @@ pub fn args_for(p: &Payload) -> Option<Value> {
                 location: e.place.clone(),
                 attendees: e.guests.clone(),
                 send_updates: if e.guests.is_empty() { "none" } else { "all" }.into(),
+                create_meeting_room: false,
             })
             .ok()?
         }
@@ -378,7 +389,8 @@ pub enum SendError {
     NotApproved,
     /// The source is gone, off, or on another account: "Reconnect and tap Send again".
     Reconnect,
-    Composio(LifeComposioError),
+    /// The one call didn't surely go out.
+    Send(SendFail),
     Db(DbError),
 }
 
@@ -390,7 +402,7 @@ impl From<DbError> for SendError {
 
 /// The one way to send: the stored payload of the row `send_id`, once, after the account is
 /// checked again. Only the send worker calls it.
-#[allow(dead_code)] // the send worker (G1m part 2) is its caller
+#[allow(dead_code)]
 pub(crate) async fn run_approved(life: &Life<'_>, send_id: &str) -> Result<Value, SendError> {
     let row = life.db.life_send(life.space, send_id).await?.ok_or(SendError::NotApproved)?;
     let approved = approved(&row).ok_or(SendError::NotApproved)?;
@@ -400,7 +412,81 @@ pub(crate) async fn run_approved(life: &Life<'_>, send_id: &str) -> Result<Value
     if !source.enabled || source.kind != approved.source_kind().as_str() || account.is_none() || account.as_deref() != approved.account_id() {
         return Err(SendError::Reconnect);
     }
-    composio::run_send(life, &approved).await.map_err(SendError::Composio)
+    composio::run_send(life, &approved).await.map_err(SendError::Send)
+}
+
+/// The longest `mailto:` link the card offers (§5.7.9); a longer body is clipped with "…".
+pub const MAILTO_MAX: usize = 2000;
+
+/// RFC 6068 percent-encoding: everything but the unreserved characters (and `@` in an address).
+fn pct(s: &str, keep_at: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') || (keep_at && b == b'@') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// "Open in my mail app" (§5.7.9): the stored draft as a `mailto:` link, every part
+/// percent-encoded, at most [`MAILTO_MAX`] characters (the body clipped with "…" to fit).
+pub fn mailto(p: &Payload) -> String {
+    if crate::life::send_worker::RED_PROOF {
+        return String::new();
+    }
+    let to: Vec<String> = p.to.iter().map(|a| pct(a, true)).collect();
+    let mut head = format!("mailto:{}", to.join(","));
+    let mut sep = '?';
+    if !p.cc.is_empty() {
+        let cc: Vec<String> = p.cc.iter().map(|a| pct(a, true)).collect();
+        head.push_str(&format!("{sep}cc={}", cc.join(",")));
+        sep = '&';
+    }
+    head.push_str(&format!("{sep}subject={}", pct(&p.subject, false)));
+    if head.len() > MAILTO_MAX {
+        // Addresses and a subject this long can't be shortened safely: the link is cut whole
+        return head.chars().take(MAILTO_MAX).collect();
+    }
+    let body = pct(&p.body, false);
+    let room = MAILTO_MAX - head.len();
+    if "&body=".len() + body.len() <= room {
+        return format!("{head}&body={body}");
+    }
+    let ellipsis = pct("…", false);
+    let Some(mut left) = room.checked_sub("&body=".len() + ellipsis.len()) else { return head };
+    let mut kept = String::new();
+    for c in p.body.chars() {
+        let e = pct(c.encode_utf8(&mut [0u8; 4]), false);
+        if e.len() > left {
+            break;
+        }
+        left -= e.len();
+        kept.push_str(&e);
+    }
+    format!("{head}&body={kept}{ellipsis}")
+}
+
+/// "Add to my calendar" (§5.7.9): the stored event as an .ics with no ATTENDEE, ORGANIZER or
+/// METHOD line, so the person's calendar app sends no invites by itself. `None` without an
+/// event or with a time that doesn't parse.
+pub fn ics(send_id: &str, p: &Payload, now: DateTime<Utc>) -> Option<String> {
+    if crate::life::send_worker::RED_PROOF {
+        return None;
+    }
+    let e = p.event.as_ref()?;
+    let at = |s: &str| DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc));
+    Some(crate::life::event_ics::render(&crate::life::event_ics::IcsEvent {
+        uid: format!("{send_id}@kwant.si"),
+        title: e.title.clone(),
+        starts_at: at(&e.start)?,
+        ends_at: at(&e.end),
+        all_day: None,
+        location: e.place.clone(),
+        stamp: now,
+    }))
 }
 
 /// The card's view of a stored payload (GET).

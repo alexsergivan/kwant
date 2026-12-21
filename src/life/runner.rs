@@ -946,6 +946,22 @@ pub async fn finish_if_settled(db: &Database, space: &SpaceId, id: &str) -> Resu
     })
 }
 
+/// The boot sweep's S4 rule for one `doing` send step with no live row (§5.7.10): moved on from
+/// its newest row as the send arm does (`sent` → `done`, or `failed` with the "went out" line
+/// when the yes no longer stands, Q18; `failed`/`unknown`/`expired` → `failed`;
+/// `draft`/`cancelled` → `ready`), then [`finish_if_settled`]. Run after the sweep's `COMMIT`.
+pub async fn settle_send_step(db: &Database, space: &SpaceId, id: &str, step_key: &str, now: DateTime<Utc>) -> Result<Settled, RunError> {
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(Settled::Refused) };
+    let row = db.life_steps(space, id).await?.into_iter().find(|s| s.step_key == step_key);
+    let send = db.life_send_newest(space, id, step_key).await?;
+    if let (Some(row), Some(send)) = (row, send) {
+        if !matches!(send.state.as_str(), "held" | "sending") {
+            send_step(db, space, id, &row, &send, m.version, now).await?;
+        }
+    }
+    finish_if_settled(db, space, id).await
+}
+
 /// Where one send step stands after a pass of [`after_yes`].
 enum SendStep {
     /// Held or going out: left `doing` for the worker.
@@ -1019,7 +1035,7 @@ async fn send_step(
 
 /// A send went out, but the yes no longer stands (Q18): the receipt stays, and the next yes
 /// puts the step `done`.
-const WENT_OUT_CHANGED: &str = "It went out, but a detail changed after your yes. Check the card.";
+const WENT_OUT_CHANGED: &str = crate::db::life_sends::LINE_WENT_OUT_CHANGED;
 const NOT_SENT: &str = "Not sent. Check the card and try again.";
 
 fn plural(n: u32, one: &str) -> String {

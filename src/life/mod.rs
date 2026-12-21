@@ -21,6 +21,7 @@ pub mod playbook;
 pub mod runner;
 pub mod reader;
 pub mod send;
+pub mod send_worker;
 pub mod sources;
 pub mod today;
 pub mod vcard;
