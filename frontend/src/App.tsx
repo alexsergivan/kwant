@@ -122,7 +122,7 @@ import { notSentTo, plainError, type PlainContext, type PlainError } from './pla
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
-import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
+import { setBadgeBots, setBadgeEngines, setBadgeProfiles, setBadgeSpace } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
@@ -5024,6 +5024,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [kwants]);
   useEffect(() => setBadgeEngines(engines.engines), [engines.engines]);
   useEffect(() => setBadgeProfiles(profiles), [profiles]);
+  // The tip names the model from this space's catalog, like the chip (badge-tip-uses-chips-words).
+  useEffect(() => setBadgeSpace(space.id), [space.id]);
 
   // What the empty chat shows: a bot's home, #general's, a team's home, or nothing special for another channel.
   const chatHome: ChatHome = currentKwant
