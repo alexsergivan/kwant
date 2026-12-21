@@ -88,6 +88,7 @@ pub mod life_switch;
 pub mod life_reads;
 pub mod life_composio;
 pub mod life_mail_threads;
+pub mod life_sends;
 pub mod life_sources;
 pub mod life_today;
 pub mod memory_tidy;

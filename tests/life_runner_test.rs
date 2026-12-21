@@ -373,7 +373,7 @@ async fn after_the_yes_each_kept_step_runs_once_with_a_receipt() {
     accept(&db, &id).await;
 
     let out = runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
-    assert_eq!(out, AfterYes::Done { done: 3, failed: 0 });
+    assert_eq!(out, AfterYes::Done { done: 3, failed: 0, waiting: 0 });
     assert_eq!(state(&db, &id).await, State::Done);
     assert!(f.pockets.created.lock().unwrap().is_empty(), "a left out step ran");
     assert_eq!(step(&db, &id, "split").await.unwrap().state, "left_out");
@@ -418,7 +418,7 @@ async fn undo_all_reverses_newest_first_and_a_second_run_does_nothing() {
     let id = trip(&pool, "Lisbon", 30, true).await;
     runner::prepare(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
     accept(&db, &id).await;
-    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 4, failed: 0 });
+    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 4, failed: 0, waiting: 0 });
     assert_eq!(*f.pockets.created.lock().unwrap(), ["split"]);
     assert_eq!(db.life_reminders(&space(), &id).await.unwrap().len(), 2);
 
@@ -517,7 +517,7 @@ async fn a_birthday_reminds_on_the_order_by_day_and_its_calendar_item_is_all_day
     assert_eq!(result(&step(&db, &id, "message").await.unwrap())["sent"], false);
 
     accept(&db, &id).await;
-    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 2, failed: 0 });
+    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 2, failed: 0, waiting: 0 });
     let reminders = db.life_reminders(&space(), &id).await.unwrap();
     assert_eq!(reminders.len(), 1);
     let nine = kwnt::routines::local_instant("Europe/Berlin", day, NaiveTime::from_hms_opt(9, 0, 0).unwrap()).unwrap().unwrap();

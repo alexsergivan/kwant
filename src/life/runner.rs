@@ -105,7 +105,20 @@ pub enum AfterYes {
     Missing,
     /// The yes stopped standing part way (a fact changed): nothing more ran.
     Stopped,
-    Done { done: usize, failed: usize },
+    Done { done: usize, failed: usize, waiting: usize },
+}
+
+/// What [`finish_if_settled`] did (G1m red: API shell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    Finished,
+    Waiting,
+    Refused,
+}
+
+/// G1m red: API shell, not built yet.
+pub async fn finish_if_settled(_db: &Database, _space: &SpaceId, _id: &str) -> Result<Settled, RunError> {
+    unimplemented!("G1m red: finish_if_settled")
 }
 
 /// What one Undo did.
@@ -903,7 +916,7 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
         }
     }
     Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {
-        Ok(_) => AfterYes::Done { done, failed },
+        Ok(_) => AfterYes::Done { done, failed, waiting: 0 },
         Err(_) => AfterYes::Stopped,
     })
 }
