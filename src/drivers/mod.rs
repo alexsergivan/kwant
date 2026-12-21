@@ -297,6 +297,22 @@ pub fn from_person(msg: &crate::db::models::Message) -> bool {
     msg.sender_role == "user" && !from_outsider(msg) && from_bot(msg).is_none()
 }
 
+/// Whether `msg` is kwant's own notice, not something a bot or a person said: a "system" message,
+/// or the line kwant posts under a bot's name when its tools fail (`server::tool_failures`). That
+/// line's text is worded by kwant; the error it met is only in its meta. The meta counts on a
+/// "kwant" row alone, so a person's, an outsider's or a bot's chat-API message can't pose as one.
+pub fn is_kwnt_notice(msg: &crate::db::models::Message) -> bool {
+    match msg.sender_role.as_str() {
+        "system" => true,
+        "kwant" => msg
+            .meta
+            .as_deref()
+            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+            .is_some_and(|m| m["kind"] == crate::db::tool_failures::KIND),
+        _ => false,
+    }
+}
+
 /// A "user" history message as a bot reads it: the person's own words as they are, a connected
 /// agent's framed with [`agent_message`], a customer's with [`customer_message`], and one a bot
 /// sent through the chat API with [`peer_message`] (22n).

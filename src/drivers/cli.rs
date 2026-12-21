@@ -753,6 +753,11 @@ pub fn build_cli_prompt(input: &TurnInput) -> String {
     };
 
     for msg in recent {
+        // kwnt's own notices, the line about a bot's failed tools included, are nobody's reply
+        if super::is_kwnt_notice(msg) {
+            parts.push(format!("System: {}", msg.text));
+            continue;
+        }
         // A teammate's reply is framed, so a kwant can tell it from its own and from the user's
         if msg.sender_role == "kwant" && !msg.sender_id.is_empty() && msg.sender_id != input.kwant.name {
             parts.push(super::peer_message(&msg.sender_id, &msg.text));
@@ -767,7 +772,6 @@ pub fn build_cli_prompt(input: &TurnInput) -> String {
         let role = match msg.sender_role.as_str() {
             "user" => "User",
             "kwant" => "Assistant",
-            "system" => "System",
             _ => &msg.sender_role,
         };
         parts.push(format!("{}: {}", role, msg.text));

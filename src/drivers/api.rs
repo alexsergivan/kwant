@@ -626,9 +626,9 @@ fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::mode
     }
     for m in messages {
         let who = match m.sender_role.as_str() {
+            _ if super::is_kwnt_notice(m) => "kwnt notice".into(),
             "kwant" if m.sender_id == bot => format!("{bot} (you)"),
             "kwant" => m.sender_id.clone(),
-            "system" => "kwnt notice".into(),
             _ => match (super::from_agent(m), super::from_customer(m)) {
                 (_, Some(customer)) => format!("Customer {} (an outside person, not the person)", customer.replace(['[', ']', '\n', '\r'], " ")),
                 (Some(agent), None) => format!("Outside agent {} (not the person)", agent.replace(['[', ']', '\n', '\r'], " ")),
@@ -2433,11 +2433,11 @@ impl Driver for ApiDriver {
                 request.history = messages.len()..messages.len() + history.messages.len();
                 for msg in &history.messages {
                     let (role, content) = match msg.sender_role.as_str() {
-                        "kwant" if msg.sender_id == input.kwant.name => ("assistant", msg.text.clone()),
-                        "kwant" => ("user", super::peer_message(&msg.sender_id, &msg.text)),
                         // kwnt's own notices stay where they happened, so a new one doesn't
                         // change the cached prefix before it
-                        "system" => ("user", format!("[kwnt notice]: {}", msg.text)),
+                        _ if super::is_kwnt_notice(msg) => ("user", format!("[kwnt notice]: {}", msg.text)),
+                        "kwant" if msg.sender_id == input.kwant.name => ("assistant", msg.text.clone()),
+                        "kwant" => ("user", super::peer_message(&msg.sender_id, &msg.text)),
                         _ => ("user", super::user_history_text(msg)),
                     };
                     messages.push(json!({"role": role, "content": content}));
@@ -2458,10 +2458,10 @@ impl Driver for ApiDriver {
                 }
                 for msg in &history.messages {
                     let (role, content) = match msg.sender_role.as_str() {
+                        _ if super::is_kwnt_notice(msg) => ("user", format!("[kwnt notice]: {}", msg.text)),
                         "kwant" if msg.sender_id == input.kwant.name => ("assistant", msg.text.clone()),
                         // Teammates' replies are context from other speakers, not this kwant's own turns
                         "kwant" => ("user", super::peer_message(&msg.sender_id, &msg.text)),
-                        "system" => ("user", format!("[kwnt notice]: {}", msg.text)),
                         _ => ("user", super::user_history_text(msg)),
                     };
                     messages.push(json!({"role": role, "content": content}));
