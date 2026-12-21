@@ -4,7 +4,7 @@
 // P1b's interim rules (brief): keys are listed and entered again on the server (no sealing, so no segmented
 // control), Move back is hidden, and Done says the honest "Open it there" lines.
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -66,6 +66,11 @@ import {
 export const SELF_HOST_GUIDE_URL = 'https://kwant.si/docs/install.html';
 const POLL_MS = 1000;
 const ADD = '__add__';
+/** Stop or Move now came a moment late: not a failure, the next status check shows where the move really is. */
+const LATE_ANSWERS = ['too_late', 'not_running', 'not_waiting'];
+
+/** In a short window the error line can start below the fold: bring it into view when it appears. */
+const showLine = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' });
 
 interface Props {
   space: Space;
@@ -105,6 +110,10 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
   const [stepError, setStepError] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [routines, setRoutines] = useState<Routine[]>([]);
+  /** Step 3's buttons that wait for their answer. */
+  const [asking, setAsking] = useState({ now: false, stop: false });
+  /** Goes up when step 3 ends, so an answer that comes later is ignored. */
+  const moveRun = useRef(0);
   const movedOnce = useRef(false);
 
   // Where the dialog stands: a move that is on (or just ended) brings it back at its step.
@@ -161,6 +170,16 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
       window.clearInterval(t);
     };
   }, [step, space.id]);
+
+  // What Stop or Move now said belongs to step 3 only: gone before Done or the stopped screen is painted.
+  useLayoutEffect(() => {
+    if (step !== 3) return;
+    return () => {
+      moveRun.current += 1;
+      setAsking({ now: false, stop: false });
+      setStepError(null);
+    };
+  }, [step]);
 
   useEffect(() => {
     if (step === 4 || step === 'stopped') forgetMove(space.id);
@@ -261,8 +280,21 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
     }
   };
 
-  const moveNow = () => moveApi.now(space.id).catch(() => {});
-  const stop = () => moveApi.stop(space.id).catch(() => {});
+  // Stop can take 20 s to answer. Each button waits on its own, so a pending Move now never blocks Stop.
+  const ask = async (what: 'now' | 'stop') => {
+    if (asking[what]) return;
+    const run = moveRun.current;
+    setAsking((a) => ({ ...a, [what]: true }));
+    setStepError(null);
+    try {
+      await moveApi[what](space.id);
+    } catch (e) {
+      if (run !== moveRun.current || (e instanceof MoveError && LATE_ANSWERS.includes(e.code))) return;
+      setStepError(e instanceof MoveError ? e.message : 'Couldn’t reach kwant.');
+    } finally {
+      if (run === moveRun.current) setAsking((a) => ({ ...a, [what]: false }));
+    }
+  };
 
   const title =
     step === 4 ? `${space.name} runs on ${words.server} now` : step === 'stopped' ? 'The move stopped' : step === 3 ? `Moving ${space.name} to ${words.server}` : `Keep ${space.name} running`;
@@ -337,7 +369,7 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
             </div>
           )}
           {stepError && step !== 1 && (
-            <p role="alert" className="text-meta text-bad">
+            <p ref={showLine} role="alert" className="text-meta text-bad">
               {stepError}
             </p>
           )}
@@ -376,13 +408,15 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
           {step === 3 && (
             <>
               {status?.state === 'waiting' && (
-                <button type="button" className="kw-button kw-button-quiet" onClick={moveNow}>
+                <button type="button" className="kw-button kw-button-quiet" aria-disabled={asking.now || undefined} onClick={() => ask('now')} data-move-now>
+                  {asking.now && <Spinner />}
                   Move now
                 </button>
               )}
               <span className="flex-1" />
               {status?.state !== 'checking' && (
-                <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={stop} data-move-stop>
+                <button type="button" className="kw-button kw-button-quiet kw-button-edge" aria-disabled={asking.stop || undefined} onClick={() => ask('stop')} data-move-stop>
+                  {asking.stop && <Spinner />}
                   Stop and keep it here
                 </button>
               )}
