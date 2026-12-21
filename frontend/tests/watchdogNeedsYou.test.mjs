@@ -2,7 +2,7 @@
 // other strips. Nothing open draws nothing. Dismiss and Mute are one tap with 6 s to undo; Stop asks first. Evidence
 // is shown as the server masked it: mask tokens become "hidden" pills, never the value.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
@@ -24,9 +24,18 @@ const b = await loadBundled(`
 `);
 const h = b.React.createElement;
 const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+// The clock in this file only moves when a test moves it: the undo wait and the slim line's fade are setTimeouts, and on
+// a slow machine a real 40 ms ran out before "nothing sent yet" was read. `settle()` lets React and promises finish
+// (real event loop turns, no time passes); `settle(ms)` also moves the clock by ms.
+mock.timers.enable({ apis: ['setTimeout'] });
+const turns = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
 const settle = async (ms = 0) => {
-  if (ms) await new Promise((r) => setTimeout(r, ms));
-  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns();
+  if (!ms) return;
+  mock.timers.tick(ms);
+  await turns();
 };
 
 const finding = (over = {}) => ({
