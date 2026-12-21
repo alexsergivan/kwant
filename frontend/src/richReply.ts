@@ -189,7 +189,10 @@ export function svgImage(svg: string, fit = false): Diagram | null {
   if (vb.length !== 4 || !(width > 0) || !(height > 0)) return null;
   root.setAttribute('width', String(width));
   root.setAttribute('height', String(height));
-  root.removeAttribute('style');
+  // mermaid 13 keeps the theme colours on the root's style as CSS variables: keep those, drop only its max-width.
+  const style = (root.getAttribute('style') ?? '').split(';').filter((d) => d.trim() && !/^\s*max-width\s*:/i.test(d));
+  if (style.length) root.setAttribute('style', style.join(';'));
+  else root.removeAttribute('style');
   return { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(root))}`, width, height };
 }
 
