@@ -15,6 +15,7 @@
 //! Calendars and mailboxes sync every [`SYNC_EVERY_MINUTES`] while the space has Life on.
 
 pub mod fetch;
+pub mod google;
 pub mod mail;
 
 use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
@@ -620,6 +621,8 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
 pub struct Synced {
     pub status: &'static str,
     pub signals: usize,
+    /// G1f's API shell: always 0 until G1f.
+    pub events: usize,
     pub error: Option<String>,
 }
 
@@ -668,9 +671,9 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
         _ => Ok((0, None)),
     };
     let synced = match result {
-        Ok((signals, None)) => Synced { status: "ok", signals, error: None },
-        Ok((signals, Some(e))) => Synced { status: "waiting", signals, error: Some(e.line()) },
-        Err(e) => Synced { status: "error", signals: 0, error: Some(e) },
+        Ok((signals, None)) => Synced { status: "ok", signals, events: 0, error: None },
+        Ok((signals, Some(e))) => Synced { status: "waiting", signals, events: 0, error: Some(e.line()) },
+        Err(e) => Synced { status: "error", signals: 0, events: 0, error: Some(e) },
     };
     if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
         tracing::warn!("life sources: couldn't record a sync: {e}");
