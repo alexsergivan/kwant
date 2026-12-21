@@ -107,7 +107,7 @@ async fn changed(state: &AppState, space: &SpaceId, moment_id: &str) {
 async fn send_one(state: &AppState, row: &LifeSendRow, tz: &str, now: DateTime<Utc>, limit: Duration) {
     let started = tokio::time::Instant::now();
     let row = match state.db.life_send_claim(&row.space_id, &row.id, now).await {
-        Ok(Claim::Go(row)) => row,
+        Ok(Claim::Go(row)) => *row,
         Ok(Claim::Cancelled { moment_id, .. }) => {
             log(&row.kind, "cancelled");
             settle(state, &row.space_id, &moment_id).await;

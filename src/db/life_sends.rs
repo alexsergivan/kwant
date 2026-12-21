@@ -688,8 +688,8 @@ impl SendEnd {
 /// What the worker's claim did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
-    /// `held → sending`: send exactly this row.
-    Go(LifeSendRow),
+    /// `held → sending`: send exactly this row (boxed: the row is far larger than the others).
+    Go(Box<LifeSendRow>),
     /// The Moment check cancelled it (nothing is sent); the caller settles the Moment.
     Cancelled { moment_id: String, redraft: Redraft },
     /// Not held, not due, or past the 60 s bound (Undo won, or the stale pass takes it).
@@ -914,7 +914,7 @@ impl Database {
         }
         let row = get_in(&mut tx, space, id).await?;
         tx.commit().await?;
-        Ok(row.map(Claim::Go).unwrap_or(Claim::Lost))
+        Ok(row.map(|r| Claim::Go(Box::new(r))).unwrap_or(Claim::Lost))
     }
 
     /// The end of one send, in one `BEGIN IMMEDIATE` (rev 5): `sending → sent|failed|unknown`

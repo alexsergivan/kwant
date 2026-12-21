@@ -1243,8 +1243,6 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
     }
 }
 
-/// `row` with its id, space and references moved to the plan's ids.
-/// The error a step that was mid-run on the other kwant arrives with.
 #[cfg(test)]
 thread_local! {
     /// A test's send step keys: no built-in playbook has a send verb before G1n.
@@ -1260,6 +1258,8 @@ fn send_keys(playbook: &str, kind: &str) -> Vec<String> {
     crate::life::playbook::send_step_keys(playbook, kind)
 }
 
+/// `row` with its id, space and references moved to the plan's ids.
+/// The error a step that was mid-run on the other kwant arrives with.
 pub const STEP_STOPPED_BY_MOVE: &str = "Stopped when this space moved. Run it again here if it's still needed.";
 
 /// Who alone says yes to a Moment (S1). Only read here: the yes is written in `life_accept`.
