@@ -755,6 +755,14 @@ mod tests {
         assert!(!asks("Open www.example.com/search?q=could+you"));
         assert!(asks("Could you send it?"));
         assert!(asks("Is it https://example.com/a? Could you check"));
+        // A question that ends with its link is still a question
+        assert!(asks("Is this the right page https://example.com/a?"));
+        assert!(asks("Is this a dupe of https://github.com/o/r/issues/12?"));
+        assert!(asks("Did you see [the doc](https://example.com/d?b=1)?"));
+        let c = email("Page", vec![msg(true, 30, "Is this the right page https://example.com/a?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::AwaitingReply);
+        let c = email("Page", vec![msg(true, 31, "Hi."), msg(false, 30, "Is this yours https://x.com/a?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::YouOweReply);
         // An email with only a link that holds a `?` is a statement
         let c = email("Report", vec![msg(true, 30, "Here is the report: https://example.com/r?id=4")]);
         assert!(detect(&c, &rules()).is_none());
