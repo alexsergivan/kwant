@@ -2804,6 +2804,95 @@ mod post_retry_tests {
         assert_eq!(tries.load(Ordering::SeqCst), 2);
         assert_eq!(cards(&db).await, 1);
     }
+
+    /// What the hand-off's row says once its result message is lost (delegation-result-lost-says-so).
+    const LOST: &str = "The result couldn't be shown in this chat; open the hand-off's thread to read it.";
+
+    /// A hand-off that has ended as `status` (with `error`), as `finish` leaves it before posting.
+    async fn ended(db: &Database, status: &str, error: Option<&str>) -> String {
+        let (_, d) = db
+            .create_delegation(&crate::db::threads::NewDelegation {
+                lead_kwant_id: "lead".into(),
+                specialist_kwant_id: "spec".into(),
+                origin_channel_id: None,
+                origin_kwant_id: Some("lead".into()),
+                origin_thread_id: None,
+                team_id: None,
+                task: "Find hotels".into(),
+                title: "Find hotels".into(),
+                continue_lead: true,
+                depth: 1,
+                follow_up_at: None,
+            })
+            .await
+            .unwrap();
+        assert!(db.finish_delegation(&d.id, status, error, None).await.unwrap());
+        d.id
+    }
+
+    async fn error_of(db: &Database, id: &str) -> Option<String> {
+        db.get_delegation(id).await.unwrap().unwrap().error
+    }
+
+    /// Fails `fails` inserts, then inserts the card under `id`.
+    async fn save_after(db: &Database, post: &PostAttempt<'_>, fails: usize) -> Option<Message> {
+        let (msg, extra, id) = (card(), MessageExtra::default(), uuid::Uuid::new_v4().to_string());
+        let tries = AtomicUsize::new(0);
+        post.save(db, &id, || async {
+            if tries.fetch_add(1, Ordering::SeqCst) < fails {
+                return Err(busy());
+            }
+            db.insert_message_as(Some(&id), &msg, &extra).await
+        })
+        .await
+    }
+
+    /// delegation-result-lost-says-so: when both tries to post the result fail, the hand-off's own
+    /// row says the result couldn't be shown (after the reason a failed one gives), once, and only
+    /// for the result message.
+    #[tokio::test]
+    async fn a_lost_result_says_so_on_the_hand_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let pause = std::time::Duration::ZERO;
+
+        let done = ended(&db, "completed", None).await;
+        let post = PostAttempt { delegation_id: &done, kind: "delegation_result", role: "kwant", pause };
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &done).await.as_deref(), Some(LOST));
+        // A second loss adds nothing
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &done).await.as_deref(), Some(LOST));
+
+        let failed = ended(&db, "failed", Some("the model stopped")).await;
+        let post = PostAttempt { delegation_id: &failed, kind: "delegation_result", role: "kwant", pause };
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &failed).await, Some(format!("the model stopped · {LOST}")));
+
+        // Another hand-off message (the "waiting for your answer" notice) isn't the result
+        let waiting = ended(&db, "completed", None).await;
+        let post = PostAttempt { delegation_id: &waiting, kind: "delegation_waiting", role: "system", pause };
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &waiting).await, None);
+    }
+
+    /// A result posted on the first try, or on the retry, leaves the hand-off as it was.
+    #[tokio::test]
+    async fn a_posted_result_leaves_the_hand_off_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let pause = std::time::Duration::ZERO;
+        for fails in [0, 1] {
+            let done = ended(&db, "completed", None).await;
+            let post = PostAttempt { delegation_id: &done, kind: "delegation_result", role: "kwant", pause };
+            assert!(save_after(&db, &post, fails).await.is_some(), "{fails} failed tries");
+            assert_eq!(error_of(&db, &done).await, None, "{fails} failed tries");
+        }
+        let failed = ended(&db, "failed", Some("the model stopped")).await;
+        let post = PostAttempt { delegation_id: &failed, kind: "delegation_result", role: "kwant", pause };
+        assert!(save_after(&db, &post, 1).await.is_some());
+        assert_eq!(error_of(&db, &failed).await.as_deref(), Some("the model stopped"));
+    }
 }
 
 #[cfg(test)]
