@@ -33,9 +33,13 @@ card_art: team
       <p class="kicker">New in 0.12.30</p>
       <h2>Smaller changes in 0.12.30</h2>
     </div>
-    <ul class="flist">
-      <li id="fixes-01230" class="span3"><h3>Smaller changes in 0.12.30</h3><p>When kwant can't compare a push with where it branched off its base branch, the pre-push check card now says in one line how it compared, for example that every file in the push was checked.</p></li>
-    </ul>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-01230">Smaller changes in 0.12.30</h3>
+        <p>When kwant can't compare a push with where it branched off its base branch, the pre-push check card now says in one line how it compared, for example that every file in the push was checked.</p>
+      </div>
+      <div class="frame">{{shot:v01230-prepush-compared|Close-up of kwant's pre-push check card in the dark theme, titled 'Before Ann pushes', with a Clear badge. Under the branch fix/login-timeout, 3 files, +16 −0, a new line says: 'main isn't in this folder, and the repo has no origin to fetch it from, so every file in the push was checked.' Below it five checks are green: Secrets (gitleaks) 'No keys or tokens in the diff', New packages 'No new package that doesn't exist', Tests 'No tests removed, skipped or weakened', Risk rules 'Low risk' and Fresh-eyes review by Cody on Codex 'Matches the brief, nothing to fix'. The close-up ends at the optional Code patterns check (semgrep), which is not installed.}}</div>
+    </div>
   </div>
 </section>
 
