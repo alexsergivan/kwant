@@ -956,7 +956,7 @@ mod tests {
     /// measured on kwnt-browser:v5 still leaves the real budget room for the new page.
     #[test]
     fn the_real_count_is_read_only_once_the_browser_is_about_half_full() {
-        assert!(2 * REAL_PIDS_READ_FROM <= REAL_PIDS_BUDGET);
+        const { assert!(2 * REAL_PIDS_READ_FROM <= REAL_PIDS_BUDGET); }
         // an empty browser, and a team's first few pages, skip the docker read
         assert!(!needs_real_count(&[], "t#k#c"));
         assert!(!needs_real_count(&["t".into(), "t#k#a".into()], "t#k#c"));
