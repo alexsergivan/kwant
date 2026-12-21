@@ -140,7 +140,11 @@ fn request_quote(text: &str) -> &str {
 /// `https://x/y?ref=1` or `href="https://…?a=b"` asks nothing, and neither does a `?` glued to
 /// the word after it (`?say=`), which is a query string, not the end of a question.
 fn is_request(sentence: &str) -> bool {
-    let words: Vec<&str> = sentence.split_whitespace().filter(|w| !is_link(w)).collect();
+    // A link's own text is dropped, but a `?` that ends it ("Is it https://x/a?") still asks
+    let words: Vec<&str> = sentence
+        .split_whitespace()
+        .map(|w| if !is_link(w) { w } else if w.trim_end_matches([')', ']', '"', '\'', '>']).ends_with('?') { "?" } else { "" })
+        .collect();
     let text = words.join(" ");
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -792,6 +796,14 @@ mod tests {
         assert!(!asks("Open www.example.com/search?q=could+you"));
         assert!(asks("Could you send it?"));
         assert!(asks("Is it https://example.com/a? Could you check"));
+        // A question that ends with its link is still a question
+        assert!(asks("Is this the right page https://example.com/a?"));
+        assert!(asks("Is this a dupe of https://github.com/o/r/issues/12?"));
+        assert!(asks("Did you see [the doc](https://example.com/d?b=1)?"));
+        let c = email("Page", vec![msg(true, 30, "Is this the right page https://example.com/a?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::AwaitingReply);
+        let c = email("Page", vec![msg(true, 31, "Hi."), msg(false, 30, "Is this yours https://x.com/a?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::YouOweReply);
         // An email with only a link that holds a `?` is a statement
         let c = email("Report", vec![msg(true, 30, "Here is the report: https://example.com/r?id=4")]);
         assert!(detect(&c, &rules()).is_none());
