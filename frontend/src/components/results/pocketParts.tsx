@@ -112,11 +112,16 @@ export const QUEUE_HOW_TO_LAST = [
   'Print the counter sign and put it by the till. It keeps working whenever this computer is on.',
 ];
 
-/** `when`: the phrase that says when the Wi-Fi address comes ("when you open the quiz"); without it, "as soon as it does". */
+/**
+ * `when`: the phrase that says when the address comes ("when you open the quiz", set only for a quiz with no box yet);
+ * without it, "as soon as it does" on Wi-Fi and the box line on From anywhere (anywhere-tab-no-box-line, Mira's sentence).
+ */
 export const NoLinkYet: React.FC<{ mode: PocketJoinMode; note?: string | null; when?: string }> = ({ mode, note, when }) => (
   <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-no-link={mode === 'wifi' && note === THIS_COMPUTER_ONLY ? 'this-computer-only' : ''}>
     {mode === 'anywhere'
-      ? "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now."
+      ? when
+        ? `The from-anywhere link is made ${when}.`
+        : "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now."
       : note === THIS_COMPUTER_ONLY
         ? ONLY_THIS_COMPUTER_LINE
         : `Your box hasn't said its Wi-Fi address yet. It shows here ${when ?? 'as soon as it does'}.`}
