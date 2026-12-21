@@ -1441,6 +1441,9 @@ const usePhone = (): boolean => {
 /** How long "is drafting checks" shows before it gives up waiting for the draft. */
 const DRAFT_WAIT_MS = 10 * 60_000;
 
+/** The strip's notice line: green for what the person just did, the zinc-400 notice style for news they didn't cause. */
+const NOTICE_TONE = { ok: 'text-ok', info: 'text-zinc-400' } as const;
+
 /**
  * The board's Goals strip. Loads its goals; tests and screenshots pass `initial` (the goals as loaded) and
  * the API. Renders nothing while loading, or on a server without Goals (404/405), so the board looks as in
@@ -1484,7 +1487,8 @@ export const GoalsStrip: React.FC<{
   const [detailError, setDetailError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // 'info' is for news the person didn't make happen (someone else deleted or is fixing it): neutral, not success green.
+  const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'info' } | null>(null);
   const [drafting, setDrafting] = useState<{ bot: string; kwantId: string; text: string; at: number; known: string[] } | null>(null);
   // 34f: the bot's draft turn ended without a draft; says why, in place of the drafting line.
   const [draftFailed, setDraftFailed] = useState<{ bot: string; text: string; reason: string } | null>(null);
@@ -1550,7 +1554,7 @@ export const GoalsStrip: React.FC<{
           if (e instanceof GoalError && e.status === 404) {
             setPanel(null);
             setGoals((cur) => (cur ? cur.filter((x) => x.id !== id) : cur));
-            setNotice('That goal was deleted.');
+            setNotice({ text: 'That goal was deleted.', tone: 'info' });
           } else setDetailError(errText(e, 'Couldn’t load this goal.'));
         },
       );
@@ -1736,7 +1740,7 @@ export const GoalsStrip: React.FC<{
     try {
       if (a === 'approve') {
         upsert(await api.approve(g.id, key));
-        setNotice(`Approved: “${g.title}” is being checked now.`);
+        setNotice({ text: `Approved: “${g.title}” is being checked now.`, tone: 'ok' });
       } else if (a === 'check') {
         const after = await api.check(g.id, key);
         if (after) upsert(after);
@@ -1769,13 +1773,13 @@ export const GoalsStrip: React.FC<{
           });
         } else if (a === 'always') upsert(after);
         setHidden(g.id, null);
-        setNotice(a === 'always' ? `“${g.title}” now gets fixed without asking. Fixing it now.` : `Fixing “${g.title}”. Its checks confirm the fix.`);
+        setNotice({ text: a === 'always' ? `“${g.title}” now gets fixed without asking. Fixing it now.` : `Fixing “${g.title}”. Its checks confirm the fix.`, tone: 'ok' });
         reload();
       } else if (a === 'delete' || a === 'dismiss') {
         await api.remove(g.id);
         setGoals((cur) => (cur ? cur.filter((x) => x.id !== g.id) : cur));
         if (panelRef.current?.kind === 'goal' && panelRef.current.id === g.id) setPanel(null);
-        setNotice(a === 'dismiss' ? `Dismissed “${g.title}”.` : `Deleted “${g.title}”.`);
+        setNotice({ text: a === 'dismiss' ? `Dismissed “${g.title}”.` : `Deleted “${g.title}”.`, tone: 'ok' });
       }
       delete keys.current[k];
       if (panelRef.current?.kind === 'goal' && panelRef.current.id === g.id && a !== 'delete' && a !== 'dismiss') loadDetail(g.id);
@@ -1783,11 +1787,11 @@ export const GoalsStrip: React.FC<{
       if (e instanceof GoalError && e.status === 404) {
         setGoals((cur) => (cur ? cur.filter((x) => x.id !== g.id) : cur));
         if (panelRef.current?.kind === 'goal' && panelRef.current.id === g.id) setPanel(null);
-        setNotice('That goal was already deleted.');
+        setNotice({ text: 'That goal was already deleted.', tone: 'info' });
         delete keys.current[k];
       } else if ((a === 'fix' || a === 'always') && e instanceof MissionError && e.code === 'not_held') {
         // Run was pressed somewhere else first: it is already being fixed. Read the goal again instead of the raw refusal.
-        setNotice(`“${g.title}” is already being fixed.`);
+        setNotice({ text: `“${g.title}” is already being fixed.`, tone: 'info' });
         delete keys.current[k];
         reload();
         if (panelRef.current?.kind === 'goal' && panelRef.current.id === g.id) loadDetail(g.id);
@@ -1813,12 +1817,12 @@ export const GoalsStrip: React.FC<{
         const g = await api.update(panel.goal.id, d);
         if (!alive.current) return;
         upsert(g);
-        setNotice(`Saved “${g.title}”.`);
+        setNotice({ text: `Saved “${g.title}”.`, tone: 'ok' });
       } else {
         const g = await api.create(d, key);
         if (!alive.current) return;
         upsert(g);
-        setNotice(`Created “${g.title}”. Checking it now.`);
+        setNotice({ text: `Created “${g.title}”. Checking it now.`, tone: 'ok' });
       }
       delete keys.current[k];
       setPanel(null);
@@ -2020,8 +2024,8 @@ export const GoalsStrip: React.FC<{
         </button>
         {draftingLine && <div className="basis-full">{draftingLine}</div>}
         {notice && (
-          <p role="status" className={`basis-full text-ok ${wrap}`} data-goals-notice>
-            {notice}
+          <p role="status" className={`basis-full ${NOTICE_TONE[notice.tone]} ${wrap}`} data-goals-notice>
+            {notice.text}
           </p>
         )}
         {drawer}
@@ -2077,8 +2081,8 @@ export const GoalsStrip: React.FC<{
       {draftingLine}
       {firstMet && !firstDone && <FirstMomentLine kind="goal_met" onDone={() => setFirstDone(true)} />}
       {notice && (
-        <p role="status" className={`text-meta text-ok ${wrap}`} data-goals-notice>
-          {notice}
+        <p role="status" className={`text-meta ${NOTICE_TONE[notice.tone]} ${wrap}`} data-goals-notice>
+          {notice.text}
         </p>
       )}
 
