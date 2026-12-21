@@ -106,6 +106,9 @@ export interface ProjectMap {
   edges: MapEdge[];
   deps: { registries: MapRegistry[]; links: MapLink[] };
   work: MapWork[];
+  /** map-tab-says-read-partly: linked folders the drawing read only in part, folder id -> the server's limits
+   *  ("time", "paths"; later "tree"). Empty on an older server that doesn't send `read_partly`. */
+  read_partly: Record<string, string[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,7 +292,21 @@ export function parseMap(v: unknown): ProjectMap | null {
       const bot_id = str(r?.bot_id);
       return r && part_id && bot_id && ids.has(part_id) ? [{ part_id, bot_id, what: str(r.what) ?? '', ticket: str(r.ticket), worktree: str(r.worktree) }] : [];
     }),
+    read_partly: parseReadPartly(o.read_partly),
   };
+}
+
+/** `read_partly: [{folder_id, limits}]` (src/server/dev/map/draw.rs): anything not of that shape, or with no limit, is
+ *  dropped; the first entry for a folder wins. */
+function parseReadPartly(v: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const x of arr(v)) {
+    const r = rec(x);
+    const id = str(r?.folder_id);
+    const limits = strs(r?.limits);
+    if (id && limits.length && !Object.prototype.hasOwnProperty.call(out, id)) out[id] = limits;
+  }
+  return out;
 }
 
 /** Who is drawing: `stale.by_bot_id` while a drawing runs (contract decision, Dec 3), else the last drawing's bot. */
@@ -375,6 +392,18 @@ export const addedToast = (folder: string, project: string) => ({
   sub: 'Bots on Claude Code and Codex can read it now.',
 });
 export const removedToast = (folder: string, project: string) => ({ title: `${folder} removed from ${project}`, sub: 'The folder stays on your computer.' });
+
+/** The limits a linked folder was read with when the drawing read it only in part, else null. */
+export const readPartlyOf = (m: ProjectMap, folder: string): string[] | null =>
+  m.read_partly && Object.prototype.hasOwnProperty.call(m.read_partly, folder) ? m.read_partly[folder] : null;
+
+const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stopped after a time limit', paths: 'it has more files than can be listed' };
+/** The muted line under a linked folder read only in part (map-tab-says-read-partly; Mira's words, design-check.md).
+ *  The folder's name is already in the head above it; a limit this app doesn't know yet gets the plain sentence. */
+export function readPartlyLine(limits: string[]): string {
+  const why = [...new Set(limits)].flatMap((l) => (READ_PARTLY_WHY[l] ? [READ_PARTLY_WHY[l]] : []));
+  return `Only part of this folder was read${why.length ? ` (${why.join(', and ')})` : ''}, so some of its files and links may be missing.`;
+}
 
 /** The linked region's one line until a drawing has read the folder (wording to check with Mira). */
 export const notDrawnLine = (folder: string) => `Bots can read ${folder} now. Its parts show on the map after the next drawing.`;
@@ -489,7 +518,14 @@ export interface LinkedRegion {
   h: number;
   /** No part of it is on the map yet (it was added after the last drawing). */
   empty: boolean;
+  /** The read-partly line under its head, or null (map-tab-says-read-partly). */
+  partly: string | null;
 }
+
+/** Room the read-partly line takes under a linked folder's head: its 6 px margin plus 17 px a line. The lines are
+ *  guessed from the text at 6 px a character (12 px kwant text measures ~5.3) over the head's width less its 16 + 12 px
+ *  padding, so a guess errs towards a spare line, never towards the parts. */
+export const readPartlyH = (line: string, w: number): number => 6 + 17 * Math.max(1, Math.ceil((line.length * 6) / Math.max(1, w - 28)));
 
 export interface MapLayout {
   width: number;
@@ -520,9 +556,13 @@ export function layoutMap(m: ProjectMap): MapLayout {
   for (const { f, parts } of folders) {
     y += L.LINK_GAP;
     const fr = span(parts).rows;
-    const h = !f.exists ? L.LINK_MISSING_H : parts.length ? L.PADT + fr * L.BH + (fr - 1) * L.RG + L.PADB : L.LINK_EMPTY_H;
-    for (const p of parts) boxes.set(p.id, { id: p.id, x: L.PADX + p.rank * (L.BW + L.CG), y: y + L.PADT + p.order * (L.BH + L.RG), w: L.BW, h: L.BH });
-    linked.push({ folder: f, x: 0, y, w: regionW, h, empty: f.exists && !parts.length });
+    // A folder read only in part says so under its head; its parts move down by that line (none on a missing folder).
+    const limits = f.exists ? readPartlyOf(m, f.id) : null;
+    const partly = limits ? readPartlyLine(limits) : null;
+    const extra = partly ? readPartlyH(partly, regionW) : 0;
+    const h = !f.exists ? L.LINK_MISSING_H : (parts.length ? L.PADT + fr * L.BH + (fr - 1) * L.RG + L.PADB : L.LINK_EMPTY_H) + extra;
+    for (const p of parts) boxes.set(p.id, { id: p.id, x: L.PADX + p.rank * (L.BW + L.CG), y: y + L.PADT + extra + p.order * (L.BH + L.RG), w: L.BW, h: L.BH });
+    linked.push({ folder: f, x: 0, y, w: regionW, h, empty: f.exists && !parts.length, partly });
     y += h;
   }
   const outsideX = outs.length ? regionW + L.GAP : regionW;

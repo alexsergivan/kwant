@@ -260,6 +260,84 @@ test('the empty box lists recent chats; Enter opens the newest', async () => {
   root.unmount();
 });
 
+// search-enter-skips-open-chat (Radar sweep 67 pick 4, #1812 QA N3): the chat on screen now is always the newest
+// recent chat, so Ctrl K then Enter re-opened it. The empty box leaves it out; Enter goes back to the previous chat.
+test('search-enter-skips-open-chat: the empty box leaves out the open chat; Enter opens the previous one', async () => {
+  routes = {};
+  const { root, opened } = await mount({ recent: [{ kind: 'bot', id: 'k2' }, { kind: 'channel', id: 'c1' }], openChat: { kind: 'bot', id: 'k2' } });
+  assert.deepEqual(groupNames(), ['Recent chats']);
+  const opts = [...document.querySelectorAll('[role="option"]')];
+  assert.equal(opts.length, 1);
+  assert.match(opts[0].textContent, /#general/);
+  await key('Enter');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].kind, 'channel');
+  assert.equal(opened[0].channel.id, 'c1');
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: with no open chat nothing is dropped', async () => {
+  routes = {};
+  const { root } = await mount({ recent: [{ kind: 'bot', id: 'k2' }, { kind: 'channel', id: 'c1' }], openChat: null });
+  const opts = [...document.querySelectorAll('[role="option"]')];
+  assert.deepEqual(opts.map((o) => (/Ada/.test(o.textContent) ? 'k2' : /#general/.test(o.textContent) ? 'c1' : '?')), ['k2', 'c1']);
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: the open chat as the only recent one leaves no Recent chats header', async () => {
+  routes = {};
+  const { root, opened } = await mount({ recent: [{ kind: 'team', id: 't1' }], openChat: { kind: 'team', id: 't1' } });
+  assert.deepEqual(groupNames(), []);
+  assert.equal(document.querySelectorAll('[data-search-group="recent"]').length, 0);
+  assert.equal(document.querySelectorAll('[role="option"]').length, 0);
+  assert.match(document.querySelector('#search-results').textContent, /Type a word to find a bot, team, channel or page/);
+  await key('Enter');
+  assert.equal(opened.length, 0);
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: a typed query still finds the open chat, ranked as before', async () => {
+  routes = { '/api/search': () => json([]), '/api/search/extra': () => json({ notes: [], files: [] }) };
+  const { root, opened } = await mount({ recent: [{ kind: 'bot', id: 'k2' }, { kind: 'channel', id: 'c1' }], openChat: { kind: 'bot', id: 'k2' } });
+  await type('ada');
+  assert.ok(!groupNames().includes('Recent chats'));
+  assert.equal(groupNames()[0], 'Bots & teams');
+  await key('Enter');
+  assert.equal(opened[0].kind, 'bot');
+  assert.equal(opened[0].kwant.id, 'k2');
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: recentRows leaves out only the open chat, matched by kind and id', () => {
+  const recent = [{ kind: 'bot', id: 'k2' }, { kind: 'team', id: 't1' }, { kind: 'channel', id: 'c1' }];
+  const ids = (rows) => rows.map((r) => r.kwant?.id ?? r.team?.id ?? r.channel?.id);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels }, { kind: 'team', id: 't1' })), ['k2', 'c1']);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels }, { kind: 'channel', id: 'k2' })), ['k2', 't1', 'c1']);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels }, null)), ['k2', 't1', 'c1']);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels })), ['k2', 't1', 'c1']);
+});
+
+test('search-enter-skips-open-chat: shownChat names the chat on screen, and nothing while it is covered', () => {
+  assert.equal(typeof m.shownChat, 'function');
+  const chat = { page: 'chat', settingsOpen: false, threadOpen: false, phoneList: false, selectedId: 'k2', isChannel: false, teamId: null };
+  assert.deepEqual(m.shownChat(chat), { kind: 'bot', id: 'k2' });
+  assert.deepEqual(m.shownChat({ ...chat, selectedId: 'c1', isChannel: true }), { kind: 'channel', id: 'c1' });
+  // A team's own channel is listed as the team, as rememberChat keeps it.
+  assert.deepEqual(m.shownChat({ ...chat, selectedId: 'c3', isChannel: true, teamId: 't1' }), { kind: 'team', id: 't1' });
+  assert.equal(m.shownChat({ ...chat, page: 'board' }), null);
+  assert.equal(m.shownChat({ ...chat, settingsOpen: true }), null);
+  assert.equal(m.shownChat({ ...chat, threadOpen: true }), null);
+  assert.equal(m.shownChat({ ...chat, phoneList: true }), null);
+  assert.equal(m.shownChat({ ...chat, selectedId: '' }), null);
+});
+
+test('search-enter-skips-open-chat: App passes the chat on screen to search', async () => {
+  const fs = await import('node:fs');
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const modal = app.slice(app.indexOf('<SearchModal'), app.indexOf('/>', app.indexOf('onOpenNote=', app.indexOf('<SearchModal'))));
+  assert.match(modal, /openChat=\{shownChat\(\{ page, settingsOpen: !!spaceSettingsTab, threadOpen: !!openThreadId, /);
+});
+
 test('without onOpenPlace search stays as it was: no place groups, no recent list', async () => {
   routes = { '/api/search': () => json([HIT]), '/api/search/extra': () => json({ notes: [], files: [] }) };
   const { root } = await mount({ onOpenPlace: undefined, recent: [{ kind: 'bot', id: 'k2' }] });

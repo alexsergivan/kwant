@@ -1,0 +1,14 @@
+{
+  "version": "0.12.32",
+  "date": "2026-12-21",
+  "highlights": [
+    {
+      "id": "search-enter-skips-open-chat",
+      "title": "Ctrl K, Enter: back to your last chat",
+      "text": "Press Ctrl K, then Enter, and you go to the chat you had open before, not the one you are already in. With only one chat, the Recent chats list stays empty.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": []
+}

@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.32] - 2026-12-21
+
+kwant 0.12.32: smaller changes and fixes.
+
+### Changed
+- Ctrl K then Enter on an empty search box now goes to the chat you had open before, not the one you are already in (#2485)
+
+## [Mac 0.12.31] - 2026-12-21
+
+kwant 0.12.31: smaller changes and fixes.
+
+### Fixed
+- A task that is working again or verified no longer says "What went wrong" over its old failure: the box now says "Last failure", and a verified task's failure badge is muted (#2468)
+- When a linked folder was too big to read in full, the Map tab now says so in one line under that folder, with the reason (#2470)
+
 ## [Mac 0.12.30] - 2026-12-21
 
 kwant 0.12.30: smaller changes and fixes.

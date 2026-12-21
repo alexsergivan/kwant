@@ -204,6 +204,8 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.28.** Done items you already opened stay read after you reload the page. While a plan waits for your OK, an app's file tool can't change your code by spelling its file argument differently. The card about a secret leaving no longer shows a key hidden inside a long template value. With Show more detail on, a one-line command shows once instead of twice. Moving to your own server accepts the start-up lines your server printed, pasted together. A note tagged "published" or "self-publishing" no longer asks whether it pushes code. While a bot works, its card counts calls, not steps, so it no longer reads like the plan's step count. A README example with a Bearer placeholder in an Authorization header no longer raises the card about a secret leaving. The lead's check of a finished hand-off shows on its result card, not as a second message in the chat. When a lead sends back one of several hand-offs, its chat line now names that card. A hand-off card shows the lead's check after a dropped connection comes back, with no reload. Alerts from your other spaces keep coming after kwant restarts behind a proxy, with no reload. A bot fixing a goal that broke again no longer hears about an older break's failed attempt.
 - **New in 0.12.29.** Smaller changes and fixes.
 - **New in 0.12.30.** Smaller changes and fixes.
+- **New in 0.12.31.** Smaller changes and fixes.
+- **New in 0.12.32.** Smaller changes and fixes.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
