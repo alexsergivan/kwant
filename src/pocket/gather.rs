@@ -2064,4 +2064,18 @@ mod tests {
         let spec = json!({ "face": "rsvp", "title": "Office party", "host_name": "Nina" });
         assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, a quick one: your share for Office party is still open. Pay Nina whenever suits you before the day. Thanks!");
     }
+
+    /// nudge-template-no-leading-space: a template that starts with "({price})" and has no price
+    /// drops the brackets and the space after them; a priced spec and a template without the
+    /// price token are unchanged.
+    #[test]
+    fn a_leading_price_with_no_price_leaves_no_leading_space() {
+        let t = json!({ "not_paid": "({price}) due for {title}" });
+        let spec = json!({ "face": "rsvp", "title": "Office party", "templates": t.clone() });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "due for Office party");
+        let spec = json!({ "face": "rsvp", "title": "Office party", "price": "EUR 15", "templates": t });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "(EUR 15) due for Office party");
+        let spec = json!({ "face": "rsvp", "title": "Office party", "templates": { "not_paid": "Hi {name}, {title} is still open." } });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, Office party is still open.");
+    }
 }
