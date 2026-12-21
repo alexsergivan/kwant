@@ -259,6 +259,11 @@ pub enum Verb {
 }
 
 impl Verb {
+    /// Whether the step goes out through the send door (§5.7.10's two send verbs).
+    pub fn sends(&self) -> bool {
+        matches!(self.name(), "email.send" | "calendar.invite")
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Verb::FactsShow => "facts.show",
@@ -381,6 +386,12 @@ impl Playbook {
         self.steps.iter().filter(|s| s.mode == Mode::Ask)
     }
 
+    /// The keys of the ask steps that send (`email.send`, `calendar.invite`, §5.7.10). Empty
+    /// until G1n adds those verbs; the send door keys on `life_sends` rows meanwhile.
+    pub fn send_step_keys(&self) -> Vec<String> {
+        self.ask_steps().filter(|s| s.verb.sends()).map(|s| s.key.clone()).collect()
+    }
+
     /// "After your yes" counts for the steps that are still in (`left_out` names the steps the
     /// person tapped out with Change).
     pub fn after_yes(&self, left_out: &[&str]) -> AfterYes {
@@ -396,6 +407,12 @@ impl Playbook {
         }
         a
     }
+}
+
+/// The send step keys of a Moment's playbook (`playbook`, else `kind`, as
+/// `runner::playbook_for` picks it): what a space move's S7 pass checks.
+pub fn send_step_keys(playbook: &str, kind: &str) -> Vec<String> {
+    Kind::parse(playbook).or_else(|| Kind::parse(kind)).and_then(builtin).map(Playbook::send_step_keys).unwrap_or_default()
 }
 
 /// The built-in playbooks, by kind (spec §3.2). L1b's three kinds come with S13.

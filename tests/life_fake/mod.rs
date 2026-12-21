@@ -35,7 +35,22 @@ pub struct Fake {
     /// What a session execute answers as `data` (G1f): keyed `SLUG:<message_id>` for one Gmail
     /// message, else `SLUG`. A slug with no answer gets `{"slug": SLUG}` (G1e's tests).
     pub answers: HashMap<String, Value>,
+    /// What a direct execute (a send, G1m) answers for a slug: its HTTP status and body. A slug
+    /// with none gets 200 `{"data": {"id": "sent-1"}, "successful": true}`.
+    pub direct: HashMap<String, (u16, Value)>,
+    /// A direct execute waits here before it answers (`notify_one` lets it go), so a test can act
+    /// while the send call is in flight. `arrived` is told when it starts waiting.
+    pub gate: Option<Gate>,
+    /// A direct execute never answers in time (the worker's timeout ends it).
+    pub hang: bool,
     next: usize,
+}
+
+/// A send call held in flight.
+#[derive(Clone, Default)]
+pub struct Gate {
+    pub arrived: Arc<tokio::sync::Notify>,
+    pub release: Arc<tokio::sync::Notify>,
 }
 
 pub type Shared = Arc<Mutex<Fake>>;
@@ -132,7 +147,22 @@ async fn execute_direct(State(f): State<Shared>, h: HeaderMap, Path(slug): Path<
     if let Some(r) = refused(&key_of(&h)) {
         return r;
     }
-    (StatusCode::OK, Json(json!({"data": {"id": "sent-1"}, "error": null, "successful": true})))
+    // Never hold the lock across an await
+    let (gate, hang, answer) = {
+        let fake = f.lock().unwrap();
+        (fake.gate.clone(), fake.hang, fake.direct.get(&slug).cloned())
+    };
+    if let Some(gate) = gate {
+        gate.arrived.notify_one();
+        gate.release.notified().await;
+    }
+    if hang {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+    match answer {
+        Some((status, body)) => (StatusCode::from_u16(status).unwrap(), Json(body)),
+        None => (StatusCode::OK, Json(json!({"data": {"id": "sent-1"}, "error": null, "successful": true}))),
+    }
 }
 
 async fn accounts(State(f): State<Shared>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
