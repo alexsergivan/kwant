@@ -241,6 +241,8 @@ pub struct JobPages {
     /// the browser service for real. `Some(None)` simulates it being unreadable (falls back to
     /// the estimate); `Some(Some(n))` simulates a real reading of `n`.
     real_pids: std::sync::Mutex<Option<Option<u64>>>,
+    /// Red proof only: how many times [`make_browser_room`] has read the real count.
+    real_reads: AtomicU64,
 }
 
 impl JobPages {
@@ -312,6 +314,11 @@ impl JobPages {
     /// browser service for real).
     pub fn real_pids_override(&self) -> Option<Option<u64>> {
         *self.real_pids.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Red proof only: how many times [`make_browser_room`] has read the real count.
+    pub fn real_pids_reads(&self) -> u64 {
+        self.real_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -598,6 +605,7 @@ pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
         return true;
     }
     let budget = state.job_pages.page_budget();
+    state.job_pages.real_reads.fetch_add(1, Ordering::Relaxed);
     let real = match state.job_pages.real_pids_override() {
         Some(fake) => fake,
         None => state.browser_service.real_pids().await,
