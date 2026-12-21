@@ -43,6 +43,10 @@ const PAGE_PAUSE: Duration = Duration::from_millis(150);
 /// kept entry is now ~200 bytes in memory (perf-idle-memory A2).
 const MAX_PAGES: usize = 5000;
 const MAX_ENTRIES: usize = 400_000;
+/// Pages in a row with no rows that end a sync: a registry that answers every page with a fresh
+/// cursor and nothing on it never reaches the entry cap or repeats a cursor, and would otherwise run
+/// to [`MAX_PAGES`] (5,000 x 150 ms, ~12.5 minutes).
+const MAX_EMPTY_PAGES: usize = 5;
 /// `updated_since` starts this much before the last sync began, so nothing falls in a gap.
 const OVERLAP: Duration = Duration::from_secs(600);
 
@@ -1213,14 +1217,16 @@ struct Walk {
 
 /// Reads the registry page by page, appending every kept row to `rows`. Stops at the registry's
 /// last page or, for a registry that misbehaves, at the first of: `max_entries` changes read (Rigel's
-/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A), or
-/// `max_pages`. What was read is kept either way, as before; a stop is logged by name.
+/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A),
+/// [`MAX_EMPTY_PAGES`] pages in a row with no rows, or `max_pages`. What was read is kept either way,
+/// as before; a stop is logged by name.
 async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile, limits: Limits) -> Result<Walk, String> {
     let mut changes = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursors_seen = std::collections::HashSet::new();
     let mut listed = 0usize;
     let mut pages = 0usize;
+    let mut empty_in_a_row = 0usize;
     let stop = loop {
         if pages >= limits.max_pages {
             break "page cap";
@@ -1231,6 +1237,7 @@ async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile,
         let page = registry.page(cursor.as_deref(), since).await?;
         pages += 1;
         listed += page.items.len();
+        empty_in_a_row = if page.items.is_empty() { empty_in_a_row + 1 } else { 0 };
         for (name, entry) in page.items {
             match entry.and_then(DirEntry::new) {
                 Some(e) => changes.push(Change::Put(Item { row: rows.append(&e.row)?, key: e.key })),
@@ -1243,6 +1250,9 @@ async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile,
         let Some(next) = page.next_cursor else { return Ok(Walk { changes, listed, stop: None }) };
         if !cursors_seen.insert(next.clone()) {
             break "cursor repeated";
+        }
+        if empty_in_a_row >= MAX_EMPTY_PAGES {
+            break "empty pages";
         }
         cursor = Some(next);
     };
