@@ -206,12 +206,12 @@ async fn seen_refs(k: &Kwant) -> BTreeSet<String> {
     seen.into_iter().map(|(r,)| r).collect()
 }
 
-/// Outlook's calendar view, around `now`, with times in the person's zone: a timed appointment
+/// Outlook's calendar view, around `now`, with times in UTC as asked: a timed appointment
 /// with a place, a 3-day trip, a birthday (one occurrence of its series), a meeting Life ignores,
 /// an all-day event that repeats every week, and one far outside the window.
 fn calendar_answer(now: DateTime<Utc>) -> Value {
     let day = |d: i64| (now + Duration::days(d)).format("%Y-%m-%d").to_string();
-    let at = |d: i64, h: u32| json!({"dateTime": format!("{}T{h:02}:00:00.0000000", day(d)), "timeZone": TZ});
+    let at = |d: i64, h: u32| json!({"dateTime": format!("{}T{h:02}:00:00.0000000", day(d)), "timeZone": "UTC"});
     let event = |id: &str, subject: &str, place: &str, start: Value, end: Value, all_day: bool| {
         json!({"id": id, "iCalUId": format!("uid-{id}"), "subject": subject, "location": {"displayName": place}, "start": start, "end": end,
                "isAllDay": all_day, "isCancelled": false, "type": "singleInstance", "originalStartTimeZone": "Central Europe Standard Time"})
@@ -386,6 +386,59 @@ async fn outlook_mail_without_a_reader_waits_and_is_read_later() {
     assert!(seen_refs(&k).await.is_empty());
 }
 
+/// Five bookings only the reader can read, as separate messages.
+fn five_for_the_reader(fake: &Shared) -> Vec<String> {
+    let message = fixture("outlook_answers")["scripts_removed"].take();
+    let ids: Vec<String> = (0..5).map(|i| format!("AAMkWaits{i:04}=")).collect();
+    let mut f = fake.lock().unwrap();
+    let list: Vec<Value> = ids.iter().map(|id| json!({"id": id, "from": message["from"]})).collect();
+    f.answers.insert(outlook::MAIL_LIST.into(), json!({"value": list}));
+    for id in &ids {
+        let mut m = message.clone();
+        m["id"] = json!(id);
+        f.answers.insert(format!("{}:{id}", outlook::MAIL_MESSAGE), m);
+    }
+    ids
+}
+
+#[tokio::test]
+async fn outlook_stops_fetching_when_the_reader_has_to_wait() {
+    // Every fetch is a billed read. No reader here, so the other four would wait too
+    let k = kwant().await;
+    let ids = five_for_the_reader(&k.fake);
+    let row = source(&k, MAIL, "composio_outlook_mail").await;
+    let synced = sources::sync(&k.state, &row).await;
+    assert_eq!((synced.status, synced.events, synced.signals), ("waiting", 1, 0), "{synced:?}");
+    assert_eq!(executes_of(&k.fake, outlook::MAIL_MESSAGE).len(), 1, "one mail asked, the rest left for later");
+
+    // The next sync asks once more, for the same mail: nothing was marked read or skipped
+    let again = sources::sync(&k.state, &reload(&k, MAIL).await).await;
+    assert_eq!((again.status, again.events), ("waiting", 1), "{again:?}");
+    let fetched: Vec<String> = executes_of(&k.fake, outlook::MAIL_MESSAGE).iter().map(|m| m["message_id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(fetched, [ids[0].clone(), ids[0].clone()]);
+    assert!(seen_refs(&k).await.is_empty());
+}
+
+#[test]
+fn outlook_one_unreadable_mail_does_not_hold_the_others() {
+    let now = Utc::now();
+    // The reader says every mail has to wait: no other is fetched
+    for e in [
+        ReadError::DailyLimit,
+        ReadError::Light { until: now },
+        ReadError::Paused { message: "This month's AI is used up.".into(), resets_at: None },
+        ReadError::Unavailable,
+        ReadError::SpendStop("Today's limit is reached.".into()),
+        ReadError::NoReader("No reader.".into()),
+    ] {
+        assert!(outlook::stop_fetching(&e, 1), "{e:?}");
+    }
+    // One mail that couldn't be read says nothing about the next one; three do
+    for e in [ReadError::TooLong, ReadError::Failed("no answer".into())] {
+        assert_eq!([1, 2, 3].map(|unread| outlook::stop_fetching(&e, unread)), [false, false, true], "{e:?}");
+    }
+}
+
 // ---- Calendar ----
 
 #[tokio::test]
@@ -408,11 +461,11 @@ async fn outlook_calendar_events_become_ics_signals() {
     assert_eq!(dentist.4["place"]["quote"], "LOCATION:Zobna ordinacija Example, Ljubljana");
     assert_eq!(all_uncertain(&dentist.4), Some(false), "a calendar the person connected is certain: {}", dentist.4);
 
-    // One read: the window, at most 250, times in the person's zone, and never the event's text
+    // One read: the window, at most 250, times in UTC, and never the event's text
     let reads = executes_of(&k.fake, outlook::CALENDAR_VIEW);
     assert_eq!(reads.len(), 1);
     assert_eq!(reads[0]["top"], 250);
-    assert_eq!(reads[0]["timezone"], TZ);
+    assert_eq!(reads[0]["timezone"], "UTC", "Microsoft doesn't list every IANA zone, {TZ} among them");
     let at = |key: &str| DateTime::parse_from_rfc3339(reads[0][key].as_str().unwrap()).unwrap();
     assert_eq!((at("end_datetime") - at("start_datetime")).num_days(), 121);
     let fields = reads[0]["select"].as_array().unwrap();
@@ -452,6 +505,15 @@ async fn outlook_times_are_read_in_their_zone() {
     let e = read(&v);
     assert_eq!((e.start, e.tz.as_str(), e.tz_uncertain), (utc("2027-01-10T09:30:00Z"), "Asia/Tokyo", false));
 
+    // Asked in UTC, an event that doesn't name a zone kwant knows is shown in the person's, at
+    // its exact instant
+    for own in [Value::Null, json!("tzone://Microsoft/Custom")] {
+        let mut v = event("2027-01-10T09:30:00.0000000", "2027-01-10T10:00:00.0000000", "UTC");
+        v["originalStartTimeZone"] = own;
+        let e = read(&v);
+        assert_eq!((e.start, e.tz.as_str(), e.tz_uncertain), (utc("2027-01-10T09:30:00Z"), TZ, false));
+    }
+
     // A zone kwant doesn't know: the person's zone, and uncertain
     let e = read(&event("2027-01-10T09:30:00.0000000", "2027-01-10T10:00:00.0000000", "tzone://Microsoft/Custom"));
     assert_eq!((e.start, e.tz.as_str(), e.tz_uncertain), (utc("2027-01-10T08:30:00Z"), TZ, true));
@@ -464,6 +526,7 @@ async fn outlook_times_are_read_in_their_zone() {
     assert_eq!((e.date.unwrap().to_string().as_str(), e.start, e.end), ("2027-02-01", utc("2027-01-31T23:00:00Z"), Some(utc("2027-02-03T23:00:00Z"))));
     let mut v = event("2027-01-31T23:00:00.0000000", "2027-02-03T23:00:00.0000000", "UTC");
     v["isAllDay"] = json!(true);
+    assert_eq!(read(&v).date.unwrap().to_string(), "2027-02-01", "no zone of its own: the person's day");
     v["originalStartTimeZone"] = json!("Central Europe Standard Time");
     assert_eq!(read(&v).date.unwrap().to_string(), "2027-02-01");
 

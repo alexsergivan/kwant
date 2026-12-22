@@ -23,7 +23,7 @@ use super::{person_tz, LifeSourceRow, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS};
 use crate::db::spaces::SpaceId;
 use crate::life::composio::{self as lc, Life, LifeCall};
 use crate::life::ics::{windows_zone, Event};
-use crate::life::reader::Started;
+use crate::life::reader::{ReadError, Started};
 use crate::life::sources::Kind;
 use crate::routines::{canonical_tz, local_datetime, local_instant};
 use crate::server::AppState;
@@ -37,6 +37,8 @@ pub const MAIL_MESSAGE: &str = "OUTLOOK_GET_MESSAGE";
 pub const MAIL_TOP: usize = 500;
 /// Most messages fetched in one mail sync.
 pub const MAX_MESSAGES: usize = 50;
+/// Mails the reader couldn't read before a mail sync stops fetching more.
+pub const MAX_UNREAD: usize = 3;
 /// How far back the mail list looks.
 pub const MAIL_NEWER_THAN_DAYS: i64 = 14;
 /// The servers whose `Authentication-Results` kwant trusts for Outlook: none (see the module).
@@ -47,12 +49,13 @@ const KEPT_HEADERS: &[&str] = &["From", "To", "Subject", "Date", "Message-ID", "
 
 // ---- Arguments (built by kwant from constants, never from text) ----
 
-/// `OUTLOOK_GET_CALENDAR_VIEW` for the main calendar's window, with times in the person's zone.
-pub fn calendar_args(now: DateTime<Utc>, person_tz: &str) -> Value {
+/// `OUTLOOK_GET_CALENDAR_VIEW` for the main calendar's window, with times in UTC: Microsoft takes
+/// only the IANA zones it lists, and the person's may not be one. Each event names its own zone.
+pub fn calendar_args(now: DateTime<Utc>) -> Value {
     json!({
         "start_datetime": (now - Duration::days(WINDOW_BACK_DAYS)).to_rfc3339_opts(SecondsFormat::Secs, true),
         "end_datetime": (now + Duration::days(WINDOW_AHEAD_DAYS)).to_rfc3339_opts(SecondsFormat::Secs, true),
-        "timezone": zone_of(person_tz).unwrap_or_else(|| "UTC".into()),
+        "timezone": "UTC",
         "top": MAX_EVENTS,
         "orderby": "start/dateTime asc",
         "select": ["id", "iCalUId", "subject", "location", "start", "end", "isAllDay", "isCancelled", "type", "seriesMasterId", "originalStart", "originalStartTimeZone", "recurrence"],
@@ -173,12 +176,12 @@ fn graph_time(v: &Value, person_tz: &str) -> Option<GraphTime> {
 }
 
 /// The day an all-day time names. Outlook writes midnight; when the answer's zone moved it off
-/// midnight, the day is the one in the event's own zone.
-fn day_of(t: &GraphTime, own_zone: Option<&str>) -> NaiveDate {
+/// midnight, the day is the one in `zone`: the event's own, or the person's.
+fn day_of(t: &GraphTime, zone: &str) -> NaiveDate {
     if t.local.time() == NaiveTime::MIN {
         return t.local.date();
     }
-    own_zone.and_then(|z| local_datetime(z, t.at).ok().flatten()).map_or(t.local.date(), |l| l.date())
+    local_datetime(zone, t.at).ok().flatten().map_or(t.local.date(), |l| l.date())
 }
 
 /// One Outlook event as the calendar reader's [`Event`], or `None` when it has no id or start, or
@@ -193,12 +196,15 @@ pub fn outlook_event(v: &Value, person_tz: &str, from: DateTime<Utc>, to: DateTi
         // A whole day has no zone of its own: it is the person's day
         let tz = zone_of(person_tz).unwrap_or_else(|| "UTC".into());
         let midnight = |d: NaiveDate| local_instant(&tz, d, NaiveTime::MIN).ok().flatten().unwrap_or_else(|| Utc.from_utc_datetime(&d.and_time(NaiveTime::MIN)));
-        let day = day_of(&begins, own_zone.as_deref());
-        let end = ends.as_ref().map(|e| midnight(day_of(e, own_zone.as_deref())));
+        let own = own_zone.as_deref().unwrap_or(&tz);
+        let day = day_of(&begins, own);
+        let end = ends.as_ref().map(|e| midnight(day_of(e, own)));
         (midnight(day), end, Some(day), tz, false)
     } else {
         let guessed = begins.guessed || ends.as_ref().is_some_and(|e| e.guessed);
-        (begins.at, ends.map(|e| e.at), None, own_zone.unwrap_or(begins.tz), guessed)
+        // UTC is what kwant asked for, not where the event is: without its own zone, the person's
+        let asked = if begins.tz == "UTC" { zone_of(person_tz).unwrap_or(begins.tz) } else { begins.tz };
+        (begins.at, ends.map(|e| e.at), None, own_zone.unwrap_or(asked), guessed)
     };
     let end = end.filter(|e| *e >= start);
     if start > to || end.unwrap_or(start) < from {
@@ -258,7 +264,7 @@ pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRo
     let tz = person_tz(state).await;
     let life = Life { api: state.composio_api.as_ref(), db: &state.db, key: c.key.secret().unwrap_or_default(), user: &c.user, space: space.as_str(), reads_cap: c.cap, now };
     let session = config.get("session_id").and_then(Value::as_str).map(str::to_string);
-    let ran = lc::run(&life, Kind::ComposioOutlookCalendar, session.as_deref(), LifeCall { slug: CALENDAR_VIEW, args: calendar_args(now, &tz) })
+    let ran = lc::run(&life, Kind::ComposioOutlookCalendar, session.as_deref(), LifeCall { slug: CALENDAR_VIEW, args: calendar_args(now) })
         .await
         .map_err(GoogleFail::Composio)?;
     keep_session(state, row, &mut config, &ran.session_id).await?;
@@ -273,9 +279,21 @@ pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRo
     Ok(read)
 }
 
+/// Whether a mail sync fetches no more mails after the reader's answer `e`, the sync's `unread`th
+/// mail left unread. Each fetch counts towards the month's reads, and a mail left unread is
+/// fetched again at the next sync. Most answers hold for every mail (today's limit, a pause, no
+/// reader); one mail that is too long or failed says little about the next, [`MAX_UNREAD`] do.
+pub fn stop_fetching(e: &ReadError, unread: usize) -> bool {
+    match e {
+        ReadError::DailyLimit | ReadError::Light { .. } | ReadError::Paused { .. } | ReadError::Unavailable | ReadError::SpendStop(_) | ReadError::NoReader(_) => true,
+        ReadError::TooLong | ReadError::Failed(_) => unread >= MAX_UNREAD,
+    }
+}
+
 /// One Outlook mail sync: the list, then each booking sender's message not read before through
-/// the mail gate. A message that made a signal keeps its reply addresses and its Outlook id (the
-/// id a reply has to name) in `life_mail_threads`.
+/// the mail gate, until the reader has to wait ([`stop_fetching`]). A message that made a signal
+/// keeps its reply addresses and its Outlook id (the id a reply has to name) in
+/// `life_mail_threads`.
 pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<GoogleRead, GoogleFail> {
     let c = ctx(state, row).await?;
     let mut config = config_of(row);
@@ -289,6 +307,7 @@ pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -
     session = Some(listed.session_id.clone());
     let reader = crate::life::reader::server_reader(state);
     let mut read = GoogleRead::default();
+    let mut unread = 0;
     for id in booking_ids(&listed.data) {
         let seen_ref = format!("outlook:{id}");
         if state.db.life_mail_seen(&row.id, &seen_ref).await.map_err(saved)? {
@@ -321,7 +340,14 @@ pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -
         }
         match out.read_error {
             None => state.db.life_mail_mark_seen(space.as_str(), &row.id, &seen_ref, crate::clock::now()).await.map_err(saved)?,
-            Some(e) => read.waiting = Some(e),
+            Some(e) => {
+                unread += 1;
+                let stop = stop_fetching(&e, unread);
+                read.waiting = Some(e);
+                if stop {
+                    break;
+                }
+            }
         }
     }
     Ok(read)
