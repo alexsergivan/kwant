@@ -25,6 +25,8 @@ const MAX_TOKENS: u32 = 4000;
 pub const MAX_ESTIMATED_TOKENS: u64 = 60_000;
 /// What one page image counts for in [`estimate_tokens`].
 pub const TOKENS_PER_PAGE: u64 = 1_600;
+/// What the hosted account's gateway counts for each page inside a PDF.
+const GATEWAY_TOKENS_PER_PDF_PAGE: u64 = 4_568;
 /// The sentence for a read refused by the 60k guard (or the gateway's 413).
 pub const TOO_LONG: &str = "This is too long for me to read";
 /// The largest request body sent to the hosted account's gateway, just under what it takes.
@@ -225,10 +227,25 @@ impl ApiReader {
         smaller.map(|pages| self.body(system, prompt, &pages)).ok_or_else(|| CallError::Other(TOO_BIG.into()))
     }
 
+    /// [`guard`]; for the hosted account a PDF counts as its gateway counts it, by the pages
+    /// inside it. One whose pages kwant can't count is one page here: the gateway looks again.
+    async fn guard(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<(), CallError> {
+        guard(system, prompt, pages)?;
+        let mut tokens = estimate_tokens(system, prompt, pages);
+        for pdf in pages.iter().filter(|p| self.gateway && p.mime == "application/pdf") {
+            let inside = crate::server::space_docs::pdf_page_count(pdf.bytes.clone()).await.unwrap_or(1).max(1) as u64;
+            tokens += inside * GATEWAY_TOKENS_PER_PDF_PAGE - TOKENS_PER_PAGE;
+        }
+        if tokens > MAX_ESTIMATED_TOKENS {
+            return Err(CallError::TooLong(TOO_LONG.into()));
+        }
+        Ok(())
+    }
+
     /// One call: refused locally over the 60k guard; the usage, cost and allowance state with
     /// the text.
     pub async fn call(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<Reply, CallError> {
-        guard(system, prompt, pages)?;
+        self.guard(system, prompt, pages).await?;
         let body = self.body_to_send(system, prompt, pages).await?;
         let res = self
             .http

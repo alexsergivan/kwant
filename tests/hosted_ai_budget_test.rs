@@ -48,6 +48,8 @@ struct Gateway {
     refuse_next: Arc<Mutex<usize>>,
     /// The `x-kwant-ai-state` the replies carry.
     state: Arc<Mutex<&'static str>>,
+    /// Whether the switch for every kwant is on `light` (`x-kwant-ai-fleet`).
+    light_for_everyone: Arc<Mutex<bool>>,
 }
 
 impl Gateway {
@@ -59,6 +61,9 @@ impl Gateway {
     }
     fn state(&self, s: &'static str) {
         *self.state.lock().unwrap() = s;
+    }
+    fn light_for_everyone(&self, on: bool) {
+        *self.light_for_everyone.lock().unwrap() = on;
     }
 }
 
@@ -116,7 +121,11 @@ async fn gateway() -> (String, Gateway) {
                     return too_long();
                 }
                 let state = *gw.state.lock().unwrap();
-                reply(&serde_json::from_str(&body).unwrap_or_default(), state)
+                let mut resp = reply(&serde_json::from_str(&body).unwrap_or_default(), state);
+                if *gw.light_for_everyone.lock().unwrap() {
+                    resp.headers_mut().insert("x-kwant-ai-fleet", "light".parse().unwrap());
+                }
+                resp
             }),
         )
         .with_state(gw.clone());
@@ -364,6 +373,31 @@ async fn a_light_month_folds_sooner() {
     let last = light.last().expect("a call");
     assert!(!last.contains("M00 "), "a light month sent the whole conversation");
     assert!(last.contains("Light month"));
+    assert!(estimate(last) <= 32_000, "a light call of ~{} tokens", estimate(last));
+}
+
+/// The switch for every kwant on `light` folds the same conversation, although the kwant's own
+/// month is normal, and once it is off the conversation is sent whole again.
+#[tokio::test]
+async fn the_light_setting_for_everyone_folds_sooner_too() {
+    let _one = SERIAL.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url)).await;
+    let bot = kwant.bot("auto").await;
+    gw.light_for_everyone(true);
+    kwant.turn(&bot, "hi").await;
+    kwant.conversation(&bot, 12, 10_700).await;
+    const _: () = assert!(3 + 12 + 1 < ONE_CALL_MESSAGES);
+    gw.forget();
+    kwant.turn(&bot, "Light for everyone").await;
+    let light = gw.calls();
+    // Back to normal for the next test: the next answer says so
+    gw.light_for_everyone(false);
+    kwant.turn(&bot, "bye").await;
+    let last = light.last().expect("a call");
+    assert!(!last.contains("M00 "), "the whole conversation was sent on the light setting");
+    assert!(last.contains("Light for everyone"));
     assert!(estimate(last) <= 32_000, "a light call of ~{} tokens", estimate(last));
 }
 

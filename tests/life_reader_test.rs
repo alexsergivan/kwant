@@ -5,7 +5,7 @@
 use axum::{
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::post,
     Json, Router,
 };
@@ -49,6 +49,8 @@ fn now() -> DateTime<Utc> {
 enum Mode {
     /// 200 with this answer text and `x-kwant-ai-state`.
     Answer { text: String, state: &'static str },
+    /// The same with state `normal`, while the switch for every kwant is on `light`.
+    LightForEveryone { text: String },
     /// 402 kwant_ai_paused.
     Paused,
     /// 402 kwant_ai_paused for every kwant at once: no `resets_at`.
@@ -84,21 +86,30 @@ const PAUSED_SENTENCE: &str = "kwant's AI has reached this month's limit and pau
 const FLEET_SENTENCE: &str = "kwant's AI is paused for everyone while we fix a problem. Your kwant, files and automations stay.";
 const OFF_SENTENCE: &str = "This kwant is suspended, so its AI is off.";
 
+fn answer(text: String, state: &str) -> Response {
+    (
+        StatusCode::OK,
+        [("x-kwant-ai-cost-usd", "0.0021".to_string()), ("x-kwant-ai-state", state.to_string())],
+        Json(json!({
+            "id": "msg_stub", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 1200, "output_tokens": 300},
+        })),
+    )
+        .into_response()
+}
+
 async fn messages(State(gw): State<Gateway>, headers: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse {
     let key = headers.get("x-api-key").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     gw.seen.lock().unwrap().push(Seen { key, body });
     let mode = gw.mode.lock().unwrap().clone();
     match mode {
-        Mode::Answer { text, state } => (
-            StatusCode::OK,
-            [("x-kwant-ai-cost-usd", "0.0021".to_string()), ("x-kwant-ai-state", state.to_string())],
-            Json(json!({
-                "id": "msg_stub", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
-                "content": [{"type": "text", "text": text}],
-                "usage": {"input_tokens": 1200, "output_tokens": 300},
-            })),
-        )
-            .into_response(),
+        Mode::Answer { text, state } => answer(text, state),
+        Mode::LightForEveryone { text } => {
+            let mut resp = answer(text, "normal");
+            resp.headers_mut().insert("x-kwant-ai-fleet", "light".parse().unwrap());
+            resp
+        }
         Mode::Paused => (
             StatusCode::PAYMENT_REQUIRED,
             Json(json!({"type": "error", "error": {"type": "kwant_ai_paused", "message": PAUSED_SENTENCE, "resets_at": "2027-01-01T00:00:00Z"}})),
@@ -444,6 +455,19 @@ async fn light_pauses_background_only() {
     assert_eq!(gw.calls(), 4);
 }
 
+/// The switch for every kwant on `light` isn't this kwant's own light month: nothing is stored, and
+/// background reads go on.
+#[tokio::test]
+async fn a_light_setting_for_everyone_is_not_a_light_month() {
+    let (e, gw) = hosted().await;
+    gw.set(Mode::LightForEveryone { text: signals_answer() });
+    let r = reader::server_reader(&e.state);
+    r.read(&signals(BOOKING, Started::Background)).await.unwrap();
+    assert_eq!(stored_ai_state(&e).await, "");
+    r.read(&signals(BOOKING, Started::Background)).await.unwrap();
+    assert_eq!(gw.calls(), 2);
+}
+
 #[tokio::test]
 async fn unavailable_says_try_again_in_a_minute() {
     let (e, gw) = hosted().await;
@@ -583,4 +607,54 @@ async fn a_file_kwant_cannot_make_smaller_is_refused_in_plain_words() {
         assert_eq!(err, "This file is too big for kwant AI, and kwant couldn't make it smaller", "{mime}");
     }
     assert_eq!(gw.calls(), 0, "a refused file was sent");
+}
+
+// ---- PDFs for the hosted account ----
+
+/// A PDF of `n` empty pages (a scanned page has pictures, these nothing).
+fn pdf_of(n: usize) -> Page {
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")),
+    ];
+    objects.extend((0..n).map(|_| "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_string()));
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+    for offset in offsets {
+        out.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+    Page { mime: "application/pdf".into(), bytes: out.into_bytes() }
+}
+
+/// The gateway counts 4,568 tokens for each page inside a PDF, and so does the 60k guard for the
+/// hosted account: 13 pages go, 14 are refused before anything is sent, also as two files.
+#[tokio::test]
+async fn every_page_inside_a_pdf_counts_for_kwant_ai() {
+    let (e, gw) = hosted().await;
+    gw.set(Mode::Answer { text: "ok".into(), state: "normal" });
+    let letters = kwnt::documents::reader::reader_for(&e.state).await.unwrap();
+    assert_eq!(letters.read("system", "Read this letter.", &[pdf_of(13)]).await.unwrap(), "ok");
+    assert_eq!(gw.calls(), 1);
+    for pages in [vec![pdf_of(14)], vec![pdf_of(7), pdf_of(7)]] {
+        assert_eq!(letters.read("system", "Read this letter.", &pages).await.unwrap_err(), TOO_LONG);
+    }
+    assert_eq!(gw.calls(), 1, "a refused PDF was sent");
+}
+
+/// Any other account counts a PDF as before.
+#[tokio::test]
+async fn another_account_still_sends_a_long_pdf() {
+    let (gw, url) = gateway().await;
+    gw.set(Mode::Answer { text: "ok".into(), state: "normal" });
+    let own = ApiReader::new(&url, "sk-own".into(), "claude-haiku-5-5");
+    own.call("system", "Read this letter.", &[pdf_of(30)]).await.unwrap();
+    assert_eq!(gw.calls(), 1);
 }
