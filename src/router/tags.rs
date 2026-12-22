@@ -788,6 +788,36 @@ mod tests {
         assert_eq!((m.targets, m.unknown), (vec![], vec!["Øla".to_string()]));
     }
 
+    /// team-names-with-accents: two bots from before names-and-handles that answer to one handle. The
+    /// message went to whichever was first in the list.
+    #[test]
+    fn of_two_bots_a_name_finds_the_one_written_so() {
+        for (names, zoe, zoe_with_dots) in [(["Zoe", "Zoë"], 0, 1), (["Zoë", "Zoe"], 1, 0)] {
+            for (tag, bot) in [
+                ("@Zoë", zoe_with_dots),
+                ("@ZOË", zoe_with_dots),
+                ("@Zoe\u{308}", zoe_with_dots),
+                ("`@Zoë`", zoe_with_dots),
+                ("@Zoe", zoe),
+                ("@zoe", zoe),
+            ] {
+                assert_eq!(handoff_targets(&format!("ask {tag} please"), &names), vec![bot], "{tag:?} in {names:?}");
+            }
+        }
+        // In the same case before in another one
+        assert_eq!(handoff_targets("@ShopHelper", &["Shop helper", "ShopHelper"]), vec![1]);
+    }
+
+    /// Guard, the same before and after team-names-with-accents: with no name written like the tag, the
+    /// first bot that answers to it gets the message.
+    #[test]
+    fn a_name_nobody_has_exactly_still_finds_the_first_that_answers_to_it() {
+        assert_eq!(handoff_targets("@Zoé", &["Ann", "Zoë", "Zoe"]), vec![1]);
+        assert_eq!(handoff_targets("@Zoe", &["Ann", "Zoë"]), vec![1]);
+        assert_eq!(handoff_targets("@Zoë", &["Ann", "Zoe"]), vec![1]);
+        assert_eq!(handoff_targets("@shophelper", &["Shop helper", "ShopHelper"]), vec![0]);
+    }
+
     #[test]
     fn a_wrong_name_with_accents_is_said_whole_and_once() {
         let m = handoff_mentions("@Renée or @RENÉE or @Rene\u{301}e", &["Growth"]);
