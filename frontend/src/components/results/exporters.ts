@@ -75,8 +75,9 @@ const DATA_COLUMNS: Partial<Record<SmartBlock['type'], string[]>> = { verificati
 const isData = (block: SmartBlock, row: Row, key: string) =>
   DATA_COLUMNS[block.type]?.includes(key) || (block.type === 'pocket' && key === 'value' && row.what === 'Join link');
 
-// Prose loses its Markdown marks; data keeps every character (only the blank ends go, so csvCell still sees a leading "=").
-const cell = (v: unknown, data = false) => (v == null ? '' : typeof v === 'string' ? (data ? v.trim() : plainText(v)) : String(v));
+// Prose loses its Markdown marks. Data keeps its characters, on one line: a spreadsheet starts a new row at a pasted line
+// break, and csvCell only guards the start of a cell, so a later line with a leading "=" would become a formula.
+const cell = (v: unknown, data = false) => (v == null ? '' : typeof v === 'string' ? (data ? v.trim().replace(/[\t\r\n]+/g, ' ') : plainText(v)) : String(v));
 
 export function blockCsv(block: SmartBlock): string {
   if (block.type === 'comparison') return comparisonCsv(block);
@@ -96,7 +97,7 @@ const mdMark = (m: string) => {
   if (m.endsWith('_') && !m.includes(':')) return m;
   return /^www$/i.test(m) ? `${m}\\` : `<${m.replace(/\|/g, '%7C')}>`;
 };
-const mdData = (v: unknown) => cell(v, true).replace(MD_MARKS, mdMark).replace(/[\r\n]+/g, ' ');
+const mdData = (v: unknown) => cell(v, true).replace(MD_MARKS, mdMark);
 
 // A check's time reads as on the card here; CSV and JSON keep the ISO time.
 const mdValue = (block: SmartBlock, row: Row, key: string) =>
