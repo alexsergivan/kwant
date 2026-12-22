@@ -35,7 +35,8 @@ const MAX_GATEWAY_BODY: usize = 1_900_000;
 const PAGE_FIELDS: usize = 200;
 /// The sentence for a page that can't be made small enough for the hosted account: a large PDF, a
 /// picture kwant can't open, or one with too many pixels.
-const TOO_BIG: &str = "This file is too big for kwant AI, and kwant couldn't make it smaller";
+const TOO_BIG: &str =
+    "This file is too big for kwant AI, but photos of the pages that matter should work";
 
 /// Estimated input tokens of one read: characters ÷ 3, plus [`TOKENS_PER_PAGE`] per page.
 pub fn estimate_tokens(system: &str, prompt: &str, pages: &[Page]) -> u64 {
