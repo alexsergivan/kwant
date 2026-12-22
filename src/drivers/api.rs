@@ -3423,7 +3423,7 @@ mod tests {
         // sys + héé + look + {} and function + look + string
         assert_eq!(word_chars(&body), 3 + 3 + 4 + 2 + 8 + 4 + 6);
         let small = json!({"messages": [{"role": "user", "content": "hi"}]});
-        let usage = |tokens| Usage::parse(&json!({"prompt_tokens": tokens, "completion_tokens": 1}));
+        let usage = |tokens| Usage::parse(&json!({"prompt_tokens": tokens, "completion_tokens": 1, "total_tokens": tokens + 1}));
         let mut ollama = request("http://localhost:11434/v1/chat/completions", "k");
         ollama.ollama = true;
         record_call(&ollama, crate::db::usage::PURPOSE_REPLY, usage(20), &body).await;
