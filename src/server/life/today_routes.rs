@@ -6,6 +6,7 @@
 //! - `GET   /api/life/moments/:id?space=` → the card, with `steps` ("See every step")
 //! - `POST  /api/life/moments/:id/accept` `{version, left_out: [step]}` → the card
 //! - `POST  /api/life/moments/:id/not-now` `{until: "tomorrow"|"next_week"|"never_kind"}` → the card
+//! - `POST  /api/life/moments/:id/done`, no body → the card, `done`: the person did it themselves
 //! - `PATCH /api/life/moments/:id/facts` `{key, value}` → the card
 //!
 //! An action on a card that has moved on is 409 `{code: "stale", current_version}`. Each one is
@@ -48,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/life/moments/:id", get(details))
         .route("/api/life/moments/:id/accept", post(accept))
         .route("/api/life/moments/:id/not-now", post(not_now))
+        .route("/api/life/moments/:id/done", post(done))
         .route("/api/life/moments/:id/facts", patch(facts))
 }
 
@@ -294,6 +296,29 @@ async fn not_now(State(state): State<AppState>, headers: HeaderMap, Scope(space)
                 // Two presses at once: the other one did it
                 Ok(Some(m)) if m.state() == Some(settled) => {}
                 Ok(Some(m)) => return conflict("state", "This card can't wait any more: look at it again.", m.version),
+                Err(e) => return internal(e),
+            },
+            Err(e) => return internal(e),
+        }
+    }
+    card_answer(&state, &space, &id, false).await
+}
+
+/// "Done": the person took care of it themselves (spec §13.3). Nothing of the card goes out
+/// after it, and it isn't a "Not now".
+async fn done(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>) -> Response {
+    let m = match mine(&state, &headers, &space, &id).await {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    if m.state() != Some(Moment::Done) {
+        match state.db.life_apply(&space, &id, Event::PersonDone).await {
+            Ok(Ok(to)) => changed(&state, &space, &id, to.as_str()),
+            Ok(Err(_)) => match state.db.life_moment(&space, &id).await {
+                Ok(None) => return not_found(),
+                // Two presses at once: the other one did it
+                Ok(Some(m)) if m.state() == Some(Moment::Done) => {}
+                Ok(Some(m)) => return conflict("state", "This card can't be marked done right now: look at it again.", m.version),
                 Err(e) => return internal(e),
             },
             Err(e) => return internal(e),

@@ -1173,10 +1173,18 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
 }
 
 /// The Moment's `AfterYesFinished`, once nothing is left to wait for: no live `life_sends` row
-/// (`draft`, `held` or `sending`) and no step `doing`. `after_yes` ends with it, and the send
-/// worker, Undo and the sweeps call it after they move a send step on (§5.7.10).
+/// (`draft`, `held` or `sending`), no step `doing`, and no send the card still offers that ended
+/// without going out (`failed`, `unknown` or `expired`): that one waits for "Try again" (rev 7).
+/// `after_yes` ends with it, and the send worker, Undo and the sweeps call it after they move a
+/// send step on (§5.7.10).
+///
+/// A card kept open by such a send still ends: with Done, with Never for this kind, or when the
+/// Moment is over ([`crate::life::send_worker::sweep_drafts`]).
 pub async fn finish_if_settled(db: &Database, space: &SpaceId, id: &str) -> Result<Settled, RunError> {
-    if db.life_send_any_live(space, id).await? || db.life_steps(space, id).await?.iter().any(|s| s.state == "doing") {
+    if db.life_send_any_live(space, id).await?
+        || db.life_send_any_not_out(space, id).await?
+        || db.life_steps(space, id).await?.iter().any(|s| s.state == "doing")
+    {
         return Ok(Settled::Waiting);
     }
     Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {

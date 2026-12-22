@@ -5,7 +5,8 @@
 //! Every second it expires stale holds (`send_at` more than 60 s ago), claims each due `held`
 //! row in the same `BEGIN IMMEDIATE` as its Moment check, makes **one** call with a 15 s
 //! timeout and no retry, and writes the end, its receipt and the step in one transaction; then,
-//! after that `COMMIT`, `finish_if_settled`. Every 10 minutes it expires drafts past their 24 h.
+//! after that `COMMIT`, `finish_if_settled`. Every 10 minutes it expires drafts past their 24 h
+//! and ends the cards that only waited for "Try again" and are over.
 //!
 //! Logs are only `life send <kind> ok|refused|failed|unknown|cancelled` (§5.7.8): no address,
 //! subject, body, id, hash or Composio body.
@@ -16,6 +17,7 @@ use crate::db::life_sends::{
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::life::composio::{self as lc, Life, SendFail};
+use crate::life::moments::Event;
 use crate::life::send::{self, Payload, SendError};
 use crate::life::{runner, sources, today};
 use crate::server::AppState;
@@ -189,7 +191,8 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>, limit: Duration) {
 }
 
 /// The 10-minute draft sweep: drafts past `expires_at` go `expired`; a card with its yes gets
-/// the step `failed` and settles.
+/// the step `failed` and settles. Then a card that is open only for a send that didn't go out
+/// ends (`gone`) once its Moment is over, so it never stays open for good (rev 7).
 pub async fn sweep_drafts(state: &AppState, now: DateTime<Utc>) {
     match state.db.life_send_expire_drafts(now).await {
         Ok(ended) => {
@@ -198,6 +201,22 @@ pub async fn sweep_drafts(state: &AppState, now: DateTime<Utc>) {
             }
         }
         Err(e) => tracing::warn!("kwant Life: expired drafts couldn't be swept: {e}"),
+    }
+    let open = match state.db.life_send_open_for_retry().await {
+        Ok(open) => open,
+        Err(e) => {
+            tracing::warn!("kwant Life: cards with a send that didn't go out couldn't be read: {e}");
+            return;
+        }
+    };
+    for m in open.iter().filter(|m| today::over(m, now)) {
+        let space = SpaceId::new(m.space_id.clone());
+        match state.db.life_apply(&space, &m.id, Event::Ended).await {
+            Ok(Ok(_)) => changed(state, &space, &m.id).await,
+            // It ended another way meanwhile
+            Ok(Err(_)) => {}
+            Err(e) => tracing::warn!("kwant Life: a card that is over couldn't end: {e}"),
+        }
     }
 }
 

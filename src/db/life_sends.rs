@@ -15,7 +15,8 @@
 //! data deletes the rows; a space move leaves them behind (bound to this server's Composio
 //! account, §1.2).
 
-use super::life::{life_accept_in, new_id, AcceptOutcome};
+use super::life::{life_accept_in, new_id, AcceptOutcome, LifeMoment, MOMENT_COLS};
+use super::life_people::{person_of_moment_in, set_email_in};
 use super::spaces::SpaceId;
 use super::{Database, DbError};
 use crate::life::moments::State;
@@ -151,6 +152,16 @@ pub enum Approve {
     State { current: i64 },
 }
 
+/// What came of the person's edit ([`Database::life_send_patch`]).
+#[derive(Debug, Clone)]
+pub enum Patched {
+    Draft(Box<LifeSendRow>),
+    /// Not a draft (any more). Nothing changed.
+    NotDraft,
+    /// `remember`, on a Moment that isn't about a person in this space. Nothing changed.
+    NoPerson,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoSend {
     /// `draft_id` is the new draft, or `None` when the step offers no send any more.
@@ -190,6 +201,21 @@ pub const LINE_NOTHING: &str = "Not sent: there is nothing to send any more.";
 /// say `nothing_to_send` ([`Database::life_send_nothing`]).
 const STEP_OFFERS_SEND: &str = "t.state <> 'left_out' \
      AND COALESCE(CASE WHEN json_valid(t.result) THEN json_extract(t.result, '$.nothing_to_send') END, 0) = 0";
+
+/// SQL that is true when the Moment has a send that ended without going out and that the card
+/// still offers: a step's newest row is `failed`, `unknown` or `expired`. A `cancelled` one
+/// isn't among them: its card changed or was closed, and nothing waits for it. `space` and
+/// `moment` are SQL (a bind or a column), never a value.
+fn not_out_sql(space: &str, moment: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM life_sends s WHERE s.space_id = {space} AND s.moment_id = {moment} \
+         AND s.state IN ('failed', 'unknown', 'expired') \
+         AND s.rowid = (SELECT n.rowid FROM life_sends n WHERE n.space_id = {space} AND n.moment_id = {moment} AND n.step_key = s.step_key \
+                        ORDER BY n.created_at DESC, n.rowid DESC LIMIT 1) \
+         AND EXISTS (SELECT 1 FROM life_steps t WHERE t.space_id = {space} AND t.moment_id = {moment} AND t.step_key = s.step_key \
+                     AND {STEP_OFFERS_SEND}))"
+    )
+}
 
 async fn get_in(conn: &mut SqliteConnection, space: &str, id: &str) -> Result<Option<LifeSendRow>, sqlx::Error> {
     sqlx::query_as::<_, LifeSendRow>(&format!("SELECT {COLS} FROM life_sends WHERE id = ? AND space_id = ?"))
@@ -441,6 +467,26 @@ impl Database {
         .await?)
     }
 
+    /// Whether a send the card still offers ended without going out, so "Try again" is still
+    /// the person's to tap (rev 7).
+    pub async fn life_send_any_not_out(&self, space: &SpaceId, moment_id: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(&format!("SELECT {}", not_out_sql("?1", "?2"))).bind(space.as_str()).bind(moment_id).fetch_one(&self.pool).await?)
+    }
+
+    /// The yes'd Moments of every space that stay open only for a send that didn't go out: no
+    /// live row, and [`Self::life_send_any_not_out`]. The worker ends those that are over.
+    pub async fn life_send_open_for_retry(&self) -> Result<Vec<LifeMoment>, DbError> {
+        Ok(sqlx::query_as::<_, LifeMoment>(&format!(
+            "SELECT {MOMENT_COLS} FROM life_moments WHERE state IN ('accepted', 'doing') \
+             AND NOT EXISTS (SELECT 1 FROM life_sends l WHERE l.space_id = life_moments.space_id AND l.moment_id = life_moments.id \
+                             AND l.state IN ('draft', 'held', 'sending')) \
+             AND {}",
+            not_out_sql("life_moments.space_id", "life_moments.id")
+        ))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Whether the Moment has a live (`draft`, `held` or `sending`) row.
     pub async fn life_send_any_live(&self, space: &SpaceId, moment_id: &str) -> Result<bool, DbError> {
         let n: i64 = sqlx::query_scalar(
@@ -527,8 +573,17 @@ impl Database {
     }
 
     /// The person's edit of a draft: the new canonical payload, its hash and recipients, and a
-    /// fresh 24 h. `None` when the row isn't a draft (nothing changes).
-    pub async fn life_send_patch(&self, space: &str, id: &str, payload: &str, recipients: &str, now: DateTime<Utc>) -> Result<Option<LifeSendRow>, DbError> {
+    /// fresh 24 h. With `remember`, that address also becomes the email of the person the
+    /// Moment is about, in the same transaction: both are written, or neither.
+    pub async fn life_send_patch(
+        &self,
+        space: &str,
+        id: &str,
+        payload: &str,
+        recipients: &str,
+        remember: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Patched, DbError> {
         let mut tx = self.begin_write().await?;
         let res = sqlx::query(
             "UPDATE life_sends SET payload = ?, hash = ?, recipients = ?, expires_at = ?, updated_at = ? \
@@ -544,11 +599,16 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         if res.rows_affected() != 1 {
-            return Ok(None);
+            return Ok(Patched::NotDraft);
         }
-        let row = get_in(&mut tx, space, id).await?;
+        let Some(row) = get_in(&mut tx, space, id).await? else { return Ok(Patched::NotDraft) };
+        if let Some(email) = remember {
+            // Returning drops the transaction, so the draft's change goes too
+            let Some(person) = person_of_moment_in(&mut tx, space, &row.moment_id).await? else { return Ok(Patched::NoPerson) };
+            set_email_in(&mut tx, space, &person.id, email, now).await?;
+        }
         tx.commit().await?;
-        Ok(row)
+        Ok(Patched::Draft(Box::new(row)))
     }
 
     /// The Send tap (§5.7.5): the card's yes and the hold, in one `BEGIN IMMEDIATE`
