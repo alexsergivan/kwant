@@ -6,7 +6,9 @@
 //! - `GET /api/screen` → `{available, reason: "vm"|"not_mac"|null, os: "linux"|"windows"|null,
 //!   enabled, helper: {state: "none"|"downloading"|"ready"|"failed", got_mb, total_mb, error:
 //!   "checksum"|"network"|"disk"|null}, permissions: {accessibility, screen_recording:
-//!   "missing"|"granted"|"denied"}, bots_on: [agent_id]}`
+//!   "missing"|"granted"|"denied"}, bots_on: [agent_id], sessions: [{agent_id, turn_id, apps:
+//!   [name], actions, waiting}]}`. `sessions`: the turns using the screen now, with the fields of
+//!   the `screen_session` event, whatever the switches say; the one that started first is first.
 //! - `POST /api/screen {enabled}`: the switch. Turning it on where it's unavailable is 409 with the
 //!   reason; turning it on starts the helper download (if there's no helper yet).
 //! - `POST /api/screen/check`: asks macOS again (through the helper; reads only, never prompts)
@@ -77,6 +79,8 @@ async fn view(state: &AppState) -> Result<Value, crate::db::DbError> {
         "helper": state.screen.helper.view(),
         "permissions": state.screen.permissions(),
         "bots_on": bots_on,
+        // Last, so it says what runs when the answer leaves
+        "sessions": state.screen_turns.running(),
     }))
 }
 

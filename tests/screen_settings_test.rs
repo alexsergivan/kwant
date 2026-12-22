@@ -228,6 +228,7 @@ async fn off_until_the_person_turns_it_on_and_only_on_a_mac() {
     assert_eq!(v["helper"], json!({"state": "none", "got_mb": 0.0, "total_mb": null, "error": null}));
     assert_eq!(v["permissions"], json!({"accessibility": "missing", "screen_recording": "missing"}));
     assert_eq!(v["bots_on"], json!([]));
+    assert_eq!(v["sessions"], json!([]));
 
     // nothing but {enabled: bool}
     for bad in [json!({}), json!({"enabled": "yes"}), json!({"enabled": true, "bots": ["x"]})] {
