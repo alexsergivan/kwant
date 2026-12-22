@@ -63,7 +63,7 @@ impl MailOutcome {
 }
 
 /// The single From address, lowercased.
-fn from_address(header: &str) -> Option<String> {
+pub(crate) fn from_address(header: &str) -> Option<String> {
     let h = header.trim();
     if h.is_empty() || h.matches('@').count() != 1 {
         return None;
@@ -76,7 +76,7 @@ fn from_address(header: &str) -> Option<String> {
     (addr.contains('@') && !addr.contains(char::is_whitespace)).then_some(addr)
 }
 
-fn domain_of(addr: &str) -> &str {
+pub(crate) fn domain_of(addr: &str) -> &str {
     addr.rsplit_once('@').map(|(_, d)| d.trim_end_matches('.')).unwrap_or("")
 }
 
@@ -208,7 +208,7 @@ async fn ingest_new(
         let mut ingested = Vec::new();
         for r in &reservations {
             if let Some(signal) = reservation_signal(r, source_id, &source_ref, &label, &tz, observed) {
-                ingested.push(state.db.life_ingest_signal(space, signal).await?);
+                ingested.push(state.db.life_ingest_signal_from_source(space, signal).await?);
             }
         }
         return Ok(MailOutcome { way: Way::JsonLd, ingested, read_error: None });
@@ -253,7 +253,7 @@ async fn ingest_new(
             observed_at: observed,
             moment,
         };
-        ingested.push(state.db.life_ingest_signal(space, signal).await?);
+        ingested.push(state.db.life_ingest_signal_from_source(space, signal).await?);
     }
     Ok(MailOutcome { way: Way::Reader, ingested, read_error: None })
 }

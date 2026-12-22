@@ -50,17 +50,19 @@ fn the_base_spec_is_valid() {
 // ---- the three refusals of §11 row S6 ----
 
 #[test]
-fn email_send_is_not_a_kwant_life_step() {
+fn email_send_is_an_ask_step_only() {
+    // G1n (onboarding spec §5.7): a send step, as ask, with where it goes
     let mut v = base();
     step(&mut v, 2)["do"] = json!("email.send");
-    step(&mut v, 2).as_object_mut().unwrap().remove("template");
-    only(&v, "step \"ooo\": \"email.send\" is not a kwant Life step");
-    // in auto too, and with the error pointing at the step
+    step(&mut v, 2)["to"] = json!("person.email");
+    step(&mut v, 2)["template"] = json!("card_message");
+    assert!(validate(&v).is_ok(), "{:?}", validate(&v).err());
+    // never auto, with the error pointing at the step
     step(&mut v, 2)["mode"] = json!("auto");
     let errs = validate(&v).unwrap_err();
     assert_eq!(errs.len(), 1);
     assert_eq!(errs[0].step.as_deref(), Some("ooo"));
-    assert_eq!(errs[0].to_string(), "1. step \"ooo\": \"email.send\" is not a kwant Life step");
+    assert_eq!(errs[0].to_string(), "1. step \"ooo\": \"email.send\" only goes out after the person taps Send, so it must be \"ask\"");
 }
 
 #[test]
@@ -108,12 +110,13 @@ fn all_four_builtins_are_valid() {
     for (name, src) in BUILTIN_SOURCES {
         let p = validate_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.iter().map(Problem::to_string).collect::<Vec<_>>().join(" ")));
         assert_eq!(p.kind.as_str(), name);
-        // nothing outward runs before the yes, and nothing ever sends or spends
+        // nothing outward runs before the yes, nothing spends, and at most one step sends
         for s in p.auto_steps() {
             assert!(!s.verb.outward(), "{name}: {} is outward but auto", s.key);
         }
         let a = p.after_yes(&[]);
-        assert_eq!((a.sends, a.spends), (0, 0), "{name}");
+        assert!(a.sends <= 1, "{name}: at most one send step");
+        assert_eq!(a.spends, 0, "{name}");
     }
     assert_eq!(builtins().len(), 4);
     for k in [Kind::Trip, Kind::BirthdayMine, Kind::BirthdayTheirs, Kind::Appointment] {
@@ -126,7 +129,7 @@ fn the_trip_builtin_matches_the_spec_table() {
     let trip = builtin(Kind::Trip).unwrap();
     assert_eq!((trip.notice.lead_days, trip.notice.ready_by_days), (45, 10));
     let asks: Vec<&str> = trip.ask_steps().map(|s| s.verb.name()).collect();
-    assert_eq!(asks, vec!["draft.text", "pocket.create", "calendar.add", "reminder.arm"]);
+    assert_eq!(asks, vec!["draft.text", "pocket.create", "calendar.invite", "calendar.add", "reminder.arm"]);
     assert!(matches!(&trip.step("split").unwrap().verb, Verb::PocketCreate { kit } if kit == "split"));
     assert_eq!(trip.step("ooo").unwrap().mode, Mode::Ask);
     let a = trip.after_yes(&["split"]);

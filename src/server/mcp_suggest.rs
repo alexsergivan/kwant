@@ -561,6 +561,10 @@ pub(super) async fn create_and_test(
         timeout_secs: None,
     };
     let server = mcp::build_server(input, None).map_err(|e| failed(StatusCode::BAD_REQUEST, e, None))?;
+    // Life spec §5.1: nothing is stored and no test runs when a value carries kwant Life's key
+    if let Err(clash) = crate::life::key_guard::refuse_life_key_in_server(state, &server).await {
+        return Err(failed(StatusCode::UNPROCESSABLE_ENTITY, clash.message().to_string(), None));
+    }
     let created = match for_kwant {
         Some(kwant) => state.db.create_mcp_server_for_kwant(space, &server, kwant).await,
         None => state.db.create_mcp_server(space, &server).await,
