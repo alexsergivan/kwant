@@ -34,7 +34,7 @@ pub const MOVE_FORMAT_VERSION: u32 = 1;
 pub type RowMap = Map<String, Value>;
 
 /// The tables a move carries, in the order an import writes them (each after what it points to).
-pub const MOVED_TABLES: [&str; 17] = [
+pub const MOVED_TABLES: [&str; 18] = [
     "kwants",
     "kwant_scope",
     "kwant_memories",
@@ -52,6 +52,8 @@ pub const MOVED_TABLES: [&str; 17] = [
     "life_steps",
     "life_receipts",
     "life_kind_prefs",
+    // kwant Life About you (onboarding G1b). Its ledger mirror doesn't move: the import rebuilds it
+    "life_about",
 ];
 
 const BOTS: &str = "SELECT id FROM kwants WHERE space_id = ?1";
@@ -74,7 +76,7 @@ fn owned_where(table: &str) -> Option<String> {
             "channel_id IN (SELECT id FROM channels WHERE space_id = ?1) OR direct_kwant_id IN ({BOTS}) \
              OR thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))"
         ),
-        "life_spaces" | "life_sources" | "life_kind_prefs" => "space_id = ?1".to_string(),
+        "life_spaces" | "life_sources" | "life_kind_prefs" | "life_about" => "space_id = ?1".to_string(),
         "life_moments" => format!("id IN ({LIFE_MOMENTS})"),
         "life_signals" => format!("id IN ({LIFE_SIGNALS})"),
         // Only rows whose Moment (and fact's signal) the archive carries, so it always hangs together
@@ -769,6 +771,10 @@ impl Database {
                 })?;
             }
         }
+        // About you's ledger mirror: one new space fact per carried row, in this transaction
+        if rows.get("life_about").is_some_and(|r| !r.is_empty()) {
+            Database::life_about_rebuild_in(&mut tx, plan.space.as_str()).await.map_err(DbError::from)?;
+        }
         let mut refused = None;
         if let Some(keys) = keys {
             sqlx::query("SAVEPOINT move_keys").execute(&mut *tx).await?;
@@ -831,7 +837,7 @@ impl Database {
         }
         // Life rows (S16), each before what it points at
         let mut life: Vec<String> = Vec::new();
-        for table in ["life_mail_seen", "life_reads", "life_nudges", "life_receipts", "life_steps", "life_facts", "life_signals", "life_moments", "life_sources", "life_kind_prefs", "life_spaces"] {
+        for table in ["life_mail_seen", "life_reads", "life_nudges", "life_receipts", "life_steps", "life_facts", "life_signals", "life_moments", "life_sources", "life_kind_prefs", "life_about", "life_spaces"] {
             if self.table_exists(table).await? {
                 life.push(format!("DELETE FROM {table} WHERE space_id = ?1"));
             }
@@ -857,6 +863,8 @@ impl Database {
                 sqlx::query(sql).bind(k).execute(&mut *tx).await?;
             }
         }
+        // About you's mirror facts (onboarding G1b), with their history, evidence and disputes
+        super::life_about::purge_in(&mut tx, s, None).await?;
         for sql in &owned {
             sqlx::query(sql).bind(s).execute(&mut *tx).await?;
         }
@@ -1168,7 +1176,10 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
             ("context_message_id", Optional),
             ("suggestion_id", Clear),
         ],
-        "life_spaces" => &[("prep_bot", Optional)],
+        // `location` is this install's setting: Life wrote nothing there on the new one
+        "life_spaces" => &[("prep_bot", Optional), ("wrote_location", Clear)],
+        // The mirror fact stays behind (`knowledge_facts` isn't moved); the import makes a new one
+        "life_about" => &[("fact_id", Clear)],
         "life_signals" => &[("source_id", Required), ("moment_id", Optional)],
         "life_moments" => &[("mission_id", Clear), ("prep_bot", Optional)],
         "life_facts" => &[("moment_id", Required), ("signal_id", Required)],

@@ -111,13 +111,14 @@ pub async fn prompt_block_full(
     browser_sign_in: bool,
     lessons: &str,
 ) -> String {
-    prompt_block_memories(state, kwant, team_id, channel_id, with_tools, browser_sign_in, lessons, true, true).await
+    prompt_block_memories(state, kwant, team_id, channel_id, with_tools, browser_sign_in, lessons, true, true, false).await
 }
 
 /// [`prompt_block_full`], with `memories` false for a fresh-eyes review (B1): the person's pinned
 /// instructions and the tool notes, but none of the reviewer's own notes. `pocket` false for a
 /// turn whose tool list leaves the Pocket tools out (a fresh-eyes review, a watch check): no
-/// `[Pocket apps]` note about tools it can't call (prompt-blocks-scoped, #2055).
+/// `[Pocket apps]` note about tools it can't call (prompt-blocks-scoped, #2055). `outsider` true
+/// for a guest's, a customer's or a Santa maker's turn: no `[About the person]` (Life G1b).
 #[allow(clippy::too_many_arguments)]
 pub async fn prompt_block_memories(
     state: &AppState,
@@ -129,6 +130,7 @@ pub async fn prompt_block_memories(
     lessons: &str,
     memories: bool,
     pocket: bool,
+    outsider: bool,
 ) -> String {
     let db = &state.db;
     let mut out = String::new();
@@ -149,6 +151,11 @@ pub async fn prompt_block_memories(
             "\n\n[Channel instructions]\nThe user pinned these for this channel. Follow them as the user's standing request for every turn here:\n{}",
             text.trim()
         ));
+    }
+    // kwant Life onboarding G1b: what the person told kwant about themselves, for every bot of the
+    // space (lean and notes-off ones too), whether Life is on or not. Never to an outsider
+    if !outsider {
+        out.push_str(&super::life::about::about_block(state, &kwant.space_id).await);
     }
     // memory-off-per-bot (#2055): a bot with notes off sees none of them (they stay saved), only
     // what the person accepted for its team and space
