@@ -41,6 +41,7 @@ import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
 import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from './DeskReplyComposer';
 import { MentionPopover, MentionItem } from './MentionPopover';
 import { mentionHandle } from '../mentionHandle';
+import { isTyped, matchesTyped, nameAtStart, nameBeingTyped, splitAtNames } from '../atNames';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { BubbleFold } from './BubbleFold';
 import { StreamMarkdown } from './StreamMarkdown';
@@ -626,9 +627,9 @@ export interface ChatViewProps {
 
 export const renderFormattedText = (text: string): React.ReactNode => {
   if (!text) return null;
-  const parts = text.split(/(@[a-zA-Z0-9_-]+)/g);
+  const parts = splitAtNames(text);
   return parts.map((part, index) => {
-    if (part.startsWith('@') && /^@[a-zA-Z0-9_-]+$/.test(part)) {
+    if (index % 2) {
       return (
         <span
           key={index}
@@ -1396,16 +1397,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chipUndo = useRef<{ before: string; after: string } | null>(null);
   const chipClose = useRef<'pick' | 'dismiss' | null>(null);
 
-  const checkMention = (text: string, cursorPos: number | null) => {
+  // `composing`: a dead key waits for its letter (´ before é), so the list stays open meanwhile.
+  const checkMention = (text: string, cursorPos: number | null, composing = false) => {
     if (cursorPos === null || cursorPos === undefined) {
       setMentionQuery(null);
       setMentionStartIndex(-1);
       return;
     }
     const textBeforeCursor = text.slice(0, cursorPos);
-    const match = textBeforeCursor.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
-    if (match) {
-      const query = match[1];
+    const query = nameBeingTyped(textBeforeCursor, composing);
+    if (query !== null) {
       const atIndex = textBeforeCursor.lastIndexOf('@');
       setMentionQuery(query);
       setMentionStartIndex(atIndex);
@@ -1416,15 +1417,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const matchingItems = mentionQuery !== null
-    ? mentionItems.filter((item) => {
-        const q = mentionQuery.toLowerCase();
-        return (
-          item.name.toLowerCase().includes(q) ||
-          (item.handle?.toLowerCase().includes(q) ?? false) ||
-          (item.title && item.title.toLowerCase().includes(q)) ||
-          (item.goodAt?.some((g) => g.toLowerCase().includes(q)) ?? false)
-        );
-      })
+    ? mentionItems.filter((item) => matchesTyped(mentionQuery, item, [item.title ?? '', ...(item.goodAt ?? [])]))
     : [];
 
   const isMentionOpen = mentionQuery !== null && matchingItems.length > 0;
@@ -3437,6 +3430,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     botName: home?.bot?.name ?? title,
     teamName,
     names: activeKwants.map((k) => mentionHandle(k.name)).concat(activeTeams.map((t) => t.name)),
+    bots: activeKwants.map((k) => k.name),
   });
 
   // ---------- 0.8.0 drop files into the chat (design.md §2–§6) ----------
@@ -3698,8 +3692,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (how === 'dismiss' || !inputVal.startsWith(undo.after)) return;
     // Closed by typing: keep a typed name ("@Quant "), else drop only the chip's "@" and keep every word.
     const rest = inputVal.slice(undo.after.length);
-    const word = rest.match(/^[a-zA-Z0-9_-]*/)?.[0].toLowerCase() ?? '';
-    if (word && mentionItems.some((i) => (i.handle ?? i.name).toLowerCase() === word)) return;
+    const word = nameAtStart(rest);
+    if (word && mentionItems.some((i) => isTyped(word, i))) return;
     const next = undo.after.slice(0, -1) + rest;
     setInputVal(next);
     afterRender(() => textareaRef.current?.setSelectionRange(next.length, next.length));
@@ -4480,7 +4474,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               dict.noteTyping();
               e.target.style.height = 'auto';
               e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
-              checkMention(val, e.target.selectionStart);
+              checkMention(val, e.target.selectionStart, (e.nativeEvent as InputEvent).isComposing);
             }}
             onKeyDown={handleKeyDown}
             onPaste={(e) => {

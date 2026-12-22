@@ -3,6 +3,7 @@
 
 import { DESK_GUEST_SOURCE } from './deskThread';
 import { mentionHandle } from './mentionHandle';
+import { botsNamed, hasAccents, isBotTyped, teamTyped, typedNames } from './atNames';
 
 export interface HomeBot {
   id: string;
@@ -158,17 +159,25 @@ export interface AnswerTarget {
   detail: string;
 }
 
+const afterSpace = (text: string, at: number) => at === 0 || /\s/.test(text[at - 1]);
+
 /** Who will answer what's typed: a leading or inline @Name wins, otherwise the chat decides. */
 export function answerTarget(opts: {
   kind: ChatKind;
   text: string;
   botName?: string;
   teamName?: string;
+  /** What each bot and team is typed as: a bot's handle, a team's name. */
   names: string[];
+  /** The bots' own names, for one typed with its accents ("@Søren", whose handle is "Sren"). */
+  bots?: string[];
 }): AnswerTarget {
-  const m = opts.text.match(/(?:^|\s)@([a-zA-Z0-9_-]+)/);
-  if (m) {
-    const hit = opts.names.find((n) => n.toLowerCase() === m[1].toLowerCase());
+  const typed = typedNames(opts.text).find((n) => afterSpace(opts.text, n.start))?.name;
+  if (typed) {
+    const bot = opts.bots?.find((b) => isBotTyped(b, typed));
+    const hit = hasAccents(typed)
+      ? (teamTyped(opts.names, typed) ?? (bot && mentionHandle(bot)))
+      : opts.names.find((n) => n.toLowerCase() === typed.toLowerCase());
     if (hit) return { kind: 'mention', label: `@${hit}`, detail: `@${hit} will answer, because you mentioned them.` };
   }
   if (opts.kind === 'bot') {
@@ -220,14 +229,15 @@ export function ago(iso: string, now: number = Date.now()): string {
 
 /**
  * Which bots a message goes to as written: the bot whose own chat it is, plus every bot @mentioned
- * by name (case-insensitive, whole word). Laya's pick isn't known until she answers, so it isn't here.
+ * by name (case-insensitive, whole word, accents typed either way). Laya's pick isn't known until she
+ * answers, so it isn't here.
  */
 export function recipientsOf(text: string, bots: Array<{ id: string; name: string }>, directId?: string): string[] {
   const out = new Set<string>();
   if (directId) out.add(directId);
   for (const b of bots) {
     const esc = b.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (esc && new RegExp(`(?:^|\\s)@${esc}(?![\\w-])`, 'i').test(text)) out.add(b.id);
+    if (esc && botsNamed(text, [b.name], new RegExp(`@${esc}(?![\\w-])`, 'gi'), /\S/).length) out.add(b.id);
   }
   return [...out];
 }

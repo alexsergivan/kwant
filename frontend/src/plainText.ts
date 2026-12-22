@@ -2,6 +2,8 @@
 // and @mentions are picked out; everything else stays exactly as typed (a literal * or _, a "# " at a line start,
 // "1." lists, HTML). Nothing here is ever rendered as HTML: every piece is plain text the component draws.
 
+import { splitAtNames } from './atNames';
+
 export type PlainBlock = { kind: 'text'; text: string } | { kind: 'code'; lang: string; value: string };
 export type PlainInline =
   | { kind: 'text'; value: string }
@@ -47,7 +49,6 @@ export function plainBlocks(text: string): PlainBlock[] {
 }
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
-const MENTION_RE = /(@[a-zA-Z0-9_-]+)/g;
 
 /** A URL as typed, without the sentence's own punctuation after it ("see https://x.y/a." links https://x.y/a). */
 function trimUrl(url: string): string {
@@ -62,9 +63,9 @@ function trimUrl(url: string): string {
 }
 
 function withMentions(text: string, out: PlainInline[]) {
-  for (const part of text.split(MENTION_RE)) {
+  for (const [i, part] of splitAtNames(text).entries()) {
     if (!part) continue;
-    if (/^@[a-zA-Z0-9_-]+$/.test(part)) out.push({ kind: 'mention', value: part });
+    if (i % 2) out.push({ kind: 'mention', value: part });
     else if (out.length && out[out.length - 1].kind === 'text') (out[out.length - 1] as { value: string }).value += part;
     else out.push({ kind: 'text', value: part });
   }
