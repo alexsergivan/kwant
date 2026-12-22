@@ -123,8 +123,8 @@ const marks = (rows) => rows.map((r) => `${r.key}:${r.mark}`).join(' ');
 
 test('checklist: one row working at a time, keys row only when the space has keys', () => {
   const w = { ...W, keys: 2 };
-  assert.equal(marks(m.checklist(status({ state: 'waiting', waiting_for: ['Fay', 'Ben'] }), w)), 'paused:working rows:waiting files:waiting keys:waiting routines:waiting');
-  assert.equal(m.checklist(status({ state: 'waiting', waiting_for: ['Fay', 'Ben'] }), w)[0].meta, 'Fay and Ben are finishing a task first');
+  assert.equal(marks(m.checklist(status({ state: 'waiting', waiting_for: [{ kwant_id: 'k0', name: 'Fay' }, { kwant_id: 'k1', name: 'Ben' }] }), w)), 'paused:working rows:waiting files:waiting keys:waiting routines:waiting');
+  assert.equal(m.checklist(status({ state: 'waiting', waiting_for: [{ kwant_id: 'k0', name: 'Fay' }, { kwant_id: 'k1', name: 'Ben' }] }), w)[0].meta, 'Fay and Ben are finishing a task first');
   assert.equal(marks(m.checklist(status({ state: 'uploading' }), w)), 'paused:done rows:working files:waiting keys:waiting routines:waiting');
   const up = m.checklist(status({ state: 'uploading', rows_sent: true, files_done_bytes: 60_000_000, files_total_bytes: 240_000_000 }), w);
   assert.equal(marks(up), 'paused:done rows:done files:working keys:waiting routines:waiting');
@@ -706,6 +706,103 @@ test('a name clash: the new name is checked with the server (&name=) and sent wi
   assert.ok(calls.length > 0);
   globalThis.fetch = dom.window.fetch = prev;
   unmount();
+});
+
+// ---- While a move waits: the busy bots by name, and a way out when kwant lost the move (move-window-names-busy-bots) ----
+
+test('checklist: the waiting line names the bots the server sends as { kwant_id, name }', () => {
+  const line = (waiting_for) => m.checklist(status({ state: 'waiting', waiting_for }), { ...W, keys: 0 })[0].meta;
+  assert.equal(line([{ kwant_id: 'k0', name: 'Fay' }, { kwant_id: 'k1', name: 'Ben' }]), 'Fay and Ben are finishing a task first');
+  assert.equal(line([{ kwant_id: 'k0', name: 'Fay' }]), 'Fay is finishing a task first');
+  assert.equal(line([{ kwant_id: 'k0', name: 'Fay' }, { kwant_id: 'k1', name: '' }, { kwant_id: 'k2' }]), 'Fay is finishing a task first', 'a bot with no name is left out');
+  assert.equal(line([]), null);
+});
+
+const FIVE = ['Fay', 'Ben', 'Dana', 'Hal', 'Gus'].map((name, i) => ({ id: `k${i}`, name, avatar: null, color: null, mood: 'idle' }));
+const jobOnHomeMini = (o) => status({ move_id: 'mv1', server: { id: 'srv1', name: 'home-mini', url: SERVER.url }, ...o });
+/** Opens the dialog and starts a move. `poll()` is the dialog's once-a-second check, run by hand: no real waiting. */
+async function startedMove({ kwants = FIVE, preview = PREVIEW, first }) {
+  localStorage.clear();
+  const now = { status: status(), preview, closed: 0 };
+  const calls = routes({ status: () => now.status, get preview() { return now.preview; } });
+  const polls = new Map();
+  const { setInterval: realSet, clearInterval: realClear } = dom.window;
+  let id = 0;
+  dom.window.setInterval = (fn) => (polls.set(--id, fn), id);
+  dom.window.clearInterval = (i) => polls.delete(i);
+  const { host, unmount } = mount(h(m.MoveSpaceDialog, { space: SPACE, kwants, onClose: () => now.closed++, onMoved() {} }));
+  await settle();
+  click(host.querySelector('[data-move-continue]'));
+  await settle();
+  now.status = first;
+  click(host.querySelector('[data-move-start]'));
+  await settle();
+  const step = () => host.querySelector('[data-move-step]').getAttribute('data-move-step');
+  assert.equal(step(), '3');
+  assert.equal(polls.size, 1, 'one status check runs');
+  return {
+    host, now, calls, step, polls,
+    poll: async () => {
+      for (const fn of [...polls.values()]) fn();
+      await settle();
+    },
+    end: () => {
+      unmount();
+      dom.window.setInterval = realSet;
+      dom.window.clearInterval = realClear;
+    },
+  };
+}
+/** The bots at the top, by the name each avatar's tooltip starts with. */
+const drawn = (host) => [...host.querySelectorAll('[data-move-head] [data-move-crew] .kw-avatar')].map((e) => e.getAttribute('title').split(' ')[0]);
+
+test('dialog: a waiting move names and draws the bot it waits for, not the ones busy at the preview', async () => {
+  const d = await startedMove({
+    preview: { ...PREVIEW, running: FIVE.slice(0, 3).map((k) => ({ kwant_id: k.id, name: k.name })) },
+    first: jobOnHomeMini({ state: 'waiting', waiting_for: [{ kwant_id: 'k4', name: 'Gus' }] }),
+  });
+  assert.match(d.host.querySelector('[data-move-checklist]').textContent, /Gus is finishing a task first/);
+  assert.doesNotMatch(d.host.innerHTML, /\[object Object\]/);
+  assert.deepEqual(drawn(d.host), ['Gus']);
+  d.end();
+});
+
+test('dialog: a waiting move draws a bot outside the first three, and only it when two share a name', async () => {
+  const twins = FIVE.map((k) => (k.id === 'k1' ? { ...k, name: 'Gus' } : k));
+  const d = await startedMove({ kwants: twins, first: jobOnHomeMini({ state: 'waiting', waiting_for: [{ kwant_id: 'k4', name: 'Gus' }] }) });
+  assert.match(d.host.querySelector('[data-move-checklist]').textContent, /Gus is finishing a task first/);
+  assert.doesNotMatch(d.host.innerHTML, /\[object Object\]/);
+  assert.deepEqual(drawn(d.host), ['Gus'], 'matched by id, not by name');
+  d.end();
+});
+
+test('dialog: when kwant no longer knows the move, step 3 goes back to step 1, can be closed, and asks for a fresh preview', async () => {
+  const d = await startedMove({ first: jobOnHomeMini({ state: 'waiting', waiting_for: [{ kwant_id: 'k4', name: 'Gus' }] }) });
+  assert.equal(d.host.querySelector('[aria-label="Close"]'), null, 'a running move keeps the window open');
+  d.now.status = status();
+  await d.poll();
+  assert.equal(d.step(), '1');
+  assert.doesNotMatch(d.host.textContent, /The move stopped/);
+  assert.equal(d.polls.size, 0, 'the status check ended');
+  click(d.host.querySelector('[aria-label="Close"]'));
+  assert.equal(d.now.closed, 1);
+  // the preview from before the move is not reused: it would hide that the space did move
+  d.now.preview = { ...PREVIEW, problems: [{ code: 'space_moved', error: 'moved' }] };
+  click(d.host.querySelector('[data-move-continue]'));
+  await settle();
+  assert.equal(d.step(), '1');
+  assert.match(d.host.querySelector('[data-move-problem]').textContent, /Launch week already runs on a server\./);
+  d.end();
+});
+
+test('dialog: a move cut off by a restart still opens "The move stopped"', async () => {
+  const d = await startedMove({ first: jobOnHomeMini({ state: 'pausing' }) });
+  d.now.status = jobOnHomeMini({ state: 'failed', error: { code: 'interrupted', error: 'x', at: 'pausing' } });
+  await d.poll();
+  assert.equal(d.step(), 'stopped');
+  assert.match(d.host.textContent, /The move stopped/);
+  assert.match(d.host.textContent, /The app closed during the move/);
+  d.end();
 });
 
 test('preview 413 too_big reads as a sentence', () => {

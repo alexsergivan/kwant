@@ -159,7 +159,13 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
           if (!live) return;
           setStatus(s);
           const next = stepForState(s.state);
-          if (next !== 3 && next !== 1) setStep(next);
+          if (next === 1) {
+            // kwant no longer knows this move (it restarted while the move waited, or the move ended over an hour ago).
+            // The preview from before may be wrong now, so step 1 asks again.
+            setPreview(null);
+            setNewName('');
+          }
+          if (next !== 3) setStep(next);
         },
         () => {},
       );
@@ -785,10 +791,10 @@ const MovingHead: React.FC<{ crew: Kwant[]; mood: 'working' | 'idle'; muted: boo
   </div>
 );
 
-const workingCrew = (kwants: Kwant[], preview: MovePreview | null, waitingFor: string[]) => {
-  const ids = new Set(preview?.running.map((r) => r.kwant_id) ?? []);
-  const names = new Set(waitingFor);
-  const busy = kwants.filter((k) => ids.has(k.id) || names.has(k.name));
+/** The bots the move waits for right now, else the ones busy at the preview, else the first three. */
+const workingCrew = (kwants: Kwant[], preview: MovePreview | null, waitingFor: MoveStatus['waiting_for']) => {
+  const ids = new Set((waitingFor.length ? waitingFor : preview?.running ?? []).map((b) => b.kwant_id));
+  const busy = kwants.filter((k) => ids.has(k.id));
   return busy.length ? busy : kwants.slice(0, 3);
 };
 
