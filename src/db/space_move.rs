@@ -1664,7 +1664,8 @@ mod tests {
     #[tokio::test]
     async fn move_out_mid_send_arrives_ready() {
         use super::super::life_sends::LINE_MOVED;
-        assert!(crate::life::playbook::send_step_keys("trip", "trip").is_empty(), "no built-in sends before G1n");
+        // G1n's trip has one send step (`invite`); this test keys its own send step (`ooo`)
+        assert_eq!(crate::life::playbook::send_step_keys("trip", "trip"), vec!["invite".to_string()]);
         TEST_SEND_KEYS.with(|k| *k.borrow_mut() = Some(vec!["ooo".into()]));
         let at = "2026-12-21T05:00:00Z";
         let moment = |id: &str, state: &str| {

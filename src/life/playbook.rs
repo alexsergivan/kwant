@@ -59,12 +59,21 @@ pub const SAFE_VERBS: [&str; 9] = [
 ];
 /// Changes something outside the card: must be `ask`, and runs only after the person's yes.
 pub const OUTWARD_VERBS: [&str; 3] = ["calendar.add", "reminder.arm", "pocket.create"];
+/// Send through kwant's send door (onboarding spec §5.7): only as `ask`, at most one per
+/// playbook, and the step itself never sends. Preparing the card writes a draft; only the
+/// person's Send tap holds it, and only the send worker sends it. An exact match only: the
+/// blocklist below still refuses every other verb with "send" in it.
+pub const SEND_VERBS: [&str; 2] = ["email.send", "calendar.invite"];
+/// Where an `email.send` goes: the person's own typed email (`life_people.email`), or a reply on
+/// the mail thread that made the moment (its Reply-To, else its From).
+pub const SEND_TO: [&str; 2] = ["person.email", "thread"];
 /// Known, but refused in v1 (Lin review R5b.2).
 pub const LATER_VERBS: [&str; 1] = ["bot.task"];
 /// The second net: no `do` may hold one of these, even an allowlisted one.
 pub const BLOCKED_WORDS: [&str; 7] = ["send", "pay", "buy", "book", "order", "purchase", "transfer"];
-/// Keys refused anywhere in a spec: a playbook never sends, spends, or decides what is urgent
-/// (spec §3.3 rule 5 and §6.2: only kwant's own nudge rules can mark something critical).
+/// Keys refused anywhere in a spec: a playbook never sends on its own, spends, or decides what
+/// is urgent (spec §3.3 rule 5 and §6.2: only kwant's own nudge rules can mark something
+/// critical). Sending is a [`SEND_VERBS`] step, and only the person's Send tap sends it.
 pub const REFUSED_FLAGS: [&str; 2] = ["sends", "spends"];
 
 /// Prompt templates for `gen.list`, `gen.note` and `draft.text` (one no-tools reader call each,
@@ -256,6 +265,13 @@ pub enum Verb {
     ReminderArm { at: Vec<String> },
     #[serde(rename = "pocket.create")]
     PocketCreate { kit: String },
+    /// A mail written by the template, to `to` (one of [`SEND_TO`]). Sent only by the send door.
+    #[serde(rename = "email.send")]
+    EmailSend { to: String, template: String },
+    /// The moment as a calendar event with guests: the People whose names the `guests` fact
+    /// lists and who have an email. Sent only by the send door.
+    #[serde(rename = "calendar.invite")]
+    CalendarInvite { guests: Option<String> },
 }
 
 impl Verb {
@@ -278,17 +294,19 @@ impl Verb {
             Verb::CalendarAdd => "calendar.add",
             Verb::ReminderArm { .. } => "reminder.arm",
             Verb::PocketCreate { .. } => "pocket.create",
+            Verb::EmailSend { .. } => "email.send",
+            Verb::CalendarInvite { .. } => "calendar.invite",
         }
     }
 
     /// True for the verbs that change something outside the card (must be `ask`).
     pub fn outward(&self) -> bool {
-        OUTWARD_VERBS.contains(&self.name())
+        OUTWARD_VERBS.contains(&self.name()) || self.sends()
     }
 
     /// True for the verbs that make one no-tools model call (spec §3.2).
     pub fn reads_with_model(&self) -> bool {
-        matches!(self, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. })
+        matches!(self, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. } | Verb::EmailSend { .. })
     }
 }
 
@@ -349,7 +367,7 @@ pub struct Card {
 }
 
 /// The card's "After your yes" counts (spec §3.1, §5.1 `after_yes`), from the `ask` steps alone.
-/// `sends` and `spends` are always 0: no verb can do either.
+/// `sends` is the one send step, if it is still in; `spends` is always 0: no verb spends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct AfterYes {
     pub calendar: u32,
@@ -386,8 +404,8 @@ impl Playbook {
         self.steps.iter().filter(|s| s.mode == Mode::Ask)
     }
 
-    /// The keys of the ask steps that send (`email.send`, `calendar.invite`, §5.7.10). Empty
-    /// until G1n adds those verbs; the send door keys on `life_sends` rows meanwhile.
+    /// The keys of the ask steps that send (`email.send`, `calendar.invite`, §5.7.10): at most
+    /// one, the validator refuses a second.
     pub fn send_step_keys(&self) -> Vec<String> {
         self.ask_steps().filter(|s| s.verb.sends()).map(|s| s.key.clone()).collect()
     }
@@ -402,6 +420,7 @@ impl Playbook {
                 Verb::ReminderArm { at } => a.reminders += at.len() as u32,
                 Verb::PocketCreate { .. } => a.pockets += 1,
                 Verb::DraftText { .. } => a.drafts += 1,
+                Verb::EmailSend { .. } | Verb::CalendarInvite { .. } => a.sends += 1,
                 _ => {}
             }
         }
@@ -730,6 +749,14 @@ fn check_steps(v: Option<&Value>, c: &mut Checker) -> (Vec<Step>, Vec<(String, S
             c.step(&key, format!("step {} is there twice: each step key is used once.", q(&key)));
             continue;
         }
+        let verb = o.get("do").and_then(Value::as_str).unwrap_or_default();
+        if SEND_VERBS.contains(&verb) {
+            if let Some((first, _)) = named.iter().find(|(_, v)| SEND_VERBS.contains(&v.as_str())) {
+                c.step(&key, format!("step {}: a playbook has at most one step that sends, and {} already does", q(&key), q(first)));
+                named.push((key, verb.to_string()));
+                continue;
+            }
+        }
         if let Some(step) = check_step(&key, o, &named, c) {
             out.push(step);
         }
@@ -748,6 +775,10 @@ fn check_do(key: &str, verb: &str, allowed: &[&str]) -> Option<String> {
     if !allowed.contains(&verb) {
         return Some(format!("step {k}: {} is not a kwant Life step", q(verb)));
     }
+    if SEND_VERBS.contains(&verb) {
+        // Allowed by name only; the step's mode and count are checked in `check_step`/`check_steps`
+        return None;
+    }
     let lower = verb.to_ascii_lowercase();
     if BLOCKED_WORDS.iter().any(|w| lower.contains(w)) {
         return Some(format!("step {k}: {} would send, pay or buy, and kwant Life never does", q(verb)));
@@ -765,6 +796,8 @@ fn verb_keys(verb: &str) -> &'static [&'static str] {
         "gen.list" | "gen.note" | "draft.text" => &["template"],
         "reminder.arm" => &["at"],
         "pocket.create" => &["kit"],
+        "email.send" => &["to", "template"],
+        "calendar.invite" => &["guests"],
         _ => &[],
     }
 }
@@ -776,7 +809,7 @@ fn check_step(key: &str, o: &Map<String, Value>, earlier: &[(String, String)], c
         c.step(key, format!("step {k} needs a \"do\"."));
         return None;
     };
-    let allowed: Vec<&str> = SAFE_VERBS.iter().chain(OUTWARD_VERBS.iter()).copied().collect();
+    let allowed: Vec<&str> = SAFE_VERBS.iter().chain(OUTWARD_VERBS.iter()).chain(SEND_VERBS.iter()).copied().collect();
     if let Some(m) = check_do(key, verb, &allowed) {
         c.step(key, m);
         return None;
@@ -789,6 +822,9 @@ fn check_step(key: &str, o: &Map<String, Value>, earlier: &[(String, String)], c
             None
         }
     };
+    if mode == Some(Mode::Auto) && SEND_VERBS.contains(&verb) {
+        c.step(key, format!("step {k}: \"{verb}\" only goes out after the person taps Send, so it must be \"ask\""));
+    }
     if mode == Some(Mode::Auto) && OUTWARD_VERBS.contains(&verb) {
         if verb == "pocket.create" {
             c.step(key, format!("step {k} reaches other people, so it must be \"ask\""));
@@ -947,6 +983,24 @@ fn check_step(key: &str, o: &Map<String, Value>, earlier: &[(String, String)], c
             need("kit", kit.is_some(), &format!("one of {}", POCKET_KITS.join(", ")));
             Some(Verb::PocketCreate { kit: kit.unwrap_or_default() })
         }
+        "email.send" => {
+            let to = one_of("to", &SEND_TO);
+            need("to", to.is_some(), &format!("one of {}", SEND_TO.join(", ")));
+            let t = one_of("template", &TEMPLATES);
+            need("template", t.is_some(), &format!("one of {}", TEMPLATES.join(", ")));
+            Some(Verb::EmailSend { to: to.unwrap_or_default(), template: t.unwrap_or_default() })
+        }
+        "calendar.invite" => {
+            let guests = match o.get("guests") {
+                None | Some(Value::Null) => None,
+                Some(_) => {
+                    let g = fact("guests");
+                    need("guests", g.is_some(), "the kwant Life fact that names the guests");
+                    g
+                }
+            };
+            Some(Verb::CalendarInvite { guests })
+        }
         _ => None,
     };
 
@@ -1008,8 +1062,9 @@ mod tests {
         assert_eq!(builtins().len(), BUILTIN_SOURCES.len());
         let trip = builtin(Kind::Trip).expect("trip");
         let a = trip.after_yes(&[]);
-        assert_eq!((a.calendar, a.reminders, a.pockets, a.drafts, a.sends, a.spends), (1, 2, 1, 1, 0, 0));
+        assert_eq!((a.calendar, a.reminders, a.pockets, a.drafts, a.sends, a.spends), (1, 2, 1, 1, 1, 0));
         assert_eq!(trip.after_yes(&["split"]).pockets, 0);
+        assert_eq!(trip.after_yes(&["invite"]).sends, 0);
         for p in builtins() {
             assert!(p.auto_steps().all(|s| !s.verb.outward()), "{:?} has an outward auto step", p.kind);
         }

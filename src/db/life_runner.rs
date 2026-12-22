@@ -165,6 +165,18 @@ impl Database {
             .bind(now)
             .execute(&mut *tx)
             .await?;
+            // A left-out send step's draft ends with it, so the card never waits on it (G1n).
+            // Only a draft: a held or sending row is the person's own Send tap, and stays
+            sqlx::query(
+                "UPDATE life_sends SET state = 'cancelled', result = 'Left out', updated_at = ? \
+                 WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'draft'",
+            )
+            .bind(now)
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())

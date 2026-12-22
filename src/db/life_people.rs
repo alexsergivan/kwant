@@ -109,6 +109,21 @@ impl Database {
             .await?)
     }
 
+    /// The person a birthday Moment is about: the one whose People birthday signal
+    /// (`people:<id>#<year>`) made it, newest first (G1n: the wish's `to: person.email`).
+    pub async fn life_person_of_moment(&self, space: &str, moment_id: &str) -> Result<Option<LifePerson>, DbError> {
+        let cols = COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", ");
+        Ok(sqlx::query_as::<_, LifePerson>(&format!(
+            "SELECT {cols} FROM life_signals s JOIN life_people p ON p.space_id = s.space_id \
+             AND substr(s.strong_key, 1, length('people:' || p.id || '#')) = 'people:' || p.id || '#' \
+             WHERE s.space_id = ? AND s.moment_id = ? ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1"
+        ))
+        .bind(space)
+        .bind(moment_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// A person the person typed. The cap is checked in the same write lock as the insert.
     pub async fn life_person_add(&self, space: &str, p: &NewPerson) -> Result<Result<LifePerson, PeopleRefused>, DbError> {
         let now = crate::clock::now();
