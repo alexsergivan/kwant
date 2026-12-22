@@ -5,6 +5,7 @@
 import type { SmartBlock } from '../../smartResults';
 import { joinLine, recipeMarkdown } from '../../recipe';
 import { comparisonCsv, csvCell, plainText, previewNote, stepsMarkdown } from '../../smartResults';
+import { checkWords } from './Verification';
 
 type Row = Record<string, unknown>;
 
@@ -19,7 +20,11 @@ export function blockRows(block: SmartBlock): Row[] {
         ...Object.fromEntries(block.series.map((s, k) => [plainText(s.label), plainText(p.cells[k] ?? '')])),
       }));
     case 'verification':
-      return block.checks.map(({ label, kind, status, excerpt, checked_at }) => ({ check: label, kind, status, excerpt, checked_at }));
+      // The same words as the card: "out.txt" and "File exists", not "file_exists out.txt" and "file_exists".
+      return block.checks.map(({ label, kind, status, excerpt, checked_at }) => {
+        const words = checkWords({ label, kind });
+        return { check: words.label, kind: words.kind ?? '', status, excerpt, checked_at };
+      });
     case 'findings':
       return block.items.map(({ severity_text, title, detail, refs }) => ({
         severity: severity_text,
