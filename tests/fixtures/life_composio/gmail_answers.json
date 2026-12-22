@@ -1,0 +1,222 @@
+{
+ "source": "Answer shapes from Composio's public Gmail toolkit docs (GMAIL_FETCH_EMAILS, GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID); recorded 2026-12-21 without a dev key",
+ "note": "Synthetic content: example.si / mail.example names, the repo's own inbox fixtures; no personal data",
+ "list": {
+  "messages": [
+   {
+    "messageId": "18c1a0000000a001",
+    "threadId": "18c1a0000000b001",
+    "labelIds": [
+     "INBOX"
+    ]
+   },
+   {
+    "messageId": "18c1a0000000a002",
+    "threadId": "18c1a0000000b002",
+    "labelIds": [
+     "INBOX"
+    ]
+   },
+   {
+    "messageId": "18c1a0000000a003",
+    "threadId": "18c1a0000000b003",
+    "labelIds": [
+     "INBOX"
+    ]
+   },
+   {
+    "messageId": "18c1a0000000a004",
+    "threadId": "18c1a0000000b004",
+    "labelIds": [
+     "INBOX"
+    ]
+   },
+   {
+    "messageId": "18c1a0000000a001",
+    "threadId": "18c1a0000000b001"
+   },
+   {
+    "messageId": "../not-an-id"
+   }
+  ],
+  "nextPageToken": null,
+  "resultSizeEstimate": 4
+ },
+ "messages": {
+  "18c1a0000000a001": {
+   "messageId": "18c1a0000000a001",
+   "threadId": "18c1a0000000b001",
+   "labelIds": [
+    "INBOX"
+   ],
+   "raw": "QXV0aGVudGljYXRpb24tUmVzdWx0czogbXguZ29vZ2xlLmNvbTsKICAgICAgIGRtYXJjPXBhc3MgKHA9UkVKRUNUKSBoZWFkZXIuZnJvbT1mbHl0YXAuY29tCkZyb206IFRBUCBBaXIgUG9ydHVnYWwgPGJvb2tpbmdAZmx5dGFwLmNvbT4KVG86IEFuYSBFeGFtcGxlIDxhbmFAbWFpbC5leGFtcGxlPgpTdWJqZWN0OiBZb3VyIGJvb2tpbmcgUVg3VEFQIGlzIGNvbmZpcm1lZApEYXRlOiBTdW4sIDEzIERlYyAyMDI2IDEwOjAwOjAwICswMDAwCk1lc3NhZ2UtSUQ6IDxib29raW5nLXF4N3RhcEBmbHl0YXAuY29tPgpNSU1FLVZlcnNpb246IDEuMApDb250ZW50LVR5cGU6IG11bHRpcGFydC9hbHRlcm5hdGl2ZTsgYm91bmRhcnk9ImIxIgoKLS1iMQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgKCkhlbGxvIEFuYSwgeW91ciBib29raW5nIFFYN1RBUCBpcyBjb25maXJtZWQuClRQMTIzNCBMaXNib24gKExJUykgMDk6MzAgLT4gQmVybGluIChCRVIpIDEzOjQ1LCAxMCBKYW51YXJ5IDIwMjcKCi0tYjEKQ29udGVudC1UeXBlOiB0ZXh0L2h0bWw7IGNoYXJzZXQ9dXRmLTgKCjxodG1sPjxoZWFkPgo8c2NyaXB0IHR5cGU9ImFwcGxpY2F0aW9uL2xkK2pzb24iPgp7CiAiQGNvbnRleHQiOiAiaHR0cDovL3NjaGVtYS5vcmciLAogIkB0eXBlIjogIkZsaWdodFJlc2VydmF0aW9uIiwKICJyZXNlcnZhdGlvbk51bWJlciI6ICJRWDdUQVAiLAogInJlc2VydmF0aW9uU3RhdHVzIjogImh0dHA6Ly9zY2hlbWEub3JnL1Jlc2VydmF0aW9uQ29uZmlybWVkIiwKICJyZXNlcnZhdGlvbkZvciI6IHsKICAiQHR5cGUiOiAiRmxpZ2h0IiwKICAiZmxpZ2h0TnVtYmVyIjogIjEyMzQiLAogICJhaXJsaW5lIjogeyJAdHlwZSI6ICJBaXJsaW5lIiwgIm5hbWUiOiAiVEFQIEFpciBQb3J0dWdhbCIsICJpYXRhQ29kZSI6ICJUUCJ9LAogICJkZXBhcnR1cmVBaXJwb3J0IjogeyJAdHlwZSI6ICJBaXJwb3J0IiwgIm5hbWUiOiAiTGlzYm9uIEh1bWJlcnRvIERlbGdhZG8iLCAiaWF0YUNvZGUiOiAiTElTIn0sCiAgImRlcGFydHVyZVRpbWUiOiAiMjAyNy0wMS0xMFQwOTozMDowMCswMDowMCIsCiAgImFycml2YWxBaXJwb3J0IjogeyJAdHlwZSI6ICJBaXJwb3J0IiwgIm5hbWUiOiAiQmVybGluIEJyYW5kZW5idXJnIiwgImlhdGFDb2RlIjogIkJFUiJ9LAogICJhcnJpdmFsVGltZSI6ICIyMDI3LTAxLTEwVDEzOjQ1OjAwKzAxOjAwIgogfQp9Cjwvc2NyaXB0Pgo8L2hlYWQ-PGJvZHk-PHA-SGVsbG8gQW5hLCB5b3VyIGJvb2tpbmcgUVg3VEFQIGlzIGNvbmZpcm1lZC48L3A-PC9ib2R5PjwvaHRtbD4KCi0tYjEtLQo"
+  },
+  "18c1a0000000a002": {
+   "messageId": "18c1a0000000a002",
+   "threadId": "18c1a0000000b002",
+   "labelIds": [
+    "INBOX"
+   ],
+   "subject": "Your stay HX5521 is confirmed",
+   "messageText": "Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed. Check-in 12 February 2027.",
+   "payload": {
+    "mimeType": "multipart/alternative",
+    "headers": [
+     {
+      "name": "Authentication-Results",
+      "value": "mx.google.com; dmarc=pass (p=REJECT) header.from=booking.com"
+     },
+     {
+      "name": "From",
+      "value": "Booking.com <noreply@booking.com>"
+     },
+     {
+      "name": "Reply-To",
+      "value": "Hotel Example Bled <stay@hotel-bled.example>"
+     },
+     {
+      "name": "To",
+      "value": "Ana Example <ana@mail.example>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your stay HX5521 is confirmed"
+     },
+     {
+      "name": "Date",
+      "value": "Mon, 14 Dec 2026 08:00:00 +0000"
+     },
+     {
+      "name": "Message-ID",
+      "value": "<stay-hx5521@booking.com>"
+     }
+    ],
+    "parts": [
+     {
+      "mimeType": "text/plain",
+      "body": {
+       "data": "SGVsbG8gQW5hLCB5b3VyIHN0YXkgSFg1NTIxIGF0IEhvdGVsIEV4YW1wbGUgQmxlZCBpcyBjb25maXJtZWQuIENoZWNrLWluIDEyIEZlYnJ1YXJ5IDIwMjcu"
+      }
+     },
+     {
+      "mimeType": "text/html",
+      "body": {
+       "data": "PGh0bWw-PGhlYWQ-PHNjcmlwdCB0eXBlPSJhcHBsaWNhdGlvbi9sZCtqc29uIj4KewogIkBjb250ZXh0IjogImh0dHA6Ly9zY2hlbWEub3JnIiwKICJAdHlwZSI6ICJMb2RnaW5nUmVzZXJ2YXRpb24iLAogInJlc2VydmF0aW9uTnVtYmVyIjogIkhYNTUyMSIsCiAicmVzZXJ2YXRpb25TdGF0dXMiOiAiaHR0cDovL3NjaGVtYS5vcmcvUmVzZXJ2YXRpb25Db25maXJtZWQiLAogInJlc2VydmF0aW9uRm9yIjogewogICJAdHlwZSI6ICJMb2RnaW5nQnVzaW5lc3MiLAogICJuYW1lIjogIkhvdGVsIEV4YW1wbGUgQmxlZCIsCiAgImFkZHJlc3MiOiB7CiAgICJAdHlwZSI6ICJQb3N0YWxBZGRyZXNzIiwKICAgImFkZHJlc3NMb2NhbGl0eSI6ICJCbGVkIiwKICAgImFkZHJlc3NDb3VudHJ5IjogIlNJIgogIH0KIH0sCiAiY2hlY2tpblRpbWUiOiAiMjAyNy0wMi0xMlQxNTowMDowMCswMTowMCIsCiAiY2hlY2tvdXRUaW1lIjogIjIwMjctMDItMTRUMTE6MDA6MDArMDE6MDAiCn0KPC9zY3JpcHQ-PC9oZWFkPjxib2R5PjxwPkhlbGxvIEFuYSwgeW91ciBzdGF5IEhYNTUyMSBhdCBIb3RlbCBFeGFtcGxlIEJsZWQgaXMgY29uZmlybWVkLjwvcD48L2JvZHk-PC9odG1sPg"
+      }
+     }
+    ]
+   }
+  },
+  "18c1a0000000a003": {
+   "messageId": "18c1a0000000a003",
+   "threadId": "18c1a0000000b003",
+   "labelIds": [
+    "INBOX"
+   ],
+   "raw": "QXV0aGVudGljYXRpb24tUmVzdWx0czogbXguZ29vZ2xlLmNvbTsKICAgICAgIGRtYXJjPXBhc3MgKHA9UkVKRUNUKSBoZWFkZXIuZnJvbT1mbHl0YXAuY29tCkZyb206IFRBUCBBaXIgUG9ydHVnYWwgPG5ld3NAZmx5dGFwLmNvbT4KVG86IEFuYSBFeGFtcGxlIDxhbmFAbWFpbC5leGFtcGxlPgpTdWJqZWN0OiBGbHkgdG8gQmVybGluIGZyb20gNDkgRVVSCkRhdGU6IFN1biwgMTMgRGVjIDIwMjYgMTI6MDA6MDAgKzAwMDAKTWVzc2FnZS1JRDogPGRlYWxzLTIwMjYtMTJAZmx5dGFwLmNvbT4KTGlzdC1VbnN1YnNjcmliZTogPGh0dHBzOi8vd3d3LmZseXRhcC5jb20vdW5zdWJzY3JpYmU_dT1hbmE-Ckxpc3QtSWQ6IFRBUCBkZWFscyA8ZGVhbHMuZmx5dGFwLmNvbT4KUHJlY2VkZW5jZTogYnVsawpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgKCllvdXIgZmxpZ2h0IFRQIDEyMzQgZnJvbSBMaXNib24gdG8gQmVybGluIGRlcGFydHMgb24gMjAyNy0wMS0xMCBhdCAwOTozMC4gQm9va2luZyByZWZlcmVuY2UgUVg3UExNLgpCb29rIG5vdzogd2ludGVyIGRlYWxzIGZyb20gNDkgRVVSLgo"
+  },
+  "18c1a0000000a004": {
+   "messageId": "18c1a0000000a004",
+   "threadId": "18c1a0000000b004",
+   "labelIds": [
+    "INBOX"
+   ],
+   "raw": "RnJvbTogTWFyYSBMaW5kIDxtYXJhLmxpbmRAZXhhbXBsZS5uZXQ-ClRvOiBBbmEgRXhhbXBsZSA8YW5hQG1haWwuZXhhbXBsZT4KU3ViamVjdDogU2VlIHlvdSBpbiBCZXJsaW4_CkRhdGU6IFN1biwgMTMgRGVjIDIwMjYgMTM6MDA6MDAgKzAwMDAKTWVzc2FnZS1JRDogPHNlZS15b3UtYmVybGluQGV4YW1wbGUubmV0PgpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgKCkhpIEFuYSwgbXkgZmxpZ2h0IGZyb20gTGlzYm9uIHRvIEJlcmxpbiBkZXBhcnRzIG9uIDIwMjctMDEtMTAgYXQgMDk6MzAuIEJvb2tpbmcgcmVmZXJlbmNlIFFYN1BMTS4KQ29mZmVlIHdoZW4gd2UgbGFuZD8KTWFyYQo"
+  }
+ },
+ "rebuilt_forged_below": {
+  "messageId": "18c1a0000000a002",
+  "threadId": "18c1a0000000b002",
+  "labelIds": [
+   "INBOX"
+  ],
+  "subject": "Your stay HX5521 is confirmed",
+  "messageText": "Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed. Check-in 12 February 2027.",
+  "payload": {
+   "mimeType": "multipart/alternative",
+   "headers": [
+    {
+     "name": "Authentication-Results",
+     "value": "mx.google.com; dmarc=fail (p=REJECT) header.from=booking.com"
+    },
+    {
+     "name": "Authentication-Results",
+     "value": "mx.google.com; dmarc=pass (p=REJECT) header.from=booking.com"
+    },
+    {
+     "name": "From",
+     "value": "Booking.com <noreply@booking.com>"
+    },
+    {
+     "name": "Reply-To",
+     "value": "Hotel Example Bled <stay@hotel-bled.example>"
+    },
+    {
+     "name": "To",
+     "value": "Ana Example <ana@mail.example>"
+    },
+    {
+     "name": "Subject",
+     "value": "Your stay HX5521 is confirmed"
+    },
+    {
+     "name": "Date",
+     "value": "Mon, 14 Dec 2026 08:00:00 +0000"
+    },
+    {
+     "name": "Message-ID",
+     "value": "<stay-hx5521@booking.com>"
+    }
+   ],
+   "parts": [
+    {
+     "mimeType": "text/plain",
+     "body": {
+      "data": "SGVsbG8gQW5hLCB5b3VyIHN0YXkgSFg1NTIxIGF0IEhvdGVsIEV4YW1wbGUgQmxlZCBpcyBjb25maXJtZWQuIENoZWNrLWluIDEyIEZlYnJ1YXJ5IDIwMjcu"
+     }
+    },
+    {
+     "mimeType": "text/html",
+     "body": {
+      "data": "PGh0bWw-PGhlYWQ-PHNjcmlwdCB0eXBlPSJhcHBsaWNhdGlvbi9sZCtqc29uIj4KewogIkBjb250ZXh0IjogImh0dHA6Ly9zY2hlbWEub3JnIiwKICJAdHlwZSI6ICJMb2RnaW5nUmVzZXJ2YXRpb24iLAogInJlc2VydmF0aW9uTnVtYmVyIjogIkhYNTUyMSIsCiAicmVzZXJ2YXRpb25TdGF0dXMiOiAiaHR0cDovL3NjaGVtYS5vcmcvUmVzZXJ2YXRpb25Db25maXJtZWQiLAogInJlc2VydmF0aW9uRm9yIjogewogICJAdHlwZSI6ICJMb2RnaW5nQnVzaW5lc3MiLAogICJuYW1lIjogIkhvdGVsIEV4YW1wbGUgQmxlZCIsCiAgImFkZHJlc3MiOiB7CiAgICJAdHlwZSI6ICJQb3N0YWxBZGRyZXNzIiwKICAgImFkZHJlc3NMb2NhbGl0eSI6ICJCbGVkIiwKICAgImFkZHJlc3NDb3VudHJ5IjogIlNJIgogIH0KIH0sCiAiY2hlY2tpblRpbWUiOiAiMjAyNy0wMi0xMlQxNTowMDowMCswMTowMCIsCiAiY2hlY2tvdXRUaW1lIjogIjIwMjctMDItMTRUMTE6MDA6MDArMDE6MDAiCn0KPC9zY3JpcHQ-PC9oZWFkPjxib2R5PjxwPkhlbGxvIEFuYSwgeW91ciBzdGF5IEhYNTUyMSBhdCBIb3RlbCBFeGFtcGxlIEJsZWQgaXMgY29uZmlybWVkLjwvcD48L2JvZHk-PC9odG1sPg"
+     }
+    }
+   ]
+  }
+ },
+ "rebuilt_map_headers": {
+  "messageId": "18c1a0000000a002",
+  "threadId": "18c1a0000000b002",
+  "labelIds": [
+   "INBOX"
+  ],
+  "subject": "Your stay HX5521 is confirmed",
+  "messageText": "Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed. Check-in 12 February 2027.",
+  "payload": {
+   "mimeType": "multipart/alternative",
+   "headers": {
+    "Authentication-Results": "mx.google.com; dmarc=pass (p=REJECT) header.from=booking.com",
+    "From": "Booking.com <noreply@booking.com>",
+    "Reply-To": "Hotel Example Bled <stay@hotel-bled.example>",
+    "To": "Ana Example <ana@mail.example>",
+    "Subject": "Your stay HX5521 is confirmed",
+    "Date": "Mon, 14 Dec 2026 08:00:00 +0000",
+    "Message-ID": "<stay-hx5521@booking.com>"
+   },
+   "parts": [
+    {
+     "mimeType": "text/plain",
+     "body": {
+      "data": "SGVsbG8gQW5hLCB5b3VyIHN0YXkgSFg1NTIxIGF0IEhvdGVsIEV4YW1wbGUgQmxlZCBpcyBjb25maXJtZWQuIENoZWNrLWluIDEyIEZlYnJ1YXJ5IDIwMjcu"
+     }
+    },
+    {
+     "mimeType": "text/html",
+     "body": {
+      "data": "PGh0bWw-PGhlYWQ-PHNjcmlwdCB0eXBlPSJhcHBsaWNhdGlvbi9sZCtqc29uIj4KewogIkBjb250ZXh0IjogImh0dHA6Ly9zY2hlbWEub3JnIiwKICJAdHlwZSI6ICJMb2RnaW5nUmVzZXJ2YXRpb24iLAogInJlc2VydmF0aW9uTnVtYmVyIjogIkhYNTUyMSIsCiAicmVzZXJ2YXRpb25TdGF0dXMiOiAiaHR0cDovL3NjaGVtYS5vcmcvUmVzZXJ2YXRpb25Db25maXJtZWQiLAogInJlc2VydmF0aW9uRm9yIjogewogICJAdHlwZSI6ICJMb2RnaW5nQnVzaW5lc3MiLAogICJuYW1lIjogIkhvdGVsIEV4YW1wbGUgQmxlZCIsCiAgImFkZHJlc3MiOiB7CiAgICJAdHlwZSI6ICJQb3N0YWxBZGRyZXNzIiwKICAgImFkZHJlc3NMb2NhbGl0eSI6ICJCbGVkIiwKICAgImFkZHJlc3NDb3VudHJ5IjogIlNJIgogIH0KIH0sCiAiY2hlY2tpblRpbWUiOiAiMjAyNy0wMi0xMlQxNTowMDowMCswMTowMCIsCiAiY2hlY2tvdXRUaW1lIjogIjIwMjctMDItMTRUMTE6MDA6MDArMDE6MDAiCn0KPC9zY3JpcHQ-PC9oZWFkPjxib2R5PjxwPkhlbGxvIEFuYSwgeW91ciBzdGF5IEhYNTUyMSBhdCBIb3RlbCBFeGFtcGxlIEJsZWQgaXMgY29uZmlybWVkLjwvcD48L2JvZHk-PC9odG1sPg"
+     }
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,37 @@
+{
+  "source": "https://docs.composio.dev/toolkits/notion",
+  "recorded": "2026-12-20 from Composio's public toolkit page (no dev key; names only, no personal data)",
+  "toolkit": "notion",
+  "items": [
+    {
+      "slug": "NOTION_SEARCH_NOTION_PAGE"
+    },
+    {
+      "slug": "NOTION_GET_PAGE_MARKDOWN"
+    },
+    {
+      "slug": "NOTION_FETCH_BLOCK_CONTENTS"
+    },
+    {
+      "slug": "NOTION_CREATE_NOTION_PAGE"
+    },
+    {
+      "slug": "NOTION_UPDATE_PAGE"
+    },
+    {
+      "slug": "NOTION_ADD_PAGE_CONTENT"
+    },
+    {
+      "slug": "NOTION_ARCHIVE_NOTION_PAGE"
+    },
+    {
+      "slug": "NOTION_DELETE_BLOCK"
+    },
+    {
+      "slug": "NOTION_QUERY_DATABASE"
+    },
+    {
+      "slug": "NOTION_FETCH_DATABASE"
+    }
+  ]
+}
