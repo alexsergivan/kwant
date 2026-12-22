@@ -31,6 +31,7 @@ import {
   todayMode,
   weatherText,
 } from '../../life/today';
+import { useAfterRender } from '../../focusAfterRender';
 import { onboardingSource, showResume, showStart, type Onboarding } from '../../life/onboarding';
 import { GetToKnowYou } from './onboarding/GetToKnowYou';
 import { ResumeChip, StartCard, hideResume, resumeHidden } from './onboarding/Entry';
@@ -61,6 +62,8 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const [tick, setTick] = useState(0);
   const seq = useRef(0);
   const composer = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const afterRender = useAfterRender();
   // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
   const [ob, setOb] = useState<Onboarding | null>(null);
   const [flow, setFlow] = useState(false);
@@ -154,6 +157,8 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           setOb(o);
           setFlow(false);
           fetchToday(true);
+          // Back on Today: a screen reader hears where it landed, and Tab goes on from the top.
+          afterRender(() => heading.current?.focus({ preventScroll: true }));
         }}
       />
     );
@@ -177,14 +182,14 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           <button type="button" aria-label="Menu" onClick={onOpenMenu} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <Menu size={20} aria-hidden />
           </button>
-          <h1 className="flex-1 pl-1 text-ui font-semibold">Today</h1>
+          <h1 ref={heading} tabIndex={-1} className="flex-1 pl-1 text-ui font-semibold outline-none">Today</h1>
           <button type="button" aria-label="Settings" onClick={onOpenSettings} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <SlidersHorizontal size={20} aria-hidden />
           </button>
         </header>
       ) : (
         <header className="flex h-16 shrink-0 items-center border-b border-hairline px-8">
-          <h1 className="flex-1 text-title font-semibold">Today</h1>
+          <h1 ref={heading} tabIndex={-1} className="flex-1 text-title font-semibold outline-none">Today</h1>
           {onOpenSettings ? (
             <button type="button" onClick={onOpenSettings} className="kw-focus inline-flex h-10 items-center gap-2 rounded-2xl px-3 text-ui text-ink2">
               <SlidersHorizontal size={18} aria-hidden />
@@ -615,14 +620,17 @@ function EmptyToday({
           Connect a calendar
         </button>
       ) : null}
-      <div className="mt-4 flex flex-wrap justify-center gap-2">
-        {LIFE_EXAMPLES.map((ex) => (
-          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
-            <Sparkles size={14} aria-hidden className="text-accent-ink" />
-            {ex}
-          </button>
-        ))}
-      </div>
+      {/* The start card's flow ends with these examples, so they aren't here as well (Mira, "One voice"). */}
+      {onStart ? null : (
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {LIFE_EXAMPLES.map((ex) => (
+            <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+              <Sparkles size={14} aria-hidden className="text-accent-ink" />
+              {ex}
+            </button>
+          ))}
+        </div>
+      )}
       <ul className={`mt-6 grid w-full gap-3 text-left ${phone ? 'grid-cols-1' : 'max-w-[860px] grid-cols-3'}`}>
         {LIFE_KINDS.map((k) => (
           <li key={k.key} data-kind={k.key} className="flex items-start gap-3 rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">

@@ -126,13 +126,13 @@ export function BadMsg({ head, why, action, onAction, data }: { head: string; wh
 }
 
 /** The 20 px tick box drawn by a real checkbox (keyboard and screen reader get the native one). */
-export function Tick({ checked, onChange, children, sub, disabled }: { checked: boolean; onChange: (v: boolean) => void; children: React.ReactNode; sub?: string; disabled?: boolean }) {
+export function Tick({ checked, onChange, children, sub, disabled, busy, inputRef }: { checked: boolean; onChange: (v: boolean) => void; children: React.ReactNode; sub?: string; disabled?: boolean; /** Waiting for an answer: it ignores presses but keeps focus. */ busy?: boolean; inputRef?: React.Ref<HTMLInputElement> }) {
   return (
     <label className="flex min-h-[44px] cursor-pointer items-start gap-3 py-1.5 text-ui text-ink2">
-      <input type="checkbox" className="peer sr-only" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <input ref={inputRef} type="checkbox" className="peer sr-only" checked={checked} disabled={disabled} aria-disabled={busy || undefined} onChange={(e) => (busy ? undefined : onChange(e.target.checked))} />
       <span
         aria-hidden="true"
-        className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-[6px] peer-focus-visible:ring-2 peer-focus-visible:ring-focus ${
+        className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-[6px] peer-focus-visible:ring-2 peer-focus-visible:ring-focus ${busy ? 'opacity-60' : ''} ${
           checked ? 'bg-accent text-on-accent' : 'bg-sunken ring-[1.5px] ring-inset ring-control-edge'
         }`}
       >

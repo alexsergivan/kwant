@@ -107,7 +107,7 @@ const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 // kwant Life Get to know you (G1j; Mira's autonomy/kwant-life/onboarding/design/design.md, Steps and copy, Key sheet,
 // Notion picker, Accessibility): kwant introduces itself on Hello and is the place things are kept, and the talk bubble's
 // group is "kwant says". Ruled as these phrases, nothing wider.
-const RULED_ONBOARD = /\bHi, I’m kwant\b|\b[Ss]tays? in your kwant\b|\b[Kk]ept in your kwant’s vault\b|\bPick the pages kwant may read\b|^kwant says$|\bOn kwant Cloud\b/g;
+const RULED_ONBOARD = /\bHi, I’m kwant\b|\b[Ss]tays? in your kwant\b|\b[Kk]ept in your kwant’s vault\b|\bPick the pages kwant may read\b|^kwant says$|\bOn kwant Cloud\b|\bso kwant never holds your password\b/g;
 
 export function findBareWording() {
   const hits = [];

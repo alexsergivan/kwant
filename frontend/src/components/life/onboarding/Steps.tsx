@@ -10,7 +10,6 @@ import {
   CircleCheck,
   Contact,
   Globe,
-  Hand,
   Lock,
   MapPin,
   Minus,
@@ -32,9 +31,9 @@ import {
   MAX_PEOPLE,
   MONTH_NAMES,
   NAME_MAX,
+  PINGS_OFF,
   PRIVACY_LINE,
   RELATIONS,
-  SEND_LINE,
   WORK_DEFAULT,
   birthdayOf,
   birthdayText,
@@ -42,14 +41,20 @@ import {
   deviceTz,
   hoursText,
   initialOf,
+  keepNudgeChoice,
+  nextBirthday,
+  nudgeChoice,
+  nudgeMax,
   onboardingSource,
   parseWorkHours,
+  readNudgeChoice,
   sameWorkHours,
   tzCity,
   workDaysText,
   workHoursBody,
   type AboutPatch,
   type Focus,
+  type NudgeWhere,
   type Person,
   type WorkHours,
 } from '../../../life/onboarding';
@@ -89,7 +94,7 @@ export function HelloStep({ phone, headingRef }: Pick<StepProps, 'phone' | 'head
         center={phone}
         phone={phone}
         title="Hi, I’m kwant"
-        sub="Give me two minutes. I’ll learn a little about you, then start getting things ready before you need them."
+        sub="I’ll learn a little about you, then start getting things ready before you need them."
       />
       <ul className="grid w-full gap-2" aria-label="What you get">
         {GETS.map((g) => (
@@ -381,6 +386,8 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
 
 const FACES = ['bg-bad/20 text-bad', 'bg-ok/20 text-ok', 'bg-working/20 text-working', 'bg-warn/20 text-warn'];
 const MAX_VCF = 2 * 1024 * 1024;
+const TOO_BIG = 'That file is over 2 MB. Export only the contacts with birthdays, or split the file.';
+const NOT_VCARD = 'That isn’t a contacts file I can read. Export it as vCard (.vcf).';
 
 export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
   const [moment, play] = useMoment('rest');
@@ -389,7 +396,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [file, setFile] = useState<{ s: 'idle' } | { s: 'busy' } | { s: 'ok'; added: number } | { s: 'bad'; why: string }>({ s: 'idle' });
+  const [file, setFile] = useState<{ s: 'idle' } | { s: 'busy' } | { s: 'ok'; added: number; skipped: number } | { s: 'bad'; why: string }>({ s: 'idle' });
   const fileRef = useRef<HTMLInputElement>(null);
   const addBtn = useRef<HTMLButtonElement>(null);
   const afterRender = useAfterRender();
@@ -424,23 +431,24 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
   const pickFile = async (f: File | undefined) => {
     if (!f) return;
     if (f.size > MAX_VCF) {
-      setFile({ s: 'bad', why: 'That file is over 2 MB. Export only the contacts with birthdays, or split the file.' });
+      setFile({ s: 'bad', why: TOO_BIG });
       return;
     }
     setFile({ s: 'busy' });
     try {
       const r = await onboardingSource.importContacts(spaceId, await f.text());
-      setFile({ s: 'ok', added: r.added ?? 0 });
+      setFile({ s: 'ok', added: r.imported, skipped: r.skipped });
       await load(true);
       play('happy', 3000);
     } catch (e) {
-      setFile({ s: 'bad', why: e instanceof LifeApiError && e.status === 422 ? 'That isn’t a contacts file I can read. Export it as vCard (.vcf).' : 'That didn’t work. Try again in a moment.' });
+      setFile({ s: 'bad', why: e instanceof LifeApiError && (e.status === 415 || e.status === 422) ? NOT_VCARD : e instanceof LifeApiError && e.status === 413 ? TOO_BIG : 'That didn’t work. Try again in a moment.' });
     } finally {
       if (fileRef.current) fileRef.current.value = '';
     }
   };
 
-  const next = people.filter((p) => p.birthday).sort((a, b) => (a.birthday! < b.birthday! ? -1 : 1))[0];
+  const next = nextBirthday(people);
+  const added = file.s === 'ok' ? file.added : 0;
   const openP = people.find((p) => p.id === open);
   return (
     <>
@@ -450,7 +458,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
           const b = birthdayText(p.birthday);
           const sub = b ?? p.relation ?? '';
           return (
-            <li key={p.id} className={`kw-ob-bub ${popped.has(p.id) ? 'pop' : ''} w-[72px]`}>
+            <li key={p.id} className={`kw-ob-bub ${popped.has(p.id) ? 'pop' : ''} w-[4.5rem]`}>
               <button
                 type="button"
                 aria-label={`${p.name}${sub ? `, ${sub}` : ''}`}
@@ -473,7 +481,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
           );
         })}
         {people.length < MAX_PEOPLE ? (
-          <li className="w-[72px]">
+          <li className="w-[4.5rem]">
             <button
               ref={addBtn}
               type="button"
@@ -527,29 +535,31 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
           }}
         />
       ) : null}
-      <div data-ob-tile="contacts_file" className={`grid gap-2.5 rounded-[var(--kw-r-lg)] bg-raised p-3 ring-1 ring-inset ${file.s === 'ok' ? 'ring-ok/45' : 'ring-hairline-strong'}`}>
-        <div className="flex items-start gap-3">
-          <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-sunken text-ink ring-1 ring-inset ring-hairline-strong">
-            <Contact size={18} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-body font-semibold text-ink">
-              Birthdays from a contacts file
-              {file.s === 'ok' ? (
-                <span className="ml-2 inline-flex h-[22px] items-center gap-1 rounded-full bg-ok-soft px-2 align-[2px] text-meta font-semibold text-ok">
-                  <CircleCheck size={12} aria-hidden="true" />
-                  Added
+      <div data-ob-tile="contacts_file" className={`grid gap-2.5 rounded-[var(--kw-r-lg)] bg-raised p-3 ring-1 ring-inset ${added ? 'ring-ok/45' : 'ring-hairline-strong'}`}>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="flex min-w-0 flex-[1_1_10rem] items-start gap-3">
+            <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-sunken text-ink ring-1 ring-inset ring-hairline-strong">
+              <Contact size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="flex flex-wrap items-center gap-x-2 text-body font-semibold text-ink">
+                <span className="min-w-0">Birthdays from a contacts file </span>
+                {added ? (
+                  <span className="inline-flex min-h-[22px] items-center gap-1 rounded-full bg-ok-soft px-2 align-[2px] text-meta font-semibold text-ok">
+                    <CircleCheck size={12} aria-hidden="true" />
+                    Added
+                  </span>
+                ) : null}
+              </p>
+              <p className="mt-0.5 text-ui text-ink2">A .vcf export from Google or your iPhone. I keep names and birthdays only.</p>
+              <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-meta text-muted">
+                <span>Read once</span>
+                <span className="inline-flex items-center gap-1">
+                  <Lock size={12} aria-hidden="true" />
+                  Stays in your kwant
                 </span>
-              ) : null}
-            </p>
-            <p className="mt-0.5 text-ui text-ink2">A .vcf export from Google or your iPhone. I keep names and birthdays only.</p>
-            <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-meta text-muted">
-              <span>Read once</span>
-              <span className="inline-flex items-center gap-1">
-                <Lock size={12} aria-hidden="true" />
-                Stays in your kwant
-              </span>
-            </p>
+              </p>
+            </div>
           </div>
           {file.s !== 'ok' ? (
             <button type="button" className="kw-button kw-button-quiet kw-button-edge shrink-0" disabled={file.s === 'busy'} onClick={() => fileRef.current?.click()}>
@@ -559,11 +569,16 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
           <input ref={fileRef} type="file" accept=".vcf,text/vcard,text/x-vcard" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => pickFile(e.target.files?.[0])} />
         </div>
         {file.s === 'ok' ? (
-          <p role="status" className="flex items-start gap-2.5 rounded-[var(--kw-r-md)] bg-ok-soft px-3 py-2.5 text-ui text-ink">
-            <Cake size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-ok" />
-            {file.added
-              ? `Found ${file.added} ${file.added === 1 ? 'birthday' : 'birthdays'}.${next ? ` Next up: ${next.name}, ${birthdayText(next.birthday)}.` : ''}`
-              : 'No birthdays in that file. Add them one by one above.'}
+          <p role="status" className={`flex items-start gap-2.5 rounded-[var(--kw-r-md)] px-3 py-2.5 text-ui text-ink ${added ? 'bg-ok-soft' : 'bg-sunken'}`}>
+            <Cake size={16} aria-hidden="true" className={`mt-0.5 shrink-0 ${added ? 'text-ok' : 'text-muted'}`} />
+            <span className="min-w-0">
+              {added
+                ? `Found ${added} ${added === 1 ? 'birthday' : 'birthdays'}.${next ? ` Next up: ${next.name}, ${birthdayText(next.birthday)}.` : ''}`
+                : file.skipped
+                  ? ''
+                  : 'No birthdays in that file. Add them one by one above.'}
+              {file.skipped ? ` Your list is full at ${MAX_PEOPLE}, so I left ${file.skipped} out.` : ''}
+            </span>
           </p>
         ) : null}
         {file.s === 'bad' ? <BadMsg head="I couldn’t read that file" why={file.why} /> : null}
@@ -691,15 +706,16 @@ function AddPerson({ spaceId, phone, onCancel, onAdded, onListen }: { spaceId: s
 
 // ── 5 Nudges ────────────────────────────────────────────────────────────────────────────────────
 
-type Where = 'phone' | 'telegram' | 'today';
-
 export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) {
   const [max, setMax] = useState(3);
   const [from, setFrom] = useState('22:00');
   const [to, setTo] = useState('07:00');
   const [editQuiet, setEditQuiet] = useState(false);
-  const saved = useRef({ max: 3, from: '22:00', to: '07:00' });
-  const [where, setWhere] = useState<Where>(() => (notificationPermission() === 'granted' ? 'phone' : 'today'));
+  /** What the server has; null until it answered, so the first save always sends what the screen shows. */
+  const saved = useRef<{ max: number; from: string; to: string } | null>(null);
+  const touched = useRef(false);
+  const granted = notificationPermission() === 'granted';
+  const [where, setWhere] = useState<NudgeWhere>(granted ? 'phone' : 'today');
   const [pushNote, setPushNote] = useState<string | null>(null);
   const ids = { from: useId(), to: useId() };
 
@@ -709,7 +725,10 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
       (s) => {
         if (!live) return;
         saved.current = { max: s.quiet_max, from: s.quiet_from, to: s.quiet_to };
-        setMax(s.quiet_max);
+        if (touched.current) return;
+        const c = nudgeChoice(s.quiet_max, readNudgeChoice(spaceId), notificationPermission() === 'granted');
+        setWhere(c.where);
+        setMax(c.max);
         setFrom(s.quiet_from);
         setTo(s.quiet_to);
       },
@@ -722,9 +741,14 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
 
   const save = async () => {
     const s = saved.current;
-    if (s.max === max && s.from === from && s.to === to) return true;
-    await lifeSettingsSource.put(spaceId, { quiet_max: max, quiet_from: from, quiet_to: to });
-    saved.current = { max, from, to };
+    const choice = { where, max };
+    // Only in Today is saved as no nudges a day: the server then sends none, and Today still has everything.
+    const send = nudgeMax(choice);
+    if (!s || s.max !== send || s.from !== from || s.to !== to) {
+      await lifeSettingsSource.put(spaceId, { quiet_max: send, quiet_from: from, quiet_to: to });
+      saved.current = { max: send, from, to };
+    }
+    keepNudgeChoice(spaceId, choice);
     return true;
   };
   const saveRef = useRef(save);
@@ -734,7 +758,8 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
     return () => setSaver(null);
   }, [setSaver]);
 
-  const pick = async (w: Where) => {
+  const pick = async (w: NudgeWhere) => {
+    touched.current = true;
     setWhere(w);
     setPushNote(null);
     if (w !== 'phone') return;
@@ -758,82 +783,40 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
     }
   };
 
-  const row = 'flex items-center gap-3 px-3.5 py-3 [&+&]:border-t [&+&]:border-hairline';
+  const step = (by: number) => {
+    touched.current = true;
+    setMax((n) => Math.min(10, Math.max(0, n + by)));
+  };
+  const hours = (put: (v: string) => void, v: string) => {
+    touched.current = true;
+    put(v);
+  };
+  // Rows wrap rather than squeeze: with large text the control drops under its words (Mira 12).
+  const row = 'flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline px-3.5 py-3';
+  const words = 'min-w-0 flex-[1_1_8rem]';
   const icon = 'shrink-0 text-muted';
   return (
     <>
       <Talk ref={headingRef} moment="happy" phone={phone} title="How should I nudge you?" sub="I stay quiet unless it matters." />
       <div className="rounded-[var(--kw-r-lg)] bg-raised ring-1 ring-inset ring-hairline-strong">
-        <div className={row}>
-          <Bell size={18} aria-hidden="true" className={icon} />
-          <div className="min-w-0 flex-1">
-            <p className="text-ui font-semibold text-ink">Nudges a day</p>
-            <p className="text-meta text-muted">Everything else waits in Today</p>
-          </div>
-          <div className="flex items-center gap-1" role="group" aria-label="Nudges a day">
-            <button type="button" aria-label="Fewer nudges" disabled={max <= 0} onClick={() => setMax((n) => Math.max(0, n - 1))} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-sm)] bg-sunken text-ink2 ring-1 ring-inset ring-hairline-strong disabled:opacity-40">
-              <Minus size={14} aria-hidden="true" />
-            </button>
-            <b className="w-8 text-center text-body font-semibold tabular-nums text-ink" aria-live="polite">
-              {max}
-            </b>
-            <button type="button" aria-label="More nudges" disabled={max >= 10} onClick={() => setMax((n) => Math.min(10, n + 1))} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-sm)] bg-sunken text-ink2 ring-1 ring-inset ring-hairline-strong disabled:opacity-40">
-              <Plus size={14} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-        <div className={row}>
-          <AlarmClock size={18} aria-hidden="true" className={icon} />
-          <div className="min-w-0 flex-1">
-            <p className="text-ui font-semibold text-ink">“Leave now” always comes through</p>
-            <p className="text-meta text-muted">Only for things that can’t wait</p>
-          </div>
-          <Locked />
-        </div>
-        <div className={editQuiet ? `${row} flex-wrap` : row}>
-          <Moon size={18} aria-hidden="true" className={icon} />
-          <div className="min-w-0 flex-1">
-            <p className="text-ui font-semibold text-ink">Quiet hours</p>
-            {!editQuiet ? <p className="text-meta tabular-nums text-muted">{`${from} to ${to}`}</p> : null}
-          </div>
-          {editQuiet ? (
-            <div className="flex w-full flex-wrap items-end gap-3 pl-[30px]">
-              <label htmlFor={ids.from} className="grid gap-1 text-meta text-muted">
-                From
-                <input id={ids.from} type="time" className={`${inputCls} w-32`} value={from} onChange={(e) => setFrom(e.target.value || from)} />
-              </label>
-              <label htmlFor={ids.to} className="grid gap-1 text-meta text-muted">
-                To
-                <input id={ids.to} type="time" className={`${inputCls} w-32`} value={to} onChange={(e) => setTo(e.target.value || to)} />
-              </label>
-              <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={() => setEditQuiet(false)}>
-                Done
-              </button>
-            </div>
-          ) : (
-            <button type="button" className="kw-button kw-button-quiet" aria-label={`Change quiet hours, now ${from} to ${to}`} onClick={() => setEditQuiet(true)}>
-              Change
-            </button>
-          )}
-        </div>
-        <div className="grid gap-2.5 border-t border-hairline px-3.5 py-3">
+        <div className="grid gap-2.5 px-3.5 py-3">
           <p id="ob-where" className="text-ui font-semibold text-ink">
             Where should nudges go?
           </p>
-          <div role="group" aria-labelledby="ob-where" className="grid grid-cols-3 gap-1 rounded-[var(--kw-r-sm)] bg-sunken p-[3px] ring-1 ring-inset ring-hairline-strong min-[480px]:flex">
+          <div role="group" aria-labelledby="ob-where" className="flex flex-wrap gap-1 rounded-[var(--kw-r-sm)] bg-sunken p-[3px] ring-1 ring-inset ring-hairline-strong">
             {(
               [
                 ['phone', 'My phone', <Smartphone key="i" size={14} aria-hidden="true" />],
                 ['telegram', 'Telegram', <Send key="i" size={14} aria-hidden="true" />],
                 ['today', 'Only in Today', <Sun key="i" size={14} aria-hidden="true" />],
-              ] as Array<[Where, string, React.ReactNode]>
+              ] as Array<[NudgeWhere, string, React.ReactNode]>
             ).map(([k, label, ic]) => (
               <button
                 key={k}
                 type="button"
                 aria-pressed={where === k}
                 onClick={() => pick(k)}
-                className={`kw-ob-seg kw-focus inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[8px] px-2 text-center text-ui min-[480px]:whitespace-nowrap ${phone ? '' : 'min-[480px]:min-h-[38px]'} ${
+                className={`kw-ob-seg kw-focus inline-flex min-h-[44px] min-w-0 flex-[1_1_4.75rem] items-center justify-center gap-1.5 rounded-[8px] px-2 text-center text-ui min-[480px]:whitespace-nowrap ${phone ? '' : 'min-[480px]:min-h-[38px]'} ${
                   where === k ? 'bg-accent font-semibold text-on-accent' : 'text-ink2'
                 }`}
               >
@@ -843,23 +826,69 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
             ))}
           </div>
           {where === 'telegram' ? <Told>Connect Telegram in Settings › Connections, and your nudges go there too.</Told> : null}
-          {where === 'today' ? <Told>No pings. Everything waits in Today until you look.</Told> : null}
+          {where === 'today' ? <Told>{PINGS_OFF}</Told> : null}
           {pushNote ? (
             <p role="status" className="text-meta text-ink2">
               {pushNote}
             </p>
           ) : null}
         </div>
-      </div>
-      <div className="rounded-[var(--kw-r-lg)] bg-raised ring-1 ring-inset ring-hairline-strong">
-        <div className={row}>
-          <Hand size={18} aria-hidden="true" className={icon} />
-          <div className="min-w-0 flex-1">
-            <p className="text-ui font-semibold text-ink">I prepare, you tap Send</p>
-            <p className="text-meta text-muted">{SEND_LINE}</p>
-          </div>
-          <Locked />
-        </div>
+        {where === 'today' ? null : (
+          <>
+            <div className={row}>
+              <Bell size={18} aria-hidden="true" className={icon} />
+              <div className={words}>
+                <p className="text-ui font-semibold text-ink">Nudges a day</p>
+                <p className="text-meta text-muted">Everything else waits in Today</p>
+              </div>
+              <div className="flex items-center gap-1" role="group" aria-label="Nudges a day">
+                <button type="button" aria-label="Fewer nudges" disabled={max <= 0} onClick={() => step(-1)} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-sm)] bg-sunken text-ink2 ring-1 ring-inset ring-hairline-strong disabled:opacity-40">
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <b className="w-8 text-center text-body font-semibold tabular-nums text-ink" aria-live="polite">
+                  {max}
+                </b>
+                <button type="button" aria-label="More nudges" disabled={max >= 10} onClick={() => step(1)} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-sm)] bg-sunken text-ink2 ring-1 ring-inset ring-hairline-strong disabled:opacity-40">
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <div className={row}>
+              <AlarmClock size={18} aria-hidden="true" className={icon} />
+              <div className={words}>
+                <p className="text-ui font-semibold text-ink">“Leave now” always comes through</p>
+                <p className="text-meta text-muted">Only for things that can’t wait</p>
+              </div>
+              <Locked />
+            </div>
+            <div className={row}>
+              <Moon size={18} aria-hidden="true" className={icon} />
+              <div className={words}>
+                <p className="text-ui font-semibold text-ink">Quiet hours</p>
+                {!editQuiet ? <p className="text-meta tabular-nums text-muted">{`${from} to ${to}`}</p> : null}
+              </div>
+              {editQuiet ? (
+                <div className="flex w-full flex-wrap items-end gap-3 pl-[30px]">
+                  <label htmlFor={ids.from} className="grid gap-1 text-meta text-muted">
+                    From
+                    <input id={ids.from} type="time" className={`${inputCls} w-32`} value={from} onChange={(e) => hours(setFrom, e.target.value || from)} />
+                  </label>
+                  <label htmlFor={ids.to} className="grid gap-1 text-meta text-muted">
+                    To
+                    <input id={ids.to} type="time" className={`${inputCls} w-32`} value={to} onChange={(e) => hours(setTo, e.target.value || to)} />
+                  </label>
+                  <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={() => setEditQuiet(false)}>
+                    Done
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="kw-button kw-button-quiet" aria-label={`Change quiet hours, now ${from} to ${to}`} onClick={() => setEditQuiet(true)}>
+                  Change
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </>
   );
