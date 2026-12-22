@@ -41,3 +41,79 @@ test('only list rows use the rule; phone Chats rows keep their section line, the
   assert.match(src, /const att = pin\?\.att \?\? chat\?\.att \?\? listAtt;/);
   assert.match(src, /const r = rankOf\.get\(id\);\n\s+if \(r === 1\) c\.needs\+\+;\n\s+else if \(r === 2\) c\.stuck\+\+;\n\s+else if \(r === 3\) c\.review\+\+;/);
 });
+
+// sidebar-quiet-bot-keeps-its-review: a bot parked on a usage limit has no turn running, so its row says what waits on
+// the person (stuck, to review, finished). A bot whose model went silent still has its turn, so only a failure shows.
+// The lines come from h4Status's own builders, so a changed sentence can't slip past the rule.
+const h4 = await loadBundled(`export * from './src/h4Status';`);
+const now = Date.parse('2026-12-21T15:40:00Z');
+const ranked = [
+  { rank: 2, line: 'Failed: deploy' },
+  { rank: 3, line: 'To review: binance PR #10' },
+  { rank: 4, line: 'Finished: legend' },
+];
+const h4Line = (over) => ({ kwant_id: 'k1', held: [], ...over });
+const limitLines = ['2026-12-21T16:42:00Z', '2026-12-22T09:10:00Z', '2027-01-20T09:10:00Z', undefined].map((back_at) =>
+  h4.h4LimitLine(h4Line({ status: 'queued', reason_code: 'usage_limit', back_at }), now));
+const quietLines = ['Claude', 'Codex', undefined].flatMap((label) => ['2026-12-21T15:36:00Z', undefined].map((since) =>
+  h4.h4QuietLine(h4Line({ status: 'quiet', reason_code: 'model_silent', since, waits_on: { kind: 'model', label } }))));
+
+/** The row's status as Sidebar builds it, and the header's as App does (its `working` is read from App.tsx below). */
+const rowOf = (att, line, status) => {
+  const shown = s.listRowAttention(att, line);
+  const { asked, attLine } = s.attentionRowInput(shown);
+  return s.rowStatus({ busyLine: asked?.line ?? attLine ?? line, warn: att.rank === 1, asked: !!asked, attRank: shown?.rank, attLine: !!attLine, status });
+};
+const headOf = (att, line, working) =>
+  s.headStatusLine({ working, subtitle: 'Role', attention: s.attentionStatus(att, { working: s.liveLineHides(line, att.rank) }) });
+
+test('a bot parked on a usage limit keeps its failure, review or finished line', () => {
+  for (const line of limitLines) {
+    assert.ok(line);
+    for (const att of ranked) assert.equal(s.listRowAttention(att, line), att, `${line} · rank ${att.rank}`);
+  }
+});
+
+test('a bot whose model went silent keeps its failure', () => {
+  for (const line of quietLines) {
+    assert.ok(line);
+    assert.equal(s.listRowAttention(ranked[0], line), ranked[0], line);
+  }
+});
+
+test('a bot whose model went silent still says Working over a review or a finished item: its turn is running', () => {
+  for (const line of quietLines) for (const att of ranked.slice(1)) assert.equal(s.listRowAttention(att, line), undefined, `${line} · rank ${att.rank}`);
+});
+
+test('a task named after a limit or a silence is still a working bot', () => {
+  for (const line of ['Working on Back to school · usage limit', 'Working on No word from Claude', 'Working on Waits for the usage limit']) {
+    for (const att of ranked) assert.equal(s.listRowAttention(att, line), undefined, line);
+  }
+});
+
+test('the chat header says the same as the row for a parked, a silent and a working bot', () => {
+  const words = { 2: 'Stuck · deploy', 3: 'To review · binance PR #10', 4: 'Done · legend' };
+  for (const att of ranked) {
+    for (const line of limitLines) {
+      assert.equal(s.statusLineText(rowOf(att, line, 'queued')), words[att.rank], `row: ${line}`);
+      assert.equal(s.statusLineText(headOf(att, line, false)), words[att.rank], `header: ${line}`);
+    }
+    for (const line of quietLines) {
+      const row = rowOf(att, line, 'working');
+      const head = headOf(att, line, true);
+      assert.equal(row.kind, att.rank === 2 ? 'stuck' : 'working', `row: ${line} · rank ${att.rank}`);
+      assert.equal(head.kind, row.kind, `header: ${line} · rank ${att.rank}`);
+    }
+    assert.equal(rowOf(att, 'Working here', 'working').kind, 'working');
+    assert.equal(headOf(att, 'Working here', true).kind, 'working');
+  }
+  const ask = { rank: 1, line: 'Asked you a question', needs: { line: 'Asked you a question' } };
+  for (const line of [...limitLines, ...quietLines, 'Working here']) {
+    assert.equal(rowOf(ask, line, 'needs_you').kind, 'waiting', line);
+    assert.equal(headOf(ask, line, false).kind, 'waiting', line);
+  }
+});
+
+test('App builds the header from the row\'s own rule', () => {
+  assert.ok(/attentionStatus\(botWaits, \{\s*working: liveLineHides\(busyKwants\[botWaits\.kwant\.id\], botWaits\.rank\),/.test(read('src/App.tsx')), 'headAttention asks liveLineHides');
+});
