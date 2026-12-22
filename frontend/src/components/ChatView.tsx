@@ -56,7 +56,7 @@ import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
-import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
+import { QuestionMeta, foldedAnswerIds, foldedAnswerTexts, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
 import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
@@ -2592,11 +2592,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const askCards = !!renderQuestion;
   // one-ask-one-reply F2 (#1808): a reply kwant's check continued folds into the reply it continues (`under`); one whose
   // first reply isn't loaded stays a reply of its own with the same head line (`loose`).
-  const { listed, continued } = useMemo(() => {
+  const { listed, continued, savedAnswers } = useMemo(() => {
     const folded = askCards ? foldedAnswerIds(arranged.messages) : null;
     const kept = folded?.size ? arranged.messages.filter((m) => !folded.has(m.id)) : arranged.messages;
     const f = foldContinuations(kept);
-    return { listed: f.list, continued: { under: f.under, loose: f.loose } };
+    const savedAnswers = folded?.size ? foldedAnswerTexts(arranged.messages, folded) : null;
+    return { listed: f.list, continued: { under: f.under, loose: f.loose }, savedAnswers };
   }, [arranged.messages, askCards]);
   // 32l: a teammate that waits on another gets a second `delegation_started` (same delegation_id) when it starts.
   // Only the first one on screen is the live handoff card; later ones are the quiet line with their own text.
@@ -2771,7 +2772,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (meta && repeatStarts?.has(msg.id)) return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
     if (meta && renderDelegation) return <React.Fragment key={msg.id}>{renderDelegation(msg, meta, flashId === msg.id)}</React.Fragment>;
     const question = msg.meta && renderQuestion ? parseQuestionMeta(msg.meta) : null;
-    if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, question, flashId === msg.id)}</React.Fragment>;
+    if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, { ...question, saved_answer: savedAnswers?.get(question.question_id) }, flashId === msg.id)}</React.Fragment>;
     const humanStep = msg.meta && renderHumanStep ? parseHumanStepMeta(msg.meta) : null;
     if (humanStep && renderHumanStep)
       return <React.Fragment key={msg.id}>{renderHumanStep(msg, withClosedNote(humanStep, closedNotes[humanStep.human_step_id]), flashId === msg.id)}</React.Fragment>;
@@ -3382,7 +3383,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
-    listed, continued, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
+    listed, continued, savedAnswers, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,

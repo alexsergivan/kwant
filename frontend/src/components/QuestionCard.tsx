@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, CheckCircle2, Clock, HelpCircle, Loader2, MinusCircle } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
+import { BubbleFold } from './BubbleFold';
 import { ViaTelegram } from './TelegramMarks';
 import { ANSWER_MAX, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
 import { whyYouText } from '../decideFirst';
 import { askedAgo } from '../waitingState';
+import { longerAnswer } from '../questions';
 
 export interface QuestionCardProps {
   meta: QuestionMeta;
@@ -46,6 +48,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
   const answer = view.answer ?? sent;
   const headingId = `q-${messageId}`;
   const line = answeredLine(answer, view.choices);
+  const whole = longerAnswer(line.text, meta.saved_answer);
   const whyYou = whyYouText(view.why_you);
   // Too long to send: the text stays whole in the box, the counter and the line say why Send is off.
   const length = answerLength(text);
@@ -101,11 +104,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-ok" data-answered-line="" data-answered-via={view.answered_via === 'telegram' ? 'telegram' : undefined}>
         <CheckCircle2 size={13} className="self-center shrink-0" aria-hidden="true" />
         <b className="font-semibold">{line.lead}</b>
-        {line.text && <span className="min-w-0 text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{line.text}</span>}
+        {line.text && !whole && <span className="min-w-0 text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{line.text}</span>}
         {view.status === 'open' && <span className="text-zinc-400">sending…</span>}
         {view.answered_via === 'telegram' && (
           <>
-            <span aria-hidden="true">·</span>
+            {!whole && <span aria-hidden="true">·</span>}
             <ViaTelegram />
           </>
         )}
@@ -240,6 +243,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
           <p role="status" aria-live="polite" className="min-w-0">
             {status}
           </p>
+          {/* Outside the status line, so opening the fold doesn't make a screen reader read the whole answer again. */}
+          {whole && (
+            <div className="basis-full min-w-0" data-answer-whole="">
+              <BubbleFold>
+                <p className="text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{whole}</p>
+              </BubbleFold>
+            </div>
+          )}
           {open && (
             <button
               type="button"
