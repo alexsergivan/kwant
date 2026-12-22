@@ -41,6 +41,11 @@ const m = await loadBundled(`
     return renderToStaticMarkup(React.createElement(Verification, { ...p, block }));
   };
   export const verificationChecks = FIXTURES.verification.results.blocks[0].checks.map((c) => c.status);
+  // Copy data (Markdown, CSV) and Show as text for the fixture's card with these [kind, label] checks in it.
+  import { blockCsv, blockMarkdown } from './src/components/results/exporters';
+  const copyBlock = (checks) => ({ ...props('verification').block, checks: checks.map(([kind, label], i) => ({ id: 'k' + i, label, kind, status: 'passed', excerpt: null, checked_at: null })) });
+  export const verificationMarkdown = (checks) => blockMarkdown(copyBlock(checks));
+  export const verificationCsv = (checks) => blockCsv(copyBlock(checks));
 `);
 
 test('every renderer is a bare block tagged with its own type and block id, nothing more', () => {
@@ -148,6 +153,36 @@ test('verification-kind-in-words: only the exact kind and a space comes off, onc
   assert.deepEqual(m.checkWords('command command -v node', 'command'), { label: 'command -v node', kind: 'Command' });
   assert.deepEqual(m.checkWords('file_exists out.txt', 'file_contains'), { label: 'file_exists out.txt', kind: 'File contains' });
   assert.deepEqual(m.checkWords('Site loads', undefined), { label: 'Site loads', kind: null }, 'a check with no kind is just its label');
+});
+
+// The table rows of a Markdown copy, as [check, kind] (status is 'passed' in every case here).
+const mdChecks = (md) =>
+  md
+    .split('\n')
+    .filter((l) => l.startsWith('| ') && !l.startsWith('| check') && !l.startsWith('| ---'))
+    .map((l) => l.slice(2, -2).split(' | ').slice(0, 2));
+
+test('verification-copy-in-words: Markdown and CSV copy say the check in the same words as the card', () => {
+  const checks = [['file_exists', 'file_exists out.txt'], ['command', 'command cargo test']];
+  assert.deepEqual(mdChecks(m.verificationMarkdown(checks)), [
+    ['out.txt', 'File exists'],
+    ['cargo test', 'Command'],
+  ]);
+  const csv = m.verificationCsv(checks).split('\n');
+  assert.equal(csv[0], 'check,kind,status,excerpt,checked_at');
+  assert.equal(csv[1], 'out.txt,File exists,passed,,');
+  assert.equal(csv[2], 'cargo test,Command,passed,,');
+  assert.doesNotMatch(m.verificationMarkdown(checks) + m.verificationCsv(checks), /file_exists/, 'no raw kind in a copy');
+});
+
+test('verification-copy-in-words: a label that is only the kind reads the words once, kind empty', () => {
+  assert.deepEqual(mdChecks(m.verificationMarkdown([['peer_review', 'peer_review']])), [['Teammate review', '']]);
+  assert.equal(m.verificationCsv([['peer_review', 'peer_review']]).split('\n')[1], 'Teammate review,,passed,,');
+});
+
+test('verification-copy-in-words: a check with no kind keeps its label unchanged', () => {
+  assert.deepEqual(mdChecks(m.verificationMarkdown([[undefined, 'file_exists out.txt']])), [['file_exists out.txt', '']]);
+  assert.equal(m.verificationCsv([[undefined, 'Site loads']]).split('\n')[1], 'Site loads,,passed,,');
 });
 
 test('files: name, type and size are shown; a table and a text preview render, an image never guesses a url', () => {
