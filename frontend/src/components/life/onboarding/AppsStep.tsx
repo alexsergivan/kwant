@@ -12,9 +12,11 @@ import { canWebShare } from '../../../pocketShare';
 import {
   APP_GROUPS,
   GMAIL_NOTE,
+  KEY_FIRST,
   MAX_PAGES,
   MORE_TILES,
   guessImapHost,
+  keyProblem,
   linkStepsText,
   lettermark,
   mailboxSource,
@@ -27,6 +29,8 @@ import {
   type Tile,
   type TileView,
 } from '../../../life/onboarding';
+import { useAfterRender } from '../../../focusAfterRender';
+import { useBotsGrants, type BotsGrants } from './botsGrant';
 import { BadMsg, Talk, Tick, Told, inputCls, useMoment } from './ui';
 import type { StepProps } from './Steps';
 
@@ -41,7 +45,6 @@ function metaIcon(part: string) {
 }
 const POLL_MS = 2000;
 const POLL_FOR_MS = 10 * 60 * 1000;
-const BOTS_NEED = 'Your bots need their own Composio first. Add it in Plugins & MCPs with a key from a different Composio project.';
 
 type Picker = { tile: Tile; source?: string; after: (pages: string[], bots: boolean) => Promise<void> };
 
@@ -85,6 +88,11 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
       /* the tile keeps what it shows; the next action reloads */
     }
   };
+  const grants = useBotsGrants(
+    spaceId,
+    ob.tiles.filter((t) => t.kept === 'composio' && t.state === 'connected' && t.source_id).map((t) => t.source_id!),
+    refresh,
+  );
   const landed = async (t: Tile) => {
     setView(t.id, null);
     say(t.id, null);
@@ -105,8 +113,9 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
         tile: t,
         after: async (pages, bots) => {
           const s = await onboardingSource.addSource(spaceId, { kind: t.kind, pages });
-          if (bots) await grantBots(t, s.id);
           await landed(t);
+          // After the tile is connected, so the tile is there to say how the bots' part went.
+          if (bots) void grants.set(s.id, true);
         },
       });
       return;
@@ -187,19 +196,6 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
     }
   };
 
-  const grantBots = async (t: Tile, sourceId: string | undefined): Promise<boolean> => {
-    if (!sourceId) return false;
-    try {
-      const r = await onboardingSource.bots(spaceId, sourceId, true);
-      if (r.url) window.open(r.url, '_blank', 'noopener');
-      say(t.id, null);
-      return true;
-    } catch (e) {
-      say(t.id, e instanceof LifeApiError && e.reason === 'bots_need_composio' ? BOTS_NEED : 'That didn’t save. Try again in a moment.');
-      return false;
-    }
-  };
-
   const tiles = ob.tiles.filter((t) => t.group !== 'people');
   const quickNotion = tiles.some((t) => t.id === 'notion');
   const shown = tiles.filter((t) => !(t.id === 'notion_token' && quickNotion));
@@ -221,16 +217,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
     onOpen: (v: TileView | null) => setView(t.id, v),
     onKey: () => setKeyFor(t),
     onLanded: () => landed(t),
-    onBots: async (on: boolean) => {
-      if (on) return grantBots(t, t.source_id);
-      try {
-        if (t.source_id) await onboardingSource.bots(spaceId, t.source_id, false);
-        return true;
-      } catch {
-        say(t.id, 'That didn’t save. Try again in a moment.');
-        return false;
-      }
-    },
+    grants,
     onGone: async () => {
       setView(t.id, null);
       await refresh();
@@ -258,10 +245,14 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
       {ob.can_quick_connect.reason === 'cloud_off' ? (
         <Told icon={<Lock size={14} aria-hidden="true" />}>On kwant Cloud, Google connects by its private link for now.</Told>
       ) : null}
+      {/* Said once for every app that needs it, not on each tile (Mira, "One voice"). */}
+      {shown.some((t) => ['needs_key', 'needs_project_key'].includes(view[t.id] ?? t.state)) ? (
+        <Told icon={<KeyRound size={14} aria-hidden="true" />}>{KEY_FIRST}</Told>
+      ) : null}
       {/* One grid like Mira's 04-apps mockup (calendar, calendar link, Gmail, Notion), no group headings. */}
-      <ul aria-label="Apps" className={phone ? 'grid gap-2.5' : 'grid grid-cols-2 items-stretch gap-2.5'}>
+      <ul aria-label="Apps" className={phone ? 'grid grid-cols-[minmax(0,1fr)] gap-2.5' : 'grid grid-cols-2 items-stretch gap-2.5'}>
         {APP_GROUPS.flatMap((g) => main.filter((t) => groupOf(t) === g.key)).map((t) => (
-          <li key={t.id} className="grid">
+          <li key={t.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)]">
             <AppTile {...tileProps(t)} />
           </li>
         ))}
@@ -275,7 +266,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
               ›
             </span>
           </summary>
-          <div className={`px-3 pb-3 ${phone ? 'grid gap-2.5' : 'grid grid-cols-2 items-start gap-2.5'}`}>
+          <div className={`px-3 pb-3 ${phone ? 'grid grid-cols-[minmax(0,1fr)] gap-2.5' : 'grid grid-cols-2 items-start gap-2.5'}`}>
             {more.map((t) => (
               <AppTile key={t.id} {...tileProps(t)} />
             ))}
@@ -348,7 +339,7 @@ interface TileProps {
   onOpen: (v: TileView | null) => void;
   onKey: () => void;
   onLanded: () => Promise<void>;
-  onBots: (on: boolean) => Promise<boolean>;
+  grants: BotsGrants;
   onGone: () => Promise<void>;
   onSay: (text: string | null) => void;
   onToken?: () => void;
@@ -366,7 +357,7 @@ const GROUP_ICON: Record<string, React.ReactNode> = {
 function Mark({ tile }: { tile: Tile }) {
   const m = lettermark(tile);
   return (
-    <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-sunken text-ui font-bold text-ink ring-1 ring-inset ring-hairline-strong">
+    <span aria-hidden="true" className="grid h-[40px] w-[40px] shrink-0 place-items-center rounded-[12px] bg-sunken text-ui font-bold text-ink ring-1 ring-inset ring-hairline-strong">
       {m ?? GROUP_ICON[tile.group] ?? <Sparkles size={18} />}
     </span>
   );
@@ -404,43 +395,39 @@ function AppTile(p: TileProps) {
       data-ob-tile={t.id}
       data-ob-view={view}
       aria-labelledby={`ob-t-${t.id}`}
-      className={`kw-ob-app ${p.flip ? 'flip' : ''} grid gap-2.5 rounded-[var(--kw-r-lg)] bg-raised p-3 ring-1 ring-inset ${ring}`}
+      className={`kw-ob-app ${p.flip ? 'flip' : ''} grid grid-cols-[minmax(0,1fr)] gap-2.5 rounded-[var(--kw-r-lg)] bg-raised p-3 ring-1 ring-inset ${ring}`}
     >
-      <div className="flex items-start gap-3">
-        <Mark tile={t} />
-        <div className="min-w-0 flex-1">
-          <h3 id={`ob-t-${t.id}`} className="text-body font-semibold text-ink">
-            {title}
-            {connected ? (
-              <span className="kw-ob-stat ml-2 inline-flex h-[22px] items-center gap-1 rounded-full bg-ok-soft px-2 align-[2px] text-meta font-semibold text-ok">
-                <CircleCheck size={12} aria-hidden="true" />
-                Connected
-              </span>
-            ) : null}
-          </h3>
-          {t.reads ? <p className="mt-0.5 text-ui text-ink2">{t.reads}</p> : null}
-          <ul className="mt-1 grid gap-0.5 text-meta text-muted">
-            {metaParts(t.meta).map((m) => {
-              const Icon = metaIcon(m);
-              return (
-                <li key={m} className="flex items-start gap-1.5">
-                  <Icon size={13} aria-hidden="true" className="mt-[3px] shrink-0" />
-                  <span>{m}</span>
-                </li>
-              );
-            })}
-          </ul>
+      {/* The button drops under the words when large text leaves no room beside them (Mira 12). */}
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="flex min-w-0 flex-[1_1_10rem] items-start gap-3">
+          <Mark tile={t} />
+          <div className="min-w-0 flex-1">
+            <h3 id={`ob-t-${t.id}`} className="flex flex-wrap items-center gap-x-2 text-body font-semibold text-ink">
+              <span className="min-w-0">{title} </span>
+              {connected ? (
+                <span className="kw-ob-stat inline-flex min-h-[22px] items-center gap-1 rounded-full bg-ok-soft px-2 align-[2px] text-meta font-semibold text-ok">
+                  <CircleCheck size={12} aria-hidden="true" />
+                  Connected
+                </span>
+              ) : null}
+            </h3>
+            {t.reads ? <p className="mt-0.5 text-ui text-ink2">{t.reads}</p> : null}
+            <ul className="mt-1 grid gap-0.5 text-meta text-muted">
+              {metaParts(t.meta).map((m) => {
+                const Icon = metaIcon(m);
+                return (
+                  <li key={m} className="flex items-start gap-1.5">
+                    <Icon size={13} aria-hidden="true" className="mt-[3px] shrink-0" />
+                    <span>{m}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         </div>
         {action}
       </div>
 
-      {view === 'needs_key' || view === 'needs_project_key' ? (
-        <p className="text-meta text-ink2">
-          {t.id === 'notion'
-            ? 'Quick connect needs a free Composio key first. Get one, about a minute, or use a token below.'
-            : `Quick connect needs a free Composio key first. Get one, about a minute, or ${t.group === 'calendar' ? 'use a calendar link' : 'add any mailbox by IMAP'} with no account.`}
-        </p>
-      ) : null}
       {view === 'skipped' ? <p className="text-meta text-muted">Skipped. I won’t ask again; connect it any time.</p> : null}
       {view === 'not_connected' && t.id === 'gmail' ? <p className="text-meta text-muted">{GMAIL_NOTE}</p> : null}
       {t.id === 'notion' && p.onToken && !connected && view !== 'connecting' ? (
@@ -495,8 +482,6 @@ function AppTile(p: TileProps) {
 
 function Connected(p: TileProps) {
   const t = p.tile;
-  const [bots, setBots] = useState(!!t.bots);
-  const [busy, setBusy] = useState(false);
   const s = t.seen ?? {};
   const bits = [
     s.events ? `${s.events} ${s.events === 1 ? 'event' : 'events'}` : null,
@@ -507,32 +492,16 @@ function Connected(p: TileProps) {
     <>
       <p className="kw-ob-saw flex items-start gap-2.5 rounded-[var(--kw-r-md)] bg-ok-soft px-3 py-2.5 text-ui text-ink">
         <Sparkles size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-ok" />
-        {bits.length ? `I see ${bits.join(', ')}. More when we’re done here.` : 'Reading now. I’ll show you what I found at the end.'}
+        {bits.length ? `I see ${bits.join(', ')}. More when we’re done here.` : 'Reading now.'}
       </p>
       {p.onPages ? (
         <button type="button" className="kw-focus min-h-[44px] justify-self-start rounded-[var(--kw-r-sm)] text-meta font-semibold text-accent-ink underline underline-offset-2" onClick={p.onPages}>
           Change which pages I read
         </button>
       ) : null}
-      {t.kept === 'composio' ? (
-        <Tick
-          checked={bots}
-          disabled={busy}
-          sub="They ask before sending anything. Off unless you tick it."
-          onChange={async (on) => {
-            setBusy(true);
-            setBots(on);
-            const ok = await p.onBots(on);
-            if (!ok) setBots(!on);
-            setBusy(false);
-          }}
-        >
-          My bots may use it too
-        </Tick>
-      ) : null}
-      {/* Said right under the box it explains (the bots refusal), not below Disconnect. */}
+      {t.kept === 'composio' && t.source_id ? <BotsTick grants={p.grants} sourceId={t.source_id} /> : null}
       {p.why ? (
-        <p role="status" className="-mt-1 pl-9 text-meta text-ink2">
+        <p role="status" className="text-meta text-ink2">
           {p.why}
         </p>
       ) : null}
@@ -540,6 +509,57 @@ function Connected(p: TileProps) {
         Disconnect and forget what I learned
       </button>
     </>
+  );
+}
+
+/** Shows only what the server confirmed; every line about it is said right under the box it explains. */
+function BotsTick({ grants, sourceId }: { grants: BotsGrants; sourceId: string }) {
+  const box = useRef<HTMLInputElement>(null);
+  const afterRender = useAfterRender();
+  const link = 'kw-focus inline-flex min-h-[44px] items-center gap-1 rounded-[var(--kw-r-sm)] font-semibold text-accent-ink underline underline-offset-2';
+  const r = grants.row(sourceId);
+  if (grants.load === 'bad' && r.busy)
+    return (
+      <p role="status" className="text-meta text-ink2">
+        I couldn’t check if your bots use it.{' '}
+        <button type="button" className={link} onClick={() => {
+          grants.reload();
+          afterRender(() => box.current?.focus());
+        }}>
+          Try again
+        </button>
+      </p>
+    );
+  if (!r.offered) return null;
+  return (
+    <div data-ob-bots={r.waiting ? 'waiting' : r.on ? 'on' : 'off'}>
+      <Tick inputRef={box} checked={r.on} busy={r.busy || !!r.waiting} sub="They ask before sending anything. Off unless you tick it." onChange={(on) => void grants.set(sourceId, on)}>
+        My bots may use it too
+      </Tick>
+      <div role="status" className="pl-8 text-meta text-ink2 empty:hidden">
+        {r.note}
+      </div>
+      {r.waiting ? (
+        <p className="flex flex-wrap gap-x-4 pl-8 text-meta">
+          {r.waiting.url ? (
+            <a href={r.waiting.url} target="_blank" rel="noopener noreferrer" className={link}>
+              Open it again <ExternalLink size={12} aria-hidden="true" />
+              <span className="sr-only"> (opens a new tab)</span>
+            </a>
+          ) : null}
+          <button
+            type="button"
+            className={link}
+            onClick={() => {
+              void grants.set(sourceId, false);
+              afterRender(() => box.current?.focus());
+            }}
+          >
+            Cancel
+          </button>
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -833,21 +853,14 @@ function KeySheet({
       onSaved(tab);
     } catch (e) {
       tab?.close();
-      const reason = e instanceof LifeApiError ? e.reason : null;
-      setPhase(
-        reason === 'needs_project_key' || reason === 'same_as_bots'
-          ? { s: 'refused', text: 'That key is your bots’ project. Life uses its own Composio project, so your bots can’t reach these apps.' }
-          : e instanceof LifeApiError && e.status === 404
-            ? { s: 'down', text: 'Quick connect isn’t on kwant Cloud yet. Use a calendar link or a mailbox below.' }
-            : e instanceof LifeApiError && (e.status === 401 || e.status === 422)
-              ? { s: 'refused', text: 'Composio didn’t accept that key. Copy it again from Settings, then API keys.' }
-              : { s: 'down', text: 'I couldn’t reach Composio to check the key.' },
-      );
+      setPhase(keyProblem(e));
     }
   };
   return (
-    <Sheet phone={phone} title="Quick connect needs a free key" sub="Composio keeps the Google and Notion sign-ins, so kwant never holds your password. Free, about a minute." onClose={onClose} data="life-key">
-      <div className="grid gap-4">
+    <Sheet phone={phone} title="Quick connect needs a free key" onClose={onClose} data="life-key">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+        {/* In the part that scrolls, so large text leaves room for the key field (Mira 12). */}
+        <p className="text-meta text-muted">Composio keeps the Google and Notion sign-ins, so kwant never holds your password. Free, about a minute.</p>
         {projectKey ? (
           <Told icon={<KeyRound size={14} aria-hidden="true" />}>
             Life uses its own Composio project, so your bots can’t reach these apps. Make a new project at composio.dev for Life (it’s free), then paste its key here.
@@ -857,7 +870,7 @@ function KeySheet({
           {[
             ['Open Composio and sign up', 'Free plan, no card.', KEY_URL],
             ['Copy your API key', 'Settings, then API keys.', null],
-            ['Paste it here', 'Kept in your kwant’s vault. Your app sign-ins stay on Composio.', null],
+            ['Paste it here', null, null],
           ].map(([head, sub, url], i) => (
             <li key={head} className="flex items-start gap-3">
               <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent-tint text-meta font-bold text-accent-ink">
@@ -865,7 +878,7 @@ function KeySheet({
               </span>
               <span className="min-w-0 text-ui text-ink2">
                 <b className="block font-semibold text-ink">{head}</b>
-                {sub}{' '}
+                {sub ? `${sub} ` : null}
                 {url ? (
                   <a href={url} target="_blank" rel="noopener noreferrer" className="kw-focus inline-flex items-center gap-1 rounded-[var(--kw-r-sm)] font-semibold text-accent-ink underline underline-offset-2">
                     composio.dev <ExternalLink size={12} aria-hidden="true" />
@@ -888,6 +901,7 @@ function KeySheet({
           onCancel={onClose}
           label="Your Composio API key"
           action={`Save key and connect ${tile.name}`}
+          noKeyLink
           helper="Kept in your kwant’s vault. Your app sign-ins stay on Composio."
         />
         <div className="grid gap-2 rounded-[var(--kw-r-md)] bg-sunken p-3 ring-1 ring-inset ring-hairline">

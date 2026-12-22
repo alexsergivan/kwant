@@ -38,8 +38,21 @@ export interface Tile {
   state: TileState;
   source_id?: string;
   seen?: { events?: number; trips?: number; birthdays?: number };
-  /** The connected source lets the person's bots use it too (spec §5.4, off unless ticked). */
-  bots?: boolean;
+}
+
+/** "My bots may use it too" as the server has it (#2574): on is a saved grant, waiting is a sign-in not finished yet. */
+export interface BotsAnswer {
+  state: 'on' | 'waiting' | 'off';
+  on: boolean;
+  /** Waiting only: where the person signs in for their bots. */
+  url: string | null;
+  /** A sentence for the person, when the server has one. */
+  message: string | null;
+}
+/** One source's grant from `GET /api/life/sources`; `offered` is false where bots can't have it (kwant Cloud). */
+export interface BotsSeen {
+  offered: boolean;
+  on: boolean;
 }
 
 export interface Onboarding {
@@ -172,7 +185,9 @@ async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
     const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
-    const msg = typeof data?.error === 'string' && data.error ? data.error : 'That didn’t work. Try again in a moment.';
+    // The key and link routes send the sentence in `message` and only a code in `error`.
+    const said = [data?.message, data?.error].find((m) => typeof m === 'string' && m && m !== reason);
+    const msg = typeof said === 'string' ? said : 'That didn’t work. Try again in a moment.';
     throw new LifeApiError(msg, res.status, reason);
   }
   return data as T;
@@ -242,9 +257,11 @@ export const onboardingSource = {
   async firstRead(space: string): Promise<unknown> {
     return call<unknown>(`/api/life/onboarding/first-read?${q(space)}`, 'POST', {});
   },
-  /** A .vcf once (≤ 2 MB): the server keeps names and birthdays only. */
-  async importContacts(space: string, text: string): Promise<{ added?: number }> {
-    return (await call<{ added?: number }>(`/api/life/people/import?${q(space)}`, 'POST', undefined, { type: 'text/vcard', text })) ?? {};
+  /** A .vcf once (≤ 2 MB): the server keeps names and birthdays only. `skipped` didn't fit under MAX_PEOPLE. */
+  async importContacts(space: string, text: string): Promise<{ imported: number; skipped: number }> {
+    const r = await call<{ imported?: unknown; skipped?: unknown } | undefined>(`/api/life/people/import?${q(space)}`, 'POST', undefined, { type: 'text/vcard', text });
+    const n = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0);
+    return { imported: n(r?.imported), skipped: n(r?.skipped) };
   },
   async saveKey(space: string, key: string): Promise<void> {
     await call<unknown>(`/api/life/composio/key?${q(space)}`, 'PUT', { key: key.trim() });
@@ -275,22 +292,120 @@ export const onboardingSource = {
     const r = await call<{ composio_left?: unknown } | undefined>(`/api/life/sources/${enc(id)}?${q(space)}${forget ? '&forget=true' : ''}`, 'DELETE');
     return { composio_left: leftOf(r?.composio_left) };
   },
-  /** Turning bots on may need a second sign-in in the bots' own Composio: the answer then carries its `url`. */
-  async bots(space: string, id: string, on: boolean): Promise<{ url?: string }> {
-    const r = await call<{ url?: unknown } | undefined>(`/api/life/sources/${enc(id)}/bots?${q(space)}`, 'PUT', { on });
-    return typeof r?.url === 'string' && /^https:\/\//.test(r.url) ? { url: r.url } : {};
+  /**
+   * "My bots may use it too". Turning it on may need a second sign-in in the bots' own Composio: the answer is then
+   * `waiting` with its `url`, and `done` asks again until the server says `on`. Only `on` is a saved grant.
+   */
+  async bots(space: string, id: string, on: boolean, done = false): Promise<BotsAnswer> {
+    return parseBots(await call<unknown>(`/api/life/sources/${enc(id)}/bots?${q(space)}`, 'PUT', done ? { on, done } : { on }));
+  },
+  /** Which connected apps the bots may use, by source id (the onboarding tiles don't carry it). */
+  async botsSeen(space: string): Promise<Record<string, BotsSeen>> {
+    const r = await call<{ sources?: unknown } | undefined>(`/api/life/sources?${q(space)}`);
+    const out: Record<string, BotsSeen> = {};
+    for (const s of Array.isArray(r?.sources) ? (r.sources as Array<Record<string, unknown> | null>) : []) {
+      const b = s?.bots as Record<string, unknown> | undefined;
+      if (typeof s?.id === 'string' && b && typeof b === 'object') out[s.id] = { offered: b.offered !== false, on: b.on === true };
+    }
+    return out;
   },
 };
+
+/** Reads the bots answer strictly: anything that doesn't say `on: true` is not on. */
+export function parseBots(raw: unknown): BotsAnswer {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const url = typeof r.url === 'string' && /^https:\/\//.test(r.url) ? r.url : null;
+  const message = typeof r.message === 'string' && r.message ? r.message : null;
+  if (r.on === true) return { state: 'on', on: true, url: null, message };
+  return { state: r.state === 'waiting' || url ? 'waiting' : 'off', on: false, url, message };
+}
+
+/** Mira's sentence when the bots can't have it; the tick is back to off. */
+export const BOTS_FAILED = 'That didn’t save. Your bots can’t use it yet.';
+export const BOTS_STILL_ON = 'That didn’t save. Your bots can still use it.';
+export const BOTS_NEED = 'Your bots need their own Composio first. Add it in Plugins & MCPs with a key from a different Composio project.';
+/** Refusals that trying again won't fix: the server's own reason is said after Mira's sentence. */
+const BOTS_WHY = new Set(['replace_key', 'switch', 'same_as_life']);
+
+/** What to say when turning the bots on or off failed. */
+export function botsFailed(on: boolean, e: unknown): string {
+  if (!on) return BOTS_STILL_ON;
+  if (!(e instanceof LifeApiError)) return BOTS_FAILED;
+  if (e.reason === 'bots_need_composio') return BOTS_NEED;
+  return e.reason && BOTS_WHY.has(e.reason) ? `${BOTS_FAILED} ${e.message}` : BOTS_FAILED;
+}
+
+/** While waiting for the bots' sign-in: a blip or Composio being slow isn't an answer yet, anything else is. */
+export const botsKeepWaiting = (e: unknown): boolean => !(e instanceof LifeApiError) || e.reason === 'try_again';
+
+/** Why a Composio key wasn't saved. `refused` marks the field; `down` offers Try again. */
+export function keyProblem(e: unknown): { s: 'refused' | 'down'; text: string } {
+  const down = { s: 'down' as const, text: 'I couldn’t reach Composio to check the key.' };
+  if (!(e instanceof LifeApiError)) return down;
+  if (e.reason === 'same_as_bots') return { s: 'refused', text: 'That key is your bots’ project. Life uses its own Composio project, so your bots can’t reach these apps.' };
+  if (e.reason === 'needs_project_key') return { s: 'refused', text: 'That doesn’t look like a Composio key. It starts with ak_. Copy it again from Settings, then API keys.' };
+  if (e.locked) return { s: 'down', text: e.message };
+  if (e.status === 404) return { s: 'down', text: 'Quick connect isn’t on kwant Cloud yet. Use a calendar link or a mailbox below.' };
+  if (e.reason === 'key_refused' || e.status === 401 || e.status === 422) return { s: 'refused', text: 'Composio didn’t accept that key. Copy it again from Settings, then API keys.' };
+  return down;
+}
+
+/** Where nudges go. `today` means no pings: everything waits in Today. */
+export type NudgeWhere = 'phone' | 'telegram' | 'today';
+export const PINGS_OFF = 'Pings are off. “Leave now” shows only in Today.';
+export interface NudgeChoice {
+  where: NudgeWhere;
+  /** Nudges a day, kept while pings are off so picking My phone again brings the number back. */
+  max: number;
+}
+const NUDGE_KEY = 'kwnt.life.nudges';
+
+/** The saved choice. The server only knows the number (0 is no pings), so where they go is kept in this browser. */
+export function readNudgeChoice(spaceId: string): NudgeChoice | null {
+  try {
+    const d = JSON.parse(localStorage.getItem(`${NUDGE_KEY}.${spaceId}`) ?? 'null') as Partial<NudgeChoice> | null;
+    if (!d || !['phone', 'telegram', 'today'].includes(d.where as string)) return null;
+    return { where: d.where as NudgeWhere, max: typeof d.max === 'number' && d.max >= 0 && d.max <= 10 ? Math.round(d.max) : 3 };
+  } catch {
+    return null;
+  }
+}
+export function keepNudgeChoice(spaceId: string, c: NudgeChoice): void {
+  try {
+    localStorage.setItem(`${NUDGE_KEY}.${spaceId}`, JSON.stringify(c));
+  } catch {
+    /* private mode: the server still has the number */
+  }
+}
+
+/** What the step shows: the server's number decides whether pings are on; `granted` is this browser's permission. */
+export function nudgeChoice(serverMax: number, kept: NudgeChoice | null, granted: boolean): NudgeChoice {
+  if (serverMax <= 0) return kept?.max === 0 && (kept.where === 'telegram' || (kept.where === 'phone' && granted)) ? kept : { where: 'today', max: kept?.max || 3 };
+  if (kept?.where === 'telegram') return { where: 'telegram', max: serverMax };
+  return { where: granted ? 'phone' : 'today', max: serverMax };
+}
+/** The number the server gets: no pings is 0. */
+export const nudgeMax = (c: NudgeChoice): number => (c.where === 'today' ? 0 : c.max);
+
+/** Whose birthday is next, counting from `today` (a birthday today is next); after Dec 31 it starts over. */
+export function nextBirthday<T extends Pick<Person, 'birthday'>>(people: readonly T[], today = new Date()): T | null {
+  const now = `${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const at = (p: T) => `${p.birthday! >= now ? 0 : 1}${p.birthday}`;
+  return people.filter((p) => birthdayText(p.birthday)).sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0))[0] ?? null;
+}
 
 /** The toolkit a quick tile signs in to (`/api/life/composio/:toolkit/…`). */
 export const toolkitOf = (t: Pick<Tile, 'kind'>): string => t.kind.replace(/^composio_/, '').replace(/^calendar$/, 'googlecalendar');
 
-/** Ada's meta line, one row per part, first letter up: "Reads to learn", "Sends only when you tap Send", … */
+/**
+ * Ada's meta line, one row per part, first letter up: "Reads to learn", "Sign-in kept by Composio", … The step's bubble
+ * says "Nothing goes out until you tap Send" once for every app, so a tile doesn't say it again (Mira, "One voice").
+ */
 export function metaParts(meta: string): string[] {
   return meta
     .split('·')
     .map((s) => s.trim())
-    .filter(Boolean)
+    .filter((s) => s && !/when you tap send/i.test(s))
     .map((s) => s.charAt(0).toUpperCase() + s.slice(1));
 }
 
@@ -342,9 +457,8 @@ export const initialOf = (name: string): string => (name.trim().charAt(0) || '?'
 
 /** Copy the step screens share. */
 export const PRIVACY_LINE = 'What I learn stays in your kwant. You can see, change or delete all of it.';
-export const TIME_LINE = 'About 2 minutes. Skip any step; it all waits in Settings › Life.';
-export const GMAIL_NOTE = 'Google’s screen will say “Composio” and ask for full access. I read to learn, send only when you tap Send, and never delete.';
-export const SEND_LINE = 'Nothing goes out without your tap. I never spend.';
+export const GMAIL_NOTE = 'Google’s screen will say “Composio” and ask for full access. I never delete anything.';
+export const KEY_FIRST = 'Quick connect needs a free Composio key first. Get one, about a minute, or use a calendar link or any mailbox with no account.';
 
 /** The most pages a Notion source reads (spec §5.6: 1–10 ids). */
 export const MAX_PAGES = 10;
