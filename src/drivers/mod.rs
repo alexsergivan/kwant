@@ -1161,6 +1161,11 @@ pub struct TurnOutput {
     /// a caller that opts in (`TurnOpts::error_result_fails`) gets it as the turn's error.
     #[serde(skip)]
     pub is_error: bool,
+    /// With `is_error`: `text` is the kwant AI gateway's own sentence, written for the person
+    /// (`drivers::api::gateway_sentence`). Any other error text can carry an address or a raw
+    /// message, so a caller outside a chat shows it only when this is set.
+    #[serde(skip)]
+    pub gateway_said: bool,
     /// The account's 5-hour and weekly windows as the engine reported them during the turn
     /// (Claude's last `rate_limit_event`), kept per profile by the turn's caller.
     #[serde(skip)]

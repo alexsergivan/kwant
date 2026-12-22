@@ -10,13 +10,16 @@
 //! "kwant AI" that is off, the Custom API engine off, or a bot kept on another account. The person
 //! can't change any of those there, so seeding switches "kwant AI" back on and every turn runs on it.
 //!
+//! suggest-team-uses-hosted-ai: "Suggest a team from your words" picks its account outside a turn.
+//! There, too, "kwant AI" is made when the space has none yet and is the only account asked.
+//!
 //! The gateway is a stub server inside the test: no real provider, no keys, no spend.
 
 use axum::{
     body::{to_bytes, Body},
     extract::State,
     http::{HeaderMap, Request, StatusCode},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -25,14 +28,15 @@ use kwnt::{
     config::Config,
     db::{
         custom_api::ProfileEndpoint,
-        models::{LlmProfile, NewLlmProfile},
-        spaces::SpaceId,
+        models::{LlmProfile, NewLlmProfile, ProfileKey},
+        spaces::{NewSpace, SpaceId},
         Database,
     },
     drivers::{
         engines::{EngineId, DISABLED_SETTING},
         RuntimeEvent,
     },
+    profiles::ProfileStatus,
     quizmaster::judge::JudgeModel,
     router::LayaRouter,
     server::{create_router, engine_routes, hosted_ai, quizmaster_tools::DriverJudgeModel, AppState},
@@ -54,6 +58,11 @@ const PAUSED: &str = "kwant's AI has reached this month's limit and pauses until
 const TOO_LONG: &str = "This conversation got too long for one answer. Start a new thread, or ask me to summarise it first.";
 const UNAVAILABLE: &str = "kwant's AI provider is having trouble; kwant will try again";
 
+/// What a proxy answers when the gateway behind it is down.
+const PROXY_PAGE: &str = "<html><head><title>502 Bad Gateway</title></head><body>upstream ai-internal.example.net</body></html>";
+/// What the wizard says when a draft failed for a reason that isn't the person's to know.
+const NO_DRAFT: &str = "the AI couldn't draft a team this time; try again or put it another way";
+
 /// What the stub gateway answers.
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
@@ -61,6 +70,12 @@ enum Answer {
     Paused,
     TooLong,
     Unavailable,
+    /// A drafted team ([`team`]) instead of the hello.
+    Team,
+    /// The key is refused, as by a server the account is signed out of.
+    SignedOut,
+    /// A proxy in front of the gateway answers with its own web page.
+    BadGateway,
 }
 
 #[derive(Clone)]
@@ -93,8 +108,12 @@ fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
 /// A reply naming the model it was asked for: streamed with the cost in its last
 /// `message_delta`, or one JSON body with the cost in `x-kwant-ai-cost-usd` (§7.2).
 fn reply(body: &Value) -> Response {
+    reply_with(body, format!("Hello from {}", body["model"].as_str().unwrap_or("?")))
+}
+
+/// [`reply`] saying `text`.
+fn reply_with(body: &Value, text: String) -> Response {
     let model = body["model"].as_str().unwrap_or("?").to_string();
-    let text = format!("Hello from {model}");
     if body["stream"] == true {
         let events = [
             format!("event: message_start\ndata: {}", json!({"type": "message_start", "message": {"usage": {"input_tokens": 5}}})),
@@ -134,6 +153,9 @@ async fn gateway() -> (String, Gateway) {
                 let answer = *gw.answer.lock().unwrap();
                 match answer {
                     Answer::Reply => reply(&body),
+                    Answer::Team => reply_with(&body, team()),
+                    Answer::SignedOut => refusal(StatusCode::UNAUTHORIZED, "authentication_error", "invalid x-api-key"),
+                    Answer::BadGateway => (StatusCode::BAD_GATEWAY, [("retry-after", "0")], Html(PROXY_PAGE)).into_response(),
                     Answer::Paused => refusal(StatusCode::PAYMENT_REQUIRED, "kwant_ai_paused", PAUSED),
                     Answer::TooLong => refusal(StatusCode::PAYLOAD_TOO_LARGE, "kwant_ai_too_long", TOO_LONG),
                     Answer::Unavailable => refusal(StatusCode::SERVICE_UNAVAILABLE, "kwant_ai_unavailable", UNAVAILABLE),
@@ -426,6 +448,11 @@ const OWN_MODEL: &str = "own-model";
 impl Kwant {
     /// A Custom API account of the default space, as a kwant brought to Cloud already has it.
     async fn brought(&self, name: &str, url: &str, priority: i64, enabled: bool, is_default: bool) -> String {
+        self.brought_in(DEFAULT, name, url, priority, enabled, is_default).await
+    }
+
+    /// [`Self::brought`] in any space.
+    async fn brought_in(&self, space: &str, name: &str, url: &str, priority: i64, enabled: bool, is_default: bool) -> String {
         let new = NewLlmProfile {
             engine: "custom".into(),
             name: name.into(),
@@ -435,7 +462,7 @@ impl Kwant {
             enabled,
             is_default,
         };
-        let id = self.state.db.create_profile(&SpaceId::new(DEFAULT), &new).await.unwrap().id;
+        let id = self.state.db.create_profile(&SpaceId::new(space), &new).await.unwrap().id;
         let endpoint = ProfileEndpoint {
             profile_id: id.clone(),
             protocol: "anthropic-messages".into(),
@@ -595,4 +622,248 @@ async fn a_self_run_kwants_own_switches_stay_as_they_are() {
     assert_eq!(endpoint.model.as_deref(), Some(OWN_MODEL));
     assert!(!kwant.custom_api_on().await, "the engine was switched on");
     assert!(gw.calls().is_empty(), "a turn ran on an account that is off");
+}
+
+/// A drafted team, as "Suggest a team from your words" asks the AI for one.
+fn team() -> String {
+    let bot = |name: &str, title: &str, lead: bool| {
+        json!({
+            "name": name, "title": title, "lead": lead, "preset": "custom", "avatar": "product",
+            "owns": ["orders"], "avoids": ["refunds"], "reason": "You asked for it.",
+            "instructions": format!("You are {name}. You ask the person before you send anything."),
+        })
+    };
+    json!({
+        "team": {"name": "Bakery Desk", "description": "Keeps the bakery's orders moving"},
+        "bots": [bot("ShopLead", "Bakery Lead", true), bot("MailHelper", "Mail Helper", false)],
+    })
+    .to_string()
+}
+
+/// Nothing in it fits a [`Kwant::bot`] of these tests, so #general leans to the Concierge.
+const OFF_TOPIC: &str = "Best place to eat corn dogs in Munich tomorrow?";
+
+impl Kwant {
+    /// "Suggest a team from your words" in `space`.
+    async fn suggest(&self, space: &str) -> (StatusCode, Value) {
+        let body = json!({"need": "I run a small bakery and drown in orders and emails."});
+        call(&self.app, "POST", &format!("/api/teams/suggest?space={space}"), Some(body)).await
+    }
+
+    /// A space as one moved in or restored: nothing has asked about it, so it has no "kwant AI" yet.
+    async fn quiet_space(&self, name: &str) -> String {
+        let new = NewSpace { name: name.into(), icon: "box".into(), color: None, this_machine_enabled: false };
+        let id = self.state.db.create_space(&new).await.unwrap().id;
+        assert!(self.kwant_ai(&id).await.is_empty(), "the space already has the account");
+        id
+    }
+
+    /// How many accounts can run, as the space says it: at 0 the wizard's button reads "Add an AI
+    /// account first" and never asks for a team.
+    async fn ready_accounts(&self, space: &str) -> u64 {
+        let (s, v) = call(&self.app, "GET", &format!("/api/spaces/{space}"), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["counts"]["ready_accounts"].as_u64().expect("counts.ready_accounts")
+    }
+
+    /// An account with its own key whose last check passed, as one that works.
+    async fn works(&self, id: &str) {
+        self.state.db.set_profile_key(id, &ProfileKey("own-key".into())).await.unwrap();
+        self.state.profiles.set_status(id, ProfileStatus { signed_in: Some(true), account_label: None });
+    }
+
+    /// Makes two bots in `space`, sends its #general [`OFF_TOPIC`] and returns why that went
+    /// where it went (`basis`).
+    async fn first_message(&self, space: &str) -> Option<String> {
+        self.bot(space, "Quill", "auto").await;
+        self.bot(space, "Ink", "auto").await;
+        let general = self.state.db.general_channel(&SpaceId::new(space)).await.unwrap().expect("#general").id;
+        let mut rx = self.state.event_sender.subscribe();
+        let body = json!({"channel_id": general, "prompt": OFF_TOPIC, "sender_id": "user"});
+        let (s, v) = call(&self.app, "POST", "/api/chat/send", Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let RuntimeEvent::RoutingDecided { basis, .. } = rx.recv().await.expect("an event").unscoped() {
+                    return basis.clone();
+                }
+            }
+        })
+        .await
+        .expect("the message was not routed")
+    }
+
+    async fn concierges(&self, space: &str) -> usize {
+        let bots = self.state.db.list_kwants(&SpaceId::new(space)).await.unwrap();
+        bots.iter().filter(|k| k.name == "Concierge").count()
+    }
+}
+
+/// A new space nobody has chatted in: a team is drafted on "kwant AI", made for the call.
+#[tokio::test]
+async fn a_team_is_suggested_on_kwant_ai_in_a_new_space() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    gw.answer(Answer::Team);
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let space = kwant.quiet_space("Fresh").await;
+
+    let (s, v) = kwant.suggest(&space).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["handle"], "bakery-desk", "{v}");
+    assert_eq!(v["bots"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(kwant.kwant_ai(&space).await.len(), 1);
+    let calls = gw.calls();
+    assert_eq!(calls.len(), 1, "one call per draft");
+    assert_eq!(key_of(&calls[0].0), KEY);
+    assert_eq!(calls[0].1["model"], EVERYDAY, "{}", calls[0].1);
+    assert!(calls[0].1.get("tools").is_none(), "{}", calls[0].1);
+}
+
+/// The wizard asks for a team only where the space says an account can run. A new space on Cloud
+/// says "kwant AI" can, and an older account beside it doesn't count.
+#[tokio::test]
+async fn a_hosted_space_counts_kwant_ai_as_its_one_ready_account() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let fresh = kwant.space("Fresh").await;
+    assert_eq!(kwant.ready_accounts(&fresh).await, 1);
+    let moved = kwant.quiet_space("Moved in").await;
+    for (n, name) in ["My gateway", "My other gateway"].into_iter().enumerate() {
+        let id = kwant.brought_in(&moved, name, &url, n as i64, true, false).await;
+        kwant.works(&id).await;
+    }
+    assert_eq!(kwant.ready_accounts(&moved).await, 1);
+}
+
+/// An older account that works and comes first in the list is never asked: the draft runs on
+/// "kwant AI", as the space's bots do.
+#[tokio::test]
+async fn a_team_is_suggested_on_kwant_ai_not_on_an_older_account() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let (old_url, old) = gateway().await;
+    gw.answer(Answer::Team);
+    old.answer(Answer::Team);
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let id = kwant.brought("My gateway", &old_url, 0, true, true).await;
+    kwant.works(&id).await;
+
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(old.calls().is_empty(), "the draft ran on the older account");
+    assert_eq!(gw.calls().len(), 1);
+}
+
+/// A month that is used up: the person reads the gateway's own sentence, as in a chat, and is
+/// never told to add an account or sign one in.
+#[tokio::test]
+async fn a_paused_month_says_so_when_a_team_is_suggested() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    gw.answer(Answer::Paused);
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert_eq!((s, v["code"].as_str(), v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed"), Some(PAUSED)), "{v}");
+}
+
+/// A gateway that can't be reached: the person reads the general line, never its address.
+#[tokio::test]
+async fn an_unreachable_gateway_stays_out_of_a_failed_suggestion() {
+    let tmp = TempDir::new().unwrap();
+    // Held for the whole test, never listening: a call to it is refused
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap();
+    let kwant = start(config(tmp.path(), true, &format!("http://{closed}/v1"), Some(KEY)).await).await;
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert!(!v.to_string().contains(&closed.to_string()), "the gateway's address reached the person: {v}");
+    assert_eq!((s, v["code"].as_str(), v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed"), Some(NO_DRAFT)), "{v}");
+}
+
+/// A proxy's error page in front of the gateway: the general line, none of the page.
+#[tokio::test]
+async fn a_proxys_error_page_stays_out_of_a_failed_suggestion() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    gw.answer(Answer::BadGateway);
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert_eq!((s, v["code"].as_str(), v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed"), Some(NO_DRAFT)), "{v}");
+    assert!(!gw.calls().is_empty(), "nothing reached the gateway");
+}
+
+/// "kwant AI" set aside until a known time is out of usage, not missing.
+#[tokio::test]
+async fn kwant_ai_out_of_usage_is_not_a_missing_account() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    hosted_ai::seed(&kwant.state).await;
+    let ours = kwant.kwant_ai(DEFAULT).await.remove(0);
+    let until = chrono::Utc::now() + chrono::Duration::hours(2);
+    kwant.state.db.record_profile_failure(&ours, "quota", Some(until)).await.unwrap();
+
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert_eq!((s, v["code"].as_str(), v["account"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("account_limited"), Some(ACCOUNT)), "{v}");
+    assert!(gw.calls().is_empty(), "it was asked before its time");
+}
+
+/// The first message of a new space that fits none of its bots goes to the Concierge: "kwant AI"
+/// is made in time to count as an account that can answer.
+#[tokio::test]
+async fn the_first_message_of_a_new_space_gets_the_concierge() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let space = kwant.quiet_space("Fresh").await;
+    assert_eq!(kwant.first_message(&space).await.as_deref(), Some("concierge"));
+    assert_eq!(kwant.concierges(&space).await, 1);
+}
+
+/// When "kwant AI" can't be made (its address is unusable), an older account that works doesn't
+/// count: no turn would run on it, so no Concierge is made to stay silent.
+#[tokio::test]
+async fn no_concierge_when_kwant_ai_cannot_be_made() {
+    let tmp = TempDir::new().unwrap();
+    let (old_url, old) = gateway().await;
+    let kwant = start(config(tmp.path(), true, "ftp://ai.example.net/v1", Some(KEY)).await).await;
+    let space = kwant.quiet_space("Moved in").await;
+    let id = kwant.brought_in(&space, "My gateway", &old_url, 0, true, true).await;
+    kwant.works(&id).await;
+    assert_ne!(kwant.first_message(&space).await.as_deref(), Some("concierge"));
+    assert_eq!(kwant.concierges(&space).await, 0);
+    assert_eq!(kwant.ready_accounts(&space).await, 0);
+    assert!(kwant.kwant_ai(&space).await.is_empty());
+    assert!(old.calls().is_empty(), "something ran on the older account");
+}
+
+/// A kwant run by its owner tries its own accounts in the list's order, one signed out before the
+/// next that works, skips one that was never checked, and gets no "kwant AI".
+#[tokio::test]
+async fn a_self_run_kwant_suggests_a_team_on_its_own_accounts_in_order() {
+    let tmp = TempDir::new().unwrap();
+    let (first_url, first) = gateway().await;
+    let (second_url, second) = gateway().await;
+    let (unchecked_url, unchecked) = gateway().await;
+    first.answer(Answer::SignedOut);
+    second.answer(Answer::Team);
+    unchecked.answer(Answer::Team);
+    let kwant = start(config(tmp.path(), false, &second_url, Some(KEY)).await).await;
+    kwant.brought("Unchecked", &unchecked_url, 0, true, false).await;
+    // Made in the other order, so only the priority puts them right
+    let b = kwant.brought("Second", &second_url, 5, true, false).await;
+    let a = kwant.brought("First", &first_url, 1, true, true).await;
+    kwant.works(&b).await;
+    kwant.works(&a).await;
+    assert_eq!(kwant.ready_accounts(DEFAULT).await, 2);
+
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!first.calls().is_empty(), "the first account was skipped");
+    assert_eq!(second.calls().len(), 1);
+    assert_eq!(second.calls()[0].1["model"], OWN_MODEL);
+    assert!(unchecked.calls().is_empty(), "an account that was never checked was asked");
+    assert!(kwant.kwant_ai(DEFAULT).await.is_empty(), "a self-run kwant got the hosted account");
 }

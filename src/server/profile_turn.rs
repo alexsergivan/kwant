@@ -439,7 +439,12 @@ pub async fn with_accounts(state: &AppState, space: &SpaceId, mut reports: Vec<E
 /// engine's own login is ready and the engine is on, any other account when it is signed in
 /// and its engine is on, plus each engine that runs with no account at all (Ollama) when it is
 /// on and ready, so the space never says "no account yet" while the sidebar says Ollama is ready.
+/// On a hosted kwant only "kwant AI" takes turns, so it is the one that counts.
 pub async fn ready_accounts(state: &AppState, space: &SpaceId) -> usize {
+    if state.config.hosted {
+        let accounts = call_accounts(state, space).await;
+        return accounts.ready.len() + usize::from(accounts.limited.is_some());
+    }
     let reports = state.engines.snapshot();
     let accountless = reports.iter().filter(|r| runs_without_account(r)).count();
     let Some((profiles, avail)) = accounts(state, space).await else {
@@ -480,11 +485,17 @@ pub struct CallAccounts {
     pub limited: Option<(String, chrono::DateTime<chrono::Utc>)>,
 }
 
-/// [`CallAccounts`] for `space`.
+/// [`CallAccounts`] for `space`. On a hosted kwant that is "kwant AI" alone, made now when the
+/// space has none yet, as for a bot's turn.
 pub async fn call_accounts(state: &AppState, space: &SpaceId) -> CallAccounts {
+    super::hosted_ai::seed_space(state, space).await;
     let Some((mut profiles, avail)) = accounts(state, space).await else {
         return CallAccounts::default();
     };
+    super::hosted_ai::only_hosted(state, &mut profiles);
+    // Nobody signs "kwant AI" in: it is set up without a passed check (seeding runs none, and a
+    // restart forgets them), as a bot's turn takes it
+    let hosted = |p: &LlmProfile| super::hosted_ai::is_hosted_account(state, p) && profile_engine_on(state, p);
     profiles.sort_by(|a, b| (a.priority, a.created_at, &a.id).cmp(&(b.priority, b.created_at, &b.id)));
     let reports = state.engines.snapshot();
     let now = chrono::Utc::now();
@@ -496,14 +507,14 @@ pub async fn call_accounts(state: &AppState, space: &SpaceId) -> CallAccounts {
             let signed_in = match p.kind.as_str() {
                 "system" => is_ready(state, p, &avail, &reports),
                 "api_key" => avail.with_key.contains(&p.id),
-                _ => avail.signed_in.contains(&p.id),
+                _ => hosted(p) || avail.signed_in.contains(&p.id),
             };
             if signed_in && profile_engine_on(state, p) && out.limited.as_ref().is_none_or(|(_, t)| until < *t) {
                 out.limited = Some((p.name.clone(), until));
             }
             continue;
         }
-        if is_ready(state, p, &avail, &reports) {
+        if hosted(p) || is_ready(state, p, &avail, &reports) {
             out.ready.push(p.clone());
         }
     }
