@@ -6,6 +6,10 @@
 //! the gateway reports, and shows the gateway's own sentence when it pauses, refuses a prompt
 //! that is too long, or is unavailable. A kwant you run yourself changes nothing.
 //!
+//! hosted-ai-account-always-usable: a kwant brought to Cloud may already have an account called
+//! "kwant AI" that is off, the Custom API engine off, or a bot kept on another account. The person
+//! can't change any of those there, so seeding switches "kwant AI" back on and every turn runs on it.
+//!
 //! The gateway is a stub server inside the test: no real provider, no keys, no spend.
 
 use axum::{
@@ -19,10 +23,19 @@ use axum::{
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{spaces::SpaceId, Database},
-    drivers::RuntimeEvent,
+    db::{
+        custom_api::ProfileEndpoint,
+        models::{LlmProfile, NewLlmProfile},
+        spaces::SpaceId,
+        Database,
+    },
+    drivers::{
+        engines::{EngineId, DISABLED_SETTING},
+        RuntimeEvent,
+    },
+    quizmaster::judge::JudgeModel,
     router::LayaRouter,
-    server::{create_router, AppState},
+    server::{create_router, engine_routes, hosted_ai, quizmaster_tools::DriverJudgeModel, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -405,4 +418,181 @@ async fn a_self_run_kwant_is_unchanged() {
     for row in kwant.state.db.recent_usage(&quill, 10).await.unwrap() {
         assert_eq!(row.cost_usd, None, "a self-run kwant took the gateway's cost");
     }
+}
+
+/// The model a brought account names, so a turn on it is told from one on "kwant AI".
+const OWN_MODEL: &str = "own-model";
+
+impl Kwant {
+    /// A Custom API account of the default space, as a kwant brought to Cloud already has it.
+    async fn brought(&self, name: &str, url: &str, priority: i64, enabled: bool, is_default: bool) -> String {
+        let new = NewLlmProfile {
+            engine: "custom".into(),
+            name: name.into(),
+            kind: "custom_api".into(),
+            home_dir: None,
+            priority,
+            enabled,
+            is_default,
+        };
+        let id = self.state.db.create_profile(&SpaceId::new(DEFAULT), &new).await.unwrap().id;
+        let endpoint = ProfileEndpoint {
+            profile_id: id.clone(),
+            protocol: "anthropic-messages".into(),
+            base_url: url.into(),
+            model: Some(OWN_MODEL.into()),
+        };
+        self.state.db.set_profile_endpoint(&endpoint).await.unwrap();
+        id
+    }
+
+    async fn account(&self, id: &str) -> LlmProfile {
+        self.state.db.get_profile(id).await.unwrap().expect("the account")
+    }
+
+    /// The Custom API engine is off in Settings, as the brought kwant left it.
+    async fn custom_api_off(&self) {
+        self.state.db.set_setting(DISABLED_SETTING, r#"["custom_api"]"#).await.unwrap();
+        engine_routes::load_disabled(&self.state).await;
+        assert!(!self.state.engines.is_enabled(EngineId::CustomApi));
+    }
+
+    /// Whether the Custom API engine is on, as the next engine check reads it from Settings.
+    async fn custom_api_on(&self) -> bool {
+        engine_routes::load_disabled(&self.state).await;
+        self.state.engines.is_enabled(EngineId::CustomApi)
+    }
+}
+
+/// A brought kwant whose "kwant AI" is off, behind another account: seeding makes it on, default
+/// and first, keeps it one account, and a bot's turn runs on it.
+#[tokio::test]
+async fn a_switched_off_kwant_ai_is_switched_on_again() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let other = kwant.brought("My gateway", &url, 10, true, true).await;
+    let ours = kwant.brought(ACCOUNT, &url, 50, false, false).await;
+
+    hosted_ai::seed(&kwant.state).await;
+    let p = kwant.account(&ours).await;
+    assert_eq!((p.enabled, p.is_default, p.priority), (true, true, 0));
+    assert!(!kwant.account(&other).await.is_default, "one default per engine");
+    assert_eq!(kwant.kwant_ai(DEFAULT).await, [ours]);
+
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await, (format!("Hello from {EVERYDAY}"), json!(ACCOUNT)));
+}
+
+/// A brought kwant with the Custom API engine off: seeding switches it on and saves that, other
+/// engines stay as they were, and a bot's turn runs on "kwant AI".
+#[tokio::test]
+async fn a_switched_off_custom_api_engine_is_switched_on_again() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    kwant.custom_api_off().await;
+    kwant.state.db.set_setting(DISABLED_SETTING, r#"["custom_api","ollama"]"#).await.unwrap();
+
+    hosted_ai::seed(&kwant.state).await;
+    assert!(kwant.custom_api_on().await, "Custom API is still off in Settings");
+    assert!(!kwant.state.engines.is_enabled(EngineId::Ollama), "another engine was switched on");
+
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await, (format!("Hello from {EVERYDAY}"), json!(ACCOUNT)));
+}
+
+/// A bot kept on another account, with failover off, still runs on "kwant AI".
+#[tokio::test]
+async fn a_bot_kept_on_another_account_runs_on_kwant_ai() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let other = kwant.brought("My gateway", &url, 0, true, true).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.state.db.set_kwant_binding(&quill, Some(Some(&other)), Some(false)).await.unwrap();
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await, (format!("Hello from {EVERYDAY}"), json!(ACCOUNT)));
+}
+
+/// More accounts ahead of "kwant AI" than a turn tries: it still runs on "kwant AI".
+#[tokio::test]
+async fn many_accounts_ahead_do_not_push_kwant_ai_out_of_the_plan() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    for n in 0..kwnt::profiles::MAX_ATTEMPTS as i64 + 1 {
+        // Below 0, so they stay ahead of "kwant AI" however it is seeded
+        kwant.brought(&format!("Gateway {n}"), &url, n - 10, true, false).await;
+    }
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await, (format!("Hello from {EVERYDAY}"), json!(ACCOUNT)));
+}
+
+/// The quiz judge calls its engine itself, outside a turn; on a hosted kwant that is "kwant AI" too.
+#[tokio::test]
+async fn the_quiz_judge_of_an_auto_bot_runs_on_kwant_ai() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    hosted_ai::seed(&kwant.state).await;
+    let id = kwant.bot(DEFAULT, "Quizzy", "auto").await;
+    let quizzy = kwant.state.db.get_kwant(&id).await.unwrap().expect("the bot");
+    let judge = DriverJudgeModel::new(kwant.state.clone(), quizzy);
+    assert_eq!(judge.reply("Is \"Pariss\" the same answer as \"Paris\"?".into()).await, Ok(format!("Hello from {EVERYDAY}")));
+    let calls = gw.calls();
+    assert_eq!(calls.len(), 1, "one call per near miss");
+    assert_eq!(key_of(&calls[0].0), KEY);
+}
+
+/// Seeding runs before every turn, so once "kwant AI" is as it should be it writes nothing.
+#[tokio::test]
+async fn seeding_twice_writes_nothing_the_second_time() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    kwant.brought(ACCOUNT, &url, 50, false, false).await;
+    kwant.custom_api_off().await;
+    hosted_ai::seed(&kwant.state).await;
+
+    // Every row written to a table seeding touches leaves a line here
+    let file = kwant.state.config.data_dir.join("kwnt.db");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", file.display())).await.unwrap();
+    sqlx::query("CREATE TABLE seed_writes (what TEXT NOT NULL)").execute(&pool).await.unwrap();
+    for table in ["llm_profiles", "llm_profile_endpoints", "llm_profile_secrets", "settings"] {
+        for op in ["INSERT", "UPDATE", "DELETE"] {
+            let sql = format!("CREATE TRIGGER seed_{table}_{op} AFTER {op} ON {table} BEGIN INSERT INTO seed_writes VALUES ('{op} {table}'); END");
+            sqlx::query(&sql).execute(&pool).await.unwrap();
+        }
+    }
+    let writes = || async { sqlx::query_scalar::<_, String>("SELECT what FROM seed_writes").fetch_all(&pool).await.unwrap() };
+    hosted_ai::seed(&kwant.state).await;
+    assert_eq!(writes().await, Vec::<String>::new());
+    // The count does see a write
+    kwant.state.db.set_setting("seed_probe", "1").await.unwrap();
+    assert_eq!(writes().await, ["INSERT settings"]);
+}
+
+/// On a kwant run by its owner, an account they called "kwant AI" and switched off stays off, and
+/// so does the engine: at start and when a bot is asked something.
+#[tokio::test]
+async fn a_self_run_kwants_own_switches_stay_as_they_are() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), false, &url, Some(KEY)).await).await;
+    let ours = kwant.brought(ACCOUNT, &url, 50, false, false).await;
+    kwant.custom_api_off().await;
+    hosted_ai::seed(&kwant.state).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "custom").await;
+    kwant.turn(&quill, "hi").await;
+
+    let p = kwant.account(&ours).await;
+    assert_eq!((p.enabled, p.is_default, p.priority), (false, false, 50));
+    let endpoint = kwant.state.db.get_profile_endpoint(&ours).await.unwrap().expect("its server");
+    assert_eq!(endpoint.model.as_deref(), Some(OWN_MODEL));
+    assert!(!kwant.custom_api_on().await, "the engine was switched on");
+    assert!(gw.calls().is_empty(), "a turn ran on an account that is off");
 }
