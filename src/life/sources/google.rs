@@ -13,14 +13,21 @@
 //!   Composio gives no RFC 822 (`raw`), [`rebuild_rfc822`] writes a minimal one from the
 //!   payload, keeping every `Authentication-Results` in order or none at all (§5.3 rev 4).
 //! - A message that made a signal keeps its reply addresses (`life_mail_threads`, §5.7.4).
+//! - **Birthdays from Google contacts** (slice G1g): only while the Gmail source's `config.people`
+//!   is `true` (off by default), `GMAIL_GET_PEOPLE` runs once a day inside the Gmail sync
+//!   ([`people_of`]). Only a name and a birthday are kept. Google documents no birthdays for the
+//!   list this tool returns, and kwant hasn't seen a real answer yet: the switch isn't offered
+//!   in the app until one shows them.
 
 use super::mail::{self, BOOKING_DOMAINS};
-use super::{person_tz, LifeSourceRow, MAX_MAILS_PER_SYNC, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS};
+use super::{person_tz, LifeSourceRow, SyncCtx, MAX_MAILS_PER_SYNC, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS};
 use crate::db::life_mail_threads::{ReplyAddr, MAX_REPLY_ADDRS};
+use crate::db::life_people::ImportedPerson;
 use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::life::composio::{self as lc, Life, LifeCall, LifeComposioError};
 use crate::life::ics::Event;
+use crate::life::people::{self, MAX_IMPORT_PEOPLE, MAX_NAME_CHARS};
 use crate::life::reader::{ReadError, Started};
 use crate::life::sources::Kind;
 use crate::server::AppState;
@@ -31,6 +38,10 @@ use serde_json::{json, Map, Value};
 pub const CALENDAR_LIST: &str = "GOOGLECALENDAR_EVENTS_LIST";
 pub const GMAIL_LIST: &str = "GMAIL_FETCH_EMAILS";
 pub const GMAIL_MESSAGE: &str = "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID";
+pub const GMAIL_PEOPLE: &str = "GMAIL_GET_PEOPLE";
+/// Google contacts are read this often, and at most this many pages of them.
+pub const PEOPLE_EVERY_HOURS: i64 = 24;
+pub const PEOPLE_PAGES: usize = 2;
 /// Most events read in one calendar sync (one page).
 pub const MAX_EVENTS: usize = 250;
 /// Most message ids one Gmail list call returns.
@@ -75,9 +86,9 @@ impl GoogleFail {
     }
 }
 
-fn saved(e: DbError) -> GoogleFail {
+pub(super) fn saved(e: DbError) -> GoogleFail {
     match e {
-        DbError::Gone => GoogleFail::Gone,
+        e if crate::db::life::source_gone(&e) => GoogleFail::Gone,
         other => {
             tracing::warn!("life google: {other}");
             GoogleFail::Save
@@ -121,10 +132,24 @@ pub fn gmail_message_args(message_id: &str) -> Value {
     json!({"message_id": message_id, "format": "raw"})
 }
 
+/// `GMAIL_GET_PEOPLE` for names and birthdays only.
+pub fn gmail_people_args(page_token: Option<&str>) -> Value {
+    let mut args = json!({
+        "other_contacts": true,
+        "person_fields": "names,birthdays",
+        "sources": ["READ_SOURCE_TYPE_CONTACT", "READ_SOURCE_TYPE_PROFILE"],
+        "page_size": 1000,
+    });
+    if let Some(t) = page_token {
+        args["page_token"] = json!(t);
+    }
+    args
+}
+
 // ---- Answers ----
 
 /// The first array under one of `keys`, in `data` or in Composio's `response_data` wrapper.
-fn array_in<'a>(data: &'a Value, keys: &[&str]) -> &'a [Value] {
+pub(super) fn array_in<'a>(data: &'a Value, keys: &[&str]) -> &'a [Value] {
     for v in [data, &data["response_data"], &data["data"]] {
         for k in keys {
             if let Some(a) = v[*k].as_array() {
@@ -135,7 +160,7 @@ fn array_in<'a>(data: &'a Value, keys: &[&str]) -> &'a [Value] {
     &[]
 }
 
-fn str_in<'a>(data: &'a Value, keys: &[&str]) -> Option<&'a str> {
+pub(super) fn str_in<'a>(data: &'a Value, keys: &[&str]) -> Option<&'a str> {
     for v in [data, &data["response_data"], &data["data"]] {
         for k in keys {
             if let Some(s) = v[*k].as_str().filter(|s| !s.is_empty()) {
@@ -311,7 +336,7 @@ pub fn reply_addrs(raw: &[u8]) -> Vec<ReplyAddr> {
 
 // ---- Calendar events ----
 
-fn clean_text(s: &str, max: usize) -> String {
+pub(super) fn clean_text(s: &str, max: usize) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max).collect::<String>().trim().to_string()
 }
 
@@ -372,17 +397,17 @@ pub fn google_event(v: &Value, person_tz: &str, from: DateTime<Utc>, to: DateTim
 // ---- Sync ----
 
 /// A Composio source's `config` (§5.6). No secret: the key is in the vault or the env.
-fn config_of(row: &LifeSourceRow) -> Map<String, Value> {
+pub(super) fn config_of(row: &LifeSourceRow) -> Map<String, Value> {
     serde_json::from_str::<Value>(&row.config).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
 }
 
-struct Ctx {
-    key: lc::KeySource,
-    user: String,
-    cap: i64,
+pub(super) struct Ctx {
+    pub(super) key: lc::KeySource,
+    pub(super) user: String,
+    pub(super) cap: i64,
 }
 
-async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
+pub(super) async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
     let key = lc::key(state).await;
     if key.secret().is_none() {
         return Err(GoogleFail::NoKey);
@@ -391,13 +416,14 @@ async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
     Ok(Ctx { key, user: lc::life_user(&install, &row.space_id), cap: lc::reads_cap(&state.config) })
 }
 
-/// Keeps the read session Composio used in the source's `config`.
-async fn keep_session(state: &AppState, row: &LifeSourceRow, config: &mut Map<String, Value>, session: &str) -> Result<(), GoogleFail> {
+/// Keeps the read session Composio used in the source's `config`. Only that key is written: the
+/// person may change `pages` or `people` while a sync runs.
+pub(super) async fn keep_session(state: &AppState, row: &LifeSourceRow, config: &mut Map<String, Value>, session: &str) -> Result<(), GoogleFail> {
     if config.get("session_id").and_then(Value::as_str) == Some(session) {
         return Ok(());
     }
     config.insert("session_id".into(), json!(session));
-    state.db.life_source_set_config(&row.space_id, &row.id, &Value::Object(config.clone()).to_string()).await.map_err(saved)
+    state.db.life_source_config_put(&row.space_id, &row.id, "session_id", &json!(session)).await.map(|_| ()).map_err(saved)
 }
 
 /// One Google Calendar sync: one read, each Life event stored as an `ics` signal.
@@ -423,8 +449,85 @@ pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRo
     Ok(read)
 }
 
-/// One Gmail sync: the id list, then each id not read before through the mail gate.
-pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<GoogleRead, GoogleFail> {
+/// The contact list in a `GMAIL_GET_PEOPLE` answer: Composio's schema puts Google's answer (the
+/// people and the next page's token) under `other_contacts`.
+fn contacts_in(data: &Value) -> &Value {
+    [data, &data["response_data"], &data["data"]].into_iter().map(|v| &v["other_contacts"]).find(|v| v.is_object()).unwrap_or(data)
+}
+
+/// The next page's token in a `GMAIL_GET_PEOPLE` answer.
+fn contacts_page_token(data: &Value) -> Option<&str> {
+    str_in(contacts_in(data), &["nextPageToken", "next_page_token"]).filter(|t| t.len() <= 2048)
+}
+
+/// The people with a name and a birthday in a `GMAIL_GET_PEOPLE` answer. Nothing else in it is
+/// looked at: no address, phone or birth year.
+pub fn people_of(data: &Value) -> Vec<ImportedPerson> {
+    let mut out: Vec<ImportedPerson> = Vec::new();
+    for p in array_in(contacts_in(data), &["otherContacts", "connections", "people"]) {
+        let Some(origin_ref) = p["resourceName"].as_str().filter(|r| !r.is_empty() && r.len() <= 200 && !r.chars().any(char::is_control)) else { continue };
+        let name = p["names"].as_array().into_iter().flatten().find_map(|n| n["displayName"].as_str()).unwrap_or_default();
+        let Ok(name) = people::check_name(&clean_text(name, MAX_NAME_CHARS)) else { continue };
+        let birthday = p["birthdays"].as_array().into_iter().flatten().find_map(|b| {
+            let (month, day) = (b["date"]["month"].as_u64()?, b["date"]["day"].as_u64()?);
+            people::check_birthday(&format!("{month:02}-{day:02}")).ok()
+        });
+        let Some(birthday) = birthday else { continue };
+        if !out.iter().any(|o| o.origin_ref == origin_ref) {
+            out.push(ImportedPerson { name, birthday, origin_ref: origin_ref.to_string() });
+        }
+    }
+    out
+}
+
+/// Whether the Gmail source reads contacts, and hasn't for [`PEOPLE_EVERY_HOURS`].
+fn people_due(config: &Map<String, Value>, now: DateTime<Utc>) -> bool {
+    let last = config.get("people_synced_at").and_then(Value::as_str).and_then(|t| DateTime::parse_from_rfc3339(t).ok());
+    config.get("people") == Some(&Value::Bool(true)) && last.is_none_or(|t| now - t.with_timezone(&Utc) >= Duration::hours(PEOPLE_EVERY_HOURS))
+}
+
+/// Birthdays from the person's Google contacts into their People list (§3.3): at most
+/// [`PEOPLE_PAGES`] calls, then the `people` source turns them into signals.
+async fn read_people(state: &AppState, space: &SpaceId, row: &LifeSourceRow, life: &Life<'_>, session: Option<&str>, ctx: &SyncCtx) -> Result<(), GoogleFail> {
+    let mut found: Vec<ImportedPerson> = Vec::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..PEOPLE_PAGES {
+        if !ctx.claim_call() {
+            return Ok(());
+        }
+        let args = gmail_people_args(page_token.as_deref());
+        let ran = match lc::run(life, Kind::ComposioGmail, session, LifeCall { slug: GMAIL_PEOPLE, args }).await {
+            Ok(r) => r,
+            // Composio didn't take the call: not again before tomorrow (each try is billed)
+            Err(LifeComposioError::Error(_)) if found.is_empty() => break,
+            Err(e) => return Err(GoogleFail::Composio(e)),
+        };
+        found.extend(people_of(&ran.data));
+        page_token = contacts_page_token(&ran.data).map(str::to_string);
+        if page_token.is_none() || found.len() >= MAX_IMPORT_PEOPLE {
+            break;
+        }
+    }
+    found.truncate(MAX_IMPORT_PEOPLE);
+    let imported = state.db.life_people_import(space.as_str(), &row.id, &found).await.map_err(saved)?.0;
+    state.db.life_source_config_put(space.as_str(), &row.id, "people_synced_at", &json!(life.now.to_rfc3339())).await.map_err(saved)?;
+    // Turned off while this ran: what it just wrote goes too
+    let now_row = state.db.life_source(space.as_str(), &row.id).await.map_err(saved)?.ok_or(GoogleFail::Gone)?;
+    if config_of(&now_row).get("people") != Some(&Value::Bool(true)) {
+        state.db.life_people_drop_contacts(space.as_str(), &row.id).await.map_err(saved)?;
+        return Ok(());
+    }
+    if imported > 0 {
+        let list = people::ensure_source(state, space).await.map_err(saved)?;
+        let (_, etag) = people::sync_people(state, space, &list).await.map_err(saved)?;
+        state.db.life_source_synced(&list.id, etag.as_deref(), "ok", None, crate::clock::now()).await.map_err(saved)?;
+    }
+    Ok(())
+}
+
+/// One Gmail sync: the id list, then each id not read before through the mail gate, then (once a
+/// day, only when the person turned it on) birthdays from their Google contacts.
+pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow, sync: &SyncCtx) -> Result<GoogleRead, GoogleFail> {
     let c = ctx(state, row).await?;
     let mut config = config_of(row);
     let now = crate::clock::now();
@@ -468,6 +571,14 @@ pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) 
             Some(e) => read.waiting = Some(e),
         }
     }
+    if people_due(&config, now) {
+        match read_people(state, space, row, &life, session.as_deref(), sync).await {
+            Err(GoogleFail::Gone) => return Err(GoogleFail::Gone),
+            // The mail was read: contacts that couldn't be don't turn the source red
+            Err(e) => tracing::warn!("life google: contacts: {}", e.status()),
+            Ok(()) => {}
+        }
+    }
     Ok(read)
 }
 
@@ -493,5 +604,19 @@ mod tests {
         let q = gmail_query();
         assert!(q.starts_with("newer_than:14d (from:(booking.com OR "), "{q}");
         assert!(q.ends_with(") OR category:travel)"), "{q}");
+    }
+
+    /// #2653 QA F1: Composio's schema puts the list and its page token under `other_contacts`;
+    /// read one level up, contacts were billed and nobody was imported.
+    #[test]
+    fn contacts_are_read_where_composio_puts_them() {
+        let list = json!({"otherContacts": [{"resourceName": "otherContacts/c1", "names": [{"displayName": "Mara Zeleni"}], "birthdays": [{"date": {"month": 3, "day": 9}}]}], "nextPageToken": "page-2"});
+        let wrapped = json!({"display_url": "", "people_data": {}, "other_contacts": list.clone()});
+        for data in [wrapped.clone(), json!({"response_data": wrapped}), list] {
+            let names: Vec<String> = people_of(&data).into_iter().map(|p| p.name).collect();
+            assert_eq!(names, vec!["Mara Zeleni".to_string()], "{data}");
+            assert_eq!(contacts_page_token(&data), Some("page-2"), "{data}");
+        }
+        assert!(people_of(&json!({"people_data": {}, "other_contacts": {}})).is_empty());
     }
 }

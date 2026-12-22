@@ -397,10 +397,13 @@ async fn composio_kinds_sync_every_4h() {
         async move { db.life_sources_due(at, 50).await.unwrap().into_iter().map(|r| r.id).collect::<BTreeSet<String>>() }
     };
     let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
-    // Links and mailboxes stay on 30 minutes; Gmail and Calendar wait 4 h; Notion isn't read yet
-    assert_eq!(due(now).await, ids(&["gmail_5h", "cal_never", "ics_1h", "mailbox_never"]));
-    assert_eq!(due(now + Duration::minutes(61)).await, ids(&["gmail_5h", "cal_3h", "cal_never", "ics_1h", "mailbox_never"]));
-    assert_eq!(due(now + Duration::hours(3) + Duration::minutes(1)).await, ids(&["gmail_1h", "gmail_5h", "cal_3h", "cal_never", "ics_1h", "mailbox_never"]));
+    // Links and mailboxes stay on 30 minutes; Gmail and Calendar wait 4 h; Notion was never read
+    assert_eq!(due(now).await, ids(&["gmail_5h", "cal_never", "ics_1h", "mailbox_never", "notion_never"]));
+    assert_eq!(due(now + Duration::minutes(61)).await, ids(&["gmail_5h", "cal_3h", "cal_never", "ics_1h", "mailbox_never", "notion_never"]));
+    assert_eq!(
+        due(now + Duration::hours(3) + Duration::minutes(1)).await,
+        ids(&["gmail_1h", "gmail_5h", "cal_3h", "cal_never", "ics_1h", "mailbox_never", "notion_never"])
+    );
     // Never synced comes first
     let first = k.state.db.life_sources_due(now, 50).await.unwrap();
     assert!(first[0].last_sync_at.is_none(), "{:?}", first[0]);

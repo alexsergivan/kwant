@@ -270,6 +270,16 @@ impl Database {
         Ok((imported, skipped))
     }
 
+    /// Removes the contacts `source_id` brought: what turning its contacts off does. How many went.
+    pub async fn life_people_drop_contacts(&self, space: &str, source_id: &str) -> Result<u64, DbError> {
+        Ok(sqlx::query("DELETE FROM life_people WHERE space_id = ? AND origin_source_id = ? AND origin = 'contacts'")
+            .bind(space)
+            .bind(source_id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
     /// The live Moments (not gone, never or done; starting on or after `from`) whose every
     /// signal is one of `source_id`'s with a strong key not in `live`: what a people sync
     /// withdraws. Their ids, oldest first.

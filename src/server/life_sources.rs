@@ -11,6 +11,10 @@
 //!   Gmail or Calendar source, then the row; the signals stay until Forget, or go now with
 //!   `forget=true` ("Disconnect and forget what I learned", onboarding spec §5.6). 204, or 200
 //!   `{composio_left: ["gmail"], message}` when Composio couldn't be asked to remove the sign-in.
+//! - `PATCH /api/life/sources/:id {pages?, people?}`: the Notion pages Life reads (1 to 10), or
+//!   whether Gmail also brings birthdays from Google contacts (off removes the ones it brought).
+//! - `GET /api/life/notion/pages?source=&q=`: `{pages: [{id, title}]}` for a `notion_token`
+//!   source's picker, at most 50. The titles are only answered, never stored.
 //! - `POST /api/life/sources/:id/sync`: syncs now, `{status, signals, events, error}`.
 //! - `PUT /api/life/sources/:id/bots` `{on[, done]}`: "My bots may use it too" (onboarding spec
 //!   §7, [`crate::life::grant`]), on the bots' own Composio only. `{on, url, created_by_life,
@@ -29,7 +33,7 @@ use crate::life::sources::{self, Kind, NewSource, SourceError, TellError};
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -37,9 +41,10 @@ use serde_json::json;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/life/sources", post(add).get(list))
-        .route("/api/life/sources/:id", delete(remove))
+        .route("/api/life/sources/:id", delete(remove).patch(change))
         .route("/api/life/sources/:id/sync", post(sync_now))
         .route("/api/life/sources/:id/bots", put(bots))
+        .route("/api/life/notion/pages", get(notion_pages))
         .route("/api/life/tell", post(tell))
 }
 
@@ -50,11 +55,11 @@ fn err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
 fn source_err(e: SourceError) -> Response {
     let status = match e {
         SourceError::BadKind | SourceError::BadConfig(_) => StatusCode::BAD_REQUEST,
-        SourceError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        SourceError::Refused(_) | SourceError::NotionToken => StatusCode::UNPROCESSABLE_ENTITY,
         SourceError::TooMany | SourceError::AlreadyAdded | SourceError::NotConnected | SourceError::NeedsKey(_) | SourceError::Sending => {
             StatusCode::CONFLICT
         }
-        SourceError::Composio => StatusCode::BAD_GATEWAY,
+        SourceError::Composio | SourceError::Notion => StatusCode::BAD_GATEWAY,
         SourceError::VaultLocked => StatusCode::LOCKED,
         SourceError::NotFound => StatusCode::NOT_FOUND,
         SourceError::Vault | SourceError::Db => StatusCode::INTERNAL_SERVER_ERROR,
@@ -144,6 +149,43 @@ async fn remove(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(id)
             Some(message) => Json(json!({"composio_left": removed.composio_left, "message": message})).into_response(),
         },
         Err(e) => source_err(e),
+    }
+}
+
+async fn change(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(id): Path<String>, Json(body): Json<sources::Change>) -> Response {
+    let space = match space_of(&state, None, raw.as_deref()).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match sources::change(&state, &space, &id, body).await {
+        Ok(row) => Json(json!(row)).into_response(),
+        Err(e) => source_err(e),
+    }
+}
+
+/// A named query parameter, decoded; empty when it isn't there.
+pub(super) fn query_param(query: Option<&str>, name: &str) -> String {
+    url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned()).unwrap_or_default()
+}
+
+async fn notion_pages(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Response {
+    let space = match space_of(&state, None, raw.as_deref()).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let row = match state.db.life_source(space.as_str(), &query_param(raw.as_deref(), "source")).await {
+        Ok(Some(r)) if r.kind == "notion_token" => r,
+        Ok(_) => return source_err(SourceError::NotFound),
+        Err(e) => return source_err(e.into()),
+    };
+    let token = match sources::secret_of(&state, &row.id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return source_err(SourceError::NotionToken),
+        Err(e) => return source_err(e),
+    };
+    match sources::notion::search_token(&state.notion_api, &token, &query_param(raw.as_deref(), "q")).await {
+        Ok(pages) => Json(json!({"pages": pages})).into_response(),
+        Err(e) => source_err(sources::notion_err(e)),
     }
 }
 

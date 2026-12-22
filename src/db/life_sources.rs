@@ -46,6 +46,8 @@ pub struct LifeSourceRow {
 pub const LINK_SYNC_EVERY_MINUTES: i64 = 30;
 /// Gmail and Google Calendar through Composio sync this often (every read is billed, §5.8).
 pub const COMPOSIO_SYNC_EVERY_HOURS: i64 = 4;
+/// The picked Notion pages are read this often, through Composio or with a token (§5.8).
+pub const NOTION_SYNC_EVERY_HOURS: i64 = 24;
 
 /// What "Disconnect and forget" removed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -128,12 +130,14 @@ impl Database {
             .await?)
     }
 
-    /// Deletes the row, its read-mail marks and its bots grant (G1i). Its signals stay until the
-    /// Moments they made end (or Forget my Life data).
+    /// Deletes the row, its read-mail marks, its bots grant (G1i) and the contacts it brought
+    /// (onboarding spec §8.3). Its signals stay until the Moments they made end (or Forget my
+    /// Life data).
     pub async fn life_source_delete(&self, space: &str, id: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM life_mail_seen WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM life_composio_grants WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM life_people WHERE space_id = ? AND origin_source_id = ? AND origin = 'contacts'").bind(space).bind(id).execute(&mut *tx).await?;
         let n = sqlx::query("DELETE FROM life_sources WHERE space_id = ? AND id = ?").bind(space).bind(id).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
         Ok(n > 0)
@@ -154,27 +158,41 @@ impl Database {
     /// Enabled sources of spaces with Life on that kwant fetches and that are due at `now`, oldest
     /// first: links, mailboxes and letters [`LINK_SYNC_EVERY_MINUTES`] after their last sync,
     /// Gmail and Google Calendar (Composio, every read billed) [`COMPOSIO_SYNC_EVERY_HOURS`]
-    /// after theirs (onboarding spec §5.8). Never synced is always due.
+    /// after theirs, Notion [`NOTION_SYNC_EVERY_HOURS`] after its last (onboarding spec §5.8).
+    /// Never synced is always due.
     pub async fn life_sources_due(&self, now: DateTime<Utc>, limit: i64) -> Result<Vec<LifeSourceRow>, DbError> {
         Ok(sqlx::query_as::<_, LifeSourceRow>(
             "SELECT s.id, s.space_id, s.kind, s.label, s.config, s.enabled, s.etag, s.last_sync_at, s.last_status, s.last_error, s.created_at \
              FROM life_sources s JOIN life_spaces l ON l.space_id = s.space_id AND l.on_ = 1 \
              WHERE s.enabled = 1 \
                AND ((s.kind IN ('ics', 'vcard', 'mailbox', 'letters', 'people') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?1)) \
-                 OR (s.kind IN ('composio_gmail', 'composio_calendar') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?2))) \
-             ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?3",
+                 OR (s.kind IN ('composio_gmail', 'composio_calendar') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?2)) \
+                 OR (s.kind IN ('composio_notion', 'notion_token') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?3))) \
+             ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?4",
         )
         .bind(now - chrono::Duration::minutes(LINK_SYNC_EVERY_MINUTES))
         .bind(now - chrono::Duration::hours(COMPOSIO_SYNC_EVERY_HOURS))
+        .bind(now - chrono::Duration::hours(NOTION_SYNC_EVERY_HOURS))
         .bind(limit)
         .fetch_all(&self.pool)
         .await?)
     }
 
-    /// A source's `config` (never a secret: a Composio source keeps its read session id here).
-    pub async fn life_source_set_config(&self, space: &str, id: &str, config: &str) -> Result<(), DbError> {
-        sqlx::query("UPDATE life_sources SET config = ? WHERE space_id = ? AND id = ?").bind(config).bind(space).bind(id).execute(&self.pool).await?;
-        Ok(())
+    /// Writes one key of a source's `config` (never a secret: a Composio source keeps its read
+    /// session id here) and leaves the others as they are now, so a sync and
+    /// the person can't overwrite each other. False: the source is gone.
+    pub async fn life_source_config_put(&self, space: &str, id: &str, key: &'static str, value: &serde_json::Value) -> Result<bool, DbError> {
+        let n = sqlx::query(
+            "UPDATE life_sources SET config = json_set(CASE WHEN json_valid(config) THEN config ELSE '{}' END, '$.' || ?, json(?)) WHERE space_id = ? AND id = ?",
+        )
+        .bind(key)
+        .bind(value.to_string())
+        .bind(space)
+        .bind(id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
     }
 
     /// "Disconnect and forget what I learned" (onboarding spec §5.6): in one transaction, the

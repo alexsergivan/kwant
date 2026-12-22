@@ -32,8 +32,8 @@ pub struct Fake {
     pub connected: BTreeSet<(String, String)>,
     /// session id → user
     pub sessions: HashMap<String, String>,
-    /// What a session execute answers as `data` (G1f): keyed `SLUG:<message_id>` for one Gmail
-    /// message, else `SLUG`. A slug with no answer gets `{"slug": SLUG}` (G1e's tests).
+    /// What a session execute answers as `data` (G1f): keyed `SLUG:<id>` for one Gmail message,
+    /// Notion page or further page of a list (G1g), else `SLUG`. A slug with no answer gets `{"slug": SLUG}` (G1e's tests).
     pub answers: HashMap<String, Value>,
     /// What a direct execute (a send, G1m) answers for a slug: its HTTP status and body. A slug
     /// with none gets 200 `{"data": {"id": "sent-1"}, "successful": true}`.
@@ -131,8 +131,9 @@ async fn execute(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>, 
         return (StatusCode::NOT_FOUND, Json(json!({"error": {"message": "session not found"}})));
     }
     let slug = body["tool_slug"].as_str().unwrap_or_default();
-    let answer = body["arguments"]["message_id"]
-        .as_str()
+    let answer = ["message_id", "page_id", "block_id", "page_token"]
+        .iter()
+        .find_map(|id| body["arguments"][*id].as_str())
         .and_then(|m| fake.answers.get(&format!("{slug}:{m}")))
         .or_else(|| fake.answers.get(slug))
         .cloned();
