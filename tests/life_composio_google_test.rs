@@ -226,8 +226,17 @@ async fn gmail_goes_through_the_mail_gate() {
         count(&k, "SELECT COUNT(*) FROM life_facts WHERE uncertain = 1 AND signal_id IN (SELECT id FROM life_signals WHERE source_id = ?)", GMAIL).await,
         0
     );
-    // The newsletter and the personal mail made nothing, and every message is marked read
+    // The card says which flight and where to, not "1234"
     let p = pool(&k).await;
+    let title: String = sqlx::query_scalar(
+        "SELECT m.title FROM life_moments m JOIN life_signals s ON s.moment_id = m.id WHERE s.source_id = ? AND s.kind = 'flight'",
+    )
+    .bind(GMAIL)
+    .fetch_one(&p)
+    .await
+    .unwrap();
+    assert_eq!(title, "TP 1234 to Berlin Brandenburg");
+    // The newsletter and the personal mail made nothing, and every message is marked read
     let seen: Vec<(String,)> =
         sqlx::query_as("SELECT ref FROM life_mail_seen WHERE source_id = ? AND ref LIKE 'gmail:%' ORDER BY ref").bind(GMAIL).fetch_all(&p).await.unwrap();
     p.close().await;

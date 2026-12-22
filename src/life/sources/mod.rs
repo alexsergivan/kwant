@@ -286,8 +286,8 @@ pub(crate) fn hint_of(fields: &BTreeMap<String, SignalField>, kind: SignalKind, 
     };
     let ends_at = mail::first(fields, mail::END_KEYS).and_then(|f| when(&f.value)).filter(|e| *e >= starts_at);
     let subject = mail::first(fields, mail::PLACE_KEYS).map(|f| clip(&f.value, 120));
-    let title = mail::first(fields, mail::TITLE_KEYS)
-        .map(|f| clip(&f.value, 120))
+    let title = mail::title_of(fields, kind)
+        .map(|t| clip(&t, 120))
         .or_else(|| subject.clone())
         .unwrap_or_else(|| kind.as_str().replace('_', " "));
     Some(MomentHint { title, starts_at, ends_at, tz: tz.to_string(), subject, kind: None })

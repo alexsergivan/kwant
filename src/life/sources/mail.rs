@@ -121,7 +121,64 @@ pub(super) const PLACE_KEYS: &[&str] = &[
     "reservationFor.location.address.addressLocality", "reservationFor.location.name", "reservationFor.name",
     "to", "place", "address", "person",
 ];
-pub(super) const TITLE_KEYS: &[&str] = &["reservationFor.name", "title", "reservationFor.flightNumber", "reservationFor.trainNumber"];
+const NAME_KEYS: &[&str] = &["reservationFor.name", "title"];
+const NUMBER_KEYS: &[&str] =
+    &["reservationFor.flightNumber", "reservationFor.trainName", "reservationFor.trainNumber", "reservationFor.busName", "reservationFor.busNumber"];
+const CARRIER_KEYS: &[&str] = &["reservationFor.airline.name", "reservationFor.provider.name", "carrier"];
+const TO_KEYS: &[&str] = &[
+    "reservationFor.arrivalAirport.address.addressLocality", "reservationFor.arrivalAirport.name", "reservationFor.arrivalAirport.iataCode",
+    "reservationFor.arrivalStation.name", "reservationFor.arrivalBusStop.name", "to",
+];
+const FROM_KEYS: &[&str] = &[
+    "reservationFor.departureAirport.address.addressLocality", "reservationFor.departureAirport.name", "reservationFor.departureAirport.iataCode",
+    "reservationFor.departureStation.name", "reservationFor.departureBusStop.name", "from",
+];
+
+/// What the card is called: the booking's own name, else a journey by its number and where it
+/// goes ("TP 1234 to Berlin"). A journey is never called by a bare number. `None` when the
+/// fields name nothing.
+pub(super) fn title_of(fields: &BTreeMap<String, SignalField>, kind: SignalKind) -> Option<String> {
+    let name = first(fields, NAME_KEYS).map(|f| f.value.trim());
+    // An event or a hotel may well be called "1984"; a flight, train or bus may not
+    let journey = matches!(kind, SignalKind::Flight | SignalKind::Cancel);
+    match name {
+        Some(n) if !journey || has_letter(n) => Some(n.to_string()),
+        _ if journey => journey_title(fields, name),
+        _ => None,
+    }
+}
+
+fn has_letter(s: &str) -> bool {
+    s.chars().any(char::is_alphabetic)
+}
+
+/// A flight, train or bus from the parts that are there; `number` is a name that was only a number.
+fn journey_title(fields: &BTreeMap<String, SignalField>, number: Option<&str>) -> Option<String> {
+    let value = |keys: &[&str]| first(fields, keys).map(|f| f.value.trim());
+    let has = |parts: &[&str]| fields.keys().filter_map(|k| k.strip_prefix("reservationFor.")).any(|k| parts.iter().any(|p| k.starts_with(*p)));
+    let what = if has(&["train", "arrivalStation", "departureStation"]) {
+        "Train"
+    } else if has(&["bus", "arrivalBusStop", "departureBusStop"]) {
+        "Bus"
+    } else if has(&["flightNumber", "airline", "arrivalAirport", "departureAirport"]) || !has(&[""]) {
+        "Flight"
+    } else {
+        return None; // a rental car
+    };
+    let (code, carrier) = (value(&["reservationFor.airline.iataCode"]), value(CARRIER_KEYS));
+    let number = value(NUMBER_KEYS).or(number);
+    let lead = match number {
+        Some(n) if has_letter(n) => n.to_string(), // "TP1234", "ICE 599"
+        Some(n) => format!("{} {n}", code.or(carrier).unwrap_or(what)),
+        None => carrier.or(code).unwrap_or(what).to_string(),
+    };
+    match (value(TO_KEYS), value(FROM_KEYS)) {
+        (Some(to), _) => Some(format!("{lead} to {to}")),
+        (None, Some(from)) => Some(format!("{lead} from {from}")),
+        (None, None) if lead == what => None,
+        (None, None) => Some(lead),
+    }
+}
 
 /// One reservation as a signal. `None` when it has no date (a cancel still counts: it finds its
 /// Moment by the booking number).
@@ -275,5 +332,59 @@ mod tests {
         assert_eq!(from_address("TAP Air Portugal <NoReply@FlyTap.com>").as_deref(), Some("noreply@flytap.com"));
         assert_eq!(from_address("a@x.com, b@y.com"), None);
         assert_eq!(from_address(""), None);
+    }
+
+    /// The title of a booking with these fields.
+    fn title(kind: SignalKind, fields: &[(&str, &str)]) -> Option<String> {
+        let fields: BTreeMap<String, SignalField> = fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), SignalField { value: v.to_string(), quote: format!("{k}: {v}"), uncertain: false }))
+            .collect();
+        title_of(&fields, kind)
+    }
+
+    #[test]
+    fn a_flight_is_never_called_by_a_bare_number() {
+        const NUMBER: (&str, &str) = ("reservationFor.flightNumber", "1234");
+        const CODE: (&str, &str) = ("reservationFor.airline.iataCode", "TP");
+        const AIRLINE: (&str, &str) = ("reservationFor.airline.name", "TAP Air Portugal");
+        const TO: (&str, &str) = ("reservationFor.arrivalAirport.name", "Berlin Brandenburg");
+        const CITY: (&str, &str) = ("reservationFor.arrivalAirport.address.addressLocality", "Berlin");
+        const FROM: (&str, &str) = ("reservationFor.departureAirport.iataCode", "LIS");
+        for (fields, want) in [
+            (vec![NUMBER, CODE, AIRLINE, FROM, TO, CITY], "TP 1234 to Berlin"),
+            (vec![NUMBER, CODE, AIRLINE, FROM, TO], "TP 1234 to Berlin Brandenburg"),
+            // A part is missing: what is there, never "1234"
+            (vec![NUMBER, AIRLINE, CITY], "TAP Air Portugal 1234 to Berlin"),
+            (vec![NUMBER, CITY], "Flight 1234 to Berlin"),
+            (vec![NUMBER, CODE, FROM], "TP 1234 from LIS"),
+            (vec![NUMBER, CODE], "TP 1234"),
+            (vec![NUMBER], "Flight 1234"),
+            (vec![AIRLINE, CODE, CITY], "TAP Air Portugal to Berlin"),
+            (vec![CITY], "Flight to Berlin"),
+            // The number already has its airline, or the booking's name is only the number
+            (vec![("reservationFor.flightNumber", "TP1234"), CODE, CITY], "TP1234 to Berlin"),
+            (vec![("reservationFor.name", "1234"), CODE, CITY], "TP 1234 to Berlin"),
+            (vec![("title", "1234"), ("carrier", "TAP"), ("to", "Berlin")], "TAP 1234 to Berlin"),
+        ] {
+            assert_eq!(title(SignalKind::Flight, &fields).as_deref(), Some(want), "{fields:?}");
+        }
+    }
+
+    #[test]
+    fn trains_buses_and_named_bookings_keep_a_title_that_says_what_they_are() {
+        for (kind, fields, want) in [
+            (SignalKind::Flight, vec![("reservationFor.trainNumber", "599"), ("reservationFor.arrivalStation.name", "Berlin Hbf")], Some("Train 599 to Berlin Hbf")),
+            (SignalKind::Flight, vec![("reservationFor.trainNumber", "ICE 599")], Some("ICE 599")),
+            (SignalKind::Flight, vec![("reservationFor.busNumber", "042"), ("reservationFor.arrivalBusStop.name", "ZOB")], Some("Bus 042 to ZOB")),
+            // The booking's own name wins; an event may be called by a number
+            (SignalKind::Flight, vec![("title", "Flight home"), ("to", "Lisbon")], Some("Flight home")),
+            (SignalKind::Event, vec![("reservationFor.name", "1984")], Some("1984")),
+            // Nothing to say, or a rental car without a name: the caller falls back to the place
+            (SignalKind::Flight, vec![("depart_at", "2027-01-10")], None),
+            (SignalKind::Flight, vec![("reservationFor.model", "208")], None),
+        ] {
+            assert_eq!(title(kind, &fields).as_deref(), want, "{fields:?}");
+        }
     }
 }
