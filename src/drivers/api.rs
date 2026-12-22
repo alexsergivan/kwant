@@ -248,9 +248,13 @@ impl Asked {
     fn give_way(&mut self, body: &mut Value, why: &ApiError) -> bool {
         let says = why.message.to_lowercase();
         let about = |words: &[&str]| matches!(why.status, Some(400 | 422)) && words.iter().any(|w| says.contains(w));
-        // Not every server says which field it refused, and a simple one fails with a 500: any of these
-        // may be about the counts, and a server that answered before kwant asked for them still has to
-        let maybe_counts = body.get("stream_options").is_some() && matches!(why.status, Some(400 | 422 | 500 | 501));
+        // Not every server says which field it refused, and a simple one fails with a 500 or hangs up: any
+        // of these may be about the counts, and a server that answered before kwant asked for them still has to
+        let refused = match why.status {
+            Some(status) => matches!(status, 400 | 422 | 500 | 501 | 502),
+            None => why.message != TIMED_OUT,
+        };
+        let maybe_counts = refused && body.get("stream_options").is_some();
         if maybe_counts && ["stream_options", "include_usage"].iter().any(|w| says.contains(w)) {
             self.drop_counts(body);
         } else if self.effort.is_some() && about(&["effort", "reasoning", "output_config"]) {
@@ -276,6 +280,9 @@ impl Asked {
         }
     }
 }
+
+/// What an [`ApiError`] says when no answer came in time.
+const TIMED_OUT: &str = "request timed out";
 
 /// A request that failed isn't sent again once the turn has waited this long for it.
 const RETRY_FOR: Duration = Duration::from_secs(900);
@@ -1559,12 +1566,14 @@ const NO_CONTENT: &str = "No response content";
 /// Reads a streamed reply (server-sent events, OpenAI or Anthropic shaped), sending each piece
 /// of text as it arrives. A server that answers with one JSON body instead is read whole. Returns
 /// the full text and token counts; a stream cut off midway keeps what arrived, with a note. A
-/// reply with no text is [`NO_CONTENT`], and isn't sent.
+/// reply with no text is [`NO_CONTENT`], and isn't sent. With `may_ask_again`, a stream that failed
+/// before any text or thinking was sent is `None`, with nothing sent about it.
 async fn stream_reply(
     mut resp: reqwest::Response,
     anthropic: bool,
+    may_ask_again: bool,
     event_tx: &mpsc::Sender<RuntimeEvent>,
-) -> (String, Option<Usage>) {
+) -> Option<(String, Option<Usage>)> {
     let is_sse = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -1578,11 +1587,13 @@ async fn stream_reply(
             let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
         }
         let Some(text) = reply_text(&reply) else {
-            return (NO_CONTENT.into(), Usage::parse(&reply["usage"]));
+            return Some((NO_CONTENT.into(), Usage::parse(&reply["usage"])));
         };
         let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
-        return (text, Usage::parse(&reply["usage"]));
+        return Some((text, Usage::parse(&reply["usage"])));
     }
+    // Until something is shown or the wait ran out: a server that hung for that long isn't asked twice
+    let mut may_ask_again = may_ask_again;
     let mut text = String::new();
     let mut usage: Option<Usage> = None;
     let mut pending: Vec<u8> = Vec::new();
@@ -1591,7 +1602,8 @@ async fn stream_reply(
         let chunk = match resp.chunk().await {
             Ok(Some(c)) => c,
             Ok(None) => break,
-            Err(_) => {
+            Err(e) => {
+                may_ask_again &= !e.is_timeout();
                 failure = Some("the stream was cut off".into());
                 break;
             }
@@ -1614,6 +1626,7 @@ async fn stream_reply(
                 break 'read;
             }
             if let Some(thinking) = stream_reasoning(&event, anthropic).filter(|t| !t.is_empty()) {
+                may_ask_again = false;
                 let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking.to_string())).await;
             }
             let piece = if anthropic {
@@ -1642,6 +1655,10 @@ async fn stream_reply(
         }
     }
     if let Some(why) = failure {
+        if may_ask_again && text.is_empty() {
+            tracing::info!(error = %why, "a streamed reply failed before anything was shown");
+            return None;
+        }
         let note = format!("{}⚠️ The reply stopped early: {why}", if text.is_empty() { "" } else { "\n\n" });
         text.push_str(&note);
         let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
@@ -1653,7 +1670,7 @@ async fn stream_reply(
     if let Some(u) = usage.as_mut() {
         u.cost = u.cost.or(header_cost);
     }
-    (text, usage.filter(|u| u.tokens() > 0))
+    Some((text, usage.filter(|u| u.tokens() > 0)))
 }
 
 struct ChatRequest<'a> {
@@ -1937,7 +1954,7 @@ impl ApiDriver {
         let req = self.chat_request(request.url, request.api_key, body);
         let resp = req.send().await.map_err(|e| {
             let (message, unreachable) = match (&self.custom_base, e.is_timeout()) {
-                (_, true) => ("request timed out".into(), None),
+                (_, true) => (TIMED_OUT.into(), None),
                 (Some(base), false) => (super::custom::not_answering(base), None),
                 (None, false) => {
                     let provider = provider_name(request.url);
@@ -1987,6 +2004,21 @@ impl ApiDriver {
         body: &Value,
     ) -> Result<Value, ApiError> {
         self.with_retry(|| self.post_chat(request, body)).await
+    }
+
+    /// Sends a streamed call, again with less while the provider refuses part of it ([`Asked::give_way`]).
+    async fn send_giving_way(
+        &self,
+        request: &ChatRequest<'_>,
+        body: &mut Value,
+        asked: &mut Asked,
+    ) -> Result<reqwest::Response, ApiError> {
+        loop {
+            match self.with_retry(|| self.send_chat(request, body)).await {
+                Err(e) if asked.give_way(body, &e) => {}
+                sent => return sent,
+            }
+        }
     }
 
     async fn with_retry<T, F, Fut>(&self, call: F) -> Result<T, ApiError>
@@ -2119,10 +2151,7 @@ impl ApiDriver {
                 return Ok((TOO_LONG_TO_SEND.into(), 0, false));
             }
             let mut body = stream_body(request, &messages, &asked);
-            let mut sent = self.with_retry(|| self.send_chat(request, &body)).await;
-            while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
-                sent = self.with_retry(|| self.send_chat(request, &body)).await;
-            }
+            let mut sent = self.send_giving_way(request, &mut body, &mut asked).await;
             // Too long for the gateway after all: compacted once, sent once more
             if request.hosted && sent.as_ref().is_err_and(too_long) {
                 compacted = true;
@@ -2132,8 +2161,16 @@ impl ApiDriver {
                 body = stream_body(request, &messages, &asked);
                 sent = self.with_retry(|| self.send_chat(request, &body)).await;
             }
-            let resp = sent?;
-            let (text, usage) = stream_reply(resp, is_anthropic(request.url), event_tx).await;
+            let anthropic = is_anthropic(request.url);
+            let may_ask_again = body.get("stream_options").is_some();
+            let mut reply = stream_reply(sent?, anthropic, may_ask_again, event_tx).await;
+            if reply.is_none() {
+                // A server may say 200 first and only then trip over the ask for counts: once more without it
+                asked.drop_counts(&mut body);
+                let resp = self.send_giving_way(request, &mut body, &mut asked).await?;
+                reply = stream_reply(resp, anthropic, false, event_tx).await;
+            }
+            let (text, usage) = reply.unwrap_or_else(|| (NO_CONTENT.into(), None));
             if let Some(u) = usage {
                 u.log(request.model);
             }
@@ -3417,7 +3454,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let resp = reqwest::Client::new().post(&url).send().await.unwrap();
         let (tx, _rx) = mpsc::channel(8);
-        let (text, usage) = stream_reply(resp, true, &tx).await;
+        let (text, usage) = stream_reply(resp, true, false, &tx).await.unwrap();
         assert_eq!(text, "Hi");
         let u = usage.unwrap();
         assert_eq!((u.input, u.cache_read, u.output, u.tokens()), (3, 2000, 5, 2008));
@@ -3591,7 +3628,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let resp = reqwest::Client::new().post(&url).send().await.unwrap();
         let (tx, mut rx) = mpsc::channel(32);
-        let (text, _) = stream_reply(resp, anthropic, &tx).await;
+        let (text, _) = stream_reply(resp, anthropic, false, &tx).await.unwrap();
         drop(tx);
         let mut events = Vec::new();
         while let Some(e) = rx.recv().await {

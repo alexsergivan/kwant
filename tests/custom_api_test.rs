@@ -859,6 +859,126 @@ async fn a_server_that_refuses_every_call_says_why_and_is_not_asked_forever() {
     assert!(bodies.len() <= 2, "{} calls", bodies.len());
 }
 
+/// A 200 whose stream sends `events` and then breaks off, as when the server fails while writing.
+fn cut_after(events: Vec<String>) -> Response {
+    let sent: String = events.into_iter().map(|e| format!("{e}\n\n")).collect();
+    let start = futures::stream::iter([Ok::<_, std::io::Error>(format!(": hello\n\n{sent}"))]);
+    let cut = futures::stream::once(async {
+        // Time for the 200 and the events to go out first
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Err(std::io::Error::other("the server failed"))
+    });
+    ([("content-type", "text/event-stream")], Body::from_stream(futures::StreamExt::chain(start, cut))).into_response()
+}
+
+/// A 200 whose stream says only that it failed.
+fn error_event(why: &str) -> Response {
+    sse(vec![format!("data: {}", json!({"error": {"message": why}}))])
+}
+
+/// Which calls asked for the counts, in order.
+fn asked(bodies: &[Value]) -> Vec<bool> {
+    bodies.iter().map(asks_for_counts).collect()
+}
+
+const CUT_OFF: &str = "⚠️ The reply stopped early: the stream was cut off";
+
+#[tokio::test]
+async fn a_stream_cut_over_the_counts_before_any_text_is_asked_for_again() {
+    let (text, bodies, rows) = picky_turn(|body| match body.get("stream_options") {
+        Some(_) => cut_after(vec![]),
+        None => hello(None),
+    })
+    .await;
+    assert_eq!(text, "Hello there");
+    assert_eq!(asked(&bodies), [true, false]);
+    assert_eq!(recorded(&rows), (false, 0, 0));
+}
+
+#[tokio::test]
+async fn an_error_event_over_the_counts_before_any_text_is_asked_for_again() {
+    let (text, bodies, rows) = picky_turn(|body| match body.get("stream_options") {
+        Some(_) => error_event("unexpected keyword argument 'stream_options'"),
+        None => hello(None),
+    })
+    .await;
+    assert_eq!(text, "Hello there");
+    assert_eq!(asked(&bodies), [true, false]);
+    assert_eq!(recorded(&rows), (false, 0, 0));
+}
+
+#[tokio::test]
+async fn a_stream_cut_on_both_tries_says_so_once() {
+    let (text, bodies, _) = picky_turn(|_| cut_after(vec![])).await;
+    assert_eq!(text, CUT_OFF);
+    assert_eq!(asked(&bodies), [true, false]);
+}
+
+#[tokio::test]
+async fn an_error_event_on_both_tries_shows_the_second_error() {
+    let (text, bodies, _) = picky_turn(|body| match body.get("stream_options") {
+        Some(_) => error_event("unexpected keyword argument 'stream_options'"),
+        None => error_event("the model ran out of memory"),
+    })
+    .await;
+    assert_eq!(text, "⚠️ The reply stopped early: the model ran out of memory");
+    assert_eq!(asked(&bodies), [true, false]);
+}
+
+/// The refused call and the cut stream share the one extra try.
+#[tokio::test]
+async fn a_refusal_of_the_counts_and_then_a_cut_stream_is_two_calls() {
+    let (text, bodies, _) = picky_turn(|body| match body.get("stream_options") {
+        Some(_) => (StatusCode::BAD_REQUEST, "Bad Request").into_response(),
+        None => cut_after(vec![]),
+    })
+    .await;
+    assert_eq!(text, CUT_OFF);
+    assert_eq!(asked(&bodies), [true, false]);
+}
+
+#[tokio::test]
+async fn a_stream_cut_after_some_text_is_not_asked_for_again() {
+    let (text, bodies, _) =
+        picky_turn(|_| cut_after(vec![format!("data: {}", json!({"choices": [{"delta": {"content": "Hello"}}]}))])).await;
+    assert_eq!(text, format!("Hello\n\n{CUT_OFF}"));
+    assert_eq!(bodies.len(), 1);
+}
+
+#[tokio::test]
+async fn a_stream_cut_after_some_thinking_is_not_asked_for_again() {
+    let (text, bodies, _) =
+        picky_turn(|_| cut_after(vec![format!("data: {}", json!({"choices": [{"delta": {"reasoning_content": "Hmm"}}]}))])).await;
+    assert_eq!(text, CUT_OFF);
+    assert_eq!(bodies.len(), 1);
+}
+
+/// A proxy says 502 when the server behind it falls over; it is tried three times first.
+#[tokio::test]
+async fn a_bad_gateway_over_the_counts_still_answers() {
+    still_answers(
+        |body| match body.get("stream_options") {
+            Some(_) => (StatusCode::BAD_GATEWAY, "Bad Gateway").into_response(),
+            None => hello(None),
+        },
+        4,
+    )
+    .await;
+}
+
+/// The handler's panic closes the connection before any answer (so that call isn't in the bodies).
+#[tokio::test]
+async fn a_server_that_hangs_up_over_the_counts_still_answers() {
+    still_answers(
+        |body| match body.get("stream_options") {
+            Some(_) => panic!("this fake server hangs up when asked for the counts"),
+            None => hello(None),
+        },
+        1,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_server_that_ignores_the_ask_still_answers() {
     let (text, bodies, rows) = picky_turn(|_| hello(None)).await;
