@@ -3460,6 +3460,101 @@ mod tests {
         assert!(!shown.await.unwrap().contains(NO_CONTENT));
     }
 
+    /// A streaming server that answers each call with `answer(body)`: a status and an SSE or error body.
+    async fn picky(path: &str, answer: fn(&Value) -> (u16, String)) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let bodies = seen.clone();
+        let app = Router::new().route(
+            path,
+            post(move |Json(body): Json<Value>| {
+                let (status, text) = answer(&body);
+                bodies.lock().unwrap().push(body);
+                let status = axum::http::StatusCode::from_u16(status).unwrap();
+                async move { (status, [(axum::http::header::CONTENT_TYPE, "text/event-stream")], text) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}{path}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    /// Runs a turn without tools; its text and tokens.
+    async fn ask(request: &ChatRequest<'_>) -> (String, usize) {
+        let driver = ApiDriver::new(Some("k".into()), Some(request.url.to_string()));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let (text, tokens, _) =
+            driver.chat_loop(request, vec![json!({"role": "user", "content": "a"})], None, &caller, &tx).await.unwrap();
+        (text, tokens)
+    }
+
+    const HI: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+
+    #[tokio::test]
+    async fn a_streamed_turn_returns_the_servers_count_not_a_made_up_one() {
+        let (url, _) = picky("/v1/chat/completions", |body| {
+            let counts = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":34,\"total_tokens\":1234}}\n\n";
+            let asked = body["stream_options"]["include_usage"] == true;
+            (200, format!("{HI}{}data: [DONE]\n\n", if asked { counts } else { "" }))
+        })
+        .await;
+        let mut request = request(&url, "k");
+        request.stream = true;
+        assert_eq!(ask(&request).await, ("Hi".into(), 1234));
+    }
+
+    /// One refusal at a time: the effort, the room, then the token counts.
+    #[tokio::test]
+    async fn a_server_that_refuses_the_effort_the_room_and_the_counts_still_answers() {
+        let (url, seen) = picky("/v1/chat/completions", |body| {
+            let no = |why: &str| (400, json!({"error": {"message": why}}).to_string());
+            if body.get("reasoning_effort").is_some() {
+                no("Unknown parameter: reasoning_effort")
+            } else if body["max_tokens"] != 100 {
+                no("max_tokens is too large")
+            } else if body.get("stream_options").is_some() {
+                no("Unknown parameter: stream_options")
+            } else {
+                (200, format!("{HI}data: [DONE]\n\n"))
+            }
+        })
+        .await;
+        let mut request = request(&url, "k");
+        request.stream = true;
+        request.effort = Some(("reasoning_effort", json!("high")));
+        request.max_tokens = 10_000;
+        assert_eq!(ask(&request).await.0, "Hi");
+        assert!(seen.lock().unwrap().len() <= 4, "each refusal costs one call");
+    }
+
+    #[tokio::test]
+    async fn only_a_streamed_openai_style_call_may_ask_for_the_counts() {
+        for (path, stream, hosted) in [
+            ("/v1/messages", true, false),
+            ("/v1/messages", true, true),
+            ("/v1/chat/completions", true, true),
+            ("/v1/chat/completions", false, false),
+        ] {
+            let (url, seen) = picky(path, |body| {
+                if body["stream"] != true {
+                    return (200, json!({"choices": [{"message": {"content": "Hi"}}]}).to_string());
+                }
+                let anthropic = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n";
+                (200, format!("{HI}{anthropic}"))
+            })
+            .await;
+            let mut request = request(&url, "k");
+            request.stream = stream;
+            request.hosted = hosted;
+            assert_eq!(ask(&request).await.0, "Hi", "{path} stream={stream} hosted={hosted}");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].get("stream_options"), None, "{path} stream={stream} hosted={hosted}");
+        }
+    }
+
     async fn stream_events(sse: &'static str, anthropic: bool) -> (String, Vec<RuntimeEvent>) {
         let app = Router::new().route(
             "/v1/chat",
