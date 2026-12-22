@@ -100,7 +100,10 @@ import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, l
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
 import { EarlierCopies, FileTiles, KeepFilesChip, PointChip, UploadChip } from './Attachments';
 import { KeepTarget, saysCantSeeFile } from '../keepFile';
-import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
+import { arrangeSharedFiles, botDisplayName, botOf, groupScreenShots, madeWithCaption, shareInfo } from '../sharedFiles';
+import { ScreenShots } from './ScreenShots';
+import { approvalsOff } from '../approvalMode';
+import { answeredCard } from '../screenAct';
 import { parseToolNoteMeta } from '../toolNotes';
 import { ToolFailureLine } from './ToolFailureLine';
 import { parseToolFailureMeta } from '../toolFailures';
@@ -244,7 +247,7 @@ export interface QueuedState {
 function approvalLead(a: PendingApproval): string {
   const d = (a.details ?? {}) as Record<string, unknown>;
   const who = typeof d.kwant_name === 'string' && d.kwant_name ? d.kwant_name : null;
-  const action = approvalAction(a);
+  const action = approvalAction(answeredCard(a));
   return who ? `${who} wanted to ${action}` : `Wanted to ${action}`;
 }
 
@@ -380,7 +383,7 @@ export interface ChatViewProps {
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
   /** Lighter approvals part 4: the one-time "Ask only when risky" offer, under the approval cards. */
   approvalsTip?: React.ReactNode;
-  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>;
+  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null; approvals_effective?: string | null }>;
   /** new-look-pickers (F): what can run, for the Model chip and the big model picker. Absent hides the Model chip. */
   engines?: EngineInfo[] | null;
   profiles?: Profile[];
@@ -486,6 +489,8 @@ export interface ChatViewProps {
   highlightRing?: boolean;
   /** 22i: the "Needs you" strip, right above the composer. */
   needsYouStrip?: React.ReactNode;
+  /** screen-control-s4b: who uses this Mac's screen now, with Stop; the last thing above the message box. */
+  screenStrip?: React.ReactNode;
   /** 22i: the strip shows an ask here, so the working line drops its own "Answer ↑". */
   needsYouOpen?: boolean;
   /** thread-waiting-once: the bots with an open question on the Needs-you strip here (their ids). */
@@ -863,6 +868,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   highlightMessageId,
   highlightRing,
   needsYouStrip,
+  screenStrip,
   needsYouOpen,
   stripQuestionBots,
   stripOnlyApproval = false,
@@ -2583,7 +2589,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // While a bot's live row is on screen, its shares this turn sit under that row from the start (Mira, P4).
   const liveRowShown = isStreaming && !grouped && !deciding && routingState?.phase !== 'deciding' && !discussionState?.inProgress;
   const liveBot = liveRowShown && streamingSpeakerName ? streamingSpeakerName : null;
-  const arranged = useMemo(() => arrangeSharedFiles(messages, knownBots, liveBot), [messages, knownBots, liveBot]);
+  const arranged = useMemo(() => groupScreenShots(arrangeSharedFiles(messages, knownBots, liveBot), knownBots), [messages, knownBots, liveBot]);
   const liveShareIds = useMemo(() => new Set(arranged.live.map((m) => m.id)), [arranged.live]);
   // 14c: an answer given on a question card shows once, on the card; its saved "You" message is not
   // drawn while that card is loaded (nothing folds when this chat doesn't draw question cards).
@@ -2978,6 +2984,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const onYourSide = isUser && !otherSender;
     // P4: a share that now sits under its bot's reply reads as part of it, without a second header.
     const underReply = !isUser && filesOnly && (arranged.attached.has(msg.id) || liveShareIds.has(msg.id));
+    // screen-control-s4b: this row stands for a run of screenshots from this Mac's screen, oldest first.
+    const screenShots = filesOnly ? arranged.shots.get(msg.id) : undefined;
     const olderCopies = filesOnly ? arranged.earlier.get(msg.id) : undefined;
     const replyQuote = isUser ? replyRefOf(msg.reply_to) : null;
     // Whose avatar, mood and thread colour the reply shows (Pixel's AvatarMood, drawn by ModernAvatar given a kwantId):
@@ -3208,9 +3216,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
             <KeepFilesChip bot={displayName || keepTarget.bot} />
           )}
-          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
+          {screenShots && (
+            <ScreenShots
+              bot={displayName}
+              running={liveShareIds.has(msg.id)}
+              shots={screenShots.flatMap((m) => parseAttachments(m.meta).map((file) => ({ file, at: m.created_at ?? null })))}
+            />
+          )}
+          {files.length > 0 && !screenShots && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
           {isUser && heldNotes?.[msg.id]}
-          {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
+          {filesOnly && !isUser && files.length > 0 && !screenShots && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
             // 26h: a file an MCP tool made names the app (its preset label, else the server name as typed).
             <p data-shared-auto="" className="mt-1 text-meta text-zinc-500">
@@ -4178,7 +4193,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`max-w-2xl rounded-xl !mt-0${flashId === approval.id ? ' kw-flash' : ''}`}
             data-flash-kind={flashId === approval.id ? flashKind : undefined}
           >
-            <ModernApprovalCard approval={approval} onResolve={onResolveApproval} />
+            <ModernApprovalCard approval={approval} onResolve={onResolveApproval} approvalsOff={approvalsOff(kwantsProp?.find((k) => k.id === approval.details.kwant_id))} />
           </div>
         ))}
         {approvalsTip}
@@ -4312,6 +4327,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div ref={stripSlotRef} className={stripAside ? 'hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
           {stripNode}
         </div>
+        {screenStrip}
 
         {/* desk-host-reply-composer: a front desk guest's thread gets "Reply to Tom", never the bot's composer. */}
         {movedComposer ? (

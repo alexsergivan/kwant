@@ -31,6 +31,8 @@ import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/Th
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalModeApi, approvalsOff } from './approvalMode';
+import { ScreenStrip } from './components/ScreenStrip';
+import { NO_SCREEN_USE, applyScreenEvent, applyStopAnswer, connectionBack, stopScreen, turnsRead } from './screenSession';
 import { closeTip, recordAllow, tipDue } from './approvalsTip';
 import { ApprovalsTip, TIP_DONE } from './components/ApprovalsTip';
 import { QuestionCard } from './components/QuestionCard';
@@ -1352,6 +1354,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  /** screen-control-s4b: the bots using this Mac's screen, and the note after a Stop. */
+  const [screenUse, setScreenUse] = useState(NO_SCREEN_USE);
   /** Running turns after a (re)connect; chats whose reply ended meanwhile stop spinning. */
   const hydrateFromServer = async () => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
@@ -1400,8 +1404,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     seedTurnUsage(list);
     setDeciding(hydrateDeciding(list));
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
+    const before = turnsRef.current;
     turnsRef.current = map;
     setTurns(map);
+    setScreenUse((u) => turnsRead(u, before, map));
     resetTurns(Object.values(map).filter((t) => t.state === 'running'));
     // A page opened (or back) mid-turn: what each running bot is doing now, not "getting started".
     let seeded = activityRef.current;
@@ -1857,6 +1863,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       link.open();
       hydrateFromServer();
       if (dropped) {
+        const followed = turnsRef.current;
+        setScreenUse((u) => connectionBack(u, followed));
         refreshContext(openCtxRef.current);
         if (!isChannelRef.current && selectedIdRef.current) loadThreads(selectedIdRef.current);
         refreshOpenDelegations();
@@ -1884,6 +1892,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         }
         if (liveListsRef.current) reloadListsFor(event.type, event.data, liveListsRef.current);
         if (event.type === 'bot_status') setH4Status((prev) => applyBotStatusEvent(prev ?? {}, event.data));
+        setScreenUse((u) => applyScreenEvent(u, event.type, event.data));
         switch (event.type) {
           case 'turn_queued':
           case 'TurnQueued':
@@ -5174,6 +5183,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           model: currentKwant.preferred_model,
           approvalsOff: approvalsOff(currentKwant),
           save: (id: string, ids: string[]) => saveKwantMcpServers(id, ids),
+          onOpenScreenSettings: () => {
+            setSettingsFocusRow('screen-control');
+            openAppSettings(appSettingsPageForRow('screen-control'));
+          },
           onManageServers: () => setIsMcpOpen(true),
           onAddServer: () => {
             setMcpStartAdding(true);
@@ -5759,6 +5772,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           },
         }
       : null;
+  // screen-control-s4b: the bot of this chat, this team's or channel's bots, and any bot whose turn runs in it.
+  const screenStrip = (
+    <ScreenStrip
+      key={openCtx}
+      use={screenUse}
+      bots={kwants.filter(
+        (k) =>
+          k.id === currentKwant?.id ||
+          pointerMemberIds.includes(k.id) ||
+          screenUse.sessions.some((s) => s.botId === k.id && turns[s.turnId]?.context_id === openCtx),
+      )}
+      onStop={async (id) => {
+        const answer = await stopScreen(id);
+        setScreenUse((u) => applyStopAnswer(u, id, answer));
+        return answer.ok;
+      }}
+    />
+  );
   const needsYouStrip = (
     <NeedsYouStrip
       elsewhere={
@@ -6092,6 +6123,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             setRingId(null);
           }}
           needsYouStrip={needsYouStrip}
+          screenStrip={screenStrip}
           needsYouOpen={asks.length > 0}
           stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
