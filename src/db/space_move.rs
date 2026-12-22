@@ -43,7 +43,7 @@ pub const MOVE_FORMAT_OLDEST: u32 = 1;
 pub type RowMap = Map<String, Value>;
 
 /// The tables a move carries, in the order an import writes them (each after what it points to).
-pub const MOVED_TABLES: [&str; 17] = [
+pub const MOVED_TABLES: [&str; 18] = [
     "kwants",
     "kwant_scope",
     "kwant_memories",
@@ -61,6 +61,8 @@ pub const MOVED_TABLES: [&str; 17] = [
     "life_steps",
     "life_receipts",
     "life_kind_prefs",
+    // G1d: after life_sources, which an imported person's origin_source_id names
+    "life_people",
 ];
 
 const BOTS: &str = "SELECT id FROM kwants WHERE space_id = ?1";
@@ -108,7 +110,7 @@ fn owned_where(table: &str) -> Option<String> {
             "channel_id IN (SELECT id FROM channels WHERE space_id = ?1) OR direct_kwant_id IN ({BOTS}) \
              OR thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))"
         ),
-        "life_spaces" | "life_sources" | "life_kind_prefs" => "space_id = ?1".to_string(),
+        "life_spaces" | "life_sources" | "life_kind_prefs" | "life_people" => "space_id = ?1".to_string(),
         "life_moments" => format!("id IN ({LIFE_MOMENTS})"),
         "life_signals" => format!("id IN ({LIFE_SIGNALS})"),
         // Only rows whose Moment (and fact's signal) the archive carries, so it always hangs together
@@ -1237,6 +1239,9 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
         "life_facts" => &[("moment_id", Required), ("signal_id", Required)],
         "life_steps" => &[("moment_id", Required), ("task_id", Clear)],
         "life_receipts" => &[("moment_id", Required)],
+        // An imported person's source (Gmail's contacts, a .vcf upload's people source); a
+        // source the archive doesn't carry leaves it NULL
+        "life_people" => &[("origin_source_id", Optional)],
         _ => &[],
     }
 }
@@ -1270,6 +1275,12 @@ fn composio_config_kept(kind: &str, config: Option<&Value>) -> String {
         }
     }
     Value::Object(kept).to_string()
+}
+
+/// `people:<old person id>#<year>` with the person's new id; `None` for any other key.
+fn people_key_moved(key: &str, plan: &IdPlan) -> Option<String> {
+    let (id, year) = key.strip_prefix("people:")?.split_once('#')?;
+    Some(format!("people:{}#{year}", plan.ids.get(id)?))
 }
 
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
@@ -1349,6 +1360,15 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
             }
             _ => {}
         },
+        // A People birthday's key names its person (`people:<id>#<year>`): it follows the
+        // person's new id, so the next sync here finds the same Moment (G1d)
+        "life_signals" if out.get("parsed_by").and_then(Value::as_str) == Some("person") => {
+            for col in ["strong_key", "source_ref"] {
+                if let Some(moved) = out.get(col).and_then(Value::as_str).and_then(|k| people_key_moved(k, plan)) {
+                    out.insert(col.into(), Value::String(moved));
+                }
+            }
+        }
         _ => {}
     }
     if matches!(table, "teams" | "channels") {
@@ -1400,6 +1420,46 @@ mod tests {
         assert_eq!(out["last_status"], "reconnect");
         assert_ne!(out["id"], "src-1");
         assert_eq!(out["space_id"], plan.space.as_str());
+    }
+
+    #[test]
+    fn people_rows_and_their_birthday_keys_follow_the_new_ids() {
+        let mut rows = rows_of("life_sources", vec![serde_json::json!({"id": "src-p", "space_id": "old", "kind": "people"})]);
+        rows.insert(
+            "life_people".into(),
+            vec![
+                serde_json::json!({"id": "lpp_1", "space_id": "old", "origin": "contacts", "origin_source_id": "src-p"}),
+                serde_json::json!({"id": "lpp_2", "space_id": "old", "origin": "person", "origin_source_id": null}),
+                serde_json::json!({"id": "lpp_3", "space_id": "old", "origin": "contacts", "origin_source_id": "src-gone"}),
+            ]
+            .into_iter()
+            .map(|v| v.as_object().cloned().unwrap())
+            .collect(),
+        );
+        let plan = plan_ids(&rows).unwrap();
+        let new_src = plan.ids["src-p"].clone();
+        let got: Vec<Value> = rows["life_people"].iter().map(|r| remap_row("life_people", r, &plan).unwrap()["origin_source_id"].clone()).collect();
+        assert_eq!(got, vec![Value::String(new_src), Value::Null, Value::Null], "remapped, kept NULL, a source not carried goes NULL");
+
+        let sig = |parsed_by: &str, key: &str| {
+            serde_json::json!({"id": "lsig_1", "space_id": "old", "source_id": "src-p", "parsed_by": parsed_by, "strong_key": key, "source_ref": key})
+                .as_object()
+                .cloned()
+                .unwrap()
+        };
+        let mut with_sig = rows.clone();
+        with_sig.insert("life_signals".into(), vec![sig("person", "people:lpp_1#2027")]);
+        let plan = plan_ids(&with_sig).unwrap();
+        let out = remap_row("life_signals", &with_sig["life_signals"][0], &plan).unwrap();
+        let want = format!("people:{}#2027", plan.ids["lpp_1"]);
+        assert_eq!((out["strong_key"].as_str(), out["source_ref"].as_str()), (Some(want.as_str()), Some(want.as_str())));
+        // A contacts file's key, or a person nobody carried, stays as it was
+        for (by, key) in [("vcard", "people:lpp_1#2027"), ("person", "people:lpp_9#2027"), ("person", "ana-1#2027")] {
+            let mut r = with_sig.clone();
+            r.insert("life_signals".into(), vec![sig(by, key)]);
+            let plan = plan_ids(&r).unwrap();
+            assert_eq!(remap_row("life_signals", &r["life_signals"][0], &plan).unwrap()["strong_key"], key, "{by} {key}");
+        }
     }
 
     #[test]
@@ -1477,7 +1537,7 @@ mod tests {
     fn life_tables_move_in_fk_order_and_nudges_dont() {
         let at = |t: &str| MOVED_TABLES.iter().position(|x| *x == t).unwrap();
         assert!(at("routines") < at("life_spaces"));
-        for (child, parent) in [("life_signals", "life_sources"), ("life_facts", "life_moments"), ("life_facts", "life_signals"), ("life_steps", "life_moments"), ("life_receipts", "life_moments")] {
+        for (child, parent) in [("life_signals", "life_sources"), ("life_facts", "life_moments"), ("life_facts", "life_signals"), ("life_steps", "life_moments"), ("life_receipts", "life_moments"), ("life_people", "life_sources")] {
             assert!(at(parent) < at(child), "{child} after {parent}");
         }
         assert!(!MOVED_TABLES.contains(&"life_nudges"));

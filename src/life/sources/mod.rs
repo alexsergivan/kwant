@@ -118,9 +118,10 @@ impl Kind {
         self.as_str().starts_with("composio_")
     }
 
-    /// Whether `POST /api/life/sources` adds this kind yet. Each new kind's own slice (People,
-    /// the Composio reads, the Notion token) turns it on with its add path; until then the
-    /// route answers `bad_kind`, as for any kind it doesn't know.
+    /// Whether `POST /api/life/sources` adds this kind yet. Each new kind's own slice (the
+    /// Composio reads, the Notion token) turns it on with its add path; until then the route
+    /// answers `bad_kind`, as for any kind it doesn't know. People is never added there: the
+    /// first `POST /api/life/people` makes it (G1d).
     pub fn addable(self) -> bool {
         matches!(self, Kind::Ics | Kind::Vcard | Kind::Mailbox | Kind::Letters | Kind::ComposioGmail | Kind::ComposioCalendar)
     }
@@ -577,51 +578,74 @@ pub fn ics_signal(e: &crate::life::ics::Event, source_id: &str, observed: DateTi
     })
 }
 
+/// One person's birthday, from a contacts file or the People list.
+pub struct Birthday<'a> {
+    /// Already clipped, never empty.
+    pub name: &'a str,
+    /// The person's stable key at the source (`<uid>`, `name:<name>`, `people:<id>`); the
+    /// signal's strong key is `<key>#<year>`.
+    pub key: &'a str,
+    pub bday: crate::life::vcard::Bday,
+    /// What the birthday fact quotes (the `BDAY` line, or what the person typed).
+    pub quote: String,
+    pub source_label: &'a str,
+    pub parsed_by: &'a str,
+}
+
+/// The birthday as a signal when its next date (on or after `today`) falls inside the window.
+pub fn birthday_signal(b: Birthday<'_>, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Option<NewSignal> {
+    let next = b.bday.next_on_or_after(today)?;
+    if (next - today).num_days() > WINDOW_AHEAD_DAYS {
+        return None;
+    }
+    let starts_at = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n))?;
+    let key = format!("{}#{}", b.key, next.year());
+    let name = b.name.to_string();
+    let mut fields = BTreeMap::new();
+    fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
+    fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), b.quote, false));
+    Some(NewSignal {
+        source_id: source_id.into(),
+        source_ref: key.clone(),
+        kind: SignalKind::Birthday,
+        strong_key: Some(key),
+        fields,
+        source_label: b.source_label.into(),
+        parsed_by: b.parsed_by.into(),
+        observed_at: observed,
+        moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
+    })
+}
+
 /// The birthdays in a contacts file that fall inside the window, as signals.
 pub fn vcard_signals(text: &str, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Vec<NewSignal> {
     let mut out = Vec::new();
     for c in crate::life::vcard::parse(text).cards {
         let (Some(name), Some(bday), Some(line)) = (c.name.as_deref().map(|n| clip(n, 120)).filter(|n| !n.is_empty()), c.bday, c.bday_line.clone()) else { continue };
-        let Some(next) = bday.next_on_or_after(today) else { continue };
-        if (next - today).num_days() > WINDOW_AHEAD_DAYS {
-            continue;
-        }
-        let Some(starts_at) = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n)) else { continue };
         let key = c.uid.clone().unwrap_or_else(|| format!("name:{}", crate::life::moments::normalize(&name)));
-        let key = format!("{key}#{}", next.year());
-        let mut fields = BTreeMap::new();
-        fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
-        fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), line, false));
-        out.push(NewSignal {
-            source_id: source_id.into(),
-            source_ref: key.clone(),
-            kind: SignalKind::Birthday,
-            strong_key: Some(key),
-            fields,
-            source_label: "your contacts".into(),
-            parsed_by: "vcard".into(),
-            observed_at: observed,
-            moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
-        });
+        let b = Birthday { name: &name, key: &key, bday, quote: line, source_label: "your contacts", parsed_by: "vcard" };
+        out.extend(birthday_signal(b, source_id, today, tz, observed));
     }
     out
 }
 
-/// Reads a fetched calendar or contacts file into signals. How many it stored.
-pub async fn ingest_feed(state: &AppState, space: &SpaceId, row: &LifeSourceRow, text: &str) -> Result<usize, DbError> {
+/// Reads a fetched calendar or contacts file into signals: how many it stored, and how many
+/// calendar events the window had (0 for contacts). A source deleted mid-way stops it with
+/// [`DbError::Gone`] ([`crate::db::life::source_gone`]).
+pub async fn ingest_feed(state: &AppState, space: &SpaceId, row: &LifeSourceRow, text: &str) -> Result<(usize, usize), DbError> {
     let now = crate::clock::now();
     let tz = person_tz(state).await;
-    let signals = if row.kind == "vcard" {
-        vcard_signals(text, &row.id, now.date_naive(), &tz, now)
+    let (signals, events) = if row.kind == "vcard" {
+        (vcard_signals(text, &row.id, now.date_naive(), &tz, now), 0)
     } else {
         let feed = crate::life::ics::parse(text, now - Duration::days(WINDOW_BACK_DAYS), now + Duration::days(WINDOW_AHEAD_DAYS), &tz);
-        feed.events.iter().filter_map(|e| ics_signal(e, &row.id, now)).collect()
+        (feed.events.iter().filter_map(|e| ics_signal(e, &row.id, now)).collect::<Vec<_>>(), feed.events.len())
     };
     let n = signals.len();
     for s in signals {
         state.db.life_ingest_signal_from_source(space, s).await?;
     }
-    Ok(n)
+    Ok((n, events))
 }
 
 // ---- Letters ----
@@ -732,7 +756,7 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
             observed_at: now,
             moment,
         };
-        let ingested = state.db.life_ingest_signal(space, signal).await?;
+        let ingested = state.db.life_ingest_from_source(space, signal).await?;
         state.db.life_confirm_person_facts(space.as_str(), &ingested.signal_id).await?;
         out.push(ingested);
     }
@@ -741,30 +765,108 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
 
 // ---- Sync ----
 
+/// Who started a sync and what it may use (onboarding spec §6). The tick and "Sync now" are
+/// [`SyncCtx::background`]; the first read passes [`Started::Person`] with its own capped reader
+/// and its Composio call budget.
+#[derive(Clone)]
+pub struct SyncCtx {
+    pub started: Started,
+    /// The reader a model read goes through; `None` is the server's own ([`crate::life::reader::server_reader`]).
+    pub reader: Option<std::sync::Arc<dyn LifeReader>>,
+    /// The Composio calls this sync may still make, on top of the monthly budget (§5.8); `None`:
+    /// only the monthly budget. Every Composio read claims one with [`CallBudget::claim`] before
+    /// its request.
+    pub calls: Option<std::sync::Arc<CallBudget>>,
+}
+
+impl SyncCtx {
+    pub fn background() -> Self {
+        SyncCtx { started: Started::Background, reader: None, calls: None }
+    }
+
+    /// The reader for this sync.
+    pub fn reader(&self, state: &AppState) -> std::sync::Arc<dyn LifeReader> {
+        self.reader.clone().unwrap_or_else(|| crate::life::reader::server_reader(state))
+    }
+
+    /// Claims one Composio call before it is made. False: none is left, so make no request and
+    /// leave the rest for the next sync.
+    pub fn claim_call(&self) -> bool {
+        self.calls.as_ref().is_none_or(|c| c.claim())
+    }
+}
+
+/// A count of calls that only goes down: [`CallBudget::claim`] takes one while any is left, so
+/// sources syncing in parallel can't pass it together.
+#[derive(Debug)]
+pub struct CallBudget {
+    cap: u32,
+    used: std::sync::atomic::AtomicU32,
+}
+
+impl CallBudget {
+    pub fn new(cap: u32) -> Self {
+        CallBudget { cap, used: std::sync::atomic::AtomicU32::new(0) }
+    }
+
+    pub fn claim(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let mut used = self.used.load(Ordering::SeqCst);
+        while used < self.cap {
+            match self.used.compare_exchange(used, used + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => used = now,
+            }
+        }
+        false
+    }
+
+    /// Calls claimed so far.
+    pub fn used(&self) -> u32 {
+        self.used.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// What one sync did, for the source's status line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Synced {
+    /// `ok`, `waiting` (a read waits: daily limit, light, a deferred first-read read), `error`, or
+    /// `gone` (the source was deleted or forgotten mid-sync: nothing more was written).
     pub status: &'static str,
     pub signals: usize,
-    /// Items read (calendar events or mails fetched); for a link or letters, the signals.
+    /// Items this pass read: calendar events in the window (a link or Google Calendar), mails
+    /// fetched (Gmail); other kinds 0. The first read's line uses it.
     pub events: usize,
     pub error: Option<String>,
 }
 
-/// Why a sync stopped: a status and a sentence, or the source is gone (nothing is recorded).
+/// How a sync went before it is recorded: signals, items read ([`Synced::events`]), a read that waits.
+type Pass = (usize, usize, Option<ReadError>);
+
+/// Why a sync stopped: a status and a sentence for the person, or the source is gone (nothing is
+/// recorded).
 enum Stop {
     Status(&'static str, String),
     Gone,
 }
 
-fn save_failed(e: DbError, what: &str) -> Stop {
-    match e {
-        DbError::Gone => Stop::Gone,
-        _ => Stop::Status("error", what.to_string()),
+impl From<String> for Stop {
+    fn from(line: String) -> Self {
+        Stop::Status("error", line)
     }
 }
 
-async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<(usize, Option<ReadError>), String> {
+/// A failed save: [`Stop::Gone`] when the source went away mid-sync (either guard's error,
+/// [`crate::db::life::source_gone`]), else an `error` with `line`.
+fn saved(e: DbError, line: &str) -> Stop {
+    if crate::db::life::source_gone(&e) {
+        Stop::Gone
+    } else {
+        Stop::Status("error", line.to_string())
+    }
+}
+
+async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow, ctx: &SyncCtx) -> Result<Pass, Stop> {
     let cfg: MailboxConfig = serde_json::from_str(&row.config).map_err(|_| "The mailbox settings are unreadable. Add the mailbox again.".to_string())?;
     let password = secret_of(state, &row.id)
         .await
@@ -773,33 +875,28 @@ async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) ->
     let now = crate::clock::now();
     let since = row.last_sync_at.map(|t| t - Duration::days(1)).unwrap_or_else(|| now - Duration::days(MAILBOX_LOOKBACK_DAYS));
     let mails = crate::zombie::imap::ImapSource::new(&row.id, cfg.imap.clone(), password, &[]).read_all(since).await?;
-    let reader = crate::life::reader::server_reader(state);
+    let reader = ctx.reader(state);
     let (mut n, mut waiting) = (0, None);
     for m in mails.iter().filter(|m| !m.in_sent).take(MAX_MAILS_PER_SYNC) {
-        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, reader.as_ref(), Started::Background)
+        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, reader.as_ref(), ctx.started)
             .await
-            .map_err(|e| match e {
-                DbError::Gone => GONE.to_string(),
-                _ => "kwant couldn't save what it found.".to_string(),
-            })?;
+            .map_err(|e| saved(e, "kwant couldn't save what it found."))?;
         n += out.ingested.len();
         if let Some(e) = out.read_error {
             waiting = Some(e);
         }
     }
-    Ok((n, waiting))
+    Ok((n, 0, waiting))
 }
 
-/// The mailbox sync's marker for "the source went away mid-sync".
-const GONE: &str = "\u{0}gone";
-
 /// Syncs one source now and records how it went. Never logs the link or the text. A source
-/// removed while it synced gets status `gone` and nothing is recorded (§6).
-pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
+/// removed while it synced gets status `gone` and nothing is recorded (§6). `ctx` says who
+/// started it ([`SyncCtx::background`] for the tick and "Sync now"; the first read passes
+/// [`Started::Person`]).
+pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synced {
     let space = SpaceId::new(row.space_id.clone());
     let mut etag = row.etag.clone();
-    let plain = |e: String| if e == GONE { Stop::Gone } else { Stop::Status("error", e) };
-    let result: Result<(usize, usize, Option<ReadError>), Stop> = match row.kind.as_str() {
+    let result: Result<Pass, Stop> = match row.kind.as_str() {
         "ics" | "vcard" => match secret_of(state, &row.id).await {
             Err(e) => Err(Stop::Status("error", e.message())),
             Ok(None) => Err(Stop::Status("error", "The link is gone from the password vault. Add it again.".into())),
@@ -808,12 +905,19 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
                 Ok(fetch::Fetched::NotModified) => Ok((0, 0, None)),
                 Ok(fetch::Fetched::Body { text, etag: new_etag }) => {
                     etag = new_etag;
-                    ingest_feed(state, &space, row, &text).await.map(|n| (n, n, None)).map_err(|e| save_failed(e, "kwant couldn't save what it found."))
+                    ingest_feed(state, &space, row, &text).await.map(|(n, events)| (n, events, None)).map_err(|e| saved(e, "kwant couldn't save what it found."))
                 }
             },
         },
-        "mailbox" => sync_mailbox(state, &space, row).await.map(|(n, w)| (n, n, w)).map_err(plain),
-        "letters" => ingest_letters(state, &space, row).await.map(|n| (n, n, None)).map_err(|e| save_failed(e, "kwant couldn't read your letters.")),
+        "mailbox" => sync_mailbox(state, &space, row, ctx).await,
+        "letters" => ingest_letters(state, &space, row).await.map(|n| (n, 0, None)).map_err(|e| saved(e, "kwant couldn't read your letters.")),
+        "people" => match crate::life::people::sync_people(state, &space, row).await {
+            Ok((n, new_etag)) => {
+                etag = new_etag;
+                Ok((n, 0, None))
+            }
+            Err(e) => Err(saved(e, "kwant couldn't read your people.")),
+        },
         "composio_calendar" | "composio_gmail" => {
             let read = if row.kind == "composio_gmail" { google::sync_gmail(state, &space, row).await } else { google::sync_calendar(state, &space, row).await };
             read.map(|r| (r.signals, r.events, r.waiting)).map_err(|e| match e {
@@ -827,6 +931,7 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
         Ok((signals, events, None)) => Synced { status: "ok", signals, events, error: None },
         Ok((signals, events, Some(e))) => Synced { status: "waiting", signals, events, error: Some(e.line()) },
         Err(Stop::Status(status, e)) => Synced { status, signals: 0, events: 0, error: Some(e) },
+        // Deleted or forgotten mid-sync: there is no row left to record anything on
         Err(Stop::Gone) => return Synced { status: "gone", signals: 0, events: 0, error: None },
     };
     if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
@@ -844,8 +949,9 @@ pub async fn tick(state: &AppState) {
             return;
         }
     };
+    let ctx = SyncCtx::background();
     for row in &due {
-        sync(state, row).await;
+        sync(state, row, &ctx).await;
     }
 }
 

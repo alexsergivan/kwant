@@ -178,6 +178,16 @@ pub struct NewSignal {
     pub moment: MomentHint,
 }
 
+/// What a source's write answers when its source row is gone (deleted, or Forget my Life data)
+/// mid-sync: nothing was written, and the sync stops.
+pub const SOURCE_GONE: &str = "this Life source is gone";
+
+/// Whether `e` says the source is gone: [`SOURCE_GONE`] (G1d's People import) or
+/// [`DbError::Gone`] (the guarded ingest and [`super::life_sources::source_alive`]).
+pub fn source_gone(e: &DbError) -> bool {
+    matches!(e, DbError::Gone) || matches!(e, DbError::Conflict(m) if m == SOURCE_GONE)
+}
+
 /// What [`Database::life_ingest_signal`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ingested {
@@ -570,6 +580,13 @@ impl Database {
     /// must still be one of the space's (onboarding spec §6). A sync that outlived its source
     /// gets [`DbError::Gone`] and writes nothing.
     pub async fn life_ingest_signal_from_source(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, true).await
+    }
+
+    /// The same guarded ingest as [`Self::life_ingest_signal_from_source`], under G1h's name
+    /// (G1n merge: G1h and G1e/G1f each added this guard; one body serves both). A source that is
+    /// gone answers [`DbError::Gone`], which [`source_gone`] also recognises.
+    pub async fn life_ingest_from_source(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
         self.ingest_signal(space, signal, true).await
     }
 
