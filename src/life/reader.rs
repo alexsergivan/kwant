@@ -149,6 +149,11 @@ impl ReadError {
         }
     }
 
+    /// Whether every other text has to wait too, not just this one.
+    pub fn holds_all(&self) -> bool {
+        !matches!(self, ReadError::TooLong | ReadError::Failed(_))
+    }
+
     /// When the runner may try again. `DailyLimit` is the next UTC midnight: the cap counts local
     /// days, so a retry before the local day ends is refused again and waits once more.
     pub fn retry_at(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
