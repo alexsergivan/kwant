@@ -10,6 +10,7 @@
 //! in [`crate::db::life`].
 
 pub mod composio;
+pub mod data;
 pub mod deps;
 pub mod event_ics;
 pub mod first_read;
