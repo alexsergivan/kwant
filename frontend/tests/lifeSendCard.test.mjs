@@ -24,6 +24,7 @@ const m = await loadBundled(`
   export { PrepCard } from './src/components/life/PrepCard';
   export * as sc from './src/life/sendCard';
   export * as fx from './src/life/sendFixture';
+  export * as pc from './src/life/prepCard';
 `).catch((e) => ({ missing: String(e.message || e).split('\n').slice(0, 3).join(' ') }));
 const need = () => assert.ok(!m.missing, `the send block isn't here: ${m.missing}`);
 
@@ -40,7 +41,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 const text = (e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
 /** The send routes over a few rows, with the server's own answers and codes. */
-function server(rows, { card, holdMs = 300, onApprove, onRead, onUndo, onAgain } = {}) {
+function server(rows, { card, holdMs = 300, onApprove, onRead, onUndo, onAgain, noRedraft = false } = {}) {
   const s = { rows: new Map(rows.map((r) => [r.id, clone(r)])), card, calls: [], holdMs, onApprove, onRead, onUndo, onAgain, href: 'mailto:mum@example.com?subject=Hi' };
   let n = 0;
   const say = (status, data) => ({ ok: status < 300, status, json: async () => clone(data), blob: async () => new Blob(['BEGIN:VCALENDAR']), clone() { return this; } });
@@ -79,7 +80,7 @@ function server(rows, { card, holdMs = 300, onApprove, onRead, onUndo, onAgain }
       if (odd === 'down') throw new TypeError('network');
       if (row.state !== 'held') return no(409, 'too_late');
       row.state = 'cancelled';
-      return say(200, { state: 'cancelled', draft_id: redraft(row).id });
+      return say(200, { state: 'cancelled', draft_id: noRedraft ? null : redraft(row).id });
     }
     if (verb === 'again') {
       const odd = await s.onAgain?.(row, s);
@@ -189,6 +190,36 @@ test('a draft that can’t be read whole is no draft: an odd address, state or k
   assert.ok(m.sc.parseSend(fx()));
   for (const odd of [{ to: ['a@example.com', 7] }, { cc: null }, { state: 'maybe' }, { kind: 'sms' }, { hash: '' }, { id: '../x' }, { body: null }, { kind: 'calendar.invite', event: null }, { kind: 'calendar.invite', event: { ...m.fx.INVITE_DRAFT.event, guests: ['a@example.com', null] } }])
     assert.equal(m.sc.parseSend(fx(odd)), null, JSON.stringify(odd));
+});
+
+test('a new email (`email.new`, a birthday wish) parses and shows Send, on a card as the server writes it', async () => {
+  need();
+  // The kinds life_sends has, spelled out here: a fixture that repeats our own mistake would hide it.
+  for (const kind of ['email.new', 'email.reply']) assert.equal(m.sc.parseSend(fx({ kind }))?.kind, kind);
+  assert.equal(m.sc.parseSend(clone(m.fx.INVITE_DRAFT))?.kind, 'calendar.invite');
+  assert.equal(m.sc.parseSend(fx({ kind: 'email.send' })), null, 'the playbook’s word for the step is no draft kind');
+
+  const ask = { pill: 'asks you first', tone: 'ask' };
+  const raw = {
+    ...m.fx.sendCard(),
+    lines: [
+      { step: 'calendar', state: 'ready', mode: 'ask', draft: false, text: 'Add to calendar', parts: ['Add to calendar', ask], facts: [], line_icon: 'calendar' },
+      { step: 'wish', state: 'ready', mode: 'ask', draft: true, text: 'Birthday message', parts: ['Birthday message', ask], facts: [], line_icon: 'mail', block: { kind: 'draft', text: 'Happy birthday! Have a lovely day.', sent: false }, send_id: 'lsend_1' },
+    ],
+  };
+  const s = server([fx({ id: 'lsend_1', kind: 'email.new', to: ['mum@example.com'], cc: [], body: 'Happy birthday! Have a lovely day.' })], { holdMs: 9000, onApprove: () => ({ status: 409, code: 'changed' }) });
+  s.card = { ...raw, version: 5, changed: 'The date moved to Friday.', changed_receipt_id: null };
+  const { el, state, $ } = await mount(m.pc.cardFrom(raw));
+  assert.equal(state(), 'draft');
+  assert.ok(button(el, 'Send') && !button(el, 'Looks good'));
+  assert.equal(text(el).split('Happy birthday! Have a lovely day.').length, 2, 'the message stands there once');
+  assert.equal(text($('[data-life-line="calendar"]')), 'Add to calendar asks you first');
+  assert.ok($('[data-life-line="calendar"] svg.lucide-calendar, [data-life-line="calendar"] svg[class*="calendar"]'), 'the line has its own icon, not the dot');
+  const unsourced = m.pc.cardFrom({ ...raw, lines: [{ ...raw.lines[0], text: 'Stay at Casa Azul', parts: ['Stay at ', { fact: 'hotel' }], facts: [{ key: 'hotel', value: 'Casa Azul' }] }] }).lines[0];
+  assert.equal(unsourced.label, undefined, 'a fact without a source never comes back as a label');
+  // Reading the card again after a refusal goes through the same door: its `changed` words are there.
+  await click(button(el, 'Send'));
+  assert.ok(await until(() => text(el).includes('The date moved to Friday.')));
 });
 
 test('Edit waits for part 2: no button without its handler, and with one it gets this draft', async () => {
@@ -331,6 +362,21 @@ test('Undo inside the 10 seconds ends with no send, and the new draft needs a ne
   assert.equal(s.approves().length, 1, 'the new draft waits');
   await click(button(el, 'Send'));
   assert.equal(s.approves()[1].p, '/api/life/sends/send_mum1_r1/approve');
+});
+
+test('Undo when the server makes no new draft says only that it didn’t go out, and offers no draft that isn’t there', async () => {
+  need();
+  const s = server([fx()], { holdMs: 9000, noRedraft: true });
+  const { el, $, state, live } = await mount(m.fx.sendCard());
+  await click(button(el, 'Send'));
+  await click(button(el, 'Undo'));
+  assert.ok(await until(() => state() === 'cancelled'));
+  await settle();
+  assert.equal(live(), 'It didn’t go out.');
+  assert.equal(text($('[data-send-hint="note"]')), 'It didn’t go out.');
+  assert.ok(!/draft again|newer draft/i.test(text(el)) && !$('[data-problem]') && !button(el, 'Show it') && !button(el, 'Send'));
+  assert.equal(s.calls.filter((c) => /\/moments\//.test(c.p)).length, 1, 'the card is read again once');
+  assert.equal(document.activeElement, $('article'), 'focus stays on the card');
 });
 
 test('Undo on a card with other steps says they still go ahead, and doesn’t offer them or Not now again', async () => {
