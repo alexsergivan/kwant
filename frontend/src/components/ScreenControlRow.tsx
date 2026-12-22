@@ -179,9 +179,9 @@ const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:o
 const spin = 'animate-spin motion-reduce:animate-none';
 const quietLink = `inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 rounded text-meta font-medium text-sky-300 hover:text-sky-200 ${focusRing}`;
 const actionButton = 'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg text-meta font-medium border';
-const warnButton = `${actionButton} text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warn`;
-const skyButton = `${actionButton} text-white bg-sky-600 border-transparent hover:bg-sky-700 ${focusRing}`;
-const badButton = `${actionButton} text-bad bg-bad/10 border-bad/40 hover:bg-bad/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bad`;
+const warnButton = `${actionButton} text-warn bg-zinc-950 border-warn/40 hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warn`;
+const skyButton = `${actionButton} text-sky-300 bg-sky-500/10 border-sky-500/35 hover:bg-sky-500/20 ${focusRing}`;
+const badButton = `${actionButton} text-bad bg-zinc-950 border-bad/40 hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bad`;
 
 /** The bots' own pointer: a 9x9 pixel cursor (Mira's kit), drawn in currentColor. */
 const CURSOR = ['#........', '##.......', '###......', '####.....', '#####....', '######...', '###......', '#..##....', '....##...'];
@@ -354,7 +354,10 @@ export const ScreenControlRow: React.FC<{ api: ScreenApi; bots?: ScreenBot[]; on
   const who = botsLine(view.botsOn, bots);
   const showsLine = row.kind === 'vm' || row.kind === 'not_mac';
   const chip = row.kind === 'checking' && !slow ? null : row.chip;
-  const failed = row.kind === 'failed' || row.kind === 'gone';
+  const gone = row.kind === 'gone';
+  const failed = row.kind === 'failed' || gone;
+  // Nothing failed when the helper was only removed, so its button says what it does.
+  const RetryIcon = gone ? Download : RotateCcw;
 
   return (
     <div
@@ -372,7 +375,7 @@ export const ScreenControlRow: React.FC<{ api: ScreenApi; bots?: ScreenBot[]; on
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p id="screen-control-label" className={`flex items-start gap-2 text-meta font-medium ${row.disabled ? 'text-zinc-500' : 'text-zinc-200'}`}>
-              <MousePointerClick size={15} className={`shrink-0 mt-[3px] ${row.disabled ? 'text-zinc-500' : 'text-sky-400'}`} aria-hidden="true" />
+              <MousePointerClick size={15} className={`shrink-0 mt-px ${row.disabled ? 'text-zinc-500' : 'text-sky-400'}`} aria-hidden="true" />
               {SCREEN_LABEL}
             </p>
             {chip && (
@@ -381,7 +384,7 @@ export const ScreenControlRow: React.FC<{ api: ScreenApi; bots?: ScreenBot[]; on
               </span>
             )}
           </div>
-          <p id="screen-control-hint" className="mt-1 pl-[23px] text-meta leading-[1.45] text-zinc-500">
+          <p id="screen-control-hint" className={`mt-1 pl-[23px] text-meta leading-[1.45] ${row.disabled ? 'text-zinc-500' : 'text-zinc-400'}`}>
             {SCREEN_HINT}
           </p>
         </div>
@@ -422,13 +425,13 @@ export const ScreenControlRow: React.FC<{ api: ScreenApi; bots?: ScreenBot[]; on
           <div className="flex items-start gap-2 flex-1 min-w-0">
             <CircleX size={16} className="mt-0.5 shrink-0 text-bad" aria-hidden="true" />
             <div className="min-w-0">
-              <p className="font-medium text-bad">{row.kind === 'gone' ? GONE_HEAD : FAILED_HEAD}</p>
+              <p className="font-medium text-bad">{gone ? GONE_HEAD : FAILED_HEAD}</p>
               <p className="text-zinc-400">{row.line}</p>
             </div>
           </div>
           <button type="button" data-screen-retry aria-disabled={api.checking || undefined} onClick={api.check} className={`shrink-0 ${badButton} ${api.checking ? 'cursor-progress opacity-70' : ''}`}>
-            {api.checking ? <Loader2 size={13} className={spin} aria-hidden="true" /> : <RotateCcw size={13} aria-hidden="true" />}
-            Try again
+            {api.checking ? <Loader2 size={13} className={spin} aria-hidden="true" /> : <RetryIcon size={13} aria-hidden="true" />}
+            {gone ? 'Get it again' : 'Try again'}
           </button>
         </div>
       )}
@@ -451,7 +454,8 @@ export const ScreenControlRow: React.FC<{ api: ScreenApi; bots?: ScreenBot[]; on
             <span className="min-w-0 [overflow-wrap:anywhere]" data-screen-bots>
               {who ? who.text : NO_BOT_LINE}
             </span>
-            {who && onOpenBots && (
+            {/* Bots of other spaces aren't on this space's Bots page. */}
+            {who && who.shown.length > 0 && onOpenBots && (
               <button type="button" onClick={onOpenBots} className={`${quietLink} max-sm:-my-2.5`}>
                 Change in each bot’s tools
               </button>

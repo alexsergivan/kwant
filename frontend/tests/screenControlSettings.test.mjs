@@ -128,7 +128,7 @@ test('the row sits between the computer choice and the Claude row, off, with its
   assert.equal(sw().getAttribute('aria-checked'), 'false');
   assert.equal(sw().getAttribute('aria-label'), 'Let bots see and use this Mac’s screen');
   assert.ok(q('[data-computer-card]').contains(sw()));
-  assert.equal(text('#screen-control-hint'), 'Bots can look at your open apps and click and type in them. Each click or keystroke asks you first.');
+  assert.equal(text('#screen-control-hint'), 'Bots you choose can see everything on your screen, and click and type in your apps. What they see goes to their AI model. They ask before clicking or typing, unless you pick Always allow.');
   assert.equal(q('[data-screen-permissions]'), null);
 });
 
@@ -143,6 +143,7 @@ test('turning it on posts once, and the macOS permissions panel opens under it',
   assert.deepEqual(calls.filter((c) => c[0] === 'POST'), [['POST', '/api/screen', { enabled: true }]]);
   assert.equal(text('[data-screen-chip]'), 'Needs 2 permissions');
   assert.match(text('[data-screen-permissions]'), /macOS permissions · 0 of 2/);
+  assert.match(text('[data-permission="screen_recording"]'), /Lets bots see everything on your screen\./);
   assert.match(text('[data-screen-permissions]'), /The first time a bot looks, macOS asks once more\. Choose Allow\./);
 });
 
@@ -172,12 +173,37 @@ test('coming back never restarts a failed download; Try again does, and focus st
   const failed = answer({ helper: { state: 'failed', error: 'network' } });
   await open({ [SCREEN]: () => json(failed), [CHECK]: () => json(answer({ helper: { state: 'downloading', got_mb: 4.1 } })) });
   assert.match(text('[data-screen-status="failed"][role="alert"]'), /Couldn’t get the screen helper\. ?kwant couldn’t reach the download\. Check your connection\./);
+  assert.equal(text('[data-screen-retry]'), 'Try again');
   await back();
   assert.equal(count('POST', '/api/screen/check'), 0);
   await click(q('[data-screen-retry]'));
   assert.equal(count('POST', '/api/screen/check'), 1);
   assert.match(text('[data-screen-status="getting"]'), /Getting the screen helper….*4\.1 of 12 MB/);
   assert.equal(document.activeElement, sw());
+});
+
+test('a removed helper offers to get it again, not to try again', async () => {
+  await open({ [SCREEN]: () => json(answer({ helper: { state: 'none' } })), [SAVE]: () => json(answer({ helper: { state: 'downloading', got_mb: 0 } })) });
+  assert.match(text('[data-screen-status="gone"][role="alert"]'), /The screen helper isn’t on this Mac\./);
+  assert.equal(text('[data-screen-retry]'), 'Get it again');
+  await click(q('[data-screen-retry]'));
+  assert.deepEqual(calls.at(-1), ['POST', '/api/screen', { enabled: true }], 'turning it on fetches the helper');
+  assert.ok(q('[data-screen-status="getting"]'));
+});
+
+test('the link to the bots’ tools shows only when one of those bots is in this space', async () => {
+  const allowed = { accessibility: 'granted', screen_recording: 'granted' };
+  const link = () => [...document.querySelectorAll('[data-screen-status="ready"] button')].map((b) => b.textContent.trim());
+  let on = ['m', 'x'];
+  await open({ [SCREEN]: () => json(answer({ permissions: allowed, bots_on: on })), [CHECK]: () => json(answer({ permissions: allowed, bots_on: on })) }, { onOpenBots() {} });
+  assert.equal(text('[data-screen-bots]'), 'On for 2 bots: Mia and 1 more.');
+  assert.deepEqual(link(), ['Change in each bot’s tools']);
+  root.unmount();
+  document.body.innerHTML = '';
+  on = ['x'];
+  await open({ [SCREEN]: () => json(answer({ permissions: allowed, bots_on: on })) }, { onOpenBots() {} });
+  assert.equal(text('[data-screen-bots]'), 'On for 1 bot in another space.');
+  assert.deepEqual(link(), []);
 });
 
 test('Open System Settings opens that list and checks every 2 seconds, for a minute at most', async () => {

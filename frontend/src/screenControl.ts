@@ -1,6 +1,7 @@
 // screen-control-s4a: "Let bots see and use this Mac's screen" (Settings › General › Computer) and "This Mac's
 // screen" in a bot's tools. The states, their words and the server calls live here, apart from the components, so
-// each state can be tested without a browser. Copy: Mira's autonomy/screen-control/design.md, parts 1 to 3.
+// each state can be tested without a browser. Copy: Mira's autonomy/screen-control/design.md, parts 1 to 3,
+// as changed in autonomy/screen-control-s4/design-check.md.
 import { plainError } from './plainWords';
 
 export type Grant = 'missing' | 'granted' | 'denied';
@@ -21,7 +22,7 @@ export interface ScreenView {
 }
 
 export const SCREEN_LABEL = 'Let bots see and use this Mac’s screen';
-export const SCREEN_HINT = 'Bots can look at your open apps and click and type in them. Each click or keystroke asks you first.';
+export const SCREEN_HINT = 'Bots you choose can see everything on your screen, and click and type in your apps. What they see goes to their AI model. They ask before clicking or typing, unless you pick Always allow.';
 export const TOOL_NAME = 'This Mac’s screen';
 /** How long an "Open System Settings" press keeps asking macOS again, and how often. */
 export const WATCH_MS = 60_000;
@@ -214,7 +215,7 @@ export interface PermissionRow {
 }
 const PANE_COPY: Record<Pane, { name: string; about: string }> = {
   accessibility: { name: 'Accessibility', about: 'Lets bots click and type in apps.' },
-  screen_recording: { name: 'Screen Recording', about: 'Lets bots see what’s on your screen.' },
+  screen_recording: { name: 'Screen Recording', about: 'Lets bots see everything on your screen.' },
 };
 const WORD: Record<Grant, string> = { missing: 'Not allowed yet', granted: 'Allowed', denied: 'Turned off in System Settings' };
 export const permissionRows = (v: ScreenView): PermissionRow[] =>
@@ -268,12 +269,14 @@ export function toolsRowView(v: ScreenView | null, on: boolean, approvalsOff: bo
       v.helper.state === 'downloading'
         ? `Getting ready ${IN_SETTINGS}`
         : v.helper.state !== 'ready'
-          ? `Needs the screen helper ${IN_SETTINGS}`
+          ? `Needs the screen helper. Get it ${IN_SETTINGS}`
           : `${needs(2 - allowedCount(v), 'macOS permission')} ${IN_SETTINGS}`;
     return { sub, warn: v.helper.state !== 'downloading', link: true, disabled: false };
   }
   return {
-    sub: approvalsOff ? 'Looks without asking (approvals off). Clicks and typing still ask you.' : 'Sees your open apps. Clicks and types after you allow.',
+    sub: approvalsOff
+      ? 'Sees everything on your screen without asking (approvals off). Clicks and typing still ask you.'
+      : 'Sees everything on your screen. Clicks and types after you allow.',
     warn: false,
     link: false,
     disabled: false,

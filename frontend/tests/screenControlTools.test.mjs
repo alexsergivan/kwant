@@ -105,7 +105,7 @@ test('first in the list above the tool servers, off by default, named for the bo
   assert.equal(sw().getAttribute('aria-checked'), 'false');
   assert.equal(sw().getAttribute('aria-label'), 'This Mac’s screen for Mia');
   assert.ok(sw().classList.contains('flex'), 'the track keeps its size: a plain button squeezes it to nothing');
-  assert.match(text('[data-screen-tool]'), /^This Mac’s screen ?Part of kwant ?Sees your open apps\. Clicks and types after you allow\./);
+  assert.match(text('[data-screen-tool]'), /^This Mac’s screen ?Part of kwant ?Sees everything on your screen\. Clicks and types after you allow\./);
   assert.match(document.body.textContent, /Switch off any this bot shouldn’t have\. This Mac’s screen starts off for every bot\./);
 });
 
