@@ -43,6 +43,12 @@ pub struct Fake {
     pub gate: Option<Gate>,
     /// A direct execute never answers in time (the worker's timeout ends it).
     pub hang: bool,
+    /// The id of a (user, toolkit) account when it isn't `ca_<toolkit>` (G1i: Life's and the
+    /// bots' accounts for one app are two accounts).
+    pub ids: HashMap<(String, String), String>,
+    /// What `GET connected_accounts/{id}` says owns an id the connected set doesn't name, as
+    /// (user, toolkit): an account that now belongs to someone else (G1i's owner check).
+    pub owners: HashMap<String, (String, String)>,
     next: usize,
 }
 
@@ -175,9 +181,35 @@ async fn accounts(State(f): State<Shared>, h: HeaderMap, Query(q): Query<HashMap
         .connected
         .iter()
         .filter(|(user, tk)| q.get("user_ids").is_some_and(|u| u == user) && q.get("toolkit_slugs").is_none_or(|t| t == tk))
-        .map(|(user, tk)| json!({"id": format!("ca_{tk}"), "status": "ACTIVE", "user_id": user, "toolkit": {"slug": tk}, "is_disabled": false}))
+        .map(|(user, tk)| json!({"id": account_id(&fake, user, tk), "status": "ACTIVE", "user_id": user, "toolkit": {"slug": tk}, "is_disabled": false}))
         .collect();
     (StatusCode::OK, Json(json!({"items": items, "next_cursor": null})))
+}
+
+fn account_id(fake: &Fake, user: &str, tk: &str) -> String {
+    fake.ids.get(&(user.to_string(), tk.to_string())).cloned().unwrap_or_else(|| format!("ca_{tk}"))
+}
+
+/// One connected account by id, as Composio's `GET /api/v3.1/connected_accounts/{id}` answers
+/// it; 404 when no account has that id.
+async fn account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>) -> (StatusCode, Json<Value>) {
+    record(&f, "GET", format!("/api/v3.1/connected_accounts/{id}"), &h, Value::Null);
+    if let Some(r) = refused(&key_of(&h)) {
+        return r;
+    }
+    let fake = f.lock().unwrap();
+    let owner = fake
+        .owners
+        .get(&id)
+        .cloned()
+        .or_else(|| fake.connected.iter().find(|(u, tk)| account_id(&fake, u, tk) == id).cloned());
+    match owner {
+        Some((user, tk)) => (
+            StatusCode::OK,
+            Json(json!({"id": id, "status": "ACTIVE", "user_id": user, "toolkit": {"slug": tk}, "is_disabled": false})),
+        ),
+        None => (StatusCode::NOT_FOUND, Json(json!({"error": {"message": "Connected account not found"}}))),
+    }
 }
 
 async fn delete_account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>) -> (StatusCode, Json<Value>) {
@@ -198,7 +230,7 @@ pub async fn start() -> (String, Shared) {
         .route("/api/v3.1/tool_router/session/:id/link", post(link))
         .route("/api/v3.1/tools/execute/:slug", post(execute_direct))
         .route("/api/v3.1/connected_accounts", get(accounts))
-        .route("/api/v3.1/connected_accounts/:id", delete(delete_account))
+        .route("/api/v3.1/connected_accounts/:id", delete(delete_account).get(account))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
