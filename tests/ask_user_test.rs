@@ -391,6 +391,26 @@ async fn a_typed_reply_answers_the_open_question_in_a_direct_chat() {
     assert!(invocations_with("TYPED_DIRECT").is_empty(), "no second turn");
 }
 
+/// unknown-at-name-still-sends: a package name in the answer isn't a mention of someone else, so
+/// the message still answers the open question.
+#[tokio::test]
+async fn a_typed_reply_with_a_package_name_answers_the_open_question() {
+    let env = setup().await;
+    for (kwant, ask, tag, text) in [
+        (&env.a, "Which types package should the build use?", "tp1", "TYPED_PACKAGE use @types/node"),
+        (&env.b, "Which devkit package should the build use?", "tp2", "TYPED_PACKAGE use @angular-devkit/core"),
+    ] {
+        send_direct(&env, kwant, &format!("{} REPLYTAG:{tag}", ask_marker(ask, &["none", "the usual"])), json!({})).await;
+        let q = open_question(&env, kwant).await;
+        let id = q["id"].as_str().unwrap();
+        let v = send_direct(&env, kwant, text, json!({})).await;
+        assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{text}: {v}");
+        wait_reply(&env, kwant, &format!("answer {tag}")).await;
+        assert_eq!(question(&env, id).await["question"]["answer"], text);
+    }
+    assert!(invocations_with("TYPED_PACKAGE").is_empty(), "no second turn");
+}
+
 /// The same in a team chat (`team_id` and the team's channel): the member's open question takes
 /// the typed message instead of the team router starting a new turn.
 #[tokio::test]
