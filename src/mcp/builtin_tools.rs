@@ -25,7 +25,23 @@ pub enum BuiltinDecision {
 }
 
 /// Tools that only look things up, and touch no files.
-const LOOKUP_TOOLS: &[&str] = &["WebSearch", "WebFetch", "TodoWrite", "TodoRead", "Task", "Agent", "BashOutput", "ExitPlanMode", "ToolSearch"];
+/// Claude's task tools (`TaskCreate`…, on with `CLAUDE_CODE_ENABLE_TODO_TOOLS`) keep its to-do
+/// list, like `TodoWrite`. `TaskStop` (stops a running command) isn't one of them.
+const LOOKUP_TOOLS: &[&str] = &[
+    "WebSearch",
+    "WebFetch",
+    "TodoWrite",
+    "TodoRead",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "Task",
+    "Agent",
+    "BashOutput",
+    "ExitPlanMode",
+    "ToolSearch",
+];
 /// The claude CLI's own question tool (`crate::server::questions::NATIVE_ASK_TOOL`).
 const ASK_USER_TOOL: &str = "AskUserQuestion";
 /// Tools that read files: free inside the working folder.
@@ -884,6 +900,23 @@ mod tests {
         for tool in ["WebSearch", "WebFetch", "TodoWrite", "Task"] {
             assert_eq!(decide(tool, &json!({"url": "https://93.184.216.34/"}), None), BuiltinDecision::Allow, "{tool}");
         }
+    }
+
+    /// Work transparency: Claude's task tools only keep its to-do list, so they never ask (like
+    /// TodoWrite); TaskStop stops a running command and still asks
+    #[test]
+    fn claude_task_tools_run_without_asking() {
+        let calls = [
+            ("TaskCreate", json!({"subject": "Read the brief", "description": "Read it."})),
+            ("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+            ("TaskList", json!({})),
+            ("TaskGet", json!({"taskId": "1"})),
+        ];
+        for (tool, input) in calls {
+            assert_eq!(decide(tool, &input, None), BuiltinDecision::Allow, "{tool}");
+            assert_eq!(group(tool), Some(ToolGroup::Lookup), "{tool}");
+        }
+        assert_eq!(decide("TaskStop", &json!({"task_id": "b1"}), None), BuiltinDecision::Ask { outside_folder: false });
     }
 
     #[test]

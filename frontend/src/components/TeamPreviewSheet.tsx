@@ -709,7 +709,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
             {renaming !== b.key && (
               <button
                 type="button"
-                ref={b.key === (tBots.find((x) => notes[x.key]) ?? tBots[0])?.key ? (el) => (firstRenameRef.current = el) : undefined}
+                ref={b.key === (tBots.find((x) => notes[x.key]) ?? tBots[0])?.key ? (el) => { firstRenameRef.current = el; } : undefined}
                 aria-label={`Rename ${names[b.key]}`}
                 onClick={() => startRename(b.key)}
                 className={iconBtn}
@@ -1302,8 +1302,8 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
       </header>
       <div
         className={`flex-1 min-h-0 overflow-y-auto ${phone ? 'px-4' : 'px-5'} pt-1 pb-4 transition-opacity ${creating ? 'opacity-60' : ''}`}
-        // inert while creating: React 18 doesn't know the prop, so set it as an attribute.
-        {...(creating ? { inert: '' } : {})}
+        // inert while creating (React 19 renders inert as a boolean attribute).
+        {...(creating ? { inert: true } : {})}
       >
         {!online && !isD && (
           <Banner tone="warn" head="You’re offline.">

@@ -18,7 +18,7 @@ use ring::{aead, agreement, hmac, rand::SecureRandom, signature};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const KEY_FILE: &str = "vapid_key";
@@ -452,7 +452,9 @@ pub struct Push {
     dir: Option<PathBuf>,
     vapid: Mutex<Option<Arc<Vapid>>>,
     subs: Mutex<Vec<Subscription>>,
-    client: reqwest::Client,
+    /// Built on first send: a client loads the system TLS roots (~0.6 MB of heap), and most
+    /// servers never push (heap-growth-find, fresh-machine `idle_anon_mb`).
+    client: OnceLock<reqwest::Client>,
     /// Tests send to a local http endpoint.
     allow_local: bool,
 }
@@ -482,22 +484,23 @@ impl Push {
     }
 
     fn build(dir: Option<PathBuf>, subs: Vec<Subscription>, allow_local: bool) -> Self {
-        let mut builder = reqwest::Client::builder()
-            .timeout(SEND_TIMEOUT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            // A proxy would resolve the name itself, past our check
-            .no_proxy();
-        if !allow_local {
-            builder = builder.dns_resolver(Arc::new(PublicOnly));
-        }
-        Self {
-            dir,
-            vapid: Mutex::new(None),
-            subs: Mutex::new(subs),
-            client: builder.build().unwrap_or_default(),
-            allow_local,
-        }
+        Self { dir, vapid: Mutex::new(None), subs: Mutex::new(subs), client: OnceLock::new(), allow_local }
+    }
+
+    /// The client pushes go out on, built the first time one is sent.
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            let mut builder = reqwest::Client::builder()
+                .timeout(SEND_TIMEOUT)
+                .connect_timeout(CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                // A proxy would resolve the name itself, past our check
+                .no_proxy();
+            if !self.allow_local {
+                builder = builder.dns_resolver(Arc::new(PublicOnly));
+            }
+            builder.build().unwrap_or_default()
+        })
     }
 
     /// The VAPID key, read from the data dir or made (and saved) the first time.
@@ -648,7 +651,7 @@ impl Push {
         };
         let Some(authorization) = vapid.authorization(&url, Utc::now()) else { return Sent::Failed };
         let res = self
-            .client
+            .client()
             .post(url)
             .header(reqwest::header::AUTHORIZATION, authorization)
             .header(reqwest::header::CONTENT_ENCODING, "aes128gcm")
@@ -760,6 +763,16 @@ pub async fn unsubscribe(
 mod tests {
     use super::*;
 
+    /// heap-growth-find: a server that never pushes never loads the TLS roots for it.
+    #[test]
+    fn the_push_client_is_built_on_the_first_send_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let push = Push::load(dir.path());
+        assert!(push.client.get().is_none());
+        let _ = push.client();
+        assert!(push.client.get().is_some());
+    }
+
     fn b64(s: &str) -> Vec<u8> {
         B64.decode(s.split_whitespace().collect::<String>()).unwrap()
     }
@@ -856,7 +869,7 @@ mod tests {
         assert!(err.to_string().contains("public address"));
         // And the real client fails before sending anything
         let push = Push::build(None, Vec::new(), false);
-        let res = push.client.post("https://localhost:9/x").send().await;
+        let res = push.client().post("https://localhost:9/x").send().await;
         assert!(res.is_err());
     }
 

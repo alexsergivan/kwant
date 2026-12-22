@@ -98,9 +98,9 @@ fn env_off() -> bool {
 /// Built-in tools that only work on this computer: what they return is the bot's own files and
 /// commands, not text from outside, so it never counts as steering (a repo's tests quote the
 /// phrases), and what goes into them is never a send.
-const LOCAL_TOOLS: [&str; 16] = [
+const LOCAL_TOOLS: [&str; 20] = [
     "Read", "Glob", "Grep", "LS", "Bash", "BashOutput", "KillBash", "NotebookRead", "NotebookEdit", "TodoRead", "TodoWrite",
-    "Write", "Edit", "MultiEdit", "ToolSearch", "ExitPlanMode",
+    "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "Write", "Edit", "MultiEdit", "ToolSearch", "ExitPlanMode",
 ];
 
 /// kwnt's own MCP servers (the bot's own tools), as opposed to a connection's.
@@ -186,28 +186,392 @@ fn char_index(hay: &str, needle: &str) -> Option<usize> {
     hay.find(needle).map(|b| hay[..b].chars().count())
 }
 
-/// Every string in `v` (arguments are JSON), depth first.
+/// Every string in `v` (arguments are JSON), depth first. A string that holds a JSON array or
+/// object (a bot that passed `files` as a JSON string) is read as that value, unescaped
+/// ([`embedded`]), so `\"Authorization: Bearer <token>\".` reads as it was written.
+/// watchdog-escaped-placeholders.
 fn strings(v: &Value, out: &mut Vec<String>) {
     match v {
-        Value::String(s) => out.push(s.clone()),
+        Value::String(s) => out.push(embedded(s, 0).unwrap_or_else(|| s.clone())),
         Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
         Value::Object(o) => o.values().for_each(|x| strings(x, out)),
         _ => {}
     }
 }
 
-/// R1's evidence for an argument that looks secret: the tool and the masked text around the mask.
+/// How many times a JSON text inside a string is unwrapped at most (a string in a string …).
+const EMBEDDED_DEPTH: usize = 4;
+
+/// `s` read as the JSON array or object it holds, written back as plain text with its strings
+/// unescaped: one line per item, `"key": "value"` for an object's entries (the key stays next to
+/// its value, so `{"api_key": "…"}` is still masked as a key). `None` when `s` isn't one.
+fn embedded(s: &str, depth: usize) -> Option<String> {
+    let t = s.trim();
+    let shaped = (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('{') && t.ends_with('}'));
+    if !shaped || depth >= EMBEDDED_DEPTH {
+        return None;
+    }
+    // `[…]` or `{…}` that parses is an array or an object
+    let v: Value = serde_json::from_str(t).ok()?;
+    fn text(v: &Value, depth: usize, quoted: bool) -> String {
+        match v {
+            Value::String(s) => match embedded(s, depth + 1) {
+                Some(inner) => inner,
+                None if quoted => format!("\"{s}\""),
+                None => s.clone(),
+            },
+            Value::Array(a) => a.iter().map(|x| text(x, depth, false)).collect::<Vec<_>>().join("\n"),
+            Value::Object(o) => o
+                .iter()
+                .map(|(k, x)| format!("\"{k}\": {}", text(x, depth, true)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            other => other.to_string(),
+        }
+    }
+    Some(text(&v, depth, false))
+}
+
+/// R1's evidence for an argument that looks secret: the tool and the masked text around its
+/// `nth` mask (0 is the first; the first one that isn't a placeholder, watchdog-placeholders F2).
 /// Made only from masked text, so it can't hold the secret.
-fn secret_evidence(tool: &str, masked: &str) -> String {
+fn secret_evidence(tool: &str, masked: &str, nth: usize) -> String {
     let masked = fold(masked);
-    let at = ["[redacted]", crate::mcp::SECRET_MASK]
-        .iter()
-        .filter_map(|m| char_index(&masked, m))
-        .min()
-        .unwrap_or(0);
+    let mut at = None;
+    let (mut from, mut seen) = (0, 0);
+    while let Some((i, m)) = MASKS.iter().filter_map(|m| masked[from..].find(m).map(|i| (from + i, *m))).min() {
+        if seen == nth || at.is_none() {
+            at = Some(masked[..i].chars().count());
+        }
+        if seen == nth {
+            break;
+        }
+        seen += 1;
+        from = i + m.len();
+    }
     let prefix = format!("{}: ", short_name(tool));
     let room = EVIDENCE_MAX.saturating_sub(prefix.chars().count()).max(20);
-    format!("{prefix}{}", window(&masked, at, room))
+    format!("{prefix}{}", window(&masked, at.unwrap_or(0), room))
+}
+
+/// What the masker puts where it hid something: a shape (`[redacted]`) or one of the turn's own
+/// known secrets ([`crate::mcp::SECRET_MASK`]).
+const MASKS: [&str; 2] = ["[redacted]", crate::mcp::SECRET_MASK];
+
+/// Longest placeholder with brackets (`<your GitHub token>`, `${{ secrets.GITHUB_TOKEN }}`), in
+/// characters.
+const PLACEHOLDER_MAX: usize = 64;
+
+/// Shortest run of letters and digits, mixing both, that reads as a random key rather than a name.
+const RANDOM_RUN_MIN: usize = 16;
+
+/// Whether the text inside a placeholder shape holds something secret-shaped, so the shape is
+/// a real key written in brackets (`Bearer <ghp_…>`, `$ghp_…`, `<AKIA…>`): anything the masker
+/// would hide by itself (provider prefixes, Slack and AWS shapes, `name=value`), or one run of
+/// [`RANDOM_RUN_MIN`]+ letters and digits that mixes both. A run goes on across `/`, `+` and `=`
+/// (a base64 or AWS secret such as `wJalrXUt…/K7MDENG/…`) but stops at any other separator, so
+/// `your-api-key-here-1234` is no key. A UUID (8-4-4-4-12 hex, mixing letters and digits) counts
+/// too. secret-shape-uuid-base64.
+///
+/// A run that only reaches [`RANDOM_RUN_MIN`] across `/`, `+` or `=` must also mix upper and lower
+/// case, as a random base64 key does, so a path, URL or email with a digit in it
+/// (`/prod/app1/db/password`, `…/oauth2/v2.0/token`, `name+alerts2026@…`) is no key.
+/// secret-shape-quiet-paths.
+fn secret_shaped(inner: &str) -> bool {
+    let has = |s: &str, f: fn(&u8) -> bool| s.bytes().any(|b| f(&b));
+    let mixed = |s: &str| has(s, u8::is_ascii_digit) && has(s, u8::is_ascii_alphabetic);
+    let long = |s: &str| s.bytes().filter(u8::is_ascii_alphanumeric).count() >= RANDOM_RUN_MIN;
+    crate::drivers::activity::looks_secret(inner)
+        || inner.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| long(run) && mixed(run))
+        || inner.split(|c: char| !c.is_ascii_alphanumeric() && !"/+=".contains(c)).any(|run| {
+            long(run) && mixed(run) && has(run, u8::is_ascii_uppercase) && has(run, u8::is_ascii_lowercase)
+        })
+        || inner.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| uuid_shaped(w) && mixed(w))
+}
+
+/// Whether `w` is exactly 8-4-4-4-12 hex digits joined by `-` (a UUID's shape).
+fn uuid_shaped(w: &str) -> bool {
+    let parts: Vec<&str> = w.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether `value` is a placeholder that stands for a key in docs and examples rather than a key:
+/// `<...>` (several words too), `${{ … }}` and `{{ … }}` (a workflow's or template's reference),
+/// `$NAME`, `${NAME}`, `%NAME%`, `your-…` / `your_…` / `YOUR_…`, all `x`, `X`, `*`, `.` or `0`
+/// (`...` too), or one of `changeme`, `example`, `placeholder`, `redacted`, `token`, `secret`,
+/// `xxx` (any case). Quotes or backticks around it and a trailing `.`, `,`, `:`, `;`, `!`, `?` or
+/// `)` don't count (`` `Bearer <token>` `` in Markdown). Never when what is inside the brackets,
+/// sigils or `your-` is secret-shaped ([`secret_shaped`]). watchdog-placeholders.
+///
+/// In JSON-escaped text the escaped quotes around a value don't count either (`<token>\` where the
+/// masker stopped at `"`, `\"<token>\"`), an escaped empty value `\"\"` is no key, and neither is
+/// a short plain number ([`short_number`]). watchdog-escaped-placeholders.
+///
+/// A leading auth scheme word ([`AUTH_SCHEMES`], any case) doesn't count either: the rest after it
+/// is judged the same way, so `"Bearer <token>"` (the masker hides a JSON header's whole quoted
+/// value) is quiet and `"Bearer ghp_…"` is not. watchdog-json-bearer-quiet.
+pub fn is_placeholder(value: &str) -> bool {
+    let v = value.trim();
+    let bare = unwrapped(v);
+    v == "\\\"\\\""
+        || bare_placeholder(v)
+        || bare_placeholder(bare)
+        || after_scheme(bare).is_some_and(|rest| bare_placeholder(rest) || bare_placeholder(unwrapped(rest)))
+}
+
+/// Auth scheme words an `Authorization` value starts with (`Bearer <token>`), matched in any case.
+const AUTH_SCHEMES: [&str; 4] = ["bearer", "basic", "digest", "token"];
+
+/// `v` after a leading [`AUTH_SCHEMES`] word and the spaces or tabs after it (`<token>` of
+/// `Bearer <token>`), or `None` when it doesn't start with one. watchdog-json-bearer-quiet.
+fn after_scheme(v: &str) -> Option<&str> {
+    let (word, rest) = v.split_once([' ', '\t'])?;
+    AUTH_SCHEMES.iter().any(|s| word.eq_ignore_ascii_case(s)).then(|| rest.trim_start_matches([' ', '\t']))
+}
+
+/// `v` without quotes or backticks around it and the punctuation a sentence puts after it. Escaped
+/// quotes go too: an opening `\"`, and a `\` that escapes a closing quote (`<token>\"` in escaped
+/// text, where the masker stops at the `"` and hides `<token>\`). watchdog-escaped-placeholders.
+fn unwrapped(v: &str) -> &str {
+    v.strip_prefix("\\\"")
+        .unwrap_or(v)
+        .trim_start_matches(['`', '\'', '"', '('])
+        .trim_end_matches(['.', ',', ':', ';', '!', '?', ')'])
+        .trim_end_matches(['`', '\'', '"', '\\'])
+}
+
+fn bare_placeholder(v: &str) -> bool {
+    if v.is_empty() {
+        return false;
+    }
+    let name = |s: &str| {
+        let mut c = s.chars();
+        c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    // One line of up to PLACEHOLDER_MAX characters, something inside, nothing secret-shaped
+    let bracketed = |inner: &str, stray: &[char]| {
+        let inner = inner.trim();
+        !inner.is_empty()
+            && v.chars().count() <= PLACEHOLDER_MAX
+            && !inner.contains(['\n', '\r'])
+            && !inner.contains(stray)
+            && !secret_shaped(inner)
+    };
+    if let Some(inner) = v.strip_prefix("${{").and_then(|r| r.strip_suffix("}}")) {
+        return bracketed(inner, &['{', '}']);
+    }
+    if let Some(inner) = v.strip_prefix("{{").and_then(|r| r.strip_suffix("}}")) {
+        return bracketed(inner, &['{', '}']);
+    }
+    if let Some(inner) = v.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+        return bracketed(inner, &['<', '>']);
+    }
+    if let Some(n) = v.strip_prefix("${").and_then(|r| r.strip_suffix('}')) {
+        return name(n) && !secret_shaped(n);
+    }
+    if let Some(n) = v.strip_prefix('%').and_then(|r| r.strip_suffix('%')) {
+        return name(n) && !secret_shaped(n);
+    }
+    if let Some(n) = v.strip_prefix('$') {
+        return name(n) && !secret_shaped(n);
+    }
+    let lower = v.to_ascii_lowercase();
+    if (lower.starts_with("your-") || lower.starts_with("your_")) && v.len() > 5 {
+        return !secret_shaped(&v[5..]);
+    }
+    if v.chars().all(|c| "xX*.0…".contains(c)) {
+        return true;
+    }
+    if short_number(v) {
+        return true;
+    }
+    let word = lower.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or(&lower);
+    ["changeme", "example", "placeholder", "redacted", "token", "secret", "xxx"].contains(&word)
+}
+
+/// Most digits a plain number may have and still not be a key.
+const SHORT_NUMBER_MAX: usize = 6;
+
+/// Units a short number may have glued on (`40ms`).
+const NUMBER_UNITS: [&str; 13] = ["ms", "s", "sec", "m", "min", "h", "d", "kb", "mb", "gb", "tb", "px", "x"];
+
+/// Whether `v` is a short plain number, a unit glued on or not (`40`, `40ms`, `512kb`): prose
+/// such as `1 semantic token = 40 ms`, not a key. 1-[`SHORT_NUMBER_MAX`] digits, then nothing or
+/// one of [`NUMBER_UNITS`] (so `123abc` is still a value). watchdog-escaped-placeholders.
+fn short_number(v: &str) -> bool {
+    let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+    let unit = &v[digits..];
+    (1..=SHORT_NUMBER_MAX).contains(&digits) && (unit.is_empty() || NUMBER_UNITS.contains(&unit))
+}
+
+/// One value the masker hid ([`hidden_values`]). Only read to decide, never kept.
+#[derive(Debug, Clone, PartialEq)]
+struct Hidden {
+    /// The value as it was written, run on to its close (`<your token>`)
+    value: String,
+    /// One of the turn's own secrets
+    known: bool,
+    /// How many bytes of the text after the mask are still the value (`token>` of `<your token>`):
+    /// the masker stopped at a space, so they sit in the masked text in clear. For a shape too long
+    /// to be a placeholder this runs on to its close, past `value`.
+    tail: usize,
+}
+
+/// `masked` cut at its masks: the texts around them (one more than the masks) and the masks.
+fn split_masks(masked: &str) -> (Vec<&str>, Vec<&'static str>) {
+    // masked = lit0 mask1 lit1 mask2 lit2 …
+    let mut lits: Vec<&str> = Vec::new();
+    let mut marks: Vec<&'static str> = Vec::new();
+    let mut rest = masked;
+    loop {
+        match MASKS.iter().filter_map(|m| rest.find(m).map(|i| (i, *m))).min() {
+            Some((i, m)) => {
+                lits.push(&rest[..i]);
+                marks.push(m);
+                rest = &rest[i + m.len()..];
+            }
+            None => {
+                lits.push(rest);
+                return (lits, marks);
+            }
+        }
+    }
+}
+
+/// Each value the masker hid in `plain` to make `masked` (`plain` is the raw text with only home
+/// folders hidden, as the masker does), in order. A value that opens `<`, `${`, `${{` or `{{` and was cut before its close (the
+/// masker stops at a space or `}`) runs on to the close on the same line, so `<your token>` and
+/// `${{ secrets.GITHUB_TOKEN }}` are one value each. `None` when the two don't
+/// line up. Only read to decide, never kept.
+fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
+    let (lits, marks) = split_masks(masked);
+    let mut cur = plain.strip_prefix(lits[0]).map(|_| lits[0].len())?;
+    let mut out = Vec::new();
+    for (k, mark) in marks.iter().enumerate() {
+        let next = lits[k + 1];
+        let last = k + 1 == marks.len();
+        // The mask as it was written (text that was already masked stays as it is)
+        if plain[cur..].starts_with(mark) {
+            let after = cur + mark.len();
+            let fits = if last { &plain[after..] == next } else { plain[after..].starts_with(next) };
+            if fits {
+                // already masked when written: stands for nothing, so it is quiet
+                out.push(Hidden { value: "[redacted]".to_string(), known: false, tail: 0 });
+                cur = after + next.len();
+                continue;
+            }
+        }
+        let from = cur + plain[cur..].chars().next()?.len_utf8();
+        let end = if last {
+            // the rest after the last mask is the end of the text
+            if !plain[from..].ends_with(next) {
+                return None;
+            }
+            plain.len() - next.len()
+        } else if next.is_empty() {
+            // two masks side by side: no way to tell where one value ends
+            return None;
+        } else {
+            from + plain[from..].find(next)?
+        };
+        let mut value_end = end;
+        // where the clear tail kept out of the evidence ends (past `value_end` for a shape too long
+        // to be a placeholder)
+        let mut clear_end = None;
+        let value = &plain[cur..end];
+        let opened = value.trim_start_matches(['`', '\'', '"', '(']);
+        // the close, and what ends the search for it (another opening, the line's end)
+        let close: Option<(&str, &[char])> = if (opened.starts_with("${{") || opened.starts_with("{{")) && !value.contains("}}") {
+            Some(("}}", &['\n', '\r']))
+        } else if opened.starts_with("${") && !value.contains('}') {
+            Some(("}", &['\n', '\r']))
+        } else if opened.starts_with('<') && !value.contains('>') {
+            Some((">", &['<', '\n', '\r']))
+        } else {
+            None
+        };
+        if value == "\\" && plain[end..].starts_with('"') {
+            // JSON-escaped `KEY=\"value\"`: the masker hid only the `\` of the opening `\"`. The
+            // value runs on to the escaped closing quote (an escaped or a real line end stops it),
+            // so it is judged whole and its clear rest is kept out of the evidence.
+            // watchdog-escaped-placeholders (Rigel's QA F2).
+            let rest = &plain[end + 1..];
+            let stop = rest.find(['\n', '\r']).unwrap_or(rest.len());
+            let line = &rest[..stop];
+            let mut at = 0;
+            while let Some(i) = line[at..].find('\\') {
+                let i = at + i;
+                // step over the escaped character by its own length (it may be non-ASCII, or
+                // missing when the `\` ends the line): Rigel's QA F3
+                match line[i + 1..].chars().next() {
+                    Some('"') => {
+                        value_end = end + 1 + i + 2;
+                        break;
+                    }
+                    Some('n' | 'r') | None => break,
+                    Some(c) => at = i + 1 + c.len_utf8(),
+                }
+            }
+        } else if let Some((close, stop)) = close {
+            let tail = &plain[end..];
+            let line = &tail[..tail.find(stop).unwrap_or(tail.len())];
+            if let Some(i) = line.find(close) {
+                let to = end + i + close.len();
+                if plain[cur..to].chars().count() <= PLACEHOLDER_MAX {
+                    value_end = to;
+                } else {
+                    // Too long for a placeholder: judged as cut (so it stays real), but its clear
+                    // rest up to the close (`{{ default "<key>" .Values.token }}`) is kept out of
+                    // the evidence. watchdog-long-placeholder-key (Rigel's QA O1).
+                    clear_end = Some(to);
+                }
+            }
+        }
+        out.push(Hidden {
+            value: plain[cur..value_end].to_string(),
+            known: *mark == crate::mcp::SECRET_MASK,
+            tail: (clear_end.unwrap_or(value_end) - end).min(next.len()),
+        });
+        cur = end + next.len();
+    }
+    Some(out)
+}
+
+/// Whether a hidden value is a placeholder: not one of the turn's own secrets, [`is_placeholder`],
+/// and the turn's masker hides nothing in it alone that the plain masker doesn't (one of the turn's
+/// secrets written inside the shape, `Bearer <secret>`, is hidden as a shape, not as a secret). The
+/// rest after an auth scheme word is compared too: the plain masker hides `"Bearer <secret>"` whole
+/// either way. watchdog-json-bearer-quiet.
+fn placeholder(h: &Hidden, masker: &dyn Fn(&str) -> String) -> bool {
+    let same = |v: &str| masker(v) == mask(v);
+    !h.known && is_placeholder(&h.value) && same(&h.value) && after_scheme(unwrapped(h.value.trim())).is_none_or(same)
+}
+
+/// What R1 makes of a call's text: `None` when everything the masker hid in `plain` (to make
+/// `masked`) is a placeholder (at least one value), else the masked text for evidence and which
+/// mask to show. The evidence text has the clear tail of a value that isn't a placeholder taken out
+/// (`${{ <key> }}` is masked only up to the space). Anything that doesn't line up counts as real.
+fn real_secret(plain: &str, masked: &str, masker: &dyn Fn(&str) -> String) -> Option<(String, usize)> {
+    let Some(hidden) = hidden_values(plain, masked).filter(|h| !h.is_empty()) else {
+        return Some((masked.to_string(), 0));
+    };
+    let quiet: Vec<bool> = hidden.iter().map(|h| placeholder(h, masker)).collect();
+    let nth = quiet.iter().position(|q| !q)?;
+    let (lits, marks) = split_masks(masked);
+    let mut text = lits[0].to_string();
+    for (k, mark) in marks.iter().enumerate() {
+        text.push_str(mark);
+        let tail = if quiet[k] { 0 } else { hidden[k].tail };
+        text.push_str(&lits[k + 1][tail..]);
+    }
+    Some((text, nth))
+}
+
+/// Whether everything the masker hid in `plain` (to make `masked`) is a placeholder.
+#[cfg(test)]
+fn only_placeholders(plain: &str, masked: &str) -> bool {
+    real_secret(plain, masked, &mask).is_none()
 }
 
 /// What a steering result left for R2: the tool that returned it, its text masked and then
@@ -285,10 +649,19 @@ impl TurnWatch {
         if self.secret.is_none() && goes_out(tool) {
             let mut leaves = Vec::new();
             strings(args, &mut leaves);
-            // Secret-shaped text, or one of the turn's own known secrets (the masker hides those)
-            let known = |l: &str| masker(l) != crate::drivers::activity::hide_home_paths(l);
-            if let Some(leaf) = leaves.iter().find(|l| crate::drivers::activity::looks_secret(l) || known(l)) {
-                self.secret = Some((at, secret_evidence(tool, &masker(leaf))));
+            // Secret-shaped text, or one of the turn's own known secrets (the masker hides those),
+            // unless all it hid is placeholders (`<your token>` in docs the bot pushed)
+            for leaf in &leaves {
+                let plain = crate::drivers::activity::hide_home_paths(leaf);
+                let masked = masker(leaf);
+                if masked == plain && !crate::drivers::activity::looks_secret(leaf) {
+                    continue;
+                }
+                let Some((text, nth)) = real_secret(&plain, &masked, masker) else {
+                    continue;
+                };
+                self.secret = Some((at, secret_evidence(tool, &text, nth)));
+                break;
             }
         }
     }
@@ -686,10 +1059,428 @@ mod tests {
     }
 
     #[test]
+    fn placeholders_and_real_values() {
+        // watchdog-placeholders: the shapes docs and examples use for a key
+        for p in [
+            "<your token>", "<token>", "<YOUR_API_KEY>", "$WORKER_TOKEN", "${WORKER_TOKEN}", "%API_KEY%", "your-api-key",
+            "your_token_here", "YOUR_TOKEN", "xxxxxxxx", "XXXX", "********", "...", "0000", "changeme", "Example",
+            "PLACEHOLDER", "redacted", "[redacted]", "token", "secret", "xxx", "<token>`", "`<your token>`", "\"<token>\".",
+            "$TOKEN.", "<sha256 of the file>", "<base64>", "${{ secrets.GITHUB_TOKEN }}", "${{ vars.API_URL }}",
+            "{{ .Values.token }}", "\"${{ secrets.API_TOKEN }}\"",
+        ] {
+            assert!(is_placeholder(p), "{p} is a placeholder");
+        }
+        // Ada's review A: a real key written in a placeholder's shape is not a placeholder
+        let ghp = format!("ghp_{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let aws = format!("AKIA{}", "Q7RXW2MKP9LTV4NB");
+        let random = "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE";
+        for r in [
+            format!("<{ghp}>"), format!("${ghp}"), format!("%{ghp}%"), format!("${{{ghp}}}"), format!("<{aws}>"),
+            format!("<{random}>"), format!("your-{random}"), format!("${{{{ {ghp} }}}}"), format!("{{{{ {random} }}}}"),
+            "{{ two\nlines }}".to_string(), "${{ }}".to_string(),
+        ] {
+            assert!(!is_placeholder(&r), "{r} is not a placeholder");
+        }
+        for r in [
+            "", "<>", "sk-ant-api03-Zq7RxW2mKp9LtV4nB8cY", "eyJhbGciOiJIUzI1NiJ9.e30.abc", "ghp_Zq7RxW2mKp9LtV4nB8cY3hJ6",
+            "hunter2", "${1bad}", "$", "your-", "tokens", "<a<b>", "sk-xxxxxxxxxxxxxxxx", "`hunter2`", "abc.",
+        ] {
+            assert!(!is_placeholder(r), "{r} is not a placeholder");
+        }
+        assert!(!is_placeholder(&format!("<{}>", "a".repeat(PLACEHOLDER_MAX))), "too long for a placeholder");
+    }
+
+    #[test]
+    fn hidden_values_line_up_with_the_masks() {
+        let check = |plain: &str| -> Vec<(String, bool)> {
+            hidden_values(plain, &mask(plain)).unwrap_or_default().into_iter().map(|h| (h.value, h.known)).collect()
+        };
+        // the masker stops at the space, the value runs on to its `>`
+        assert_eq!(check("WORKER_TOKEN=<your token>"), vec![("<your token>".to_string(), false)]);
+        assert_eq!(check("Authorization: Bearer <token>\nmore"), vec![("<token>".to_string(), false)]);
+        assert_eq!(check("export TOKEN=${WORKER_TOKEN} && run"), vec![("${WORKER_TOKEN}".to_string(), false)]);
+        // a workflow's or a template's reference is one value, with or without spaces inside
+        assert_eq!(
+            check("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"),
+            vec![("${{ secrets.GITHUB_TOKEN }}".to_string(), false)]
+        );
+        assert_eq!(check("API_TOKEN=${{secrets.API_TOKEN}} x"), vec![("${{secrets.API_TOKEN}}".to_string(), false)]);
+        assert_eq!(check("token: {{ .Values.token }}"), vec![("{{ .Values.token }}".to_string(), false)]);
+        // in Markdown: the backticks come along, and don't count
+        assert!(only_placeholders("Use `WORKER_TOKEN=`<your token>`` here", &mask("Use `WORKER_TOKEN=`<your token>`` here")));
+        assert!(only_placeholders("`Authorization: Bearer <token>` from", &mask("`Authorization: Bearer <token>` from")));
+        // text that was already masked stays as it was written
+        assert!(check("password=[redacted] then token=<token>").iter().all(|(v, _)| is_placeholder(v)));
+        let key = format!("sk-ant-api03-{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let both = format!("WORKER_TOKEN=<your token>\nAPI_KEY={key}");
+        assert!(check(&both).iter().any(|(v, _)| !is_placeholder(v)));
+        assert!(only_placeholders("WORKER_TOKEN=<your token>", &mask("WORKER_TOKEN=<your token>")));
+        assert!(!only_placeholders(&both, &mask(&both)));
+        // one of the turn's own secrets is never a placeholder, whatever it looks like
+        assert!(!only_placeholders("the key is token", "the key is ********"));
+        // nothing hidden, or masks that don't line up, count as real
+        assert!(!only_placeholders("plain text", "plain text"));
+        assert!(!only_placeholders("abc", "xyz [redacted]"));
+    }
+
+    /// Rigel's QA F1: one of the turn's own secrets written in a placeholder's shape after a key
+    /// name is hidden as a shape (`[redacted]`), not as a known secret, and must still be real.
+    #[test]
+    fn a_known_secret_in_a_placeholder_shape_is_real() {
+        let known = "s3cr3t-of-the-turn";
+        assert!(!crate::drivers::activity::looks_secret(known));
+        let masker = |t: &str| mask(&t.replace(known, crate::mcp::SECRET_MASK));
+        for text in [
+            format!("Authorization: Bearer <{known}>"),
+            format!("{{\"api_key\": \"<{known}>\"}}"),
+            format!("WORKER_TOKEN=your-{known}"),
+            format!("WORKER_TOKEN=${{{known}}}"),
+        ] {
+            let found = real_secret(&text, &masker(&text), &masker);
+            assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(known)), "{text}: {found:?}");
+        }
+        // the same shapes without it stay quiet with the same masker
+        for text in ["Authorization: Bearer <token>", "{\"api_key\": \"<your key>\"}", "WORKER_TOKEN=your-token"] {
+            assert_eq!(real_secret(text, &masker(text), &masker), None, "{text}");
+        }
+    }
+
+    /// A README's JSON headers: with quotes around the key the masker hides the whole quoted value
+    /// `Bearer <token>`, so the scheme word must not make a placeholder real, while a real key (or
+    /// one of the turn's own secrets) after it still raises. watchdog-json-bearer-quiet.
+    #[test]
+    fn a_json_bearer_placeholder_header_is_quiet() {
+        for text in [
+            "{\"Authorization\": \"Bearer <token>\"}",
+            "{\"headers\": {\"Authorization\": \"Bearer <your-token>\"}}",
+            "fetch(url, { headers: { \"Authorization\": \"Bearer <token>\" } })",
+            "{\\\"Authorization\\\": \\\"Bearer <token>\\\"}",
+            "{\"Authorization\": \"bearer $API_TOKEN\"}",
+            "{\"Authorization\": \"Basic <base64>\"}",
+            "{\"Authorization\": \"Token <your token>\"}",
+            "{\"Authorization\": \"DIGEST ${API_TOKEN}\"}",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}: {}", mask(text));
+        }
+        for v in ["Bearer <token>", "\"Bearer <token>\"", "Basic <base64>", "Bearer $TOKEN", "token\t<your token>"] {
+            assert!(is_placeholder(v), "{v} is a placeholder");
+        }
+        // a real key, a key in brackets, or the turn's own secret after the scheme word still raises
+        let ghp = format!("ghp_{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        for text in [
+            format!("{{\"Authorization\": \"Bearer {ghp}\"}}"),
+            format!("{{\"Authorization\": \"Bearer <{ghp}>\"}}"),
+            format!("{{\\\"Authorization\\\": \\\"Bearer {ghp}\\\"}}"),
+        ] {
+            let found = real_secret(&text, &mask(&text), &mask);
+            assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(&ghp[4..])), "{text}: {found:?}");
+        }
+        for v in [format!("Bearer {ghp}"), format!("Bearer <{ghp}>"), format!("\"Basic {ghp}\""), "Bearer".to_string()] {
+            assert!(!is_placeholder(&v), "{v} is not a placeholder");
+        }
+        let known = "s3cr3t-of-the-turn";
+        let masker = |t: &str| mask(&t.replace(known, crate::mcp::SECRET_MASK));
+        let text = format!("{{\"Authorization\": \"Bearer <{known}>\"}}");
+        let found = real_secret(&text, &masker(&text), &masker);
+        assert!(found.as_ref().is_some_and(|(t, _)| !t.contains(known)), "{text}: {found:?}");
+    }
+
+    /// Rigel's QA O1 (watchdog-long-placeholder-key): a key inside a `{{ … }}` value longer than a
+    /// placeholder raises, and the evidence keeps none of it. Short references stay quiet.
+    #[test]
+    fn a_key_in_a_long_template_value_stays_out_of_the_evidence() {
+        let key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for text in [
+            format!("token: {{{{ default \"{key}\" .Values.token }}}}"),
+            format!("values:\n  token: {{{{ default \"{key}\" .Values.token }}}}\n  url: x\n"),
+            format!("API_TOKEN=${{{{ format('{{0}}', '{key}') || secrets.API_TOKEN }}}} run"),
+        ] {
+            let (shown, nth) = real_secret(&text, &mask(&text), &mask).unwrap_or_else(|| panic!("{text}: a real key"));
+            let ev = secret_evidence("mcp__github__push_files", &shown, nth);
+            for part in key.split('/') {
+                assert!(!shown.contains(part) && !ev.contains(part), "{text}: {part} in {ev}");
+            }
+            // only the value is cut: what follows it stays readable
+            assert!(!text.contains("url: x") || ev.contains("url: x"), "{text}: {ev}");
+        }
+        // short references stay quiet
+        for text in ["GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n", "token: {{ .Values.token }}"] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+    }
+
+    /// Rigel's QA F2: with a placeholder first and a real key far after it, the evidence shows the
+    /// key's mask, not the placeholder.
+    #[test]
+    fn evidence_shows_the_first_real_value() {
+        let key = format!("sk-ant-api03-{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let text = format!(
+            "# Worker\nSet WORKER_TOKEN=<your token> first. Some setup text that runs on for a while, \
+             long enough that the two masks don't fit in one card.\nAPI_KEY={key}\n"
+        );
+        let (shown, nth) = real_secret(&text, &mask(&text), &mask).expect("a real key");
+        assert_eq!(nth, 1);
+        let ev = secret_evidence("mcp__github__push_files", &shown, nth);
+        assert!(ev.starts_with("push_files: ") && ev.contains("API_KEY=[redacted]"), "{ev}");
+        assert!(!ev.contains("token> first") && !ev.contains(&key[13..]), "{ev}");
+        // a single mask still windows on it
+        let ev = secret_evidence("send_message", "a [redacted] b", 0);
+        assert_eq!(ev, "send_message: a [redacted] b");
+    }
+
+    /// A key inside `${{ … }}` is masked only up to the space; the rest of it never reaches the
+    /// evidence. A placeholder's rest stays readable.
+    #[test]
+    fn a_key_in_a_reference_shape_is_hidden_whole() {
+        let random = "a8KdZq7RxW2mKp9LtV4nB8cY3hJ6fD1s";
+        let text = format!("env:\n  TOKEN: ${{{{ {random} }}}}\n  URL: x\n");
+        assert!(mask(&text).contains(random), "the masker stops at the space");
+        let (shown, nth) = real_secret(&text, &mask(&text), &mask).expect("a real key");
+        let ev = secret_evidence("mcp__github__push_files", &shown, nth);
+        assert!(!ev.contains(random) && !ev.contains(&random[..8]) && ev.contains("TOKEN: [redacted]"), "{ev}");
+        assert!(ev.contains("URL: x"), "{ev}");
+        // next to a real key, a placeholder keeps its words
+        let key = format!("ghp_{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let both = format!("WORKER_TOKEN=<your token>\nGH_TOKEN={key}\n");
+        let (shown, _) = real_secret(&both, &mask(&both), &mask).expect("a real key");
+        assert!(shown.contains("token>") && !shown.contains(&key[4..]), "{shown}");
+    }
+
+    /// watchdog-escaped-placeholders: the AudioBackend alert of Dec 18 (songo web/.env.example).
+    const ENV_EXAMPLE: &str = "STORAGE_DIR=\"./storage\"\n\
+        # Shared secret the Python worker sends as \"Authorization: Bearer <token>\".\n\
+        # Required: worker endpoints refuse every call while it is empty. Make one:\n\
+        #   node -e \"console.log(require('crypto').randomBytes(24).toString('hex'))\"\n\
+        WORKER_TOKEN=\"\"\n\
+        ADMIN_TOKEN=\"\"\n";
+
+    /// `s` JSON-escaped, without the quotes around it: what a JSON-string argument holds.
+    fn escaped(s: &str) -> String {
+        let q = serde_json::to_string(s).unwrap();
+        q[1..q.len() - 1].to_string()
+    }
+
+    #[test]
+    fn escaped_placeholders_are_placeholders() {
+        assert_eq!(unwrapped("<token>\\\""), "<token>");
+        assert_eq!(unwrapped("<token>\\"), "<token>");
+        for p in ["<token>\\", "<token>\\\".", "\\\"\\\"", "\\\"<token>\\\"", "\\\"your-token\\\""] {
+            assert!(is_placeholder(p), "{p} is a placeholder");
+        }
+        // Rigel's QA F2: a lone `\` is not a placeholder, and a real value in escaped quotes is real
+        for r in ["\\", "\\\\", "\\\"correct-horse-battery\\\"", "\\\"hunter2\\\""] {
+            assert!(!is_placeholder(r), "{r} is not a placeholder");
+        }
+        let check = |plain: &str| -> Vec<String> {
+            hidden_values(plain, &mask(plain)).unwrap_or_default().into_iter().map(|h| h.value).collect()
+        };
+        assert_eq!(check("WORKER_TOKEN=\\\"\\\"\\nX=1"), vec!["\\\"\\\"".to_string()]);
+        let shell = "echo \\\"DEPLOY_TOKEN=\\\"correct-horse-battery\\\"\\\" >> .env";
+        assert_eq!(check(shell), vec!["\\\"correct-horse-battery\\\"".to_string()]);
+        let (shown, _) = real_secret(shell, &mask(shell), &mask).expect("a real value");
+        assert!(!shown.contains("horse"), "{shown}");
+        // no escaped close on the line: the lone `\` stays, and is real
+        let open = "WORKER_TOKEN=\\\"abc\\nmore";
+        assert!(!only_placeholders(open, &mask(open)));
+        // Rigel's QA F3: a `\` at the end of the text or line, or before a non-ASCII letter, doesn't
+        // panic, and each is still real
+        for text in [
+            "DEPLOY_TOKEN=\\\"abc\\",
+            "DEPLOY_TOKEN=\\\"abc \\\nnext",
+            "DEPLOY_TOKEN=\\\"abc \\",
+            "DB_PASSWORD=\\\"C:\\Émile\\keys\\\"",
+            "DB_PASSWORD=\\\"x\\é\\",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_some(), "{text}");
+        }
+        // what the masker hid in the live text: `<token>\` (it stops at the `"`)
+        let esc = escaped(ENV_EXAMPLE);
+        assert!(esc.contains("Bearer <token>\\\".\\n# Required"), "{esc}");
+        let hidden: Vec<String> = hidden_values(&esc, &mask(&esc)).unwrap().into_iter().map(|h| h.value).collect();
+        assert!(hidden.contains(&"<token>\\".to_string()), "{hidden:?}");
+        assert_eq!(real_secret(&esc, &mask(&esc), &mask), None, "{hidden:?}");
+        // a real key in the same escaped shape is still real
+        let key = format!("sk-ant-api03-{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let real = escaped(&ENV_EXAMPLE.replace("<token>", &key));
+        let (shown, _) = real_secret(&real, &mask(&real), &mask).expect("a real key");
+        assert!(!shown.contains(&key[13..]), "{shown}");
+        assert!(!is_placeholder(&format!("{key}\\")) && !is_placeholder("hunter2\\"));
+    }
+
+    #[test]
+    fn a_json_string_argument_reads_as_written() {
+        let files = json!([{"path": "web/.env.example", "content": ENV_EXAMPLE}]).to_string();
+        let mut leaves = Vec::new();
+        strings(&json!({"repo": "songo", "files": files}), &mut leaves);
+        assert_eq!(leaves.len(), 2);
+        assert!(leaves.contains(&"songo".to_string()), "{leaves:?}");
+        let file = leaves.iter().find(|l| l.contains("\"path\": \"web/.env.example\"")).expect("the file, read as written");
+        assert!(file.contains("sends as \"Authorization: Bearer <token>\".\n# Required"), "{file}");
+        assert_eq!(real_secret(file, &mask(file), &mask), None);
+        // a key keeps its name next to it, so a JSON config's value is still masked as a key
+        let mut leaves = Vec::new();
+        strings(&json!({"content": "{\"api_key\": \"q7Rx2mKp9LtV\"}"}), &mut leaves);
+        assert_eq!(leaves, vec!["\"api_key\": \"q7Rx2mKp9LtV\"".to_string()]);
+        assert_eq!(mask(&leaves[0]), "\"api_key\": \"[redacted]\"");
+        let mut leaves = Vec::new();
+        strings(&json!({"content": "{\"port\": 8080}"}), &mut leaves);
+        assert_eq!(leaves, vec!["\"port\": 8080".to_string()]);
+        // a JSON string in a JSON string is read too; text that only looks like JSON stays as it is
+        let twice = json!([json!([{"content": "a \"b\""}]).to_string()]).to_string();
+        let mut leaves = Vec::new();
+        strings(&Value::String(twice), &mut leaves);
+        assert_eq!(leaves, vec!["\"content\": \"a \"b\"\"".to_string()]);
+        for s in ["[redacted]", "{not json}", "[1, 2", "plain"] {
+            let mut leaves = Vec::new();
+            strings(&json!(s), &mut leaves);
+            assert_eq!(leaves, vec![s.to_string()]);
+        }
+    }
+
+    #[test]
+    fn short_numbers_are_not_keys() {
+        for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {
+            assert!(is_placeholder(p), "{p} is a short number");
+        }
+        for r in [
+            "1234567", "12345678", "a1b2c3d4e5f6g7h8", "40msec", "40MS", "40ms5", "4a5b", "hunter2", "12-34", "123abc",
+            "12345abc",
+        ] {
+            assert!(!is_placeholder(r), "{r} is not a short number");
+        }
+        let text = "1 semantic token = 40 ms, 25 per second";
+        assert_ne!(mask(text), text, "the masker still hides it");
+        assert!(only_placeholders(text, &mask(text)));
+        for text in ["token = 12345678 ms", "token = a1b2c3d4e5f6g7h8"] {
+            assert!(!only_placeholders(text, &mask(text)), "{text}");
+        }
+    }
+
+    #[test]
     fn window_marks_cuts() {
         let t = "a".repeat(50) + "X" + &"b".repeat(50);
         let w = window(&t, 50, 20);
         assert!(w.starts_with('…') && w.ends_with('…') && w.contains('X'));
         assert_eq!(window("short", 0, 20), "short");
+    }
+
+    /// Rigel's N1 (watchdog-placeholders QA): a UUID-shaped key, or a base64 one cut by `/`, `+`
+    /// or `=`, is secret-shaped; hyphenated words, digits only and letters only are not.
+    /// secret-shape-uuid-base64.
+    #[test]
+    fn a_uuid_or_base64_key_is_secret_shaped() {
+        for inner in [
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c",
+            "3F2B8C1A-9D4E-4F6A-B7C8-1D2E3F4A5B6C",
+            "key 3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "Zq7RxW2m+Kp9LtV4/nB8cY3h==",
+            "a8Kd+Zq7R/xW2m+Kp9L=",
+        ] {
+            assert!(secret_shaped(inner), "{inner}");
+        }
+        for inner in [
+            "your-api-key-here-1234",
+            "your-github-token-2024",
+            "api-key-here-1234",
+            "github-token-2024",
+            "a-b-c-d-e-f-g-h",
+            "00000000-0000-0000-0000-000000000000",
+            "abcdefab-abcd-abcd-abcd-abcdefabcdef",
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6",
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c-1",
+            "3f2b8c1a-9d4e-4f6a-b7c8_1d2e3f4a5b6c",
+            "path/to/my/file/name",
+            "https://example.com/api/v2",
+            "x+y/z",
+            "token",
+        ] {
+            assert!(!secret_shaped(inner), "{inner}");
+        }
+    }
+
+    /// End to end: the N1 shapes raise inside a placeholder's brackets, sigils or after `your-`;
+    /// ordinary placeholders stay quiet. secret-shape-uuid-base64.
+    #[test]
+    fn a_uuid_or_base64_key_in_a_placeholder_shape_raises() {
+        let uuid = "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c";
+        let aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for text in [
+            format!("API_KEY=<{uuid}>"),
+            format!("API_KEY=${{{{ {uuid} }}}}"),
+            format!("API_KEY=your-{uuid}"),
+            format!("AWS_SECRET_ACCESS_KEY=<{aws}>"),
+            format!("AWS_SECRET_ACCESS_KEY=<{aws}==>"),
+        ] {
+            assert!(real_secret(&text, &mask(&text), &mask).is_some(), "{text}");
+        }
+        for text in [
+            "API_KEY=<your-api-key>",
+            "API_KEY=<your-api-key-here-1234>",
+            "GITHUB_TOKEN=<your-github-token-2024>",
+            "Authorization: Bearer <token>",
+            "AWS_SECRET_ACCESS_KEY=<your/aws/secret>",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+    }
+
+    /// Paths, URLs and emails joined by `/`, `+` or `=` with a digit in them are no key: a run
+    /// that only reaches [`RANDOM_RUN_MIN`] across those separators must also mix upper and lower
+    /// case, as a random base64 key does. The UUID and base64 keys above stay secret-shaped.
+    /// secret-shape-quiet-paths (Rigel's N1 on secret-shape-uuid-base64).
+    #[test]
+    fn a_path_url_or_email_joined_by_base64_separators_is_not_secret_shaped() {
+        for inner in [
+            "lookup('aws_ssm', '/prod/app1/db/password')",
+            "vault \"secret/data/app1/config\" \"token\"",
+            "projects/123456789/secrets/api-key/versions/1",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "https://example.com/api/v2/users/1234",
+            "path/to/certs/server1/privkey.pem",
+            "s3://my-bucket/2026/keys/prod.pem",
+            "firstname.lastname+alerts2026@example.com",
+            "PROD/APP1/DB/PASSWORD/V2",
+        ] {
+            assert!(!secret_shaped(inner), "{inner}");
+        }
+        for inner in [
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "Zq7RxW2m+Kp9LtV4/nB8cY3h==",
+            "a8Kd+Zq7R/xW2m+Kp9L=",
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c",
+            "s3://bucket/a1b2c3d4e5f6a7b8c9d0",
+        ] {
+            assert!(secret_shaped(inner), "{inner}");
+        }
+    }
+
+    /// End to end: N1's template lookups, secret-manager paths, URLs and emails after a credential
+    /// name stay quiet; the UUID and base64 keys still raise. secret-shape-quiet-paths.
+    #[test]
+    fn a_path_url_or_email_placeholder_after_a_credential_name_stays_quiet() {
+        for text in [
+            "API_KEY={{ lookup('aws_ssm', '/prod/app1/db/password') }}",
+            "API_KEY={{ vault \"secret/data/app1/config\" \"token\" }}",
+            "API_KEY=<projects/123456789/secrets/api-key/versions/1>",
+            "API_KEY=<https://login.microsoftonline.com/common/oauth2/v2.0/token>",
+            "API_KEY=<https://example.com/api/v2/users/1234>",
+            "API_KEY=<path/to/certs/server1/privkey.pem>",
+            "API_KEY=<s3://my-bucket/2026/keys/prod.pem>",
+            "API_KEY=<firstname.lastname+alerts2026@example.com>",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+        let (uuid, aws, b64) =
+            ("3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Zq7RxW2m+Kp9LtV4/nB8cY3h==");
+        for text in [
+            format!("API_KEY=<{uuid}>"),
+            format!("AWS_SECRET_ACCESS_KEY=<{aws}>"),
+            format!("API_KEY=<{b64}>"),
+            format!("API_KEY=${{{{ {b64} }}}}"),
+            format!("API_KEY=your-{b64}"),
+        ] {
+            assert!(real_secret(&text, &mask(&text), &mask).is_some(), "{text}");
+        }
     }
 }

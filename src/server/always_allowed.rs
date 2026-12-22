@@ -17,6 +17,12 @@
 //! `<space_id>:<kind>`, label such as "deleting data in song-studio". `DELETE` with `{id}` takes
 //! back that row (also `{kind, value}`); `{}` takes back both
 //! kinds.
+//!
+//! team-always-allow: `"team"` rows are grants pressed on a card in a team's chat, for every bot in
+//! that team; each member bot lists them: `{id: "team:<team_id>:<kind>:<target>", scope: "team",
+//! team_id, team_name, kind, target, value, label, tool_name, conversation: null, conversation_kind:
+//! "team", conversation_label: "every bot in <team>", created_at}`. `DELETE` with that `{id}` takes it
+//! back for the whole team; `{}` also takes back the team rows that cover this bot.
 
 use super::AppState;
 use axum::{
@@ -29,7 +35,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-const ONE_OR_ALL: &str = "send {\"id\"} (a row's id from the list), {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program, app_tool or prod_floor) for one, or {} for all of them";
+const ONE_OR_ALL: &str = "send {\"id\"} (a row's id from the list, bot or team), {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program, app_tool or prod_floor) for one, or {} for all of them";
 
 const REFUSAL: &str = "only the person sees and takes back \"always allow\" answers";
 
@@ -70,6 +76,29 @@ fn parse_bot_row_id(id: &str) -> Option<(&str, &str)> {
     (crate::mcp::risk_key::KINDS.contains(&kind) && !target.is_empty()).then_some((kind, target))
 }
 
+/// A team-wide row's id: `team:<team_id>:<kind>:<target>`.
+fn team_row_id(team_id: &str, kind: &str, target: &str) -> String {
+    format!("team:{team_id}:{kind}:{target}")
+}
+
+/// The team, kind and target a team-wide row's id names; none for any other id.
+fn parse_team_row_id(id: &str) -> Option<(&str, &str, &str)> {
+    let (team, rest) = id.strip_prefix("team:")?.split_once(':')?;
+    let (kind, target) = rest.split_once(':')?;
+    (!team.is_empty() && crate::mcp::risk_key::KINDS.contains(&kind) && !target.is_empty()).then_some((team, kind, target))
+}
+
+/// What a grant's row says it allows: the key's own words, and a floor grant names its space
+/// ("deleting data in song-studio", 0.12.14).
+async fn grant_label(state: &AppState, kind: &str, value: &str) -> String {
+    let key = crate::mcp::risk_key::RiskKey::new(kind, value);
+    let label = key.map(|k| k.label()).unwrap_or_else(|| value.to_string());
+    if kind == crate::mcp::risk_key::PROD_FLOOR {
+        return format!("{label} in {}", space_name(state, value).await);
+    }
+    label
+}
+
 /// The name of the space a floor grant's target (`<space_id>:<kind>`) names, or "its space".
 async fn space_name(state: &AppState, target: &str) -> String {
     let id = target.split_once(':').map_or(target, |(id, _)| id);
@@ -83,13 +112,26 @@ async fn space_name(state: &AppState, target: &str) -> String {
 async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
     let rows = async {
         let mut out: Vec<Value> = Vec::new();
+        for row in state.db.list_team_wide_allowed(id).await? {
+            let label = grant_label(state, &row.kind, &row.value).await;
+            out.push(json!({
+                "id": team_row_id(&row.team_id, &row.kind, &row.value),
+                "scope": "team",
+                "team_id": row.team_id,
+                "team_name": row.team_name,
+                "kind": row.kind,
+                "target": row.value,
+                "value": row.value,
+                "label": label,
+                "tool_name": row.tool_name,
+                "conversation": null,
+                "conversation_kind": "team",
+                "conversation_label": format!("every bot in {}", row.team_name),
+                "created_at": row.created_at,
+            }));
+        }
         for row in state.db.list_bot_wide_allowed(id).await? {
-            let key = crate::mcp::risk_key::RiskKey::new(&row.kind, &row.value);
-            let mut label = key.map(|k| k.label()).unwrap_or_else(|| row.value.clone());
-            // 0.12.14: a production floor grant names its space ("deleting data in song-studio")
-            if row.kind == crate::mcp::risk_key::PROD_FLOOR {
-                label = format!("{label} in {}", space_name(state, &row.value).await);
-            }
+            let label = grant_label(state, &row.kind, &row.value).await;
             out.push(json!({
                 "id": bot_row_id(&row.kind, &row.value),
                 "scope": "bot",
@@ -155,10 +197,38 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
     if let Err(r) = known_bot(&state, &id).await {
         return r;
     }
+    let only_id = body.conversation.is_none() && body.tool_name.is_none() && body.kind.is_none() && body.value.is_none();
+    // team-always-allow: `{id}` of a team row takes it back for the whole team. Only one this bot's
+    // list shows (a team it is in), so a bot's settings can't reach another team's grants
+    if let Some((team, kind, target)) = body.id.as_deref().and_then(parse_team_row_id) {
+        if !only_id {
+            return error(StatusCode::BAD_REQUEST, ONE_OR_ALL);
+        }
+        let covers = match state.db.list_team_wide_allowed(&id).await {
+            Ok(rows) => rows.iter().any(|r| r.team_id == team && r.kind == kind && r.value == target),
+            Err(e) => {
+                tracing::warn!(kwant = %id, error = %e, "could not list a bot's team-wide \"always allow\" answers");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        };
+        let revoked = if covers { state.broker.revoke_team_wide(team, kind, target).await.map(u64::from) } else { Ok(0) };
+        let revoked = match revoked {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!(kwant = %id, team, error = %e, "could not remove a team-wide \"always allow\"");
+                return error(StatusCode::INTERNAL_SERVER_ERROR, "it couldn't be removed: try again");
+            }
+        };
+        tracing::info!(kwant = %id, team, revoked, "the person took back a team-wide \"always allow\"");
+        return match listed(&state, &id).await {
+            Ok(left) => Json(json!({"revoked": revoked, "always_allowed": left})).into_response(),
+            Err(r) => r,
+        };
+    }
     // `{id}` names a bot-wide row by the id the list gave it
     let by_id = match body.id.as_deref() {
         Some(row) => match parse_bot_row_id(row) {
-            Some(key) if body.conversation.is_none() && body.tool_name.is_none() && body.kind.is_none() && body.value.is_none() => Some(key),
+            Some(key) if only_id => Some(key),
             _ => return error(StatusCode::BAD_REQUEST, ONE_OR_ALL),
         },
         None => None,
@@ -190,6 +260,17 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_team_rows_id_names_its_team_kind_and_target() {
+        let id = team_row_id("t-1", "prod_floor", "spc_default:push_main");
+        assert_eq!(id, "team:t-1:prod_floor:spc_default:push_main");
+        assert_eq!(parse_team_row_id(&id), Some(("t-1", "prod_floor", "spc_default:push_main")));
+        assert_eq!(parse_team_row_id("team:t-1:nope:x"), None);
+        assert_eq!(parse_team_row_id("team::host:a.example"), None);
+        assert_eq!(parse_team_row_id("bot:host:a.example"), None);
+        assert_eq!(parse_bot_row_id(&id), None, "a team row is never read as a bot row");
+    }
 
     #[test]
     fn a_bot_wide_rows_id_names_its_kind_and_target() {

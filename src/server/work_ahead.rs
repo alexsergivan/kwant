@@ -96,7 +96,7 @@ async fn lead_of(state: &AppState, thread: Option<&str>, channel: Option<&str>, 
         return Some((k, None, Some(t.to_string())));
     }
     if let Some(c) = channel {
-        let channel = state.db.get_channel(c).await.ok().flatten()?;
+        let channel = state.db.get_channel(c).await.ok().flatten().filter(|c| c.archived_at.is_none())?;
         let k = state.db.get_kwant(&channel.lead_kwant_id).await.ok().flatten()?;
         return Some((k, Some(c.to_string()), None));
     }

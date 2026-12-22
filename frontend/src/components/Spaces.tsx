@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound, Server } from 'lucide-react';
 import { NewTag } from './NewTag';
 import { inDesktopApp } from '../externalLinks';
+import { useHosted } from '../hosted';
 import { moveDialog, serverForUrl, shortHost } from '../spaceMove';
 import { MovedInCard, useMoveServers } from './SpaceMoveBits';
 import { playSfx } from '../audio/chiptune';
@@ -108,7 +109,7 @@ export function useJustPicked(icon: string, colour: string) {
   const [just, setJust] = useState<string | null>(null);
   const first = useRef(true);
   const on = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const end = () => {
     on.current = false;
     clearTimeout(timer.current);
@@ -240,7 +241,8 @@ interface RailProps {
   onSwitch: (id: string) => void;
   onCreate: () => void;
   onOpenAppSettings: () => void;
-  /** new-look-layers 2: Help for the current view, first in the small capsule (RailGuideHelp; none without a guide). */
+  /** new-look-layers 2: Help for the current view, first in the small capsule (RailGuideHelp; none without a guide).
+   * On a computer this is Pip (#2282): it shows in every sidebar state, with Pip's peek beside it. */
   help?: React.ReactNode;
 }
 
@@ -306,6 +308,7 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
         type="button"
         onClick={onOpenAppSettings}
         data-settings-opener
+        data-preload="settings"
         aria-label="Settings (all spaces)"
         title="Settings (all spaces)"
         className="kw-rail-tile kw-rail-btn"
@@ -367,7 +370,9 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
     const n = counts?.bots ?? 0;
     return `${n} ${n === 1 ? 'bot' : 'bots'}, runs on ${where}`;
   };
-  const canMove = !!current && !current.moved && inDesktopApp();
+  // H2 §8.3: a kwant Cloud space already runs on kwant's server; nothing to move.
+  const { hosted } = useHosted();
+  const canMove = !hosted && !!current && !current.moved && inDesktopApp();
   const list = (
     <div ref={ref} role="menu" aria-label="Switch space" className="space-y-0.5">
       {spaces.map((s) => {

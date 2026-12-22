@@ -1146,7 +1146,7 @@ pub fn is_linked_clone(data_dir: &Path, space: &str, dir: &Path) -> bool {
 /// still checked by [`remote_url`] first, so this machine's own hosts are refused as in production.
 #[cfg(feature = "test-seams")]
 mod test_sources {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::sync::{LazyLock, Mutex};
 
@@ -1159,6 +1159,27 @@ mod test_sources {
 
     pub fn put(url: &str, from: PathBuf, cap: Option<u64>) {
         SOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string(), (from, cap));
+    }
+
+    /// Addresses [`super::server_has_login`] answers yes for (prepush-fetch-uses-bot-login).
+    static LOGINS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    /// The header each [`super::Repo::fetch_base`] of a served address was handed, by address.
+    static BASE_AUTH: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Default::default);
+
+    pub fn add_login(url: &str) {
+        LOGINS.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string());
+    }
+
+    pub fn has_login(url: &str) -> bool {
+        LOGINS.lock().unwrap_or_else(|e| e.into_inner()).contains(url)
+    }
+
+    pub fn saw_auth(url: &str, auth: Option<String>) {
+        BASE_AUTH.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string(), auth);
+    }
+
+    pub fn auth_seen(url: &str) -> Option<Option<String>> {
+        BASE_AUTH.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
     }
 }
 
@@ -1976,6 +1997,113 @@ impl Repo {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// prepush-no-history (Dec 17, StudioLead's song-studio push): a push kwant can't compare with its
+// base in the bot's own repo (a shallow clone, a base branch never fetched there, commits sent
+// through the GitHub connection that the folder never got) is compared in a throwaway mirror
+// that has the remote's base and borrows the folder's objects. git never writes to the folder.
+
+impl Repo {
+    /// The address `git fetch <remote>` uses in this team folder's repo (`remote get-url`), as
+    /// written there. The caller passes it through [`remote_url`] before anything is fetched.
+    pub async fn fetch_url_of(&self, remote: &str) -> Result<String, GitError> {
+        if !ok_remote(remote) {
+            return Err(GitError::Refused);
+        }
+        let out = self.text(&["remote", "get-url", remote]).await?;
+        let url = out.trim_end_matches(['\n', '\r']);
+        if url.is_empty() || url.contains(['\n', '\r']) {
+            return Err(GitError::NotFound);
+        }
+        Ok(url.to_string())
+    }
+
+    /// Brings `url`'s `branch`, with its whole history, into this mirror (a throwaway one made for
+    /// one check, [`mirror_dir`] of its own key) and returns the branch's tip. `also`, when given,
+    /// is fetched too if the remote has it (the pushed branch: the parents of a commit the folder
+    /// got without its history may be there and nowhere else); its failing changes nothing. The
+    /// fetch is [`Self::fetch`]'s: the address checked and pinned, the size cap, no redirects.
+    pub async fn fetch_base(&self, url: &str, branch: &str, also: Option<&str>, auth: Option<&Auth>) -> Result<String, GitError> {
+        if self.local || !ok_branch(branch) {
+            return Err(GitError::Refused);
+        }
+        let heads = format!("refs/heads/{branch}");
+        let also = also.filter(|a| *a != branch && ok_branch(a));
+        #[cfg(feature = "test-seams")]
+        if let Some((from, _)) = test_sources::get(url) {
+            if remote_url(url).as_deref() != Some(url) {
+                return Err(GitError::Refused);
+            }
+            test_sources::saw_auth(url, auth.map(|a| a.value.to_string()));
+            let from = from.to_str().ok_or(GitError::Refused)?.to_string();
+            let one = |b: &str| {
+                let spec = format!("+refs/heads/{b}:refs/heads/{b}");
+                let (dir, from) = (self.dir.clone(), from.clone());
+                async move {
+                    let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", &from, &spec];
+                    run("git", Some(&dir), &args, Opts { timeout: FETCH_TIMEOUT, file: true, ..Opts::read() }).await.map(|_| ())
+                }
+            };
+            one(branch).await.map_err(|e| if e == GitError::Failed { GitError::NotFound } else { e })?;
+            if let Some(a) = also {
+                let _ = one(a).await;
+            }
+            return self.resolve(&heads).await;
+        }
+        self.fetch(url, branch, auth).await?;
+        let tip = self.resolve(&heads).await?;
+        if let Some(a) = also {
+            let _ = self.fetch(url, a, auth).await;
+        }
+        Ok(tip)
+    }
+
+    /// Lets this mirror read team folder `folder`'s objects too (`objects/info/alternates` → its
+    /// main repo's `objects`), without the folder's `shallow` list: a commit there whose parents
+    /// the folder never got is read with the parents this mirror fetched. git never runs in, or
+    /// writes to, the folder's repo. The folder's git dir is checked as [`local_git_dir`] checks it
+    /// (its own, not one of kwant's mirrors, no alternates of its own, no symlinks), and this
+    /// mirror's own objects win over the folder's for any id both have.
+    pub async fn borrow_objects(&self, folder: &Path, data_dir: &Path) -> Result<(), GitError> {
+        if self.local {
+            return Err(GitError::Refused);
+        }
+        let (folder, data_dir) = (folder.to_path_buf(), data_dir.to_path_buf());
+        let objects = tokio::task::spawn_blocking(move || -> Result<PathBuf, GitError> {
+            local_git_dir(&folder, &data_dir)?;
+            let (_, common) = own_git_dirs(&folder)?;
+            std::fs::canonicalize(common.join("objects")).map_err(|_| GitError::NotFound)
+        })
+        .await
+        .map_err(|_| GitError::Failed)??;
+        let objects = objects.to_str().filter(|o| !o.contains(['\n', '\r'])).ok_or(GitError::Refused)?.to_string();
+        let info = self.dir.join("objects").join("info");
+        tokio::fs::create_dir_all(&info).await.map_err(|_| GitError::Failed)?;
+        tokio::fs::write(info.join("alternates"), format!("{objects}\n")).await.map_err(|_| GitError::Failed)
+    }
+}
+
+/// Test-only: [`Repo::fetch_base`] of `url` fetches the local repo `from` instead (`test-seams`).
+/// The address is still checked by [`remote_url`] first.
+#[cfg(feature = "test-seams")]
+pub fn serve_base_for_test(url: &str, from: &Path) {
+    test_sources::put(url, from.to_path_buf(), None);
+}
+
+/// Test-only: the header (`Authorization: ...`) the last [`Repo::fetch_base`] of served `url` was
+/// handed: `None` if it was never fetched, `Some(None)` if it was fetched with none (`test-seams`).
+#[cfg(feature = "test-seams")]
+pub fn base_fetch_auth_for_test(url: &str) -> Option<Option<String>> {
+    test_sources::auth_seen(url)
+}
+
+/// Test-only: [`server_has_login`] says yes for `url`, as on a Mac whose system git config has
+/// the keychain helper with a login for it (`test-seams`).
+#[cfg(feature = "test-seams")]
+pub fn server_login_for_test(url: &str) {
+    test_sources::add_login(url);
+}
+
 /// [`check_remote`] with this server's resolver and git, for a push's address.
 pub async fn checked_push_remote(url: &str) -> Result<Vec<String>, GitError> {
     checked(url).await
@@ -2016,6 +2144,74 @@ async fn push_with(bin: &str, common: &Path, data_dir: &Path, url: &str, sha: &s
     run(bin, Some(tmp.path()), &["push", "--quiet", "--no-verify", "--", url, &spec], o).await.map(|_| ())
 }
 
+// ---------------------------------------------------------------------------------------------
+// git-fetch-connection (Dec 18, song-studio: every `git fetch` failed with "could not read
+// Username"): a bot's pinned fetch from GitHub is fetched by kwant with the connection's header
+// into a throwaway mirror, then copied into the bot's repo from that mirror with no token at all.
+
+/// The most branches [`Repo::fetch_heads_with`] lists from one fetch.
+pub const MAX_FETCHED_HEADS: usize = 1000;
+
+impl Repo {
+    /// Every branch of `url`, with its whole history, into this throwaway mirror (`+refs/heads/*`,
+    /// pruned, no tags), and the `(branch, sha)` of each, sorted by name. The fetch is
+    /// [`push_with`]'s safe one: `auth` scoped to `url`'s origin through the environment, none of
+    /// the person's own config (`isolated`), no credential helper, no redirect, `pin` (from
+    /// [`checked_push_remote`]) holding git to the checked addresses, and the mirror's size cap.
+    pub async fn fetch_heads_with(&self, url: &str, auth: &Auth, pin: &[String]) -> Result<Vec<(String, String)>, GitError> {
+        if self.local || fetch_url(url).as_deref() != Some(url) {
+            return Err(GitError::Refused);
+        }
+        let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, "+refs/heads/*:refs/heads/*"];
+        let o = Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth: Some(auth), file: false, pin, fsize: None, isolated: true };
+        self.fetch_capped(&args, o, crate::server::dev::mirror_cap()).await?;
+        let out = self.text(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"]).await?;
+        let mut heads: Vec<(String, String)> = out
+            .lines()
+            .filter_map(|l| {
+                let (sha, name) = l.split_once(' ')?;
+                let b = name.strip_prefix("refs/heads/")?;
+                (is_sha(sha) && ok_branch(b)).then(|| (b.to_string(), sha.to_string()))
+            })
+            .take(MAX_FETCHED_HEADS)
+            .collect();
+        heads.sort();
+        Ok(heads)
+    }
+
+    /// Copies `branches` of `mirror` (one [`Self::fetch_heads_with`] filled; every branch when
+    /// `branches` is empty) into this team folder's repo as `refs/remotes/<remote>/<branch>`, the
+    /// way the bot's own `git fetch <remote> <branch>` would, and writes `FETCH_HEAD`. The source
+    /// is the mirror's path on this machine, so no token and no network are involved; a shallow
+    /// repo stays shallow and gets only the commits it lacks. `prune` drops remote-tracking
+    /// branches the mirror no longer has (only with every branch).
+    pub async fn fetch_from_mirror(&self, mirror: &Repo, remote: &str, branches: &[String], prune: bool) -> Result<(), GitError> {
+        if !self.local || mirror.local || !ok_remote(remote) || branches.iter().any(|b| !ok_branch(b)) {
+            return Err(GitError::Refused);
+        }
+        let from = mirror.dir.to_str().ok_or(GitError::Refused)?;
+        let specs: Vec<String> = if branches.is_empty() {
+            vec![format!("+refs/heads/*:refs/remotes/{remote}/*")]
+        } else {
+            branches.iter().map(|b| format!("+refs/heads/{b}:refs/remotes/{remote}/{b}")).collect()
+        };
+        // Rigel R2: the bot's repo config applies here, so whatever its `insteadOf` makes of the
+        // mirror's path, git may only read a path on this machine, and asks no credential helper
+        let mut args = vec![
+            "-c", "protocol.allow=never", "-c", "protocol.http.allow=never", "-c", "protocol.https.allow=never", "-c", "protocol.ssh.allow=never",
+            "-c", "protocol.git.allow=never", "-c", "protocol.ext.allow=never", "-c", "credential.helper=",
+            "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+        ];
+        if prune && branches.is_empty() {
+            args.push("--prune");
+        }
+        args.extend(["--", from]);
+        args.extend(specs.iter().map(String::as_str));
+        let o = Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth: None, file: true, pin: &[], fsize: None, isolated: true };
+        run("git", Some(&self.dir), &args, o).await.map(|_| ())
+    }
+}
+
 /// [`push_with`]'s throwaway repo, deleted when the push ends however it ends.
 struct PushDir(PathBuf);
 
@@ -2037,6 +2233,10 @@ impl Drop for PushDir {
 /// for a non-empty `password=` and dropped (wiped), never kept or logged. A push to such a remote
 /// runs as the bot wrote it, the way it always has.
 pub async fn server_has_login(url: &str) -> bool {
+    #[cfg(feature = "test-seams")]
+    if test_sources::has_login(url) {
+        return true;
+    }
     has_login_with("git", url).await
 }
 

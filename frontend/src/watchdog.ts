@@ -203,6 +203,33 @@ export function muteUntil(until: string | null, now: number = Date.now(), locale
   return `until ${t}`;
 }
 
+/** One Needs you card: the open findings of one bot and one rule, newest first (`items[0]` is the one shown). */
+export interface WatchdogGroup {
+  key: string;
+  items: WatchdogFinding[];
+}
+
+/** Open findings grouped by bot + rule, in the order of each group's newest finding (input is newest first). */
+export function groupFindings(findings: WatchdogFinding[]): WatchdogGroup[] {
+  const by = new Map<string, WatchdogGroup>();
+  for (const f of findings) {
+    const key = `${f.bot.id}\n${f.rule}`;
+    const g = by.get(key);
+    if (g) g.items.push(f);
+    else by.set(key, { key, items: [f] });
+  }
+  return [...by.values()];
+}
+
+/** A group's count line: "6 times since Dec 14", or "3 times since 9:15 AM" when the first one was today. */
+export function timesSince(n: number, oldest: string, now: number = Date.now(), locale?: string): string {
+  const d = new Date(oldest);
+  if (Number.isNaN(d.getTime())) return `${n} times`;
+  const sameDay = new Date(now).toDateString() === d.toDateString();
+  const t = sameDay ? d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+  return `${n} times since ${t}`;
+}
+
 export const MUTE_CHOICES: { label: string; hours: number | null; done: string }[] = [
   { label: 'For 1 hour', hours: 1, done: 'Muted for an hour' },
   { label: 'For a day', hours: 24, done: 'Muted for a day' },

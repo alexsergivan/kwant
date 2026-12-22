@@ -159,8 +159,9 @@ export function replyCostWords(meta: string | null | undefined): { text: string;
 
 /** reply-chrome part 4: "Claude Sonnet 5.5, on your Work account" from ranOnLabel's "Claude · Sonnet 5.5" and the account.
  *  The built-in account ("This machine", a CLI's own login) isn't one the person named: "Claude Opus 5.5, on this machine". */
-export function ranOnWords(ranOn: string | null | undefined, account: string | null | undefined): string | null {
-  const model = ranOn ? ranOn.split(' · ').join(' ') : null;
+export function ranOnWords(ranOn: string | null | undefined, account: string | null | undefined, name?: string | null): string | null {
+  // reply-details-model-name: `name` is the chip's name for it (replyModelName); without one, today's words.
+  const model = name || (ranOn ? ranOn.split(' · ').join(' ') : null);
   const acct = account?.trim();
   if (acct && acct.toLowerCase() === KIND_LABELS.system.toLowerCase()) return model ? `${model}, on this machine` : KIND_LABELS.system;
   if (!model) return acct ? (/account$/i.test(acct) ? `Your ${acct}` : `The ${acct} account`) : null;

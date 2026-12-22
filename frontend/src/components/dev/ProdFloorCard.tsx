@@ -21,6 +21,9 @@ export interface ProdFloorCardProps {
   /** 0.12.14: the server offered this card's Always allow (`details.grant`, kind `prod_floor`): that bot, that space,
    * that kind of step. Without it (an older server, a strict or customer turn) the card has no Always allow. */
   always?: boolean;
+  /** team-always-allow: the card is in this team's chat and its Always allow covers every bot in the team
+   * (`details.grant_team.name`); null or absent for that bot only. */
+  team?: string | null;
   /** Takes the backup; defaults to `POST /api/spaces/:space_id/dev/backup`. */
   onBackup?: (spaceId: string) => Promise<BackupResult>;
   /** Saves the space's backup command; defaults to the Dev mode settings' own PUT. */
@@ -93,6 +96,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   onResolve,
   disabled = false,
   always = false,
+  team = null,
   onBackup = postBackup,
   onSetCommand = putBackupCommand,
   onLoadBackup = getBackupState,
@@ -254,7 +258,8 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   };
   // Always allow: this bot, this space, this kind of step, from now on. While no backup is fresh it also says
   // "without a backup" (the server refuses it otherwise), since later steps of this kind won't wait for one either.
-  const alwaysLine = floorAlwaysLine(floor, bot ?? 'this bot');
+  const alwaysLine = floorAlwaysLine(floor, team ? `every bot in ${team}` : bot ?? 'this bot');
+  const takeBack = team ? 'You can take it back in the settings of any bot in the team.' : 'You can take it back in the bot’s settings.';
   const offerAlways = always && !(view.main === 'set_command' && cmd.open);
   // With no fresh backup it goes through the same confirm as Allow without a backup (two taps, never one);
   // with a fresh backup it is one tap, as on the other cards.
@@ -402,7 +407,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
           </p>
           <p className="mt-0.5 text-meta leading-snug text-zinc-300">
             {skip.for === 'always'
-              ? 'Without a backup there is no copy to go back to if one of these goes wrong. You can take it back in the bot’s settings.'
+              ? `Without a backup there is no copy to go back to if one of these goes wrong. ${takeBack}`
               : 'A backup is suggested, not required. Without one there is no copy to go back to if this goes wrong.'}
           </p>
           <div className="mt-2 flex flex-wrap justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
@@ -422,7 +427,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         // What Always allow covers, said out loud (a phone has no hover for the title), as on the other cards.
         <p data-floor-always-line className="mb-2 text-meta leading-snug text-zinc-400 [overflow-wrap:anywhere]">
           {alwaysLine}
-          {view.skip ? ', even without a backup.' : '.'} You can take it back in the bot’s settings.
+          {view.skip ? ', even without a backup.' : '.'} {takeBack}
         </p>
       )}
 

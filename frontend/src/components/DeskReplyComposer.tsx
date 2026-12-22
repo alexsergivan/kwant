@@ -4,6 +4,7 @@
 // line ("You → Tom · 4:31 PM"); until it lands, a local echo stands in. `?view=guest:<id>` says if the guest is gone.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, BellRing, CircleSlash, Send } from 'lucide-react';
+import { leaveToIme } from '../ime';
 import { pocketApi, PocketApiError } from '../pocketApi';
 import { deskReplyNote, goneError, pocketEnded, sentLabel, handoffChipText, type DeskGuest, type DeskSentLine } from '../deskThread';
 
@@ -182,7 +183,8 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (leaveToIme(e)) return;
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               void submit();
             }

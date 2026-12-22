@@ -34,7 +34,7 @@ use std::convert::Infallible;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub type BrokerBody = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -370,10 +370,14 @@ struct Listener {
 
 pub struct Broker {
     cfg: BrokerConfig,
-    /// The Anthropic leg and the sign-in refresh ([`UPSTREAM_READ_TIMEOUT`]).
-    client: reqwest::Client,
+    /// The Anthropic leg and the sign-in refresh ([`UPSTREAM_READ_TIMEOUT`]). Both clients are
+    /// built on first use: each loads the system TLS roots (~0.6 MB of heap), and a server
+    /// without agents in a VM never uses them (heap-growth-find, fresh-machine `idle_anon_mb`).
+    client: OnceLock<reqwest::Client>,
+    upstream_read: Duration,
     /// kwnt's MCP leg ([`KWNT_READ_TIMEOUT`]).
-    kwnt_client: reqwest::Client,
+    kwnt_client: OnceLock<reqwest::Client>,
+    kwnt_read: Duration,
     turns: StdMutex<HashMap<String, Arc<TurnEntry>>>,
     listeners: tokio::sync::Mutex<HashMap<String, Listener>>,
     refresh_locks: StdMutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
@@ -391,6 +395,17 @@ const DROP_RESPONSE: &[&str] = &[
     "content-length", "set-cookie", "set-cookie2", "location", "alt-svc",
 ];
 
+/// A client for one leg of the broker, with that leg's idle limit.
+fn leg_client(read: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(read)
+        .no_proxy()
+        .build()
+        .unwrap_or_default()
+}
+
 impl Broker {
     pub fn new(cfg: BrokerConfig) -> Arc<Self> {
         Self::with_read_timeouts(cfg, UPSTREAM_READ_TIMEOUT, KWNT_READ_TIMEOUT)
@@ -398,24 +413,25 @@ impl Broker {
 
     /// [`Broker::new`] with the two legs' idle limits given (tests use short ones).
     fn with_read_timeouts(cfg: BrokerConfig, upstream: Duration, kwnt: Duration) -> Arc<Self> {
-        let client = |read: Duration| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(30))
-                .read_timeout(read)
-                .no_proxy()
-                .build()
-                .unwrap_or_default()
-        };
         Arc::new(Self {
             cfg,
-            client: client(upstream),
-            kwnt_client: client(kwnt),
+            client: OnceLock::new(),
+            upstream_read: upstream,
+            kwnt_client: OnceLock::new(),
+            kwnt_read: kwnt,
             turns: StdMutex::new(HashMap::new()),
             listeners: tokio::sync::Mutex::new(HashMap::new()),
             refresh_locks: StdMutex::new(HashMap::new()),
             log_lock: StdMutex::new(()),
         })
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| leg_client(self.upstream_read))
+    }
+
+    fn kwnt_client(&self) -> &reqwest::Client {
+        self.kwnt_client.get_or_init(|| leg_client(self.kwnt_read))
     }
 
     /// Registers a turn and returns its lease (the key goes into the container's base URL).
@@ -603,7 +619,7 @@ impl Broker {
             let mut headers = fwd.clone();
             headers.extend(cred_headers);
             let resp = self
-                .client
+                .client()
                 .request(method.clone(), &url)
                 .headers(headers)
                 .body(body.clone())
@@ -641,7 +657,7 @@ impl Broker {
             }
         }
         let resp = self
-            .kwnt_client
+            .kwnt_client()
             .request(parts.method.clone(), &url)
             .headers(headers)
             .body(body)
@@ -708,7 +724,7 @@ impl Broker {
             return Err(signin_expired());
         };
         let resp = self
-            .client
+            .client()
             .post(&self.cfg.oauth_token_url)
             .timeout(Duration::from_secs(30))
             .json(&json!({"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": OAUTH_CLIENT_ID}))
@@ -1259,6 +1275,18 @@ mod tests {
             oauth_token_url: format!("{origin}/oauth"),
             log_path: dir.join("broker.log"),
         })
+    }
+
+    /// heap-growth-find: a server without agents in a VM never loads the TLS roots for the broker.
+    #[test]
+    fn the_broker_builds_each_legs_client_on_first_use_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker("http://127.0.0.1:9", dir.path());
+        assert!(b.client.get().is_none() && b.kwnt_client.get().is_none());
+        let _ = b.kwnt_client();
+        assert!(b.client.get().is_none() && b.kwnt_client.get().is_some());
+        let _ = b.client();
+        assert!(b.client.get().is_some());
     }
 
     async fn body_text(r: Response<BrokerBody>) -> String {

@@ -1,0 +1,17 @@
+{
+  "version": "0.12.23",
+  "date": "2026-12-18",
+  "highlights": [
+    {
+      "title": "Always merge now means always",
+      "text": "Once you allow merging for a bot or a team, its coding steps merge their own pull requests when the checks pass, and saying \"always merge\" no longer starts a new plan.",
+      "id": "steps-honour-always-merge",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Bots can fetch from GitHub with your connected account, so they branch from the latest main instead of asking you for a token.",
+    "When VM can't run on this computer, the browser pane's mode chip no longer looks in use: it turns grey and one click switches to Local."
+  ]
+}

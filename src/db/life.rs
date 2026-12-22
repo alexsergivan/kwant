@@ -223,7 +223,7 @@ impl LifeMoment {
     }
 }
 
-const MOMENT_COLS: &str = "id, space_id, kind, dedupe_key, title, starts_at, ends_at, tz, state, state_at, \
+pub(super) const MOMENT_COLS: &str = "id, space_id, kind, dedupe_key, title, starts_at, ends_at, tz, state, state_at, \
      snooze_until, act_by, playbook, playbook_version, version, accepted_at, accepted_by, changed, prep_bot, \
      mission_id, created_at, updated_at";
 
@@ -261,7 +261,7 @@ pub struct Pruned {
     pub receipts: u64,
 }
 
-fn new_id(prefix: &str) -> String {
+pub(super) fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
@@ -296,7 +296,7 @@ fn dedupe_key(kind: MomentKind, signal: &NewSignal) -> String {
     }
 }
 
-async fn load_moment(conn: &mut SqliteConnection, space: &SpaceId, id: &str) -> Result<Option<LifeMoment>, sqlx::Error> {
+pub(super) async fn load_moment(conn: &mut SqliteConnection, space: &SpaceId, id: &str) -> Result<Option<LifeMoment>, sqlx::Error> {
     sqlx::query_as::<_, LifeMoment>(&format!("SELECT {MOMENT_COLS} FROM life_moments WHERE id = ? AND space_id = ?"))
         .bind(id)
         .bind(space.as_str())
@@ -464,7 +464,7 @@ async fn apply_facts(
 
 /// A fact changed: a new version, the yes cleared in the same statement, and after a yes the
 /// Moment goes back to ready with "What changed" (§1.3).
-async fn bump(
+pub(super) async fn bump(
     conn: &mut SqliteConnection,
     space: &SpaceId,
     m: &LifeMoment,
@@ -790,6 +790,14 @@ impl Database {
         if res.rows_affected() != 1 {
             return Ok(Err(Refused::NotFrom { from, event: event.name() }));
         }
+        if event == Event::PersonDone {
+            // They did it themselves: nothing left to remind them of
+            sqlx::query("DELETE FROM life_reminders WHERE space_id = ? AND moment_id = ? AND fired_at IS NULL")
+                .bind(space.as_str())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         let pref = match event {
             Event::NeverForKind => Some("never = 1"),
             Event::NotNow { .. } => Some("not_now_30d = not_now_30d + 1"),
@@ -828,7 +836,15 @@ impl Database {
             if ends_at.unwrap_or(starts_at) >= cutoff {
                 continue;
             }
-            for table in ["life_facts", "life_steps", "life_signals", "life_nudges"] {
+            for table in [
+                "life_facts",
+                "life_steps",
+                "life_signals",
+                "life_nudges",
+                "life_watch",
+                "life_reminders",
+                "life_step_retries",
+            ] {
                 sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ? AND moment_id = ?"))
                     .bind(space.as_str())
                     .bind(&id)

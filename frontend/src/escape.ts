@@ -87,7 +87,7 @@ export interface LayerOptions {
  * every keydown listener, so a dialog or editor inside that handles Escape (preventDefault) wins
  * whatever order the listeners were added in.
  */
-export function useEscapeLayer(rootRef: RefObject<HTMLElement>, open: boolean, close: () => void, opts: LayerOptions = {}) {
+export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boolean, close: () => void, opts: LayerOptions = {}) {
   const latest = useRef({ close, opts });
   latest.current = { close, opts };
   // Read while rendering: an autoFocus inside would take focus before any effect runs.

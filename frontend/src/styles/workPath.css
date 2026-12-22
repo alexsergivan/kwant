@@ -1,0 +1,17 @@
+/* Slice 1 work transparency (Iris): a new plan step slides in 6 px and fades, 160 ms, transform and opacity only
+   (design.md section 3, Motion). Nothing moves under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .kw-work-path .kw-step-in {
+    animation: kw-step-in 160ms ease-out both;
+  }
+}
+@keyframes kw-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

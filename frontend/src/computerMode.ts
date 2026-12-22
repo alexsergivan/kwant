@@ -155,6 +155,25 @@ export function unavailableReason(settings: ComputerSettings, mode: ComputerMode
   return settings.reasons[mode] ?? `${modeLabel(mode, settings)} isn't available on this computer.`;
 }
 
+/** The common prefix `vm_unavailable_reason` (src/sandbox/computer.rs) gives on Mac and Linux
+ *  when Docker itself is the problem: not on Windows (unsupported there regardless of Docker) and
+ *  not the in-container case (no browser service configured; Docker is already running there). */
+const DOCKER_MISSING_PREFIX = 'Docker is not installed or not running.';
+
+/** Whether a VM-unavailable reason is "install Docker", the one case #1799 gives its own short
+ *  card copy and a copyable command instead of the full prose line. */
+export const needsDocker = (reason: string | null): boolean => !!reason && reason.startsWith(DOCKER_MISSING_PREFIX);
+
+export const VM_NEEDS_DOCKER_LINE = 'VM needs Docker on this computer. Install it, or use Local.';
+
+/** Pulls the shell command out of a `needsDocker` reason, so it can be shown as its own copyable
+ *  line instead of buried mid-paragraph (#1799: it used to show as raw orange text). Returns null
+ *  if the reason's wording changes under it; the card falls back to the plain hint line then. */
+export function dockerInstallCommand(reason: string): string | null {
+  const m = reason.match(/install(?: and open Docker Desktop|\s+Docker):\s*([^]+?)(?:\s*\(then|\s*,\s*or\s)/);
+  return m ? m[1].trim() : null;
+}
+
 export interface SwitchState {
   settings: ComputerSettings | null;
   /** The mode being saved; shown as selected until the server answers. */
@@ -189,6 +208,31 @@ export function switchReducer(state: SwitchState, action: SwitchAction): SwitchS
 
 /** The mode a control should show as selected. */
 export const shownMode = (s: SwitchState): ComputerMode | null => s.pending ?? s.settings?.mode ?? null;
+
+export interface ChipLook {
+  tone: 'local' | 'vm' | 'unavailable';
+  title: string;
+}
+
+/** The browser pane chip's colour and words. Neutral, not sky/warn, when the mode it shows can't
+ *  actually run (#1799 in a second place): the chip must never claim a dead mode is in use. */
+export function chipLook(settings: ComputerSettings, state: SwitchState, current: ComputerMode): ChipLook {
+  const next = otherMode(current);
+  const label = (m: ComputerMode) => modeLabel(m, settings);
+  if (state.pending) return { tone: current, title: `Switching to ${label(current)}…` };
+  const currentReason = unavailableReason(settings, current);
+  if (currentReason) {
+    return {
+      tone: 'unavailable',
+      title: needsDocker(currentReason) ? VM_NEEDS_DOCKER_LINE : `${label(current)} can't run here: ${currentReason} Click to use ${label(next)}.`,
+    };
+  }
+  const nextReason = unavailableReason(settings, next);
+  return {
+    tone: current,
+    title: nextReason ? `Using ${label(current)}. ${label(next)} is unavailable: ${nextReason}` : `Using ${label(current)}. Click to switch to ${label(next)}.`,
+  };
+}
 
 /** null when this server has no computer setting (older build) or it couldn't be read. */
 export async function fetchComputerSettings(): Promise<ComputerSettings | null> {

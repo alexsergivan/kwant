@@ -15,7 +15,7 @@ const m = await loadBundled(`
   import { ReplyMeta } from './src/components/ReplyMeta';
   import { FirstRunWelcome } from './src/components/FirstRunWelcome';
   import { StartPicker } from './src/components/StartPicker';
-  import { ConnectionRow } from './src/components/ConnectionsView';
+  import { PluginsPage } from './src/components/PluginsPage';
   export { localClock, quotaLine } from './src/clock';
   export { engineTip, INSTALL_URL } from './src/engines';
   export { isRawCommand } from './src/connections';
@@ -23,7 +23,7 @@ const m = await loadBundled(`
   export const meta = r(ReplyMeta);
   export const welcome = r(FirstRunWelcome);
   export const picker = r(StartPicker);
-  export const row = (props) => renderToStaticMarkup(React.createElement('ul', null, React.createElement(ConnectionRow, props)));
+  export const plugins = (c) => renderToStaticMarkup(React.createElement(PluginsPage, { spaceId: 'spc', spaceName: 'Home', kwants: [], data: { connections: [c], counts: {}, vault: { status: 'ok' }, catalog: [] } }));
   export const el = React.createElement;
 `);
 
@@ -133,23 +133,18 @@ const conn = (over = {}) => ({
   last_check: null, used_by: [], logins_stored: 'kwnt', manage: '/api/mcp/servers/s1', ...over,
 });
 
-test('a local MCP command waits behind Details; a remote host stays in view', () => {
+test('a local MCP command waits behind Show command; a remote host stays in view', () => {
   assert.ok(m.isRawCommand(conn()));
   assert.ok(m.isRawCommand(conn({ detail: 'npx' })));
   assert.ok(!m.isRawCommand(conn({ detail: 'api.githubcopilot.com' })));
   assert.ok(!m.isRawCommand(conn({ kind: 'email', detail: 'me@example.com' })));
-  const html = m.row({ c: conn(), now: NOW });
-  assert.match(html, /<details[^>]*>.*Details<\/summary><code[^>]*>\/usr\/bin\/python3<\/code><\/details>/s);
-  const remote = m.row({ c: conn({ detail: 'api.githubcopilot.com' }), now: NOW });
-  assert.doesNotMatch(remote, /<details/);
-});
-
-test('an account out of quota says until when, in local time', () => {
-  const html = m.row({
-    c: conn({ id: 'account:p1', kind: 'account', detail: null, status: 'limited', status_detail: 'Out of quota', limited_until: '2026-11-02T20:15:00Z' }),
-    now: NOW,
-  });
-  assert.match(html, /Out of quota until \d{1,2}:15/);
+  const html = m.plugins(conn());
+  assert.match(html, /MCP server on this computer\./);
+  assert.match(html, /aria-expanded="false"[^>]*>Show command</);
+  assert.ok(!html.includes('/usr/bin/python3'), 'the command waits');
+  const remote = m.plugins(conn({ detail: 'api.githubcopilot.com' }));
+  assert.match(remote, /MCP server at api\.githubcopilot\.com\./);
+  assert.doesNotMatch(remote, /Show command/);
 });
 
 test('an engine that is not installed folds away with no switch or "This machine" row', async () => {

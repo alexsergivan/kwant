@@ -97,6 +97,27 @@ test('a day with AI use that reported no cost says so instead of $0', () => {
   assert.equal(t.total, 1.75);
 });
 
+test('a day with use but no reported cost draws its own line, not the no-use line', () => {
+  // Mira's spec: a 1 px bg-zinc-500 line, bg-zinc-300 while shown; colour only, height and total unchanged.
+  const rows = [...costRows.slice(0, 2), row('2026-11-12', 'c', { output_tokens: 500 }), costRows[2]];
+  const html = m.view({ rows, range: 7, onRange: () => {}, now });
+  const bar = (name) => html.match(new RegExp(`aria-label="${name}"[^>]*><span aria-hidden="true" class="([^"]*)"( style="[^"]*")?`)) ?? [];
+  const [, unreported, unreportedStyle] = bar('Yesterday: no cost reported');
+  const [, noUse, noUseStyle] = bar('Wed, Nov 11: no AI use');
+  assert.ok(unreported && noUse, 'both bars render');
+  assert.notEqual(unreported, noUse, 'an unreported-cost day is not drawn like a day without use');
+  assert.match(unreported, /\bh-px\b/);
+  assert.match(unreported, /\bbg-zinc-500\b/);
+  assert.match(unreported, /group-hover:bg-zinc-300/);
+  assert.doesNotMatch(unreported, /bg-zinc-700|bg-sky-/);
+  assert.equal(unreportedStyle, undefined, 'no new height');
+  // The no-use day and the 30-day view keep the old line.
+  assert.match(noUse, /\bh-px bg-zinc-700\b/);
+  assert.equal(noUseStyle, undefined);
+  const wide = m.view({ rows, range: 30, onRange: () => {}, now });
+  assert.equal(wide.match(/bg-zinc-500/g)?.length, 1, 'one unreported day, one zinc-500 line');
+});
+
 test('the switch asks the server for 7 or 30 days', async () => {
   const seen = [];
   globalThis.fetch = async (url) => {

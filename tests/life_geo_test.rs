@@ -20,7 +20,7 @@ use kwnt::{
 };
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tempfile::{tempdir, TempDir};
 
@@ -187,14 +187,45 @@ async fn nominatim_gate_one_request_per_second() {
     for j in jobs {
         j.await.unwrap().unwrap();
     }
-    let mut at: Vec<Instant> = e.stub.hits("/nominatim/").iter().map(|s| s.at).collect();
-    at.sort();
+    let at: Vec<Instant> = e.stub.hits("/nominatim/").iter().map(|s| s.at).collect();
     assert_eq!(at.len(), 3);
+    if let Err(why) = nominatim_spaced(at) {
+        panic!("{why}");
+    }
+}
+
+/// The check on when the three gated Nominatim requests reached the stub. The gate hands out send slots
+/// exactly 1 s apart, but an arrival can lag its slot on a busy runner (first connection, scheduler): on
+/// Dec 17 (run 50139556750) the first one landed about 170 ms late and the gap read 830 ms against the old
+/// 900 ms floor. So each gap needs half a slot and first-to-last needs 1.5 slots, which one late arrival of
+/// up to 500 ms passes. Without the gate all three land within a few ms and both checks fail.
+fn nominatim_spaced(mut at: Vec<Instant>) -> Result<(), String> {
+    at.sort();
     for w in at.windows(2) {
         let gap = w[1].duration_since(w[0]).as_millis();
-        // The gate spaces sends by 1 s; arrival times at the stub carry scheduler and timer jitter
-        // (about 16 ms on Windows), so allow 100 ms. Without the gate all three land within a few ms.
-        assert!(gap >= 900, "Nominatim allows 1 request a second for the whole server, gap was {gap} ms");
+        if gap < 500 {
+            return Err(format!("Nominatim allows 1 request a second for the whole server, gap was {gap} ms"));
+        }
+    }
+    let span = at[at.len() - 1].duration_since(at[0]).as_millis();
+    if span < 1500 {
+        return Err(format!("3 Nominatim requests take 2 one-second slots, but they spanned {span} ms"));
+    }
+    Ok(())
+}
+
+#[test]
+fn nominatim_gate_check_allows_one_late_arrival() {
+    let t0 = Instant::now();
+    let at = |ms: [u64; 3]| ms.iter().map(|m| t0 + Duration::from_millis(*m)).collect::<Vec<_>>();
+    // On time, and one arrival late: the first by 170 ms (the Dec 17 run) or 400 ms, the middle, the last.
+    for ok in [[0, 1000, 2000], [170, 1000, 2000], [400, 1000, 2000], [0, 1400, 2000], [0, 1000, 2450]] {
+        assert_eq!(nominatim_spaced(at(ok)), Ok(()), "arrivals at {ok:?} ms are the gate's 1 s slots");
+    }
+    // No gate (all within a few ms), two in one slot, slots half as long as the limit, or two sends 400 ms apart
+    // inside a 2 s span ([0, 400, 2000]: only the gap half of the check catches that one).
+    for bad in [[0, 2, 5], [0, 0, 1000], [0, 1000, 1000], [0, 500, 1000], [0, 400, 2000]] {
+        assert!(nominatim_spaced(at(bad)).is_err(), "arrivals at {bad:?} ms break 1 request a second");
     }
 }
 

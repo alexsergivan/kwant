@@ -161,7 +161,18 @@ const Trend: React.FC<{ days: TrendDay[]; metric: Metric; now?: Date }> = ({ day
               <span
                 aria-hidden="true"
                 className={`block w-full rounded-sm ${
-                  !d.used || d.value === 0 ? 'h-px bg-zinc-700' : shown === i ? 'bg-sky-300' : 'bg-sky-500/70 group-hover:bg-sky-300'
+                  !d.used
+                    ? 'h-px bg-zinc-700'
+                    : !d.costReported
+                      ? // Used, but no call reported a cost: its own 1 px line that lights up like the others (colour only).
+                        shown === i
+                        ? 'h-px bg-zinc-300'
+                        : 'h-px bg-zinc-500 group-hover:bg-zinc-300'
+                      : d.value === 0
+                        ? 'h-px bg-zinc-700'
+                        : shown === i
+                          ? 'bg-sky-300'
+                          : 'bg-sky-500/70 group-hover:bg-sky-300'
                 }`}
                 style={d.used && d.value > 0 ? { height: `${Math.max(pct, 3)}%` } : undefined}
               />

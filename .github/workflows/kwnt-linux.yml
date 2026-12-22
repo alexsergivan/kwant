@@ -33,6 +33,7 @@ on:
       - "src/server/signin.rs"
       - "docker/kwnt.Dockerfile"
       - "docker/kwnt-entrypoint.sh"
+      - "docker/laya.Dockerfile"
       - "packaging/ffmpeg/**"
       - "scripts/ffmpeg_watch_smoke.sh"
       - "tests/fixtures/testsrc.*"
@@ -86,7 +87,7 @@ jobs:
       - name: Build the web UI
         working-directory: frontend
         run: npm ci && npm run build
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build kwnt
         run: cargo build --release --locked --bin kwnt
@@ -227,6 +228,24 @@ jobs:
         run: |
           scripts/test_kwnt_init.sh composes
           scripts/test_kwnt_init.sh image kwnt-ci:test
+      # Bots' shell steps reach for python3 (JSON edits, quick scripts): 17 failed with "python3: command not
+      # found" from Dec 10 to Dec 16 2026. This runs the image's python3 as its own user (kwnt), offline, with
+      # the stdlib modules those steps used.
+      - name: The image's python3 runs with its stdlib, as user kwnt
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint sh kwnt-ci:test -c 'command -v python3; python3 --version'
+          docker run --rm --network none --entrypoint python3 kwnt-ci:test -c '
+          import getpass, json, pathlib, sqlite3, ssl, tempfile, urllib.request
+          assert getpass.getuser() == "kwnt", getpass.getuser()
+          d = pathlib.Path(tempfile.mkdtemp())
+          (d / "a.json").write_text(json.dumps({"ok": [1, 2]}))
+          assert json.loads((d / "a.json").read_text()) == {"ok": [1, 2]}
+          db = sqlite3.connect(":memory:")
+          assert db.execute("select sqlite_version()").fetchone()[0]
+          assert urllib.request.Request("https://example.com").host == "example.com"
+          print("ok", ssl.OPENSSL_VERSION, "sqlite", sqlite3.sqlite_version)
+          '
       # watch-videos part B: the image carries its own ffmpeg and ffprobe (packaging/ffmpeg/build.sh), so bots
       # can look inside videos with nothing installed on the host. Each test clip is read the way
       # src/server/video.rs reads one (forced demuxer, file protocol only, no network): the probe, a JPEG
@@ -307,3 +326,62 @@ jobs:
             -frames:v 1 -q:v 5 -f image2pipe -c:v mjpeg - > frame-arm64.jpg
           test "$(head -c 3 frame-arm64.jpg | od -An -tx1 | tr -d ' \n')" = ffd8ff
           docker image inspect -f '{{.Size}}' kwnt-ci:arm64 | awk '{printf "arm64 image: %.1f MB\n", $1/1e6}'
+
+  laya:
+    name: laya (amd64, not pushed)
+    # docker-compose.yml builds this on the first `docker compose up -d` (no CI job did, until now);
+    # skipped unless this run's own diff touches it, so other kwnt-linux PRs don't pay for the build.
+    # Tags and plain pushes (mac-v* via mac.yml's workflow_call) skip this job outright: laya pulls
+    # download.pytorch.org, PyPI and an unauthenticated Hugging Face download, none of which release
+    # builds build or push, so an upstream hiccup there must never hold a release. workflow_dispatch
+    # always runs it, as a manual drift check.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof'))) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Only when laya's own files changed
+        id: changed
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=1" >> "$GITHUB_OUTPUT"
+          else
+            changed=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}")
+            echo "$changed"
+            if grep -qE '^(docker/laya\.Dockerfile|docker-compose\.yml)$' <<< "$changed"; then
+              echo "run=1" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=0" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.changed.outputs.run == '1'
+      - name: Build laya for amd64
+        if: steps.changed.outputs.run == '1'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          file: docker/laya.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: kwnt-laya-ci:test
+      - name: laya starts and answers /health
+        if: steps.changed.outputs.run == '1'
+        run: |
+          set -euo pipefail
+          docker run -d --name kwnt-laya-ci -p 127.0.0.1:18800:8000 kwnt-laya-ci:test
+          ok=""
+          for _ in $(seq 120); do
+            if curl -fsS --max-time 3 http://127.0.0.1:18800/health > health.json 2>/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ok" ]; then docker logs --tail 80 kwnt-laya-ci; exit 1; fi
+          cat health.json; echo
+          docker rm -f kwnt-laya-ci
+      - name: Image size
+        if: steps.changed.outputs.run == '1'
+        run: |
+          docker image inspect -f '{{.Size}}' kwnt-laya-ci:test | awk '{printf "laya image: %.1f MB\n", $1/1e6}'

@@ -47,6 +47,14 @@ pub const UNAVAILABLE_PREFIX: &str = "MCP server unavailable: ";
 pub const SELF_SERVER_NAME: &str = "kwnt_tools";
 /// Server name of the Mac's screen control (`mcp__kwnt_screen__click`, …): `server::screen_tools`.
 pub const SCREEN_SERVER_NAME: &str = "kwnt_screen";
+
+/// A server whose tools are kwant's own, so they read as built-ins: the person never sees its name
+/// (toolLabel.ts `isOwnServer`). Only for words: a person may name their own server "kwant", so what
+/// may run or be kept asks [`is_reserved_server`].
+pub fn is_own_server(name: &str) -> bool {
+    matches!(name, "kwnt" | "kwant" | SELF_SERVER_NAME | SCREEN_SERVER_NAME)
+}
+
 pub const DEFAULT_TIMEOUT_SECS: i64 = 30;
 /// Longest "Give up after" an MCP server may have (30 minutes), for tools that take long to finish.
 pub const MAX_TIMEOUT_SECS: i64 = 1800;
@@ -134,11 +142,11 @@ pub struct McpServerInput {
 
 /// A name `build_server` accepts: the shape below and not one of kwnt's own names.
 pub fn usable_server_name(name: &str) -> bool {
-    valid_server_name(name) && !is_own_server(name)
+    valid_server_name(name) && !is_reserved_server(name)
 }
 
 /// Whether `name` (any case) is one of the servers kwant itself offers a bot.
-pub fn is_own_server(name: &str) -> bool {
+pub fn is_reserved_server(name: &str) -> bool {
     [RESERVED_SERVER_NAME, SELF_SERVER_NAME, SCREEN_SERVER_NAME].iter().any(|own| name.eq_ignore_ascii_case(own))
 }
 
@@ -189,7 +197,7 @@ pub fn build_server(input: McpServerInput, existing: Option<&McpServer>) -> Resu
     if !valid_server_name(&name) {
         return Err("name must be 1-48 characters of letters, digits, '_' or '-', start with a letter or digit and not contain '__'".into());
     }
-    if is_own_server(&name) {
+    if is_reserved_server(&name) {
         return Err(format!("name '{name}' is reserved"));
     }
     let timeout_secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
@@ -877,6 +885,20 @@ mod folder_file_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// screen-control S3b with #1810: the person never reads "kwnt_screen". Their own server named
+    /// "kwant" is only worded like kwant's: it isn't reserved, so its calls ask as any other's.
+    #[test]
+    fn the_screen_is_kwants_own_and_a_persons_kwant_server_is_not_reserved() {
+        for own in [RESERVED_SERVER_NAME, SELF_SERVER_NAME, SCREEN_SERVER_NAME] {
+            assert!(is_own_server(own), "{own}");
+            assert!(is_reserved_server(own) && is_reserved_server(&own.to_uppercase()), "{own}");
+            assert!(!usable_server_name(own), "{own}");
+        }
+        assert!(is_own_server("kwant"));
+        assert!(!is_reserved_server("kwant") && usable_server_name("kwant"));
+        assert!(!is_own_server("github") && !is_reserved_server("github"));
+    }
 
     /// 29o: a Deny's reason is one line, trimmed and at most 500 chars; nothing left is a plain Deny.
     #[test]

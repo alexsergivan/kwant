@@ -48,7 +48,7 @@ fn release_with(bin: &[u8]) -> Vec<u8> {
 }
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Clone)]

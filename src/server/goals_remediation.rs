@@ -647,10 +647,15 @@ async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
     } else {
         None
     };
-    // What the last failed attempt left, quoted as data
+    // What this incident's last failed attempt left, quoted as data: a failed fix, or a failed
+    // look. Never an older incident's (it ends at the newest `met`), which would be a false lead.
     let previous = if attempts > 0 {
         let evs = state.db.goal_events(&goal.id, 30).await.unwrap_or_default();
-        evs.into_iter().find(|e| e.kind == "fix_failed").map(|e| e.detail_value()["summary"].as_str().unwrap_or("").to_string())
+        evs.into_iter()
+            .take_while(|e| e.kind != "met")
+            .filter(|e| e.created_at >= incident_at)
+            .find(|e| e.kind == "fix_failed" || (e.kind == "investigated" && e.detail_value()["failed"] == json!(true)))
+            .map(|e| e.detail_value()["summary"].as_str().unwrap_or("").to_string())
     } else {
         None
     };

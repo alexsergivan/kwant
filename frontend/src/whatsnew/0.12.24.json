@@ -1,0 +1,19 @@
+{
+  "version": "0.12.24",
+  "date": "2026-12-19",
+  "highlights": [
+    {
+      "title": "Every draft goal opens",
+      "text": "A goal a bot proposes now always opens for your review, even when its check has a field kwant doesn't know.",
+      "id": "spec-names-own-keys",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Bots now see the 500-character limit for a saved note up front, and a note that is too long says its length and suggests a second note.",
+    "A bot's browser on your computer no longer gives up when it takes a little longer to start, such as when several bots open one at once.",
+    "In Docker, a bot that opens localhost in its browser now reaches the app it started, and is told the address it opened.",
+    "The watchdog no longer raises a key alert for a placeholder token in escaped text, or for a short number such as token = 40 ms."
+  ]
+}

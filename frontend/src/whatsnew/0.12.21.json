@@ -1,0 +1,47 @@
+{
+  "version": "0.12.21",
+  "date": "2026-12-18",
+  "highlights": [
+    {
+      "title": "Computer settings say what works",
+      "text": "The Computer card in Settings never shows a mode you can't use as selected, and says plainly when VM needs Docker, with the command to copy.",
+      "id": "computer-mode-honest",
+      "image": null,
+      "open": null
+    },
+    {
+      "title": "A Browser switch for each bot",
+      "text": "Turn a bot's browser off under More options and each of its messages costs about 2,000 fewer tokens.",
+      "id": "prompt-blocks-scoped",
+      "image": null,
+      "open": null
+    },
+    {
+      "title": "A quiet offline line",
+      "text": "When kwant loses its connection, a quiet line says so, Send keeps your text, and Back online shows when it reconnects.",
+      "id": "offline-and-timer",
+      "image": null,
+      "open": null
+    },
+    {
+      "title": "Ctrl K finds everything",
+      "text": "Search now finds your bots, teams, channels and pages too, and Enter opens the first hit.",
+      "id": "search-finds-everything",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Settings, Search and New bot open right away the first time again, instead of about 0.2 s late.",
+    "The watchdog no longer flags placeholders such as <your token> as keys, and doesn't repeat the same alert.",
+    "When Push anyway can't push, the card now says why, and the bot is told to rebase instead of trying the same push again.",
+    "A tool call's time now reads the same in a reply's Details, its tool list and the Tools panel, and short calls show milliseconds.",
+    "Removing a watched repo now also removes its project map, and a repo moved to GitHub Enterprise keeps its map.",
+    "A fresh install shows no New stickers, later at most one shows on what it points to, and Pip's phone welcome says where Pip really is.",
+    "Approval requests sent to Telegram no longer show the name of kwant's own internal tool server.",
+    "kwant uses less memory while idle: connections it rarely needs are now set up the first time they are used, not at start.",
+    "A reply's \"Used N tools\" time now shows how long the tools really ran: calls that ran side by side count once, not added up.",
+    "A guest or Telegram customer now gets their reply when you allow or retry a bot's tool call after it timed out.",
+    "A reply's finished work time now reads like its tool times, and screen readers say times in minutes and seconds."
+  ]
+}

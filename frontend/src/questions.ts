@@ -155,10 +155,13 @@ export function turnsAwaitingAnswer(map: Record<string, Question>): Set<string> 
   return out;
 }
 
+/** A typed answer's length as the server counts it: trimmed, whole characters (an emoji is one, not two). */
+export const answerLength = (text: string) => Array.from(text.trim()).length;
+
 /** Problem with a typed answer, or null. */
 export function answerTextError(text: string): string | null {
   if (!text.trim()) return 'Type an answer or tap a choice.';
-  if (text.length > ANSWER_MAX) return `Answers are at most ${ANSWER_MAX} characters.`;
+  if (answerLength(text) > ANSWER_MAX) return `Answers are at most ${ANSWER_MAX} characters.`;
   return null;
 }
 
@@ -166,6 +169,8 @@ const enc = encodeURIComponent;
 
 export const questionsApi = {
   listOpen: () => request<Question[]>('GET', '/api/questions?status=open'),
+  /** archived-channel-quiet D1: a chat's cancelled questions, to tell the archive's close from a skip after a reload. */
+  listCancelledIn: (contextId: string) => request<Question[]>('GET', `/api/questions?status=cancelled&context_id=${enc(contextId)}`),
   get: (id: string) => request<{ question: Question; waiting: boolean }>('GET', `/api/questions/${enc(id)}`),
   answer: (id: string, a: { choice: number } | { text: string }) =>
     request<{ question: Question; resumed: 'turn' | 'new_turn' }>('POST', `/api/questions/${enc(id)}/answer`, a),

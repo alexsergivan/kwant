@@ -4,8 +4,6 @@ import { ModernAvatar } from './ModernAvatar';
 import { StatusLine } from './StatusLine';
 import { type CardLine, cardDetail, moodStatus } from '../statusLine';
 import { AvatarMoodMark, useKwantMood, useKwantMoods } from './AvatarMood';
-import { NewTag } from './NewTag';
-import { markNewSeen } from '../whatsNew';
 import { ChatHome, ago, goodAt, heroOrder, heroState, starterCards, teamHomeLine } from '../botHome';
 import { ACCOUNT_WAYS } from '../firstScreen';
 
@@ -218,7 +216,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
       ) : cards.length > 0 && (
         <div className="mt-8 w-full text-left">
           <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
-            <MessageSquareText size={13} aria-hidden="true" /> {general || crew ? 'For example' : 'Try asking'} <NewTag id="starters" className="ml-1.5 normal-case tracking-normal" />
+            <MessageSquareText size={13} aria-hidden="true" /> {general || crew ? 'For example' : 'Try asking'}
           </p>
           <div className={`kw-stagger grid grid-cols-1 gap-2.5 ${cards.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`} role="group" aria-label="Suggested prompts">
             {cards.map((prompt, i) => {
@@ -228,10 +226,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
                   key={prompt}
                   type="button"
                   style={{ '--i': i } as React.CSSProperties}
-                  onClick={() => {
-                    markNewSeen('starters');
-                    onPick(prompt);
-                  }}
+                  onClick={() => onPick(prompt)}
                   disabled={canRun === false}
                   title={canRun === false ? 'Add an account first' : 'Fills the message box so you can edit it before sending'}
                   className="kw-card-interactive group flex min-h-14 items-start gap-3 p-3.5 hover:border-ink/[0.14] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-panel sm:min-h-[72px]"

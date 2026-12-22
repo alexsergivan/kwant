@@ -42,7 +42,7 @@ const MAESTRO = /\bAgent Maestro\b|\bHermes Agent\b/g;
 // Allowed without asking (0.9.22 25e): Mira's design-check-768 fix 4 says whose restart, in the docs' words ("also after kwant restarts").
 // lean-bot-prompt-switch (#2055, Ada's brief copy): the Short prompt line keeps "kwant’s safety rules", the rules every bot gets.
 // one-ask-one-reply (#1818): Mira's ux-polish-1818/design.md D1 heads a folded continuation "Continued after kwant’s check".
-const RULED = /\bafter kwant restarts\b|\bkwant compared the reply with what you asked for\b|\bkwant (?:can remove it|won’t delete it|won’t write into it|suggests one from the task|cleans build output)\b|\bmade outside kwant\b|\bso kwant can read\b|\bmanifests kwant knows\b|\bnames kwant knows\b|\bkwant’s (?:browser|log|own data|tools|check|safety rules)\b|\bkwant (?:adds it|couldn’t|won’t share|keeps|is running as root|can’t pass|can’t fetch|can’t download|only downloads)\b|\b[Rr]estart kwant\b|\bStart kwant as\b|\bkwant (?:looked|never follows|downloads it|found nothing|doesn’t fetch)\b|\bNothing kwant can bring\b|\bwhere kwant looked\b|\bsent kwant somewhere\b|\bkwant check(?:s|ed) it like new code\b/g; // pa12 P3: style-guide.md 6, the Imported line (Mira's design check must-fix 2)
+const RULED = /\bafter kwant restarts\b|\bkwant compared the reply with what you asked for\b|\bkwant (?:can remove it|won’t delete it|won’t write into it|suggests one from the task|cleans build output)\b|\bmade outside kwant\b|\bso kwant can read\b|\bmanifests kwant knows\b|\bnames kwant knows\b|\bkwant’s (?:browser|log|own data|tools|check|safety rules)\b|\bkwant (?:adds it|couldn’t|won’t share|keeps|is running as root|can’t pass|can’t fetch|can’t download|only downloads)\b|\b[Rr]estart kwant\b|\bStart kwant as\b|\bkwant (?:looked|never follows|downloads it|found nothing|doesn’t fetch)\b|\bNothing kwant can bring\b|\bwhere kwant looked\b|\bsent kwant somewhere\b|\bkwant check(?:s|ed) it like new code\b|\bkwant checks it again\b/g; // pa12 P3: style-guide.md 6, the Imported line (Mira's design check must-fix 2); prepush-no-history M1: \"and kwant checks it again\" (Mira's autonomy/prepush-no-history/copy.md)
 
 // Plain words (0.9.52 36h-b): Mira's plain-words/word-list.md makes "kwant" the product's name in these Settings,
 // AI and usage sentences (rows 3-5, 35, 37, 38): kwant picks the AI, and nothing is sent from kwant.
@@ -95,6 +95,14 @@ const RULED_OUTAGE = /\bkwant is starting it again by itself\b|\bkwant restarted
 // kwant Life Settings (F3): Mira's 09-settings-life mockups and Lumi's kwant-cloud 06-calendar-help mockups name kwant as
 // the program that looks, prepares and keeps the calendar link, in these headings and sentences.
 const RULED_LIFE = /\bTell kwant what’s coming\b|^Tell kwant$|\bTell kwant instead\b|\bEverything stays in your kwant\b|\bRuns in your kwant\b|\bWhere kwant looks\b|\bWhat kwant prepares\b|\bWhat kwant may do alone\b|\bWhat you tell kwant\b|\bkwant looks ahead and prepares things\b|\bTell kwant the date\b|\blets kwant read it\b|\bpaste it (?:only )?into kwant\b|\bkwant keeps it locked away\b|\bkwant only reads it\b/g;
+// kwant Cloud H2 (Mira's kwant-cloud/M0c design.md, calls 7, 11 and 12): on Cloud, kwant names the product the person
+// pays for: the "kwant AI" page and Engine, "Managed by kwant Cloud", "self-hosted kwant", and Pip's "Your kwant is ready".
+const RULED_CLOUD = /\bkwant AI\b|\bManaged by kwant Cloud\b|\bself-hosted kwant\b|\bYour kwant is ready\b/g;
+// Plugins & MCPs (Lumi's autonomy/plugins-page/design/design.md, Words): a sign-in an app ended names kwant as the side
+// that was signed out, and on Cloud a login is kept "on kwant Cloud", never "on this computer".
+const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
+// Work tab (Mira's work-transparency/design.md, Trust): a solid tick is kwant's own check, so kwant is the one who checked.
+const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -107,7 +115,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
@@ -126,6 +134,12 @@ export function findBareWording() {
 
 test('no visible text says a bare "kwant", "kwnt" or "agent"', () => {
   assert.deepEqual(findBareWording(), []);
+});
+
+test('Work tab: the only "kwant" in the path and the strip is the ruled "Checked by kwant"', () => {
+  assert.deepEqual(findBareWording().filter((h) => /components\/work\/|WorkingStrip\.tsx/.test(h)), []);
+  assert.ok('Checked by kwant'.replace(RULED_WORK, '') === '', 'RULED_WORK allows the solid-tick label');
+  assert.ok(BAD.test('kwant did it'.replace(RULED_WORK, '')), 'RULED_WORK allows nothing else');
 });
 
 test('the page title and Home Screen name say "kwant" (plain words, row 45)', () => {

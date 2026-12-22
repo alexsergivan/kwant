@@ -183,3 +183,23 @@ test('results card: a failed delete says why and keeps the confirm open to try a
   assert.equal(v.host.querySelector('[data-done="ok"]').textContent.trim(), m.RESULTS_DELETE.done());
   assert.equal(button(v, 'Delete now'), undefined);
 });
+
+test('results card: Keep until then after a failed delete clears the red line; a second failure shows its own error (autonomy/results-delete-error-stays-after-keep)', async () => {
+  const calls = box(() => new Response(JSON.stringify({ error: 'busy', message: 'The box is busy.' }), { status: 500 }));
+  const v = await card('results');
+  await click(button(v, 'Delete now'));
+  await click(button(v, 'Delete it all'));
+  assert.match(v.host.querySelector('[data-done="error"]').textContent, /^Couldn't delete it: The box is busy\. Try again\.$/);
+  await click(button(v, 'Keep until then'));
+  assert.equal(v.host.querySelector('[role="alertdialog"]') === null, true, 'the question closed');
+  assert.equal(v.host.querySelector('[data-done]')?.textContent ?? null, null, 'kept: the card no longer says the delete failed');
+  assert.doesNotMatch(v.host.textContent, /Couldn't delete it/);
+  assert.equal(document.activeElement?.textContent.trim(), 'Delete now', 'focus goes back to Delete now');
+  assert.ok(button(v, 'Run it again next Friday') && button(v, 'Reuse with new questions'));
+  // Try again after backing out: a new failure shows its own line.
+  box(() => new Response(JSON.stringify({ error: 'disk', message: 'The disk is full.' }), { status: 500 }));
+  await click(button(v, 'Delete now'));
+  await click(button(v, 'Delete it all'));
+  assert.match(v.host.querySelector('[data-done="error"]').textContent, /^Couldn't delete it: The disk is full\. Try again\.$/);
+  assert.equal(calls.length, 1);
+});

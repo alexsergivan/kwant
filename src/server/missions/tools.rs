@@ -643,6 +643,11 @@ async fn review(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
         return fail(format!("Could not record the review: {e}"));
     }
     let _ = state.db.log_task_event(&task.id, "review", &scope.kwant_id, &json!({"verdict": verdict, "check_id": check.id, "fresh_eyes": fresh_eyes})).await;
+    // review-verdict-on-card: the verdict shows on the hand-off's result card. Before the card
+    // moves, while the hand-off still names that result (a send-back runs it again)
+    if let (true, Some(id)) = (task.source_kind == "delegation", task.source_id.as_deref()) {
+        crate::server::delegation::note_review(state, id, verdict == "pass", note).await;
+    }
     let after = evaluate(state, &task.id).await;
     if let Some(t) = &after {
         super::emit_task(state, t).await;

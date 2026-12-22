@@ -170,7 +170,7 @@ test('off: the primary action is Choose bots to turn it on, and no Turn off', as
   const host = await mount({ entry: added({ enabled: false, apps_connected: [] }), onChooseBots() {}, api: stubApi().api });
   assert.equal(text(host.querySelector('[data-composio-chip]')), 'Added · off');
   assert.deepEqual([...host.querySelectorAll('button')].map(text), ['Choose bots to turn it on', 'Replace key', 'Remove']);
-  assert.equal(text(host.querySelector('[data-fact="apps"] dd')), 'None yet. Find one with Find a tool above.');
+  assert.equal(text(host.querySelector('[data-fact="apps"] dd')), 'None yet. Find one with Search any app.');
   assert.equal(text(host.querySelector('[data-fact="used-by"] dd')), 'No bot yet');
 });
 

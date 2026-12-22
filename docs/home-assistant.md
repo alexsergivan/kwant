@@ -35,10 +35,9 @@ The same **Connect Home Assistant** sheet opens from two places:
 
 - **The Home team.** Its chat shows what the team needs; press **Connect** on
   **Connect Home Assistant** (or **Fix** after a failed check).
-- **Tools.** Open **Settings › This space › Apps & accounts › Advanced › Manage tools › Add
-  server**, then **Home Assistant** under **Home** (or search for "Home Assistant" or "hass"). With
-  no tool server yet, there is no **Manage tools**: use **+ Add connection › Tool server (MCP)**
-  instead.
+- **Tools.** Open **Plugins & MCPs** at the bottom of the space's sidebar (on a phone: **More**),
+  press **Add server** next to **Your own MCP server**, then **Home Assistant** under **Home** (or
+  search for "Home Assistant" or "hass").
 
 The sheet has two fields:
 

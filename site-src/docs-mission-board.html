@@ -67,7 +67,7 @@ card_art: avatar:tech_lead
   <li>Updating to 0.4.0 switches off a hand-off limit still at the old 200k default, once. A number you set yourself stays.</li>
 </ul>
 <h3 id="spend-stop">Daily spending stop</h3>
-<p>Since 0.7.4, <strong>Settings → All spaces → Usage</strong> can also cap what all bots together use in a day, in every space. <strong>Tokens per day</strong> counts fresh tokens: new input, cache writes and output, not cache reads. <strong>Dollars per day</strong> counts only engines that report a cost. Both start empty, which means no stop, until you set them, and today's use sits right under them, per day and per bot.</p>
+<p>Since 0.7.4, <strong>Settings → All spaces → Usage</strong> can also cap what all bots together use in a day, in every space. <strong>Tokens per day</strong> counts fresh tokens: new input, cache writes and output, not cache reads. <strong>Dollars per day</strong> counts every AI with a known price: the cost it reports, or the list price for a bot on an API key. Both start empty, which means no stop, until you set them, and today's use sits right under them, per day and per bot.</p>
 <figure>
   <div class="frame">{{shot:v074-spend-stop|Settings, Usage. The daily spending stop is set to 2,000,000 tokens and 5 dollars a day. Today's use is 1.43 million tokens and 3.62 dollars, broken down by bot for each day.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>The two limits, next to what today has used so far.</figcaption>
@@ -90,7 +90,7 @@ card_art: avatar:tech_lead
 </figure>
 
 <h3 id="bot-budget">Monthly budget per bot</h3>
-<p>Since 0.9.5, each bot can also have its own limit for the month: open the bot's settings, then <strong>Usage › Monthly budget</strong>. <strong>Tokens per month</strong> counts fresh tokens, not cache reads. <strong>Dollars per month</strong> counts only engines that report a cost. Leave both empty for no budget.</p>
+<p>Since 0.9.5, each bot can also have its own limit for the month: open the bot's settings, then <strong>Usage › Monthly budget</strong>. <strong>Tokens per month</strong> counts fresh tokens, not cache reads. <strong>Dollars per month</strong> counts every AI with a known price: the cost it reports, or the list price for a bot on an API key. Leave both empty for no budget.</p>
 <figure>
   <div class="frame">{{shot:v095-bot-budget-card|Ben's Monthly budget in his settings: an amber bar at 1.7M of 2M fresh tokens in November, '83% used. At 100% it finishes what it's doing and starts nothing new until December 1.', Tokens per month 2000000 and Dollars per month No limit, with Save budget and Clear limits.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>One bot's budget, at 83% of its token limit.</figcaption>

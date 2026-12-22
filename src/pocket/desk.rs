@@ -1805,6 +1805,11 @@ pub fn thread_of(state: &Value, guest: &str) -> Option<String> {
     load(state).guests.get(guest).and_then(|g| g.thread_id.clone())
 }
 
+/// late-approval-reaches-outsider: the guest whose thread with the bot this is.
+pub fn guest_of_thread(state: &Value, thread: &str) -> Option<String> {
+    load(state).guests.into_iter().find(|(_, g)| g.thread_id.as_deref() == Some(thread)).map(|(id, _)| id)
+}
+
 /// The guest's latest message time (for [`capped_at`]).
 pub fn last_message_at(state: &Value, guest: &str) -> Option<DateTime<Utc>> {
     load(state).guests.get(guest).and_then(|g| g.last_at)

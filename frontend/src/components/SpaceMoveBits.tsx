@@ -1,7 +1,7 @@
 // away-p1b-move-ui: the small, always-loaded pieces of the move (Mira's p1-design §1 and §3). The dialog itself is
 // MoveSpaceDialog.tsx, loaded only when it opens.
 
-import React, { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, Server } from 'lucide-react';
 import { useEscapeLayer } from '../escape';
 import {
@@ -17,8 +17,10 @@ import {
 import type { Space } from '../spaces';
 import { inDesktopApp } from '../externalLinks';
 import type { Kwant } from './Sidebar';
+import { lazyPreload } from '../lazyPreload';
 
-const MoveSpaceDialog = lazy(() => import('./MoveSpaceDialog'));
+// Only the desktop app draws the dialog, so the idle warm-up leaves its chunk alone in a browser.
+const MoveSpaceDialog = lazyPreload('moveSpace', () => import('./MoveSpaceDialog'), { idle: () => inDesktopApp() });
 
 /** The kit's pixel `server` icon (mockup-kit, 9×9), in currentColor so the caller's ink tints it. */
 const SERVER_ROWS = ['#########', '#.......#', '#.##..#.#', '#########', '#.......#', '#.##..#.#', '#########', '....#....', '..#####..'];

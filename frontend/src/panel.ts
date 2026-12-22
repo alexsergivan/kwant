@@ -3,7 +3,8 @@
 import { AttachmentRef, parseAttachments } from './attachments';
 import { RecordedToolCall, parseToolCalls } from './mcp';
 
-export type PanelTab = 'browser' | 'terminal' | 'files' | 'sidetasks' | 'tools';
+// work-transparency slice 1: Work (the bot's plan, steps and handoffs) is the first tab.
+export type PanelTab = 'work' | 'browser' | 'terminal' | 'files' | 'sidetasks' | 'tools';
 /** The tab plus Browser's Logins sub-view (the old `vault` tab). */
 export interface PanelView {
   tab: PanelTab;

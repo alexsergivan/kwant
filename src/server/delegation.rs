@@ -138,6 +138,11 @@ async fn post_to_origin(
     text: String,
     meta: Value,
 ) -> Option<String> {
+    // Archived since: the result stays in the hand-off's own thread. A failed read posts anyway:
+    // the insert itself refuses an archived channel
+    if super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await == Some(true) {
+        return None;
+    }
     let msg = NewMessage {
         channel_id: d.origin_channel_id.clone(),
         direct_kwant_id: d.origin_kwant_id.clone(),
@@ -178,7 +183,9 @@ impl PostAttempt<'_> {
     /// after [`Self::pause`] if that fails, logging each failure (delegation-result-post-retries).
     /// When the retry fails too but message `id` is there (the first insert landed though it
     /// reported an error), that message is the result, so a card is never posted twice. `None`
-    /// only when neither try saved it: the hand-off's message is lost, and the log says so.
+    /// only when neither try saved it: the hand-off's message is lost, and the log says so; for a
+    /// result message (`delegation_result`) the hand-off's row says so too
+    /// ([`crate::db::Database::note_delegation_result_lost`]).
     async fn save<F, Fut>(&self, db: &crate::db::Database, id: &str, mut insert: F) -> Option<Message>
     where
         F: FnMut() -> Fut,
@@ -197,6 +204,12 @@ impl PostAttempt<'_> {
                 Ok(Some(saved)) => Some(saved),
                 _ => {
                     tracing::error!(delegation = %delegation_id, kind, role, message_id = id, error = %e, "result not posted: the hand-off's message is lost");
+                    // The hand-off itself says so, not only this log (delegation-result-lost-says-so)
+                    if *kind == "delegation_result" {
+                        if let Err(e) = db.note_delegation_result_lost(delegation_id).await {
+                            tracing::error!(delegation = %delegation_id, error = %e, "couldn't note the lost result on the hand-off");
+                        }
+                    }
                     None
                 }
             },
@@ -415,6 +428,9 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
         if let Err(why) = super::stage_engine::hold_handoff(state, tid, o.channel_id.as_deref(), o.thread_id.as_deref(), &req.specialist).await {
             return Err((StatusCode::CONFLICT, why));
         }
+    }
+    if super::channel_archive::is_archived(state, o.channel_id.as_deref()).await {
+        return Err((StatusCode::CONFLICT, crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
     }
     // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts nothing
     let since = Utc::now() - chrono::Duration::seconds(DEDUPE_SECS);
@@ -1455,6 +1471,10 @@ async fn continue_lead(
     opening: Option<String>,
     stop: Option<&CancellationToken>,
 ) {
+    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
+        stop_reviews(state, batch).await;
+        return tracing::info!(delegation = %d.id, "the chat is archived: the lead isn't resumed");
+    }
     let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else {
         return;
     };
@@ -1561,8 +1581,11 @@ async fn continue_lead(
     // The cards of the batch are reviewed in a turn of their own that sees only each brief and
     // result (fresh eyes). A card still waiting after it gets its one reminder from the sweep, after
     // [`REVIEW_GRACE`](super::missions::listener::REVIEW_GRACE), never in the same second (0.9.59:
-    // the reminder ran straight after and the lead posted the same reply twice or three times)
-    review_turn(state, batch, false).await;
+    // the reminder ran straight after and the lead posted the same reply twice or three times).
+    // A results turn that failed left no summary in the chat, so its review line is the only word
+    // there and is kept whole, as for a missed card (#2440 QA F2)
+    let kind = if outcome.is_ok() { ReviewKind::AfterResults } else { ReviewKind::Missed };
+    review_turn_as(state, batch, kind).await;
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -1622,6 +1645,25 @@ fn lead_turn_runs<'a>(state: &AppState, batch: impl Iterator<Item = &'a Delegati
 /// turn), and as the one reminder, which the sweep sends after its grace time. Cards no longer waiting in Review are left out; nothing runs
 /// when none is.
 pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool) {
+    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await
+}
+
+/// Which review turn runs (see [`review_turn`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReviewKind {
+    /// Right after the lead's results turn, which already told the chat about the results: its
+    /// verdict goes on the result cards, and the chat hears it only for a send-back (see
+    /// [`AfterResults`]).
+    AfterResults,
+    /// For a card whose lead wasn't resumed with the result (blocked card, restart): its line is
+    /// the only word in the chat, so it is saved as it is.
+    Missed,
+    /// The one reminder: saved as it is, too.
+    Reminder,
+}
+
+async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) {
+    let reminder = kind == ReviewKind::Reminder;
     let Some(d) = batch.first() else { return };
     let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return };
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
@@ -1631,6 +1673,7 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
     };
     let mut cards = String::new();
     let mut titles = Vec::new();
+    let mut asked = Vec::new();
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         // Logs the ask, so it counts towards the limit even if the turn below fails
@@ -1643,6 +1686,7 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
             crate::drivers::peer_message(&who, &result)
         ));
         titles.push(format!("“{}”", b.title));
+        asked.push(b.id.clone());
     }
     if titles.is_empty() {
         return;
@@ -1653,9 +1697,15 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
         (false, 1) => format!("A task you handed out ({}) is finished, and its card is waiting for your review.", titles[0]),
         (false, _) => format!("{} tasks you handed out are finished, and their cards are waiting for your review.", titles.len()),
     };
+    // After the results turn the chat already has the lead's summary: the reply is one sentence,
+    // which the chat sees only for a send-back
+    let reply_ask = match kind {
+        ReviewKind::AfterResults => "Then reply with one short sentence: what you decided and why.",
+        _ => "Then reply with one short line for the chat: what you decided and why.",
+    };
     let prompt = format!(
-        "{opening}\n\n{cards}{FRESH_REVIEW}Review each one now with task_review. Then reply with one short line for the \
-        chat: what you decided and why. Don't hand anything on by @mention in this reply."
+        "{opening}\n\n{cards}{FRESH_REVIEW}Review each one now with task_review. {reply_ask} Don't hand anything on by \
+        @mention in this reply."
     );
     // Fresh eyes (B1): the turn gets the brief and the result above and nothing else, not the
     // chat, the teammate's thread or the lead's own notes
@@ -1666,8 +1716,120 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
     opts.quiet_finish = true;
     // Like the lead's report turn: past the hold limit it doesn't wait for the turn that handed out
     opts.beside_running = lead_turn_runs(state, batch.iter());
+    if kind == ReviewKind::AfterResults {
+        opts.after_results_review = Some(AfterResults { delegation_ids: asked, since: Utc::now() });
+    }
     if let Err(e) = try_kwant_turn(&scope, &lead, prompt, opts).await {
         tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed");
+    }
+}
+
+/// The review turn right after a lead's results turn (review-verdict-on-card, Dec 20 2026: after
+/// every finished hand-off the person got the lead's summary and then, 20-40 s later, a second lead
+/// message from this turn, "I passed …", mostly repeating the summary). Its verdicts are on the
+/// result cards (see [`note_review`]); its reply is saved only when a card was sent back or not
+/// reviewed, as one line clipped to its first sentence.
+pub(super) struct AfterResults {
+    /// The hand-offs the turn was asked to review.
+    pub(super) delegation_ids: Vec<String>,
+    /// When the turn started: only a review made since counts.
+    pub(super) since: DateTime<Utc>,
+}
+
+/// How long the chat line of a review turn that sent a card back may be.
+pub const REVIEW_LINE_CHARS: usize = 240;
+
+impl AfterResults {
+    /// What of the turn's `reply` is saved to the chat: nothing when every card it was asked about
+    /// passed in this turn, else [`review_line`].
+    pub(super) async fn chat_line(&self, state: &AppState, reply: &str) -> Option<String> {
+        let mut all_passed = !self.delegation_ids.is_empty();
+        let mut sent_back = Vec::new();
+        for id in &self.delegation_ids {
+            let d = state.db.get_delegation(id).await.ok().flatten();
+            let Some(d) = d.filter(|d| d.reviewed_at.is_some_and(|at| at >= self.since)) else {
+                all_passed = false;
+                continue;
+            };
+            match d.review_verdict.as_deref() {
+                Some("passed") => {}
+                Some("sent_back") => {
+                    all_passed = false;
+                    let who = name_of(state, &d.specialist_kwant_id).await;
+                    sent_back.push(SentBack { who, title: d.title.clone(), note: d.review_note.clone().unwrap_or_default() });
+                }
+                _ => all_passed = false,
+            }
+        }
+        if all_passed {
+            return None;
+        }
+        Some(review_line(reply, self.delegation_ids.len(), &sent_back))
+    }
+}
+
+/// A card a review turn sent back, as stored on its hand-off.
+pub struct SentBack {
+    /// The teammate the work goes back to.
+    pub who: String,
+    /// The hand-off's title.
+    pub title: String,
+    /// The lead's note (already its first sentence, see [`note_review`]).
+    pub note: String,
+}
+
+/// The chat line of a review after the results turn that didn't pass every card it was asked
+/// about. For one card it is the reply's first sentence. For a batch with a send-back it is built
+/// from the stored verdicts, one sentence pair per card sent back: the lead writes a sentence per
+/// card there, and the first is often a pass ("I passed X's lookup. I sent Y's draft back: …" was
+/// kept as "I passed X's lookup.", #2440 QA F1). Otherwise (cards not reviewed) the reply's first
+/// sentence. An empty reply is the turn's own failure, said where it is checked.
+pub fn review_line(reply: &str, asked: usize, sent_back: &[SentBack]) -> String {
+    if asked > 1 && !sent_back.is_empty() {
+        return sent_back
+            .iter()
+            .map(|s| {
+                let head = format!("Sent “{}” back to {}.", clip(&s.title, 80), s.who);
+                if s.note.trim().is_empty() { head } else { format!("{head} {}", s.note.trim()) }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    let line = first_sentence(reply, REVIEW_LINE_CHARS);
+    if line.is_empty() { reply.to_string() } else { line }
+}
+
+/// The first sentence of `text` (its first non-empty line, up to the first `.`, `!` or `?` that a
+/// space or the line's end follows), clipped to `max` characters.
+pub fn first_sentence(text: &str, max: usize) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let chars: Vec<char> = line.chars().collect();
+    let mut end = chars.len();
+    for (i, c) in chars.iter().enumerate() {
+        if matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace()) {
+            end = i + 1;
+            break;
+        }
+    }
+    let sentence: String = chars[..end].iter().collect();
+    clip(sentence.trim_end(), max)
+}
+
+/// Stores a lead's `task_review` of hand-off `delegation_id`'s card on the hand-off, for its result
+/// card, and tells open chats (one `delegation_updated`).
+pub async fn note_review(state: &AppState, delegation_id: &str, passed: bool, note: &str) {
+    let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else { return };
+    let by = name_of(state, &d.lead_kwant_id).await;
+    let review = crate::db::threads::DelegationReview {
+        verdict: if passed { "passed" } else { "sent_back" }.into(),
+        note: first_sentence(note, crate::db::threads::REVIEW_NOTE_CHARS),
+        by,
+    };
+    if let Err(e) = state.db.set_delegation_review(delegation_id, &review).await {
+        return tracing::warn!(delegation = %delegation_id, error = %e, "could not store the lead's review on the hand-off");
+    }
+    if let Ok(Some(d)) = state.db.get_delegation(delegation_id).await {
+        emit_delegation(state, &d);
     }
 }
 
@@ -1873,6 +2035,15 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
 /// Runs an open delegation's task again in its thread. `after_restart`: kwnt restarted during
 /// the earlier run (see [`RESTARTED_NOTE`]); a usage-limit retry ran nothing before it parked.
 async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: bool) -> bool {
+    // A failed read cancels nothing: the hand-off stays open for the next restart
+    match super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await {
+        Some(false) => {}
+        Some(true) => {
+            Box::pin(cancel(state, &d.id)).await;
+            return false;
+        }
+        None => return false,
+    }
     let (Ok(Some(lead)), Ok(Some(specialist))) =
         (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
     else {
@@ -2641,6 +2812,95 @@ mod post_retry_tests {
         assert_eq!(tries.load(Ordering::SeqCst), 2);
         assert_eq!(cards(&db).await, 1);
     }
+
+    /// What the hand-off's row says once its result message is lost (delegation-result-lost-says-so).
+    const LOST: &str = "The result couldn't be shown in this chat; open the hand-off's thread to read it.";
+
+    /// A hand-off that has ended as `status` (with `error`), as `finish` leaves it before posting.
+    async fn ended(db: &Database, status: &str, error: Option<&str>) -> String {
+        let (_, d) = db
+            .create_delegation(&crate::db::threads::NewDelegation {
+                lead_kwant_id: "lead".into(),
+                specialist_kwant_id: "spec".into(),
+                origin_channel_id: None,
+                origin_kwant_id: Some("lead".into()),
+                origin_thread_id: None,
+                team_id: None,
+                task: "Find hotels".into(),
+                title: "Find hotels".into(),
+                continue_lead: true,
+                depth: 1,
+                follow_up_at: None,
+            })
+            .await
+            .unwrap();
+        assert!(db.finish_delegation(&d.id, status, error, None).await.unwrap());
+        d.id
+    }
+
+    async fn error_of(db: &Database, id: &str) -> Option<String> {
+        db.get_delegation(id).await.unwrap().unwrap().error
+    }
+
+    /// Fails `fails` inserts, then inserts the card under `id`.
+    async fn save_after(db: &Database, post: &PostAttempt<'_>, fails: usize) -> Option<Message> {
+        let (msg, extra, id) = (card(), MessageExtra::default(), uuid::Uuid::new_v4().to_string());
+        let tries = AtomicUsize::new(0);
+        post.save(db, &id, || async {
+            if tries.fetch_add(1, Ordering::SeqCst) < fails {
+                return Err(busy());
+            }
+            db.insert_message_as(Some(&id), &msg, &extra).await
+        })
+        .await
+    }
+
+    /// delegation-result-lost-says-so: when both tries to post the result fail, the hand-off's own
+    /// row says the result couldn't be shown (after the reason a failed one gives), once, and only
+    /// for the result message.
+    #[tokio::test]
+    async fn a_lost_result_says_so_on_the_hand_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let pause = std::time::Duration::ZERO;
+
+        let done = ended(&db, "completed", None).await;
+        let post = PostAttempt { delegation_id: &done, kind: "delegation_result", role: "kwant", pause };
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &done).await.as_deref(), Some(LOST));
+        // A second loss adds nothing
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &done).await.as_deref(), Some(LOST));
+
+        let failed = ended(&db, "failed", Some("the model stopped")).await;
+        let post = PostAttempt { delegation_id: &failed, kind: "delegation_result", role: "kwant", pause };
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &failed).await, Some(format!("the model stopped · {LOST}")));
+
+        // Another hand-off message (the "waiting for your answer" notice) isn't the result
+        let waiting = ended(&db, "completed", None).await;
+        let post = PostAttempt { delegation_id: &waiting, kind: "delegation_waiting", role: "system", pause };
+        assert!(save_after(&db, &post, 2).await.is_none());
+        assert_eq!(error_of(&db, &waiting).await, None);
+    }
+
+    /// A result posted on the first try, or on the retry, leaves the hand-off as it was.
+    #[tokio::test]
+    async fn a_posted_result_leaves_the_hand_off_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let pause = std::time::Duration::ZERO;
+        for fails in [0, 1] {
+            let done = ended(&db, "completed", None).await;
+            let post = PostAttempt { delegation_id: &done, kind: "delegation_result", role: "kwant", pause };
+            assert!(save_after(&db, &post, fails).await.is_some(), "{fails} failed tries");
+            assert_eq!(error_of(&db, &done).await, None, "{fails} failed tries");
+        }
+        let failed = ended(&db, "failed", Some("the model stopped")).await;
+        let post = PostAttempt { delegation_id: &failed, kind: "delegation_result", role: "kwant", pause };
+        assert!(save_after(&db, &post, 1).await.is_some());
+        assert_eq!(error_of(&db, &failed).await.as_deref(), Some("the model stopped"));
+    }
 }
 
 #[cfg(test)]
@@ -2738,5 +2998,57 @@ mod clip_noted_tests {
         let short = "a whole result";
         assert_eq!(clip_noted(short, 3000, "x"), short);
         assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
+    }
+}
+
+#[cfg(test)]
+mod review_line_tests {
+    use super::{first_sentence, review_line, SentBack};
+
+    /// review-verdict-on-card: a send-back's chat line and a card's note are their first sentence.
+    #[test]
+    fn a_review_line_is_its_first_sentence() {
+        let dec19 = "I passed YuEResearcher's hardware lookup. PR #36 is merged on main, and docs/gpu.md lists GPU memory.";
+        assert_eq!(first_sentence(dec19, 240), "I passed YuEResearcher's hardware lookup.");
+        // A dot inside a version, a path or a number doesn't end it
+        assert_eq!(first_sentence("Sent back: v0.12.26 lacks docs/gpu.md! The rest is fine.", 240), "Sent back: v0.12.26 lacks docs/gpu.md!");
+        // The first line that says something; no sentence end means the whole line
+        assert_eq!(first_sentence("\n\n  Passed, the counts match\nmore", 240), "Passed, the counts match");
+        assert_eq!(first_sentence("Is it right? Yes.", 240), "Is it right?");
+        // Clipped to the limit with an ellipsis, in characters
+        let long = "ä".repeat(300);
+        let clipped = first_sentence(&long, 160);
+        assert_eq!(clipped.chars().count(), 160);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(first_sentence("", 160), "");
+    }
+
+    /// #2440 QA F1: in a batch the lead writes one sentence per card, so a pass first would hide
+    /// the send-back; the line is built from the stored verdict instead. One card keeps the reply's
+    /// first sentence, and so does a batch where nothing was sent back (a card not reviewed).
+    #[test]
+    fn a_mixed_batch_line_names_the_card_sent_back() {
+        let reply = "I passed YuEResearcher's hardware lookup. I sent LyricWriter's draft back: it has no chorus.";
+        let draft = SentBack { who: "LyricWriter".into(), title: "Song draft".into(), note: "It has no chorus.".into() };
+        assert_eq!(review_line(reply, 2, std::slice::from_ref(&draft)), "Sent “Song draft” back to LyricWriter. It has no chorus.");
+        // Numbered or bulleted replies, whose first "sentence" is "1." or the first bullet
+        assert_eq!(review_line("1. Passed the lookup. 2. Sent the draft back.", 2, std::slice::from_ref(&draft)), "Sent “Song draft” back to LyricWriter. It has no chorus.");
+        assert_eq!(review_line("- Lookup: pass\n- Draft: back, no chorus", 2, std::slice::from_ref(&draft)), "Sent “Song draft” back to LyricWriter. It has no chorus.");
+        // Two sent back: both named; an empty note leaves the first sentence alone
+        let art = SentBack { who: "Painter".into(), title: "Cover".into(), note: " ".into() };
+        assert_eq!(
+            review_line(reply, 3, &[draft, art]),
+            "Sent “Song draft” back to LyricWriter. It has no chorus. Sent “Cover” back to Painter."
+        );
+        // A long title is clipped
+        let long = SentBack { who: "W".into(), title: "t".repeat(200), note: String::new() };
+        assert_eq!(review_line(reply, 2, &[long]).chars().count(), "Sent “” back to W.".chars().count() + 80);
+        // One card: the reply's first sentence, as before
+        let one = SentBack { who: "W".into(), title: "Lookup".into(), note: "No GPU memory.".into() };
+        assert_eq!(review_line("I sent the lookup back: no GPU memory. The rest is fine.", 1, &[one]), "I sent the lookup back: no GPU memory.");
+        // Nothing sent back (a card not reviewed): the reply's first sentence
+        assert_eq!(review_line("I passed the lookup. The draft can wait.", 2, &[]), "I passed the lookup.");
+        // An empty reply stays empty
+        assert_eq!(review_line("", 1, &[]), "");
     }
 }

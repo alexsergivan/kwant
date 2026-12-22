@@ -57,16 +57,16 @@ test('thinking chunks go to the running thinking step only', () => {
 
 test('durations and the summary line', () => {
   assert.equal(a.formatDuration(840), '840 ms');
-  assert.equal(a.formatDuration(8400), '8.4s');
-  assert.equal(a.formatDuration(41000), '41s');
-  assert.equal(a.formatDuration(125000), '2m 05s');
+  assert.equal(a.formatDuration(8400), '8.4 s');
+  assert.equal(a.formatDuration(41000), '41 s');
+  assert.equal(a.formatDuration(125000), '2 m 05 s');
   const steps = [
     step({ id: 'a', status: 'ok', started_at: '2026-10-22T10:00:00Z', ended_at: '2026-10-22T10:00:10Z' }),
     step({ id: 'b', status: 'failed', started_at: '2026-10-22T10:00:10Z', ended_at: '2026-10-22T10:00:41Z' }),
     step({ id: 'n', kind: 'note', status: 'ok', title: 'This engine doesn’t share its thinking.' }),
   ];
-  assert.equal(a.activitySummary({ steps, dropped: 10 }), 'Worked 0:41 · 12 steps · 1 failed');
-  assert.equal(a.activitySummary({ steps: [steps[0]], dropped: 0 }), 'Worked 0:10 · 1 step');
+  assert.equal(a.activitySummary({ steps, dropped: 10 }), 'Worked 41 s · 12 steps · 1 failed');
+  assert.equal(a.activitySummary({ steps: [steps[0]], dropped: 0 }), 'Worked 10 s · 1 step');
   assert.equal(a.plainTitle('Running `ls`'), 'Running ls');
   assert.equal(a.statusLabel(step({ kind: 'approval', status: 'declined' })), 'You said no');
 });

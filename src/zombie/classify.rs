@@ -156,7 +156,7 @@ impl ApiClassifier {
             .build()
             .unwrap_or_default();
         let model = if model.trim().is_empty() || model == "claude" { DEFAULT_API_MODEL } else { model.trim() };
-        Self { http, url: format!("{}/v1/messages", base.trim_end_matches('/')), key: key.into(), model: model.into() }
+        Self { http, url: crate::documents::reader::messages_url(base), key: key.into(), model: model.into() }
     }
 }
 

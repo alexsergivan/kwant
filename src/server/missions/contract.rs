@@ -531,14 +531,17 @@ pub fn path_like(entry: &str) -> bool {
 }
 
 /// Each (entry, changed path) where a path-like must_not_change entry matches a changed path:
-/// the same path, or the path under an entry ending in `/`.
+/// the same path, or a path under the entry as a folder, with or without its trailing `/`
+/// ("src/screen" and "src/screen/" both cover "src/screen/mod.rs"). The folder match stops at a
+/// `/`, so "src/screen" never covers "src/screenshot.rs".
 pub fn scope_violations(must_not_change: &[String], changed: &[String]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for m in must_not_change.iter().filter(|m| path_like(m)) {
         let m = m.trim().trim_start_matches("./");
+        let folder = if m.ends_with('/') { m.to_string() } else { format!("{m}/") };
         for p in changed {
             let p2 = p.trim_start_matches("./");
-            if p2 == m || (m.ends_with('/') && p2.starts_with(m)) {
+            if p2 == m || p2.starts_with(&folder) {
                 out.push((m.to_string(), p.clone()));
             }
         }
@@ -806,6 +809,22 @@ mod tests {
         let changed = vec!["src/db/missions.rs".to_string(), "docs/a.md".into(), "src/db/missions.rs.bak".into(), "src/x.rs".into()];
         let v = scope_violations(&mnc, &changed);
         assert_eq!(v, [("src/db/missions.rs".to_string(), "src/db/missions.rs".to_string()), ("docs/".into(), "docs/a.md".into())]);
+    }
+
+    #[test]
+    fn scope_folder_without_slash_matches_files_under_it() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let one = |m: &str, p: &str| vec![(m.to_string(), p.to_string())];
+        assert_eq!(scope_violations(&s(&["src/screen"]), &s(&["src/screen/mod.rs"])), one("src/screen", "src/screen/mod.rs"));
+        assert_eq!(scope_violations(&s(&["src/screen/"]), &s(&["src/screen/mod.rs"])), one("src/screen/", "src/screen/mod.rs"), "same as with the slash");
+        assert_eq!(scope_violations(&s(&["./src/screen"]), &s(&["src/screen/mod.rs"])), one("src/screen", "src/screen/mod.rs"));
+        assert_eq!(scope_violations(&s(&["src/screen"]), &s(&["./src/screen/mod.rs"])), one("src/screen", "./src/screen/mod.rs"));
+        assert_eq!(scope_violations(&s(&["src/screen"]), &s(&["src/screen/deep/a/b.rs"])).len(), 1, "any depth under the folder");
+        assert!(scope_violations(&s(&["src/screen"]), &s(&["src/screenshot.rs", "src/screen.rs", "src/screens/x.rs"])).is_empty(), "a `/` boundary, not a prefix");
+        assert!(scope_violations(&s(&["src/db/missions.rs"]), &s(&["src/db/missions.rs.bak"])).is_empty());
+        assert!(scope_violations(&s(&["the public API"]), &s(&["the public API/x.rs"])).is_empty(), "plain-English entries stay unchecked");
+        assert_eq!(scope_status(&s(&["src/screen"]), Some(&s(&["src/screen/mod.rs"]))), json!([{"entry": "src/screen", "status": "not_met"}]));
+        assert_eq!(scope_status(&s(&["src/screen"]), Some(&s(&["src/screenshot.rs"]))), json!([{"entry": "src/screen", "status": "met"}]));
     }
 
     #[test]

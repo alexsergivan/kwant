@@ -9,6 +9,8 @@ import { Button } from './Button';
 import { ModernAvatar } from './ModernAvatar';
 import { SwitchTrack } from './KwantToolsPicker';
 import { Empty, Glyph, heading } from './PanelTabs';
+import { formatToolDuration } from '../toolCallsSummary';
+import { ToolTime } from './SaidAs';
 
 /** The kit's pixel plug (9×7), for "No tool servers yet". currentColor only. */
 const PLUG = ['..#...#..', '..#...#..', '#########', '#########', '.#######.', '...###...', '....#....'];
@@ -46,7 +48,8 @@ const CALL: Record<string, { Icon: typeof CheckCircle2; label: string; cls: stri
   denied: { Icon: Ban, label: 'Denied', cls: 'text-zinc-400' },
 };
 
-const seconds = (ms: number | undefined) => (typeof ms === 'number' ? `${(ms / 1000).toFixed(1)} s` : '');
+// tool-time-one-helper: the same text as the tool list and Details ("8.4 s", "1 m 15 s", never "75.0 s").
+const seconds = (ms: number | undefined) => (typeof ms === 'number' ? formatToolDuration(ms) ?? '' : '');
 
 /** Built in, not a server: shown with their approval wording, read only (no per-bot switch exists for them). */
 const builtIns = (approvalsOff: boolean) => [
@@ -322,7 +325,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
                   </span>
                   {call.status === 'error' && <span className="shrink-0 text-meta text-bad">Failed</span>}
                   {call.status === 'denied' && <span className="shrink-0 text-meta text-zinc-400">Denied</span>}
-                  <span className="shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{secs || when}</span>
+                  <span className="shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{secs ? <ToolTime ms={call.duration_ms!} /> : when}</span>
                   {/* The name starts with what's on screen (WCAG 2.5.3), then what isn't */}
                   <span className="sr-only">{`${call.status === 'error' || call.status === 'denied' ? '' : `, ${st.label}`}${secs && when ? `, ${when}` : ''}. Show its reply`}</span>
                 </button>

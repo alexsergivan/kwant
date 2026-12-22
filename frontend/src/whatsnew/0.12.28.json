@@ -1,0 +1,28 @@
+{
+  "version": "0.12.28",
+  "date": "2026-12-20",
+  "highlights": [
+    {
+      "id": "map-linked-read-partly",
+      "title": "Project map knows when a folder was read in part",
+      "text": "When a linked folder is too big to read in full, the bot drawing your project map is now told which folder and why, and the map records it.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A Done item you already opened no longer shows up as unread again after you reload the page.",
+    "While a plan waits for your OK, an app's file tool can't change your code by spelling its file argument differently.",
+    "The card about a secret leaving no longer shows a key hidden inside a long template value on one line.",
+    "A one-line command step no longer shows its command twice when Show more detail is on.",
+    "Moving to your own server accepts the start-up lines your server printed, pasted together.",
+    "A tag or label that only says \"published\" or \"self-publishing\" no longer asks whether it pushes code.",
+    "While a bot works, its card counts calls, not steps, and a phone's Work button now shows its word.",
+    "A README example showing an Authorization header with a Bearer placeholder no longer raises the card about a secret leaving.",
+    "After a teammate finishes, the lead's check shows on the result card, not as a second chat message.",
+    "When a lead sends back one of several hand-offs, its chat line now names the card it sent back.",
+    "A hand-off card shows the lead's check after a dropped connection comes back, with no reload.",
+    "Alerts from your other spaces and the live sandbox picture keep coming after kwant restarts behind a proxy, with no reload.",
+    "A bot fixing a goal that broke again no longer hears about an older break's failed attempt."
+  ]
+}

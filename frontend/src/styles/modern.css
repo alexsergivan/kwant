@@ -209,6 +209,10 @@
   :not(.kw-no-lazy) > .kw-row-lazy:not(:hover):not(:focus-within):not(.kw-flash):not(.kw-flash-quote) {
     content-visibility: auto;
     contain-intrinsic-size: auto 160px;
+    /* chat-avatar-fixes: the containment clips paint at the row's edge, and a reply's avatar sits in its top left
+       corner; its working, waiting or holo ring reaches 4.5 px out. The clip edge moves out instead of the row, so
+       the ring is whole and no text shifts. */
+    overflow-clip-margin: 6px;
   }
 }
 

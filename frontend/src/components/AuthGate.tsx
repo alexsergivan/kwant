@@ -16,6 +16,7 @@ import {
   redeemSignIn,
   signinHintOf,
 } from '../auth';
+import { clearComposerDrafts } from '../composerDrafts';
 import { fillTimeZone } from '../continuity';
 import { AuthContext, useAuth } from '../authContext';
 
@@ -105,6 +106,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     try {
       await endSession();
     } finally {
+      clearComposerDrafts();
       setState((prev) => ({
         kind: 'locked',
         notice: 'Signed out.',

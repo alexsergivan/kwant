@@ -22,6 +22,18 @@ export interface Delegation {
   ended_at: string | null;
   /** While a usage limit holds the hand-off: when kwnt retries it (ISO). Absent otherwise. */
   retry_at?: string | null;
+  /**
+   * review-verdict-on-card: the lead's last fresh-eyes check of the hand-off (`task_review`), "passed" or
+   * "sent_back"; absent until it lands. A send-back re-runs the same hand-off and the next review overwrites these.
+   */
+  review_verdict?: string | null;
+  /** The first sentence of the lead's note, clipped by kwnt to 160 characters (ends in "…" when clipped). */
+  review_note?: string | null;
+  /** The lead's name when it reviewed. */
+  review_by?: string | null;
+  /** The `delegation_result` message the review is about; only that card shows it. */
+  review_message_id?: string | null;
+  reviewed_at?: string | null;
 }
 
 export interface ActiveTurn {
@@ -268,7 +280,8 @@ export function applyTurnEvent(turns: TurnMap, ev: { type?: string; data?: any }
           thread_id: d.thread_id ?? null,
           state: 'running',
           seq: prev?.seq ?? ++seqCounter,
-          since: prev?.since ?? new Date().toISOString(),
+          // #1815: the clock counts from when it started running, as the server's `since` does after a refresh.
+          since: prev?.state === 'running' && prev.since ? prev.since : new Date().toISOString(),
           ...((d.audit ?? prev?.audit) ? { audit: d.audit ?? prev?.audit } : {}),
         },
       };
@@ -401,16 +414,37 @@ export function writingBadge(badge: Badge | null, writing: boolean): Badge | nul
 export const isOpenDelegation = (d: Pick<Delegation, 'status'> | null | undefined): boolean =>
   !!d && (d.status === 'queued' || d.status === 'running');
 
+/** How long after a hand-off finishes its lead's review may still land (it comes 20-40 s later). */
+export const REVIEW_WAIT_MS = 10 * 60 * 1000;
+
+/**
+ * Whether a finished hand-off's card may still be waiting for its review line: completed with a result,
+ * no verdict yet, and ended within REVIEW_WAIT_MS of `now`. A missing or bad ended_at counts as no.
+ */
+export function awaitsReview(
+  d: Pick<Delegation, 'status' | 'result_message_id' | 'review_verdict' | 'ended_at'> | null | undefined,
+  now: number,
+): boolean {
+  if (!d || d.status !== 'completed' || !d.result_message_id || d.review_verdict) return false;
+  const ended = d.ended_at ? Date.parse(d.ended_at) : NaN;
+  return Number.isFinite(ended) && now - ended <= REVIEW_WAIT_MS;
+}
+
 /**
  * After the live stream drops and comes back, the hand-offs whose cards may have missed an update:
- * every open one held, plus ones a chat note named whose first fetch never landed. Sorted, no repeats.
+ * every open one held, finished ones whose review may have landed meanwhile (awaitsReview), plus ones a
+ * chat note named whose first fetch never landed. Sorted, no repeats.
  */
 export function delegationsToRefresh(
-  held: Record<string, Pick<Delegation, 'status'> | undefined>,
+  held: Record<string, Pick<Delegation, 'status'> & Partial<Pick<Delegation, 'result_message_id' | 'review_verdict' | 'ended_at'>> | undefined>,
   named: Iterable<string> = [],
+  now: number = Date.now(),
 ): string[] {
   const ids = new Set<string>();
-  for (const [id, d] of Object.entries(held)) if (isOpenDelegation(d)) ids.add(id);
+  for (const [id, d] of Object.entries(held)) {
+    if (isOpenDelegation(d)) ids.add(id);
+    else if (d && awaitsReview({ result_message_id: null, review_verdict: null, ended_at: null, ...d }, now)) ids.add(id);
+  }
   // Array.from, not for…of or spread: the node tests transpile to ES5, where those skip a Set.
   for (const id of Array.from(named)) if (!held[id]) ids.add(id);
   return Array.from(ids).sort();
@@ -466,6 +500,31 @@ export interface DelegationMeta {
   title: string;
   /** 32m: the last account switch in the teammate's run (result messages only; from #975). */
   failover?: DelegationFailover;
+}
+
+/**
+ * review-verdict-on-card: the lead's fresh-eyes check of a teammate's result, from the live Delegation's
+ * `review_*` fields. `verdict` is "passed" or "sent_back"; `note` is already clipped by kwnt; `by` is the lead's name.
+ */
+export interface DelegationReview {
+  verdict: 'passed' | 'sent_back';
+  note: string;
+  by: string;
+}
+
+/**
+ * The review a result card shows: only when the live record's verdict is "passed" or "sent_back" and it is about
+ * this very message (`review_message_id`). Anything else is none, so the card shows as before.
+ */
+export function delegationReview(
+  live: Pick<Delegation, 'review_verdict' | 'review_note' | 'review_by' | 'review_message_id'> | null | undefined,
+  messageId: string,
+): DelegationReview | null {
+  if (!live || !messageId || live.review_message_id !== messageId) return null;
+  const v = live.review_verdict;
+  if (v !== 'passed' && v !== 'sent_back') return null;
+  const str = (x: unknown) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : '');
+  return { verdict: v, note: str(live.review_note), by: str(live.review_by) };
 }
 
 /** 32m: `meta.failover` on a `delegation_result`: the teammate ran out of usage or was signed out and switched account. */
