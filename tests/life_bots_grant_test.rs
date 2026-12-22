@@ -112,6 +112,16 @@ async fn grants(k: &Kwant) -> Vec<(String, String, Option<String>, i64)> {
         .unwrap()
 }
 
+/// The exact failed answer: its reason as `code`, one sentence as `error` and `message`, and `on`
+/// as saved now.
+fn failed(got: &(StatusCode, Value), status: StatusCode, code: &str, on: bool) {
+    let (s, v) = got;
+    assert_eq!((*s, v["code"].as_str(), v["state"].as_str()), (status, Some(code), Some("failed")), "{v}");
+    assert_eq!(v["on"], json!(on), "what is saved now: {v}");
+    let said = v["error"].as_str().unwrap_or_default();
+    assert!(said.contains(' ') && v["message"] == v["error"], "`error` is the sentence, not the code: {v}");
+}
+
 fn clear(fake: &Shared) {
     fake.lock().unwrap().seen.clear();
 }
@@ -177,8 +187,9 @@ async fn grant_never_uses_life_key() {
     clear(&k.fake);
 
     // The bots have no Composio of their own: 409, and nothing is added or asked
-    let (s, v) = grant(&k, json!({"on": true})).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("bots_need_composio")), "{v}");
+    let got = grant(&k, json!({"on": true})).await;
+    failed(&got, StatusCode::CONFLICT, "bots_need_composio", false);
+    let v = got.1;
     assert!(v["message"].as_str().unwrap().contains("different"), "{v}");
     assert!(hits(&k.fake).is_empty(), "no Composio call without the bots' own key");
     assert!(k.state.db.list_mcp_servers(&SpaceId::default_space()).await.unwrap().is_empty(), "no connector was added with Life's key");
@@ -314,8 +325,7 @@ async fn grant_hidden_on_cloud() {
     gmail_source(&k).await;
     clear(&k.fake);
     for body in [json!({"on": true}), json!({"on": true, "done": true}), json!({"on": false})] {
-        let (s, v) = grant(&k, body.clone()).await;
-        assert_eq!((s, v["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_offered")), "{body}: {v}");
+        failed(&grant(&k, body).await, StatusCode::NOT_FOUND, "not_offered", false);
     }
     assert!(hits(&k.fake).is_empty(), "nothing asked of Composio");
     assert!(grants(&k).await.is_empty());
@@ -370,8 +380,8 @@ async fn raw_grant(k: &Kwant, created_by_life: i64, account: Option<&str>) {
 
 #[tokio::test]
 async fn early_done_keeps_life_link_pending() {
-    // B1: a client polls `done` before Composio shows the sign-in. The 409 must not use up the
-    // link, or the account Life made is later taken for the bots' own and never removed
+    // B1: a client polls `done` before Composio shows the sign-in. That must not use up the link,
+    // or the account Life made is later taken for the bots' own and never removed
     let k = kwant(false).await;
     gmail_source(&k).await;
     add_bots_composio(&k).await;
@@ -380,7 +390,7 @@ async fn early_done_keeps_life_link_pending() {
     assert!(v["url"].as_str().is_some_and(|u| u.starts_with("https://")), "{v}");
     for _ in 0..2 {
         let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
-        assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("not_signed_in")), "{v}");
+        assert_eq!((s, v["state"].as_str(), v["on"].as_bool()), (StatusCode::OK, Some("waiting"), Some(false)), "{v}");
         assert!(grants(&k).await.is_empty());
     }
 
@@ -435,8 +445,9 @@ async fn grant_error_paths() {
     let store: &dyn CredentialStore = k.state.credentials.as_ref();
     store.save(kwnt::life::VAULT_OWNER, lc::KEY_ORIGIN, lc::KEY_NAME, BOTS_KEY).await.unwrap();
     clear(&k.fake);
-    let (s, v) = grant(&k, json!({"on": true})).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("same_as_life")), "{v}");
+    let got = grant(&k, json!({"on": true})).await;
+    failed(&got, StatusCode::UNPROCESSABLE_ENTITY, "same_as_life", false);
+    let v = got.1;
     assert!(!v.to_string().contains(BOTS_KEY), "the key is never echoed: {v}");
     assert!(hits(&k.fake).is_empty(), "{:?}", hits(&k.fake));
     assert!(grants(&k).await.is_empty());
@@ -452,8 +463,8 @@ async fn grant_error_paths() {
     let (s, v) = call(&k.app, "POST", "/api/mcp/servers", Some(body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     clear(&k.fake);
-    let (s, v) = grant(&k, json!({"on": true})).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("switch")), "{v}");
+    let got = grant(&k, json!({"on": true})).await;
+    failed(&got, StatusCode::CONFLICT, "switch", false);
     assert!(hits(&k.fake).is_empty(), "{:?}", hits(&k.fake));
     assert!(grants(&k).await.is_empty());
 
@@ -463,8 +474,8 @@ async fn grant_error_paths() {
     add_bots_composio(&k).await;
     life_made_grant(&k).await;
     k.fake.lock().unwrap().fail_delete = true;
-    let (s, v) = grant(&k, json!({"on": false})).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("try_again")), "{v}");
+    let got = grant(&k, json!({"on": false})).await;
+    failed(&got, StatusCode::BAD_GATEWAY, "try_again", true);
     assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)], "the row stays");
     assert_eq!(gmail_tile(&k).await["bots"], json!({"offered": true, "on": true}));
     k.fake.lock().unwrap().fail_delete = false;
@@ -503,4 +514,51 @@ async fn life_made_grant_without_account_id_says_it_is_left() {
     assert!(seen.iter().filter(|s| s.method == "DELETE").all(|s| s.key == LIFE_KEY), "{seen:?}");
     assert!(grants(&k).await.is_empty(), "the forget path deletes the grant too");
     assert!(k.state.db.life_source(SpaceId::default_space().as_str(), GMAIL).await.unwrap().is_none());
+}
+
+// ---- On only once confirmed: the answer's `state` ----
+
+#[tokio::test]
+async fn grant_answer_says_on_waiting_or_off() {
+    let k = kwant(false).await;
+    gmail_source(&k).await;
+    add_bots_composio(&k).await;
+
+    // The link is not the grant: waiting, off, nothing saved, and the tile says off
+    let (s, v) = grant(&k, json!({"on": true})).await;
+    let url = v["url"].as_str().expect("the bots' sign-in link").to_string();
+    let sentence = "Finish signing in to Gmail for your bots. It's off until then.";
+    assert_eq!((s, &v), (StatusCode::OK, &json!({"state": "waiting", "on": false, "url": url, "created_by_life": null, "message": sentence})));
+    assert_eq!(gmail_tile(&k).await["bots"], json!({"offered": true, "on": false}));
+
+    // Asked again before the sign-in: still waiting, on the link that is already open
+    let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
+    assert_eq!((s, &v), (StatusCode::OK, &json!({"state": "waiting", "on": false, "url": null, "created_by_life": null, "message": sentence})));
+    assert!(grants(&k).await.is_empty());
+
+    // Signed in: on, and only now saved
+    bots_signed_in(&k);
+    let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
+    assert_eq!((s, &v), (StatusCode::OK, &json!({"state": "on", "on": true, "url": null, "created_by_life": true, "message": null})));
+    assert_eq!(gmail_tile(&k).await["bots"], json!({"offered": true, "on": true}));
+
+    // Off, and off again
+    for _ in 0..2 {
+        let (s, v) = grant(&k, json!({"on": false})).await;
+        assert_eq!((s, &v), (StatusCode::OK, &json!({"state": "off", "on": false, "url": null, "created_by_life": null, "message": null})));
+    }
+}
+
+#[tokio::test]
+async fn grant_done_with_no_link_waiting_fails_with_its_reason() {
+    // The link ran out or kwant restarted: waiting would never end, so it says to start again
+    let k = kwant(false).await;
+    gmail_source(&k).await;
+    add_bots_composio(&k).await;
+    failed(&grant(&k, json!({"on": true, "done": true})).await, StatusCode::CONFLICT, "not_signed_in", false);
+    assert!(grants(&k).await.is_empty());
+
+    // An app that isn't connected any more
+    let got = call(&k.app, "PUT", "/api/life/sources/lsrc_gone/bots", Some(json!({"on": true}))).await;
+    failed(&got, StatusCode::NOT_FOUND, "not_found", false);
 }
