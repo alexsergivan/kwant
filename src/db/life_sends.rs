@@ -153,7 +153,8 @@ pub enum Approve {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoSend {
-    Undone { draft_id: String, moment_id: String },
+    /// `draft_id` is the new draft, or `None` when the step offers no send any more.
+    Undone { draft_id: Option<String>, moment_id: String },
     /// Not held any more (the worker won, or it was never held): 409 `too_late`.
     TooLate,
     Missing,
@@ -277,8 +278,10 @@ pub(crate) async fn life_send_hold_in(
 
 /// Cancels a `held` row with `reason`. With [`Redraft::Yes`] a new draft with the same payload
 /// is made and the step goes back from `doing` to `ready` (0 rows is fine: Undo can beat
-/// `after_yes` to the step); with [`Redraft::No`] the step fails with `reason`.
-/// `Ok(None)` when the row wasn't held (the worker won): nothing is written.
+/// `after_yes` to the step). A step that offers no send any more (dropped, left out, or prepared
+/// again with nothing to send) gets no new draft: its old address and text must not come back.
+/// With [`Redraft::No`] the step fails with `reason`.
+/// `Ok(Some(draft))` when it was cancelled, with the new draft's id if one was made; `Ok(None)` when the row wasn't held (the worker won): nothing is written.
 pub(crate) async fn cancel_held_in(
     conn: &mut SqliteConnection,
     row: &LifeSendRow,
@@ -297,7 +300,15 @@ pub(crate) async fn cancel_held_in(
     }
     Ok(Some(match redraft {
         Redraft::Yes => {
-            let draft = insert_draft(&mut *conn, &row.space_id, row, now).await?;
+            let offered: i64 = sqlx::query_scalar(&format!(
+                "SELECT COUNT(*) FROM life_steps t WHERE t.space_id = ? AND t.moment_id = ? AND t.step_key = ? AND {STEP_OFFERS_SEND}"
+            ))
+            .bind(&row.space_id)
+            .bind(&row.moment_id)
+            .bind(&row.step_key)
+            .fetch_one(&mut *conn)
+            .await?;
+            let draft = if offered > 0 { Some(insert_draft(&mut *conn, &row.space_id, row, now).await?) } else { None };
             sqlx::query(
                 "UPDATE life_steps SET state = 'ready', updated_at = ? \
                  WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'doing'",
@@ -308,7 +319,7 @@ pub(crate) async fn cancel_held_in(
             .bind(&row.step_key)
             .execute(&mut *conn)
             .await?;
-            Some(draft)
+            draft
         }
         Redraft::No => {
             step_failed_in(conn, &row.space_id, &row.moment_id, &row.step_key, reason, now).await?;
@@ -403,12 +414,25 @@ impl Database {
 
     /// The card was prepared again and this send step wrote no draft: its older draft ends, so
     /// nothing the card no longer shows can be approved. Returns whether the step has any
-    /// `life_sends` row; its result then says `nothing_to_send`, which the plain accept and
-    /// "Try again" read.
+    /// `life_sends` row; its result then says `nothing_to_send`, which the plain accept, Undo and
+    /// "Try again" read. The running step says so in this same transaction: an Undo that lands
+    /// before the runner saves the step's full result must not bring the old address back.
     pub async fn life_send_nothing(&self, space: &SpaceId, moment_id: &str, step_key: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
         end_draft_in(&mut tx, space.as_str(), moment_id, step_key, LINE_NOTHING, now).await?;
         let any = newest_in(&mut tx, space.as_str(), moment_id, step_key).await?.is_some();
+        if any {
+            sqlx::query(
+                "UPDATE life_steps SET result = '{\"nothing_to_send\":true}', updated_at = ? \
+                 WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'running'",
+            )
+            .bind(now)
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(any)
     }
@@ -607,16 +631,17 @@ impl Database {
     }
 
     /// Undo inside the 10 s: the held row is cancelled and a new draft with the same payload is
-    /// made, in one `BEGIN IMMEDIATE`. The caller then runs `finish_if_settled`.
+    /// made (none when the step offers no send any more), in one `BEGIN IMMEDIATE`. The caller
+    /// then runs `finish_if_settled`.
     pub async fn life_send_undo(&self, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<UndoSend, DbError> {
         let mut tx = self.begin_write().await?;
         let Some(row) = get_in(&mut tx, space.as_str(), id).await? else { return Ok(UndoSend::Missing) };
         match cancel_held_in(&mut tx, &row, LINE_UNDONE, Redraft::Yes, now).await? {
-            Some(Some(draft_id)) => {
+            Some(draft_id) => {
                 tx.commit().await?;
                 Ok(UndoSend::Undone { draft_id, moment_id: row.moment_id })
             }
-            _ => Ok(UndoSend::TooLate),
+            None => Ok(UndoSend::TooLate),
         }
     }
 
@@ -935,8 +960,8 @@ impl Database {
     /// - Gone or never (or missing, snoozed, noticed) → `cancelled` with kwant's line, no new
     ///   draft, the step `failed` (S1's second wall).
     /// - A changed card (`ready`/`preparing` after a `FactChanged`, another version, or no
-    ///   person's yes) → `cancelled` with "This card changed, tap Send again", a new draft, the
-    ///   step `ready`, exactly as Undo does.
+    ///   person's yes) → `cancelled` with "This card changed, tap Send again", a new draft (if
+    ///   the step still offers a send), the step `ready`, exactly as Undo does.
     /// - `accepted`/`doing`/`done` at the approved version with the person's yes → `sending`.
     pub async fn life_send_claim(&self, space: &str, id: &str, now: DateTime<Utc>) -> Result<Claim, DbError> {
         let mut tx = self.begin_write().await?;

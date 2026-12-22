@@ -6,7 +6,8 @@
 //! - `PATCH /api/life/sends/:id` `{to?, cc?, subject?, body?, event?}`, only in `draft` → the
 //!   new draft (new `hash`, new `expires_at`); an edit always needs a new tap
 //! - `POST  /api/life/sends/:id/approve` `{hash}` + header `X-Life-Version` → `{state:"held", send_at}`
-//! - `POST  /api/life/sends/:id/undo` → `{state:"cancelled", draft_id}` while held, 409 `too_late` after
+//! - `POST  /api/life/sends/:id/undo` → `{state:"cancelled", draft_id}` while held, 409 `too_late` after;
+//!   `draft_id` is null when the card has nothing to send any more, so no new draft was made
 //! - `POST  /api/life/sends/:id/again` → `{draft_id, state}`
 //! - `GET   /api/life/sends/:id/mailto` → `{href}`, the stored email as a `mailto:` link
 //! - `GET   /api/life/sends/:id/event.ics` → the stored invite as an .ics with no ATTENDEE line
@@ -248,12 +249,24 @@ async fn approve(State(state): State<AppState>, headers: HeaderMap, Scope(space)
     Json(json!({"state": "held", "send_at": send_at})).into_response()
 }
 
+/// After an Undo that left nothing to tap: a card that only waited for that send is done now.
+async fn settle(state: &AppState, space: &SpaceId, moment_id: &str) {
+    match runner::finish_if_settled(&state.db, space, moment_id).await {
+        Ok(runner::Settled::Finished) => changed(state, space, moment_id, "done"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("kwant Life: a card couldn't be finished after an undo: {e}"),
+    }
+}
+
 async fn undo(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>) -> Response {
     if let Some(r) = guard(&state, &headers, &space, &id).await {
         return r;
     }
     match state.db.life_send_undo(&space, &id, crate::clock::now()).await {
-        Ok(UndoSend::Undone { draft_id, .. }) => {
+        Ok(UndoSend::Undone { draft_id, moment_id }) => {
+            if draft_id.is_none() {
+                settle(&state, &space, &moment_id).await;
+            }
             Json(json!({"state": "cancelled", "draft_id": draft_id})).into_response()
         }
         Ok(UndoSend::TooLate) => conflict("too_late", "It already went out, or it wasn't waiting to."),

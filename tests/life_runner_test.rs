@@ -15,7 +15,7 @@ use kwnt::life::deps::{
     Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, LifeData, LifePockets, LifeReader, PocketMade, ReadError, ReadOutput, ReadRequest, Started,
 };
 use kwnt::life::moments::{Event, State};
-use kwnt::life::runner::{self, AfterYes, Prepared, Undo, COULDNT};
+use kwnt::life::runner::{self, AfterYes, Prepared, Settled, Undo, COULDNT};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
@@ -182,6 +182,10 @@ struct FakePockets {
     guests: AtomicU32,
     /// On create, a fact changes at the source (the yes is cleared mid-run).
     change_on_create: Mutex<Option<(Database, String)>>,
+    /// On create, someone else (an Undo, the send worker) tries to finish the card at a moment
+    /// when no step is `doing`, as between two steps. What they were told goes to `settled`.
+    settle_on_create: Mutex<Option<(Database, String)>>,
+    settled: Mutex<Option<Settled>>,
 }
 
 #[async_trait]
@@ -192,6 +196,13 @@ impl LifePockets for FakePockets {
         let change = self.change_on_create.lock().unwrap().take();
         if let Some((db, moment)) = change {
             assert_eq!(db.life_apply(&space(), &moment, Event::FactChanged).await.unwrap(), Ok(State::Ready));
+        }
+        let settle = self.settle_on_create.lock().unwrap().take();
+        if let Some((db, moment)) = settle {
+            assert!(db.life_step_put(&space(), &moment, "split", "ask", "ready", None, None, Utc::now()).await.unwrap());
+            assert!(db.life_steps(&space(), &moment).await.unwrap().iter().all(|s| s.state != "doing"), "the gap between two steps");
+            let told = runner::finish_if_settled(&db, &space(), &moment).await.unwrap();
+            *self.settled.lock().unwrap() = Some(told);
         }
         Ok(PocketMade { link: format!("https://kwant.si/p/{id}"), pocket_id: id })
     }
@@ -413,6 +424,28 @@ async fn after_the_yes_each_kept_step_runs_once_with_a_receipt() {
         assert!(line.len() <= 75, "{line:?}");
     }
     assert!(ics.contains("LOCATION:Lisbon"), "{ics}");
+}
+
+/// Between two steps after the yes nothing is `doing`. An Undo or the send worker that looks then
+/// must not finish the card: the steps still to come would never run (G1o-server F1).
+#[tokio::test]
+async fn a_card_never_finishes_between_two_steps_after_the_yes() {
+    let (db, pool, _tmp) = setup().await;
+    let f = fakes();
+    let id = trip(&pool, "Lisbon", 30, true).await;
+    runner::prepare(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
+    accept(&db, &id).await;
+    *f.pockets.settle_on_create.lock().unwrap() = Some((db.clone(), id.clone()));
+
+    let out = runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
+    assert_eq!(*f.pockets.settled.lock().unwrap(), Some(Settled::Waiting), "the card waits for its later steps");
+    assert_eq!(out, AfterYes::Done { done: 4, failed: 0, waiting: 0 });
+    for key in ["ooo", "split", "calendar", "remind"] {
+        assert_eq!(step(&db, &id, key).await.unwrap().state, "done", "{key}");
+    }
+    assert_eq!(db.life_reminders(&space(), &id).await.unwrap().len(), 2, "the reminders after it were set");
+    // The pass finished the card itself, for the one it turned away
+    assert_eq!(state(&db, &id).await, State::Done);
 }
 
 #[tokio::test]
