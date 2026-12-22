@@ -219,6 +219,11 @@ impl Mac {
         (screen, record, result)
     }
 
+    /// The sessions `GET /api/screen` lists.
+    async fn sessions(&self) -> Value {
+        self.page("/api/screen").await["sessions"].clone()
+    }
+
     /// The bot reads a window, so its element tokens are known.
     async fn look(&self, token: &str, pid: i64, window_id: i64) {
         let (text, failed) = self.tool(token, "get_window_state", json!({"pid": pid, "window_id": window_id})).await;
@@ -598,6 +603,120 @@ async fn stop_withdraws_the_card_and_ends_what_is_running() {
         assert_eq!(call(&mac.env.app, "POST", "/api/screen/stop", Some(body)).await.0, StatusCode::BAD_REQUEST);
     }
     assert_eq!(call(&mac.env.app, "POST", "/api/screen/stop", Some(json!({"agent_id": "no-such"}))).await.0, StatusCode::NOT_FOUND);
+}
+
+/// The fields of the last `screen_session` event since the last call.
+fn last_told(events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Value {
+    let mut last = Value::Null;
+    while let Ok(e) = events.try_recv() {
+        if let RuntimeEvent::ScreenSession { agent_id, turn_id, apps, actions, waiting } = e {
+            last = json!({"agent_id": agent_id, "turn_id": turn_id, "apps": apps, "actions": actions, "waiting": waiting});
+        }
+    }
+    last
+}
+
+#[tokio::test]
+async fn a_page_that_loads_now_reads_what_the_last_event_said() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    assert_eq!(mac.sessions().await, json!([]));
+    let t = mac.turn().await;
+    assert_eq!(mac.sessions().await, json!([]), "a turn that may use the screen and hasn't");
+
+    mac.look(&t.token, 11, 1).await;
+    let looked = json!({"agent_id": mac.env.b, "turn_id": t.id, "apps": ["TextEdit"], "actions": 0, "waiting": false});
+    assert_eq!(mac.sessions().await, json!([looked]));
+    assert_eq!(last_told(&mut events), looked);
+
+    // While the card waits, and with nothing of what would be typed
+    let person = async {
+        wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+        let listed = mac.sessions().await;
+        let mut waits = looked.clone();
+        waits["waiting"] = json!(true);
+        assert_eq!(listed, json!([waits]));
+        assert_eq!(last_told(&mut events), waits);
+        mac.answer(&mac.cards().await[0], "allow_once").await;
+    };
+    let ((text, failed), ()) = tokio::join!(mac.tool(&t.token, "type_text", json!({"element_token": "s1:2", "text": "Dear"})), person);
+    assert!(!failed, "{text}");
+    let mut typed = looked.clone();
+    typed["actions"] = json!(1);
+    assert_eq!(mac.sessions().await, json!([typed]));
+    assert_eq!(last_told(&mut events), typed);
+
+    mcp_runtime::finish_turn(&mac.env.state, &t.token).await;
+    assert_eq!(mac.sessions().await, json!([]), "the turn ended");
+}
+
+#[tokio::test]
+async fn a_session_leaves_the_list_with_stop_and_with_either_switch() {
+    let mac = Mac::new().await;
+    let bot = format!("/api/kwants/{}/screen", mac.env.b);
+    for (method, uri, body) in [
+        ("POST", "/api/screen/stop", json!({"agent_id": mac.env.b})),
+        ("PUT", bot.as_str(), json!({"enabled": false})),
+        ("POST", "/api/screen", json!({"enabled": false})),
+    ] {
+        mac.env.state.db.set_setting(kwnt::screen::SETTING_KEY, "true").await.unwrap();
+        mac.env.state.db.set_screen_bot(&mac.env.b, true).await.unwrap();
+        let t = mac.turn().await;
+        mac.look(&t.token, 11, 1).await;
+        assert_eq!(mac.sessions().await[0]["turn_id"], t.id.as_str(), "before {method} {uri}");
+        let (s, v) = call(&mac.env.app, method, uri, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        if uri == "/api/screen" {
+            assert_eq!(v["sessions"], json!([]), "the switch's own answer says so too");
+        }
+        // The turn itself is still there: only its use of the screen is over
+        assert_eq!(mac.sessions().await, json!([]), "after {method} {uri}");
+        mcp_runtime::finish_turn(&mac.env.state, &t.token).await;
+    }
+}
+
+#[tokio::test]
+async fn every_running_session_is_listed_oldest_first_whatever_the_switches_say() {
+    let mac = Mac::new().await;
+    mac.env.state.db.set_screen_bot(&mac.env.a, true).await.unwrap();
+    mac.env.state.db.set_kwant_approvals(&mac.env.a, "off").await.unwrap();
+    let mut ids = Vec::new();
+    for bot in [&mac.env.b, &mac.env.a, &mac.env.b, &mac.env.a, &mac.env.b] {
+        let t = mac.turn_with(bot, TurnApprovalOpts::default()).await;
+        ids.push((bot.clone(), t.id.clone(), t.token));
+    }
+    // Used in another order than they started
+    for (_, _, token) in ids.iter().rev() {
+        let (text, failed) = mac.tool(token, "list_windows", json!({"pid": 11})).await;
+        assert!(!failed, "{text}");
+    }
+    let listed = |v: &Value| -> Vec<(String, String)> {
+        let id = |s: &Value, key: &str| s[key].as_str().unwrap().to_string();
+        v.as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|s| (id(s, "agent_id"), id(s, "turn_id"))).collect()
+    };
+    let started: Vec<(String, String)> = ids.iter().map(|(bot, id, _)| (bot.clone(), id.clone())).collect();
+    assert_eq!(listed(&mac.sessions().await), started);
+
+    // Written straight to the database, so nothing stops: what still runs is still listed
+    mac.env.state.db.set_setting(kwnt::screen::SETTING_KEY, "false").await.unwrap();
+    mac.env.state.db.set_screen_bot(&mac.env.b, false).await.unwrap();
+    assert_eq!(listed(&mac.sessions().await), started);
+
+    // Stopping one bot leaves the other's
+    call(&mac.env.app, "POST", "/api/screen/stop", Some(json!({"agent_id": mac.env.b}))).await;
+    assert_eq!(listed(&mac.sessions().await), vec![started[1].clone(), started[3].clone()]);
+}
+
+#[tokio::test]
+async fn the_person_reads_the_running_sessions_and_a_bots_turn_does_not() {
+    let mac = Mac::new().await;
+    let t = mac.turn().await;
+    mac.look(&t.token, 11, 1).await;
+    assert_eq!(mac.sessions().await[0]["agent_id"], mac.env.b.as_str());
+    let auth = format!("Bearer {}", t.token);
+    let (s, v) = call_with(&mac.env.app, "GET", "/api/screen", None, &[("authorization", &auth)]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert!(!v.to_string().contains(&t.id) && !v.to_string().contains("TextEdit"), "{v}");
 }
 
 #[tokio::test]
