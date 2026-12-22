@@ -117,6 +117,11 @@ test(T + 'a quote of an answer jumps to its card and lights it up', async (t) =>
   assert.deepEqual(lit(), ['card-q1']);
 });
 
+const press = (el, key) => {
+  assert.ok(el, 'the chat has a button');
+  el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+};
+
 /** Picks a message far up; the smooth scroll ends with it above the view, as when rows on the way settle taller. */
 async function endedShort(t, between) {
   const c = await pick(t, TWO, 'u1');
@@ -136,6 +141,43 @@ test(T + 'a jump whose scroll ended short of the message still lands on it', asy
 
 test(T + "guard: a reader who scrolls during the jump isn't pulled back", async (t) => {
   assert.deepEqual(await endedShort(t, (box) => box.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaY: 120, bubbles: true }))), []);
+});
+
+test(T + "guard: a reader who presses Tab during the jump isn't pulled back", async (t) => {
+  assert.deepEqual(await endedShort(t, (box) => press(box.querySelector('button'), 'Tab')), []);
+});
+
+test(T + "guard: a reader who presses a scroll key on a focused button during the jump isn't pulled back", async (t) => {
+  for (const key of ['PageDown', 'PageUp', 'ArrowDown', 'ArrowUp', 'Home', 'End']) {
+    assert.deepEqual(await endedShort(t, (box) => press(box.querySelector('button'), key)), [], key);
+  }
+  assert.deepEqual(await endedShort(t, (box) => press(box.querySelector('button'), 'a')), ['u1'], 'a key that moves nothing leaves the jump alone');
+});
+
+test(T + "guard: a reader who presses the middle mouse button during the jump isn't pulled back", async (t) => {
+  const down = (button) => (box) => box.querySelector('[data-message-id]').dispatchEvent(new dom.window.MouseEvent('pointerdown', { button, bubbles: true }));
+  assert.deepEqual(await endedShort(t, down(1)), []);
+  assert.deepEqual(await endedShort(t, down(0)), ['u1'], 'a plain click leaves the jump alone');
+});
+
+/** Reduced motion jumps at once: which rows it centres, before and after rows had a moment to settle. */
+async function reducedJump(t, between) {
+  const { matchMedia } = dom.window;
+  dom.window.matchMedia = (q) => ({ ...matchMedia(q), matches: /reduced-motion/.test(q) });
+  t.after(() => { dom.window.matchMedia = matchMedia; });
+  const c = await pick(t, TWO, 'answer-q1');
+  const first = [...centred];
+  between?.(c.host.querySelector('[role="log"]'));
+  await tick(350);
+  return { first, all: [...centred] };
+}
+
+test(T + 'with reduced motion the jump lands once more when the rows have settled', async (t) => {
+  assert.deepEqual(await reducedJump(t), { first: ['card-q1'], all: ['card-q1', 'card-q1'] });
+});
+
+test(T + "guard: with reduced motion a reader who moved isn't pulled back", async (t) => {
+  assert.deepEqual((await reducedJump(t, (box) => press(box.querySelector('button'), 'Tab'))).all, ['card-q1']);
 });
 
 test(T + 'guard: App hands the card its light', () => {

@@ -1565,6 +1565,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const box = scrollRef.current;
     if (reduce || !box) {
       target.scrollIntoView({ block, behavior: 'auto' });
+      // A tall message just above gets its real height a moment later and pushes the target away: land once more,
+      // unless the reader moved.
+      const again = window.setTimeout(() => {
+        drop();
+        if (target.isConnected) target.scrollIntoView({ block, behavior: 'auto' });
+      }, 200);
+      const drop = () => {
+        window.clearTimeout(again);
+        if (jumpEndRef.current === drop) jumpEndRef.current = null;
+      };
+      jumpEndRef.current = drop;
       return;
     }
     jumpingRef.current = true;
@@ -1863,6 +1874,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
+      // The reader moves on without a scroll this chat is told about: Tab takes the view along with the focus, and
+      // PageDown and the like scroll the chat from a focused button too. A running jump ends there.
+      const tabbed = e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey;
+      const fromButton = !!t && t.tagName === 'BUTTON' && el.contains(t) && e.key !== ' ' && !!scrollIntent({ kind: 'key', key: e.key });
+      if (tabbed || fromButton) jumpEndRef.current?.();
       // Only keys that scroll this chat: focus in it, or nowhere (the page). A focused button or field keeps its keys.
       if (t && t !== document.body && !el.contains(t)) return;
       const editable = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
@@ -1870,6 +1886,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     // The scrollbar: a press on the scroller itself, right of its content box (rows cover the rest).
     const onDown = (e: PointerEvent) => {
+      // The middle button starts the browser's own autoscroll, from anywhere in the chat.
+      if (e.button === 1) jumpEndRef.current?.();
       if (e.target !== el || e.offsetX < el.clientWidth) return;
       scrollbarDragRef.current = true;
       took('up');
