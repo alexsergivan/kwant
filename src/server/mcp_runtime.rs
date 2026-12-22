@@ -542,6 +542,12 @@ impl BrokerApprover {
             if ask.is_act() {
                 details["screen"]["can_always_allow"] = json!(screen_always);
             }
+            // What reads as a production step here is a name on the screen or the bot's own words,
+            // never a command kwant sees run, so its card is the screen's: Allow needs no backup.
+            // `kind` and `why` stay, so the card can say why it asks every time
+            if floor.is_some() {
+                details["prod_floor"]["needs_backup"] = json!(false);
+            }
         }
         // Telegram keeps these cards link-only (Q-G6), each with its own line: a turn that read
         // outside text (an injected request is likeliest there), and a turn kwant started on its
@@ -575,10 +581,12 @@ impl BrokerApprover {
             details["grant"] = key.details();
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
-        // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
+        // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once.
+        // Nor for a step on the screen, a look too: a window title or a button's name can hold text
+        // such as `DROP TABLE`, and a web page picks its own, so the page could choose this grant
         let floor_grant = floor
             .as_ref()
-            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
+            .filter(|_| payment.is_none() && tier.is_none() && !home && screen.is_none() && !strict && !every_call(&req.turn_id))
             .and_then(|(_, card)| super::dev::floor::grant_key(card));
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
