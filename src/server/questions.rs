@@ -461,16 +461,18 @@ pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str
 /// [`answer_via`]; `person`: the person gave this answer themselves (their own session on the
 /// card, or their paired Telegram), so a yes to a bot's question about a push kwant holds lets
 /// that push go ([`super::dev::prepush::release_on_yes`]) before the bot hears the answer, and
-/// the bot hears what it let go.
+/// the bot hears what it let go. The bot and the saved message get the answer whole; only the
+/// question keeps no more than [`MAX_ANSWER_CHARS`] of it.
 pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Option<(Question, bool)> {
+    let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     let q = close_via(state, id, "answered", Some(&text), via).await?;
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
     if let Some(via) = via {
         meta["source"] = json!(via);
     }
-    save_message(state, &q, "user", "user", text.clone(), meta).await;
-    let told = with_release(state, &q, &text, person).await;
+    save_message(state, &q, "user", "user", whole.to_string(), meta).await;
+    let told = with_release(state, &q, &text, whole, person).await;
     let live = match state.questions.take(&q.id) {
         Some(tx) => tx.send(Reply::Answer(told.clone())).is_ok(),
         None => false,
@@ -486,13 +488,14 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     Some((q, live))
 }
 
-/// The answer as the asking bot hears it: the person's own `text`, plus the note on a held push
-/// their yes let go (only when `person`).
-async fn with_release(state: &AppState, q: &Question, text: &str, person: bool) -> String {
+/// The answer as the asking bot hears it: the person's `whole` text, plus the note on a held push
+/// their yes let go (only when `person`). `text`, the answer as the question keeps it, is what
+/// counts as a yes.
+async fn with_release(state: &AppState, q: &Question, text: &str, whole: &str, person: bool) -> String {
     let note = if person { super::dev::prepush::release_on_yes(state, q, text).await } else { None };
     match note {
-        Some(n) => format!("{text}\n\n(kwant: {n})"),
-        None => text.to_string(),
+        Some(n) => format!("{whole}\n\n(kwant: {n})"),
+        None => whole.to_string(),
     }
 }
 
@@ -508,12 +511,13 @@ pub async fn answer_by_message(state: &AppState, id: &str, text: &str) -> bool {
 /// [`answer_from`]): also the note on a held push their yes let go, for the caller to add to
 /// what the asking bot hears when no turn was waiting.
 pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) -> (bool, Option<String>) {
+    let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
-    let told = with_release(state, &q, &text, person).await;
-    let note = (told != text).then(|| told[text.len()..].to_string());
+    let told = with_release(state, &q, &text, whole, person).await;
+    let note = (told != whole).then(|| told[whole.len()..].to_string());
     let live = match state.questions.take(id) {
         Some(tx) => tx.send(Reply::Answer(told)).is_ok(),
         None => false,

@@ -5,6 +5,7 @@ import { Check, CircleX, Ellipsis, Pencil, Plus, StickyNote, Trash2, Undo2, X, Z
 import { relativeTime } from '../away';
 import { useEscapeLayer } from '../escape';
 import { ConnectionsError } from '../connections';
+import { leaveToIme } from '../ime';
 import {
   FILTER_LABEL,
   KIND_LABEL,
@@ -248,7 +249,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
           rows={2}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (leaveToIme(e)) return;
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               void save();
             }

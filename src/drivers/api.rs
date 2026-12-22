@@ -323,11 +323,15 @@ pub(crate) fn provider_name(url: &str) -> String {
 const FAILED_AFTER_TOOLS: &str = "⚠️ The model request failed after running tools: ";
 
 /// The reply for a model call that failed and doesn't fail over: one that never reached its
-/// provider names it and says what to check; any other keeps the provider's own words.
+/// provider names it and says what to check; a model that can't call tools (Ollama's 400) says to
+/// pick another; any other keeps the provider's own words.
 fn failed_reply(e: &ApiError) -> String {
     match &e.unreachable {
         Some(provider) => format!(
             "⚠️ Couldn't reach {provider} from this computer. Check the internet connection (or proxy), then send again."
+        ),
+        None if e.status == Some(400) && e.message.to_lowercase().contains("does not support tools") => format!(
+            "⚠️ This model can't use tools, and the bot needs them to work. In the bot's settings, pick a model that supports tools, then send again. ({e})"
         ),
         None => format!("⚠️ The model request failed: {e}"),
     }
@@ -4607,6 +4611,73 @@ mod tests {
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
         assert_eq!((out.text.as_str(), out.is_error), ("The card.", false));
+    }
+
+    /// A turn on the Ollama model "gemma3:4b", whose server answers every chat with a 400 saying `message`.
+    async fn ollama_turn_refused_with(message: &str) -> TurnOutput {
+        let body = json!({"error": {"message": message, "type": "invalid_request_error", "param": null, "code": null}});
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || async move { (axum::http::StatusCode::BAD_REQUEST, Json(body)) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut input = turn("hi", vec![]);
+        input.kwant.preferred_model = "ollama/gemma3:4b".into();
+        input.model = None;
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        ApiDriver::new(None, Some(root)).stream_turn(input, tx).await.unwrap()
+    }
+
+    /// ollama-model-needs-tools: a model that can't call tools fails every turn, so the reply says to
+    /// pick another one, with the provider's words after it. The turn is still an error.
+    #[tokio::test]
+    async fn an_ollama_model_that_cant_use_tools_says_to_pick_another() {
+        let out = ollama_turn_refused_with("registry.ollama.ai/library/gemma3:4b does not support tools").await;
+        assert_eq!(
+            out.text,
+            "⚠️ This model can't use tools, and the bot needs them to work. In the bot's settings, pick a model that supports tools, then send again. \
+             (API returned 400: invalid_request_error: registry.ollama.ai/library/gemma3:4b does not support tools)"
+        );
+        assert!(out.is_error, "still an error, not a reply");
+        assert!(out.failure.is_none(), "it doesn't fail over: {:?}", out.failure);
+    }
+
+    /// ollama-model-needs-tools: the provider's words count in any letter case.
+    #[test]
+    fn a_model_without_tools_is_told_in_any_letter_case() {
+        let e = ApiError { status: Some(400), message: "Gemma3 Does Not Support Tools".into(), retry_after: None, unreachable: None };
+        let text = failed_reply(&e);
+        assert!(text.starts_with("⚠️ This model can't use tools"), "{text}");
+        assert!(text.contains("Gemma3 Does Not Support Tools"), "{text}");
+    }
+
+    /// ollama-model-needs-tools: Ollama's other 400s read as before.
+    #[tokio::test]
+    async fn another_ollama_400_keeps_its_reply() {
+        let out = ollama_turn_refused_with("\"gemma3:4b\" does not support chat").await;
+        assert_eq!(out.text, "⚠️ The model request failed: API returned 400: invalid_request_error: \"gemma3:4b\" does not support chat");
+        assert!(out.is_error);
+        assert!(out.failure.is_none(), "{:?}", out.failure);
+    }
+
+    /// ollama-model-needs-tools: only a 400 is about the model's tools; a request that never reached
+    /// its provider, or another status, reads as before whatever its words.
+    #[test]
+    fn only_a_400_is_read_as_a_model_without_tools() {
+        let e = |status, unreachable: Option<&str>| ApiError {
+            status,
+            message: "m does not support tools".into(),
+            retry_after: None,
+            unreachable: unreachable.map(str::to_string),
+        };
+        assert_eq!(
+            failed_reply(&e(None, Some("Ollama"))),
+            "⚠️ Couldn't reach Ollama from this computer. Check the internet connection (or proxy), then send again."
+        );
+        assert_eq!(failed_reply(&e(Some(404), None)), "⚠️ The model request failed: API returned 404: m does not support tools");
     }
 
     /// mcp-cancel-api-turns: a stdio server that writes its pid to `dir/pid`, answers `initialize`

@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.34] - 2026-12-22
+
+kwant 0.12.34: smaller changes and fixes.
+
+### Changed
+- In a browser, the app no longer downloads the Move space dialog in the background, and the Dev desk Map is fetched in the background only when Dev mode may be on; hovering or focusing the Map tab still fetches it (#2516)
+
+### Fixed
+- When the browser is full, a job's live view now says so in one plain line instead of the bots' "kept retrying this step" text (#2508)
+- The tool directory's background sync stops after five empty pages in a row instead of asking a misbehaving registry for up to 5,000 empty pages (#2512)
+- On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." no longer gets a red or green mark, the same as "None" without the full stop (#2515)
+
 ## [Mac 0.12.33] - 2026-12-22
 
 kwant 0.12.33: smaller changes and fixes.

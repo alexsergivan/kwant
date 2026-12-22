@@ -58,6 +58,7 @@ import {
   namesWords,
   notDrawnLine,
   readPartlyLine,
+  readNone,
   readPartlyOf,
   removedToast,
   drawingBotId,
@@ -431,7 +432,7 @@ const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phon
 
 /** A linked folder's head (design §7): name, path, Linked, Remove; or the amber Folder missing card. Desktop places it
  *  over its region; phone puts it at the top of the stacked region. */
-const LinkedHead: React.FC<{ folder: MapFolder; empty: boolean; partly: string | null; link?: LinkUi; phone: boolean; style?: React.CSSProperties }> = ({ folder: f, empty, partly, link, phone, style }) => {
+const LinkedHead: React.FC<{ folder: MapFolder; empty: boolean; partly: string | null; none?: boolean; link?: LinkUi; phone: boolean; style?: React.CSSProperties }> = ({ folder: f, empty, partly, none, link, phone, style }) => {
   const remove = link && (
     <button
       type="button"
@@ -471,7 +472,7 @@ const LinkedHead: React.FC<{ folder: MapFolder; empty: boolean; partly: string |
         {remove}
       </div>
       {partly && <p data-map-read-partly={f.id}>{partly}</p>}
-      {empty && <p data-map-linked-empty>{notDrawnLine(f.name)}</p>}
+      {empty && !none && <p data-map-linked-empty>{notDrawnLine(f.name)}</p>}
       {empty && link && (
         <div className="kw-dm-lk-act">
           <button type="button" onClick={link.onDraw} disabled={link.drawing} aria-busy={link.drawing} className={`kw-btn-ghost ${phone ? 'min-h-[44px]' : 'h-8'} ${focusRing}`} data-map-linked-draw={f.id}>
@@ -844,7 +845,7 @@ const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf:
           );
         })}
         {lay.linked.map((r) => (
-          <LinkedHead key={`hd:${r.folder.id}`} folder={r.folder} empty={r.empty} partly={r.partly} link={link} phone={false} style={{ left: r.x, top: r.y, width: r.w }} />
+          <LinkedHead key={`hd:${r.folder.id}`} folder={r.folder} empty={r.empty} partly={r.partly} none={r.none} link={link} phone={false} style={{ left: r.x, top: r.y, width: r.w }} />
         ))}
         {deps.map((d) => (
           <DepButton key={d.key} map={map} dep={d} style={{ left: d.x, top: depTop, width: d.w, height: d.link ? depRowH(map) : 56 }} sel={sel} onPick={onPick} link={link} />
@@ -1016,7 +1017,7 @@ const PhoneCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: W
           const limits = f.exists ? readPartlyOf(map, f.id) : null;
           return (
             <div key={f.id} className="kw-dm-ph-region mt-3" data-linked="" data-missing={f.exists ? undefined : ''}>
-              <LinkedHead folder={f} empty={f.exists && !fr.length} partly={limits ? readPartlyLine(limits) : null} link={link} phone />
+              <LinkedHead folder={f} empty={f.exists && !fr.length} partly={limits ? readPartlyLine(limits) : null} none={readNone(limits)} link={link} phone />
               {fr.length > 0 && (
                 <div className="space-y-3 mt-3">
                   {fr.map((r, i) => (
