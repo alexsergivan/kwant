@@ -20,6 +20,7 @@ import {
   scorecardStatus,
   upsertProposal,
 } from '../flightSchool';
+import { leaveToIme } from '../ime';
 import { MissionError, ago, capabilitiesApi, newIdempotencyKey, onMission } from '../missions';
 
 export interface ProposalsApi {
@@ -86,10 +87,11 @@ export const ProposalCard: React.FC<{
   };
   // No <form>: in a bot's settings this card sits inside the Edit bot form, and forms can't nest.
   const onNoteKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (leaveToIme(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       setDeclining(false);
-    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+    } else if (e.key === 'Enter') {
       e.preventDefault();
       submitDecline();
     }

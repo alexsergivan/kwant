@@ -335,6 +335,30 @@ async fn messages_go_to_general_and_replies_come_back() {
     assert!(tg.sent(&bot).iter().all(|c| !c.text().contains("answer desk20")), "A19: only replies to Telegram messages go there");
 }
 
+/// unknown-at-name-still-sends, guard: Telegram tells the person about an unknown @name itself, so
+/// the chat in kwant gets no "Not sent to …" line as well, also for a name like a team's.
+#[tokio::test]
+async fn an_unknown_at_name_from_telegram_adds_no_line_in_the_chat() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 22).await;
+    let general = general(&env).await;
+    let answers = || tg.sent(&bot).iter().filter(|c| c.text().contains(" · #general\n")).count();
+    // One at a time: the answer to a later message shows the earlier ones had time for a line
+    for text in ["@Nobodyhere are you there", "@no-such-squad are you there", "thanks, that's all"] {
+        let before = answers();
+        tg.text(&bot, &PERSON, text);
+        wait_for("the answer in Telegram", || {
+            let now = answers();
+            async move { now > before }
+        })
+        .await;
+    }
+    let msgs = env.state.db.list_messages(&general, 100).await.unwrap();
+    assert_eq!(msgs.iter().filter(|m| m.sender_role == "user").count(), 3);
+    assert!(msgs.iter().all(|m| !m.meta.as_deref().unwrap_or_default().contains("handoff_refused")), "{msgs:?}");
+}
+
 #[tokio::test]
 async fn stop_unpairs_and_a_stranger_is_never_heard() {
     let env = setup().await;
