@@ -25,6 +25,7 @@ import './styles/memoryTidy.css';
 import './styles/placeChip.css';
 import './styles/spaceMove.css';
 import './styles/lifeSheet.css';
+import './styles/lifeOnboarding.css';
 import './styles/gettingStarted.css';
 import './styles/dropLayer.css';
 import './styles/statusBar.css';

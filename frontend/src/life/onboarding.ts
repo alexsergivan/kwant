@@ -1,0 +1,431 @@
+// kwant Life "Get to know you" (onboarding spec §1.2, §2, §3, §5.5–5.6, §9; slice G1j).
+// The client for steps 0–4 and the Today entry. Shapes are the spec's; G1a's onboarding route is real, the about,
+// people, Composio and Notion routes land with G1b–G1g. Until then the screens call the spec's routes anyway: Life is
+// hidden on main (`lifeApi.ready` is false), and the browser check answers every route from fixtures.
+
+import { personFetch } from '../auth';
+import { LifeApiError } from './settings';
+
+export const STEPS = ['hello', 'you', 'people', 'apps', 'nudge', 'found', 'done'] as const;
+export type Step = (typeof STEPS)[number];
+
+/** The six steps the progress shows (done is the end, not a step). */
+export const STEP_LABELS: Record<Exclude<Step, 'done'>, string> = {
+  hello: 'Hello',
+  you: 'You',
+  people: 'Your people',
+  apps: 'Your apps',
+  nudge: 'Nudges',
+  found: 'What I found',
+};
+export const SHOWN_STEPS = ['hello', 'you', 'people', 'apps', 'nudge', 'found'] as const;
+export type ShownStep = (typeof SHOWN_STEPS)[number];
+
+export type TileState = 'not_connected' | 'needs_key' | 'needs_project_key' | 'cloud_off' | 'connected' | 'reconnect_to_send' | 'error' | 'skipped';
+export type TileRoute = 'quick' | 'link' | 'imap' | 'upload' | 'token';
+
+export interface Tile {
+  id: string;
+  group: 'calendar' | 'email' | 'notes' | 'people' | 'tasks' | string;
+  kind: string;
+  name: string;
+  /** Ada's line, "A · B · C": the client shows each part on its own row. */
+  meta: string;
+  reads: string;
+  sends: boolean;
+  kept: 'kwant' | 'composio';
+  route: TileRoute;
+  state: TileState;
+  source_id?: string;
+  seen?: { events?: number; trips?: number; birthdays?: number };
+  /** The connected source lets the person's bots use it too (spec §5.4, off unless ticked). */
+  bots?: boolean;
+}
+
+export interface Onboarding {
+  step: Step;
+  skipped: Step[];
+  later_at: string | null;
+  done_at: string | null;
+  started_at: string | null;
+  first_read_at: string | null;
+  life_on: boolean;
+  can_quick_connect: { mode: string; reason: 'needs_key' | 'needs_project_key' | 'cloud_off' | null };
+  tiles: Tile[];
+}
+
+export interface OnboardingChange {
+  step?: Step;
+  skip?: boolean;
+  skip_tile?: string;
+  back?: boolean;
+  later?: boolean;
+}
+
+export const FOCUS = [
+  { key: 'trips', label: 'Trips' },
+  { key: 'birthdays', label: 'Birthdays' },
+  { key: 'appointments', label: 'Appointments' },
+  { key: 'bills', label: 'Bills' },
+] as const;
+export type Focus = (typeof FOCUS)[number]['key'] | 'everything';
+
+export interface AboutFact {
+  key: string;
+  value: unknown;
+  statement?: string;
+  source?: string;
+  updated_at?: string;
+}
+
+/** Day keys in the server's order (G1b `about.rs` DAYS). */
+export const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+export type DayKey = (typeof DAY_KEYS)[number];
+export const WEEKDAYS: DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri'];
+
+/** G1b's `work_hours`, both ways: PUT sends this object (`deny_unknown_fields`). */
+export interface WorkHours {
+  from: string;
+  to: string;
+  days: DayKey[];
+}
+export const WORK_DEFAULT: WorkHours = { from: '09:00', to: '18:00', days: WEEKDAYS };
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Days kept in the server's order, unknown ones dropped, no repeats. */
+const orderDays = (days: readonly string[]): DayKey[] => DAY_KEYS.filter((d) => days.includes(d));
+
+/**
+ * A saved `work_hours` fact's value as GET /api/life/about hands it back: `"09:00-18:00 mon,tue,wed,thu,fri"`
+ * (G1b `about.rs` work_hours). Anything else reads as not told, so the step falls back to the 9–18 pre-fill.
+ */
+export function parseWorkHours(v: unknown): WorkHours | null {
+  if (typeof v !== 'string') return null;
+  const m = /^(\d{2}:\d{2})-(\d{2}:\d{2}) ([a-z,]+)$/.exec(v.trim());
+  if (!m || !HHMM.test(m[1]) || !HHMM.test(m[2]) || m[1] === m[2]) return null;
+  const days = orderDays(m[3].split(','));
+  return days.length ? { from: m[1], to: m[2], days } : null;
+}
+
+/** The PUT body's `work_hours`, exactly `{from, to, days}`. */
+export const workHoursBody = (w: WorkHours): WorkHours => ({ from: w.from, to: w.to, days: orderDays(w.days) });
+
+const DAY_NAMES: Record<DayKey, string> = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
+
+/** "Monday to Friday" for the usual week, else "Monday, Wednesday and Friday". */
+export function workDaysText(days: readonly string[]): string {
+  const d = orderDays(days);
+  if (d.join() === WEEKDAYS.join()) return 'Monday to Friday';
+  if (d.length === 7) return 'every day';
+  const names = d.map((k) => DAY_NAMES[k]);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] ?? 'Monday to Friday';
+}
+
+export const sameWorkHours = (a: WorkHours | null, b: WorkHours | null): boolean =>
+  !!a && !!b && a.from === b.from && a.to === b.to && orderDays(a.days).join() === orderDays(b.days).join();
+
+export interface AboutPatch {
+  name?: string | null;
+  home?: string | null;
+  apply_everywhere?: boolean;
+  focus?: Focus | null;
+  /** G1b's shape, `{from:"09:00", to:"18:00", days:["mon",…]}`; sent only after the person confirms it. */
+  work_hours?: WorkHours | null;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  relation?: string | null;
+  birthday?: string | null;
+  email?: string | null;
+  /** G1d: `person` (typed here) or `contacts` (a contacts file or Gmail's people). */
+  origin?: 'person' | 'contacts' | string;
+}
+
+/** `PATCH /api/life/people/:id`: only what changed; `email: null` clears it. */
+export type PersonPatch = Partial<Pick<Person, 'name' | 'relation' | 'birthday' | 'email'>>;
+
+export const RELATIONS = ['Partner', 'Family', 'Friend', 'Kid', 'Other'] as const;
+export const MAX_PEOPLE = 200;
+export const NAME_MAX = 60;
+export const HOME_MAX = 80;
+export const RELATION_MAX = 40;
+
+export interface NotionPage {
+  id: string;
+  title: string;
+}
+
+const enc = encodeURIComponent;
+const q = (space: string) => `space=${enc(space)}`;
+
+async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type: string; text: string }): Promise<T> {
+  const init: RequestInit = raw
+    ? { method, headers: { 'content-type': raw.type }, body: raw.text }
+    : body === undefined
+      ? { method }
+      : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
+  const res = await personFetch(url, init);
+  if (res.status === 204) return undefined as T;
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
+    const msg = typeof data?.error === 'string' && data.error ? data.error : 'That didn’t work. Try again in a moment.';
+    throw new LifeApiError(msg, res.status, reason);
+  }
+  return data as T;
+}
+
+/** Fills what an older or partial answer leaves out, so the screens read one shape. */
+/** The toolkit names Composio still holds (`["gmail"]`), from any answer; anything else reads as none. */
+export const leftOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9_]{1,40}$/.test(x)) : []);
+
+export function parseOnboarding(raw: unknown): Onboarding | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, unknown>;
+  if (typeof d.step !== 'string' || !(STEPS as readonly string[]).includes(d.step)) return null;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const cq = (d.can_quick_connect && typeof d.can_quick_connect === 'object' ? d.can_quick_connect : {}) as Record<string, unknown>;
+  return {
+    step: d.step as Step,
+    skipped: Array.isArray(d.skipped) ? (d.skipped.filter((s) => (STEPS as readonly unknown[]).includes(s)) as Step[]) : [],
+    later_at: str(d.later_at),
+    done_at: str(d.done_at),
+    started_at: str(d.started_at),
+    first_read_at: str(d.first_read_at),
+    life_on: d.life_on === true,
+    can_quick_connect: { mode: typeof cq.mode === 'string' ? cq.mode : 'none', reason: (str(cq.reason) as Onboarding['can_quick_connect']['reason']) ?? null },
+    tiles: Array.isArray(d.tiles) ? (d.tiles.filter((t) => t && typeof t === 'object' && typeof (t as Tile).id === 'string') as Tile[]) : [],
+  };
+}
+
+export const onboardingSource = {
+  async get(space: string): Promise<Onboarding> {
+    const o = parseOnboarding(await call<unknown>(`/api/life/onboarding?${q(space)}`));
+    if (!o) throw new LifeApiError('The server sent Get to know you in a shape this app doesn’t know.', 500);
+    return o;
+  },
+  async put(space: string, change: OnboardingChange): Promise<Onboarding> {
+    const o = parseOnboarding(await call<unknown>(`/api/life/onboarding?${q(space)}`, 'PUT', change));
+    if (!o) throw new LifeApiError('The server sent Get to know you in a shape this app doesn’t know.', 500);
+    return o;
+  },
+  async about(space: string): Promise<AboutFact[]> {
+    const r = await call<{ facts?: AboutFact[] }>(`/api/life/about?${q(space)}`);
+    return Array.isArray(r?.facts) ? r.facts : [];
+  },
+  /** `{location_differs: "<old>"}` asks "Use <new> everywhere?" before resending with `apply_everywhere`. */
+  async putAbout(space: string, patch: AboutPatch): Promise<{ location_differs?: string }> {
+    return (await call<{ location_differs?: string } | undefined>(`/api/life/about?${q(space)}`, 'PUT', patch)) ?? {};
+  },
+  async people(space: string): Promise<Person[]> {
+    const r = await call<{ people?: Person[] }>(`/api/life/people?${q(space)}`);
+    return Array.isArray(r?.people) ? r.people : [];
+  },
+  async addPerson(space: string, p: Omit<Person, 'id'>): Promise<Person> {
+    return call<Person>(`/api/life/people?${q(space)}`, 'POST', p);
+  },
+  async removePerson(space: string, id: string): Promise<void> {
+    await call<void>(`/api/life/people/${enc(id)}?${q(space)}`, 'DELETE');
+  },
+  async patchPerson(space: string, id: string, patch: PersonPatch): Promise<Person> {
+    return call<Person>(`/api/life/people/${enc(id)}?${q(space)}`, 'PATCH', patch);
+  },
+  /** G1b: forgets one About key (`name`, `home`, … or `note:<id>`) and answers the facts that are left. */
+  async forgetAbout(space: string, key: string): Promise<AboutFact[]> {
+    const r = await call<{ facts?: AboutFact[] } | undefined>(`/api/life/about/${enc(key)}?${q(space)}`, 'DELETE');
+    return Array.isArray(r?.facts) ? r.facts : [];
+  },
+  /** G1h: reads every connected source now (bounded, about 20 s) and answers what it found (spec §6). */
+  async firstRead(space: string): Promise<unknown> {
+    return call<unknown>(`/api/life/onboarding/first-read?${q(space)}`, 'POST', {});
+  },
+  /** A .vcf once (≤ 2 MB): the server keeps names and birthdays only. */
+  async importContacts(space: string, text: string): Promise<{ added?: number }> {
+    return (await call<{ added?: number }>(`/api/life/people/import?${q(space)}`, 'POST', undefined, { type: 'text/vcard', text })) ?? {};
+  },
+  async saveKey(space: string, key: string): Promise<void> {
+    await call<unknown>(`/api/life/composio/key?${q(space)}`, 'PUT', { key: key.trim() });
+  },
+  async link(space: string, toolkit: string): Promise<{ url: string }> {
+    return call<{ url: string }>(`/api/life/composio/${enc(toolkit)}/link?${q(space)}`, 'POST', {});
+  },
+  async status(space: string, toolkit: string): Promise<{ connected: boolean }> {
+    return call<{ connected: boolean }>(`/api/life/composio/${enc(toolkit)}/status?${q(space)}`);
+  },
+  /** Quick connect's pages; with `source`, a Notion token's (spec §5.5: `GET /api/life/notion/pages?source=&q=`). */
+  async notionPages(space: string, query = '', source?: string): Promise<NotionPage[]> {
+    const url = source
+      ? `/api/life/notion/pages?${q(space)}&source=${enc(source)}&q=${enc(query)}`
+      : `/api/life/composio/notion/pages?${q(space)}&q=${enc(query)}`;
+    const r = await call<{ pages?: NotionPage[] }>(url);
+    return Array.isArray(r?.pages) ? r.pages.filter((p) => p && typeof p.id === 'string' && typeof p.title === 'string') : [];
+  },
+  /** `PATCH /api/life/sources/:id {pages?, people?}` (spec §5.6). */
+  async patchSource(space: string, id: string, body: { pages?: string[]; people?: boolean }): Promise<void> {
+    await call<unknown>(`/api/life/sources/${enc(id)}?${q(space)}`, 'PATCH', body);
+  },
+  async addSource(space: string, body: Record<string, unknown>): Promise<{ id: string }> {
+    return call<{ id: string }>(`/api/life/sources?${q(space)}`, 'POST', body);
+  },
+  /** Spec §8.3: when Composio can't be reached the row still goes, and `composio_left` names the apps left there. */
+  async removeSource(space: string, id: string, forget: boolean): Promise<{ composio_left: string[] }> {
+    const r = await call<{ composio_left?: unknown } | undefined>(`/api/life/sources/${enc(id)}?${q(space)}${forget ? '&forget=true' : ''}`, 'DELETE');
+    return { composio_left: leftOf(r?.composio_left) };
+  },
+  /** Turning bots on may need a second sign-in in the bots' own Composio: the answer then carries its `url`. */
+  async bots(space: string, id: string, on: boolean): Promise<{ url?: string }> {
+    const r = await call<{ url?: unknown } | undefined>(`/api/life/sources/${enc(id)}/bots?${q(space)}`, 'PUT', { on });
+    return typeof r?.url === 'string' && /^https:\/\//.test(r.url) ? { url: r.url } : {};
+  },
+};
+
+/** The toolkit a quick tile signs in to (`/api/life/composio/:toolkit/…`). */
+export const toolkitOf = (t: Pick<Tile, 'kind'>): string => t.kind.replace(/^composio_/, '').replace(/^calendar$/, 'googlecalendar');
+
+/** Ada's meta line, one row per part, first letter up: "Reads to learn", "Sends only when you tap Send", … */
+export function metaParts(meta: string): string[] {
+  return meta
+    .split('·')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => s.charAt(0).toUpperCase() + s.slice(1));
+}
+
+/** The 40 px lettermark (no brand logos): Google Calendar "31", Gmail "M", Notion "N", Todoist "T". */
+export function lettermark(t: Pick<Tile, 'id'>): string | null {
+  return ({ google_calendar: '31', gmail: 'M', notion: 'N', notion_token: 'N', todoist: 'T' } as Record<string, string>)[t.id] ?? null;
+}
+
+/** Where the six-segment progress sits: 1-based, "n of 6". */
+export const stepNumber = (s: Step): number => Math.min(SHOWN_STEPS.length, Math.max(1, STEPS.indexOf(s) + 1));
+
+/** Steps still to do, for the resume chip ("Finish setting up, 2 steps left"). */
+export const stepsLeft = (s: Step): number => (s === 'done' ? 0 : SHOWN_STEPS.length - STEPS.indexOf(s));
+
+/** The resume chip shows when the person started or said Later, and isn't done (spec §9). */
+export const showResume = (o: Onboarding | null): boolean => !!o && o.step !== 'done' && !!(o.started_at || o.later_at);
+
+/** The start card shows on an empty Today when Get to know you never started. */
+export const showStart = (o: Onboarding | null): boolean => !!o && o.step !== 'done' && !o.started_at && !o.later_at;
+
+export const nextStep = (s: Step): Step => STEPS[Math.min(STEPS.length - 1, STEPS.indexOf(s) + 1)];
+export const prevStep = (s: Step): Step | null => (STEPS.indexOf(s) > 0 ? STEPS[STEPS.indexOf(s) - 1] : null);
+
+/** A typed name or city: trimmed, no control characters, capped. Empty is "not told". */
+export function cleanText(v: string, max: number): string {
+  // eslint-disable-next-line no-control-regex
+  return v.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+
+/** "Berlin" from "Europe/Berlin" (the time zone line on You). */
+export function tzCity(tz: string): string {
+  const last = tz.split('/').pop() ?? tz;
+  return last.replace(/_/g, ' ');
+}
+
+export function deviceTz(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+/** "9:00 to 18:00" (design.md's sunken line drops the leading zero). */
+export const hoursText = (from: string, to: string): string => `${from.replace(/^0(\d)/, '$1')} to ${to.replace(/^0(\d)/, '$1')}`;
+
+/** The initial on a person's bubble. */
+export const initialOf = (name: string): string => (name.trim().charAt(0) || '?').toUpperCase();
+
+/** Copy the step screens share. */
+export const PRIVACY_LINE = 'What I learn stays in your kwant. You can see, change or delete all of it.';
+export const TIME_LINE = 'About 2 minutes. Skip any step; it all waits in Settings › Life.';
+export const GMAIL_NOTE = 'Google’s screen will say “Composio” and ask for full access. I read to learn, send only when you tap Send, and never delete.';
+export const SEND_LINE = 'Nothing goes out without your tap. I never spend.';
+
+/** The most pages a Notion source reads (spec §5.6: 1–10 ids). */
+export const MAX_PAGES = 10;
+
+/** An IMAP mailbox as `POST /api/life/sources` takes it (`NewSource.mailbox`, TLS on 993). The password goes once. */
+export function mailboxSource(email: string, host: string, password: string): Record<string, unknown> | { error: string } {
+  const user = email.trim();
+  const h = host.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user)) return { error: 'Enter the email address of the mailbox.' };
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(h)) return { error: 'Enter the mail server, like imap.gmail.com.' };
+  if (!password) return { error: 'Enter the password. For Gmail or iCloud, use an app password.' };
+  return { kind: 'mailbox', label: user, mailbox: { host: h, port: 993, security: 'tls', username: user }, password };
+}
+
+/** The usual IMAP server for an address: imap.<domain>, with the big providers' real names. */
+export function guessImapHost(email: string): string {
+  const d = (email.split('@')[1] ?? '').trim().toLowerCase();
+  if (!d) return '';
+  const known: Record<string, string> = {
+    'gmail.com': 'imap.gmail.com',
+    'googlemail.com': 'imap.gmail.com',
+    'icloud.com': 'imap.mail.me.com',
+    'me.com': 'imap.mail.me.com',
+    'outlook.com': 'outlook.office365.com',
+    'hotmail.com': 'outlook.office365.com',
+    'live.com': 'outlook.office365.com',
+    'yahoo.com': 'imap.mail.yahoo.com',
+  };
+  return known[d] ?? `imap.${d}`;
+}
+
+/** A person's birthday as the API keeps it (`MM-DD`), or null when not given or not a real day (02-29 is kept). */
+export function birthdayOf(month: string, day: string): string | null {
+  const m = Number(month);
+  const d = Number(day);
+  if (!m || !d) return null;
+  const dt = new Date(Date.UTC(2000, m - 1, d));
+  if (dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return `${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "Jan 3" from "01-03"; null for anything else. */
+export function birthdayText(b: string | null | undefined): string | null {
+  const m = /^(\d{2})-(\d{2})$/.exec(b ?? '');
+  if (!m) return null;
+  const mo = MONTHS[Number(m[1]) - 1];
+  return mo ? `${mo} ${Number(m[2])}` : null;
+}
+
+/** What the Apps step shows for a tile: the server's state, or what this screen is doing with it. */
+export type TileView = TileState | 'connecting' | 'link_open' | 'imap_open' | 'disconnect';
+
+/** The quick tiles whose sign-in is a Google screen (the error says "Google stopped the sign-in"). */
+export const signInBy = (t: Pick<Tile, 'kind'>): string => (/gmail|calendar/.test(t.kind) ? 'Google' : /notion/.test(t.kind) ? 'Notion' : 'The app');
+
+/** The Apps step's groups in order; contacts live on Your people. */
+export const APP_GROUPS: Array<{ key: string; label: string }> = [
+  { key: 'calendar', label: 'Calendar' },
+  { key: 'email', label: 'Email' },
+  { key: 'notes', label: 'Notes and to-dos' },
+];
+/** Under "More apps" (design.md: any mailbox, Todoist). */
+export const MORE_TILES = new Set(['mailbox', 'todoist']);
+
+/**
+ * "Send me these steps" (design state 8): the steps as plain text for the device share sheet, or the clipboard where
+ * there's no share sheet. Nothing goes through the server and nothing is mailed. Google's own label is quoted as is.
+ */
+export function linkStepsText(app: 'google' | 'todoist'): string {
+  const steps =
+    app === 'todoist'
+      ? ['Open Todoist on a computer.', 'Go to Settings, then Integrations, then Calendar feed.', 'Copy the link it shows.', 'Paste it on the Apps step of Get to know you, under Todoist.']
+      : [
+          'Open calendar.google.com on a computer.',
+          'On the left, point at your calendar, click the three dots, then Settings and sharing.',
+          'Scroll down to Integrate calendar.',
+          'Copy "Secret address in iCal format" (not "Public address").',
+          'Paste it on the Apps step of Get to know you, under Any calendar, by its link.',
+        ];
+  return `${app === 'todoist' ? 'How to find your Todoist feed link' : 'How to find your calendar’s private link'}\n${steps.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
+}

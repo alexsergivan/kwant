@@ -7,6 +7,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, BookOpenCheck, Check, ChevronDown, Loader2, Scale } from 'lucide-react';
 import { MissionError, ago, factsApi, newIdempotencyKey, onMission } from '../missions';
+import { CHANGE_IN_ABOUT, isAboutFact } from '../life/aboutYou';
 import {
   Dispute,
   Fact,
@@ -93,7 +94,13 @@ export const DisputeCard: React.FC<{
                   <p className="text-meta text-zinc-500 break-words">
                     {scopeText(f, names, teams)} · {sourceText(f, names)} · {ago(f.created_at, now)}
                   </p>
-                  {open && (
+                  {open && isAboutFact(sides[1 - i]) ? (
+                    // Keeping this side would make the person's own About fact lose: the server refuses that
+                    // (409 edit_in_about_you, spec §2.5), so the card points to where it changes. Dismiss still works.
+                    <p className="text-meta text-zinc-400" data-change-in-about={f.id}>
+                      {CHANGE_IN_ABOUT}
+                    </p>
+                  ) : open && (
                     <button
                       type="button"
                       disabled={busy}

@@ -31,6 +31,11 @@ import {
   todayMode,
   weatherText,
 } from '../../life/today';
+import { onboardingSource, showResume, showStart, type Onboarding } from '../../life/onboarding';
+import { GetToKnowYou } from './onboarding/GetToKnowYou';
+import { FoundStep } from './onboarding/FoundStep';
+import { openAboutYouNext } from '../../life/aboutYou';
+import { ResumeChip, StartCard, hideResume, resumeHidden } from './onboarding/Entry';
 
 export interface TodayPageProps {
   spaceId: string;
@@ -41,7 +46,7 @@ export interface TodayPageProps {
   onOpenSettings?: () => void;
   /** The Tell box. Until the tell route exists (spec §5.2) the app passes nothing and the box keeps the words. */
   onTell?: (text: string) => Promise<void> | void;
-  /** The empty state's Connect a calendar button. */
+  /** The empty state's Connect a calendar button, when Get to know you can't load (older server). */
   onConnectCalendar?: () => void;
 }
 
@@ -58,6 +63,22 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const [tick, setTick] = useState(0);
   const seq = useRef(0);
   const composer = useRef<HTMLInputElement>(null);
+  // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
+  const [ob, setOb] = useState<Onboarding | null>(null);
+  const [flow, setFlow] = useState(false);
+  // What step 6 asked for on its way out (a try chip into the box, or Settings › Life › About you).
+  const afterFlow = useRef<(() => void) | null>(null);
+  const [chipHidden, setChipHidden] = useState(() => resumeHidden(spaceId));
+  useEffect(() => {
+    let live = true;
+    onboardingSource.get(spaceId).then(
+      (o) => live && setOb(o),
+      () => live && setOb(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [spaceId]);
 
   const fetchToday = useCallback(
     (quiet: boolean) => {
@@ -126,6 +147,60 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const status = load.kind === 'loading' ? 'Loading Today' : load.kind === 'error' ? 'Today didn’t load.' : `${readyLine(ready.length).bold}`;
 
   const pad = phone ? 'px-4' : 'px-8';
+  if (flow && ob) {
+    return (
+      <GetToKnowYou
+        spaceId={spaceId}
+        phone={phone}
+        start={ob}
+        defaultName={today?.hello.name ?? undefined}
+        onClose={(o) => {
+          setOb(o);
+          setFlow(false);
+          fetchToday(true);
+          if (afterFlow.current) {
+            const then = afterFlow.current;
+            afterFlow.current = null;
+            window.setTimeout(then, 0);
+          }
+        }}
+        renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel }) => (
+          <FoundStep
+            spaceId={spaceId}
+            phone={phone}
+            headingRef={headingRef}
+            tiles={shown.tiles}
+            setPrimaryLabel={setPrimaryLabel}
+            onSeeAll={
+              onOpenSettings
+                ? () => {
+                    openAboutYouNext();
+                    afterFlow.current = onOpenSettings;
+                    onDone();
+                  }
+                : undefined
+            }
+            onTry={(text) => {
+              afterFlow.current = () => fill(text);
+              onDone();
+            }}
+          />
+        )}
+      />
+    );
+  }
+  const startFlow = ob && ob.step !== 'done' ? () => setFlow(true) : undefined;
+  const resume =
+    ob && showResume(ob) && !chipHidden ? (
+      <ResumeChip
+        ob={ob}
+        onContinue={() => setFlow(true)}
+        onHide={() => {
+          hideResume(spaceId);
+          setChipHidden(true);
+        }}
+      />
+    ) : null;
   return (
     <div data-life-today className="flex h-full min-h-0 flex-col bg-canvas text-ink">
       {phone ? (
@@ -154,12 +229,13 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
       </p>
       <div className={`min-h-0 flex-1 overflow-y-auto ${pad} ${phone ? 'pb-28 pt-5' : 'pb-32 pt-8'}`}>
         <div className={phone ? '' : 'mx-auto max-w-[1180px]'}>
+          {load.kind === 'ok' ? resume : null}
           {load.kind === 'loading' ? (
             showShells ? <Shells phone={phone} /> : null
           ) : load.kind === 'error' || !today ? (
             <ErrorCard onRetry={() => fetchToday(false)} />
           ) : mode === 'empty' ? (
-            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} />
+            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} onStart={ob && showStart(ob) ? startFlow : undefined} resuming={!!resume} />
           ) : (
             <>
               <Greeting today={today} phone={phone} ready={ready.length} />
@@ -528,16 +604,43 @@ function KindTile({ kind }: { kind: string }) {
   );
 }
 
-function EmptyToday({ today, phone, onExample, onConnectCalendar }: { today: LifeToday; phone: boolean; onExample: (t: string) => void; onConnectCalendar?: () => void }) {
+function EmptyToday({
+  today,
+  phone,
+  onExample,
+  onConnectCalendar,
+  onStart,
+  resuming = false,
+}: {
+  today: LifeToday;
+  phone: boolean;
+  onExample: (t: string) => void;
+  onConnectCalendar?: () => void;
+  /** Get to know you never started: the start card takes the place of Connect a calendar (design 11). */
+  onStart?: () => void;
+  /** The Finish later chip is up: it already invites the apps, so the sub-line doesn't repeat it (Mira, #2481 must-fix B). */
+  resuming?: boolean;
+}) {
   const name = (today.hello.name ?? '').trim();
   return (
-    <section data-life-empty aria-labelledby="life-empty" className="flex flex-col items-center text-center">
-      <Buddy size={phone ? 72 : 88} glyph="star" />
-      <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
-        {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
-      </h2>
-      <p className="mt-2 max-w-[520px] text-body text-ink2">Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.</p>
-      {onConnectCalendar ? (
+    <section data-life-empty aria-labelledby={onStart ? 'ob-start' : 'life-empty'} className="flex flex-col items-center text-center">
+      {onStart ? (
+        <>
+          <StartCard phone={phone} onStart={onStart} />
+          <p className="mt-5 text-ui text-ink2">Or tell me one thing that’s coming up.</p>
+        </>
+      ) : (
+        <>
+          <Buddy size={phone ? 72 : 88} glyph="star" />
+          <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
+            {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
+          </h2>
+          <p className="mt-2 max-w-[520px] text-body text-ink2">
+            {resuming ? 'Tell me one thing. I’ll prepare it and you just say yes.' : 'Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.'}
+          </p>
+        </>
+      )}
+      {onConnectCalendar && !onStart ? (
         <button type="button" onClick={onConnectCalendar} className="kw-button kw-button-primary mt-4 min-h-[44px] w-auto self-center">
           <CalendarPlus size={16} aria-hidden />
           Connect a calendar
