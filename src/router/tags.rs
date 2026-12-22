@@ -686,4 +686,82 @@ mod tests {
         assert!(!only_credited("no mention here", "Writer"));
         assert!(!only_credited("@Writers found it", "Writer"), "another name");
     }
+
+    /// accented-name-reaches-its-bot: which characters a typed name has, for the app's copy of the rule
+    /// too (tests/fixtures/typed_names.json).
+    #[test]
+    fn typed_names_follow_the_shared_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/typed_names.json")).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let want: Vec<&str> = case["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+            let read = parse_mentions(text);
+            assert_eq!(read.iter().map(|m| m.name()).collect::<Vec<_>>(), want, "{text:?}");
+        }
+    }
+
+    /// accented-name-reaches-its-bot: a name typed with its accents was read up to the first one
+    /// (`@José` as `@Jos`).
+    #[test]
+    fn a_name_typed_with_its_accents_finds_its_bot() {
+        let names = ["Growth", "José", "Zoë", "Søren & Co"];
+        for (text, bot) in [
+            ("@José can you look?", 1),
+            ("@JOSÉ can you look?", 1),
+            ("@Jose\u{301} can you look?", 1),
+            ("(@josé)", 1),
+            ("ask `@José.` please", 1),
+            ("over to @Zoë.", 2),
+            ("@SørenCo, please", 3),
+        ] {
+            let m = handoff_mentions(text, &names);
+            assert_eq!((m.targets, m.unknown), (vec![bot], vec![]), "{text:?}");
+        }
+        // The bot's own name may be stored with the accent as a second character
+        assert_eq!(handoff_targets("@José", &["Jose\u{301}"]), vec![0]);
+        assert!(links_handle("see https://x.com/@josé/status", "José") && !links_handle("https://x.com/@josé", "Jos"));
+        assert!(only_credited("As @SørenCo found, it's fine.", "Søren & Co"));
+    }
+
+    #[test]
+    fn a_name_that_differs_by_its_accented_letter_is_another_bot() {
+        let names = ["Jos", "José"];
+        assert_eq!(handoff_targets("@José can you look?", &names), vec![1]);
+        assert_eq!(handoff_targets("@Jose can you look?", &names), vec![1]);
+        assert_eq!(handoff_targets("@Jos can you look?", &names), vec![0]);
+        // A letter of its own isn't dropped to make a name fit
+        let m = handoff_mentions("@Øla can you look?", &["La"]);
+        assert_eq!((m.targets, m.unknown), (vec![], vec!["Øla".to_string()]));
+    }
+
+    #[test]
+    fn a_wrong_name_with_accents_is_said_whole_and_once() {
+        let m = handoff_mentions("@Renée or @RENÉE or @Rene\u{301}e", &["Growth"]);
+        assert_eq!((m.targets, m.unknown), (vec![], vec!["Renée".to_string()]));
+        assert_eq!(unknown_names("ask @Łukasz and josé@localhost", |_| false), ["Łukasz"]);
+    }
+
+    /// Guards, the same before and after accented-name-reaches-its-bot.
+    #[test]
+    fn other_scripts_still_end_a_name_and_plain_names_read_as_before() {
+        let names = ["Growth", "Shop helper", "Søren", "José"];
+        for (text, bot) in [
+            ("@Growthさんお願いします", 0),
+            ("お願い@Growth", 0),
+            ("@Growth님 부탁해요", 0),
+            ("请@Growth看一下", 0),
+            ("@Growth×2", 0),
+            ("@Growth.À toi", 0),
+            ("@Sren please", 2),
+            ("@Jose please", 3),
+        ] {
+            let m = handoff_mentions(text, &names);
+            assert_eq!((m.targets, m.unknown), (vec![bot], vec![]), "{text:?}");
+        }
+        assert_eq!(handoff_mentions("@shop-helper", &names).unknown, ["shop-helper"]);
+        // No Latin letter after the @: no mention, and an accent alone is no name
+        for quiet in ["@Аня привет", "@\u{301} hi", "mail ann@example.com", "hi @you"] {
+            assert_eq!(handoff_mentions(quiet, &names), HandoffMentions::default(), "{quiet:?}");
+        }
+    }
 }

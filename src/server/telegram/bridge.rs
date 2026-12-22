@@ -1178,6 +1178,14 @@ mod tests {
         assert_eq!(drop_at("@Drafter", &[]), "@Drafter");
     }
 
+    /// accented-name-reaches-its-bot: the names come from the mention parser, which reads accents.
+    #[test]
+    fn an_unknown_name_with_accents_loses_its_at_sign() {
+        let n = vec!["Renée".to_string()];
+        assert_eq!(drop_at("@Renée are you there", &n), "Renée are you there");
+        assert_eq!(drop_at("@Renéeé and é@Renée", &n), "@Renéeé and é@Renée");
+    }
+
     #[test]
     fn commands_alone_only() {
         assert!(is_command("/stop", "stop"));
