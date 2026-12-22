@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
+import { leaveToIme } from '../ime';
 import { forgeHost, looseApi } from '../looseEnds';
 import { useMedia } from '../useMedia';
 import { PHONE_QUERY } from '../layout';
@@ -666,6 +667,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => (err ? undefined : commitRename(key))}
           onKeyDown={(e) => {
+            if (leaveToIme(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               commitRename(key);

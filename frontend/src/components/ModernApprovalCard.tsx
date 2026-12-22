@@ -9,6 +9,7 @@ import { isPhoneLayout } from '../layout';
 import { parseProdFloor, type BackupResult, type FloorBackup, type FloorResolveOpts } from '../dev/types';
 import { ProdFloorCard } from './dev/ProdFloorCard';
 import { DENY_REASON_MAX } from '../away';
+import { leaveToIme } from '../ime';
 import { plainPath } from '../paths';
 import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
@@ -404,7 +405,8 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
             disabled={disabled}
             onChange={(e) => setWhy(e.target.value.slice(0, DENY_REASON_MAX))}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (leaveToIme(e)) return;
+              if (e.key === 'Enter' && !e.shiftKey) {
                 // Enter sends, as the one-line field did; Shift+Enter adds a line.
                 e.preventDefault();
                 if (!disabled) e.currentTarget.form?.requestSubmit();

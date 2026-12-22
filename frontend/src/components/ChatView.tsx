@@ -56,7 +56,7 @@ import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
-import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
+import { QuestionMeta, foldedAnswerIds, foldedAnswerTexts, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
 import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
@@ -94,6 +94,7 @@ import {
   ATTACH_TITLE,
 } from '../attachments';
 import type { Attachment } from '../attachments';
+import { dropDraftUpload, patchDraftUpload, trackUpload, useComposerDraft } from '../composerDrafts';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
@@ -172,6 +173,7 @@ import { StepsPath } from '../stepsPath';
 import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
 import { type EngineInfo } from '../engines';
+import { leaveToIme } from '../ime';
 import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
@@ -1037,7 +1039,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     showBrowser();
   }, [vmPagePick, showBrowser]);
 
-  const [inputVal, setInputVal] = useState('');
+  // draft-stays-in-its-chat: the words and files belong to the open chat, and so do these setters.
+  const composer = useComposerDraft(spaceId, contextKey);
+  const { text: inputVal, uploads } = composer.draft;
+  const { setText: setInputVal, setUploads } = composer;
   const [modelOpen, setModelOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
@@ -1102,10 +1107,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [fieldWidth, setFieldWidth] = useState(0);
   // composer-diet b: the hint line under the field is learned once; the first sent message puts it away for good.
   const [hintDone, setHintDone] = useState(hintLearned);
-  const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const stacked = composerStacked({ phone, focused: composerFocused, hasContent: inputVal.length > 0 || uploads.length > 0 });
   const [uploadNote, setUploadNote] = useState<string | null>(null);
-  const uploadFiles = useRef(new Map<string, { file: File; abort: AbortController }>());
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 0.8.0 drag and drop (Mira's design): the window knows a file drag is in it; this chat knows the
   // pointer is over its column (header, list and composer, not a side pane).
@@ -1438,6 +1441,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // QA F1: a slow send that fails after the person moved to another chat must not put its text into that chat.
   const contextKeyRef = useRef(contextKey);
   contextKeyRef.current = contextKey;
+  // Gone from the page, no chat is open here: a send that fails after that only gives its draft back.
+  useLayoutEffect(() => {
+    contextKeyRef.current = contextKey;
+    return () => {
+      contextKeyRef.current = undefined;
+    };
+  }, [contextKey]);
   const handleSelectMention = (item: MentionItem) => {
     if (mentionStartIndex < 0) return;
     const cursorPos = textareaRef.current?.selectionStart ?? inputVal.length;
@@ -2088,6 +2098,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     setReplyTo(null);
   }, [contextKey]);
+  // Another chat's draft, or one a failed send put back: the box fits it (it grows by itself only on typing).
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || (!el.value && !el.style.height)) return;
+    el.style.height = 'auto';
+    if (el.value) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [composer.id, composer.draft.back]);
+  // The @ list and the note under the files were about the chat that was open.
+  useLayoutEffect(() => {
+    chipUndo.current = null;
+    setMentionQuery(null);
+    setMentionStartIndex(-1);
+    setUploadNote(null);
+  }, [composer.id]);
   const focusComposer = () => {
     const ta = textareaRef.current;
     if (!ta) return;
@@ -2261,14 +2285,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
-    setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)));
+    patchDraftUpload(key, (u) => ({ ...u, ...patch }));
 
   const startUpload = (key: string, file: File) => {
-    const abort = new AbortController();
-    uploadFiles.current.set(key, { file, abort });
-    uploadWithRetry(file, (progress) => patchUpload(key, { progress, retrying: false }), abort.signal, {
+    const { signal, end } = trackUpload(key);
+    const upload = uploadWithRetry(file, (progress) => patchUpload(key, { progress, retrying: false }), signal, {
       onRetrying: () => patchUpload(key, { retrying: true, progress: 0 }),
-    }).then(
+    });
+    upload.then(end, end);
+    upload.then(
       (attachment) => patchUpload(key, { state: 'done', progress: 1, attachment, error: undefined, retrying: false }),
       (err: Error) => {
         if (err.name === 'AbortError') return;
@@ -2305,11 +2330,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return added.map((u) => u.key);
   };
 
-  const removeUpload = (key: string) => {
-    uploadFiles.current.get(key)?.abort.abort();
-    uploadFiles.current.delete(key);
-    setUploads((list) => list.filter((u) => u.key !== key));
-  };
+  const removeUpload = dropDraftUpload;
 
   // G3 Point at it: a pick from the browser pane is a composer upload with a `point`
   // 30o: counts the sent messages that carried a pick; the pane turns Point off when it goes up.
@@ -2326,25 +2347,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return key;
     },
     done: (key, pick) =>
-      setUploads((list) =>
-        list.map((u) =>
-          u.key === key
-            ? {
-                ...u,
-                state: 'done',
-                progress: 1,
-                mime: pick.picture ? 'image/png' : 'text/plain',
-                point: { label: u.point?.label ?? pick.label, pick },
-                attachment: { id: pick.attachment_id, name: u.name, mime: pick.picture ? 'image/png' : 'text/plain', size: 0 } as Attachment,
-              }
-            : u,
-        ),
-      ),
-    fail: (key) => setUploads((list) => list.filter((u) => u.key !== key)),
+      patchDraftUpload(key, (u) => ({
+        ...u,
+        state: 'done',
+        progress: 1,
+        mime: pick.picture ? 'image/png' : 'text/plain',
+        point: { label: u.point?.label ?? pick.label, pick },
+        attachment: { id: pick.attachment_id, name: u.name, mime: pick.picture ? 'image/png' : 'text/plain', size: 0 } as Attachment,
+      })),
+    fail: dropDraftUpload,
   };
 
   const retryUpload = (key: string) => {
-    const f = uploadFiles.current.get(key)?.file;
+    const f = uploads.find((u) => u.key === key)?.file;
     if (!f) return;
     patchUpload(key, { state: 'uploading', progress: 0, error: undefined });
     startUpload(key, f);
@@ -2402,9 +2417,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       if (sent && typeof (sent as Promise<unknown>).then === 'function')
         void (sent as Promise<boolean | string | void>).then((r) => {
+          // A failed drop gives the words back to the chat it came from, with the reason under the field while it is open.
+          if (typeof r === 'string') setInputVal((now) => (now ? now : draft));
           if (typeof r === 'string' && contextKeyRef.current === draftKey) {
-            // A failed drop gives the words back, with the reason under the field (only in the chat it came from).
-            setInputVal((now) => (now ? now : draft));
             setIdeaError({ text: draft, line: r });
           }
         });
@@ -2433,6 +2448,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
+        composer.giveBack(draftText, draftUploads);
         // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
         if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
@@ -2455,7 +2471,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setInputVal('');
     setUploads([]);
     setUploadNote(null);
-    uploadFiles.current.clear();
     setMentionQuery(null);
     setMentionStartIndex(-1);
     if (textareaRef.current) {
@@ -2464,6 +2479,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (leaveToIme(e)) return;
     // Backspace in an empty composer takes back the last part of the page that was picked
     if (e.key === 'Backspace' && !inputVal && !e.repeat) {
       const lastPick = [...uploads].reverse().find((u) => u.point);
@@ -2517,6 +2533,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // "Ask about this" on a Smart Results row, card or finding: fill in the composer, never send.
+  const setInputValRef = useRef(setInputVal);
+  setInputValRef.current = setInputVal;
   useEffect(() => {
     const prefill = (e: Event) => {
       const text = (e as CustomEvent<{ text?: unknown }>).detail?.text;
@@ -2525,7 +2543,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         toastRef.current?.('This channel is archived', 'Restore it to ask here.');
         return;
       }
-      setInputVal((prev) => withPrefill(prev, text));
+      setInputValRef.current((prev) => withPrefill(prev, text));
       // After the render that shows the new text: the caret and height need it (the event can come from any caller)
       afterRender(() => {
         const el = textareaRef.current;
@@ -2574,11 +2592,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const askCards = !!renderQuestion;
   // one-ask-one-reply F2 (#1808): a reply kwant's check continued folds into the reply it continues (`under`); one whose
   // first reply isn't loaded stays a reply of its own with the same head line (`loose`).
-  const { listed, continued } = useMemo(() => {
+  const { listed, continued, savedAnswers } = useMemo(() => {
     const folded = askCards ? foldedAnswerIds(arranged.messages) : null;
     const kept = folded?.size ? arranged.messages.filter((m) => !folded.has(m.id)) : arranged.messages;
     const f = foldContinuations(kept);
-    return { listed: f.list, continued: { under: f.under, loose: f.loose } };
+    const savedAnswers = folded?.size ? foldedAnswerTexts(arranged.messages, folded) : null;
+    return { listed: f.list, continued: { under: f.under, loose: f.loose }, savedAnswers };
   }, [arranged.messages, askCards]);
   // 32l: a teammate that waits on another gets a second `delegation_started` (same delegation_id) when it starts.
   // Only the first one on screen is the live handoff card; later ones are the quiet line with their own text.
@@ -2753,7 +2772,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (meta && repeatStarts?.has(msg.id)) return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
     if (meta && renderDelegation) return <React.Fragment key={msg.id}>{renderDelegation(msg, meta, flashId === msg.id)}</React.Fragment>;
     const question = msg.meta && renderQuestion ? parseQuestionMeta(msg.meta) : null;
-    if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, question, flashId === msg.id)}</React.Fragment>;
+    if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, { ...question, saved_answer: savedAnswers?.get(question.question_id) }, flashId === msg.id)}</React.Fragment>;
     const humanStep = msg.meta && renderHumanStep ? parseHumanStepMeta(msg.meta) : null;
     if (humanStep && renderHumanStep)
       return <React.Fragment key={msg.id}>{renderHumanStep(msg, withClosedNote(humanStep, closedNotes[humanStep.human_step_id]), flashId === msg.id)}</React.Fragment>;
@@ -3364,7 +3383,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
-    listed, continued, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
+    listed, continued, savedAnswers, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,

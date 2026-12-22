@@ -955,6 +955,80 @@ async fn still_refuses_when_the_real_count_is_near_the_limit_and_nothing_can_clo
     assert_eq!(v["error"], browser_pages::browser_full_message());
 }
 
+/// browser-open-real-pids-every-time (Rigel's N1 on #2294): opening a page in a nearly empty
+/// browser no longer waits on the container's real count (a `docker stats` read, 1.15 s measured,
+/// under the lock every team's page open waits on). A new team's first job page and its second
+/// one open with no read at all.
+#[tokio::test]
+async fn a_page_in_a_nearly_empty_browser_opens_without_reading_the_real_count() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint).await;
+    // Connect first: with no connection kwant doesn't know what's open, and reads the real count
+    // (a_full_browser_kwant_lost_its_connection_to_still_reads_the_real_count_and_refuses)
+    state.browser_service.close_orphans().await;
+    let team = new_team(&state, "first-team").await;
+    let before = state.job_pages.real_pids_reads();
+    open_page(&state, &team, "c0").await.expect("the browser's first job page opens");
+    open_page(&state, &team, "c1").await.expect("and its team's second one");
+    assert_eq!(
+        state.job_pages.real_pids_reads() - before,
+        0,
+        "a nearly empty browser (idle 120 + 40 + 20 + 20 = 200 of the 224 the read starts at) never asks docker"
+    );
+}
+
+/// browser-open-real-pids-every-time: once the browser priced in full is about half full, a new
+/// page still reads the real count, exactly once, and is still refused when that count is over
+/// the real budget and nothing can close (the #2294 behaviour, unchanged).
+#[tokio::test]
+async fn a_page_in_a_half_full_browser_still_reads_the_real_count_once_and_is_refused_when_over() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint).await;
+    for name in ["held-a", "held-b"] {
+        let team = new_team(&state, name).await;
+        let held_key = job_page_key(&team, "k", "c0").unwrap();
+        open_page(&state, &team, "c0").await.expect("its one job page opens");
+        hold(&state, &team, &held_key, "turn-held").await;
+    }
+    // idle 120 + two teams' pages (2 x 60) + the new team's page and context (60) = 300, past the
+    // 224 the read starts at; the real count is over its budget (480 + 60 > 448)
+    state.job_pages.set_real_pids(Some(480));
+    let other = new_team(&state, "other-team").await;
+    let key = job_page_key(&other, "k", "c0").unwrap();
+    let before = state.job_pages.real_pids_reads();
+    let refused = kwnt::server::routes::open_page(&state, &key, Duration::ZERO).await;
+    assert_eq!(refused.err(), Some(PageRefusal::BrowserFull), "both job pages are held and their team pages have them open: nothing can make room");
+    assert_eq!(state.job_pages.real_pids_reads() - before, 1, "a browser past half its budget still reads the real count, once");
+}
+
+/// browser-open-real-pids-every-time (B1, from Rigel's QA on #2546): with no connection to the
+/// browser (a command failed, or kwant crashed and started again beside its running container),
+/// kwant doesn't know which pages are open. That must not pass for a nearly empty browser: the
+/// real count is still read, once, and a full browser still refuses the page.
+#[tokio::test]
+async fn a_full_browser_kwant_lost_its_connection_to_still_reads_the_real_count_and_refuses() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint).await;
+    for name in ["held-a", "held-b"] {
+        let team = new_team(&state, name).await;
+        let held_key = job_page_key(&team, "k", "c0").unwrap();
+        open_page(&state, &team, "c0").await.expect("its one job page opens");
+        hold(&state, &team, &held_key, "turn-held").await;
+    }
+    let other = new_team(&state, "other-team").await;
+    let key = job_page_key(&other, "k", "c0").unwrap();
+
+    state.browser_service.drop_cached_connection().await;
+    state.job_pages.set_real_pids(Some(480)); // 480 + 60 > 448
+    let before = state.job_pages.real_pids_reads();
+    let refused = kwnt::server::routes::open_page(&state, &key, Duration::ZERO).await;
+    assert_eq!(refused.err(), Some(PageRefusal::BrowserFull), "an unknown page list is not an empty browser: the real count refuses the page");
+    assert_eq!(state.job_pages.real_pids_reads() - before, 1, "with no connection the real count is read, once");
+}
+
 /// browser-full follow-up (Dec 17): a call that finds the browser full keeps retrying by itself,
 /// with backoff, instead of giving up the moment its first wait for room runs out - so a page
 /// that frees up a little later (here, a step on another team's held page ending) still lets the

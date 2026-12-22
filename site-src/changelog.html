@@ -33,9 +33,13 @@ card_art: team
       <p class="kicker">New in 0.12.34</p>
       <h2>Smaller changes in 0.12.34</h2>
     </div>
-    <ul class="flist">
-      <li id="fixes-01234" class="span3"><h3>Smaller changes in 0.12.34</h3><p>When every browser page is in use, a job's live view now says so in one plain line: "The browser is full right now: every page is in use. Try again in a few minutes." Before, it showed the bots' own "kept retrying this step" text. If the tool directory's registry keeps sending empty pages, the background sync now stops after five in a row, instead of asking for up to 5,000 empty pages. A page with any entry still resets the count, so a normal sync reads every page as before. On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." is now plain text, the same as "None" without the full stop. Before, it got a red or green mark as if it were a real point. A cell that starts with None but says more, like "None of the plans include email.", keeps its mark. After a page loads, the app warms up some panels in the background. In a browser it no longer downloads the Move space dialog (which only the desktop app shows), and it fetches the Dev desk Map only when Dev mode may be on. Hovering or focusing the Map tab still fetches it, so nothing opens slower.</p></li>
-    </ul>
+    <div class="phone-grid">
+      <div class="row-copy">
+        <h3 id="fixes-01234">Smaller changes in 0.12.34</h3>
+        <p>When every browser page is in use, a job's live view now says so in one plain line: "The browser is full right now: every page is in use. Try again in a few minutes." Before, it showed the bots' own "kept retrying this step" text. If the tool directory's registry keeps sending empty pages, the background sync now stops after five in a row, instead of asking for up to 5,000 empty pages. A page with any entry still resets the count, so a normal sync reads every page as before. On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." is now plain text, the same as "None" without the full stop. Before, it got a red or green mark as if it were a real point. A cell that starts with None but says more, like "None of the plans include email.", keeps its mark. After a page loads, the app warms up some panels in the background. In a browser it no longer downloads the Move space dialog (which only the desktop app shows), and it fetches the Dev desk Map only when Dev mode may be on. Hovering or focusing the Map tab still fetches it, so nothing opens slower.</p>
+      </div>
+      <div class="phone">{{shot:phone-v01234-comparison-none-plain|On a phone, a comparison shown as cards: Cons says None. and N/A. as plain text, and only the real con, Too small for family tents, has a red minus.|300px}}</div>
+    </div>
   </div>
 </section>
 

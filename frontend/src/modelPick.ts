@@ -2,7 +2,7 @@
 // /api/engines, no catalog), the row a bot's model points at, and the account pin a pick keeps or drops (App).
 // The catalog, its formatting and the picker itself load on first open (modelCatalog.ts, BigModelPicker.tsx).
 import { readyCustomAccounts, type Engine, type Profile } from './profiles';
-import { encodePick, familyLabel, familyOfRun, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family, type RunsOn } from './engines';
+import { encodePick, familyLabel, type BadgeNames, familyOfRun, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family, type RunsOn } from './engines';
 import type { Catalog } from './modelCatalog';
 
 export interface CatalogAbilities {
@@ -199,6 +199,12 @@ export function modelChipLabel(bot: { preferred_model?: string | null; profile_i
   if (!pick.family) return value;
   return pick.model ? modelName(pick.family, pick.model, catalog, fallback, bot?.profile_id) : familyShort(pick.family);
 }
+
+/** badge-tip-uses-chips-words: the avatar badge's tip names a model with the chip's words, from the same rows. */
+export const badgeNames = (catalog: PickerRow[] | null, fallback: PickerRow[] | null): BadgeNames => ({
+  run: (r) => runModelName(r, catalog, fallback),
+  pick: (bot) => modelChipLabel(bot, catalog, fallback),
+});
 
 // ---- Reading the catalog ahead of the big picker (ui-perf budget: never on the path to first paint) ----
 
