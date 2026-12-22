@@ -312,6 +312,8 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
     else if (phase === 'five') setLive(before === `${view.id}:held` ? '5 seconds left to undo.' : `${sendingText(view)}. ${secs} seconds to undo.`);
     else if (phase === 'going') setLive('Going out now.');
     else if (phase === 'sent' && before) setLive(sentText(view));
+    // An Undo that worked but whose answer was lost is only seen here.
+    else if (phase === 'cancelled' && before) setLive(SAY.undoneOnly);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, phase]);
 
@@ -549,7 +551,10 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
   );
   // Undo worked: that is news, not a warning.
   const undone = note === SAY.undone || note === SAY.undoneOthers || note === SAY.undoneOnly;
-  const noteLine = note ? (
+  // The draft can move on after a line was written: "nothing went out" holds only while it is a draft, and "tap it again"
+  // only while Undo is there to tap.
+  const stale = ((note === SAY.sendLost || note === SAY.person) && state !== 'draft') || (note === SAY.undoLost && !canUndo);
+  const noteLine = note && !stale ? (
     <Hint icon={undone ? <Undo2 size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />} warn={!undone} data="note">
       {note}
     </Hint>
