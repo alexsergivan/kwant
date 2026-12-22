@@ -146,7 +146,8 @@ enum Fail {
     NoAccount,
     /// The answer was unusable twice, the call failed, or it ran past [`DRAFT_SECS`].
     Failed,
-    /// "kwant AI" refused, in the words a chat shows (a month that is used up, an outage).
+    /// "kwant AI" refused in the gateway's own sentence for the person (a month that is used up,
+    /// an outage). Never any other error's text: that can carry the gateway's address.
     Said(String),
 }
 
@@ -374,7 +375,9 @@ async fn call(state: &AppState, p: &LlmProfile, prompt: String, dir: &std::path:
         Ok(Ok(o)) => match o.failure {
             Some(f) => Call::Refused(f),
             None if o.notice.is_some() => Call::Failed("the engine stopped with a notice".into()),
-            None if o.is_error && hosted_ai::is_hosted_account(state, p) => Call::Said(o.text),
+            None if o.is_error && o.gateway_said => Call::Said(o.text),
+            // The detail is for the log only
+            None if o.is_error && hosted_ai::is_hosted_account(state, p) => Call::Failed(format!("kwant AI: {}", o.text)),
             None if o.is_error => Call::Failed("the engine reported an error".into()),
             None => Call::Text(o.text),
         },

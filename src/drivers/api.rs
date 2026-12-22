@@ -2475,6 +2475,7 @@ impl Driver for ApiDriver {
             session.finish().await;
             // #1480: a provider error that didn't fail over is the turn's result, flagged as an
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
+            let mut gateway_said = false;
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
                     let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
@@ -2484,6 +2485,7 @@ impl Driver for ApiDriver {
                 // are the turn's answer, in the gateway's own words, never a failover
                 Err(e) if self.hosted_ai && gateway_sentence(&e).is_some() => {
                     tracing::warn!(status = ?e.status, "kwant AI refused the turn");
+                    gateway_said = true;
                     (gateway_sentence(&e).unwrap_or_default().to_string(), 0, false, true)
                 }
                 Err(e) => {
@@ -2526,6 +2528,7 @@ impl Driver for ApiDriver {
                     usage,
                     model: Some(model.clone()),
                     is_error,
+                    gateway_said,
                     catalog_cost_usd,
                     ..Default::default()
                 });
