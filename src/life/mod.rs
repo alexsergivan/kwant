@@ -22,6 +22,7 @@ pub mod people;
 pub mod nudge;
 pub mod onboarding;
 pub mod playbook;
+pub mod prepare;
 pub mod runner;
 pub mod reader;
 pub mod send;

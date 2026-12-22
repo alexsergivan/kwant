@@ -551,7 +551,7 @@ impl Push for Notify {
 /// The life loop: one tick a minute until shutdown.
 pub fn spawn(state: crate::server::AppState, shutdown: CancellationToken) {
     tokio::spawn(async move {
-        let deps = crate::server::life_runner_routes::deps();
+        let deps = crate::server::life_runner_routes::deps(&state);
         let out = Notify(state.clone());
         loop {
             tokio::select! {

@@ -45,7 +45,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// The runner's helpers outside kwant. Until S5/S8 and the pocket wiring land, each fails plainly.
-pub(crate) fn deps() -> Deps {
+pub fn deps(_state: &AppState) -> Deps {
     Deps::not_yet()
 }
 
@@ -130,7 +130,7 @@ async fn undo(State(state): State<AppState>, headers: HeaderMap, Scope(space): S
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "There's no such change here."),
         Err(e) => return internal(e),
     };
-    match runner::undo_receipt(&state.db, &deps(), &space, &id, crate::clock::now()).await {
+    match runner::undo_receipt(&state.db, &deps(&state), &space, &id, crate::clock::now()).await {
         Ok(u @ (Undo::Undone | Undo::AlreadyUndone)) => {
             if u == Undo::Undone {
                 undone(&state, &space, &moment_id).await;
@@ -157,7 +157,7 @@ async fn undo_all(State(state): State<AppState>, headers: HeaderMap, Scope(space
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "There's no such Moment here."),
         Err(e) => return internal(e),
     }
-    match runner::undo_all(&state.db, &deps(), &space, &id, crate::clock::now()).await {
+    match runner::undo_all(&state.db, &deps(&state), &space, &id, crate::clock::now()).await {
         Ok(results) => {
             if results.iter().any(|(_, u)| *u == Undo::Undone) {
                 undone(&state, &space, &id).await;
