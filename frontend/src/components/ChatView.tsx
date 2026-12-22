@@ -173,6 +173,7 @@ import { StepsPath } from '../stepsPath';
 import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
 import { type EngineInfo } from '../engines';
+import { leaveToIme } from '../ime';
 import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
@@ -2478,6 +2479,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (leaveToIme(e)) return;
     // Backspace in an empty composer takes back the last part of the page that was picked
     if (e.key === 'Backspace' && !inputVal && !e.repeat) {
       const lastPick = [...uploads].reverse().find((u) => u.point);
