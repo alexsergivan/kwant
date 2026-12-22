@@ -4,6 +4,13 @@
     "externalBin": ["binaries/ffmpeg", "binaries/ffprobe"],
     "resources": {
       "binaries/LICENSE-ffmpeg.txt": "LICENSE-ffmpeg.txt"
+    },
+    "macOS": {
+      "files": {
+        "MacOS/cua-driver": "binaries-cua/cua-driver",
+        "Resources/LICENSE-cua-driver.txt": "binaries-cua/LICENSE-cua-driver.txt",
+        "Resources/THIRD_PARTY_NOTICES-cua-driver.md": "binaries-cua/THIRD_PARTY_NOTICES-cua-driver.md"
+      }
     }
   }
 }
