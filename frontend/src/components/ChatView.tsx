@@ -3431,18 +3431,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     teamName,
     names: activeKwants.map((k) => mentionHandle(k.name)).concat(activeTeams.map((t) => t.name)),
     bots: activeKwants.map((k) => k.name),
+    teams: activeTeams.map((t) => t.name),
   });
 
   // ---------- 0.8.0 drop files into the chat (design.md §2–§6) ----------
   // Who gets the files: the same answer as the "Answers:" hint, so the two never disagree.
   const mentioned = target.kind === 'mention' ? target.label.replace(/^@/, '') : '';
-  const mentionedBot = mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
+  const typedWho = target.who;
+  const mentionedBot = typedWho
+    ? activeKwants.find((k) => typedWho.type === 'kwant' && k.name === typedWho.name)
+    : mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
   const asDropBot = (k: { id: string; name: string; avatar_sprite?: string }): DropBot => ({ id: k.id, name: k.name, avatar: k.avatar_sprite });
   const roomBots: DropBot[] = (teamMembers?.length ? teamMembers : activeKwants).map(asDropBot);
   // A team @mention shows that team's bots, like a room (#478 M4); never a made-up face for the team.
   const mentionedTeamName = mentioned.replace(/ team$/i, '');
-  const mentionedTeam =
-    mentioned && !mentionedBot
+  const mentionedTeam = typedWho
+    ? activeTeams.find((t) => typedWho.type === 'team' && t.name === typedWho.name)
+    : mentioned && !mentionedBot
       ? activeTeams.find((t) => t.name.toLowerCase() === mentioned.toLowerCase() || t.name.toLowerCase() === mentionedTeamName.toLowerCase())
       : undefined;
   const mentionedTeamBots: DropBot[] = (mentionedTeam?.member_kwants ?? [])

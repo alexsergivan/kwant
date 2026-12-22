@@ -78,8 +78,15 @@ const waysToType = (name: string) => [
   Array.from(name.normalize('NFC')).filter((c) => NAME_CHAR.test(c) && c !== '_' && c !== '-').join(''),
 ];
 
+/** Lower case for a-z only, how the server compares whole names. */
+const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+
 /** Whether `typed`, a name with accents, is the bot called `name` ("@José" and "@JOSÉ" are José, never Jos). */
-export const isBotTyped = (name: string, typed: string) => waysToType(name).some((w) => plainLetters(w) === plainLetters(typed));
+export const isBotTyped = (name: string, typed: string) =>
+  asciiLower(name) === asciiLower(typed) || waysToType(name).some((w) => plainLetters(w) === plainLetters(typed));
+
+/** Whether `typed`, a name with accents, is the team called `name`: its whole name, whatever the case and accents. */
+const isTeamTyped = (name: string, typed: string) => plainLetters(name) === plainLetters(typed);
 
 /** Whether `typed` says this bot or team: its handle or a team's name in any case, or with accents, its name. */
 export const isTyped = (typed: string, of: { type: 'kwant' | 'team'; name: string; handle?: string }) =>
@@ -87,7 +94,7 @@ export const isTyped = (typed: string, of: { type: 'kwant' | 'team'; name: strin
     ? (of.handle ?? of.name).toLowerCase() === typed.toLowerCase()
     : of.type === 'kwant'
       ? isBotTyped(of.name, typed)
-      : plainLetters(of.name) === plainLetters(typed);
+      : isTeamTyped(of.name, typed);
 
 /** Whether the list after "@" shows a bot or team for `query`; `more`: its title and what it is good at. */
 export function matchesTyped(query: string, of: { name: string; handle?: string }, more: string[] = []): boolean {
@@ -96,11 +103,30 @@ export function matchesTyped(query: string, of: { name: string; handle?: string 
   return [of.name, ...waysToType(of.name), ...more].some((w) => plainLetters(w).includes(q));
 }
 
-/** The name one of `teams` has when it is `typed`, as the server compares them: only a-z in any case. */
-export const teamTyped = (teams: string[], typed: string) => {
-  const low = (s: string) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
-  return teams.find((t) => low(t) === low(typed));
-};
+/** How far `name` is from what was `typed`: 0 written exactly so, 1 in another case, 2 only its letters are the same. */
+function distance(name: string, typed: string): number {
+  const [a, b] = [name, typed].map((s) => Array.from(s.normalize('NFC')).filter((c) => NAME_CHAR.test(c)).join(''));
+  return a === b ? 0 : a.toLowerCase() === b.toLowerCase() ? 1 : 2;
+}
+
+/** The nearest of `names` that `matches` says is `typed`, then the first. */
+const closest = (names: string[], typed: string, matches: (name: string, typed: string) => boolean) =>
+  names
+    .filter((n) => matches(n, typed))
+    .reduce<string | undefined>((best, n) => (best === undefined || distance(n, typed) < distance(best, typed) ? n : best), undefined);
+
+/**
+ * Which team or bot `typed`, a name with accents, says: the server's pick (`who` in src/server/routes.rs). A team goes
+ * first, unless a bot's name is nearer. `name` is its own name, so a team called like a bot's handle is not that bot.
+ */
+export function whoIsTyped(typed: string, teams: string[], bots: string[]): { type: 'kwant' | 'team'; name: string } | null {
+  const team = closest(teams, typed, isTeamTyped);
+  const bot = closest(bots, typed, isBotTyped);
+  if (team !== undefined && (bot === undefined || asciiLower(team) === asciiLower(typed) || distance(team, typed) <= distance(bot, typed))) {
+    return { type: 'team', name: team };
+  }
+  return bot === undefined ? null : { type: 'kwant', name: bot };
+}
 
 /**
  * Where `text` names one of `bots`, in order. `whole` finds an "@" with a bot's whole name (global), and `joined` a

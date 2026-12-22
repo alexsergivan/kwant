@@ -74,7 +74,7 @@ test('nothing you typed is lost around a coloured name', () => {
 // ------------------------------------------------------------------ the line under the message box
 
 const line = (text, bots, teams = []) => {
-  const a = m.answerTarget({ kind: 'space', text, names: [...bots.map(m.mentionHandle), ...teams], bots });
+  const a = m.answerTarget({ kind: 'space', text, names: [...bots.map(m.mentionHandle), ...teams], bots, teams });
   return a.kind === 'mention' ? a.label : null;
 };
 
@@ -104,6 +104,35 @@ test('the line under the box: a team typed exactly as it is called is named', ()
   assert.equal(line('@Équipe hi', ['Jos'], ['Équipe']), '@Équipe');
 });
 
+// The server's pick at #2681 (`who` in src/server/routes.rs): the nearest team, unless a bot's name is nearer.
+const BOTS = ['Ann', 'José'];
+const TEAMS = ['Équipe', 'Opera', 'Josè'];
+const TYPED_TEAMS = [
+  ['@Équipe', 'Équipe'],
+  ['@équipe', 'Équipe'],
+  ['@E\u0301quipe', 'Équipe'], // the accent as a character of its own
+  ['@Opéra', 'Opera'],
+  ['@JOSÈ', 'Josè'], // not the bot José, whose name is further from it
+];
+
+test('the line under the box: a team is named in any case and with either way to write an accent, as the server finds it', () => {
+  for (const [typed, team] of TYPED_TEAMS) {
+    assert.equal(line(`${typed} please look`, BOTS, TEAMS), `@${team}`, typed);
+    assert.deepEqual(inYourMessage(`${typed} please look`), [typed.slice(1)], `${typed} is coloured whole`);
+  }
+});
+
+test('the line under the box: the nearest name wins, then the team, then the first in the list', () => {
+  assert.equal(line('@JOSÉ hi', BOTS, TEAMS), '@Jose', 'the bot José is nearer than the team Josè');
+  assert.equal(line('@josê hi', BOTS, TEAMS), '@Josè', 'as near as the bot: the team');
+  assert.equal(line('@équipe hi', [], ['Equipe', 'Équipe']), '@Équipe');
+  assert.equal(line('@èquipe hi', [], ['Equipe', 'Équipe']), '@Equipe');
+  assert.equal(line('@Équipe hi', [], ['Équipe Ventes']), null, 'part of a name is nobody');
+  for (const bots of [['José Luis', 'José-Luis'], ['José-Luis', 'José Luis']]) {
+    assert.equal(m.answerTarget({ kind: 'space', text: '@José-Luis hi', names: [], bots }).who.name, 'José-Luis', bots.join());
+  }
+});
+
 // ------------------------------------------------------------------ the list after "@"
 
 const bot = (id, name) => ({ id, name, title: 'Helper', avatar_sprite: 'researcher' });
@@ -113,12 +142,13 @@ const until = async (ok, ms = 2000) => {
   return ok();
 };
 /** The real chat with these bots, and what its list shows once `text` is in the box (null: closed). */
-function chat(t, names) {
+function chat(t, names, teams = []) {
   localStorage.clear();
   const members = names.map((n, i) => bot(`k${i + 1}`, n));
   const props = new Proxy(
     {
-      title: '@helpers', subtitle: '', messages: [], pendingApprovals: [], isStreaming: false, kwants: members, teams: [],
+      title: '@helpers', subtitle: '', messages: [], pendingApprovals: [], isStreaming: false, kwants: members,
+      teams: teams.map((name, i) => ({ id: `t${i + 1}`, name, lead_kwant_id: 'k1', member_kwants: ['k1'] })),
       teamMembers: members, teamLeadId: 'k1', teamName: 'helpers', canRun: true,
       home: { kind: 'team', team: { name: 'helpers', purpose: 'Helps.', lead: names[0], members } },
     },
@@ -183,6 +213,41 @@ test('the Answers chip keeps its "@" when you type a name with accents after it'
   }
 });
 
+// ------------------------------------------------------------------ the line and the card for dragged-in files
+
+/** Who the real chat says will answer, and who its card gives a file dragged over it. */
+async function told(c, text) {
+  await c.type(text);
+  const drag = async (type, on) => {
+    const file = new dom.window.File(['x'], 'a.png', { type: 'image/png' });
+    const e = new dom.window.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'dataTransfer', { value: { types: ['Files'], files: [file], items: [{ kind: 'file', type: file.type, getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false, name: file.name }) }] } });
+    on.dispatchEvent(e);
+  };
+  const heading = () => c.host.querySelector('[data-drop-heading]')?.textContent;
+  await drag('dragenter', c.host.querySelector('[data-chat-header]'));
+  assert.ok(await until(() => !!heading()), 'the card shows');
+  const said = [c.host.querySelector('[data-answer-name]').textContent, heading()];
+  window.dispatchEvent(new dom.window.Event('dragend'));
+  assert.ok(await until(() => !heading()), 'the card goes');
+  return said;
+}
+
+test('in the chat, the line and the card for dragged-in files name the team the server picks', async (t) => {
+  const c = chat(t, BOTS, TEAMS);
+  for (const [typed, team] of TYPED_TEAMS) assert.deepEqual(await told(c, `${typed} please look`), [team, `Drop to share with the ${team} team`], typed);
+  assert.deepEqual(await told(c, '@José please look'), ['Jose', 'Drop to give José this file']);
+});
+
+test("in the chat, a team called like a bot's handle is not taken for that bot, nor the bot for the team", async (t) => {
+  // José's handle is "Jose", so the line says "Jose" for both. The card tells them apart.
+  const c = chat(t, BOTS, ['Jose']);
+  assert.deepEqual(await told(c, '@Josê please look'), ['Jose', 'Drop to share with the Jose team'], 'as near: the team');
+  assert.deepEqual(await told(c, '@José please look'), ['Jose', 'Drop to give José this file'], 'the bot is nearer');
+  // With a team Josè as well, the handle must not stand in for a team that is as near.
+  assert.equal(line('@josê hi', BOTS, ['Josè']), '@Josè');
+});
+
 // ------------------------------------------------------------------ who blinks, the working row, the Idea Jar
 
 test('sending @José wakes José and not Jos', () => {
@@ -211,7 +276,13 @@ test('the Idea Jar colours the whole name with accents', () => {
 
 test('text without accents reads exactly as before (3,000 random texts against the old rules)', () => {
   let seed = 20261222;
-  const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  // mulberry32: a simpler generator repeats its texts
+  const rnd = (n) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+  };
   const bits = ['@', '@', '@', 'Jos', 'jose', 'Quant', 'shop-helper', 'a_b', '7', ' ', ' ', '\n', '.', ',', '-', '_', '!', '(', '/', 'mr.absurdia', 'ann@acme.io', '@@', '日本', 'さん', '🙂', '×'];
   const bots = ['Quant', 'Jos', 'jose', 'a_b', 'shop-helper'];
   const old = /(@[a-zA-Z0-9_-]+)/g;
