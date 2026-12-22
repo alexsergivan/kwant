@@ -128,14 +128,14 @@ export const shownQuotes = (qs: PrepQuote[] | undefined): PrepQuote[] =>
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+const counted = (a: PrepCard['after_yes'] | undefined): string[] =>
+  a ? [a.calendar ? plural(a.calendar, 'calendar item', 'calendar items') : '', a.reminders ? plural(a.reminders, 'reminder', 'reminders') : '', a.pockets ? plural(a.pockets, 'note', 'notes') : ''].filter(Boolean) : [];
+const andList = (bits: string[]): string => (bits.length < 2 ? (bits[0] ?? '') : `${bits.slice(0, -1).join(', ')} and ${bits[bits.length - 1]}`);
+
 /** "After your yes: 6 calendar items and 3 reminders. Nothing is sent or bought." from after_yes counts (never computed anew). */
 export function afterYesText(a: PrepCard['after_yes'] | undefined): { what: string; safe: string } {
   const c = a ?? { calendar: 0, reminders: 0, pockets: 0, sends: 0, spends: 0 };
-  const bits: string[] = [];
-  if (c.calendar) bits.push(plural(c.calendar, 'calendar item', 'calendar items'));
-  if (c.reminders) bits.push(plural(c.reminders, 'reminder', 'reminders'));
-  if (c.pockets) bits.push(plural(c.pockets, 'note', 'notes'));
-  const what = bits.length === 0 ? 'nothing changes yet' : bits.length === 1 ? bits[0] : `${bits.slice(0, -1).join(', ')} and ${bits[bits.length - 1]}`;
+  const what = andList(counted(a)) || 'nothing changes yet';
   const safe =
     c.sends || c.spends
       ? `${[c.sends ? plural(c.sends, 'thing asks', 'things ask') : '', c.spends ? plural(c.spends, 'purchase asks', 'purchases ask') : ''].filter(Boolean).join(', ')} you first.`
@@ -143,12 +143,9 @@ export function afterYesText(a: PrepCard['after_yes'] | undefined): { what: stri
   return { what, safe };
 }
 
-/** Short lines after the yes ("6 calendar items, 3 reminders"). */
+/** Short lines after the yes ("6 calendar items and 3 reminders"). */
 export function acceptedCounts(a: PrepCard['after_yes'] | undefined): string {
-  const c = a ?? { calendar: 0, reminders: 0, pockets: 0, sends: 0, spends: 0 };
-  return [c.calendar && plural(c.calendar, 'calendar item', 'calendar items'), c.reminders && plural(c.reminders, 'reminder', 'reminders'), c.pockets && plural(c.pockets, 'note', 'notes')]
-    .filter(Boolean)
-    .join(', ');
+  return andList(counted(a));
 }
 
 /** What "Never" turns off, per kind (the Not now menu and the Why sheet). */
@@ -217,6 +214,26 @@ export interface CallOptions {
   keepalive?: boolean;
 }
 
+/**
+ * The server's card as the Prep card reads it: `changed` comes as words plus `changed_receipt_id`, a line's icon as
+ * `line_icon`, its plain words as `text`, and a chip with no space before it. A card already in our shape stays as it is.
+ */
+export function cardFrom(raw: object): PrepCard {
+  const c = raw as Omit<PrepCard, 'changed'> & { changed?: PrepCard['changed'] | string; changed_receipt_id?: string | null };
+  const changed = typeof c.changed === 'string' ? (c.changed.trim() ? { text: c.changed, receipt_id: c.changed_receipt_id ?? undefined } : null) : (c.changed ?? null);
+  const lines = (Array.isArray(c.lines) ? c.lines : []).map((line) => {
+    const l = line as PrepLine & { line_icon?: string; text?: string };
+    const spaced = (p: LinePart, i: number, all: LinePart[]): LinePart[] => {
+      const before = all[i - 1];
+      return p && typeof p === 'object' && 'pill' in p && i > 0 && !(typeof before === 'string' && /\s$/.test(before)) ? [' ', p] : [p];
+    };
+    // The plain words carry fact values too, so a line that leans on an unsourced fact gets no label from them.
+    const label = l.label ?? (lineBits(l) ? l.text || undefined : undefined);
+    return { ...l, icon: l.icon ?? l.line_icon, label, parts: Array.isArray(l.parts) ? l.parts.flatMap(spaced) : l.parts };
+  });
+  return { ...c, changed, lines };
+}
+
 async function call(method: string, url: string, body?: unknown, opts: CallOptions = {}): Promise<PrepCard | null> {
   // `body` undefined sends no body at all (POST /done takes none, spec §13.3).
   let res: Response;
@@ -234,7 +251,7 @@ async function call(method: string, url: string, body?: unknown, opts: CallOptio
     throw new LifeError(0, 'kwant didn’t answer. Nothing changed.');
   }
   const data = await res.json().catch(() => null);
-  if (res.ok) return data && typeof data === 'object' && 'moment_id' in data ? (data as PrepCard) : null;
+  if (res.ok) return data && typeof data === 'object' && 'moment_id' in data ? cardFrom(data) : null;
   const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
   if (res.status === 409) {
     const v = typeof d.current_version === 'number' ? d.current_version : null;
@@ -249,6 +266,8 @@ const idOk = (id: string) => {
 };
 
 export const lifeApi = {
+  /** The card as the server has it now. */
+  read: (id: string) => call('GET', `/api/life/moments/${idOk(id)}`),
   accept: (id: string, version: number, leftOut: string[], opts?: CallOptions) =>
     call('POST', `/api/life/moments/${idOk(id)}/accept`, { version, left_out: leftOut }, opts),
   change: (id: string, text: string) => call('POST', `/api/life/moments/${idOk(id)}/change`, { text }),
