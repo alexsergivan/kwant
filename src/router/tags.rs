@@ -335,6 +335,26 @@ pub fn handoff_mentions(text: &str, names: &[&str]) -> HandoffMentions {
     out
 }
 
+/// The `@Name`s in the person's own message that nobody here has (`known` says who does), as
+/// written, once each, to tell them. Read like a reply's ([`handoff_mentions`]): not inside code, not
+/// `@you` or `@everyone`. A name right before `/` and a letter or digit is a package (`@types/node`).
+pub fn unknown_names(text: &str, known: impl Fn(&str) -> bool) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut rest = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '@' {
+            let name: String = chars[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || "_-".contains(**c)).collect();
+            let end = i + 1 + name.len();
+            let package = chars.get(end) == Some(&'/') && chars.get(end + 1).is_some_and(|c| c.is_alphanumeric());
+            if package && !name.is_empty() && !known(&name) {
+                continue;
+            }
+        }
+        rest.push(c);
+    }
+    handoff_mentions(&rest, &[]).unknown.into_iter().filter(|n| !known(n)).collect()
+}
+
 /// Words right before an @mention that make it a credit ("as @Writer found", "thanks to @SEO").
 const CREDIT_BEFORE: [&str; 8] = ["as", "per", "by", "from", "via", "thanks", "credit", "kudos"];
 /// Past-tense words right after an @mention that report what the teammate did ("@SEO found …").
@@ -544,6 +564,27 @@ mod tests {
         assert_eq!(mentions[0].name(), "lead-architect");
         assert!(mentions[1].is_team());
         assert_eq!(mentions[1].name(), "qa-team");
+    }
+
+    /// unknown-at-name-still-sends: which names of the person's message are said to be nobody's.
+    #[test]
+    fn unknown_names_are_said_but_packages_code_and_real_names_are_not() {
+        let known = |n: &str| ["growth", "security", "core-team"].iter().any(|k| k.eq_ignore_ascii_case(n));
+        let said = |text: &str| unknown_names(text, known);
+        assert_eq!(said("ask @nobody please, @Nobody"), ["nobody"]);
+        assert_eq!(said("see @media (max-width: 9px)"), ["media"]);
+        assert_eq!(said("@no-team and @nobody"), ["no-team", "nobody"]);
+        assert_eq!(said("@nobody/@Growth"), ["nobody"], "a slash before another @ joins two names");
+        assert_eq!(said("@types/node for @types"), ["types"], "named once as a person too");
+        for quiet in [
+            "npm i @types/node @angular-devkit/core@17.1",
+            "@Growth/@Security, @core-team and @growth/notes",
+            "`ask @nobody` and ```\n@media print {}\n```",
+            "hi @everyone, @all, @here and @you",
+            "mail ann@example.com, see @acme.io",
+        ] {
+            assert_eq!(said(quiet), Vec::<String>::new(), "{quiet}");
+        }
     }
 
     #[test]

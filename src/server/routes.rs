@@ -1238,6 +1238,7 @@ fn execute_single_turn(
     routing: Option<serde_json::Value>,
     held: Option<String>,
     source: super::bot_status::TurnSource,
+    mut nobody: Vec<(String, String)>,
 ) {
     let scope = TurnScope {
         channel_id: payload.channel_id.clone(),
@@ -1302,6 +1303,10 @@ fn execute_single_turn(
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
         let answered = reply.is_some();
         if let Some(reply) = reply {
+            // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
+            let repeated = crate::router::handoff_mentions(&reply, &[]).unknown;
+            nobody.retain(|(name, _)| !repeated.iter().any(|r| r.eq_ignore_ascii_case(name)));
+            report_skipped(&scope, nobody).await;
             let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
             if let Some(gate) = gate {
                 gate.handed(handed);
@@ -5385,7 +5390,7 @@ async fn send_chat_routed(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Parse @mentions from prompt with team/kwant lookup
-    let mentions = parse_mentions_with_lookup(&payload.prompt, |tag| {
+    let who = |tag: &str| {
         if all_teams.iter().any(|t| t.name.eq_ignore_ascii_case(tag)) {
             Some(true)
         } else if all_kwants.iter().any(|k| answers_to(&k.name, tag)) {
@@ -5393,7 +5398,16 @@ async fn send_chat_routed(
         } else {
             None
         }
-    });
+    };
+    let mut mentions = parse_mentions_with_lookup(&payload.prompt, who);
+    // An @name nobody here has (`npm i @types/node`, "ask @nobody") is plain text: somebody answers
+    mentions.retain(|m| who(m.name()).is_some());
+    // In a channel or team chat the answer has a line under it that says so. Telegram tells the person there
+    let nobody = if payload.channel_id.is_some() && payload.source.as_deref() != Some("telegram") {
+        unknown_mentions(crate::router::unknown_names(&payload.prompt, |n| who(n).is_some()), &payload.prompt, "")
+    } else {
+        Vec::new()
+    };
 
     let kwant_mention = mentions.iter().find_map(|m| {
         if let TagMention::Kwant(name) = m {
@@ -5766,6 +5780,7 @@ async fn send_chat_routed(
                     Some(routing),
                     held.as_ref().map(|_| saved_user_msg.id.clone()),
                     super::bot_status::TurnSource::sender(from_person),
+                    nobody,
                 );
 
                 let mut reply = json!({
@@ -5829,6 +5844,7 @@ async fn send_chat_routed(
                 tokio::spawn(async move {
                     let _job = job;
                     run_discussion(&scope, &team_clone, planned, &prompt, super::bot_status::TurnSource::sender(from_person)).await;
+                    report_skipped(&scope, nobody).await;
                 });
 
                 Ok(Json(json!({
@@ -6023,6 +6039,7 @@ async fn send_chat_routed(
             routing,
             held.as_ref().map(|_| saved_user_msg.id.clone()),
             super::bot_status::TurnSource::sender(from_person),
+            nobody,
         );
 
         let mut reply = json!({
