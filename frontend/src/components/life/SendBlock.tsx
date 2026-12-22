@@ -37,6 +37,10 @@ export interface SendBlockProps {
   onEdit?: (send: SendView) => void;
   /** Opens the Google sign-in. There is no Reconnect button without it. */
   onReconnect?: () => void;
+  /** Today's one live region. When set, the block says everything there and has none of its own. */
+  onAnnounce?: (text: string) => void;
+  /** A tap is being answered, a send is under way, or the card just said something the person should get to read. */
+  onBusy?: (busy: boolean) => void;
   armMs?: number;
   pollMs?: number;
 }
@@ -153,7 +157,7 @@ const noRepeat = (e: React.KeyboardEvent) => {
   if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
 };
 
-export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines, alsoYes, others = false, notNow, actions, keepFocus, onCard, onEdit, onReconnect, armMs = ARM_MS, pollMs = 1000 }) => {
+export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines, alsoYes, others = false, notNow, actions, keepFocus, onCard, onEdit, onReconnect, onAnnounce, onBusy, armMs = ARM_MS, pollMs = 1000 }) => {
   const [id, setId] = useState(sendId);
   const [view, setView] = useState<SendView | null>(null);
   const [load, setLoad] = useState<'loading' | 'ok' | 'failed'>('loading');
@@ -164,7 +168,8 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
   const [lost, setLost] = useState(false);
   /** Looks again a few times after a Send tap that got no answer: the server may have taken it all the same. */
   const [recheck, setRecheck] = useState(0);
-  const [live, setLive] = useState('');
+  const [live, setOwnLive] = useState('');
+  const setLive = onAnnounce ?? setOwnLive;
   const [now, setNow] = useState(() => Date.now());
   const skew = useRef(0);
   const seq = useRef(0);
@@ -343,6 +348,12 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       window.clearTimeout(t);
     };
   }, [waiting, pausing, busy, recheck, until, id, pollMs, read]);
+
+  const underWay = !!busy || waiting || (!!note && !!view && state !== 'sent');
+  useEffect(() => {
+    onBusy?.(underWay);
+    return () => onBusy?.(false);
+  }, [underWay, onBusy]);
 
   // The tap was taken, even when its answer got lost: from here on the card's yes is given.
   useEffect(() => {
@@ -544,9 +555,11 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       {head(pill)}
       {withLines ? lines : null}
       {body}
-      <p className="sr-only" role="status" data-send-live>
-        {live}
-      </p>
+      {onAnnounce ? null : (
+        <p className="sr-only" role="status" data-send-live>
+          {live}
+        </p>
+      )}
     </div>
   );
   // Undo worked: that is news, not a warning.
@@ -607,9 +620,10 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
         <Content view={view} />
         {noteLine}
         {lost ? <Warn icon={<TriangleAlert size={16} aria-hidden="true" />} head={SAY.lost} data="lost" action="Try again" onAction={() => void read(id, true)} /> : null}
-        <div className="mt-4 flex items-center gap-3 rounded-[var(--kw-r-md)] bg-sunken px-3.5 py-2.5">
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-3 rounded-[var(--kw-r-md)] bg-sunken px-3.5 py-2.5">
           <Ring secs={secs} left={canUndo ? until - now : 0} />
-          <div className="min-w-0 flex-1">
+          {/* In rem, so with large text Undo moves under the words instead of squeezing them. */}
+          <div className="min-w-0 flex-1 basis-[4.5rem]">
             <p className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">{sendingText(view)}</p>
             <p className="text-meta tabular-nums text-muted" data-send-countdown>
               {canUndo ? `Goes out in ${secs} s` : 'Going out now'}

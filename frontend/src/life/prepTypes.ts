@@ -1,10 +1,11 @@
 // kwant Life, F2 (Prep card): the PrepCard shape from spec.md §5.1, plus the few display fields the card needs
-// that §5.1 leaves as "...". Pixel's life/types.ts (F1) re-exports these, so Today and the card share one shape.
+// that §5.1 leaves as "...". life/types.ts (F1) re-exports these, so Today and the card share one shape. `cardFrom`
+// (prepCard.ts) reads the server's card into it.
 
 export type LifeKind = 'trip' | 'birthday_mine' | 'birthday_theirs' | 'appointment' | 'renewal' | 'return_by' | 'parked';
 
-/** spec §1.3 states, as the card sees them. `never` = "Never for this kind". */
-export type PrepState = 'noticed' | 'preparing' | 'ready' | 'accepted' | 'doing' | 'done' | 'snoozed' | 'never';
+/** spec §1.3 states, as the card sees them. `never` = "Never for this kind"; `gone` = it isn't coming up anymore. */
+export type PrepState = 'noticed' | 'preparing' | 'ready' | 'accepted' | 'doing' | 'done' | 'snoozed' | 'never' | 'gone';
 
 /** One fact on a line. A fact without `signal_id` has no source and is never drawn (plan §9, spec S9). */
 export interface PrepFact {

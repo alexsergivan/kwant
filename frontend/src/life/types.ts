@@ -1,131 +1,19 @@
 // kwant Life (L1 F1): the Today API's read shape, from autonomy/kwant-life/spec.md §5.1, with §13.2 (parking can be
-// missing) and §13.3 (7 kinds). Pixel owns this file; Iris's Prep card (F2) imports PrepCard from here.
+// missing) and §13.3 (7 kinds). The Prep card's own shape is in prepTypes.ts.
 // Fields marked "F1 addition" are not in §5.1 yet: they are what the Today mockups show (design.md 01-03) and are all
 // optional, so S9 can add them later without breaking anything. Vega has the list (see the F1 PR).
 
+import type { LifeKind, PrepCard, PrepState } from './prepTypes';
+
+// Today and the Prep card share one shape: the card's own (prepTypes.ts). `todayFrom` (today.ts) reads the server's
+// cards into it once, as they arrive.
+export type { LinePart, PrepCard, PrepFact, PrepLine, PrepQuote, PrepReceipt, StepState } from './prepTypes';
+
 /** The 7 Moment kinds (spec §13.3): the 3 examples in L1a, then renewal, return_by and parked in L1b. */
-export type MomentKind = 'trip' | 'birthday_mine' | 'birthday_theirs' | 'appointment' | 'renewal' | 'return_by' | 'parked';
+export type MomentKind = LifeKind;
 
-/** A step's mode in a playbook (spec §3): kwant does it alone, or it waits for the person's yes. */
-export type StepMode = 'auto' | 'ask';
-
-/** One fact on a card. A fact without a `signal_id` is never shown (spec §11 F2, plan §9). */
-export interface PrepFact {
-  key: string;
-  value: string;
-  /** Optional on purpose: the card must drop a fact that arrives without one (F2 test), so the type can't promise it. */
-  signal_id?: string | null;
-  uncertain: boolean;
-}
-
-/** A rendered block on a line (smart-result block renderers). Kept loose until F2/S7 settle the kinds. */
-export interface PrepBlock {
-  kind: string;
-  [k: string]: unknown;
-}
-
-/** One line of a Prep card: a playbook step and what it found. */
-export interface PrepLine {
-  step: string;
-  /** life_steps.state (spec §4 CHECK). left_out = the person tapped it away in Change. */
-  state: StepState;
-  block?: PrepBlock | null;
-  facts: PrepFact[];
-  /** A draft the person sends themselves (out-of-office, running late). */
-  draft: boolean;
-  mode: StepMode;
-  /** F1 addition: the line's words as the card shows them, until F2 renders blocks ("Leave home 05:05. I'll nudge you at 04:45"). */
-  text?: string;
-  /** F2 addition: how the line reads; without it the card shows `text`, then the facts' values. */
-  parts?: LinePart[];
-  /** F2 addition: a pixel-kit icon name; unknown names fall back to a dot. Never an emoji. */
-  line_icon?: string;
-  /** F2 addition: muted second line ("from OpenStreetMap"). */
-  note?: string;
-}
-
-/** life_steps.state values (spec §4). */
-export type StepState = 'pending' | 'running' | 'ready' | 'failed' | 'left_out' | 'doing' | 'done' | 'undone';
-
-/** F2 addition: one piece of a line. A string is kwant's words; `fact` draws that fact's value by key. */
-export type LinePart =
-  | string
-  | { fact: string; strong?: boolean }
-  | { ok: string }
-  | { pill: string; tone?: 'draft' | 'ask' | 'auto' | 'need' | 'work' | 'later' | 'ready' }
-  | { link: string; href: string };
-
-/** F2 addition: a quote shown in the Why sheet or an uncertain picker. */
-export interface PrepQuote {
-  text: string;
-  /** Words inside `text` to highlight (the unsure date). */
-  mark?: string;
-  source: string;
-  signal_id?: string | null;
-}
-
-/** F2 addition: a receipt on a doing/done card (life_receipts, spec §4). */
-export interface PrepReceipt {
-  receipt_id: string;
-  summary: string;
-  undo: 'undoable' | 'not_undoable' | 'undone';
-  action?: { label: 'Open' | 'See' | 'Share' | 'Copy'; href?: string; text?: string };
-}
-
-/** Where a card came from; the source chip opens the Why sheet with the quote. */
-export interface PrepWhy {
-  source: string;
-  quote: string;
-  rule: string;
-  /** F2 addition: extra quotes and "It read these 2 emails only." lines for the Why sheet. */
-  quotes?: PrepQuote[];
-  notes?: string[];
-}
-
-/** What happens after Looks good. sends and spends are always 0 in v1 (nothing is sent or bought). */
-export interface AfterYes {
-  calendar: number;
-  reminders: number;
-  pockets: number;
-  sends: number;
-  spends: number;
-}
-
-/** A Prep card (spec §5.1). Iris renders it (F2); Today only lists it. */
-export interface PrepCard {
-  moment_id: string;
-  version: number;
-  kind: MomentKind;
-  icon: string;
-  title: string;
-  why: PrepWhy;
-  lines: PrepLine[];
-  uncertain: { key: string; options: string[]; /** F2 additions */ question?: string; quotes?: PrepQuote[]; held?: string }[];
-  /** What changed since the person last saw it (rain moved leave-by), or null. */
-  changed: string | null;
-  after_yes: AfterYes;
-  /** ISO time; Ready for you is ordered by it, earliest first. */
-  act_by: string;
-  /** F1 addition: the card's state, so a preparing or snoozed card can share the list. Default 'ready'. */
-  state?: MomentState;
-  /** F2 addition: receipt to Undo the change in `changed` (spec §5.2 receipts/:id/undo). */
-  changed_receipt_id?: string | null;
-  /** F2 additions, all optional; the card hides what is missing. */
-  summary?: string;
-  progress?: { done: number; total: number };
-  eta?: string;
-  snooze_until?: string;
-  needs?: { primary: string; secondary?: string };
-  receipts?: PrepReceipt[];
-  done_at?: string;
-  /** True only when every step's check passed; earns the card's one holo sticker. */
-  checked?: boolean;
-  /** Bot that prepared it, for ModernAvatar. */
-  helper?: { name: string; role?: string; kwant_id?: string };
-}
-
-/** The Moment state machine (spec §1.3), as the client sees it. */
-export type MomentState = 'noticed' | 'preparing' | 'ready' | 'accepted' | 'doing' | 'done' | 'snoozed' | 'never' | 'gone' | 'needs_you';
+/** The Moment state machine (spec §1.3), as the server names it: `needs_you` is a ready card with a step that failed. */
+export type MomentState = PrepState | 'needs_you';
 
 /** Google and Apple Maps links. Go always hands off to Maps, which has the live traffic (spec §12.2). */
 export interface MapsLinks {
@@ -206,7 +94,10 @@ export interface LifeToday {
     first_time?: boolean;
   };
   live: LiveItem[];
+  /** The cards that wait for the person. */
   ready: PrepCard[];
+  /** Said yes to, and the email or invite hasn't gone out yet: Undo is running, it failed, or it was undone. */
+  sending?: PrepCard[];
   coming: ComingItem[];
   done_quietly: DoneQuietly[];
   budget: { used: number; max: number };

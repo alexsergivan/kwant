@@ -2,7 +2,9 @@
 // Copy is design.md "Copy" and spec §12.2/§13.2: no live-traffic claims ("about 18 min by car"; Go hands off to Maps),
 // and nothing says Life sends, pays or books by itself.
 
-import type { ComingItem, LifeToday, LiveItem, LiveParking, PrepCard } from './types';
+import { cardFrom } from './prepCard';
+import { showsSend } from './sendCard';
+import type { ComingItem, LifeToday, LifeTodayResponse, LiveItem, LiveParking, PrepCard } from './types';
 
 /** The parts of a moment in the person's zone. Falls back to the device zone when `tz` isn't a real zone. */
 function zoned(iso: string, tz: string): { y: number; mo: number; d: number; h: number; mi: number } | null {
@@ -46,6 +48,12 @@ export function readyLine(n: number): { bold: string; rest: string } {
   return { bold: n === 1 ? '1 thing is ready' : `${n} things are ready`, rest: ' for you' };
 }
 
+/** The server's answer with every card in the Prep card's shape (prepTypes.ts), read once as it arrives. */
+export function todayFrom(raw: LifeTodayResponse): LifeTodayResponse {
+  if (raw.on === false) return raw;
+  return { ...raw, ready: (raw.ready ?? []).map(cardFrom), sending: (raw.sending ?? []).map(cardFrom) };
+}
+
 /** Which Today layout: a new person (02), nothing waiting (03), or the full list (01). */
 export function todayMode(t: LifeToday): 'empty' | 'caught_up' | 'full' {
   if (t.hello.first_time && !t.ready.length && !t.coming.length && !t.live.length) return 'empty';
@@ -53,12 +61,34 @@ export function todayMode(t: LifeToday): 'empty' | 'caught_up' | 'full' {
   return 'full';
 }
 
+/** The card waits for the person: this is what "3 things are ready" counts. */
+export const waits = (c: PrepCard): boolean => c.state === 'ready' || c.state === 'preparing' || c.state === 'noticed';
+
+/** The card has a place on Today: it waits, or its email or invite hasn't gone out yet. */
+export const onToday = (c: PrepCard): boolean => waits(c) || ((c.state === 'accepted' || c.state === 'doing') && showsSend(c));
+
+const byActBy = (a: PrepCard, b: PrepCard) => Date.parse(a.act_by) - Date.parse(b.act_by);
+
 /** Ready for you, earliest act_by first (spec §5.1). Snoozed and done cards never show here. */
-export function readyCards(t: LifeToday): PrepCard[] {
-  return t.ready
-    .filter((c) => !c.state || c.state === 'ready' || c.state === 'preparing' || c.state === 'needs_you' || c.state === 'noticed')
-    .slice()
-    .sort((a, b) => Date.parse(a.act_by) - Date.parse(b.act_by));
+export const readyCards = (t: LifeToday): PrepCard[] => t.ready.filter(waits).sort(byActBy);
+
+/** Every card Today draws: the ones that wait, and the ones whose send is still under way. */
+export const todayCards = (t: LifeToday): PrepCard[] => [...readyCards(t), ...(t.sending ?? []).filter(onToday)].sort(byActBy);
+
+/**
+ * The list after new data. A card the person is in the middle of (`busy`) stays, even when the server doesn't list it
+ * anymore, and while there is one nothing on screen moves: new cards go to the end. An answer that is older than the
+ * card on screen doesn't take it back.
+ */
+export function mergeCards(before: PrepCard[], fresh: PrepCard[], busy: ReadonlySet<string>): PrepCard[] {
+  if (!before.some((c) => busy.has(c.moment_id))) return fresh;
+  const now = new Map(fresh.map((c) => [c.moment_id, c]));
+  const kept = before.filter((c) => now.has(c.moment_id) || busy.has(c.moment_id)).map((c) => {
+    const f = now.get(c.moment_id);
+    return f && f.version >= c.version ? f : c;
+  });
+  const had = new Set(kept.map((c) => c.moment_id));
+  return [...kept, ...fresh.filter((c) => !had.has(c.moment_id))];
 }
 
 /** Minutes from now to the "HH:MM" leave-by in the person's zone; 0 once it has passed. */

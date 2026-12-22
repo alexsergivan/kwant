@@ -93,6 +93,9 @@ jobs:
           # G1o: the send block on the Prep card on fixtures: every address in full, one tap on Send, the 10 s countdown
           # with Undo (and a reload inside it), sent, the daily limit, no route, failed, unknown, expired.
           node e2e/life-send-card.mjs "$RUNNER_TEMP/guest-shots/life-send-card"
+          # The real Prep card on Today on fixtures: Send and Undo by keyboard, two cards at once with new data coming in,
+          # "Not sure" with one, two and four questions, Reconnect and back; 390, 1280, 320 px and 200% text.
+          node e2e/life-today-card.mjs "$RUNNER_TEMP/guest-shots/life-today-card"
       - name: Guest page shots
         if: always()
         uses: actions/upload-artifact@v7

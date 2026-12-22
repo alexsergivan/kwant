@@ -48,7 +48,7 @@ import { ModernAvatar } from '../ModernAvatar';
 import { Sticker } from '../Sticker';
 import { usePhoneLayout } from '../../usePhoneLayout';
 import { useAfterRender } from '../../focusAfterRender';
-import { KIND_DONE, KIND_HELPER, KIND_TONE, KIND_WORD, LifeError, acceptedCounts, afterYesText, asksArrival, cancelPage, lifeApi, lineBits, lineText, shownLines, shownQuotes, walkUrl, type LineBit } from '../../life/prepCard';
+import { KIND_DONE, KIND_HELPER, KIND_TONE, KIND_WORD, LifeError, acceptedCounts, afterYesText, asksArrival, cancelPage, lifeApi, lineBits, lineText, openQuestions, questionText, shownLines, shownQuotes, walkUrl, type LineBit } from '../../life/prepCard';
 import type { NotNowUntil, PrepCard as Card, PrepLine, PrepReceipt } from '../../life/prepTypes';
 import { sendIdOf, showsSend, type SendView } from '../../life/sendCard';
 import { SendBlock } from './SendBlock';
@@ -136,6 +136,8 @@ export interface PrepCardProps {
   onPrepareNow?: (card: Card) => void;
   /** 409: the card changed elsewhere; Today should reload it. */
   onStale?: (card: Card, currentVersion: number | null) => void;
+  /** The person is in the middle of this card (typing, choosing, Undo still running, a send under way), or no longer. */
+  onBusy?: (busy: boolean) => void;
   /** Undo window, ms (tests shorten it). */
   undoMs?: number;
   /** G1o part 2: opens the edit form on the draft to send. No Edit button without it. */
@@ -179,10 +181,10 @@ const OneChip: React.FC<{ label: string; aria: string; onOpen: () => void }> = (
     aria-haspopup="dialog"
     aria-label={aria}
     data-compact
-    className="kw-focus relative mt-1 inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-sunken px-2 text-meta text-ink2 hover:text-ink before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] md:before:hidden"
+    className="kw-focus relative mt-1 inline-flex min-h-6 max-w-full items-center gap-1 rounded-xl bg-sunken px-2 text-left text-meta text-ink2 hover:text-ink before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] md:before:hidden"
   >
     <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
-    <span className="min-w-0 truncate">{label}</span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
   </button>
 );
 
@@ -377,10 +379,13 @@ const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: stri
   );
 };
 
+/** What the card asks in words right now: a question, what's missing, or nothing. Typed words belong to one of these. */
+const askOf = (card: Card): string => openQuestions(card)[0]?.key ?? (card.needs ? 'needs' : '');
+
 /** Looks good and Not now are held for the Undo time, folded, before anything is sent (there is no un-accept or un-snooze route). */
 type Hold = { kind: 'accept'; out: string[]; at: number } | { kind: 'not_now'; until: NotNowUntil; at: number };
 
-export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, undoMs = UNDO_MS, onEdit, onReconnect, sendArmMs, sendPollMs }) => {
+export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, onBusy, undoMs = UNDO_MS, onEdit, onReconnect, sendArmMs, sendPollMs }) => {
   const phone = usePhoneLayout();
   const [card, setCard] = useState<Card>(given);
   const [busy, setBusy] = useState(false);
@@ -393,6 +398,10 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   const [sheet, setSheet] = useState<null | 'why' | 'steps'>(null);
   const [hold, setHold] = useState<Hold | null>(null);
   const [sending, setSending] = useState(false);
+  /** The send block has a tap or a send under way. */
+  const [sendBusy, setSendBusy] = useState(false);
+  /** How many of the card's questions were answered here, for "2 of 4". */
+  const [answered, setAnswered] = useState(0);
   /** F5: the person's Done went through (Cancelled it, Returned it, Found my car). */
   const [finished, setFinished] = useState(false);
   const doneSent = useRef(false);
@@ -404,10 +413,24 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   const undoRef = useRef<HTMLButtonElement>(null);
   const afterRender = useAfterRender();
 
-  useEffect(() => {
-    setCard(given);
+  // Today read the card again. Words and ticks stay, unless they were for a question this card doesn't ask anymore.
+  const asked = useRef(askOf(given));
+  const put = useCallback((next: Card) => {
+    setCard(next);
+    const ask = askOf(next);
+    if (ask === asked.current) return;
+    asked.current = ask;
     setMode('view');
-  }, [given]);
+    setWords('');
+  }, []);
+  useEffect(() => put(given), [given, put]);
+
+  const busyNow = !!hold || sending || sendBusy || mode === 'change' || !!words || !!day || !!sheet;
+  useEffect(() => {
+    if (!busyNow) return;
+    onBusy?.(true);
+    return () => onBusy?.(false);
+  }, [busyNow, onBusy]);
 
   const announce = useCallback((t: string) => (onAnnounce ? onAnnounce(t) : setSay(t)), [onAnnounce]);
   /** Focus the card itself when focus would otherwise drop to the page (it was inside the card or on body). */
@@ -439,7 +462,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
       try {
         const next = await fn();
         if (next) {
-          setCard(next);
+          put(next);
           onChange?.(next);
         }
         after?.(next);
@@ -449,7 +472,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
         setBusy(false);
       }
     },
-    [fail, onChange],
+    [fail, onChange, put],
   );
 
   const secs = Math.round(undoMs / 1000);
@@ -489,7 +512,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
       req
         .then((next) => {
           if (next) {
-            setCard(next);
+            put(next);
             onChange?.(next);
           } else if (h.kind === 'accept') setCard({ ...card, state: 'accepted' });
           // A Not now with no card in the answer keeps its folded row: the card is gone either way.
@@ -505,7 +528,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
           keepFocus();
         });
     },
-    [card, fail, keepFocus, onChange, onGone],
+    [card, fail, keepFocus, onChange, onGone, put],
   );
   useEffect(() => {
     if (!hold || sending) return;
@@ -602,9 +625,10 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
 
   // A folded row: accepted, snoozed, never, or a Not now still inside its Undo time.
   const folded = (icon: Icon, tone: string, title: string, sub: string, action: React.ReactNode, data: string) => (
-    <article ref={artRef} tabIndex={-1} className={`${shell(data)} flex items-center gap-3 px-4 py-3`} aria-labelledby={titleId} data-life-card={card.moment_id} data-life-state={data}>
+    <article ref={artRef} tabIndex={-1} className={`${shell(data)} flex flex-wrap items-center justify-end gap-3 px-4 py-3`} aria-labelledby={titleId} data-life-card={card.moment_id} data-life-state={data}>
       <Tile card={card} icon={icon} tone={tone} />
-      <div className="min-w-0 flex-1">
+      {/* In rem, so with large text Undo moves under the words instead of squeezing them to a letter a line. */}
+      <div className="min-w-0 flex-1 basis-[4.5rem]">
         <h3 id={titleId} className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
           {title}
         </h3>
@@ -634,7 +658,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   // F5: after the person's Done the card leaves Today; until Today drops it, one calm row.
   if (L1B.has(card.kind) && (finished || card.state === 'done')) return folded(Check, 'ok', KIND_DONE[card.kind] ?? 'Done', 'It’s off your list', null, 'done');
 
-  if (card.state === 'snoozed' || card.state === 'never') {
+  if (card.state === 'snoozed' || card.state === 'never' || card.state === 'gone') {
     const never = card.state === 'never';
     return folded(never ? BellOff : MoonStar, 'accent', card.title, card.sub ?? '', null, card.state);
   }
@@ -734,9 +758,11 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
         actions={actions}
         keepFocus={keepFocus}
         onCard={(next) => {
-          setCard(next);
+          put(next);
           onChange?.(next);
         }}
+        onAnnounce={onAnnounce}
+        onBusy={setSendBusy}
         onEdit={onEdit}
         onReconnect={onReconnect}
         armMs={sendArmMs}
@@ -985,9 +1011,25 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   }
 
   // ready: the unsure question, needs you, change mode or the plain ready card.
-  const unsure = (card.uncertain ?? []).find((u) => Array.isArray(u.options) && u.options.length);
+  const open = openQuestions(card);
+  const unsure = open[0];
   if (unsure) {
     const quotes = shownQuotes(unsure.quotes);
+    const question = questionText(unsure);
+    const one = unsure.options.length === 1;
+    const all = answered + open.length;
+    const answer = (value: string, inWords = false) =>
+      void run(
+        () => lifeApi.fact(card.moment_id, unsure.key, value),
+        (next) => {
+          setAnswered(next && openQuestions(next).length ? answered + 1 : 0);
+          setWords('');
+          setMode('view');
+          if (inWords) announce('Got it. I’ll show you before anything happens.');
+          // The next question's first answer, or the card once every question is answered.
+          keepFocus(() => artRef.current?.querySelector<HTMLElement>('[data-answers] button'));
+        },
+      );
     return article(
       'uncertain',
       <>
@@ -1005,17 +1047,44 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
             {unsure.held}
           </p>
         )}
+        <div className="mt-4 flex items-baseline justify-between gap-3">
+          <p id={`${titleId}-q`} className="min-w-0 text-ui font-semibold text-ink [overflow-wrap:anywhere]" data-question>
+            {question}
+          </p>
+          {all > 1 && (
+            <span className="shrink-0 text-meta tabular-nums text-muted" data-question-count>
+              {answered + 1} of {all}
+            </span>
+          )}
+        </div>
         {mode === 'change' ? (
-          tellField()
+          tellField({
+            hint: 'What’s the right one?',
+            max: 200,
+            onSend: (t) => answer(t, true),
+            onCancel: () => {
+              setWords('');
+              setMode('view');
+              keepFocus(() => artRef.current?.querySelector<HTMLElement>('[data-answers] button:last-of-type'));
+            },
+          })
         ) : (
-          <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label={unsure.question ?? card.title}>
+          <div className="mt-2 flex flex-wrap gap-2" role="group" aria-labelledby={`${titleId}-q`} data-answers>
             {unsure.options.map((o) => (
-              <button key={o} type="button" className="kw-button kw-button-quiet kw-button-edge" disabled={busy} onClick={() => run(() => lifeApi.fact(card.moment_id, unsure.key, o))}>
-                {o}
+              <button key={o} type="button" className="kw-button kw-button-quiet kw-button-edge max-w-full" disabled={busy} onClick={() => answer(o)}>
+                {one ? `Yes, ${o}` : o}
               </button>
             ))}
-            <button type="button" className="kw-button kw-button-quiet" disabled={busy} onClick={() => setMode('change')}>
-              Neither
+            <button
+              type="button"
+              className="kw-button kw-button-quiet"
+              disabled={busy}
+              onClick={() => {
+                setMode('change');
+                afterRender(() => wordsRef.current?.focus());
+              }}
+            >
+              {one ? 'No' : 'Neither'}
             </button>
           </div>
         )}
@@ -1023,10 +1092,12 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     );
   }
 
-  function tellField() {
+  /** The words field. `ask`: the words answer the question above it, so they go in as that fact's value. */
+  function tellField(ask?: { hint: string; max: number; onSend: (words: string) => void; onCancel: () => void }) {
     const send = () => {
       const t = words.trim();
       if (!t) return;
+      if (ask) return ask.onSend(t);
       void run(
         () => lifeApi.change(card.moment_id, t),
         () => {
@@ -1049,17 +1120,23 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
           <input
             ref={wordsRef}
             value={words}
-            maxLength={2000}
+            maxLength={ask?.max ?? 2000}
             onChange={(e) => setWords(e.target.value)}
-            aria-label="Say it in words"
-            placeholder={card.kind === 'trip' ? 'Also book a table for Friday night' : 'Say what to change'}
+            aria-label={ask?.hint ?? 'Say it in words'}
+            placeholder={ask ? ask.hint : card.kind === 'trip' ? 'Also book a table for Friday night' : 'Say what to change'}
             className="h-11 min-w-0 flex-1 bg-transparent text-ui text-ink placeholder:text-muted focus:outline-none"
           />
-          <button type="submit" aria-label="Send" disabled={busy || !words.trim()} className="kw-focus grid h-9 w-9 shrink-0 place-items-center rounded-full text-ink2 hover:bg-raised disabled:opacity-50">
+          <button type="submit" aria-label="Send" disabled={busy || !words.trim()} className="kw-focus grid h-11 w-11 shrink-0 place-items-center rounded-full md:h-9 md:w-9 text-ink2 hover:bg-raised disabled:opacity-50">
             <ArrowUp size={16} aria-hidden="true" />
           </button>
         </form>
-        <p className="mt-1.5 text-meta text-muted">Say it in words. I’ll add it as a line and show you before anything happens.</p>
+        {ask ? (
+          <button type="button" className="kw-button kw-button-quiet mt-2" disabled={busy} onClick={ask.onCancel}>
+            Cancel
+          </button>
+        ) : (
+          <p className="mt-1.5 text-meta text-muted">Say it in words. I’ll add it as a line and show you before anything happens.</p>
+        )}
       </div>
     );
   }
