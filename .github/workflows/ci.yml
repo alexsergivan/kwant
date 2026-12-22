@@ -90,6 +90,9 @@ jobs:
           # G1k: step 6 "What I found" (reading, found, partial, empty, error) and Settings › Life › About you on
           # fixtures: forget + Undo sends nothing for 6 s, Cancel sends nothing, the composio.dev line, Forget all.
           node e2e/life-found-about.mjs "$RUNNER_TEMP/guest-shots/life-found-about"
+          # G1o: the send block on the Prep card on fixtures: every address in full, one tap on Send, the 10 s countdown
+          # with Undo (and a reload inside it), sent, the daily limit, no route, failed, unknown, expired.
+          node e2e/life-send-card.mjs "$RUNNER_TEMP/guest-shots/life-send-card"
       - name: Guest page shots
         if: always()
         uses: actions/upload-artifact@v7
