@@ -44,7 +44,7 @@ pub fn github_origin_for_test(origin: Option<&str>) {
 }
 
 /// GitHub's git origin, and whether it is a test server (no address check: it is on this machine).
-fn origin() -> (String, bool) {
+pub(super) fn origin() -> (String, bool) {
     #[cfg(feature = "test-seams")]
     if let Some(o) = TEST_ORIGIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return (o, true);
@@ -57,6 +57,45 @@ fn origin() -> (String, bool) {
 pub struct Sent {
     pub ok: bool,
     pub text: String,
+    /// When it didn't go: why, as [`failed_key`] names it (push-anyway-says-why).
+    pub why: Option<&'static str>,
+}
+
+/// push-anyway-says-why: why [`try_send`] didn't send a push at all (where [`send`] says `None`),
+/// so the person's "Push anyway" card can say it rather than nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSent {
+    /// The bot has no active GitHub connection (Apps & accounts) in its space.
+    NoConnection,
+    /// kwant couldn't read the repo's git, or its push address.
+    NoRepo,
+    /// The push address isn't a plain https `github.com/<owner>/<repo>` one.
+    NotGithub,
+    /// The server's own git has a login for that address, so the bot's push uses it.
+    ServerLogin,
+}
+
+impl NotSent {
+    /// A short key for the card JSON.
+    pub fn key(self) -> &'static str {
+        match self {
+            NotSent::NoConnection => "no_connection",
+            NotSent::NoRepo => "no_repo",
+            NotSent::NotGithub => "not_github",
+            NotSent::ServerLogin => "server_login",
+        }
+    }
+}
+
+/// push-anyway-says-why: a short key for why a send that ran didn't go (the card JSON's `kind`).
+pub fn failed_key(e: &GitError) -> &'static str {
+    match e {
+        GitError::Auth | GitError::NotFound => "no_write",
+        GitError::Rejected => "rejected",
+        GitError::Timeout => "timeout",
+        GitError::Unreachable => "unreachable",
+        _ => "other",
+    }
 }
 
 /// The GitHub token of the first active GitHub server `kwant_id` may use (on, in its space, and on
@@ -106,7 +145,7 @@ pub fn github_repo(raw: &str, origin: &str) -> Option<(String, String)> {
 }
 
 /// The header git sends GitHub: `Basic x-access-token:<token>`, as GitHub's own docs give it.
-fn basic(token: &str) -> Zeroizing<String> {
+pub(super) fn basic(token: &str) -> Zeroizing<String> {
     use base64::Engine;
     let pair = Zeroizing::new(format!("x-access-token:{token}"));
     Zeroizing::new(format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair.as_bytes())))
@@ -116,18 +155,24 @@ fn basic(token: &str) -> Zeroizing<String> {
 /// doesn't apply (see the module doc), so the command runs as the bot wrote it; else what the
 /// bot is told. Call only once the gate, the approval and [`super::prepush::use_up`] said yes.
 pub async fn send(state: &AppState, kwant_id: &str, push: &PinnedPush) -> Option<Sent> {
-    let token = github_token(&state.db, kwant_id).await?;
-    let repo = Repo::local(&push.dir, &state.config.data_dir).await.ok()?;
-    let raw = repo.push_url(&push.remote).await.ok()?;
+    try_send(state, kwant_id, push).await.ok()
+}
+
+/// [`send`], saying why when it doesn't apply (push-anyway-says-why: the person's "Push anyway"
+/// card says it, rather than nothing).
+pub async fn try_send(state: &AppState, kwant_id: &str, push: &PinnedPush) -> Result<Sent, NotSent> {
+    let token = github_token(&state.db, kwant_id).await.ok_or(NotSent::NoConnection)?;
+    let repo = Repo::local(&push.dir, &state.config.data_dir).await.map_err(|_| NotSent::NoRepo)?;
+    let raw = repo.push_url(&push.remote).await.map_err(|_| NotSent::NoRepo)?;
     let (origin, test) = origin();
-    let (owner, name) = github_repo(&raw, &origin)?;
+    let (owner, name) = github_repo(&raw, &origin).ok_or(NotSent::NotGithub)?;
     let url = format!("{origin}/{owner}/{name}.git");
     if git::server_has_login(&url).await {
-        return None;
+        return Err(NotSent::ServerLogin);
     }
     let dir = push.dir.clone();
-    let (_, common) = tokio::task::spawn_blocking(move || git::own_git_dirs(&dir)).await.ok()?.ok()?;
-    let auth = Auth::header(&url, basic(&token))?;
+    let (_, common) = tokio::task::spawn_blocking(move || git::own_git_dirs(&dir)).await.ok().and_then(|r| r.ok()).ok_or(NotSent::NoRepo)?;
+    let auth = Auth::header(&url, basic(&token)).ok_or(NotSent::NotGithub)?;
     drop(token);
     let slug = format!("{owner}/{name}");
     let pin = if test {
@@ -135,7 +180,7 @@ pub async fn send(state: &AppState, kwant_id: &str, push: &PinnedPush) -> Option
     } else {
         match git::checked_push_remote(&url).await {
             Ok(pin) => pin,
-            Err(e) => return Some(failed(&slug, &push.branch, e)),
+            Err(e) => return Ok(failed(&slug, &push.branch, e)),
         }
     };
     let result = git::push_as(&common, &state.config.data_dir, &url, &push.sha, &push.branch, &auth, &pin).await;
@@ -146,11 +191,11 @@ pub async fn send(state: &AppState, kwant_id: &str, push: &PinnedPush) -> Option
                 tracing::warn!(kwant = %kwant_id, "dev: pushed with the GitHub connection, but couldn't move the remote-tracking branch: {e}");
             }
             tracing::info!(kwant = %kwant_id, repo = %slug, branch = %push.branch, sha = %push.sha, "dev: pushed with the GitHub connection");
-            Some(Sent { ok: true, text: pushed(&slug, &push.branch, &push.sha) })
+            Ok(Sent { ok: true, text: pushed(&slug, &push.branch, &push.sha), why: None })
         }
         Err(e) => {
             tracing::info!(kwant = %kwant_id, repo = %slug, branch = %push.branch, "dev: a push with the GitHub connection didn't go: {e:?}");
-            Some(failed(&slug, &push.branch, e))
+            Ok(failed(&slug, &push.branch, e))
         }
     }
 }
@@ -163,6 +208,7 @@ pub fn pushed(slug: &str, branch: &str, sha: &str) -> String {
 
 /// What the bot reads when it didn't.
 pub fn failed(slug: &str, branch: &str, e: GitError) -> Sent {
+    let why = Some(failed_key(&e));
     let text = match e {
         // GitHub answers a token without access to a private repo with "not found"
         GitError::Auth | GitError::NotFound => no_write(slug),
@@ -173,7 +219,7 @@ pub fn failed(slug: &str, branch: &str, e: GitError) -> Sent {
         GitError::Unreachable => "Nothing was pushed: kwant couldn't reach GitHub. Try the push again in a few minutes.".to_string(),
         _ => format!("Nothing was pushed: GitHub didn't take this push of {branch} to {slug}."),
     };
-    Sent { ok: false, text }
+    Sent { ok: false, text, why }
 }
 
 /// A 401, 403 or 404 from GitHub with the connection's token.
@@ -196,11 +242,17 @@ pub fn bash_command(sent: &Sent) -> String {
 }
 
 /// What a bot reads about pushing when its space has Dev mode on and it has a GitHub connection.
-pub const PROMPT_NOTE: &str = "\n\n[Pushing to GitHub]\n\
+pub const PROMPT_NOTE: &str = "\n\n[Pushing to and fetching from GitHub]\n\
     `git push` works with the GitHub account connected in Apps & accounts. To push a branch to an https github.com \
     remote, run the plain form `git push origin <branch>` (no flags): kwant checks it on one pre-push card, then \
     sends the whole commit, lock files and big files included. Don't send code through the GitHub tools file by \
-    file, and don't ask the person to add a token to git on the server.";
+    file. Reading works the same way (git-fetch-connection): run `git fetch origin` or `git fetch origin <branch>` \
+    (`-q` and `--prune` are fine), or `git pull --ff-only origin <branch>`, and kwant fetches with that account into \
+    `origin/<branch>`, even in a shallow clone; to branch from GitHub's latest main, run \
+    `git fetch origin main && git checkout -b <new> origin/main`. kwant doesn't run other forms (`git ls-remote`, \
+    `git fetch --all`, a plain `git pull`, a fetch piped into anything but `tail`/`head`, a fetch after another \
+    command), so use these. Git on the server \
+    needs no login of its own: never ask the person to add a token or reconnect GitHub for a push or a fetch.";
 
 /// [`PROMPT_NOTE`] for `kwant_id`'s turn, or `None` (Dev mode off, or no GitHub connection).
 pub async fn prompt_note(state: &AppState, kwant_id: &str) -> Option<&'static str> {
@@ -293,8 +345,8 @@ mod tests {
 
     #[test]
     fn the_bash_stand_in_prints_the_line_and_keeps_the_exit_code() {
-        let ok = Sent { ok: true, text: pushed("demo-org/demo-app", "juno-x", &"a".repeat(40)) };
-        let bad = Sent { ok: false, text: format!("{} It's $HOME `id` \"q\"", no_write("demo-org/demo-app")) };
+        let ok = Sent { ok: true, text: pushed("demo-org/demo-app", "juno-x", &"a".repeat(40)), why: None };
+        let bad = Sent { ok: false, text: format!("{} It's $HOME `id` \"q\"", no_write("demo-org/demo-app")), why: Some("no_write") };
         for (sent, code) in [(&ok, 0), (&bad, 1)] {
             let out = std::process::Command::new("sh").arg("-c").arg(bash_command(sent)).output().unwrap();
             assert_eq!(out.status.code(), Some(code), "{sent:?}");
@@ -313,5 +365,8 @@ mod tests {
         }
         assert!(failed("o/r", "b", GitError::Rejected).text.contains("has commits this push doesn't have"));
         assert!(PROMPT_NOTE.contains("`git push origin <branch>`"));
+        // git-fetch-connection: bots hear that reads work too, and never send the person for a token
+        assert!(PROMPT_NOTE.contains("`git fetch origin <branch>`") && PROMPT_NOTE.contains("`git pull --ff-only origin <branch>`"));
+        assert!(PROMPT_NOTE.contains("never ask the person to add a token or reconnect GitHub"));
     }
 }

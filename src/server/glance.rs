@@ -312,10 +312,45 @@ fn has_run_key(v: &Value) -> bool {
     any_key(v, &|k, _| is_run_key(k))
 }
 
-/// Whether `text` holds a [`PUSH_FAMILY`] word as a whole word ([`words`]).
+/// Whether `text` holds a [`PUSH_FAMILY`] word as a whole word ([`words`]). Exact: tool names and
+/// argument keys read this one, so `add_tags`, a `tags` key or a `released_at` key keep Allow once.
 fn has_push_word(text: &str) -> bool {
     let words = words(text);
     PUSH_FAMILY.iter().any(|phrase| words.windows(phrase.len()).any(|w| w.iter().zip(phrase.iter()).all(|(a, b)| a == b)))
+}
+
+/// Whether `word` is `base` or `base` with one English inflection (push-words-inflected): `s`, or
+/// `es` after `s`/`sh`/`ch`/`x`/`z` (`releases`, `pushes`); `d` after a final `e`, else `ed`
+/// (`merged`, `deployed`); `ing`, dropping a final `e` (`releasing`, `merging`); and a doubled
+/// final consonant where English doubles it, after one vowel (`tagged`, `tagging`). Not an open
+/// prefix: `merger`, `tagline`, `publisher`, `pushy`, `pushd` and `deployment` stay other words.
+fn inflects(word: &str, base: &str) -> bool {
+    if word == base {
+        return true;
+    }
+    if let Some(stem) = base.strip_suffix('e') {
+        return matches!(word.strip_prefix(base), Some("s" | "d")) || word.strip_prefix(stem) == Some("ing");
+    }
+    let Some(rest) = word.strip_prefix(base) else { return false };
+    let vowel = |c: char| "aeiou".contains(c);
+    if let [.., a, b, c] = base.chars().collect::<Vec<_>>()[..] {
+        if !vowel(a) && vowel(b) && !vowel(c) && !"wxy".contains(c) {
+            return rest == "s" || matches!(rest.strip_prefix(c), Some("ed" | "ing"));
+        }
+    }
+    let sibilant = ["s", "sh", "ch", "x", "z"].iter().any(|e| base.ends_with(e));
+    rest == if sibilant { "es" } else { "s" } || rest == "ed" || rest == "ing"
+}
+
+/// [`has_push_word`] where the last word of a [`PUSH_FAMILY`] phrase may also be inflected
+/// ([`inflects`]): `heroku releases`, `git pushed`, `send packs`. Only [`push_value_counts`] reads
+/// it, for argument values.
+fn has_push_word_form(text: &str) -> bool {
+    let words = words(text);
+    PUSH_FAMILY.iter().any(|phrase| {
+        let Some((last, head)) = phrase.split_last() else { return false };
+        words.windows(phrase.len()).any(|w| w.iter().zip(head.iter()).all(|(a, b)| a == b) && inflects(&w[head.len()], last))
+    })
 }
 
 /// Whole words of an argument key that make its value a git thing or a mode, so a push word in it
@@ -359,21 +394,38 @@ const SHIP_TOOL_VERB_WORDS: &[&str] = &[
 ];
 
 /// Whether a value carries a git signal: a [`GIT_SIGNAL_WORDS`] or [`SHIP_TOOL_WORDS`] word, a
-/// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, `refs/`, or `HEAD`.
+/// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, both `ansible` and `playbook` anywhere
+/// (ansible-flags-still-ship: `ansible-playbook -i prod deploy.yml` puts flags before the file),
+/// `refs/`, or `HEAD`.
 fn git_signal(s: &str) -> bool {
     let w = words(s);
     w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || SHIP_TOOL_WORDS.contains(&w.as_str()))
         || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && has_push_word(&p[1]))
+        || (w.iter().any(|w| w == "ansible") && w.iter().any(|w| w == "playbook"))
         || s.contains("refs/")
         || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD")
 }
 
 /// Whether a value under this key is an action, a mode, a command or a git thing, so any push word
 /// in it counts (21b): a run key ([`is_run_key`]), an action or method key ([`is_action_key`],
-/// [`is_method_key`]) or a [`GIT_KEY_WORDS`] key.
+/// [`is_method_key`]) or a [`GIT_KEY_WORDS`] key. tags-string-not-a-push: a [`loose_key`] is strict
+/// only for a base push word; an inflected-only value under it reads as a plain value.
 fn strict_key(k: &str) -> bool {
     let f = flat(k);
     is_run_key(k) || is_action_key(&f) || is_method_key(&f) || words(k).iter().any(|w| GIT_KEY_WORDS.contains(&w.as_str()))
+}
+
+/// The [`GIT_KEY_WORDS`] that people also use for labels, databases and settings: `tags` on a
+/// note, an Airtable `base`, a post's `mode` (tags-string-not-a-push).
+const LOOSE_GIT_KEY_WORDS: &[&str] = &["tag", "tags", "base", "mode", "strategy"];
+
+/// Whether a [`strict_key`] is strict only because of a [`LOOSE_GIT_KEY_WORDS`] word: every
+/// [`GIT_KEY_WORDS`] word in it is a loose one and it is not a run, action or method key. `tags`,
+/// `tag_name`, `base`, `merge_mode`; not `base_branch`, `head_ref` or `command` (tags-string-not-a-push).
+fn loose_key(k: &str) -> bool {
+    let f = flat(k);
+    let git: Vec<String> = words(k).into_iter().filter(|w| GIT_KEY_WORDS.contains(&w.as_str())).collect();
+    !git.is_empty() && git.iter().all(|w| LOOSE_GIT_KEY_WORDS.contains(&w.as_str())) && !is_run_key(k) && !is_action_key(&f) && !is_method_key(&f)
 }
 
 /// Whether a push word in one string value counts (21b). Always under a [`strict_key`] or as an
@@ -382,29 +434,78 @@ fn strict_key(k: &str) -> bool {
 /// first (`Push it`, `merge main`) or the other word has a digit (`v1 TAG`); or any length with a
 /// [`git_signal`] (`push to origin main`). "Our press release", "press release" and "Release
 /// notes for 0.9" don't count.
+///
+/// push-words-inflected: an inflected push word ([`has_push_word_form`]) counts like its base word
+/// under a strict key, with a git signal (`heroku releases`, `git pushed the branch`) or next to a
+/// version (`tagged v1.2`), but not alone or first of two words, where it is a status or a caption
+/// (`merged`, `Released yesterday`) rather than an order. Next to a digit word it counts only when
+/// that word is a version ([`looks_like_version`], F2): `Published 2019`, `3 tags`, `Merged #123`
+/// and `Deployed 14:02` are captions.
+///
+/// tags-string-not-a-push: under a [`loose_key`] only, `strict` arrives true only for a base push
+/// word, so `{"tags": "self-publishing"}` reads by the rules above and `{"tags": "release"}` counts.
 fn push_value_counts(s: &str, strict: bool) -> bool {
-    if !has_push_word(s) {
+    let exact = has_push_word(s);
+    if !exact && !has_push_word_form(s) {
         return false;
     }
     let toks: Vec<&str> = s.split_whitespace().collect();
     strict
-        || toks.len() <= 1
         || git_signal(s)
-        || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit()))))
+        || (toks.len() == 2 && exact && toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))
+        || (toks.len() == 2 && !exact && toks.iter().any(|t| looks_like_version(t)))
+        || (exact && (toks.len() <= 1 || (toks.len() == 2 && has_push_word(toks[0]))))
+}
+
+/// Whether one whitespace token reads as a version (push-words-inflected F2, Ada's call): `v1`,
+/// `v1.2`, `1.2`, `2.1.0`, `1.2.3-rc1`, with outer punctuation trimmed (`(v1.2)`, `2.1,`). A
+/// year, a count, an issue number or a time is not one: `2019`, `3`, `#123`, `14:02`. Only an
+/// inflected push word reads it ([`push_value_counts`]); the base word keeps main's any-digit rule.
+fn looks_like_version(t: &str) -> bool {
+    let t = t.trim_matches(|c: char| !c.is_alphanumeric());
+    let (core, v) = match t.strip_prefix(['v', 'V']) {
+        Some(rest) => (rest, true),
+        None => (t, false),
+    };
+    let core = core.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) && (v || parts.len() >= 2)
 }
 
 /// Step 1 of [`inline_refusal`] on the arguments (21b): a push word in a key, at any depth, when the
 /// tool name doesn't read (`keys_count`), so `release_id` on `GITHUB_GET_A_RELEASE` doesn't count
 /// and `what_to_merge` on `save_note` does; or a push word in a string value that counts
-/// ([`push_value_counts`]). Everything under a [`strict_key`] is strict, and a string that is an
-/// item of a list is too.
-fn push_word_in_args(v: &Value, keys_count: bool, strict: bool, in_list: bool) -> bool {
+/// ([`push_value_counts`]). Everything under a [`strict_key`] is strict. A string that is an item
+/// of a list is strict too when it holds a base push word (argv-style: `["docker", "push"]`).
+///
+/// push-words-inflected F1 (Ada's call): a list item whose push word is only inflected
+/// (`Published`, `self-publishing`, `releases`) is strict only when the list is argv-style: under
+/// a run or action key ([`is_run_key`], [`is_action_key`], at any depth below it, or the whole
+/// arguments when they aren't an object; `argv`), or when the same list holds a [`git_signal`]
+/// (`["heroku", "releases"]`). Otherwise it is a column, a label or a tag
+/// (`{"values": ["Dune", "Published", "1965"]}`, `{"tags": ["kdp", "self-publishing"]}`) and reads
+/// as a plain value.
+///
+/// tags-string-not-a-push (Rigel's F3 on #2421): `loose` is set below a [`loose_key`] with no
+/// other strict key above it; a string there is strict only when it holds a base push word, so
+/// `{"tags": "kdp, self-publishing"}`, `{"base": "Published Books"}` and Notion's
+/// `{"Tags": {"multi_select": [{"name": "Published"}]}}` read as plain values. A strict key above or
+/// below a loose one keeps full strictness (`strict`).
+fn push_word_in_args(v: &Value, keys_count: bool, strict: bool, loose: bool, argv: bool) -> bool {
     match v {
-        Value::String(s) => push_value_counts(s, strict || in_list),
-        Value::Array(items) => items.iter().any(|i| push_word_in_args(i, keys_count, strict, true)),
-        Value::Object(map) => {
-            map.iter().any(|(k, v)| (keys_count && has_push_word(k)) || push_word_in_args(v, keys_count, strict || strict_key(k), false))
+        Value::String(s) => push_value_counts(s, strict || (loose && has_push_word(s))),
+        Value::Array(items) => {
+            let argv = argv || items.iter().any(|i| i.as_str().is_some_and(git_signal));
+            items.iter().any(|i| match i {
+                Value::String(s) => push_value_counts(s, argv || has_push_word(s)),
+                _ => push_word_in_args(i, keys_count, strict, loose, argv),
+            })
         }
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            let loose_here = loose_key(k);
+            (keys_count && has_push_word(k))
+                || push_word_in_args(v, keys_count, strict || (strict_key(k) && !loose_here), loose || loose_here, argv || is_run_key(k) || is_action_key(&flat(k)))
+        }),
         _ => false,
     }
 }
@@ -581,7 +682,7 @@ pub fn inline_refusal(details: &Value) -> Option<&'static str> {
     //    the name only reads, 21b), a value that is an action, a mode or a ref rather than a
     //    sentence (21b), an argv item
     let name_reads = reads(&words(tool));
-    if push_word_in_args(args, !name_reads, !args.is_object(), false) || (has_push_word(tool) && !name_reads) {
+    if push_word_in_args(args, !name_reads, !args.is_object(), false, !args.is_object()) || (has_push_word(tool) && !name_reads) {
         return Some(PUSHES);
     }
     // 2. Free text to run, whatever it says
@@ -1799,6 +1900,262 @@ mod tests {
         // The tools alone aren't a push: no push word, nothing to count
         for t in ["pm2 list", "pm2 logs web", "ansible-playbook site.yml --check"] {
             assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
+        }
+    }
+
+    /// ansible-flags-still-ship (Juno's n2 impl.md "Seen, not fixed"): `ansible-playbook` with a
+    /// flag between the tool and the playbook file, so `playbook` never sits right before the push word.
+    fn ansible_flag_rows() -> Vec<&'static str> {
+        vec!["ansible-playbook -i prod deploy.yml", "ansible-playbook --limit web deploy.yml", "ANSIBLE-PLAYBOOK -i inventory.ini deploy.yml --limit web"]
+    }
+
+    /// [`push_value_counts`] with [`git_signal`] as ship-tool-words-n2 left it (no ansible + playbook rule).
+    fn push_value_counts_at_n2(s: &str, strict: bool) -> bool {
+        let w = words(s);
+        let signal = w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || SHIP_TOOL_WORDS.contains(&w.as_str()))
+            || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && has_push_word(&p[1]))
+            || s.contains("refs/")
+            || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD");
+        let toks: Vec<&str> = s.split_whitespace().collect();
+        has_push_word(s) && (strict || toks.len() <= 1 || signal || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))))
+    }
+
+    #[test]
+    fn ansible_playbook_with_flags_needs_the_full_card() {
+        let rows = ansible_flag_rows();
+        assert_eq!(rows.len(), 3);
+        let keys = ["text", "message", "value", "content", "prompt", "body", "note", "title"];
+        for cmd in &rows {
+            // Allow once under every free-text key with the n2 rule
+            assert!(!push_value_counts_at_n2(cmd, false), "at n2: {cmd}");
+            for key in keys {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // Both whole words, anywhere, in any case; one of them alone is no signal
+        assert!(git_signal("ansible-playbook -i prod") && git_signal("ANSIBLE_PLAYBOOK") && git_signal("playbook for ansible"));
+        assert!(!git_signal("ansible -i prod deploy") && !git_signal("the sales playbook") && !git_signal("ansibles playbooks"));
+        // Still a push word needed: a check run or a plain mention stays Allow once
+        for t in ["ansible-playbook site.yml --check", "ansible-playbook -i prod site.yml", "ansible all -m ping"] {
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
+        }
+        // ansible with a push word but no playbook, and playbook with no ansible, stay prose
+        let prose = ["the ansible role docs release on Friday", "Read the sales playbook before the release", "Not in the playbook, but we merge on Fridays"];
+        for key in ["text", "message", "value", "content", "prompt", "title", "subject"] {
+            for t in prose {
+                assert!(!push_value_counts_at_n2(t, false), "at n2: {t}");
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+        }
+    }
+
+    /// push-words-inflected (Juno's ship-tool-words-n1 qa.md "Seen, not fixed"): `heroku releases`
+    /// was Allow once because [`has_push_word`] only matched `release` exactly. In a value, the last
+    /// word of a [`PUSH_FAMILY`] phrase now also counts with one English inflection.
+    fn inflected_ship_rows() -> Vec<&'static str> {
+        vec![
+            "heroku releases",
+            "heroku releases --app web",
+            "git pushed the branch",
+            "the branch was merged by git",
+            "docker pushed the image",
+            "npm published 2 packages",
+            "kubectl deploying now",
+            "tagged v1.2",
+            "Released 2.0",
+        ]
+    }
+
+    #[test]
+    fn inflected_push_words_count_where_the_base_word_does() {
+        let rows = inflected_ship_rows();
+        assert_eq!(rows.len(), 9);
+        for cmd in &rows {
+            assert!(push_value_counts(cmd, false), "{cmd}");
+            for key in ["text", "message", "value", "content", "prompt", "title"] {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // Every form of every last word, under a strict key and as an argv item
+        let forms = [
+            "pushes", "pushed", "pushing", "merges", "merged", "merging", "publishes", "published", "publishing", //
+            "releases", "released", "releasing", "deploys", "deployed", "deploying", "tags", "tagged", "tagging", //
+            "send packs", "send-packing", "receive packed", "PUSHED", "gitPushed", "Deploying",
+        ];
+        for f in forms {
+            assert!(push_value_counts(f, true), "{f}");
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"action": f}))), Some(PUSHES), "action: {f}");
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"items": ["heroku", f]}))), Some(PUSHES), "argv: {f}");
+        }
+        // A sentence with no signal counts like its base word: under a strict key, not as prose
+        for (t, base) in [("after it merges main", "after it merge main"), ("we're releasing 2.1", "we're release 2.1")] {
+            assert!(push_value_counts(t, true), "{t}");
+            assert_eq!(push_value_counts(t, false), push_value_counts(base, false), "{t}");
+        }
+    }
+
+    /// tags-string-not-a-push (Rigel's F3 on #2421): a string or a nested object under a loose git
+    /// key (`tag`, `tags`, `base`, `mode`, `strategy`) whose push word is only inflected is a label,
+    /// a database or a setting, not a push. A base push word under them, an inflected word with a
+    /// version or a git signal, and every other strict key still count.
+    #[test]
+    fn inflected_words_under_tags_base_or_mode_keep_allow_once() {
+        let quiet = [
+            mcp("notes", "save_note", json!({"title": "x", "tags": "kdp, self-publishing"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "published"})),
+            mcp("notion", "update_page", json!({"page_id": "abc", "properties": {"Tags": {"multi_select": [{"name": "Published"}, {"name": "kdp"}]}}})),
+            mcp("airtable", "create_record", json!({"base": "Published Books", "table": "Books", "fields": {"Title": "Dune"}})),
+            mcp("x", "do_thing", json!({"mode": "published"})),
+        ];
+        for d in &quiet {
+            assert_eq!(inline_refusal(d), None, "{d}");
+        }
+        let asks = [
+            mcp("x", "do_thing", json!({"tag": "v1.2"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "release"})),
+            mcp("x", "do_thing", json!({"mode": "merge"})),
+            mcp("x", "do_thing", json!({"branch": "publishing-fix"})),
+            mcp("x", "do_thing", json!({"command": "heroku releases"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "released v1.2"})),
+            mcp("notes", "save_note", json!({"title": "x", "tags": "pushed to origin"})),
+            // a strict key above or below a loose one keeps full strictness
+            mcp("x", "do_thing", json!({"tags": {"branch": "publishing-fix"}})),
+            mcp("x", "do_thing", json!({"command": {"tags": "published"}})),
+            mcp("x", "do_thing", json!({"base_branch": "published"})),
+        ];
+        for d in &asks {
+            assert_eq!(inline_refusal(d), Some(PUSHES), "{d}");
+        }
+    }
+
+    #[test]
+    fn push_word_look_alikes_and_statuses_keep_allow_once() {
+        // Not an inflection: other words that start like a push word, even under a strict key
+        let look_alikes = [
+            "tagline", "merger", "publisher", "pushy", "pushd", "Pushkin", "deployment", "deployments", "releaser", "tagger", //
+            "taged", "pushs", "pushd /tmp", "mergeing", "releaseing", "deployes", "publishs",
+        ];
+        for w in look_alikes {
+            assert!(!push_value_counts(w, true), "{w}");
+            assert!(!push_value_counts(&format!("git {w}"), false), "git {w}");
+        }
+        // Prose, captions and statuses: an inflected word alone or first of two words is a state, not an order
+        let prose = [
+            "the release notes are ready",
+            "deployment notes",
+            "heroku logs --tail",
+            "kubectl get deployments",
+            "we merged the two lists",
+            "Released yesterday",
+            "Merged PRs",
+            "merged",
+            "Published",
+            "after it merges main",
+        ];
+        for key in ["text", "message", "value", "content", "prompt", "title", "status", "state"] {
+            for t in prose {
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+        }
+        // Names and keys stay exact: a `tags` key, an `add_tags` tool, a read filtered to merged ones
+        assert_eq!(inline_refusal(&mcp("notes", "save_note", json!({"title": "x", "tags": ["a", "b"]}))), None);
+        assert_eq!(inline_refusal(&mcp("notes", "add_tags", json!({"id": 1, "names": ["a"]}))), None);
+        assert_eq!(inline_refusal(&mcp("blog", "save_draft", json!({"released_at": "2026-01-01", "published": false}))), None);
+        assert_eq!(inline_refusal(&mcp("gitlab", "list_merge_requests", json!({"state": "merged"}))), None);
+    }
+
+    /// push-words-inflected F1 (Rigel's QA of #2421 at 7ef47eb69, Ada's call): a list item whose push
+    /// word is only inflected is a column, a label or a tag unless the list is argv-style (a git
+    /// signal in the same list, or a run or action key above it). The base word in a list keeps
+    /// main's behaviour.
+    #[test]
+    fn inflected_list_items_ask_only_in_an_argv_style_list() {
+        let quiet = [
+            mcp("notes", "save_note", json!({"title": "x", "tags": ["kdp", "self-publishing"]})),
+            mcp("books", "get_book", json!({"id": 7, "fields": ["title", "published", "tags"]})),
+            mcp("sheets", "append_row", json!({"sheet": "Books", "values": ["Dune", "Published", "1965"]})),
+            mcp("tracker", "list_issues", json!({"labels": ["released"]})),
+            mcp("tracker", "save_filter", json!({"states": ["merged", "closed"]})),
+            mcp("sheets", "append_rows", json!({"rows": [["Dune", "Published"], ["Emma", "Releasing soon"]]})),
+            mcp("x", "do_thing", json!({"items": ["pushed", "tagged", "deploying"]})),
+            mcp("notes", "save_note", json!({"meta": {"tags": ["Released", "Merged PRs"]}})),
+        ];
+        for d in &quiet {
+            assert_eq!(inline_refusal(d), None, "{d}");
+        }
+        let asks = [
+            // a git signal in the same list
+            mcp("x", "do_thing", json!({"items": ["heroku", "releases"]})),
+            mcp("x", "do_thing", json!({"items": ["git", "pushed", "--tags"]})),
+            mcp("x", "do_thing", json!({"labels": ["GitHub", "merged"]})),
+            // under a run or action key, at any depth below it
+            mcp("x", "do_thing", json!({"command": ["releases"]})),
+            mcp("x", "do_thing", json!({"args": ["Published", "now"]})),
+            mcp("x", "do_thing", json!({"action": ["merged"]})),
+            mcp("x", "do_thing", json!({"command": {"steps": ["tagging"]}})),
+            // the base word in a list asks as on main, on any key
+            mcp("notes", "save_note", json!({"tags": ["kdp", "publish"]})),
+            mcp("sheets", "append_row", json!({"values": ["Dune", "Release", "1965"]})),
+            mcp("x", "do_thing", json!({"items": ["merge"]})),
+        ];
+        for d in &asks {
+            assert_eq!(inline_refusal(d), Some(PUSHES), "{d}");
+        }
+        // Arguments that are a list, not an object, are argv-style
+        let d = mcp("x", "do_thing", json!(["releases"]));
+        assert_eq!(inline_refusal(&d), Some(PUSHES), "{d}");
+    }
+
+    /// push-words-inflected F2 (Rigel's QA of #2421 at 7ef47eb69, Ada's call): an inflected push word
+    /// and one digit word count only when the digit word is a version, not a year, a count, an issue
+    /// number or a time. The base word keeps main's any-digit rule.
+    #[test]
+    fn inflected_push_word_next_to_a_year_or_count_keeps_allow_once() {
+        let captions = ["Published 2019", "Released 2021", "3 tags", "12 releases", "Merged #123", "Deployed 14:02", "published 1,000", "Tagged 2x"];
+        let versions = ["tagged v1.2", "Released 2.0", "releasing 2.1.0", "v1 tagged", "deployed v3", "Released (1.2.3-rc1)", "pushed 1.2,"];
+        for key in ["text", "message", "value", "content", "prompt", "title", "caption"] {
+            for t in captions {
+                assert!(!push_value_counts(t, false), "{t}");
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+            for t in versions {
+                assert!(push_value_counts(t, false), "{t}");
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), Some(PUSHES), "island: {key}: {t}");
+            }
+        }
+        // Under a strict key, with a git signal, or with the base word, digits count as before
+        for t in captions {
+            assert!(push_value_counts(t, true), "strict: {t}");
+        }
+        for t in ["git pushed 3", "npm published 2019", "release 2019", "3 merge", "tag 14:02"] {
+            assert!(push_value_counts(t, false), "{t}");
+        }
+        assert!(push_value_counts("we're releasing 2.1", true));
+        for (t, want) in [
+            ("v1", true), ("V2", true), ("v1.2", true), ("1.2", true), ("2.1.0", true), ("1.2.3-rc1", true), ("(v1.2)", true), ("2.1,", true),
+            ("2019", false), ("3", false), ("#123", false), ("14:02", false), ("1,000", false), ("v", false), ("1.", false), ("2x", false), ("1..2", false),
+            ("vx", false), ("version", false),
+        ] {
+            assert_eq!(looks_like_version(t), want, "{t}");
+        }
+    }
+
+    /// push-words-inflected T1 (Rigel's QA of #2421): only the last word of a [`PUSH_FAMILY`] phrase
+    /// may inflect, so `send packs` counts and `sends pack` doesn't.
+    #[test]
+    fn only_the_last_word_of_a_push_phrase_inflects() {
+        for t in ["send packs", "send-packing", "receive packed", "receive pack"] {
+            assert!(push_value_counts(t, true), "{t}");
+        }
+        for t in ["sends pack", "sending pack", "received pack", "receives packs", "sent pack"] {
+            assert!(!has_push_word_form(t), "{t}");
+            assert!(!push_value_counts(t, true), "{t}");
         }
     }
 

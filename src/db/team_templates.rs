@@ -940,8 +940,8 @@ async fn create_in(tx: &mut Tx, space: &SpaceId, plan: &Plan, fail_after: Option
     Ok(id)
 }
 
-/// The new bots that now lead a team or chat this create didn't make. An archived team chat
-/// (`archived-team-…`, left by a team delete) doesn't count: nobody can pick its lead any
+/// The new bots that now lead a team or chat this create didn't make. An archived chat
+/// (`channels.archived_at`, left by a team delete) doesn't count: nobody can pick its lead any
 /// more, and the Undo hands it on like any other chat the bot led (T-U10).
 async fn blocked_by(conn: &mut sqlx::SqliteConnection, c: &Creation, new_ids: &[&str]) -> Result<Vec<Blocked>, DbError> {
     let mut out = Vec::new();
@@ -955,12 +955,10 @@ async fn blocked_by(conn: &mut sqlx::SqliteConnection, c: &Creation, new_ids: &[
             continue;
         };
         for (table, prefix) in [("teams", ""), ("channels", "#")] {
+            let live = if table == "channels" { "AND archived_at IS NULL" } else { "" };
             let rows: Vec<(String, String)> =
-                sqlx::query_as(&format!("SELECT id, name FROM {table} WHERE lead_kwant_id = ? ORDER BY name")).bind(id).fetch_all(&mut *conn).await?;
+                sqlx::query_as(&format!("SELECT id, name FROM {table} WHERE lead_kwant_id = ? {live} ORDER BY name")).bind(id).fetch_all(&mut *conn).await?;
             for (row_id, row_name) in rows {
-                if table == "channels" && is_archived_team_chat(&row_name) {
-                    continue;
-                }
                 // For an existing team the team itself isn't "mine" to delete, but the lead
                 // didn't change: a new bot can't lead it unless the person made it so.
                 let own = mine.contains(&row_id.as_str()) && (c.created.new_team || row_id != c.team_id);
@@ -971,11 +969,6 @@ async fn blocked_by(conn: &mut sqlx::SqliteConnection, c: &Creation, new_ids: &[
         }
     }
     Ok(out)
-}
-
-/// A chat [`super::archive_team_chat`] renamed when its team was deleted.
-fn is_archived_team_chat(name: &str) -> bool {
-    name.get(..14).is_some_and(|p| p.eq_ignore_ascii_case("archived-team-"))
 }
 
 async fn undo_in(tx: &mut Tx, c: &Creation) -> Result<(), UndoError> {

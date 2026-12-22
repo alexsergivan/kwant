@@ -33,10 +33,8 @@ export interface ComposioTileProps {
   entry: CatalogEntry;
   /** Names of the bots that have Composio. */
   usedBy: string[];
-  /** Apps & accounts: picking bots turns it on (the Connect sheet). */
+  /** Plugins & MCPs: picking bots turns it on (the Connect sheet). */
   onChooseBots?: () => void;
-  /** The old Connections page: on and off live in Tools. */
-  onOpenTools?: () => void;
   /** The old link form ("Use a Composio link instead"): an error to show, or null. */
   onAddLink: (url: string, apiKey: string, enabled: boolean) => Promise<string | null>;
   /** Load the page again after a change. */
@@ -271,10 +269,6 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
       <button type="button" className={primary ? primaryBtn : quietBtn} onClick={p.onChooseBots} data-composio-choose-bots>
         {entry.enabled ? 'Choose bots' : 'Choose bots to turn it on'}
       </button>
-    ) : p.onOpenTools ? (
-      <button type="button" className={quietBtn} onClick={p.onOpenTools}>
-        {entry.enabled ? 'Manage in Tools' : 'Turn on in Tools'}
-      </button>
     ) : null;
   const replaceBtn = (
     <button type="button" className={quietBtn} onClick={() => openKey('replace')} data-composio-replace>
@@ -457,7 +451,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
                 ) : apps.length ? (
                   shortList(apps)
                 ) : (
-                  <span className="text-zinc-300">None yet. Find one with Find a tool above.</span>
+                  <span className="text-zinc-300">None yet. Find one with Search any app.</span>
                 ),
                 'apps',
               )}

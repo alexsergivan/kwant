@@ -1,0 +1,19 @@
+{
+  "version": "0.12.33",
+  "date": "2026-12-22",
+  "highlights": [
+    {
+      "id": "landing-open-the-pr",
+      "title": "Open the PR means open the PR",
+      "text": "Ask a bot to commit the changes and open the PR, and it now opens the PR and shows you its link, instead of only pushing the branch.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A bot kept to localhost can open its own app in the browser again, and a localhost entry in blocked sites matches again.",
+    "After a Dev repo is re-keyed, Redraw refreshes its copies again, and the map stops offering to add a repo it already copied.",
+    "Goals strip notices that say nothing happened for you (deleted, already deleted, already being fixed) are no longer success green.",
+    "The Inbox's Needs you heading is no longer amber when nothing needs you, so it only draws your eye when something does."
+  ]
+}

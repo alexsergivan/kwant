@@ -293,7 +293,7 @@ impl Saver<'_> {
 /// `read_attachment` returns a file already in the chat, a browser screenshot is shared by its tool
 /// only when asked, and a look at the screen is saved by `server::screen_tools` itself.
 pub fn saves_media_for(server: &str) -> bool {
-    !super::is_own_server(server)
+    !super::is_reserved_server(server)
 }
 
 /// The text the model gets for a successful call: [`ToolCallResult::text`], with every file part

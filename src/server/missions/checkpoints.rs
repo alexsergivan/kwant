@@ -173,9 +173,9 @@ fn current(folder: &FsPath, rel: &str) -> Result<Option<String>, String> {
     };
     // At most FILE_MAX_BYTES + 1 bytes, however large the file is or grows: a longer file's hash
     // (of that much) still never equals a stored copy's, which is at most FILE_MAX_BYTES long
-    let mut h = <sha2::Sha256 as sha2::Digest>::new();
+    let mut h = super::checks::Sha256Writer(<sha2::Sha256 as sha2::Digest>::new());
     std::io::copy(&mut (&mut f).take(FILE_MAX_BYTES + 1), &mut h).map_err(|_| "can't be read".to_string())?;
-    Ok(Some(hex(&sha2::Digest::finalize(h))))
+    Ok(Some(hex(&sha2::Digest::finalize(h.0))))
 }
 
 /// Whether opening failed because a symlink was met on the way. Mac and Linux: `O_NOFOLLOW` gives
@@ -1075,8 +1075,23 @@ pub async fn after_run(state: &AppState, task: &Task) -> Option<Checkpoint> {
 // The side-effect ledger
 
 /// Claude's tools that only read or plan.
-pub const NO_EFFECT_TOOLS: [&str; 11] =
-    ["Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "TodoRead", "NotebookRead", "ToolSearch", "BashOutput", "ExitPlanMode"];
+pub const NO_EFFECT_TOOLS: [&str; 15] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "LS",
+    "WebSearch",
+    "TodoWrite",
+    "TodoRead",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "NotebookRead",
+    "ToolSearch",
+    "BashOutput",
+    "ExitPlanMode",
+];
 /// Claude's tools that write one file.
 const FILE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 

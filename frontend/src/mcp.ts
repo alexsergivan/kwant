@@ -673,6 +673,8 @@ export interface RecordedToolCall {
   status?: 'ok' | 'error' | 'denied' | 'allowed' | string;
   result?: string;
   duration_ms?: number;
+  /** tool-call-wall-span: the call's start as epoch ms; older records have none. */
+  started_at?: number;
 }
 
 /** Reads a message's `tool_calls` (a JSON string from the API, or already parsed). */
@@ -893,7 +895,7 @@ export const toggleServerId = (selected: readonly string[], id: string): string[
 
 export const defaultKwantServerIds = (servers: Array<Pick<McpServer, 'id'>>): string[] => servers.map((s) => s.id);
 
-/** Opens Add a tool from elsewhere (Apps & accounts' Find a tool): on a built-in tool's form, a
+/** Opens Add a tool from elsewhere (Plugins & MCPs' search): on a built-in tool's form, a
  * public-directory listing's form, or Add by address. App.tsx listens. */
 export const OPEN_ADD_TOOL_EVENT = 'kwant:open-add-tool';
 export interface OpenAddTool {

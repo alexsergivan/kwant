@@ -2,8 +2,9 @@ import type { StatusKind } from '../statusLine';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { HardHat, useDevModeOn } from './DevModeSwitch';
 import { isKwantWorking, lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
-import { badgeUsageFor, modelBadgeFor, modelBadgeSize, type ModelBadge } from '../engines';
-import { badgeBotOf, badgeEngines, badgeProfiles, subscribeBadgeData } from '../modelBadgeData';
+import { badgeUsageFor, modelBadgeFor, modelBadgeSize, type BadgeNames, type ModelBadge } from '../engines';
+import { badgeBotOf, badgeEngines, badgeProfiles, badgeSpace, subscribeBadgeData } from '../modelBadgeData';
+import { badgeNames, catalogRowsOf, engineRows, subscribeCatalogRows } from '../modelPick';
 import { EngineMark } from './EngineMark';
 import { useKwantMood, useKwantNotices } from './AvatarMood';
 import { smallMark } from '../avatarMarks';
@@ -71,6 +72,10 @@ export const useKwantWorking = (kwantId: string | undefined): boolean => {
   return useSyncExternalStore(subscribe, () => isKwantWorking(kwantId), () => false);
 };
 
+/** The words the badge's tip names a model with: the chip's (badge-tip-uses-chips-words), from the open space's
+ * catalog once read, the engines' rows until then. */
+export const modelBadgeNames = (): BadgeNames => badgeNames(catalogRowsOf(badgeSpace()), engineRows(badgeEngines(), badgeProfiles()));
+
 /** The bot's model badge: its pinned engine, Laya's pick for the running reply, or its last reply's. */
 export const useModelBadge = (kwantId: string | undefined): ModelBadge | null => {
   const subscribe = useCallback(
@@ -78,9 +83,11 @@ export const useModelBadge = (kwantId: string | undefined): ModelBadge | null =>
       if (!kwantId) return noopUnsubscribe;
       const a = subscribeKwant(kwantId, onChange);
       const b = subscribeBadgeData(onChange);
+      const c = subscribeCatalogRows(onChange);
       return () => {
         a();
         b();
+        c();
       };
     },
     [kwantId],
@@ -90,9 +97,12 @@ export const useModelBadge = (kwantId: string | undefined): ModelBadge | null =>
   const last = useSyncExternalStore(subscribe, () => lastRunOf(kwantId), () => undefined);
   const bot = useSyncExternalStore(subscribe, () => badgeBotOf(kwantId), () => undefined);
   const engines = useSyncExternalStore(subscribe, badgeEngines, () => null);
+  const profiles = useSyncExternalStore(subscribe, badgeProfiles, () => null);
+  const catalog = useSyncExternalStore(subscribe, () => catalogRowsOf(badgeSpace()), () => null);
+  const names = useMemo(() => (bot ? badgeNames(catalog, engineRows(engines, profiles)) : null), [bot, catalog, engines, profiles]);
   return useMemo(
-    () => (bot ? modelBadgeFor(last ? { ...bot, last_ran_on: last } : bot, working ? live : null, engines) : null),
-    [bot, last, working, live, engines],
+    () => (bot ? modelBadgeFor(last ? { ...bot, last_ran_on: last } : bot, working ? live : null, engines, names) : null),
+    [bot, last, working, live, engines, names],
   );
 };
 
@@ -102,7 +112,7 @@ export const modelBadgeSnapshot = (kwantId: string | undefined): ModelBadge | nu
   const bot = badgeBotOf(kwantId);
   if (!bot) return null;
   const last = lastRunOf(kwantId);
-  return modelBadgeFor(last ? { ...bot, last_ran_on: last } : bot, isKwantWorking(kwantId) ? liveRunOf(kwantId) : null, badgeEngines());
+  return modelBadgeFor(last ? { ...bot, last_ran_on: last } : bot, isKwantWorking(kwantId) ? liveRunOf(kwantId) : null, badgeEngines(), modelBadgeNames());
 };
 
 /** The hover's usage line for the account the bot's next turn would use, re-read when accounts or engines change. */
@@ -318,8 +328,9 @@ const hash = (s: string) => {
 };
 
 function pickCreature(role: string, name: string): Creature {
-  // An explicitly chosen style wins over hints in the name
-  const chosen = ROLE_CREATURES[role];
+  // An explicitly chosen style wins over hints in the name. Own keys only: a look saved as `constructor` or
+  // `__proto__` would otherwise read a built-in and break the avatar; it falls back to the name rules instead.
+  const chosen = isStyleId(role) ? ROLE_CREATURES[role] : undefined;
   if (chosen) return { ...PALETTES[chosen[0]], accessory: chosen[1] };
   const norm = `${role} ${name}`.toLowerCase();
   const rules: Array<[string[], keyof typeof PALETTES, Accessory]> = [
@@ -730,7 +741,7 @@ export const isPalette = (name: string): boolean => Object.prototype.hasOwnPrope
 /** A plain guest creature (no accessory) in one of the avatar palettes; an unknown name gets cyan. */
 /** Every palette name an avatar can wear. */
 export const PALETTE_NAMES: readonly string[] = Object.keys(PALETTES);
-export const paletteCreature = (name: string): Creature => ({ ...(PALETTES[name] ?? PALETTES.cyan), accessory: 'none' });
+export const paletteCreature = (name: string): Creature => ({ ...(isPalette(name) ? PALETTES[name] : PALETTES.cyan), accessory: 'none' });
 /** The 8 creatures a guest picks on the pocket page (pa5 guest/src/dom.ts AVATARS), by id. */
 export const GUEST_CREATURES: Record<string, [string, Accessory]> = {
   antenna: ['yellow', 'antenna'],

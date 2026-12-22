@@ -244,8 +244,12 @@ fn spec_str(spec: &Value, key: &str) -> Option<String> {
     spec.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
+/// Control characters and kwant's one list of invisible format characters
+/// (`crate::drivers::is_format_char`, so the two can't drift), plus the braille blank U+2800.
+/// The whole text is refused, not folded, so variation selectors U+FE00-FE0F stay allowed:
+/// U+FE0F is part of everyday emoji (❤️, ☕️).
 fn has_control(s: &str) -> bool {
-    s.chars().any(|c| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
+    s.chars().any(|c| c.is_control() || c == '\u{2800}' || (crate::drivers::is_format_char(c) && !matches!(c, '\u{fe00}'..='\u{fe0f}')))
 }
 
 /// An optional text field of a spec: a string of at most `max` characters, no control characters
@@ -1263,6 +1267,80 @@ mod tests {
         act(&sp, &mut st, at(1), &Viewer::Host, "skip", json!({ "ticket": 1 })).unwrap();
         let e = act(&sp, &mut st, at(11), &Viewer::Host, "recall", json!({ "ticket": 1 })).unwrap_err();
         assert_eq!(line(e), "#1 was skipped more than 10 minutes ago, so it can't come back.");
+    }
+
+    /// Invisible characters `has_control` used to miss (Radar sweep 58): bidi isolates, the Arabic letter mark,
+    /// the Mongolian vowel separator, the combining grapheme joiner, Hangul fillers, the braille blank and tags.
+    const MORE_INVISIBLES: [char; 16] = [
+        '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{061C}', '\u{180E}', '\u{034F}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{2800}', '\u{E0000}', '\u{E0001}', '\u{E0041}', '\u{E007F}',
+    ];
+
+    /// The words a refusal shows, whatever kind of error carries them.
+    fn said(e: KitError) -> String {
+        match e {
+            KitError::BadInput(m) | KitError::NotNow(m) => m,
+            KitError::Coded { message, .. } => message,
+        }
+    }
+
+    /// Each invisible is refused, with today's words, inside and alone in: the spec's title, line and host name;
+    /// a host's pause and close text; a guest's name (asked for or not).
+    fn refused_everywhere(c: char) {
+        let u = format!("U+{:04X}", c as u32);
+        let alone = c.to_string();
+        for s in [format!("Mi{c}a"), format!("Tine's Bakery{c}"), alone] {
+            for key in ["title", "line", "host_name"] {
+                let mut sp = json!({ "title": "A" });
+                sp[key] = json!(s);
+                assert_eq!(Queue.validate_spec(&sp), Err(format!("{key} can't have control characters.")), "{u} in {key}");
+            }
+            let plain = json!({ "title": "A" });
+            for action in ["pause", "close"] {
+                let mut st = fresh(&plain, at(0));
+                let e = act(&plain, &mut st, at(0), &Viewer::Host, action, json!({ "text": s })).unwrap_err();
+                assert_eq!(said(e), "text can't have control characters.", "{u} in {action} text");
+                assert_eq!(load(&st).state, OPEN, "{u}: a refused {action} changes nothing");
+            }
+            for sp in [json!({ "title": "A", "ask_name": true }), plain] {
+                let mut st = fresh(&sp, at(0));
+                let e = act(&sp, &mut st, at(0), &guest("a"), "take", json!({ "name": s })).unwrap_err();
+                assert_eq!(said(e), "That name has a character we can't use. Try letters only.", "{u} in a name");
+                assert!(load(&st).tickets.is_empty(), "{u}: a refused name takes no ticket");
+            }
+        }
+    }
+
+    #[test]
+    fn more_invisibles_are_refused_in_spec_text_host_text_and_names() {
+        for c in MORE_INVISIBLES {
+            assert!(has_control(&c.to_string()), "U+{:04X}", c as u32);
+            refused_everywhere(c);
+        }
+    }
+
+    #[test]
+    fn the_invisibles_refused_before_are_still_refused() {
+        for c in ['\u{7}', '\u{0}', '\u{200B}', '\u{200D}', '\u{200E}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2064}', '\u{FEFF}'] {
+            refused_everywhere(c);
+        }
+    }
+
+    #[test]
+    fn emoji_other_scripts_and_plain_text_still_pass() {
+        for s in ["❤\u{FE0F} Coffee", "☕\u{FE0F}", "José", "李小龙", "שלום", "مرحبا", "Mia", "Tine's Bakery"] {
+            assert!(!has_control(s), "{s}");
+            assert_eq!(Queue.validate_spec(&json!({ "title": s, "line": s, "host_name": s })), Ok(()), "{s}");
+            let sp = json!({ "title": "A", "ask_name": true });
+            let mut st = fresh(&sp, at(0));
+            act(&sp, &mut st, at(0), &guest("a"), "take", json!({ "name": s })).unwrap();
+            assert_eq!(load(&st).tickets[0].name.as_deref(), Some(s), "{s}");
+            act(&sp, &mut st, at(0), &Viewer::Host, "pause", json!({ "text": s })).unwrap();
+            assert_eq!(load(&st).pause_text.as_deref(), Some(s), "{s}");
+            act(&sp, &mut st, at(0), &Viewer::Host, "resume", json!({})).unwrap();
+            act(&sp, &mut st, at(0), &Viewer::Host, "close", json!({ "text": s })).unwrap();
+            assert_eq!(load(&st).state, CLOSED, "{s}");
+            assert_eq!(load(&st).close_text.as_deref(), Some(s), "{s}");
+        }
     }
 
     #[test]

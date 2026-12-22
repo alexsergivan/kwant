@@ -57,10 +57,18 @@ case "$target" in
     set -- --target-os=linux --arch="${triple%%-*}"
     if [ "$host" != "$arch" ]; then
       set -- "$@" --enable-cross-compile --cross-prefix="$triple-"
+      strip_tool="$triple-strip"
+    else
+      strip_tool=strip
     fi
+    strip_flags=--strip-unneeded
     ;;
   macos-arm64|macos-x86_64)
     arch=${target#macos-}
+    # Apple's strip (cctools) has no GNU long options; -x is its --strip-unneeded equivalent
+    # (drops local/debugging symbols, keeps what's needed to link against the binary).
+    strip_tool=strip
+    strip_flags=-x
     # The app's floor (tauri.conf.json minimumSystemVersion)
     set -- --target-os=darwin --arch="$arch" --enable-cross-compile --cc="clang -arch $arch" \
       --extra-cflags=-mmacosx-version-min=11.0 --extra-ldflags=-mmacosx-version-min=11.0
@@ -96,6 +104,9 @@ cd "$work/build"
 grep -q 'License: LGPL version 2.1 or later' configure.log \
   || { echo "build.sh: configure didn't settle on LGPL 2.1+" >&2; grep -i license configure.log >&2; exit 1; }
 make -j"$jobs" ffmpeg ffprobe > make.log 2>&1 || { tail -n 60 make.log >&2; exit 1; }
+# `make ffmpeg ffprobe` links the binaries but never runs `make install`, so FFmpeg's own
+# --enable-stripping (the default) never fires; strip them ourselves or they ship full of symbols.
+"$strip_tool" $strip_flags ffmpeg ffprobe
 
 mkdir -p "$out"
 cp ffmpeg ffprobe "$out/"

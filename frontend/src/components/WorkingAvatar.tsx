@@ -1,9 +1,10 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useId, useRef } from 'react';
+import { useLiveStepsToggle, type LiveStepsKeep } from '../liveStepsKeep';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { useCreatureFor, renderCreature, quirkOf } from './ModernAvatar';
 import { useLife } from '../avatarLife';
 import { Steps } from './ActivityList';
-import { isOpenStep, retriedSteps, shownStepCount, type LiveActivity } from '../activity';
+import { isOpenStep, retriedSteps, type LiveActivity } from '../activity';
 import { sceneLine } from '../workingStrip';
 import { Clock, useThrottledText } from './WorkingClock';
 import { WatchButton } from './WatchLive';
@@ -27,6 +28,8 @@ export interface WorkingAvatarProps {
   audit?: { line: string; short?: string; onOpenTask?: () => void } | null;
   /** 36d: the running turn's steps: line 1's words, the Steps toggle and the list it opens. */
   live?: LiveActivity | null;
+  /** #1815: the turn's start from the server, so the clock survives a refresh. */
+  since?: string | null;
   /** The reply's words have started: line 1 says so and the words stream under the scene (`children`). */
   writing?: boolean;
   /** 2 px cells and the meta row under the scene (design §2, phone 390). */
@@ -43,14 +46,25 @@ export interface WorkingAvatarProps {
   idBase?: string;
   /** The streaming words (B · writing): under the scene, behind a hairline. */
   children?: React.ReactNode;
+  /** live-steps-keep-open: the turn's Steps toggle as ChatView keeps it, so it outlives this scene. */
+  keep?: LiveStepsKeep;
+  /**
+   * name-once (Oleks, Dec 19): false where the reply header right above already names the bot (the live bubble).
+   * Line 1 then says only what is happening ("Getting started", "Running tests on shop.example.com"); the polite
+   * region keeps the full sentence with the name, so a screen reader still hears who. Default true: a place with no
+   * header above keeps today's words.
+   */
+  showName?: boolean;
 }
+
+const cap = (t: string) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 
 const Dot = () => <span className="text-zinc-500" aria-hidden="true">·</span>;
 
-export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, writing = false, phone = false, footer, lead, who, onWatch, idBase, children }) => {
+export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, since, writing = false, phone = false, footer, lead, who, onWatch, idBase, children, keep, showName = true }) => {
   // Same role and name as the row's avatar, so the bot at the laptop is the bot in the portrait.
   const c = useCreatureFor(name, name);
-  const [open, setOpen] = useState(false);
+  const { open, toggle, ref: toggleRef } = useLiveStepsToggle(keep);
   // Living avatars (Ada's "one bot on screen while it works"): the bot at the laptop is the row's only bot, so it gets
   // the working face and the chat header's lighter blink rate on the shared clock. Reduced motion: nothing registers.
   const stageRef = useRef<HTMLDivElement>(null);
@@ -60,35 +74,49 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
   const line = sceneLine(name, { live, writing }, audit?.line);
   const said = useThrottledText(`${line.text}.`);
   const steps = live?.steps ?? [];
-  const work = shownStepCount(steps);
   const retried = retriedSteps(steps, true).size;
   const hasList = steps.length > 0 || !!footer;
   const cell = phone ? 2 : 3;
   const glyph = line.command && steps.some(isOpenStep);
-  const stepsName = `Steps, ${work}${retried ? `, ${retried} retried` : ''}`;
+  // work-tab-labels N1: the toggle counts tool calls, not plan steps (the strip's "Step 4 of 7" counts the plan), in
+  // the status bar's word ("9 calls"). Only tool rows count (F1): Thinking, a question or a sign-in step is no call.
+  // Before the first call the list holds only those rows, so the toggle says "Details".
+  const toolCalls = steps.filter((s) => s.kind === 'tool').length;
+  const calls = toolCalls ? `${toolCalls} ${toolCalls === 1 ? 'call' : 'calls'}` : 'Details';
+  const stepsName = `${calls}${retried ? `, ${retried} retried` : ''}`;
   // 16b: on a phone an audit shows its short line ("Double-checking “Weekly report”"); the region says the full one.
+  // name-once: without the name (showName false) the short line is used on desktop too.
+  const subject = `${name} is `;
   const sentence = line.audit ? (
-    phone && audit?.short ? (
+    (phone || !showName) && audit?.short ? (
       audit.short
     ) : line.text.startsWith(name) ? (
-      // Mira's 36d fix 3: the bot's name is bright in C as in A and B.
-      <>
-        <span className="font-medium text-zinc-50">{name}</span>
-        {line.text.slice(name.length)}
-      </>
+      showName ? (
+        // Mira's 36d fix 3: the bot's name is bright in C as in A and B.
+        <>
+          <span className="font-medium text-zinc-50">{name}</span>
+          {line.text.slice(name.length)}
+        </>
+      ) : line.text.startsWith(subject) ? (
+        cap(line.text.slice(subject.length))
+      ) : (
+        line.text
+      )
     ) : (
       line.text
     )
   ) : (
     <>
-      <span className="font-medium text-zinc-50">{name}</span>
+      {showName && <span className="font-medium text-zinc-50">{name}</span>}
       {line.host ? (
         <>
-          {line.text.slice(name.length, line.text.length - line.host.length)}
+          {showName ? line.text.slice(name.length, line.text.length - line.host.length) : cap(line.text.slice(subject.length, line.text.length - line.host.length))}
           <span className="font-medium text-zinc-50">{line.host}</span>
         </>
-      ) : (
+      ) : showName ? (
         line.text.slice(name.length)
+      ) : (
+        cap(line.text.slice(subject.length))
       )}
     </>
   );
@@ -133,20 +161,21 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
           {sentence}
         </p>
         <div className="kw-wa-meta flex min-w-0 items-center gap-x-2 whitespace-nowrap text-zinc-400" data-scene-meta="">
-          <Clock live={live} />
+          <Clock live={live} since={since} />
           {hasList && (
             <>
               <Dot />
               <button
                 type="button"
-                onClick={() => setOpen((o) => !o)}
+                ref={toggleRef}
+                onClick={toggle}
                 aria-expanded={open}
                 aria-controls={listId}
                 aria-label={stepsName}
                 data-scene-steps=""
                 className={`${phone ? 'min-h-11' : 'min-h-7'} -mx-2 inline-flex items-center gap-2 rounded-md px-2 text-zinc-300 hover:bg-surface-overlay hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink`}
               >
-                <span>Steps {work}</span>
+                <span>{calls}</span>
                 {retried > 0 && (
                   <>
                     <Dot />

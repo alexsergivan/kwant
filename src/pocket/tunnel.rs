@@ -728,11 +728,11 @@ impl KeepAwake {
 }
 
 /// Holds the Mac awake while a tunnel or any open pocket runs (the supervisor calls this).
-pub async fn keep_awake(state: &AppState, on: bool) {
+pub async fn keep_awake(state: &AppState, on: bool, c: &mut crate::db::Held) {
     if keep_awake_command(std::env::consts::OS, 0).is_none() {
         return;
     }
-    let want = on && (state.pocket.tunnel.active() || !state.db.pocket_codes_open().await.unwrap_or_default().is_empty());
+    let want = on && (state.pocket.tunnel.active() || !c.pocket_codes_open().await.unwrap_or_default().is_empty());
     state.pocket.awake.set(want);
 }
 

@@ -62,6 +62,10 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
     let state = &scope.state;
     // A reply finished here: what stopped in this chat before has moved on (0.9.5)
     super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id)).await;
+    // Nobody is asked anything in an archived channel
+    if super::channel_archive::is_archived(state, scope.channel_id.as_deref()).await {
+        return;
+    }
     let hours = follow_up_hours(state).await;
     let due_at = (hours > 0).then(|| Utc::now() + Duration::hours(hours));
     let open = state.db.list_questions(Some("open"), None, None).await.unwrap_or_default();
@@ -121,6 +125,70 @@ pub async fn person_wrote(state: &AppState, channel_id: Option<&str>, direct_kwa
     closed(state, &rows, REASON_PERSON_WROTE);
 }
 
+// ---- prepush-wait-closes-with-card (Dec 18 live watch) ----
+
+/// A pre-push card of bot `kwant_id` on `branch` was settled: the person pressed Push anyway or
+/// "Run the checks again" on it, or a later card of that branch came back clear. What that bot
+/// still waits on the person for about it ends: its open questions, and its plain items (a
+/// reply that asked, a `Blocked: …` line), that name the branch and the pre-push card
+/// ([`waits_on_prepush_card`]), asked before now. Keyed on the bot and the branch, never on the
+/// card: the bot often asked about an older card of the branch than the one the person settled.
+/// A question closes as dismissed (its card says so; a turn still waiting on it is let go) and
+/// every item says so live (`waiting_updated`, reason `answered`). Returns how many closed.
+pub async fn prepush_card_settled(state: &AppState, kwant_id: &str, branch: &str) -> usize {
+    let now = Utc::now();
+    let mut n = 0;
+    for q in state.db.open_questions_of(kwant_id, now).await.unwrap_or_default() {
+        if waits_on_prepush_card(&q.question, branch) && super::questions::cancel_without_waiter(state, &q.id).await.is_some() {
+            n += 1;
+        }
+    }
+    for w in state.db.open_plain_waiting_of(kwant_id, now).await.unwrap_or_default() {
+        if !waits_on_prepush_card(&w.question, branch) {
+            continue;
+        }
+        if let Ok(Some(row)) = state.db.close_waiting_item(&w.id).await {
+            closed(state, std::slice::from_ref(&row), REASON_ANSWERED);
+            n += 1;
+        }
+    }
+    if n > 0 {
+        tracing::info!(kwant_id, branch, closed = n, "a settled pre-push card closed what its bot waited on the person for");
+    }
+    n
+}
+
+/// Whether `text` (a bot's question or `Blocked: …` line) waits on the person over the pre-push
+/// card of `branch`: it says "pre-push" (or "prepush", any case) and names exactly that branch,
+/// with or without backticks, alone or as `origin/<branch>` or `refs/heads/<branch>`. A longer
+/// branch that starts the same (`<branch>-2`, `<branch>/x`) is another branch.
+pub fn waits_on_prepush_card(text: &str, branch: &str) -> bool {
+    let lower = text.to_lowercase();
+    (lower.contains("pre-push") || lower.contains("prepush")) && names_branch(text, branch)
+}
+
+/// Whether `text` names exactly `branch` (see [`waits_on_prepush_card`]).
+pub fn names_branch(text: &str, branch: &str) -> bool {
+    let branch = branch.trim();
+    if branch.is_empty() {
+        return false;
+    }
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.');
+    text.match_indices(branch).any(|(i, _)| {
+        let head = &text[..i];
+        let head = head.strip_suffix("refs/heads/").or_else(|| head.strip_suffix("origin/")).unwrap_or(head);
+        let starts = head.chars().next_back().is_none_or(|c| !in_name(c));
+        let mut tail = text[i + branch.len()..].chars();
+        let ends = match tail.next() {
+            None => true,
+            // A full stop ends a sentence, as long as no more of a name follows it
+            Some('.') => tail.next().is_none_or(|c| !in_name(c)),
+            Some(c) => !in_name(c),
+        };
+        starts && ends
+    })
+}
+
 // ---- 22i: every open and close is said live, with one event ----
 
 /// Why an item left Needs you, as `waiting_updated`'s `item.reason` says it.
@@ -131,6 +199,9 @@ pub const REASON_REPLACED: &str = "replaced";
 pub const REASON_RESUMED: &str = "resumed";
 pub const REASON_PLACE_GONE: &str = "place_gone";
 pub const REASON_DISMISSED: &str = "dismissed";
+pub const REASON_CHANNEL_ARCHIVED: &str = "channel_archived";
+/// steps-honour-always-merge: the Framework change the item asked about closed.
+pub const REASON_CHANGE_CLOSED: &str = "change_closed";
 
 /// A waiting item's kind as the event and `GET /api/waiting` name it.
 fn kind_of(w: &WaitingItem) -> &'static str {
@@ -222,6 +293,18 @@ pub async fn run_due(state: &AppState, now: DateTime<Utc>) -> usize {
 }
 
 async fn remind(state: &AppState, w: &WaitingItem) -> bool {
+    // Nobody is reminded about an archived channel: the item goes instead
+    // (A failed read closes nothing and sends nothing: the next round reads again)
+    match super::channel_archive::read_archived(state, w.channel_id.as_deref()).await {
+        Some(false) => {}
+        Some(true) => {
+            if let Some(c) = &w.channel_id {
+                closed(state, &state.db.close_channel_waits(c).await.unwrap_or_default(), REASON_CHANNEL_ARCHIVED);
+            }
+            return false;
+        }
+        None => return false,
+    }
     // A question closed without its entry following (an older kwnt): nothing to remind of
     let mut card = None;
     if let Some(qid) = &w.question_id {
@@ -431,6 +514,27 @@ fn dismiss_error(status: StatusCode, code: &str, msg: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    // prepush-wait-closes-with-card: which texts a settled card of a branch closes
+    #[test]
+    fn a_wait_on_the_pre_push_card_names_its_exact_branch() {
+        use super::waits_on_prepush_card as w;
+        let live = "Blocked: pushing `feat/song-board-land` is waiting on you on the pre-push card in kwant (the push shares no history with main). Accept or dismiss it there and say continue, and I'll open the PR.";
+        assert!(w(live, "feat/song-board-land"));
+        assert!(w("Blocked: the Pre-push card holds feat/song-board-land.", "feat/song-board-land"));
+        assert!(w("Waiting on the prepush card for origin/feat/song-board-land", "feat/song-board-land"));
+        assert!(w("pre-push card on refs/heads/feat/song-board-land: push anyway?", "feat/song-board-land"));
+        assert!(w("Can you settle the pre-push card? (feat/song-board-land)", "feat/song-board-land"));
+        // Another branch, or the same name inside a longer one
+        assert!(!w(live, "feat/song-board"));
+        assert!(!w(live, "song-board-land"));
+        assert!(!w("Blocked: pushing `feat/song-board-land-2` waits on the pre-push card", "feat/song-board-land"));
+        assert!(!w("Blocked: pushing feat/song-board-land.v2 waits on the pre-push card", "feat/song-board-land"));
+        assert!(!w("Blocked: pushing x/feat/song-board-land waits on the pre-push card", "feat/song-board-land"));
+        // No pre-push card in it: another wait
+        assert!(!w("Blocked: `feat/song-board-land` needs your GitHub token.", "feat/song-board-land"));
+        assert!(!w(live, ""));
+    }
+
     use super::*;
 
     #[test]

@@ -8,6 +8,8 @@ import { AGENT_PRESETS, AgentPreset, PRESET_GROUPS, PresetGroup, uniqueAgentName
 import { playSfx } from '../audio/chiptune';
 import { KwantToolsPicker } from './KwantToolsPicker';
 import { ModelPicker } from './ModelPicker';
+import { preloadCatalog } from '../modelPick';
+import { getCurrentSpace } from '../spaces';
 import { useEngines } from '../useEngines';
 import { McpServer, defaultKwantServerIds } from '../mcp';
 import { ENGINES, Profile, engineOfModel, profileStatus, profilesForEngine } from '../profiles';
@@ -16,6 +18,8 @@ import { RoutinesPanel } from './RoutinesPanel';
 import { SkillsPanel } from './SkillsPanel';
 import { UsagePanel } from './UsagePanel';
 import { BotBudgetSection } from './BotBudget';
+import { useHosted } from '../hosted';
+import { KwantAiEngineField } from './HostedBits';
 import type { Channel, Kwant } from './Sidebar';
 import { BotApprovalsSetting } from './ApprovalsSetting';
 import { FlightSchoolPanel } from './FlightSchoolPanel';
@@ -23,9 +27,9 @@ import { useEscapeLayer } from '../escape';
 import { sheetShown } from '../pwa';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
-import { avatarForJob, hasCustomMoreOptions, readMemoryMode, readPromptMode, runsOnLocalModel, type MemoryMode, type PromptMode } from '../newBotForm';
+import { avatarForJob, hasCustomMoreOptions, readBrowserMode, readMemoryMode, readPromptMode, runsOnLocalModel, type BrowserMode, type MemoryMode, type PromptMode } from '../newBotForm';
 import { isMentionable, mentionHandle } from '../mentionHandle';
-import { MAX_NAME_CHARS, jobTitle } from '../names';
+import { MAX_NAME_CHARS, jobTitle, nameLength } from '../names';
 import { NameCounter } from './NameCounter';
 
 export type EditTab = 'profile' | 'memory' | 'skills' | 'routines' | 'usage';
@@ -60,6 +64,8 @@ export interface AgentFormData {
   prompt_mode?: PromptMode;
   /** memory-off-per-bot: "off" keeps the bot from saving or reading its notes. Missing reads as on. Sent only when the server has it or it's turned off. */
   memory_mode?: MemoryMode;
+  /** prompt-blocks-scoped: "off" takes the bot's own browser away (no browser tools or browser prompt). Missing reads as on. Sent only when the server has it or it's turned off. */
+  browser_mode?: BrowserMode;
 }
 
 interface NewAgentModalProps {
@@ -113,7 +119,7 @@ interface NewAgentModalProps {
   browserUrl?: string;
 }
 
-type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode; memoryMode: MemoryMode };
+type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode; memoryMode: MemoryMode; browserMode: BrowserMode };
 
 export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   isOpen,
@@ -156,6 +162,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const [soul, setSoul] = useState('');
   const [promptMode, setPromptMode] = useState<PromptMode>('standard');
   const [memoryMode, setMemoryMode] = useState<MemoryMode>('on');
+  const [browserMode, setBrowserMode] = useState<BrowserMode>('on');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -179,10 +186,21 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const isEdit = !!initial;
   const engines = useEngines(isOpen);
   const { reload: reloadEngines } = engines;
+  // settings-model-name-match: the Model list names each model as the chip does ("Claude Opus 5.5").
+  const spaceId = getCurrentSpace();
+  useEffect(() => {
+    if (isOpen) void preloadCatalog(spaceId);
+  }, [isOpen, spaceId]);
   useEffect(() => {
     if (isOpen && enginesRefreshKey) reloadEngines();
   }, [isOpen, enginesRefreshKey, reloadEngines]);
   const engine = engineOfModel(model);
+  // kwant Cloud (H2, M0c note 11): the Engine is read-only "kwant AI"; no model, account or budget controls.
+  const { hosted } = useHosted();
+  // Per-bot caps and usage in tokens are self-hosted only on Cloud (M0c call 20); AI5 brings the read-only Usage line.
+  useEffect(() => {
+    if (hosted && tab === 'usage') setTab('profile');
+  }, [hosted, tab]);
   const engineProfiles = profilesForEngine(profiles, engine);
   const avatar = avatarPinned ? roleStyle : avatarForJob(prompt, name);
   // The quiet hint shows only while the switch is off and the bot runs on Ollama or a Custom (OpenAI-compatible) API.
@@ -190,7 +208,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
   // The profile as it opened (or as a preset filled it in): Escape keeps the editor open while it differs.
   const [base, setBase] = useState<ProfileFields | null>(null);
-  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode, memoryMode };
+  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode, memoryMode, browserMode };
   const unsaved = !!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]);
   const rootRef = useRef<HTMLDivElement>(null);
   // The phone's install banner steps aside while this sheet is open.
@@ -221,6 +239,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       sites: JSON.stringify(sitesOf(initial)),
       promptMode: readPromptMode(initial),
       memoryMode: readMemoryMode(initial),
+      browserMode: readBrowserMode(initial),
     });
     setName(initial?.name ?? '');
     setTitle(initial?.title ?? '');
@@ -232,6 +251,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     setSoul(initial?.soul ?? '');
     setPromptMode(readPromptMode(initial));
     setMemoryMode(readMemoryMode(initial));
+    setBrowserMode(readBrowserMode(initial));
     setSubmitting(false);
     setError(null);
     setTab(initialTab);
@@ -307,7 +327,15 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Save is disabled without a name; this only guards Enter.
     if (!name.trim()) return;
+    // The form is noValidate, so this is the one message for an over-long name: the counter's own words. An older,
+    // longer name left as it was still saves (NameCounter).
+    if (nameLength(name) > MAX_NAME_CHARS && name.trim() !== (initial?.name ?? '').trim()) {
+      setError(`Use ${MAX_NAME_CHARS} or fewer characters.`);
+      document.getElementById('agent-name')?.focus();
+      return;
+    }
     if (name.includes('@')) {
       setError('Name cannot contain @ — teammates @mention it.');
       return;
@@ -325,17 +353,19 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       persona_prompt: prompt.trim() || 'You are an intelligent AI specialist ready to collaborate.',
       soul: soul.trim(),
       avatar_sprite: avatar,
-      preferred_model: model,
+      // On Cloud a new bot is always auto and an edit sends back what it was shown (H1 refuses any other).
+      preferred_model: hosted && !isEdit ? 'auto' : model,
       mcp_server_ids: mcpIds,
       // A pin only makes sense for one engine; auto and Ollama run on the defaults. Until the
       // profiles have loaded, the current pin is left alone.
       profile_id:
-        profiles.length === 0 ? undefined : engine && engineProfiles.some((p) => p.id === profileId) ? profileId : null,
-      profile_failover: failover,
+        hosted || profiles.length === 0 ? undefined : engine && engineProfiles.some((p) => p.id === profileId) ? profileId : null,
+      profile_failover: hosted ? undefined : failover,
       // Always sent, so off saves "standard" on create and on edit.
       prompt_mode: promptMode,
       // Left out while it's on and the server never sent it, so an older server gets nothing new.
       ...(initial?.memory_mode || memoryMode === 'off' ? { memory_mode: memoryMode } : {}),
+      ...(initial?.browser_mode || browserMode === 'off' ? { browser_mode: browserMode } : {}),
       // Editing: only once loaded, since older servers leave them out. Creating: always.
       ...(!isEdit || initial?.covers ? { covers, avoids } : {}),
       ...(isEdit && sitesBase && sites ? changedSites(sitesBase, sites) : {}),
@@ -395,7 +425,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
         {isEdit && kwantId && (
           <div className="flex p-0.5 rounded-lg bg-zinc-950 border border-zinc-800" role="tablist" aria-label="Bot settings">
-            {EDIT_TABS.map(({ id, label, Icon }) => (
+            {EDIT_TABS.filter((t) => !(hosted && t.id === 'usage')).map(({ id, label, Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -445,14 +475,14 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
             <RoutinesPanel kwantId={kwantId} kwants={kwants} channels={channels} />
           </div>
         )}
-        {isEdit && kwantId && tab === 'usage' && (
+        {isEdit && kwantId && tab === 'usage' && !hosted && (
           <div role="tabpanel" id="agent-panel-usage" aria-labelledby="agent-tab-usage" className="space-y-4">
             <BotBudgetSection kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} />
             <UsagePanel kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} />
           </div>
         )}
 
-        <form ref={formRef} onSubmit={handleSubmit} className="space-y-4" hidden={!showForm} role={isEdit && kwantId ? 'tabpanel' : undefined} id="agent-panel-profile">
+        <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4" hidden={!showForm} role={isEdit && kwantId ? 'tabpanel' : undefined} id="agent-panel-profile">
           <div>
             <div className="flex items-baseline justify-between gap-2 mb-1">
               <label htmlFor="agent-name" className="block text-meta font-medium text-zinc-400">Name</label>
@@ -632,10 +662,15 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 </div>
               </div>
 
+              {hosted ? (
+                <KwantAiEngineField />
+              ) : (
+              <>
               <ModelPicker
                 value={model}
                 onChange={setModel}
                 engines={engines.engines}
+                spaceId={spaceId}
                 onOpenSettings={onOpenSettings}
                 onSignInClaude={onSignInClaude}
                 profiles={profiles}
@@ -685,7 +720,11 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   </label>
                 </div>
               )}
+              </>
+              )}
 
+              {/* H2: tuning for small local models; kwant Cloud picks the model, so not on Cloud. */}
+              {!hosted && (
               <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-prompt-mode>
                 <div className="flex items-start gap-3">
                   <div className="flex-1 min-w-0">
@@ -724,6 +763,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   </p>
                 )}
               </div>
+              )}
 
               <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-memory-mode>
                 <div className="flex items-start gap-3">
@@ -759,6 +799,40 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 </div>
               </div>
 
+              <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-browser-mode>
+                <div className="flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p id="agent-browser-mode-label" className="text-meta font-medium text-zinc-200">
+                      Browser
+                    </p>
+                    <p id="agent-browser-mode-hint" className="text-meta text-zinc-500 leading-snug">
+                      Lets this bot use its own browser to open sites, click and sign in. When it’s off, its prompt is shorter, and it
+                      can still search the web if its model can.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    id="agent-browser-mode"
+                    aria-checked={browserMode === 'on'}
+                    aria-labelledby="agent-browser-mode-label"
+                    aria-describedby="agent-browser-mode-hint"
+                    disabled={submitting}
+                    onClick={() => {
+                      playSfx('click');
+                      setBrowserMode((m) => (m === 'on' ? 'off' : 'on'));
+                    }}
+                    className="group shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-wait"
+                  >
+                    <span className={`relative block w-9 h-5 rounded-full transition-colors motion-reduce:transition-none ${browserMode === 'on' ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${browserMode === 'on' ? 'translate-x-4' : ''}`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </div>
+
               {isEdit && kwantId && (
                 <BotApprovalsSetting
                   kwantId={kwantId}
@@ -787,11 +861,16 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     <Globe size={13} className="flex-shrink-0 text-zinc-500" aria-hidden="true" />
                     <span className="text-meta font-medium text-zinc-400">Browser sites</span>
                     <span className="min-w-0 flex-1 truncate text-meta text-zinc-500" data-sites-summary>
-                      · {sitesSummary(sites)}
+                      · {browserMode === 'off' ? 'Not used while Browser is off' : sitesSummary(sites)}
                     </span>
                     <ChevronRight size={13} className="flex-shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
                   </summary>
                   <div className="space-y-3 px-3 pb-3 pt-1">
+                    {browserMode === 'off' && (
+                      <p className="text-meta text-zinc-400 leading-snug" data-sites-browser-off>
+                        Browser is off for this bot, so these sites are kept but not used.
+                      </p>
+                    )}
                     <p className="text-meta text-zinc-500 leading-snug">
                       Which sites this bot's own browser may open. <span className="font-mono text-zinc-400">example.com</span> includes
                       its subdomains; <span className="font-mono text-zinc-400">*.example.com</span> only the subdomains. Your own

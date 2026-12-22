@@ -1,0 +1,14 @@
+{
+  "version": "0.12.30",
+  "date": "2026-12-21",
+  "highlights": [
+    {
+      "id": "prepush-card-says-how-compared",
+      "title": "Pre-push card says how it compared",
+      "text": "When kwant can't compare a push with where it branched off, the check card now says in one line how it compared, so a long file list is not a mystery.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": []
+}

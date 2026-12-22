@@ -38,6 +38,8 @@ import { ClaudeIsolationRow } from './ClaudeIsolationRow';
 import { LayaStatusRow } from './LayaStatus';
 import { useAppUpdate } from './AppUpdateBanner';
 import { VersionCard } from './VersionCard';
+import { useHosted } from '../hosted';
+import { KwantAiPanel, ManagedByCloud } from './HostedBits';
 import { AppearanceSettings } from './AppearanceSettings';
 import { StarAskSettingsLink } from './StarAsk';
 import { ProactiveSettings, WORK_AHEAD_CAP_MAX, WORK_AHEAD_CAP_MIN, parseProactiveSettings } from '../decideFirst';
@@ -621,6 +623,8 @@ interface SettingsModalProps {
   /** 36e: Settings › All spaces shows one page (the others stay mounted, hidden, so unsaved edits keep);
    *  null shows every page ("Find a setting" has words); not given, everything shows as one column. */
   page?: AppSettingsPage | null;
+  /** kwant Cloud's kwant AI page: "Export" opens Settings › This space › Import & export. */
+  onOpenExport?: () => void;
 }
 
 /** App settings: shared by every space (keys, Laya, limits, notifications, sounds). Accounts,
@@ -667,7 +671,9 @@ const DiscoverySetting: React.FC<{ value: DiscoverySettings; onChange: (v: Disco
   );
 };
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, tokensUsed = 0, embedded = false, onOpenApiKeys, focusRow = null, onOpenBotBudget, page }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, tokensUsed = 0, embedded = false, onOpenApiKeys, focusRow = null, onOpenBotBudget, page, onOpenExport }) => {
+  // kwant Cloud (H2): server, engine and key rows aren't rendered; Usage becomes kwant AI.
+  const { hosted, accountUrl } = useHosted();
   // 36e pages: every page stays rendered (one form, one Save); the ones not open are hidden.
   const paged = page !== undefined;
   const finding = page === null;
@@ -1011,9 +1017,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           )}
         </div>
 
-        <div data-setting-row>
-          <VersionCard />
-        </div>
+        {!hosted && (
+          <div data-setting-row data-hosted-hidden>
+            <VersionCard />
+          </div>
+        )}
         <div data-setting-row>
           <StarAskSettingsLink />
         </div>
@@ -1021,8 +1029,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           <PerchSettingsCard />
         </div>
 
-        {computer.state.settings && (
-          <div data-computer-card data-setting-row tabIndex={-1} className="bg-zinc-950/60 p-4 rounded-xl border border-zinc-800 space-y-3 focus:outline-none">
+        {hosted ? (
+          <div data-setting-row>
+            <ManagedByCloud what="Where bots run commands and browse, and keeping kwant up to date." />
+          </div>
+        ) : computer.state.settings && (
+          <div data-computer-card data-hosted-hidden data-setting-row tabIndex={-1} className="bg-zinc-950/60 p-4 rounded-xl border border-zinc-800 space-y-3 focus:outline-none">
             <div>
               <p id="computer-mode-label" className="flex items-center gap-2 text-meta font-medium text-zinc-300">
                 <Monitor size={15} className="text-sky-400" aria-hidden="true" />
@@ -1040,7 +1052,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
         {/* App settings form; API keys moved to Settings › This space › Apps & accounts */}
         <form id="kw-app-settings-form" onSubmit={handleSave} onChange={(e) => isTextField(e.target) && setTyped(true)} {...editorProps(typed)} className="space-y-4">
           <div hidden={!show('general')} data-settings-page="general" className="space-y-4">
-            {onOpenApiKeys && (
+            {onOpenApiKeys && !hosted && (
               <button
                 type="button"
                 onClick={() => {
@@ -1049,6 +1061,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                 }}
                 data-api-keys-link
                 data-setting-row
+                data-hosted-hidden
                 className="w-full flex items-center gap-2 p-3 text-left rounded-xl border border-zinc-800 bg-zinc-950/60 hover:border-zinc-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
               >
                 <Key size={14} className="text-sky-400" aria-hidden="true" />
@@ -1427,6 +1440,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           </div>
 
           <div hidden={!show('usage')} data-settings-page="usage">
+            {hosted ? (
+              <div className={pageTop} data-settings-section>
+                <div data-setting-row>
+                  <KwantAiPanel accountUrl={accountUrl} onExport={onOpenExport} />
+                </div>
+              </div>
+            ) : (
             <fieldset className={`min-w-0 space-y-3 ${pageTop}`} data-settings-section data-usage-section>
               <legend className={pageLegend('usage')}>
                 <Gauge size={14} className="text-sky-300" aria-hidden="true" />
@@ -1485,6 +1505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                 <BudgetOverview open={isOpen} onOpenBot={onOpenBotBudget} />
               </div>
             </fieldset>
+            )}
           </div>
 
           <div hidden={!show('appearance')} data-settings-page="appearance">
@@ -1623,9 +1644,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             For developers
           </summary>
           <div className="space-y-3 px-3 pb-3">
-            <div data-setting-row>
-              <LayaStatusRow />
-            </div>
+            {!hosted && (
+              <div data-setting-row data-hosted-hidden>
+                <LayaStatusRow />
+              </div>
+            )}
             <div data-setting-row>
               <CodingAgents currentSpace={getCurrentSpace()} />
             </div>
@@ -1649,7 +1672,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
           )}
 
           <div
-            className={`${paged && !finding && page === 'appearance' && !authRequired ? 'hidden' : 'flex'} items-center justify-end gap-2.5 pt-2 border-t border-zinc-800`}
+            className={`${paged && !finding && (page === 'appearance' || (hosted && page === 'usage')) && !authRequired ? 'hidden' : 'flex'} items-center justify-end gap-2.5 pt-2 border-t border-zinc-800`}
           >
             {authRequired && (
               <button
@@ -1665,7 +1688,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               </button>
             )}
             {/* Appearance saves each control at once, so Cancel/Save would only mislead there. */}
-            {!(paged && !finding && page === 'appearance') && (
+            {!(paged && !finding && (page === 'appearance' || (hosted && page === 'usage'))) && (
             <>
             <button
               type="button"

@@ -79,7 +79,7 @@ export const initialState = (meta: Pick<ConnectionSuggestionMeta, 'composio'> & 
 };
 
 /**
- * The card's button: Settings → Apps & accounts with the Connect <App> sheet open and the bot that asked ticked.
+ * The card's button: Plugins & MCPs with the Connect <App> sheet open and the bot that asked ticked.
  * `name` is the card's plain name ("Google Search Console"), so an app that isn't a built-in tile isn't called by its slug.
  */
 export const connectSheetFor = (
@@ -148,7 +148,7 @@ export function startConnect(
       if (cancelled) return;
       onState(
         composioRefused(e)
-          ? { phase: 'missing', message: e instanceof Error ? e.message : 'Composio can’t start this sign-in. Check it in Connections.' }
+          ? { phase: 'missing', message: e instanceof Error ? e.message : 'Composio can’t start this sign-in. Check it in Plugins & MCPs.' }
           : { phase: 'error', message: e instanceof Error ? e.message : 'The sign-in didn’t start. Try again.' },
       );
       return;

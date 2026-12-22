@@ -1,0 +1,17 @@
+{
+  "version": "0.12.29",
+  "date": "2026-12-20",
+  "highlights": [
+    {
+      "id": "rekey-moves-linked-folders",
+      "title": "Linked folders follow a renamed Dev repo",
+      "text": "When a Dev repo is renamed or re-keyed, the folders linked to it now move with it, so its project map keeps their parts instead of losing them.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "When kwant's push for a bot fails, your Push anyway is kept for the retry and the card no longer says Pushed.",
+    "On a Mac, a private GitHub repo's pre-push check fetches with the bot's GitHub connection, so the card lists only what the push changes."
+  ]
+}

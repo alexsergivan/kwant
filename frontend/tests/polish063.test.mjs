@@ -64,7 +64,7 @@ const mount = async (C, props) => {
 
 const settingsProps = (over = {}) => ({
   space, spaces: [space], scope: 'space', onScope: noop, tab: 'general', onTab: noop, onClose: noop,
-  connections: 'C', appSettings: 'A', onOpenArchived: noop, kwants, channels: [], teams: [team],
+  onOpenPlugins: noop, pluginCounts: null, appSettings: 'A', onOpenArchived: noop, kwants, channels: [], teams: [team],
   onSpaceSaved: noop, onArchived: noop, onNewBot: noop, onEditBot: noop, onOpenSkills: noop, onNewTeam: noop, onManageTeam: noop, onOpenTools: noop,
   ...over,
 });

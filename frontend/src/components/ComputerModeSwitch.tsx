@@ -7,10 +7,12 @@ import {
   ComputerMode,
   ComputerSettings,
   SwitchState,
+  chipLook,
   computerModes,
+  dockerInstallCommand,
   fetchComputerSettings,
   initialSwitchState,
-  modeLabel,
+  needsDocker,
   otherMode,
   saveComputerMode,
   saveIsolateClaude,
@@ -19,8 +21,10 @@ import {
   shownMode,
   switchReducer,
   unavailableReason,
+  VM_NEEDS_DOCKER_LINE,
 } from '../computerMode';
 import { pollInterval } from '../claudeVm';
+import { CodeBox } from './CodingAgents';
 
 export interface ComputerModeApi {
   state: SwitchState;
@@ -165,6 +169,9 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
   const settings = state.settings;
   if (!settings) return null;
   const selected = shownMode(state);
+  // Whether the saved mode can actually run; when it can't, a keyboard user still needs a
+  // reachable radio to get to the available mode (#1799).
+  const selectedRuns = !!selected && !unavailableReason(settings, selected);
 
   const onKeyDown = (e: React.KeyboardEvent, mode: ComputerMode) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
@@ -177,51 +184,58 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
 
   return (
     <div className="space-y-2">
-      <div role="radiogroup" aria-labelledby="computer-mode-label" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div role="radiogroup" aria-labelledby="computer-mode-label" className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
         {computerModes(settings).map(({ id, label, hint, note }) => {
           const Icon = ICONS[id];
           const reason = unavailableReason(settings, id);
-          const checked = selected === id;
+          // Never draw a mode as selected when it can't actually run (#1799): the default mode
+          // (VM on Linux) stays the setting even without Docker, but no card claims it is in use.
+          const checked = selected === id && !reason;
           const saving = state.pending === id;
+          const dockerHint = id === 'vm' && reason && needsDocker(reason) ? reason : null;
+          const dockerCommand = dockerHint ? dockerInstallCommand(dockerHint) : null;
           return (
-            <button
-              key={id}
-              ref={(el) => (refs.current[id] = el)}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              aria-disabled={!!reason || undefined}
-              aria-describedby={`computer-mode-${id}-hint`}
-              tabIndex={checked || (!selected && id === 'local') ? 0 : -1}
-              // Not disabled while saving, so keyboard focus stays put; select() ignores it.
-              disabled={!!reason}
-              aria-busy={saving || undefined}
-              onClick={() => select(id)}
-              onKeyDown={(e) => onKeyDown(e, id)}
-              className={`text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                checked
-                  ? 'border-sky-500/60 bg-sky-500/10'
-                  : reason
-                    ? 'border-zinc-800 bg-zinc-950/40 cursor-not-allowed'
-                    : 'border-zinc-800 bg-zinc-950/60 hover:border-sky-500/40'
-              } ${state.pending && !saving ? 'opacity-60' : ''}`}
-            >
-              <span className={`flex items-center gap-2 text-meta font-medium ${reason ? 'text-zinc-500' : 'text-zinc-100'}`}>
-                {saving ? <Loader2 size={14} className="animate-spin text-sky-400" aria-hidden="true" /> : <Icon size={14} className={checked ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />}
-                {label}
-                {saving && <span className="sr-only">(switching)</span>}
-              </span>
-              <span id={`computer-mode-${id}-hint`} className="block mt-1 text-meta leading-snug">
-                <span className={reason ? 'text-zinc-500' : 'text-zinc-500'}>{hint}</span>
-                {note && (
-                  <>
-                    {' '}
-                    <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
-                  </>
-                )}
-                {reason && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
-              </span>
-            </button>
+            <div key={id} className="space-y-1.5">
+              <button
+                ref={(el) => { refs.current[id] = el; }}
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                aria-disabled={!!reason || undefined}
+                aria-describedby={`computer-mode-${id}-hint`}
+                tabIndex={checked || (!selectedRuns && !reason) ? 0 : -1}
+                // Not disabled while saving, so keyboard focus stays put; select() ignores it.
+                disabled={!!reason}
+                aria-busy={saving || undefined}
+                onClick={() => select(id)}
+                onKeyDown={(e) => onKeyDown(e, id)}
+                className={`w-full text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                  checked
+                    ? 'border-sky-500/60 bg-sky-500/10'
+                    : reason
+                      ? 'border-zinc-800 bg-zinc-950/40 cursor-not-allowed'
+                      : 'border-zinc-800 bg-zinc-950/60 hover:border-sky-500/40'
+                } ${state.pending && !saving ? 'opacity-60' : ''}`}
+              >
+                <span className={`flex items-center gap-2 text-meta font-medium ${reason ? 'text-zinc-500' : 'text-zinc-100'}`}>
+                  {saving ? <Loader2 size={14} className="animate-spin text-sky-400" aria-hidden="true" /> : <Icon size={14} className={checked ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />}
+                  {label}
+                  {saving && <span className="sr-only">(switching)</span>}
+                </span>
+                <span id={`computer-mode-${id}-hint`} className="block mt-1 text-meta leading-snug">
+                  <span className="text-zinc-500">{hint}</span>
+                  {note && (
+                    <>
+                      {' '}
+                      <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
+                    </>
+                  )}
+                  {reason && !dockerHint && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
+                  {dockerHint && <span className="block mt-1 text-zinc-400">{VM_NEEDS_DOCKER_LINE}</span>}
+                </span>
+              </button>
+              {dockerCommand && <CodeBox text={dockerCommand} label="Docker install command" />}
+            </div>
           );
         })}
       </div>
@@ -240,12 +254,7 @@ export const ComputerModeChip: React.FC<{ api: ComputerModeApi }> = ({ api }) =>
   const reason = unavailableReason(settings, next);
   const Icon = ICONS[current];
   const short = computerModes(settings).find((m) => m.id === current)!.short;
-  const label = (m: ComputerMode) => modeLabel(m, settings);
-  const title = state.pending
-    ? `Switching to ${label(current)}…`
-    : reason
-      ? `Using ${label(current)}. ${label(next)} is unavailable: ${reason}`
-      : `Using ${label(current)}. Click to switch to ${label(next)}.`;
+  const { tone, title } = chipLook(settings, state, current);
   return (
     <button
       type="button"
@@ -255,9 +264,11 @@ export const ComputerModeChip: React.FC<{ api: ComputerModeApi }> = ({ api }) =>
       title={title}
       aria-label={title}
       className={`flex items-center gap-1 px-1.5 py-1 rounded-md border text-meta font-semibold transition-colors disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-        current === 'local'
-          ? 'border-warn/30 bg-warn/10 text-warn enabled:hover:bg-warn/20'
-          : 'border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20'
+        tone === 'unavailable'
+          ? 'border-zinc-800 bg-zinc-950/60 text-zinc-400 enabled:hover:bg-zinc-900'
+          : tone === 'local'
+            ? 'border-warn/30 bg-warn/10 text-warn enabled:hover:bg-warn/20'
+            : 'border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20'
       }`}
     >
       {state.pending ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Icon size={12} aria-hidden="true" />}

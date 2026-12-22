@@ -603,7 +603,10 @@ impl Database {
     }
 
     pub async fn active_missions(&self) -> Result<Vec<Mission>, DbError> {
-        Ok(sqlx::query_as::<_, Mission>("SELECT * FROM missions WHERE status = 'active' ORDER BY created_at")
+        Ok(sqlx::query_as::<_, Mission>(
+            "SELECT * FROM missions WHERE status = 'active' \
+             AND (channel_id IS NULL OR channel_id NOT IN (SELECT id FROM channels WHERE archived_at IS NOT NULL)) ORDER BY created_at",
+        )
             .fetch_all(&self.pool)
             .await?)
     }

@@ -159,7 +159,8 @@ test('row status: asks, attention ranks, warn, done and idle', () => {
   const base = { warn: false, asked: false, attLine: false, status: 'available' };
   assert.equal(s.rowStatus({ ...base, busyLine: 'Run deploy?', asked: true }).kind, 'waiting');
   assert.equal(s.rowStatus({ ...base, busyLine: 'Site down', attLine: true, attRank: 2 }).kind, 'stuck');
-  assert.equal(s.rowStatus({ ...base, busyLine: 'Review the plan', attLine: true, attRank: 3 }).kind, 'waiting');
+  // bot-row-opens-chat (Ada, Dec 16): rank 3 is a result to review, not an ask: a calm "To review", never Waiting for you.
+  assert.deepEqual(s.rowStatus({ ...base, busyLine: 'To review: Review the plan', attLine: true, attRank: 3 }), { kind: 'standing', word: 'To review', detail: 'Review the plan' });
   assert.deepEqual(s.rowStatus({ ...base, busyLine: 'Finished: legend', attLine: true, attRank: 4 }), { kind: 'done', detail: 'legend' });
   assert.deepEqual(s.rowStatus({ ...base, busyLine: 'Working here', warn: true }), { kind: 'waiting', detail: 'Working here' });
   assert.deepEqual(s.rowStatus({ ...base, doneLine: 'Done: size guide' }), { kind: 'done', detail: 'size guide' });

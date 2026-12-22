@@ -152,18 +152,18 @@ test('events from another space are ignored', () => {
 
 // ------------------------------------------------------------------ catalogue and setup
 
-test('off: the catalogue card offers "Set up Telegram" with the privacy note', async () => {
+test('off: the catalogue card says what it does in one line; the privacy note is in the sheet, before the token', async () => {
   const { api } = mockApi();
   await mount(h(m.TelegramConnection, { api }));
   const card = $('[data-catalog="telegram"]');
   assert.ok(card);
-  assert.match(card.textContent, /Message your bots from Telegram/);
-  assert.match(card.textContent, /aren't end-to-end encrypted/);
+  assert.ok(card.textContent.includes(m.COPY.description));
   const btn = byText('Set up Telegram');
   assert.equal(btn.getAttribute('aria-haspopup'), 'dialog');
   await click(btn);
   const sheet = $('[role="dialog"]');
   assert.ok(sheet, 'the sheet opens');
+  assert.match(sheet.textContent, /aren't end-to-end encrypted/);
   assert.equal($('[data-tg-sheet]').dataset.tgSheet, 'token');
   // Step 1 is open; step 2 waits.
   assert.ok($('[data-tg-token]'));

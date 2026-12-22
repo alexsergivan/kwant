@@ -11,11 +11,14 @@ import {
   WHERE,
   WatchdogApi,
   WatchdogFinding,
+  WatchdogGroup,
   WatchdogMute,
   calmLine,
   evidenceParts,
+  groupFindings,
   muteUntil,
   ruleShort,
+  timesSince,
   watchdogApi,
   whenLong,
   whyLine,
@@ -73,15 +76,22 @@ const Evidence: React.FC<{ text: string; full?: boolean }> = ({ text, full }) =>
   );
 };
 
-type Pending = ({ kind: 'dismiss' } | { kind: 'mute'; hours: number | null; done: string }) & { sent?: true };
+type PendingKind = { kind: 'dismiss' } | { kind: 'mute'; hours: number | null; done: string };
+type Pending = PendingKind & {
+  /** The findings this tap covers, taken when it was tapped. */
+  ids: number[];
+  sent?: true;
+};
 
 const fade = 'motion-safe:animate-[kw-dd-in_160ms_ease-out]';
+const DISMISS_ERR = 'Couldn’t dismiss it. Try again.';
 
 /**
  * cb5b watchdog-inbox-row: the watchdog's open findings as rows of the Inbox's Needs you list, after the other
  * strips. Built like GoalsNeedYou: reads on mount and on each Inbox load, reports its rows with `onWaiting`, and
  * renders nothing at all when nothing is open (no heading, no all-clear line). Newest first, 5 then "Show N more".
  * Dismiss and Mute are one tap with 6 s to undo; nothing is sent until then. Stop asks first.
+ * Findings of one bot and one rule share one card (newest shown, "N times since ..."), and Dismiss clears them all.
  */
 export const WatchdogNeedsYou: React.FC<{
   onWaiting?: (n: number) => void;
@@ -97,17 +107,22 @@ export const WatchdogNeedsYou: React.FC<{
   const loadKey = useInbox().data?.now ?? null;
   const [findings, setFindings] = useState<WatchdogFinding[]>([]);
   const [mutes, setMutes] = useState<WatchdogMute[]>([]);
-  const [pending, setPending] = useState<Record<number, Pending>>({});
-  const [leaving, setLeaving] = useState<Record<number, true>>({});
+  // Keyed by group (bot + rule); errors by finding, so a finding that failed keeps its reason.
+  const [pending, setPending] = useState<Record<string, Pending>>({});
+  const [leaving, setLeaving] = useState<Record<string, true>>({});
   const [errors, setErrors] = useState<Record<number, string>>({});
-  const [details, setDetails] = useState<Record<number, true>>({});
-  const [stopped, setStopped] = useState<Record<number, true>>({});
-  const [confirm, setConfirm] = useState<number | null>(null);
-  const [menu, setMenu] = useState<number | null>(null);
+  const [details, setDetails] = useState<Record<string, true>>({});
+  const [stopped, setStopped] = useState<Record<string, true>>({});
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [menu, setMenu] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [muteErr, setMuteErr] = useState<string | null>(null);
-  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
-  const sends = useRef(new Map<number, () => void>());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const sends = useRef(new Map<string, () => void>());
+  /** Findings under a Dismiss or Mute that hasn't finished: a read that no longer has them keeps them. */
+  const held = useRef(new Set<number>());
+  /** Findings the server cleared in this session: a read that started before that never brings them back. */
+  const gone = useRef(new Set<number>());
   const focusAfter = useRef<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
@@ -130,10 +145,11 @@ export const WatchdogNeedsYou: React.FC<{
     let live = true;
     void api.list().then((l) => {
       if (!live || !alive.current) return;
+      const fresh = l.findings.filter((f) => !gone.current.has(f.id));
       // A row waiting for Undo keeps its place even when this read no longer has it.
       setFindings((prev) => {
-        const keep = prev.filter((f) => timers.current.has(f.id) && !l.findings.some((g) => g.id === f.id));
-        return [...l.findings, ...keep].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
+        const keep = prev.filter((f) => held.current.has(f.id) && !fresh.some((g) => g.id === f.id));
+        return [...fresh, ...keep].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
       });
       setMutes(l.mutes);
     });
@@ -142,7 +158,12 @@ export const WatchdogNeedsYou: React.FC<{
     };
   }, [api, refreshKey, loadKey]);
 
-  const waitingN = findings.filter((f) => !pending[f.id]).length;
+  const groups = useMemo(() => groupFindings(findings), [findings]);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+
+  // A group counts as one; a group waiting for Undo doesn't count.
+  const waitingN = groups.filter((g) => !pending[g.key]).length;
   // M1 (Mira): the Needs you count includes these rows; 0 when the section unmounts.
   useEffect(() => {
     onWaiting?.(waitingN);
@@ -164,109 +185,123 @@ export const WatchdogNeedsYou: React.FC<{
     root.current.querySelector<HTMLElement>(target)?.focus();
   });
 
-  const clearPending = (id: number) => {
-    const t = timers.current.get(id);
+  /** Where focus goes for a group: its Dismiss (the newest finding's id is the card's id). */
+  const dismissOf = (key: string) => {
+    const g = groupsRef.current.find((x) => x.key === key);
+    return g ? `[data-watchdog-dismiss="${g.items[0].id}"]` : 'heading';
+  };
+
+  const clearPending = (key: string) => {
+    const t = timers.current.get(key);
     if (t) clearTimeout(t);
-    timers.current.delete(id);
-    sends.current.delete(id);
+    timers.current.delete(key);
+    sends.current.delete(key);
     setPending((p) => {
-      const { [id]: _, ...rest } = p;
+      if (!p[key]) return p;
+      for (const id of p[key].ids) held.current.delete(id);
+      const { [key]: _, ...rest } = p;
       return rest;
     });
   };
 
   /** The slim line leaves (160 ms fade, instant under reduced motion), then focus goes to the next row. */
-  const leave = (ids: number[], from: number) => {
-    const order = findingsRef.current.map((f) => f.id);
-    const next = order.slice(order.indexOf(from) + 1).concat(order.slice(0, order.indexOf(from))).find((id) => !ids.includes(id) && !timers.current.has(id));
-    const hadFocus = !!root.current?.querySelector(`[data-watchdog-slim="${from}"]`)?.contains(document.activeElement);
-    setLeaving((l) => ({ ...l, [from]: true }));
+  const leave = (ids: number[], key: string) => {
+    for (const id of ids) gone.current.add(id);
+    const order = groupsRef.current.map((g) => g.key);
+    const at = order.indexOf(key);
+    const nextKey = order.slice(at + 1).concat(order.slice(0, Math.max(at, 0))).find((k) => k !== key && !timers.current.has(k));
+    const next = groupsRef.current.find((g) => g.key === nextKey);
+    const slim = [...(root.current?.querySelectorAll('[data-watchdog-slim-key]') ?? [])].find((el) => el.getAttribute('data-watchdog-slim-key') === key);
+    const hadFocus = !!slim?.contains(document.activeElement);
+    setLeaving((l) => ({ ...l, [key]: true }));
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     setTimeout(
       () => {
         if (!alive.current) return;
-        if (hadFocus) focusAfter.current = next !== undefined ? `[data-watchdog-dismiss="${next}"]` : 'heading';
+        if (hadFocus) focusAfter.current = next ? `[data-watchdog-dismiss="${next.items[0].id}"]` : 'heading';
         setFindings((fs) => fs.filter((f) => !ids.includes(f.id)));
-        setLeaving((l) => {
-          const { [from]: _, ...rest } = l;
-          return rest;
-        });
-        for (const id of ids) clearPending(id);
+        for (const id of ids) held.current.delete(id);
+        setLeaving(({ [key]: _, ...rest }) => rest);
+        clearPending(key);
       },
       reduce ? 0 : 160,
     );
   };
 
-  const back = (id: number, msg: string, focus = true) => {
+  /** Some of a group's findings failed: those stay, with their reason, and the card comes back without a fade. */
+  const partly = (key: string, done: number[], failed: number[], msg: string, focus = true) => {
     if (!alive.current) return;
-    clearPending(id);
-    setErrors((e) => ({ ...e, [id]: msg }));
-    if (focus) focusAfter.current = `[data-watchdog-dismiss="${id}"]`;
+    for (const id of done) gone.current.add(id);
+    setFindings((fs) => fs.filter((f) => !done.includes(f.id)));
+    for (const id of [...done, ...failed]) held.current.delete(id);
+    clearPending(key);
+    setErrors((e) => ({ ...e, ...Object.fromEntries(failed.map((id) => [id, msg])) }));
+    const lead = findingsRef.current.filter((f) => failed.includes(f.id)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id)[0];
+    if (focus && lead) focusAfter.current = `[data-watchdog-dismiss="${lead.id}"]`;
   };
 
-  const startDismiss = (f: WatchdogFinding) => {
-    setErrors(({ [f.id]: _, ...e }) => e);
+  /** Dismiss every id (each its own request, as the server takes them); the ones that went leave, the rest stay. */
+  const dismissAll = (key: string, ids: number[], focus = true) =>
+    Promise.all(ids.map((id) => api.dismiss(id).then(() => true, () => false))).then((oks) => {
+      if (!alive.current) return;
+      const done = ids.filter((_, i) => oks[i]);
+      const failed = ids.filter((_, i) => !oks[i]);
+      if (failed.length) partly(key, done, failed, DISMISS_ERR, focus);
+      else leave(done, key);
+    });
+
+  const begin = (g: WatchdogGroup, p: PendingKind, send: (ids: number[]) => void) => {
+    const ids = g.items.map((f) => f.id);
+    setErrors((e) => Object.fromEntries(Object.entries(e).filter(([id]) => !ids.includes(Number(id)))));
     setMenu(null);
     setConfirm(null);
-    const send = () => {
-      sends.current.delete(f.id);
-      timers.current.delete(f.id);
+    for (const id of ids) held.current.add(id);
+    const go = () => {
+      sends.current.delete(g.key);
+      timers.current.delete(g.key);
       // From here the request is out: Undo can no longer take it back, so it is not offered (QA F3).
-      if (alive.current) setPending((p) => (p[f.id] ? { ...p, [f.id]: { ...p[f.id], sent: true } } : p));
-      api.dismiss(f.id).then(
-        () => alive.current && leave([f.id], f.id),
-        () => back(f.id, 'Couldn’t dismiss it. Try again.'),
-      );
+      if (alive.current) setPending((x) => (x[g.key] ? { ...x, [g.key]: { ...x[g.key], sent: true } } : x));
+      send(ids);
     };
-    setPending((p) => ({ ...p, [f.id]: { kind: 'dismiss' } }));
-    sends.current.set(f.id, send);
-    timers.current.set(f.id, setTimeout(send, undoMs));
+    setPending((x) => ({ ...x, [g.key]: { ...p, ids } }));
+    sends.current.set(g.key, go);
+    timers.current.set(g.key, setTimeout(go, undoMs));
   };
 
-  const startMute = (f: WatchdogFinding, hours: number | null, done: string) => {
-    setErrors(({ [f.id]: _, ...e }) => e);
-    setMenu(null);
-    setConfirm(null);
-    const send = () => {
-      sends.current.delete(f.id);
-      timers.current.delete(f.id);
-      // From here the request is out: Undo can no longer take it back, so it is not offered (QA F3).
-      if (alive.current) setPending((p) => (p[f.id] ? { ...p, [f.id]: { ...p[f.id], sent: true } } : p));
+  const startDismiss = (g: WatchdogGroup) => begin(g, { kind: 'dismiss' }, (ids) => void dismissAll(g.key, ids));
+
+  const startMute = (g: WatchdogGroup, hours: number | null, done: string) => {
+    const f = g.items[0];
+    begin(g, { kind: 'mute', hours, done }, (ids) =>
       api.mute(f.bot.id, f.rule, hours).then(
         (m) => {
-          // A mute stops new findings only; dismiss the open ones of this bot and rule on screen, so the tap does what it says.
-          const same = findingsRef.current.filter((g) => g.bot.id === f.bot.id && g.rule === f.rule && (g.id === f.id || !timers.current.has(g.id)));
           if (alive.current) setMutes((ms) => [...ms.filter((x) => !(x.bot.id === m.bot.id && x.rule === m.rule)), m]);
-          // Only rows the server cleared leave; one whose dismiss failed stays open there, so it stays here too, with its
-          // error, instead of coming back on the next load (QA F4).
-          void Promise.all(same.map((g) => api.dismiss(g.id).then(() => true, () => false))).then((oks) => {
-            if (!alive.current) return;
-            const done = same.filter((_, i) => oks[i]).map((g) => g.id);
-            const failed = same.filter((_, i) => !oks[i]);
-            for (const g of failed) back(g.id, 'Couldn’t dismiss it. Try again.', g.id === f.id);
-            if (done.length) leave(done, done.includes(f.id) ? f.id : done[0]);
-          });
+          // A mute stops new findings only; dismiss the open ones of this bot and rule on screen, so the tap does what it
+          // says. Only rows the server cleared leave; one whose dismiss failed stays open there, so it stays here too,
+          // with its error, instead of coming back on the next load (QA F4).
+          const late = findingsRef.current.filter((x) => x.bot.id === f.bot.id && x.rule === f.rule && !ids.includes(x.id)).map((x) => x.id);
+          for (const id of late) held.current.add(id);
+          void dismissAll(g.key, [...ids, ...late]);
         },
-        () => back(f.id, 'Couldn’t mute it. Try again.'),
-      );
-    };
-    setPending((p) => ({ ...p, [f.id]: { kind: 'mute', hours, done } }));
-    sends.current.set(f.id, send);
-    timers.current.set(f.id, setTimeout(send, undoMs));
+        () => partly(g.key, [], [f.id], 'Couldn’t mute it. Try again.'),
+      ),
+    );
   };
 
-  const undo = (id: number) => {
-    if (!timers.current.has(id)) return; // already sent
-    clearPending(id);
-    focusAfter.current = `[data-watchdog-dismiss="${id}"]`;
+  const undo = (key: string) => {
+    if (!timers.current.has(key)) return; // already sent
+    const target = dismissOf(key);
+    clearPending(key);
+    focusAfter.current = target;
   };
 
-  const stop = (f: WatchdogFinding) => {
+  const stop = (g: WatchdogGroup) => {
+    const f = g.items[0];
     setConfirm(null);
     api.stop(f).then(
       () => {
         if (!alive.current) return;
-        setStopped((s) => ({ ...s, [f.id]: true }));
+        setStopped((s) => ({ ...s, [g.key]: true }));
         setErrors(({ [f.id]: _, ...e }) => e);
       },
       () => {
@@ -291,38 +326,42 @@ export const WatchdogNeedsYou: React.FC<{
   );
 
   // Empty state is nothing: no row, no heading, no mutes line.
-  if (findings.length === 0) return null;
-  const shown = showAll ? findings : findings.slice(0, FIRST_ROWS);
-  const more = findings.length - shown.length;
+  if (groups.length === 0) return null;
+  const shown = showAll ? groups : groups.slice(0, FIRST_ROWS);
+  const more = groups.length - shown.length;
 
   return (
     <section ref={root} aria-labelledby="needs-watchdog-h" data-needs-watchdog data-needs-you className="space-y-2">
       <h3 id="needs-watchdog-h" className="sr-only">
         Needs you: watchdog
       </h3>
-      {shown.map((f) => {
-        const p = pending[f.id];
+      {shown.map((g) => {
+        const f = g.items[0];
+        const n = g.items.length;
+        const p = pending[g.key];
         if (p) {
           const short = ruleShort(f.rule);
+          const count = p.ids.length;
           return (
             <div
-              key={f.id}
+              key={g.key}
               role="status"
               data-watchdog-slim={f.id}
+              data-watchdog-slim-key={g.key}
               className={`kw-card flex min-h-11 items-center gap-2 px-4 py-2 text-meta text-ink2 ${fade} ${
-                leaving[f.id] ? 'opacity-0 -translate-y-1 transition duration-150 motion-reduce:transition-none' : ''
+                leaving[g.key] ? 'opacity-0 -translate-y-1 transition duration-150 motion-reduce:transition-none' : ''
               }`}
             >
               {p.kind === 'dismiss' ? <Check size={14} aria-hidden="true" className="shrink-0 text-muted" /> : <span className="text-warn"><WatchdogMark /></span>}
               <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                <b className="font-semibold text-ink">{p.kind === 'dismiss' ? 'Dismissed.' : `${p.done}:`}</b> {f.bot.name}, {short}.
+                <b className="font-semibold text-ink">{p.kind === 'dismiss' ? (count > 1 ? `Dismissed ${count}.` : 'Dismissed.') : `${p.done}:`}</b> {f.bot.name}, {short}.
               </p>
               <Button
                 size="sm"
                 autoFocus
                 aria-disabled={p.sent || undefined}
                 className={p.sent ? 'cursor-default opacity-50' : undefined}
-                onClick={() => undo(f.id)}
+                onClick={() => undo(g.key)}
                 data-watchdog-undo={f.id}
               >
                 <Undo2 size={14} aria-hidden="true" />
@@ -333,11 +372,14 @@ export const WatchdogNeedsYou: React.FC<{
         }
         const short = ruleShort(f.rule);
         const why = whyLine(f);
-        const isOpen = !!details[f.id];
+        const isOpen = !!details[g.key];
+        const since = n > 1 ? timesSince(n, g.items[n - 1].at, now ?? Date.now()) : null;
+        const errs = [...new Set(g.items.map((x) => errors[x.id]).filter(Boolean))];
         return (
-          <article key={f.id} aria-labelledby={`wd-${f.id}`} data-watchdog-row={f.id} data-rule={f.rule} className={`kw-card p-4 ${fade}`}>
+          <article key={g.key} aria-labelledby={`wd-${f.id}`} data-watchdog-row={f.id} data-watchdog-count={n} data-rule={f.rule} className={`kw-card p-4 ${fade}`}>
             <h3 id={`wd-${f.id}`} className="sr-only">
               Needs you: watchdog, {f.bot.name}, {short}
+              {since ? `, ${since}` : ''}
             </h3>
             <div className="flex items-start gap-3">
               <ModernAvatar role={f.bot.name} name={f.bot.name} size={32} kwantId={f.bot.id} />
@@ -352,6 +394,11 @@ export const WatchdogNeedsYou: React.FC<{
                   <WatchdogMark />
                   Watchdog: {short}
                 </p>
+                {since && (
+                  <p className="mt-0.5 text-meta tabular-nums text-muted" data-watchdog-times aria-hidden="true">
+                    {since}
+                  </p>
+                )}
                 <p className="mt-1.5 text-ui text-ink [overflow-wrap:anywhere]" data-row-sentence>
                   {f.why}
                 </p>
@@ -364,17 +411,17 @@ export const WatchdogNeedsYou: React.FC<{
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-2 sm:pl-11">
-              <Button size="sm" edge onClick={() => startDismiss(f)} data-watchdog-dismiss={f.id}>
+              <Button size="sm" edge onClick={() => startDismiss(g)} data-watchdog-dismiss={f.id} aria-label={n > 1 ? `Dismiss all ${n}` : undefined}>
                 <Check size={14} aria-hidden="true" />
                 Dismiss
               </Button>
-              <MuteSplit finding={f} open={menu === f.id} onOpen={(o) => setMenu(o ? f.id : null)} onPick={(c) => startMute(f, c.hours, c.done)} />
+              <MuteSplit finding={f} open={menu === g.key} onOpen={(o) => setMenu(o ? g.key : null)} onPick={(c) => startMute(g, c.hours, c.done)} />
             </div>
-            {errors[f.id] && (
-              <p role="alert" className="mt-2 text-meta text-bad sm:pl-11" data-watchdog-error>
-                {errors[f.id]}
+            {errs.map((e) => (
+              <p key={e} role="alert" className="mt-2 text-meta text-bad sm:pl-11" data-watchdog-error>
+                {e}
               </p>
-            )}
+            ))}
 
             {isOpen && (
               <div id={`wd-det-${f.id}`} className="mt-3 sm:pl-11" data-watchdog-details>
@@ -418,6 +465,7 @@ export const WatchdogNeedsYou: React.FC<{
                     </>
                   )}
                 </dl>
+                {n > 1 && <Occurrences items={g.items} onOpen={onOpen ? open : undefined} />}
                 <p className="mt-3 flex items-start gap-1.5 text-meta text-muted">
                   <Lock size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
                   <span>
@@ -427,15 +475,15 @@ export const WatchdogNeedsYou: React.FC<{
               </div>
             )}
 
-            {confirm === f.id ? (
-              <StopConfirm name={f.bot.name} onKeep={() => { setConfirm(null); focusAfter.current = `[data-watchdog-stop="${f.id}"]`; }} onStop={() => stop(f)} />
+            {confirm === g.key ? (
+              <StopConfirm name={f.bot.name} onKeep={() => { setConfirm(null); focusAfter.current = `[data-watchdog-stop="${f.id}"]`; }} onStop={() => stop(g)} />
             ) : (
               <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-2 sm:ml-11">
                 <button
                   type="button"
                   aria-expanded={isOpen}
                   aria-controls={`wd-det-${f.id}`}
-                  onClick={() => setDetails(({ [f.id]: was, ...d }) => (was ? d : { ...d, [f.id]: true }))}
+                  onClick={() => setDetails(({ [g.key]: was, ...d }) => (was ? d : { ...d, [g.key]: true }))}
                   className="kw-focus inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-md px-1 text-meta font-semibold text-ink2 hover:text-ink max-sm:min-h-11"
                   data-watchdog-details-toggle={f.id}
                 >
@@ -443,7 +491,7 @@ export const WatchdogNeedsYou: React.FC<{
                   Details
                 </button>
                 <span className="flex-1" />
-                {stopped[f.id] ? (
+                {stopped[g.key] ? (
                   <p role="status" className="flex items-center gap-1.5 text-meta text-ink2" data-watchdog-stopped>
                     <CircleStop size={14} aria-hidden="true" className="shrink-0 text-muted" />
                     <span>
@@ -457,8 +505,8 @@ export const WatchdogNeedsYou: React.FC<{
                     Open
                   </Button>
                 )}
-                {f.stop && !stopped[f.id] && (
-                  <Button size="sm" variant="danger" className="whitespace-nowrap" onClick={() => setConfirm(f.id)} data-watchdog-stop={f.id}>
+                {f.stop && !stopped[g.key] && (
+                  <Button size="sm" variant="danger" className="whitespace-nowrap" onClick={() => setConfirm(g.key)} data-watchdog-stop={f.id}>
                     <CircleStop size={14} aria-hidden="true" />
                     Stop {f.bot.name}
                   </Button>
@@ -495,6 +543,37 @@ export const WatchdogNeedsYou: React.FC<{
     </section>
   );
 };
+
+/** A grouped card's Details: every time it happened, newest first, each with its evidence and its own Open. */
+const Occurrences: React.FC<{ items: WatchdogFinding[]; onOpen?: (f: WatchdogFinding) => void }> = ({ items, onOpen }) => (
+  <div className="mt-3" data-watchdog-occurrences>
+    <p className="text-meta font-semibold text-muted">All {items.length} times</p>
+    <ol className="mt-1.5 divide-y divide-hairline rounded-md border border-hairline">
+      {items.map((x) => (
+        <li key={x.id} className="px-2 py-2" data-watchdog-occurrence={x.id}>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <time dateTime={x.at} className="min-w-0 flex-1 text-meta text-ink2">
+              <When at={x.at} />
+            </time>
+            {x.conversation && onOpen && (
+              <button
+                type="button"
+                className="kw-focus inline-flex items-center gap-1 rounded text-meta text-accent underline-offset-2 hover:underline max-sm:min-h-11"
+                onClick={() => onOpen(x)}
+                aria-label={`Open the chat from ${whenLong(x.at)}`}
+                data-watchdog-occurrence-open={x.id}
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+                Open
+              </button>
+            )}
+          </div>
+          {x.evidence && <Evidence text={x.evidence} />}
+        </li>
+      ))}
+    </ol>
+  </div>
+);
 
 /** "Mute for a day" (one tap) and its ▾, which opens "Mute this for <bot>": 1 hour, a day, until I unmute. */
 const MuteSplit: React.FC<{

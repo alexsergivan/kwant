@@ -112,7 +112,7 @@ pub struct Failure {
 }
 
 fn is_own(server: &str) -> bool {
-    crate::mcp::is_own_server(server)
+    crate::mcp::is_reserved_server(server)
 }
 
 /// How well-known apps are written, as in `frontend/src/toolLabel.ts` `SERVERS` (keep the two

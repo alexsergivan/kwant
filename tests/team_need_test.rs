@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use common::{call, invocations_with, plan_replies, setup, Env};
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::engines::{EngineId, EngineStatus, Probe};
+use kwnt::profiles::ProfileStatus;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -242,4 +243,55 @@ async fn the_words_are_checked_before_any_call() {
     let (s, _) = call(&e.app, "POST", "/api/teams/suggest", Some(json!({ "need": "Ten chars and more", "team_id": "x" }))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(invocations_with("tfw_long").is_empty());
+}
+
+/// Two claude accounts of the space's own, both signed in: Work first, then Personal; Work is the
+/// default (the default can't be switched off), so This machine can be off and a draft runs on
+/// these two in that order. Returns Work's home (`CLAUDE_CONFIG_DIR`).
+async fn work_then_personal(e: &Env) -> std::path::PathBuf {
+    claude_ready(e);
+    let mut work_home = None;
+    for (name, priority) in [("Work", 1), ("Personal", 2)] {
+        let body = json!({ "engine": "claude", "name": name, "kind": "cli_home", "priority": priority, "is_default": name == "Work" });
+        let (s, p) = call(&e.app, "POST", "/api/profiles", Some(body)).await;
+        assert!(s.is_success(), "{p}");
+        e.state.profiles.set_status(p["id"].as_str().unwrap(), ProfileStatus { signed_in: Some(true), account_label: None });
+        if name == "Work" {
+            work_home = Some(std::path::PathBuf::from(p["home_dir"].as_str().unwrap()));
+        }
+    }
+    let (s, v) = call(&e.app, "PATCH", "/api/profiles/prf_system_claude", Some(json!({ "enabled": false }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let home = work_home.unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+/// team-draft-tries-next-account: the space's first account can't run with no tools (its claude
+/// still lists Bash: a `tools-on` file in its home, so only that account refuses); the draft
+/// moves on to the next account instead of failing, as a usage limit already does.
+#[tokio::test]
+async fn an_account_that_cant_run_with_no_tools_hands_the_draft_to_the_next() {
+    let e = setup().await;
+    let work = work_then_personal(&e).await;
+    std::fs::write(work.join("tools-on"), "").unwrap();
+    plan_replies("tfw_notools", &[&good()]);
+    let (s, sug) = suggest(&e, "I run a small bakery and drown in orders. REPLYSEQ:tfw_notools").await;
+    assert_eq!(s, StatusCode::OK, "{sug}");
+    assert_eq!(sug["handle"], "bakery-desk", "{sug}");
+    assert_eq!(sug["bots"].as_array().map(Vec::len), Some(3), "{sug}");
+    let calls = invocations_with("REPLYSEQ:tfw_notools");
+    assert_eq!(calls.len(), 2, "Work refused, Personal drafted: {calls:?}");
+    assert!(calls.iter().all(|c| c.lines().any(|a| a == "--tools")), "both were no-tools runs: {calls:?}");
+}
+
+/// Any other failure on the first account still ends the draft there: no second account runs.
+#[tokio::test]
+async fn another_failure_on_the_first_account_still_fails_the_draft() {
+    let e = setup().await;
+    work_then_personal(&e).await;
+    plan_replies("tfw_dies", &[&good()]);
+    let (s, v) = suggest(&e, "I run a small bakery and drown in orders. FAILTURN REPLYSEQ:tfw_dies").await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed")), "{v}");
+    assert_eq!(invocations_with("REPLYSEQ:tfw_dies").len(), 1, "never tried on Personal");
 }

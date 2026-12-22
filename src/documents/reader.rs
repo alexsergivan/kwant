@@ -4,6 +4,12 @@
 //! tool, MCP server and customization off, in an empty folder, everything on stdin.
 //!
 //! Errors are kwant's own short reasons, never the letter's text.
+//!
+//! The same two backends serve every server-side read (letters, loose ends, kwant Life): see
+//! [`crate::drivers::engines::server_reader_route`]. [`ApiReader::call`] and [`CliReader::call`]
+//! return the usage and cost with the text, refuse locally a request estimated over
+//! [`MAX_ESTIMATED_TOKENS`] (nothing is sent), and read kwant Cloud's gateway answers (402
+//! `kwant_ai_paused`, 413 `kwant_ai_too_long`, 503) into [`CallError`].
 
 use base64::Engine;
 use std::time::Duration;
@@ -12,6 +18,98 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 /// The API model when the settings name none: it must see images.
 pub const DEFAULT_API_MODEL: &str = "claude-sonnet-5-5";
 const MAX_TOKENS: u32 = 4000;
+/// A server read estimated over this many input tokens is refused before it is sent (Life spec,
+/// Lin review R3.6): far under the gateway's 100k, where the price is 5×.
+pub const MAX_ESTIMATED_TOKENS: u64 = 60_000;
+/// What one page image counts for in [`estimate_tokens`].
+pub const TOKENS_PER_PAGE: u64 = 1_600;
+/// The sentence for a read refused by the 60k guard (or the gateway's 413).
+pub const TOO_LONG: &str = "This is too long for me to read";
+
+/// Estimated input tokens of one read: characters ÷ 3, plus [`TOKENS_PER_PAGE`] per page.
+pub fn estimate_tokens(system: &str, prompt: &str, pages: &[Page]) -> u64 {
+    let chars = system.chars().count() as u64 + prompt.chars().count() as u64;
+    chars.div_ceil(3) + TOKENS_PER_PAGE * pages.len() as u64
+}
+
+/// `Err(TooLong)` when the read must not be sent.
+pub fn guard(system: &str, prompt: &str, pages: &[Page]) -> Result<(), CallError> {
+    if estimate_tokens(system, prompt, pages) > MAX_ESTIMATED_TOKENS {
+        return Err(CallError::TooLong(TOO_LONG.into()));
+    }
+    Ok(())
+}
+
+/// Tokens one call used, as the provider reported them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallUsage {
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+}
+
+/// One answered call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub text: String,
+    pub usage: CallUsage,
+    /// What the call cost: kwant Cloud's gateway says (`x-kwant-ai-cost-usd`), the CLI says
+    /// (`total_cost_usd`); the plain API doesn't.
+    pub cost_usd: Option<f64>,
+    /// kwant Cloud's allowance state after the call (`x-kwant-ai-state`: normal, light, paused).
+    pub ai_state: Option<String>,
+    /// The model that answered, for the usage row.
+    pub model: String,
+}
+
+/// Why a call has no answer. Every message is kwant's own or the gateway's, never the source text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallError {
+    /// Over [`MAX_ESTIMATED_TOKENS`] (nothing was sent), or the gateway's 413.
+    TooLong(String),
+    /// kwant Cloud's 402 `kwant_ai_paused`: its own sentence and, when it said, the reset time.
+    Paused { message: String, resets_at: Option<chrono::DateTime<chrono::Utc>> },
+    /// A 503 or 529, or the model could not be reached: try again later.
+    Unavailable(String),
+    Other(String),
+}
+
+impl CallError {
+    /// The reason as one string (what [`LetterReader::read`] returns).
+    pub fn reason(&self) -> String {
+        match self {
+            CallError::TooLong(m) | CallError::Unavailable(m) | CallError::Other(m) => m.clone(),
+            CallError::Paused { message, .. } => message.clone(),
+        }
+    }
+}
+
+/// A non-2xx answer read as a [`CallError`]. The gateway uses Anthropic's error shape
+/// (`{"type":"error","error":{"type","message","resets_at"}}`); only its own `kwant_ai_*`
+/// messages are passed on, since they are written for the person.
+pub fn call_error(status: u16, body: &str) -> CallError {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let kind = v["error"]["type"].as_str().unwrap_or_default();
+    let own = kind.starts_with("kwant_ai_");
+    let message = v["error"]["message"].as_str().filter(|m| own && !m.trim().is_empty()).map(|m| m.chars().take(400).collect::<String>());
+    match (status, kind) {
+        (402, _) | (_, "kwant_ai_paused") => CallError::Paused {
+            message: message.unwrap_or_else(|| "kwant's AI has reached this month's limit".into()),
+            resets_at: v["error"]["resets_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc)),
+        },
+        (413, _) | (_, "kwant_ai_too_long") => CallError::TooLong(TOO_LONG.into()),
+        (503 | 529, _) | (_, "kwant_ai_unavailable" | "kwant_ai_busy") => {
+            CallError::Unavailable(message.unwrap_or_else(|| "kwant's AI provider is having trouble".into()))
+        }
+        _ => CallError::Other(format!("the model API answered {status}")),
+    }
+}
+
+fn usage_of(u: &serde_json::Value) -> CallUsage {
+    let n = |k: &str| u[k].as_i64().unwrap_or(0).max(0);
+    CallUsage { input: n("input_tokens"), output: n("output_tokens"), cache_read: n("cache_read_input_tokens"), cache_write: n("cache_creation_input_tokens") }
+}
 
 /// One page handed to the model: an image, or a PDF with no text layer.
 #[derive(Debug, Clone)]
@@ -51,6 +149,7 @@ pub struct ApiReader {
     url: String,
     key: zeroize::Zeroizing<String>,
     model: String,
+    max_tokens: u32,
 }
 
 impl ApiReader {
@@ -61,18 +160,72 @@ impl ApiReader {
             .build()
             .unwrap_or_default();
         let model = if model.trim().is_empty() || model == "claude" { DEFAULT_API_MODEL } else { model.trim() };
-        Self { http, url: format!("{}/v1/messages", base.trim_end_matches('/')), key: key.into(), model: model.into() }
+        Self { http, url: messages_url(base), key: key.into(), model: model.into(), max_tokens: MAX_TOKENS }
+    }
+
+    /// The answer's length cap (Life reads use 1,500; letters keep 4,000).
+    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = max_tokens;
+        self
+    }
+
+    /// Where the request goes.
+    pub fn url(&self) -> &str {
+        &self.url
     }
 
     /// The request body (tested: it never has `tools`).
     pub fn body(&self, system: &str, prompt: &str, pages: &[Page]) -> serde_json::Value {
         serde_json::json!({
             "model": self.model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": self.max_tokens,
             "system": system,
             "messages": [{"role": "user", "content": content(prompt, pages)}],
         })
     }
+}
+
+impl ApiReader {
+    /// One call: refused locally over the 60k guard; the usage, cost and allowance state with
+    /// the text.
+    pub async fn call(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<Reply, CallError> {
+        guard(system, prompt, pages)?;
+        let res = self
+            .http
+            .post(&self.url)
+            .header("x-api-key", self.key.as_str())
+            .header("anthropic-version", crate::drivers::api::ANTHROPIC_VERSION)
+            .json(&self.body(system, prompt, pages))
+            .send()
+            .await
+            .map_err(|e| CallError::Unavailable(format!("the model could not be reached: {}", e.without_url())))?;
+        let status = res.status();
+        let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string());
+        let cost_usd = header("x-kwant-ai-cost-usd").and_then(|c| c.parse::<f64>().ok()).filter(|c| c.is_finite() && *c >= 0.0);
+        let ai_state = header("x-kwant-ai-state").filter(|s| !s.is_empty());
+        if !status.is_success() {
+            let body = res.text().await.unwrap_or_default();
+            return Err(call_error(status.as_u16(), &body));
+        }
+        let v: serde_json::Value = res.json().await.map_err(|_| CallError::Other("the model API sent an unreadable answer".into()))?;
+        let text: String = v["content"]
+            .as_array()
+            .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""))
+            .unwrap_or_default();
+        if text.is_empty() {
+            return Err(CallError::Other("the model API sent no text".into()));
+        }
+        let model = v["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&self.model).to_string();
+        Ok(Reply { text, usage: usage_of(&v["usage"]), cost_usd, ai_state, model })
+    }
+}
+
+/// `{base}/v1/messages`, whether or not the base already ends at `/v1` (kwant Cloud's
+/// `KWNT_AI_URL` is `https://ai.kwant.si/v1`).
+pub fn messages_url(base: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{base}/v1/messages")
 }
 
 #[async_trait::async_trait]
@@ -82,28 +235,7 @@ impl LetterReader for ApiReader {
     }
 
     async fn read(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<String, String> {
-        let res = self
-            .http
-            .post(&self.url)
-            .header("x-api-key", self.key.as_str())
-            .header("anthropic-version", crate::drivers::api::ANTHROPIC_VERSION)
-            .json(&self.body(system, prompt, pages))
-            .send()
-            .await
-            .map_err(|e| format!("the model could not be reached: {}", e.without_url()))?;
-        let status = res.status();
-        if !status.is_success() {
-            return Err(format!("the model API answered {}", status.as_u16()));
-        }
-        let v: serde_json::Value = res.json().await.map_err(|_| "the model API sent an unreadable answer".to_string())?;
-        let text: String = v["content"]
-            .as_array()
-            .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""))
-            .unwrap_or_default();
-        if text.is_empty() {
-            return Err("the model API sent no text".into());
-        }
-        Ok(text)
+        self.call(system, prompt, pages).await.map(|r| r.text).map_err(|e| e.reason())
     }
 }
 
@@ -169,15 +301,29 @@ impl CliReader {
     }
 }
 
-#[async_trait::async_trait]
-impl LetterReader for CliReader {
-    fn name(&self) -> String {
-        "cli".into()
+impl CliReader {
+    /// The model's text, usage and cost from the stream's `result` event.
+    pub fn reply_of(stdout: &str, model: &str) -> Result<Reply, CallError> {
+        for line in stdout.lines().rev() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+            if v["type"] == "result" {
+                if v["is_error"].as_bool() == Some(true) {
+                    return Err(CallError::Other("claude reported an error (signed out or out of quota?)".into()));
+                }
+                let text = v["result"].as_str().map(str::to_string).ok_or_else(|| CallError::Other("claude sent no answer".into()))?;
+                let cost_usd = v["total_cost_usd"].as_f64().filter(|c| c.is_finite() && *c >= 0.0);
+                return Ok(Reply { text, usage: usage_of(&v["usage"]), cost_usd, ai_state: None, model: model.to_string() });
+            }
+        }
+        Err(CallError::Other("claude sent no answer".into()))
     }
 
-    async fn read(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<String, String> {
+    /// One call: refused locally over the 60k guard.
+    pub async fn call(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<Reply, CallError> {
         use tokio::io::AsyncWriteExt;
-        let dir = ScratchDir::new().map_err(|_| "could not make a scratch folder for reading".to_string())?;
+        guard(system, prompt, pages)?;
+        let other = |m: &str| CallError::Other(m.to_string());
+        let dir = ScratchDir::new().map_err(|_| other("could not make a scratch folder for reading"))?;
         let mut child = tokio::process::Command::new(&self.bin)
             .args(self.args(system))
             .current_dir(&dir.0)
@@ -187,22 +333,30 @@ impl LetterReader for CliReader {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| "the claude command could not start".to_string())?;
+            .map_err(|_| other("the claude command could not start"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(Self::stdin_line(prompt, pages).as_bytes())
-                .await
-                .map_err(|_| "could not hand the letter to claude".to_string())?;
+            stdin.write_all(Self::stdin_line(prompt, pages).as_bytes()).await.map_err(|_| other("could not hand the text to claude"))?;
             // Dropping stdin closes it: the CLI answers and exits
         }
         let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
-            .map_err(|_| "the claude command took too long".to_string())?
-            .map_err(|_| "the claude command failed".to_string())?;
+            .map_err(|_| other("the claude command took too long"))?
+            .map_err(|_| other("the claude command failed"))?;
         if !out.status.success() {
-            return Err(format!("the claude command exited with {}", out.status.code().unwrap_or(-1)));
+            return Err(CallError::Other(format!("the claude command exited with {}", out.status.code().unwrap_or(-1))));
         }
-        Self::result_of(&String::from_utf8_lossy(&out.stdout))
+        Self::reply_of(&String::from_utf8_lossy(&out.stdout), self.model.as_deref().unwrap_or("claude"))
+    }
+}
+
+#[async_trait::async_trait]
+impl LetterReader for CliReader {
+    fn name(&self) -> String {
+        "cli".into()
+    }
+
+    async fn read(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<String, String> {
+        self.call(system, prompt, pages).await.map(|r| r.text).map_err(|e| e.reason())
     }
 }
 
@@ -223,7 +377,8 @@ impl Drop for ScratchDir {
     }
 }
 
-/// The reader for this server: Claude through the API (key set) or the signed-in CLI, on the
+/// The reader for this server ([`crate::drivers::engines::server_reader_route`]): kwant Cloud's
+/// gateway in hosted mode; else Claude through the API (key set) or the signed-in CLI, on the
 /// Loose ends model setting when it names a Claude model. `Err` says why none can run.
 pub async fn reader_for(state: &crate::server::AppState) -> Result<std::sync::Arc<dyn LetterReader>, String> {
     if let Some(r) = state.documents.reader.clone() {
@@ -232,12 +387,12 @@ pub async fn reader_for(state: &crate::server::AppState) -> Result<std::sync::Ar
     let settings = crate::zombie::settings::Settings::load(&state.db).await.unwrap_or_default();
     let model = settings.llm_model.trim();
     let model = if model.is_empty() || crate::profiles::Engine::from_model(model) != Some(crate::profiles::Engine::Claude) { "claude" } else { model };
-    let key = state.db.get_setting(crate::profiles::Engine::Claude.key_setting()).await.ok().flatten();
-    use crate::drivers::engines::SystemRoute;
-    match crate::drivers::engines::system_route(&state.engines, model, key, crate::drivers::find_cli_binary)? {
-        SystemRoute::Api { key, .. } => Ok(std::sync::Arc::new(ApiReader::new("https://api.anthropic.com", key, model))),
-        SystemRoute::Cli { bin, .. } => Ok(std::sync::Arc::new(CliReader::new(&bin, model))),
-        SystemRoute::Ollama => Err("reading letters needs Claude, which can see images".into()),
+    use crate::drivers::engines::ServerReaderRoute;
+    match crate::drivers::engines::server_reader_route(state, model).await? {
+        ServerReaderRoute::Gateway { base, key, model } => Ok(std::sync::Arc::new(ApiReader::new(&base, key, &model))),
+        ServerReaderRoute::Api { key, model } => Ok(std::sync::Arc::new(ApiReader::new("https://api.anthropic.com", key, &model))),
+        ServerReaderRoute::Cli { bin, model } => Ok(std::sync::Arc::new(CliReader::new(&bin, &model))),
+        ServerReaderRoute::Ollama => Err("reading letters needs Claude, which can see images".into()),
     }
 }
 
@@ -285,5 +440,36 @@ mod tests {
         assert_eq!(CliReader::result_of(out).unwrap(), "{}");
         assert!(CliReader::result_of("{\"type\":\"result\",\"is_error\":true}").is_err());
         assert!(CliReader::result_of("garbage").is_err());
+    }
+
+    #[test]
+    fn a_read_estimated_over_60k_tokens_is_refused_and_pages_count() {
+        assert!(guard("s", &"x".repeat(150_000), &[]).is_ok());
+        assert_eq!(guard("s", &"x".repeat(180_003), &[]), Err(CallError::TooLong(TOO_LONG.into())));
+        let pages = vec![png(); 5];
+        assert_eq!(estimate_tokens("", "abc", &pages), 1 + 5 * TOKENS_PER_PAGE);
+    }
+
+    #[test]
+    fn gateway_errors_keep_its_own_sentence_only() {
+        let paused = r#"{"type":"error","error":{"type":"kwant_ai_paused","message":"kwant's AI has reached this month's limit and pauses until Jan 1.","resets_at":"2027-01-01T00:00:00Z"}}"#;
+        match call_error(402, paused) {
+            CallError::Paused { message, resets_at } => {
+                assert!(message.contains("pauses until Jan 1"));
+                assert_eq!(resets_at.unwrap().to_rfc3339(), "2027-01-01T00:00:00+00:00");
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(call_error(413, "{}"), CallError::TooLong(TOO_LONG.into()));
+        assert!(matches!(call_error(503, "{}"), CallError::Unavailable(_)));
+        // Another provider's message is not passed on
+        let other = r#"{"type":"error","error":{"type":"invalid_request_error","message":"secret text echoed"}}"#;
+        assert_eq!(call_error(400, other), CallError::Other("the model API answered 400".into()));
+    }
+
+    #[test]
+    fn the_messages_url_ends_at_one_v1() {
+        assert_eq!(messages_url("https://ai.kwant.si/v1"), "https://ai.kwant.si/v1/messages");
+        assert_eq!(messages_url("https://api.anthropic.com/"), "https://api.anthropic.com/v1/messages");
     }
 }

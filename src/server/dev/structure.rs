@@ -531,9 +531,10 @@ pub fn subset_digest(dir: &Path) -> Option<String> {
     let mut h = Sha256::new();
     for (rel, path) in files {
         let bytes = std::fs::read(path).ok()?;
-        h.update(format!("{rel}\n{:x}\n", Sha256::digest(&bytes)).as_bytes());
+        let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        h.update(format!("{rel}\n{digest}\n").as_bytes());
     }
-    Some(format!("{:x}", h.finalize()))
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -56,6 +56,8 @@ export interface CatalogEntry {
   mode?: 'session' | 'connect' | 'url' | null;
   user_id?: string | null;
   apps_connected?: Array<{ slug: string; name: string }>;
+  /** False when kwant can't say which apps are signed in (no key, a pasted link, or not asked yet). */
+  apps_known?: boolean;
   /** What's wrong with the setup and the one action that fixes it. */
   problem?: { message: string; action: ComposioAction } | null;
   can_switch?: boolean;
@@ -126,7 +128,12 @@ export interface ConnectionsList {
   counts: Partial<Record<string, number>>;
   vault: VaultSummary;
   catalog: CatalogEntry[];
+  /** Composio apps marked production in this space, as `composio:<slug>` (Dev mode D10). */
+  production?: string[];
 }
+
+/** GET /api/connections?stored=1: what the Plugins & MCPs row counts, from what kwant has kept. */
+export type StoredConnections = Pick<ConnectionsList, 'connections' | 'catalog'>;
 
 export class ConnectionsError extends Error {
   constructor(
@@ -233,6 +240,16 @@ export const connectionsApi = {
   /** The same person-only call, for other Connections sections (0.9.0 P5 tool notes). */
   raw: <T>(url: string, method = 'GET', body?: unknown, missing?: string) => call<T>(url, method, body, missing),
   list: () => call<ConnectionsList>('/api/connections'),
+  /**
+   * The Plugins & MCPs count, loaded with every page. It never asks Composio or an MCP server, and a signed-out
+   * device gets no "Confirm it's you" from it: the row just shows no number.
+   */
+  listStored: async (): Promise<StoredConnections | null> => {
+    const res = await fetch('/api/connections?stored=1', { cache: 'no-store', kwntQuiet: true } as RequestInit);
+    if (!res.ok) return null;
+    const b = (await res.json().catch(() => null)) as Partial<ConnectionsList> | null;
+    return b && Array.isArray(b.connections) && Array.isArray(b.catalog) ? { connections: b.connections, catalog: b.catalog } : null;
+  },
   addComposio: (body: ComposioBody) => call<{ connection_id: string; warning: string }>('/api/connections/composio', 'POST', body),
   /** #548: one Composio key (ck_ or ak_), Composio added off for every bot. */
   addComposioKey: (apiKey: string) =>
@@ -267,22 +284,6 @@ export const connectionsApi = {
   testMcp: (serverId: string) => call<{ ok?: boolean; error?: string }>(`/api/mcp/servers/${enc(serverId)}/test`, 'POST'),
 };
 
-/** The groups the page shows, in order. */
-export const GROUPS: Array<{ key: string; kinds: string[]; label: string; empty: string }> = [
-  { key: 'mcp', kinds: ['mcp'], label: 'Tool servers (MCP)', empty: 'No tool servers yet.' },
-  { key: 'account', kinds: ['account'], label: 'AI accounts', empty: 'No AI accounts yet.' },
-  { key: 'browser_login', kinds: ['browser_login'], label: 'Saved website logins', empty: 'No saved website logins.' },
-  { key: 'sources', kinds: ['email', 'github'], label: 'Mail and GitHub (Loose ends)', empty: 'No mail or GitHub sources.' },
-];
-
-export function groupConnections(list: Connection[]): Array<{ key: string; label: string; empty: string; items: Connection[] }> {
-  const known = new Set(GROUPS.flatMap((g) => g.kinds));
-  const groups = GROUPS.map((g) => ({ key: g.key, label: g.label, empty: g.empty, items: list.filter((c) => g.kinds.includes(c.kind)) }));
-  const other = list.filter((c) => !known.has(c.kind));
-  if (other.length) groups.push({ key: 'other', label: 'Other', empty: '', items: other });
-  return groups;
-}
-
 export type Tone = 'emerald' | 'amber' | 'rose' | 'zinc';
 
 /** The badge for a status: always words, never colour alone. */
@@ -305,37 +306,6 @@ export function statusBadge(status: string): { label: string; tone: Tone } {
   }
 }
 
-/** Statuses that need the person. */
-export const needsAttention = (status: string) => status === 'needs_sign_in' || status === 'error' || status === 'limited' || status === 'locked';
-
-/** "4 connected · 1 needs you · 1 off" for the page header. */
-export function countsLine(list: Connection[]): string {
-  if (list.length === 0) return 'Nothing connected yet';
-  const connected = list.filter((c) => c.status === 'connected').length;
-  // An AI account no bot uses isn't something the person has to fix (Apps & accounts, 0.9.5).
-  const attention = list.filter((c) => needsAttention(c.status) && !(c.kind === 'account' && c.used_by.length === 0)).length;
-  const off = list.filter((c) => c.status === 'off').length;
-  const parts = [`${connected} connected`];
-  if (attention) parts.push(`${attention} ${attention === 1 ? 'needs' : 'need'} you`);
-  if (off) parts.push(`${off} off`);
-  return parts.join(' · ');
-}
-
-export function storedLabel(stored: string, kind = ''): string {
-  if (kind === 'mcp' && stored === 'kwnt') return 'Keys and settings kept on this computer';
-  switch (stored) {
-    case 'vault':
-      return 'Login in your vault';
-    case 'kwnt':
-      return 'Login kept on this computer';
-    case 'composio':
-      return 'Login on Composio’s servers';
-    default:
-      return `Login stored: ${stored}`;
-  }
-}
-
-/** "Ada, Lin and 3 more", or who uses it when nobody does. */
 export function usedByText(used: UsedBy[], status: string): string {
   if (used.length === 0) return status === 'off' ? 'No bot while it’s off' : 'No bot uses it';
   const names = used.map((u) => u.name);
@@ -377,7 +347,7 @@ export function composioBody(url: string, apiKey: string, enabled: boolean): Com
 
 /** What the add form says when the server refuses. */
 export function composioErrorText(e: unknown): string {
-  if (e instanceof ConnectionsError && e.status === 409) return 'Composio is already added. Change it under Advanced instead.';
+  if (e instanceof ConnectionsError && e.status === 409) return 'Composio is already added. Change it under Other things.';
   if (e instanceof ConnectionsError && e.status === 400) return e.message;
   return e instanceof Error ? e.message : 'Something went wrong.';
 }

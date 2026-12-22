@@ -1,0 +1,18 @@
+{
+  "version": "0.12.20",
+  "date": "2026-12-17",
+  "highlights": [
+    {
+      "title": "No more false \"browser is full\"",
+      "text": "Routines that open web pages no longer fail with \"the browser is full\" while it still has room.",
+      "id": "browser-full",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Bots now also wait out Claude's spend limits, team budgets and used-up credits instead of posting that message as their answer.",
+    "The status bar under a chat now reads like the bot's row and header: \"Waiting for you\" or \"Working\" instead of \"Standing by\".",
+    "A bot's push from a shallow clone is now checked instead of failing, and one kwant can't check says why and waits for you."
+  ]
+}

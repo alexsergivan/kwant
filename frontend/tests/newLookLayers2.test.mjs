@@ -23,8 +23,8 @@ test('2: the rail is 56 wide and its capsule tokens come from look.json in both 
 
 test('2: Help sits in the rail for the current view; the desktop chat header no longer has it', () => {
   assert.match(read('Shell.tsx'), /help=\{<RailGuideHelp \/>\}/);
-  assert.match(read('components/PipHome.tsx'), /export function RailGuideHelp\(\)[\s\S]{0,700}data-guide-help[\s\S]{0,300}openGuidePanel\('help'\)/);
-  assert.match(read('components/PipHome.tsx'), /setRailGuide\(props\.guide\.id \?\? null\)/);
+  assert.match(read('components/PipHome.tsx'), /function RailPip\([\s\S]{0,1500}data-guide-help[\s\S]{0,200}openGuidePanel\('help'\)/);
+  assert.match(read('components/PipHome.tsx'), /setRailGuide\(props\.guide\)/);
   assert.match(read('App.tsx'), /helpButton=\{isPhone \? <GuideHelpButton guide=\{guide\} phone \/> : undefined\}/);
 });
 
@@ -36,5 +36,6 @@ test('PR 2 rework: lit Help has no ring, Dev badge stays inside the list, phone 
   assert.match(css, /\.kw-rail-on, \.kw-rail-on:hover \{ background: var\(--kw-rail-tile\); color: var\(--kw-rail-focus\); \}/);
   assert.match(css, /\.kw-rail \.kw-dev-badge \{ right: -3px; bottom: -3px;/);
   assert.match(css, /\.kw-rail-tile\[data-rail-space\]:not\(\.kw-rail-cur\):hover \{[^}]*var\(--kw-rail-icon-rgb\) \/ 0\.28/);
-  assert.match(pip, /useShellBand\(\) === 'phone'[\s\S]{0,200}if \(!id \|\| phone\) return null/);
+  // #2282 rail only: on a computer the rail "?" is Pip in every sidebar state; nothing but a guide and the band decide it.
+  assert.match(pip, /useShellBand\(\) === 'phone'[\s\S]{0,300}if \(!guide\?\.id \|\| phone\) return null/);
 });

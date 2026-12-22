@@ -1,0 +1,23 @@
+{
+  "version": "0.12.16",
+  "date": "2026-12-16",
+  "highlights": [
+    {
+      "id": "chat-avatar-fixes",
+      "title": "The right avatar in a bot's chat",
+      "text": "When another bot posts in a bot's chat, its message now shows that bot's own avatar and colour.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "An archived channel is quiet now: its routines pause, nothing new is posted there, and Restore brings it back.",
+    "On the Mission Board, action buttons such as Approve mission and Retry now show a focus ring you can see from the keyboard.",
+    "The bar at the bottom of a chat now names the AI you picked for the bot right away, not the one that ran the last reply.",
+    "A model now has the same name in a bot's Settings, on the model button and in the chat's bottom bar.",
+    "A reply's Details now names its model the same way as the model button and the chat's bottom bar.",
+    "In the Inbox's Done list, a failed hand-off marked Worked later now sorts by when the later try finished.",
+    "In a chat reply, a sequence diagram's text is now the same size as the rest of the reply.",
+    "Push notifications that ask for your approval, and notes in the chat, no longer show kwant's internal name \"(kwnt_tools)\"."
+  ]
+}

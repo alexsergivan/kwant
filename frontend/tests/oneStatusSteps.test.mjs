@@ -81,7 +81,7 @@ test('(a) saved: "Retried" when the bot went on, rose "Failed" when the turn end
   assert.doesNotMatch(text(ended), /retried|tried again/);
   // specific-step-titles: the failed step's title is cut at 80, so its half-read cp says "Copying files"
   assert.match(text(ended), /Copying files on 203\.0\.113\.66/);
-  assert.equal(m.activitySummary({ steps: [sshFailed, sshOk, { ...sshFailed, id: 's4' }], dropped: 0 }), 'Worked 0:07 · 3 steps · 1 failed · 1 retried');
+  assert.equal(m.activitySummary({ steps: [sshFailed, sshOk, { ...sshFailed, id: 's4' }], dropped: 0 }), 'Worked 7.1 s · 3 steps · 1 failed · 1 retried');
 });
 
 test('(b) the phone row reads "Steps · 2 · 1 retried", with no red mark', () => {

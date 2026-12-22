@@ -189,6 +189,25 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.13.** **A new look: the sidebar**: Pinned, Channels and Bots with counts for open missions, routines and unread messages, a raised row for the page you're on, Routines as a page of its own, and titled pages. **Panes rounded at every corner**: the sidebar, the chat and the Panel are rounded at the top too, and in Dev mode the blueprint grid stays inside the chat. **Short prompt**: turn it on in a bot's More options and kwant sends only the bot's own instructions and its safety rules, so small and local models answer faster.
 - **New in 0.12.14.** **A light rail in the light theme**: the left rail and the Mac app's Places picker are light in the light theme; the dark theme is unchanged.
 - **New in 0.12.15.** **Bots clear held pushes by themselves**: when a pre-push check holds a bot's push, the bot fixes the findings (or answers one that doesn't apply, for another bot to judge) and pushes again, up to 5 checks; you're asked only if the bots get stuck. **Always allow for production steps**: in Dev mode a production step no longer waits for a backup (it's suggested, never required), and Always allow lets one bot take one kind of production step in one space without asking again; you take it back in the bot's settings. **Notes on or off, per bot**: a Notes switch under More options stops a bot saving and reading notes (good for one-shot helpers and small local models); nothing is deleted, and turning it back on shows them again.
+- **New in 0.12.16.** Smaller changes and fixes.
+- **New in 0.12.17.** Smaller changes and fixes.
+- **New in 0.12.18.** **Plugins & MCPs has its own page**: one click from the bottom of the sidebar (on a phone, in More), where you connect apps, MCP servers and Telegram and see which bots use each one.
+- **New in 0.12.19.** **Always allow, once per team**: Always allow on a card in a team chat covers every bot in that team, also bots added later. **Frameworks carry on by themselves**: a team's Framework goes on after each step, loops review and fix until the review is clean, and shows a change that stays stuck as Stuck.
+- **New in 0.12.20.** Smaller changes and fixes.
+- **New in 0.12.21.** **A Browser switch for each bot**: turn a bot's browser off under More options and each of its messages costs about 2,000 fewer tokens. **A quiet offline line**: when kwant loses its live connection, a quiet line says so, Send waits and keeps your text, and Back online shows when it reconnects. **Ctrl K finds everything**: Search now finds your bots, teams, channels and pages too, lists your recent chats when the box is empty, and Enter opens the first hit.
+- **New in 0.12.22.** Smaller changes and fixes.
+- **New in 0.12.23.** Smaller changes and fixes.
+- **New in 0.12.24.** Smaller changes and fixes.
+- **New in 0.12.25.** Smaller changes and fixes.
+- **New in 0.12.26.** Smaller changes and fixes.
+- **New in 0.12.27.** **See the bot's plan as it works**: the new Work tab shows what the bot has done, what it is doing now and what comes next.
+- **New in 0.12.28.** Done items you already opened stay read after you reload the page. While a plan waits for your OK, an app's file tool can't change your code by spelling its file argument differently. The card about a secret leaving no longer shows a key hidden inside a long template value. With Show more detail on, a one-line command shows once instead of twice. Moving to your own server accepts the start-up lines your server printed, pasted together. A note tagged "published" or "self-publishing" no longer asks whether it pushes code. While a bot works, its card counts calls, not steps, so it no longer reads like the plan's step count. A README example with a Bearer placeholder in an Authorization header no longer raises the card about a secret leaving. The lead's check of a finished hand-off shows on its result card, not as a second message in the chat. When a lead sends back one of several hand-offs, its chat line now names that card. A hand-off card shows the lead's check after a dropped connection comes back, with no reload. Alerts from your other spaces keep coming after kwant restarts behind a proxy, with no reload. A bot fixing a goal that broke again no longer hears about an older break's failed attempt.
+- **New in 0.12.29.** Smaller changes and fixes.
+- **New in 0.12.30.** Smaller changes and fixes.
+- **New in 0.12.31.** Smaller changes and fixes.
+- **New in 0.12.32.** Smaller changes and fixes.
+- **New in 0.12.33.** Smaller changes and fixes.
+- **New in 0.12.34.** Smaller changes and fixes.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
@@ -330,6 +349,12 @@ On Linux (x86_64 or arm64, glibc 2.35+) you can skip the build: `curl -fsSL http
 | Use an existing `laya-serve` binary | | `KWNT_LAYA_SERVE_BIN` | |
 
 The first start needs `huggingface.co`. Behind a proxy that blocks it, start kwant once on an open network or copy `~/.kwnt/laya/hf` from another machine.
+
+---
+
+## Hosted mode
+
+kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. Leave all three unset on a kwant you run yourself: nothing changes there.
 
 ---
 

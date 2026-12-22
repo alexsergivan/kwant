@@ -1083,7 +1083,7 @@ const Evidence: React.FC<{ item: ReviewItem }> = ({ item }) => {
           {e.screenshots.map((s, i) => (
             <li key={`${s.url}-${i}`}>
               <button
-                ref={(el) => (thumbs.current[i] = el)}
+                ref={(el) => { thumbs.current[i] = el; }}
                 type="button"
                 onClick={() => setViewing(i)}
                 className="block overflow-hidden rounded-lg border border-hairline-strong bg-sunken kw-focus"

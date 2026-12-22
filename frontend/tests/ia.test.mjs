@@ -37,6 +37,7 @@ test('every canonical address round-trips', () => {
     { kind: 'parallel' },
     // new-look 4b: Routines is a page; settings/routines is an old address for it (below).
     { kind: 'routines' },
+    { kind: 'plugins' },
     { kind: 'settings', scope: 'app' },
     ...nav.SPACE_SETTINGS_TABS.filter((tab) => tab !== 'routines').map((tab) => ({ kind: 'settings', scope: 'space', tab })),
   ];
@@ -56,7 +57,11 @@ test('old addresses resolve to the new place and are flagged for rewriting', () 
     away: 'inbox',
     'while-you-were-away': 'inbox',
     'loose-ends': 'inbox/loose-ends',
-    connections: 'settings/apps',
+    // plugins-page: the apps, tool servers and Telegram are a page of their own.
+    connections: 'plugins',
+    'settings/connections': 'plugins',
+    'settings/tools': 'plugins',
+    'settings/accounts': 'settings/apps',
     'settings/routines': 'routines',
     'mission-board': 'board',
     missions: 'board',
@@ -208,18 +213,20 @@ test('phones keep exactly one switcher', () => {
 // Item 11: one Settings
 
 const settingsProps = (over = {}) => ({
-  space, scope: 'space', onScope: noop, tab: 'apps', appsSection: { section: 'advanced', seq: 1 }, onTab: noop, onClose: noop,
-  connections: () => 'CONNECTIONS-HERE', appSettings: 'APP-SETTINGS-HERE', onOpenArchived: noop, kwants, channels: [], teams,
+  space, scope: 'space', onScope: noop, tab: 'apps', appsSection: { section: 'accounts', seq: 1 }, onTab: noop, onClose: noop,
+  onOpenPlugins: noop, pluginCounts: { on: 4, need: 0, off: 1 }, appSettings: 'APP-SETTINGS-HERE', onOpenArchived: noop, kwants, channels: [], teams,
   onSpaceSaved: noop, onArchived: noop, onNewBot: noop, onEditBot: noop, onOpenSkills: noop, onNewTeam: noop, onManageTeam: noop, onOpenTools: noop,
   ...over,
 });
 
-test('Settings has This space and All spaces, and Connections live in Apps & accounts › Advanced', () => {
+test('Settings has This space and All spaces; the apps and tool servers are one line that opens Plugins & MCPs', () => {
   const html = ui.settings(settingsProps());
   assert.match(html, /data-settings-scope="space"[^>]*>|aria-selected="true"[^>]*data-settings-scope="space"/);
   assert.match(html, /This space/);
   assert.match(html, /All spaces/);
-  assert.match(html, /data-settings-connections[^>]*>CONNECTIONS-HERE/);
+  assert.equal((html.match(/data-plugins-line/g) ?? []).length, 1);
+  assert.match(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), /Plugins &amp; MCPs Apps, MCP servers and Telegram for Default 4 on/);
+  assert.doesNotMatch(html, /data-app-tile|data-apps-advanced|data-catalog="telegram"/, 'nothing is in two places');
   for (const t of ['General', 'Apps &amp; accounts', 'Routines']) assert.match(html, new RegExp(`>${t}<`), t);
   for (const t of ['Accounts', 'Connections', 'Tools']) assert.doesNotMatch(html, new RegExp(`>${t}</`), `${t} is no longer its own tab`);
   assert.doesNotMatch(html, /APP-SETTINGS-HERE/);
@@ -229,7 +236,7 @@ test('All spaces shows the app settings, archived spaces and install, not the sp
   const html = ui.settings(settingsProps({ scope: 'app' }));
   assert.match(html, /APP-SETTINGS-HERE/);
   assert.match(html, /Archived spaces/);
-  assert.doesNotMatch(html, /CONNECTIONS-HERE/);
+  assert.doesNotMatch(html, /data-plugins-line/);
   assert.doesNotMatch(html, /aria-label="Default settings"/);
 });
 

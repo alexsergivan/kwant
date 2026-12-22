@@ -214,7 +214,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut config = match cli.config {
-        Some(path) => Config::from_file(path)?,
+        Some(path) => {
+            let mut config = Config::from_file(path)?;
+            // A named file leaves the other variables out, but never the lock (or the token around)
+            config.take_cloud_env();
+            config
+        }
         None => Config::load()?,
     };
 

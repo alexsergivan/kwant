@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { routineRunNote } from '../spendStop';
 import { MoveTip } from './SpaceMoveBits';
+import { useHosted } from '../hosted';
 import { dismissTip, moveDialog, shouldShowTip, tipRunId } from '../spaceMove';
 import type { Space } from '../spaces';
 import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, type RunWait } from '../routineRow';
@@ -15,7 +16,7 @@ import {
   ScheduleForm,
   WEEKDAYS,
   WORK_WEEK,
-  channelLabel,
+  placeLabel,
   continuityApi,
   defaultTimeZone,
   emptyScheduleForm,
@@ -32,6 +33,7 @@ import {
 } from '../continuity';
 import { asSchedule, scheduleWords } from '../botActions';
 import type { Channel, Kwant } from './Sidebar';
+import { pickableChannels } from '../channels';
 import { playSfx } from '../audio/chiptune';
 import { SuggestedRoutines } from './SuggestedRoutines';
 import { ModernAvatar } from './ModernAvatar';
@@ -196,7 +198,7 @@ export const RoutineForm: React.FC<{
         ? 'direct chat'
         : (() => {
             const c = channels.find((ch) => ch.id === f.channelId);
-            return c ? channelLabel(c.name) : 'a deleted channel';
+            return c ? placeLabel(c) : 'a deleted channel';
           })();
   const whoWords = fixedKwantId ? `Posts in ${placeWords}` : `${who?.name ?? 'No bot picked'} · posts in ${placeWords}`;
 
@@ -469,8 +471,8 @@ export const RoutineForm: React.FC<{
               <select id={id('channel')} value={f.channelId} onChange={(e) => setF({ ...f, channelId: e.target.value })} className={inputClass}>
                 {base?.thread_id && <option value={IN_THREAD}>The thread it was set up in</option>}
                 <option value="">Direct chat with the bot</option>
-                {channels.map((c) => (
-                  <option key={c.id} value={c.id}>{channelLabel(c.name)}</option>
+                {pickableChannels(channels, base?.channel_id).map((c) => (
+                  <option key={c.id} value={c.id}>{placeLabel(c)}</option>
                 ))}
               </select>
             </div>
@@ -595,6 +597,7 @@ const RunHistory: React.FC<{
   const [, setTipTick] = useState(0);
   // Starting the move from the tip dismisses it; re-read when the dialog opens or closes.
   useSyncExternalStore(moveDialog.subscribe, moveDialog.get, () => null);
+  const { hosted } = useHosted();
   useEffect(() => {
     let cancelled = false;
     continuityApi.routineRuns(routineId).then(
@@ -609,7 +612,7 @@ const RunHistory: React.FC<{
   if (!runs) return <p className="text-meta text-zinc-500" role="status">Loading runs…</p>;
   if (runs.length === 0) return <p className="text-meta text-zinc-500">No runs yet.</p>;
   const tipCandidate = space ? tipRunId(runs) : null;
-  const tipId = tipCandidate && space && shouldShowTip({ spaceId: space.id, moved: space.moved, note: runs.find((r) => r.id === tipCandidate)?.note }) ? tipCandidate : null;
+  const tipId = !hosted && tipCandidate && space && shouldShowTip({ spaceId: space.id, moved: space.moved, note: runs.find((r) => r.id === tipCandidate)?.note }) ? tipCandidate : null;
   return (
     <ol className="space-y-1" aria-label="Run history">
       {runs.map((r) => (
@@ -902,7 +905,7 @@ export const RoutinesPanel: React.FC<{
     if (r.thread_id) return 'a thread';
     if (!r.channel_id) return 'direct chat';
     const c = channels.find((ch) => ch.id === r.channel_id);
-    return c ? channelLabel(c.name) : 'a deleted channel';
+    return c ? placeLabel(c) : 'a deleted channel';
   };
   const saved = () => {
     setEditing(null);

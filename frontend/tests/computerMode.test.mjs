@@ -129,6 +129,54 @@ test('control: one unavailable is disabled and says why', () => {
   assert.match(html, /Unavailable: Docker is not installed/);
 });
 
+const LINUX_DOCKER_REASON =
+  'Docker is not installed or not running. Docker is optional: only VM mode (a browser of its own for each bot) ' +
+  'needs it, and Local mode works without it. To use VM mode, install Docker: curl -fsSL https://get.docker.com | ' +
+  'sudo sh && sudo usermod -aG docker $USER   (then log in again), or set KWNT_BROWSER_CDP_URL to a private Chromium';
+
+const MAC_DOCKER_REASON =
+  'Docker is not installed or not running. Docker is optional: only VM mode (a browser of its own for each bot) ' +
+  'needs it, and Local mode works without it. To use VM mode, install and open Docker Desktop: brew install --cask docker, ' +
+  'or download it from https://www.docker.com/products/docker-desktop/';
+
+test('needsDocker and dockerInstallCommand read the server reason, not any other unavailable reason', () => {
+  assert.equal(m.needsDocker(LINUX_DOCKER_REASON), true);
+  assert.equal(m.needsDocker(MAC_DOCKER_REASON), true);
+  assert.equal(m.needsDocker('No browser service is set for this container.'), false);
+  assert.equal(m.needsDocker(null), false);
+  assert.equal(m.dockerInstallCommand(LINUX_DOCKER_REASON), 'curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER');
+  assert.equal(m.dockerInstallCommand(MAC_DOCKER_REASON), 'brew install --cask docker');
+});
+
+test('control: an unavailable default mode is never drawn as checked, and VM names Docker with a copyable command', () => {
+  const html = render(m.ComputerModeControl, ready(settings('vm', true, false, { vm: LINUX_DOCKER_REASON })));
+  assert.doesNotMatch(html, /aria-checked="true"/, 'no card claims to be in use when the default mode cannot run');
+  assert.match(html, /aria-checked="false"[^>]*>.*VM/);
+  assert.match(html, /VM needs Docker on this computer\. Install it, or use Local\./);
+  assert.match(html, /<pre[^>]*aria-label="Docker install command"[^>]*>curl -fsSL https:\/\/get\.docker\.com \| sudo sh &amp;&amp; sudo usermod -aG docker \$USER<\/pre>/);
+  assert.doesNotMatch(html, /Unavailable: Docker is not installed or not running/, 'the short line replaces the raw prose, not text-warn');
+});
+
+test('control: the Docker command sits outside the disabled button, where it can be selected and copied', () => {
+  const html = render(m.ComputerModeControl, ready(settings('vm', true, false, { vm: LINUX_DOCKER_REASON })));
+  const firstButtonEnd = html.indexOf('</button>');
+  const secondButtonEnd = html.indexOf('</button>', firstButtonEnd + 1);
+  const preStart = html.indexOf('<pre');
+  assert.ok(secondButtonEnd > 0 && preStart > secondButtonEnd, 'the copyable command renders after the VM button closes, not nested inside the disabled button');
+  assert.match(html, /Copy<\/button>/, 'a Copy button sits next to the command');
+});
+
+test('control: VM default without Docker still lets a keyboard user reach Local', () => {
+  const html = render(m.ComputerModeControl, ready(settings('vm', true, false, { vm: LINUX_DOCKER_REASON })));
+  assert.match(html, /tabindex="0"[^>]*>.*Local computer/, 'Local becomes reachable when the saved VM default cannot run');
+  assert.match(html, /aria-disabled="true"[^>]*tabindex="-1"[^>]*disabled=""/, 'the unavailable VM card stays out of tab order');
+});
+
+test('control: the cards top-align so one growing taller does not stretch the other', () => {
+  const html = render(m.ComputerModeControl, ready(settings('local')));
+  assert.match(html, /role="radiogroup"[^>]*class="[^"]*items-start/);
+});
+
 test('control: PUT failed shows the error inline on the saved mode', () => {
   const html = render(m.ComputerModeControl, { settings: settings('local'), pending: null, error: 'Docker is not running' });
   assert.match(html, /role="alert"[^>]*>.*Docker is not running/);
@@ -147,6 +195,38 @@ test('chip names the current mode and offers the other one', () => {
   const blocked = render(m.ComputerModeChip, ready(settings('local', true, false, { vm: 'Docker is not installed' })));
   assert.match(blocked, /disabled=""/);
   assert.match(blocked, /VM \(browser and built-in shell isolated\) is unavailable: Docker is not installed/);
+});
+
+test('chipLook: honest tone and words for every state (#1799 in the chip)', () => {
+  const vm = m.chipLook(settings('vm'), ready(settings('vm')), 'vm');
+  assert.deepEqual(vm, { tone: 'vm', title: 'Using VM (browser and built-in shell isolated). Click to switch to Local computer.' });
+
+  const local = m.chipLook(settings('local'), ready(settings('local')), 'local');
+  assert.deepEqual(local, { tone: 'local', title: 'Using Local computer. Click to switch to VM (browser and built-in shell isolated).' });
+
+  const pendingState = m.switchReducer(ready(settings('local')), { type: 'start', mode: 'vm' });
+  const pending = m.chipLook(settings('local'), pendingState, 'vm');
+  assert.deepEqual(pending, { tone: 'vm', title: 'Switching to VM (browser and built-in shell isolated)…' });
+
+  const vmDown = settings('vm', true, false, { vm: LINUX_DOCKER_REASON });
+  const unavailable = m.chipLook(vmDown, ready(vmDown), 'vm');
+  assert.equal(unavailable.tone, 'unavailable');
+  assert.equal(unavailable.title, m.VM_NEEDS_DOCKER_LINE);
+
+  const otherDown = settings('vm', true, false, { vm: 'No browser service is set for this container.' });
+  const otherReason = m.chipLook(otherDown, ready(otherDown), 'vm');
+  assert.equal(otherReason.tone, 'unavailable');
+  assert.equal(otherReason.title, "VM (browser and built-in shell isolated) can't run here: No browser service is set for this container. Click to use Local computer.");
+});
+
+test('chip: the saved default mode that cannot run is drawn neutral, not sky, with the Docker line', () => {
+  const vmDown = settings('vm', true, false, { vm: LINUX_DOCKER_REASON });
+  const html = render(m.ComputerModeChip, ready(vmDown));
+  assert.match(html, /border-zinc-800 bg-zinc-950\/60 text-zinc-400/);
+  assert.doesNotMatch(html, /border-sky-500/, 'the chip must not look "in use" when the mode cannot run');
+  assert.doesNotMatch(html, /border-warn/);
+  assert.match(html, new RegExp(m.VM_NEEDS_DOCKER_LINE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(html, /disabled=""/, 'Local always runs, so the click to switch stays enabled');
 });
 
 test('local note text', () => {
@@ -211,7 +291,7 @@ test('a sign-in Google refuses gets one line, and on the desktop one button that
   const desktop = line({ text: 'Google only allows sign-in in a normal Chrome window.', action: 'Sign in in Chrome' });
   assert.match(desktop, /Google only allows sign-in in a normal Chrome window\./);
   assert.match(desktop, /<button[^>]*>.*Sign in in Chrome<\/button>/);
-  const server = line({ text: "Google doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect Google in Apps &amp; accounts.", action: null });
+  const server = line({ text: "Google doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect Google in Plugins &amp; MCPs.", action: null });
   assert.doesNotMatch(server, /<button/);
   const realFetch = globalThis.fetch;
   try {
