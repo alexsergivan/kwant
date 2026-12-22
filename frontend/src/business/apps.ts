@@ -1,12 +1,13 @@
 // The desk's tools (the dock) and the props every part of the desk shares.
 import type React from 'react';
-import { CalendarClock, Globe, Inbox, Lightbulb, Megaphone, Palette, Plug, Send, Share2, Telescope, TrendingUp, UserSearch } from 'lucide-react';
+import { CalendarClock, FileText, Globe, Inbox, Lightbulb, Megaphone, Palette, Plug, Send, Share2, Telescope, TrendingUp, UserSearch } from 'lucide-react';
 import type { Kwant } from '../components/Sidebar';
 import type { Tier } from '../engines';
 import type { useEngines } from '../useEngines';
 import type { Key, Lang, T } from './i18n';
 import { SPECS, type BizState, type Business, type FnId } from './otto';
 import { APP_TINTS } from './art';
+import type { Sheet } from './Launch';
 
 export interface Props {
   spaceId: string;
@@ -33,9 +34,12 @@ export interface DeskProps extends Props {
   patchBiz: (id: string, f: (b: Business) => Business) => void;
   onNew: () => void;
   openTool: (fn: FnId) => void;
+  openSheet: (s: Sheet) => void;
+  /** The plan and website steps (launch.ts): why they stopped, and starting again. */
+  launch: { err: string | null; retry: () => void };
 }
 
-export type AppId = FnId | 'connectors' | 'inbox' | 'routines';
+export type AppId = FnId | 'docs' | 'connectors' | 'inbox' | 'routines';
 export interface App {
   id: AppId;
   label: Key;
@@ -61,6 +65,7 @@ export const APP_GROUPS: App[][] = [
     { id: 'pipeline', label: 'appPipeline', icon: TrendingUp, color: APP_TINTS.pipeline },
   ],
   [
+    { id: 'docs', label: 'appDocs', icon: FileText, color: APP_TINTS.docs },
     { id: 'inbox', label: 'appInbox', icon: Inbox, color: APP_TINTS.inbox },
     { id: 'routines', label: 'appRoutines', icon: CalendarClock, color: APP_TINTS.routines },
     { id: 'connectors', label: 'appConnectors', icon: Plug, color: APP_TINTS.connectors },

@@ -9,6 +9,8 @@ import { LANGS, defaultLang, translator, type Lang, type T } from './i18n';
 import { ensureOtto, kickoff, loadState, saveState, sendTo, workingIds, type BizState, type Business, type FnId, type StartKind } from './otto';
 import { OttoMark } from './OttoMark';
 import { errText, isFn, siteOf, type AppId, type DeskProps, type Props } from './apps';
+import { LaunchSheet, type Sheet } from './Launch';
+import { useLaunch } from './launch';
 import { Dock, OttoWindow, PlanCard, RightRail } from './DeskParts';
 import { TaskSheet } from './TaskSheet';
 import { Widgets } from './Widgets';
@@ -50,7 +52,13 @@ function useSystemLight() {
 
 export const BusinessView: React.FC<Props> = (p) => {
   const [state, setState] = useState<BizState>(() => loadState(p.spaceId));
-  useEffect(() => setState(loadState(p.spaceId)), [p.spaceId]);
+  useEffect(() => {
+    const read = () => setState(loadState(p.spaceId));
+    read();
+    // Another tab moved the business on: a save from here must not put it back a step.
+    window.addEventListener('storage', read);
+    return () => window.removeEventListener('storage', read);
+  }, [p.spaceId]);
   const update = (f: (s: BizState) => BizState) =>
     setState((s) => {
       const n = f(s);
@@ -80,7 +88,7 @@ export const BusinessView: React.FC<Props> = (p) => {
             const otto = await ensureOtto(b, p.kwants, engines, lang);
             p.onBotsAdded([otto]);
             await sendTo(otto.id, kickoff(b));
-            update((s) => ({ ...s, businesses: [...s.businesses, { ...b, ottoId: otto.id }], activeId: b.id, launches: { ...s.launches, [otto.id]: Date.now() } }));
+            update((s) => ({ ...s, businesses: [...s.businesses, { ...b, ottoId: otto.id, stage: 'plan' }], activeId: b.id, launches: { ...s.launches, [otto.id]: Date.now() } }));
             setCreating(false);
           }}
         />
@@ -160,13 +168,16 @@ const Onboarding: React.FC<{ t: T; canCancel: boolean; onCancel: () => void; onC
 
 // ---- The desk ----
 
-const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
+const Desk: React.FC<Omit<DeskProps, 'openTool' | 'openSheet' | 'launch'>> = (props) => {
   const { t, state, biz, update } = props;
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<FnId | null>(null);
-  const d: DeskProps = { ...props, openTool: setOpen };
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const steps = useLaunch(props);
+  const d: DeskProps = { ...props, openTool: setOpen, openSheet: setSheet, launch: steps };
   const launch = (id: AppId) => {
     if (isFn(id)) setOpen(id);
+    else if (id === 'docs') setSheet({ kind: 'docs' });
     else if (id === 'inbox') d.onOpenInbox();
     else if (id === 'connectors') d.onOpenConnectors();
     else d.onOpenRoutines();
@@ -234,6 +245,7 @@ const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
       <Widgets {...d} />
 
       {open && <TaskSheet {...d} fn={open} onClose={() => setOpen(null)} />}
+      {sheet && <LaunchSheet {...d} sheet={sheet} onClose={() => setSheet(null)} />}
     </div>
   );
 };

@@ -10,6 +10,7 @@ export const APP_TINTS: Record<string, string> = {
   social: 'linear-gradient(135deg,#d946ef,#f0abfc)',
   research: 'linear-gradient(135deg,#6366f1,#a5b4fc)',
   idea: 'linear-gradient(135deg,#eab308,#fde047)',
+  docs: 'linear-gradient(135deg,color-mix(in srgb,var(--kw-accent) 60%,black),var(--kw-accent))',
   connectors: 'linear-gradient(135deg,#64748b,#cbd5e1)',
   inbox: 'linear-gradient(135deg,#d9485f,#f4a3b1)',
   routines: 'linear-gradient(135deg,#5845bd,#b8adff)',

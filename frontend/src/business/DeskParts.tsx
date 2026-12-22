@@ -8,11 +8,13 @@ import { useMedia } from '../useMedia';
 import { TOUCH_QUERY } from '../layout';
 import { pickLabel } from '../engines';
 import { OTTO_TIER, SPECS, ensureOtto, lastMessages, pickModel, sendTo, type FnId, type Msg } from './otto';
+import { LaunchSteps } from './Launch';
 import { OttoMark } from './OttoMark';
 import { APP_GROUPS, TIER_WORD, appOf, isFn, siteOf, suggestions, type AppId, type DeskProps } from './apps';
 
-/** What the business is, in a card on the desk: name, brief and its site. */
-export const PlanCard: React.FC<DeskProps> = ({ t, biz }) => {
+/** What the business is, in a card on the desk: name, brief, its site, and the plan and website steps. */
+export const PlanCard: React.FC<DeskProps> = (d) => {
+  const { t, biz } = d;
   const site = siteOf(biz.brief);
   return (
     <section className="biz-card biz-plan p-4 flex flex-col gap-2" aria-label={t('planTitle')}>
@@ -33,6 +35,7 @@ export const PlanCard: React.FC<DeskProps> = ({ t, biz }) => {
           <ExternalLink size={12} aria-hidden="true" />
         </a>
       )}
+      <LaunchSteps key={biz.id} {...d} />
     </section>
   );
 };
