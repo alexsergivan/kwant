@@ -20,6 +20,9 @@ const TABLES: [&str; 2] = [
 /// Kept this long, then a mail may be read again (it is outside every lookback by then).
 pub const MAIL_SEEN_KEEP_DAYS: i64 = 30;
 
+/// G1f's API shell: Gmail and Google Calendar sync every 4 h (not wired yet).
+pub const COMPOSIO_SYNC_EVERY_HOURS: i64 = 4;
+
 #[derive(Debug, Clone, FromRow, PartialEq, Serialize)]
 pub struct LifeSourceRow {
     pub id: String,
@@ -136,6 +139,11 @@ impl Database {
     }
 
     /// Whether `source_id` already read the mail `mail_ref`.
+    /// G1f's API shell: no mail threads are kept yet.
+    pub async fn life_addr_known(&self, _space: &str, _addr: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
     pub async fn life_mail_seen(&self, source_id: &str, mail_ref: &str) -> Result<bool, DbError> {
         Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM life_mail_seen WHERE source_id = ? AND ref = ?")
             .bind(source_id)

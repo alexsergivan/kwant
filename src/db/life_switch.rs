@@ -198,6 +198,8 @@ impl Database {
             ("life_reads", None),
             // S4's already-read mail markers, likewise
             ("life_mail_seen", None),
+            // G1e's monthly Composio call budget (§5.8)
+            ("life_composio_calls", None),
             ("life_nudges", Some(&mut forgot.nudges)),
             ("life_watch", None),
             ("life_reminders", None),

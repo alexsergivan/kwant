@@ -15,6 +15,7 @@
 //! Calendars and mailboxes sync every [`SYNC_EVERY_MINUTES`] while the space has Life on.
 
 pub mod fetch;
+pub mod google;
 pub mod mail;
 
 use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
@@ -58,19 +59,38 @@ pub enum Kind {
     Vcard,
     Mailbox,
     Letters,
+    /// Life onboarding (onboarding spec §4): Gmail and Google Calendar read through Life's own
+    /// Composio project, Notion (picked pages), and wave 3's Outlook mail and calendar.
+    ComposioGmail,
+    ComposioCalendar,
+    ComposioNotion,
+    ComposioOutlookMail,
+    ComposioOutlookCalendar,
+    /// A pasted Notion internal-integration token, kept in the vault like a calendar link.
+    NotionToken,
+    /// The person's People list (names and birthdays they typed or imported).
+    People,
 }
 
 impl Kind {
-    /// The kinds the person adds by `POST /api/life/sources` (the Tell box's `chat` source is
-    /// made by its first use).
+    /// Every kind a person's source can be (the Tell box's `chat` source is made by its first
+    /// use, and `bot_email` is the bot email slice's). The `life_sources` CHECK lists each one.
+    pub const ALL: [Kind; 11] = [
+        Kind::Ics,
+        Kind::Vcard,
+        Kind::Mailbox,
+        Kind::Letters,
+        Kind::ComposioGmail,
+        Kind::ComposioCalendar,
+        Kind::ComposioNotion,
+        Kind::ComposioOutlookMail,
+        Kind::ComposioOutlookCalendar,
+        Kind::NotionToken,
+        Kind::People,
+    ];
+
     pub fn parse(s: &str) -> Option<Kind> {
-        match s {
-            "ics" => Some(Kind::Ics),
-            "vcard" => Some(Kind::Vcard),
-            "mailbox" => Some(Kind::Mailbox),
-            "letters" => Some(Kind::Letters),
-            _ => None,
-        }
+        Kind::ALL.into_iter().find(|k| k.as_str() == s)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -79,7 +99,26 @@ impl Kind {
             Kind::Vcard => "vcard",
             Kind::Mailbox => "mailbox",
             Kind::Letters => "letters",
+            Kind::ComposioGmail => "composio_gmail",
+            Kind::ComposioCalendar => "composio_calendar",
+            Kind::ComposioNotion => "composio_notion",
+            Kind::ComposioOutlookMail => "composio_outlook_mail",
+            Kind::ComposioOutlookCalendar => "composio_outlook_calendar",
+            Kind::NotionToken => "notion_token",
+            Kind::People => "people",
         }
+    }
+
+    /// Read through Composio: the sign-in is Composio's, so a move leaves it behind.
+    pub fn is_composio(self) -> bool {
+        self.as_str().starts_with("composio_")
+    }
+
+    /// Whether `POST /api/life/sources` adds this kind yet. Each new kind's own slice (People,
+    /// the Composio reads, the Notion token) turns it on with its add path; until then the
+    /// route answers `bad_kind`, as for any kind it doesn't know.
+    pub fn addable(self) -> bool {
+        matches!(self, Kind::Ics | Kind::Vcard | Kind::Mailbox | Kind::Letters)
     }
 }
 
@@ -273,7 +312,7 @@ pub async fn forget_secret(state: &AppState, source_id: &str) -> Result<(), Sour
 /// Adds a source the person chose. A link is checked with `public_only` before anything is
 /// saved; the secret goes to the vault first, and is taken back if the row can't be written.
 pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<LifeSourceRow, SourceError> {
-    let kind = Kind::parse(req.kind.trim()).ok_or(SourceError::BadKind)?;
+    let kind = Kind::parse(req.kind.trim()).filter(|k| k.addable()).ok_or(SourceError::BadKind)?;
     let existing = state.db.life_sources(space.as_str()).await?;
     if existing.len() >= MAX_SOURCES {
         return Err(SourceError::TooMany);
@@ -328,6 +367,14 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             }
             (label_or("Your letters".into()), json!({}), None)
         }
+        // Refused above (`addable`): their slices bring the add path
+        Kind::ComposioGmail
+        | Kind::ComposioCalendar
+        | Kind::ComposioNotion
+        | Kind::ComposioOutlookMail
+        | Kind::ComposioOutlookCalendar
+        | Kind::NotionToken
+        | Kind::People => return Err(SourceError::BadKind),
     };
     if let Some((origin, secret)) = &secret {
         save_secret(state, &id, origin, secret).await?;
@@ -574,6 +621,8 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
 pub struct Synced {
     pub status: &'static str,
     pub signals: usize,
+    /// G1f's API shell: always 0 until G1f.
+    pub events: usize,
     pub error: Option<String>,
 }
 
@@ -622,9 +671,9 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
         _ => Ok((0, None)),
     };
     let synced = match result {
-        Ok((signals, None)) => Synced { status: "ok", signals, error: None },
-        Ok((signals, Some(e))) => Synced { status: "waiting", signals, error: Some(e.line()) },
-        Err(e) => Synced { status: "error", signals: 0, error: Some(e) },
+        Ok((signals, None)) => Synced { status: "ok", signals, events: 0, error: None },
+        Ok((signals, Some(e))) => Synced { status: "waiting", signals, events: 0, error: Some(e.line()) },
+        Err(e) => Synced { status: "error", signals: 0, events: 0, error: Some(e) },
     };
     if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
         tracing::warn!("life sources: couldn't record a sync: {e}");

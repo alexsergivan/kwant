@@ -6,6 +6,11 @@
 //! <https://docs.composio.dev/reference/api-reference/tool-router/postToolRouterSession> and
 //! <https://docs.composio.dev/reference/api-reference/tool-router/postToolRouterSessionBySessionIdLink> and
 //! <https://docs.composio.dev/reference/api-reference/connected-accounts/getConnectedAccounts>.
+//! kwant Life's reader adds the session execute
+//! (<https://docs.composio.dev/reference/api-reference/tool-router/postToolRouterSessionBySessionIdExecute>),
+//! the direct execute (<https://docs.composio.dev/reference/api-reference/tools/postToolsExecuteByToolSlug>)
+//! and the account delete
+//! (<https://docs.composio.dev/reference/api-reference/connected-accounts/deleteConnectedAccountsByNanoid>).
 //!
 //! A Composio Connect key (`ck_…`, a consumer key) works on none of those: it works only on
 //! Composio Connect, an MCP server (<https://docs.composio.dev/docs/composio-connect>). kwnt
@@ -357,6 +362,15 @@ pub struct Session {
     pub tools: Vec<String>,
 }
 
+/// How [`ComposioApi::execute_tool`] reaches a tool: through a session made with a tool filter
+/// (kwant Life's reads), or directly for one user, optionally naming their connected account
+/// (kwant Life's approved sends).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via<'a> {
+    Session(&'a str),
+    Direct { connected_account_id: Option<&'a str> },
+}
+
 /// The Composio user kwant picks for a space when nothing older names one.
 pub fn space_user_id(space: &str) -> String {
     format!("kwant-{space}")
@@ -428,6 +442,11 @@ pub fn valid_slug(slug: &str) -> bool {
         && slug
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// A Composio tool name: `GMAIL_FETCH_EMAILS` (upper case, digits, `_`).
+pub fn valid_tool_slug(slug: &str) -> bool {
+    !slug.is_empty() && slug.len() <= 128 && slug.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The Composio user an MCP URL acts for: its `user_id` query value.
@@ -838,6 +857,81 @@ impl ComposioApi {
             .append_pair("limit", "200");
         let body = self.send(self.client().get(url), api_key).await?;
         Ok(active_apps(&body, user_id))
+    }
+
+    /// A Tool Router session for `user_id` that can run only `enable` of the app `toolkit`, with
+    /// connection management off: kwant Life's read session, a second wall on Composio's side
+    /// behind Life's own allowlist. Separate from [`Self::create_session`], so the bots' sessions
+    /// stay as they are. Returns the session id.
+    pub async fn create_tool_session(&self, api_key: &str, user_id: &str, toolkit: &str, enable: &[&str]) -> Result<String, ComposioError> {
+        let body = self
+            .send(
+                self.client().post(self.url(&["api", "v3.1", "tool_router", "session"])?).json(&json!({
+                    "user_id": user_id,
+                    "toolkits": {"enable": [toolkit]},
+                    "tools": {toolkit: {"enable": enable}},
+                    "manage_connections": {"enable": false},
+                })),
+                api_key,
+            )
+            .await?;
+        body["session_id"]
+            .as_str()
+            .filter(|s| valid_session_id(s))
+            .map(str::to_string)
+            .ok_or_else(|| ComposioError::Upstream(201, "no session_id in the answer".into()))
+    }
+
+    /// Runs exactly one tool `slug` with `arguments` and returns Composio's answer
+    /// (`{data, error, …}`). Never a multi-execute. Only `life::composio::run` and
+    /// `life::composio::run_send` may call it (`tests/life_composio_only_test.rs`).
+    pub(crate) async fn execute_tool(&self, api_key: &str, user_id: &str, slug: &str, arguments: &Value, via: Via<'_>) -> Result<Value, ComposioError> {
+        if !valid_tool_slug(slug) {
+            return Err(ComposioError::Upstream(0, "the tool name isn't valid".into()));
+        }
+        let req = match via {
+            Via::Session(session_id) => {
+                if !valid_session_id(session_id) {
+                    return Err(ComposioError::Upstream(404, "the saved session id isn't valid".into()));
+                }
+                self.client()
+                    .post(self.url(&["api", "v3.1", "tool_router", "session", session_id, "execute"])?)
+                    .json(&json!({"tool_slug": slug, "arguments": arguments}))
+            }
+            Via::Direct { connected_account_id } => {
+                let mut body = json!({"user_id": user_id, "arguments": arguments});
+                if let Some(id) = connected_account_id {
+                    body["connected_account_id"] = json!(id);
+                }
+                self.client().post(self.url(&["api", "v3.1", "tools", "execute", slug])?).json(&body)
+            }
+        };
+        self.send(req, api_key).await
+    }
+
+    /// Removes every connected account `user_id` has for the app `toolkit` on Composio, so the
+    /// sign-in Composio keeps is gone too. How many it removed.
+    pub async fn delete_connected_account(&self, api_key: &str, user_id: &str, toolkit: &str) -> Result<usize, ComposioError> {
+        let mut url = self.url(&["api", "v3.1", "connected_accounts"])?;
+        url.query_pairs_mut()
+            .append_pair("user_ids", user_id)
+            .append_pair("toolkit_slugs", toolkit)
+            .append_pair("limit", &PAGE.to_string());
+        let body = self.send(self.client().get(url), api_key).await?;
+        let ids: Vec<String> = body["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|a| a["toolkit"]["slug"] == toolkit && a["user_id"].as_str().is_none_or(|u| u == user_id))
+                    .filter_map(|a| a["id"].as_str().filter(|id| valid_session_id(id)).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in &ids {
+            self.send(self.client().delete(self.url(&["api", "v3.1", "connected_accounts", id])?), api_key).await?;
+        }
+        Ok(ids.len())
     }
 
     /// Whether `user_id` has a working (ACTIVE) connection to the app `slug` on Composio.
