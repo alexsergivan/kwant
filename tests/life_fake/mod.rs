@@ -49,6 +49,8 @@ pub struct Fake {
     /// What `GET connected_accounts/{id}` says owns an id the connected set doesn't name, as
     /// (user, toolkit): an account that now belongs to someone else (G1i's owner check).
     pub owners: HashMap<String, (String, String)>,
+    /// Composio fails every account DELETE (a 500).
+    pub fail_delete: bool,
     next: usize,
 }
 
@@ -216,6 +218,9 @@ async fn delete_account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<St
     record(&f, "DELETE", format!("/api/v3.1/connected_accounts/{id}"), &h, Value::Null);
     if let Some(r) = refused(&key_of(&h)) {
         return r;
+    }
+    if f.lock().unwrap().fail_delete {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": {"message": "Internal server error"}})));
     }
     (StatusCode::OK, Json(json!({"success": true})))
 }
