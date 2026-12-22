@@ -2,15 +2,16 @@
 // first read once (POST /api/life/onboarding/first-read) and shows, honestly, what came back:
 // - reading: "Having a look", one row per connected source with its spinner (still under reduced motion);
 // - found: up to 3 Moments, each with its source chip, then "What I know about you" (change or forget each row);
-// - empty: the calm host and the try chips; partial: one calm warn line per source that didn't answer;
+// - nothing found: the calm host, why (nothing there, still reading, couldn't read, no app: foundWords) and the try chips;
+//   one calm warn line per source that wasn't read fully, with Reconnect when its sign-in ran out;
 // - error: the kit's red block with "Look again". Leaving is always possible: the primary never waits for the read.
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Contact, Link2, Mail } from 'lucide-react';
 import { LifeApiError } from '../../../life/settings';
 import { onboardingSource, lettermark, type AboutFact, type Tile } from '../../../life/onboarding';
 import {
-  EMPTY_HEAD,
-  FOUND_HEAD,
+  CONNECT_APP,
+  RECONNECT,
   KNOW_HEAD,
   KNOW_SIDE,
   READING_HEAD,
@@ -23,12 +24,10 @@ import {
   SEE_ALL,
   TELL_ONE,
   TRY_CHIPS,
-  emptySub,
   foundMoment,
-  foundSub,
+  foundWords,
   momentChip,
   parseFirstRead,
-  partialLines,
   sortAbout,
   type FirstRead,
 } from '../../../life/aboutYou';
@@ -47,6 +46,8 @@ export interface FoundStepProps {
   setPrimaryLabel: (label: string) => void;
   /** "See all in About you": leaves the flow for Settings › Life › About you. */
   onSeeAll?: () => void;
+  /** Back to Your apps, to sign in again or connect one. */
+  onApps?: () => void;
   /** A try chip: leaves the flow with the words in Today's box. */
   onTry?: (text: string) => void;
 }
@@ -61,7 +62,7 @@ const sourceIcon = (t: Tile): React.ReactNode => {
   return <Link2 size={18} aria-hidden="true" />;
 };
 
-export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, onSeeAll, onTry }: FoundStepProps) {
+export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, onSeeAll, onApps, onTry }: FoundStepProps) {
   const [read, setRead] = useState<Read>({ kind: 'reading' });
   const [facts, setFacts] = useState<AboutFact[] | null>(null);
   const undo = useForgetUndo();
@@ -158,7 +159,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
           </button>
         </div>
         <Know spaceId={spaceId} facts={facts} setFacts={setFacts} forget={undo.forget} onSeeAll={onSeeAll} />
-        <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} lift />
+        <UndoToast {...undo.toast} lift />
       </>
     );
   }
@@ -166,19 +167,29 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
   const r = read.r;
   const moment = foundMoment(r);
   const empty = r.moments.length === 0;
-  const warn = r.state === 'partial' ? partialLines(r) : [];
+  const words = foundWords(r);
   return (
     <>
-      <Talk ref={headingRef} moment={moment} ring={moment === 'found'} phone={phone} title={empty ? EMPTY_HEAD : FOUND_HEAD} sub={empty ? emptySub(r) : foundSub(r.moments.length)} />
+      <Talk ref={headingRef} moment={moment} ring={moment === 'found'} phone={phone} title={words.head} sub={words.sub} />
       <div data-found={empty ? 'empty' : r.state} className="grid gap-3">
-        {warn.map((w) => (
+        {words.notes.map((w) => (
           <div key={w.id} className="kw-msg kw-msg--warn" role="status" data-partial={w.id}>
             <div className="kw-msg-body">
               <p className="kw-msg-head">{w.head}</p>
               <p className="kw-msg-why">{w.why}</p>
             </div>
+            {w.reconnect && onApps ? (
+              <button type="button" className="kw-msg-act kw-focus" onClick={onApps} aria-label={`${RECONNECT}: ${w.head}`} data-reconnect>
+                {RECONNECT}
+              </button>
+            ) : null}
           </div>
         ))}
+        {words.connect && onApps ? (
+          <button type="button" className="kw-button kw-button-edge min-h-[44px] justify-self-start" onClick={onApps} data-connect-app>
+            {CONNECT_APP}
+          </button>
+        ) : null}
         {empty ? (
           <div className="grid gap-2">
             <p className="text-ui font-semibold text-ink">{TELL_ONE}</p>
@@ -205,7 +216,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
         )}
       </div>
       <Know spaceId={spaceId} facts={facts} setFacts={setFacts} forget={undo.forget} onSeeAll={onSeeAll} />
-      <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} lift />
+      <UndoToast {...undo.toast} lift />
     </>
   );
 }

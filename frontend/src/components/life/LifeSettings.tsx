@@ -181,7 +181,8 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
   const [readOnly, setReadOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   // G1k: Overview (everything below) and About you. "See all in About you" in step 6 opens on About you once.
-  const [tab, setTab] = useState<LifeTab>(() => (takeAboutYouAsk() ? 'about' : 'overview'));
+  const [arrived, setArrived] = useState(takeAboutYouAsk);
+  const [tab, setTab] = useState<LifeTab>(arrived ? 'about' : 'overview');
 
   const load = useCallback(async () => {
     setLoadErr(null);
@@ -355,7 +356,13 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
 
       {tab === 'about' ? (
         <div role="tabpanel" id="life-tab-about" aria-labelledby="life-tab-about-btn" tabIndex={-1}>
-          <AboutYou spaceId={spaceId} phone={phone} />
+          <AboutYou
+            spaceId={spaceId}
+            phone={phone}
+            arrived={arrived}
+            onArrived={() => setArrived(false)}
+            onAppsChanged={() => void lifeSettingsSource.sources(spaceId).then(setSources, () => undefined)}
+          />
         </div>
       ) : off ? (
         <>
@@ -392,7 +399,7 @@ function LifeTabs({ tab, onTab }: { tab: LifeTab; onTab: (t: LifeTab) => void })
     refs.current[n]?.focus();
   };
   return (
-    <div role="tablist" aria-label="Life" className="inline-flex max-w-full gap-1 rounded-[var(--kw-r-md)] bg-sunken p-1 ring-1 ring-inset ring-hairline" data-life-tabs>
+    <div role="tablist" aria-label="Life" className="inline-flex max-w-full flex-wrap gap-1 rounded-[var(--kw-r-md)] bg-sunken p-1 ring-1 ring-inset ring-hairline" data-life-tabs>
       {LIFE_TABS.map((t, i) => {
         const on = tab === t.key;
         return (

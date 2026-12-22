@@ -19,6 +19,7 @@ import {
   type Person,
   type PersonPatch,
 } from '../../../life/onboarding';
+import { useFocusAfterRender } from '../../../focusAfterRender';
 import { LifeApiError } from '../../../life/settings';
 import { UNDO_MS, aboutText, chipText, editKind, forgotToast } from '../../../life/aboutYou';
 
@@ -29,10 +30,10 @@ const iconBtn = 'kw-focus grid h-11 w-11 shrink-0 place-items-center rounded-[va
 /** The source chip: where kwant learned it ("You told me", "From your calendar"). Words, never a guess. */
 export function SourceChip({ text, why = true }: { text: string; why?: boolean }) {
   return (
-    <span className="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap rounded-full bg-sunken px-2.5 py-0.5 text-meta text-ink2 ring-1 ring-inset ring-hairline" data-source-chip>
+    <span className="inline-flex max-w-full items-center gap-1.5 rounded-[12px] bg-sunken text-left px-2.5 py-0.5 text-meta text-ink2 ring-1 ring-inset ring-hairline" data-source-chip>
       <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
       {why ? <span className="sr-only">Why do I know this? </span> : null}
-      <span className="min-w-0 truncate">{text}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
     </span>
   );
 }
@@ -61,25 +62,32 @@ export function RowShell({
 }) {
   return (
     <li className="border-t border-hairline px-3.5 py-2.5 first:border-t-0 sm:px-4" data-about-row={data}>
-      <div className="flex items-center gap-3">
-        {lead}
-        <div className="min-w-0 flex-1">
-          <p className="text-body text-ink [overflow-wrap:anywhere]">{text}</p>
-          {chip ? (
-            <div className="mt-1">
-              <SourceChip text={chip} />
-            </div>
-          ) : null}
+      {/* The words keep a width that grows with the text size, so at 200% the icons take their own line (Mira 12). */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex min-w-[min(100%,10rem)] flex-1 items-center gap-3">
+          {lead}
+          <div className="min-w-0 flex-1">
+            <p className="text-body text-ink [overflow-wrap:anywhere]">{text}</p>
+            {chip ? (
+              <div className="mt-1">
+                <SourceChip text={chip} />
+              </div>
+            ) : null}
+          </div>
         </div>
-        {onChange && !editor ? (
-          <button type="button" className={iconBtn} aria-label={changeLabel} onClick={onChange} data-row-change>
-            <Pencil size={18} aria-hidden="true" />
-          </button>
-        ) : null}
-        {onForget && !editor ? (
-          <button type="button" className={iconBtn} aria-label={forgetLabel} onClick={onForget} data-row-forget>
-            <Trash2 size={18} aria-hidden="true" />
-          </button>
+        {(onChange || onForget) && !editor ? (
+          <div className="ml-auto flex shrink-0 items-center gap-3">
+            {onChange ? (
+              <button type="button" className={iconBtn} aria-label={changeLabel} onClick={onChange} data-row-change>
+                <Pencil size={18} aria-hidden="true" />
+              </button>
+            ) : null}
+            {onForget ? (
+              <button type="button" className={iconBtn} aria-label={forgetLabel} onClick={onForget} data-row-forget>
+                <Trash2 size={18} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
       {editor ? <div className="mt-2">{editor}</div> : null}
@@ -362,16 +370,32 @@ export interface Forgetting {
   restore: () => void;
 }
 
+/** The section heading a forgotten row sat under: where focus goes when both the row and its Undo are gone. */
+const headingOf = (row: Element | null): HTMLElement | null => {
+  const id = row?.closest('section[aria-labelledby]')?.getAttribute('aria-labelledby');
+  return id ? document.getElementById(id) : null;
+};
+const rowOf = (key: string): Element | null => document.querySelector(`[data-about-row="${CSS.escape(key.replace(/^about:/, ''))}"]`);
+
+type Hold = 'focus' | 'pointer';
+
 /**
  * Forget is instant on screen and waits 6 s before the DELETE, so Undo never needs a server call. A second forget
  * sends the first at once; leaving the page sends what is still waiting. A refused DELETE puts the row back and says
- * why (role=alert).
+ * why (role=alert). Focus goes from the row that left to Undo, and the 6 s stand still while Undo has focus or the
+ * pointer (Mira 11); a tap or a scroll anywhere else starts them again, so on a phone the toast never stays for good.
  */
 export function useForgetUndo(ms = UNDO_MS) {
   const [shown, setShown] = useState<Forgetting | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const pending = useRef<Forgetting | null>(null);
   const timer = useRef<number | null>(null);
+  const left = useRef(ms);
+  const since = useRef(0);
+  const held = useRef(new Set<Hold>());
+  const btn = useRef<HTMLButtonElement>(null);
+  const home = useRef<HTMLElement | null>(null);
+  const focusAfter = useFocusAfterRender();
 
   const send = useCallback(async (f: Forgetting) => {
     try {
@@ -382,49 +406,129 @@ export function useForgetUndo(ms = UNDO_MS) {
     }
   }, []);
 
-  const flush = useCallback(() => {
+  const stop = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = null;
+  }, []);
+
+  /** Takes what waits off the screen and hands it back. */
+  const take = useCallback((): Forgetting | null => {
+    stop();
+    held.current.clear();
     const f = pending.current;
     pending.current = null;
     setShown(null);
-    if (f) void send(f);
-  }, [send]);
+    return f;
+  }, [stop]);
+
+  /** Sends what waits now. Resolves once the server answered (at once when nothing waits). */
+  const flush = useCallback(async (): Promise<void> => {
+    // The toast goes with focus on its button: hand focus to the section the row was in, never to <body>.
+    const had = !!btn.current && document.activeElement === btn.current;
+    const f = take();
+    const to = home.current;
+    if (had && to?.isConnected) {
+      to.tabIndex = -1;
+      to.style.outline = 'none';
+      to.focus({ preventScroll: true });
+    }
+    if (f) await send(f);
+  }, [send, take]);
+
+  const run = useCallback(() => {
+    stop();
+    since.current = Date.now();
+    timer.current = window.setTimeout(() => void flush(), left.current);
+  }, [flush, stop]);
+
+  const hold = useCallback(
+    (by: Hold) => {
+      if (!pending.current) return;
+      held.current.add(by);
+      if (!timer.current) return;
+      stop();
+      left.current = Math.max(0, left.current - (Date.now() - since.current));
+    },
+    [stop],
+  );
+  const release = useCallback(
+    (by: Hold) => {
+      if (!held.current.delete(by) || held.current.size || !pending.current) return;
+      run();
+    },
+    [run],
+  );
 
   const forget = useCallback(
     (f: Forgetting) => {
-      flush();
+      const row = rowOf(f.key);
+      void flush();
       setErr(null);
+      home.current = headingOf(row);
       pending.current = f;
+      left.current = ms;
       setShown(f);
-      timer.current = window.setTimeout(flush, ms);
+      run();
+      focusAfter(() => btn.current, { preventScroll: true });
     },
-    [flush, ms],
+    [flush, focusAfter, ms, run],
   );
 
   const undo = useCallback(() => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = null;
-    const f = pending.current;
-    pending.current = null;
-    setShown(null);
-    f?.restore();
-  }, []);
+    const f = take();
+    if (!f) return;
+    f.restore();
+    focusAfter(() => rowOf(f.key)?.querySelector<HTMLElement>('[data-row-forget]') ?? home.current);
+  }, [focusAfter, take]);
 
-  useEffect(() => () => flush(), [flush]);
-  return { shown, err, forget, undo, flush, clearErr: () => setErr(null) };
+  useEffect(() => {
+    // Carrying on with the page: a phone's tap or scroll doesn't always take focus off the button.
+    const onDown = (e: PointerEvent) => {
+      if (!btn.current?.contains(e.target as Node)) release('focus');
+    };
+    // Closing the page while Undo holds the time: what was forgotten is still sent.
+    const onHide = () => void flush();
+    document.addEventListener('pointerdown', onDown);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pagehide', onHide);
+      void flush();
+    };
+  }, [flush, release]);
+  return { shown, err, forget, undo, flush, toast: { shown, err, onUndo: undo, btn, onHold: hold, onRelease: release } };
 }
 
-/** The toast: Forgot “Flies TAP” · Undo. role=status, so it is heard without taking focus. */
-/** `lift`: in the onboarding step the toast sits above the step footer (about 77 px), so it never covers Open Today. */
-export function UndoToast({ shown, err, onUndo, lift = false }: { shown: Forgetting | null; err: string | null; onUndo: () => void; lift?: boolean }) {
+export interface UndoToastProps {
+  shown: Forgetting | null;
+  err: string | null;
+  onUndo: () => void;
+  btn?: React.Ref<HTMLButtonElement>;
+  onHold?: (by: Hold) => void;
+  onRelease?: (by: Hold) => void;
+  /** In the onboarding step the toast sits above the step footer (about 77 px), so it never covers Open Today. */
+  lift?: boolean;
+}
+
+/** The toast: Forgot “Flies TAP” · Undo. role=status, so the words are heard as focus lands on Undo. */
+export function UndoToast({ shown, err, onUndo, btn, onHold, onRelease, lift = false }: UndoToastProps) {
   return (
     <div className={`pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4 ${lift ? 'bottom-24' : 'bottom-4'}`} data-undo-lift={lift || undefined}>
       <div role="status" aria-live="polite" className="contents">
         {shown ? (
           <div className="pointer-events-auto flex max-w-[min(100%,480px)] items-center gap-3 rounded-[var(--kw-r-md)] bg-raised px-4 py-2.5 text-ui text-ink shadow-lg ring-1 ring-hairline-strong" data-undo-toast>
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{forgotToast(shown.label)}</span>
-            <button type="button" className="kw-button kw-button-quiet min-h-[44px] shrink-0 font-semibold text-accent-ink" onClick={onUndo} data-undo>
+            <button
+              ref={btn}
+              type="button"
+              className="kw-button kw-button-quiet min-h-[44px] shrink-0 font-semibold text-accent-ink"
+              onClick={onUndo}
+              onFocus={() => onHold?.('focus')}
+              onBlur={() => onRelease?.('focus')}
+              onPointerEnter={(e) => (e.pointerType === 'touch' ? undefined : onHold?.('pointer'))}
+              onPointerLeave={() => onRelease?.('pointer')}
+              data-undo
+            >
               Undo
             </button>
           </div>

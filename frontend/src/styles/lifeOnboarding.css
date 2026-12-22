@@ -146,12 +146,12 @@
 /* Large text on a phone: a button's words wrap inside it instead of running off the screen (Mira 12). The kit's 44 px
    minimum still holds, so at the usual text size nothing changes. */
 @media (max-width: 639.98px) {
-  :is([data-life-onboarding], [data-life-sheet='life-key']) .kw-button:not(.kw-button-icon),
+  :is([data-life-onboarding], [data-life-sheet='life-key'], [data-about-you]) .kw-button:not(.kw-button-icon),
   [data-life-sheet='life-key'] [data-key-submit] { height: auto; max-width: 100%; padding-top: 6px; padding-bottom: 6px; white-space: normal; }
   [data-life-sheet='life-key'] [data-composio-key-field] input { padding-right: 46px; }
   [data-life-sheet='life-key'] [data-composio-key-field] input + button { width: 44px; }
   /* A web address longer than the line breaks instead of running out of its box. */
-  :is([data-life-onboarding], [data-life-sheet='life-key']) { overflow-wrap: break-word; }
+  :is([data-life-onboarding], [data-life-sheet='life-key'], [data-about-you]) { overflow-wrap: break-word; }
 }
 /* The six-segment progress (aria-hidden; "n of 6" is the words). */
 .kw-ob-seg { transition: background-color 160ms var(--kw-ease-out); }

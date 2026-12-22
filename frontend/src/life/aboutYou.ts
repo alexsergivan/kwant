@@ -73,8 +73,18 @@ export const READING_SUB = 'Reading what you connected. Only you see what I find
 export const READING_TIME = 'Usually under 20 seconds. You can leave; I’ll finish in the background.';
 export const FOUND_HEAD = 'Here’s what I found';
 export const EMPTY_HEAD = 'Nothing coming up yet';
-export const EMPTY_SUB_CALENDAR = 'Your calendar is clear for the next 3 months and I found no bookings. I’ll keep watching and tell you when something comes in.';
-export const EMPTY_SUB = 'I found nothing coming up yet. I’ll keep watching and tell you when something comes in.';
+export const FAR_HEAD = 'Nothing in the next two months';
+export const FAR_SUB = 'What comes later shows up in Today when it’s time.';
+export const STILL_HEAD = 'Still reading';
+export const NOT_ALL_HEAD = 'I couldn’t read everything';
+export const NO_APP_HEAD = 'I haven’t read anything yet';
+export const NO_APP_SUB = 'Connect an app and I’ll look for what’s coming up.';
+export const CONNECT_APP = 'Connect an app';
+export const RECONNECT = 'Reconnect';
+export const NEW_NONE_HEAD = 'Nothing new yet';
+export const ERROR_WHY = 'Nothing is lost. I’ll try again in the background.';
+export const SHOWS_UP = 'What I find shows up in Today.';
+const WATCHING = 'I’ll keep watching.';
 export const TELL_ONE = 'Or tell me one thing';
 export const TRY_CHIPS = ['I fly to Lisbon May 3', 'Dentist Thursday 15:30'] as const;
 export const KNOW_HEAD = 'What I know about you';
@@ -85,24 +95,102 @@ export const READ_FAILED_WHY = 'Nothing is lost. I’ll keep reading in the back
 export const READ_RUNNING = 'I’m already reading your apps. What I find shows up in Today.';
 
 /** "3 things coming up. I'll start getting them ready." The number is the length of the list shown under it. */
-export function foundSub(n: number): string {
-  if (n <= 0) return EMPTY_SUB;
-  return n === 1 ? '1 thing coming up. I’ll start getting it ready.' : `${n} things coming up. I’ll start getting them ready.`;
+export const foundSub = (n: number): string => (n === 1 ? '1 thing coming up. I’ll start getting it ready.' : `${n} things coming up. I’ll start getting them ready.`);
+
+type Told = Pick<ReadSource, 'id' | 'kind' | 'label' | 'status' | 'signals' | 'line'>;
+/** kwant's own lists (Your people, Your letters) are read too, but they are not apps the person connected. */
+const isApp = (s: Told): boolean => s.kind !== 'people' && s.kind !== 'letters';
+const isCalendar = (s: Told): boolean => s.kind === 'ics' || /calendar/.test(s.kind);
+const isMail = (s: Told): boolean => /mail/.test(s.kind);
+const isFailed = (s: Told): boolean => s.status === 'error' || s.status === 'reconnect';
+
+/** "Gmail", "Gmail and Notion", "Gmail, Notion and Todoist". */
+export const listNames = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+export interface SourceNote {
+  id: string;
+  head: string;
+  why: string;
+  /** Signing in again happens in Your apps: the row gets a Reconnect button. */
+  reconnect?: boolean;
 }
 
-/** Empty says the calendar is clear only when a calendar really was read. */
-export const emptySub = (r: Pick<FirstRead, 'sources'>): string =>
-  r.sources.some((s) => s.status === 'ok' && /calendar|ics/i.test(s.kind)) ? EMPTY_SUB_CALENDAR : EMPTY_SUB;
+/** The server's sentence for "no reason known". Any other sentence says what to do ("Add the mailbox again."), so it is shown. */
+const NO_REASON = 'kwant couldn’t read this one yet.';
+const errorWhy = (s: Told): string => (s.line && s.line.replace(/'/g, '’') !== NO_REASON ? s.line : ERROR_WHY);
 
-/** One calm warn line per source that didn't finish (kw-msg--warn, role=status, no button). */
-export function partialLines(r: Pick<FirstRead, 'sources'>): Array<{ id: string; head: string; why: string }> {
-  return r.sources
-    .filter((s) => s.status !== 'ok')
-    .map((s) => ({
-      id: s.id,
-      head: s.status === 'reconnect' ? `${s.label} needs you to sign in again` : `${s.label} didn’t answer yet`,
-      why: s.line || 'I’ll read it again in 10 minutes. Everything else is below.',
-    }));
+/** One row per source that wasn't read fully, in the words of its own `status` (Mira 4). */
+export function sourceNote(s: Told): SourceNote | null {
+  switch (s.status) {
+    case 'ok':
+      return null;
+    case 'timeout':
+      return { id: s.id, head: `Still reading ${s.label}`, why: SHOWS_UP };
+    case 'waiting':
+      return { id: s.id, head: `${s.label} is connected, but I haven’t read it all yet`, why: s.line || SHOWS_UP };
+    case 'reconnect':
+      return { id: s.id, head: `${s.label} needs you to sign in again`, why: isMail(s) ? 'Until then I can’t see your bookings there.' : 'Until then I can’t see what’s coming up there.', reconnect: true };
+    default:
+      return { id: s.id, head: `I couldn’t read ${s.label}`, why: errorWhy(s) };
+  }
+}
+
+export interface FoundWords {
+  head: string;
+  sub?: string;
+  notes: SourceNote[];
+  /** Nothing is connected: offer "Connect an app". */
+  connect?: boolean;
+}
+
+const DAY = 86_400_000;
+/** A birthday ("MM-DD") inside the 60 days the cards cover: then "nothing in the next two months" would be untrue. */
+export function birthdayNear(mmdd: string | undefined, now: Date): boolean {
+  const m = /^(\d{2})-(\d{2})$/.exec(mmdd ?? '');
+  if (!m) return false;
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  // A day either side: the server counts in the person's own time zone.
+  return [0, 1].some((y) => {
+    const days = (Date.UTC(now.getFullYear() + y, Number(m[1]) - 1, Number(m[2])) - today) / DAY;
+    return days >= -1 && days <= 61;
+  });
+}
+
+/**
+ * Step 6's heading, line and rows (Mira 4). "Nothing coming up yet" is said only when every source was read fully and
+ * nothing was found. The words come from each source's `status`; the overall `state` only tells how far ahead is clear.
+ * The server doesn't say how many events a calendar holds, only that none needs getting ready, so the calendar line says
+ * that and never "your calendar is clear".
+ */
+export function foundWords(r: FirstRead, now: Date = new Date()): FoundWords {
+  const notes = r.sources.map(sourceNote).filter((n): n is SourceNote => n !== null);
+  if (r.moments.length > 0) return { head: FOUND_HEAD, sub: foundSub(r.moments.length), notes };
+  const apps = r.sources.filter(isApp);
+  if (!apps.length) return { head: NO_APP_HEAD, sub: NO_APP_SUB, notes: [], connect: true };
+
+  const failed = r.sources.filter(isFailed);
+  if (failed.length > 1) return { head: NOT_ALL_HEAD, notes };
+  if (failed.length === 1) {
+    const f = failed[0];
+    const head = `I couldn’t read ${f.label}`;
+    // The heading already says it: an error's reason goes under it, and only a sign-in keeps its row (for the button).
+    return f.status === 'reconnect' ? { head, notes } : { head, sub: errorWhy(f), notes: notes.filter((n) => n.id !== f.id) };
+  }
+
+  // Nothing at all within 120 days (the server's `empty`), and a calendar was read to the end.
+  const calendar = r.state === 'empty' && apps.some((s) => s.status === 'ok' && isCalendar(s)) ? 'nothing in your calendar to get ready for in the next 3 months' : null;
+  const slow = r.sources.filter((s) => s.status === 'timeout');
+  if (notes.length) {
+    const names = listNames(slow.map((s) => s.label));
+    const rows = notes.filter((n) => !slow.some((s) => s.id === n.id));
+    const late = !slow.length ? '' : calendar ? `I’m still reading ${names}; what I find shows up in Today.` : `${names} ${slow.length === 1 ? 'is' : 'are'} taking longer than usual. ${SHOWS_UP}`;
+    return { head: STILL_HEAD, sub: [calendar ? `I found ${calendar}.` : '', late].filter(Boolean).join(' ') || undefined, notes: rows };
+  }
+
+  if (r.state !== 'empty') return birthdayNear(r.people.next_birthday?.date, now) ? { head: NEW_NONE_HEAD, sub: `I read what you connected. ${WATCHING}`, notes } : { head: FAR_HEAD, sub: FAR_SUB, notes };
+  const mail = apps.some(isMail) && apps.filter(isMail).every((s) => s.signals === 0);
+  const sub = calendar && mail ? `I found no bookings, and ${calendar}.` : calendar ? `I found ${calendar}.` : mail ? 'I found no bookings in your email.' : 'I read what you connected.';
+  return { head: EMPTY_HEAD, sub: `${sub} ${WATCHING}`, notes };
 }
 
 /** The host's moment on step 6 (Lumi): sparkle and the done ring only when at least one real thing came in. */
@@ -139,9 +227,11 @@ export const FORGET_ALL_CONFIRM = 'Forget everything on this page? kwant and you
 export const FORGET_ALL_DONE = 'Done. This page is clear, and your apps are still connected.';
 /** On a failed first read the subtitle drops "Reading what you connected." (Mira's design-check fix 7). */
 export const ERROR_SUB = 'Only you see what I find.';
-export const NOTHING_YET = 'Nothing yet. What you tell me in Get to know you shows up here.';
-export const NO_PEOPLE = 'Nobody yet. Add the people who matter in Get to know you.';
+export const NOTHING_YET = 'Nothing yet. What you tell me shows up here.';
+export const NO_PEOPLE = 'Nobody yet.';
 export const NO_APPS = 'No apps connected yet.';
+export const ADD_PERSON = 'Add a person';
+export const ADD_APP = 'Add an app';
 export const CHANGE_IN_ABOUT = 'Change it in About you';
 export const UNDO_MS = 6000;
 

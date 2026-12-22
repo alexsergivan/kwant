@@ -48,17 +48,19 @@ const k = await load(`
   export * as ob from './src/life/onboarding';
   export * as st from './src/life/settings';
   export { FoundStep } from './src/components/life/onboarding/FoundStep';
-  export { ComposioLeft } from './src/components/life/about/AboutYou';
+  export { AboutYou, ComposioLeft } from './src/components/life/about/AboutYou';
   import { AboutList, UndoToast, useForgetUndo } from './src/components/life/about/AboutRows';
   /** The You rows as step 6 and Settings draw them, with a short Undo so the test needn't wait 6 s. */
   export function Rows({ facts: start, ms }) {
     const [facts, setFacts] = useState(start);
     const undo = useForgetUndo(ms);
     return (
-      <div>
+      <section aria-labelledby="t-head">
+        <h3 id="t-head">You</h3>
+        <button type="button" data-elsewhere>Elsewhere</button>
         <AboutList spaceId="sp1" facts={facts} setFacts={setFacts} forget={undo.forget} data="t" />
-        <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} />
-      </div>
+        <UndoToast {...(undo.toast ?? { shown: undo.shown, err: undo.err, onUndo: undo.undo })} />
+      </section>
     );
   }
 `);
@@ -73,6 +75,8 @@ const need = (b) => assert.ok(!b.missing, `G1k isn't here: ${b.missing}`);
 const settle = async (n = 12) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 };
+/** Focus, compared by identity: a failed assert.equal on two elements prints the whole page. */
+const focused = (el, msg) => assert.ok(!!el && document.activeElement === el, `${msg ?? 'focus is elsewhere'} (it is on ${document.activeElement?.outerHTML?.slice(0, 90)})`);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -136,17 +140,82 @@ test('step 6 says what came back in design.md’s words; the count is the list i
   need(k);
   assert.equal(k.ay.foundSub(3), '3 things coming up. I’ll start getting them ready.');
   assert.equal(k.ay.foundSub(1), '1 thing coming up. I’ll start getting it ready.');
-  const cal = { sources: [{ id: 'a', kind: 'composio_calendar', label: 'Google Calendar', status: 'ok' }] };
-  assert.match(k.ay.emptySub(cal), /^Your calendar is clear for the next 3 months/);
-  assert.equal(k.ay.emptySub({ sources: [] }), k.ay.EMPTY_SUB);
-  const lines = k.ay.partialLines({ sources: [{ id: 'g', label: 'Gmail', status: 'timeout', line: '' }, { id: 'c', label: 'Google Calendar', status: 'reconnect', line: 'Sign in again in Settings.' }, { id: 'n', label: 'Notion', status: 'ok' }] });
-  assert.deepEqual(lines.map((l) => l.head), ['Gmail didn’t answer yet', 'Google Calendar needs you to sign in again']);
-  assert.equal(lines[0].why, 'I’ll read it again in 10 minutes. Everything else is below.');
-  assert.equal(lines[1].why, 'Sign in again in Settings.');
   assert.equal(k.ay.foundMoment(k.ay.parseFirstRead(READ)), 'found');
   assert.equal(k.ay.foundMoment(k.ay.parseFirstRead({ ...READ, moments: [] })), 'calm');
   assert.equal(k.ay.momentChip(READ.moments[0]), 'From Gmail');
   assert.equal(k.ay.chipText(''), 'You told me');
+});
+
+/** What step 6 says for these sources with nothing to show. `state` is the server's: "empty" is nothing within 120 days. */
+const NOW = new Date('2026-12-14T12:00:00Z');
+const CAL = { id: 'cal', kind: 'composio_calendar', label: 'Google Calendar', status: 'ok', signals: 0, line: '' };
+const MAIL = { id: 'gmail', kind: 'composio_gmail', label: 'Gmail', status: 'ok', signals: 0, line: '' };
+const NOTION = { id: 'notion', kind: 'composio_notion', label: 'Notion', status: 'ok', signals: 0, line: '' };
+const YOURS = { id: 'people', kind: 'people', label: 'Your people', status: 'ok', signals: 0, line: '' };
+const words = (sources, over = {}) => {
+  need(k);
+  assert.equal(typeof k.ay.foundWords, 'function', 'step 6 does not choose its words by each source’s status');
+  return k.ay.foundWords(k.ay.parseFirstRead({ ...READ, state: 'empty', sources, moments: [], people: { count: 0, next_birthday: null }, ...over }), NOW);
+};
+const is = (s, status, line = '') => ({ ...s, status, line });
+const CLEAR = 'I found nothing in your calendar to get ready for in the next 3 months.';
+
+test('nothing found, an app is slow: "Still reading", never "Nothing coming up yet"', () => {
+  assert.deepEqual(words([is(MAIL, 'timeout')]), { head: 'Still reading', sub: 'Gmail is taking longer than usual. What I find shows up in Today.', notes: [] });
+  assert.equal(words([is(MAIL, 'timeout'), is(NOTION, 'timeout')]).sub, 'Gmail and Notion are taking longer than usual. What I find shows up in Today.');
+  assert.deepEqual(words([CAL, is(MAIL, 'timeout')]), { head: 'Still reading', sub: `${CLEAR} I’m still reading Gmail; what I find shows up in Today.`, notes: [] });
+  // Something is 60 to 120 days away: then nothing is said about the calendar.
+  assert.equal(words([CAL, is(MAIL, 'timeout')], { state: 'partial' }).sub, 'Gmail is taking longer than usual. What I find shows up in Today.');
+  const part = words([is(MAIL, 'waiting', 'Google let kwant read only part of it.')]);
+  assert.equal(part.head, 'Still reading');
+  assert.deepEqual(part.notes, [{ id: 'gmail', head: 'Gmail is connected, but I haven’t read it all yet', why: 'Google let kwant read only part of it.' }]);
+});
+
+test('nothing found, an app failed: the heading says which, a sign-in offers Reconnect, and failed wins over slow', () => {
+  const sign = words([CAL, is(MAIL, 'reconnect', 'x')]);
+  assert.equal(sign.head, 'I couldn’t read Gmail');
+  assert.deepEqual(sign.notes, [{ id: 'gmail', head: 'Gmail needs you to sign in again', why: 'Until then I can’t see your bookings there.', reconnect: true }]);
+  assert.deepEqual(words([is(MAIL, 'error', "kwant couldn't read this one yet.")]), { head: 'I couldn’t read Gmail', sub: 'Nothing is lost. I’ll try again in the background.', notes: [] });
+  assert.equal(words([is(MAIL, 'error', 'Add the mailbox again.')]).sub, 'Add the mailbox again.', 'the server’s own way out is hidden');
+  const mixed = words([is(NOTION, 'timeout'), is(MAIL, 'reconnect')]);
+  assert.equal(mixed.head, 'I couldn’t read Gmail');
+  assert.deepEqual(mixed.notes.map((n) => n.head), ['Still reading Notion', 'Gmail needs you to sign in again']);
+  const many = words([is(CAL, 'error'), is(MAIL, 'reconnect')]);
+  assert.equal(many.head, 'I couldn’t read everything');
+  assert.deepEqual(many.notes.map((n) => n.head), ['I couldn’t read Google Calendar', 'Gmail needs you to sign in again']);
+});
+
+test('"Nothing coming up yet" only when every app was read to the end, and it says only what was read', () => {
+  const says = (...a) => words(...a);
+  assert.deepEqual(says([CAL, MAIL, YOURS]), { head: 'Nothing coming up yet', sub: 'I found no bookings, and nothing in your calendar to get ready for in the next 3 months. I’ll keep watching.', notes: [] });
+  assert.equal(says([CAL]).sub, `${CLEAR} I’ll keep watching.`);
+  assert.equal(says([MAIL]).sub, 'I found no bookings in your email. I’ll keep watching.');
+  assert.equal(says([NOTION]).sub, 'I read what you connected. I’ll keep watching.');
+  // Mail did hold bookings (all past or far off): "no bookings" would be untrue.
+  assert.equal(says([{ ...MAIL, signals: 3 }]).sub, 'I read what you connected. I’ll keep watching.');
+  // An odd status from a newer server is a failure, never "nothing".
+  assert.notEqual(says([is(MAIL, 'weird')]).head, 'Nothing coming up yet');
+});
+
+test('read to the end but the first thing is far off: "Nothing in the next two months", unless a birthday is nearer', () => {
+  const far = words([CAL, MAIL], { state: 'done' });
+  assert.deepEqual(far, { head: 'Nothing in the next two months', sub: 'What comes later shows up in Today when it’s time.', notes: [] });
+  const bday = (date) => words([CAL], { state: 'done', people: { count: 1, next_birthday: { name: 'Anna', date } } }).head;
+  assert.equal(bday('12-23'), 'Nothing new yet');
+  assert.equal(bday('01-20'), 'Nothing new yet', 'a birthday over New Year is not near');
+  assert.equal(bday('03-30'), 'Nothing in the next two months');
+});
+
+test('no app connected: "I haven’t read anything yet", with a way to connect one; your people are not an app', () => {
+  for (const sources of [[], [YOURS]]) assert.deepEqual(words(sources), { head: 'I haven’t read anything yet', sub: 'Connect an app and I’ll look for what’s coming up.', notes: [], connect: true });
+});
+
+test('found something while an app is slow or signed out: the find leads, and the app keeps its own row', () => {
+  const w = words([CAL, is(MAIL, 'timeout'), is(NOTION, 'reconnect')], { state: 'partial', moments: READ.moments });
+  assert.equal(w.head, 'Here’s what I found');
+  assert.equal(w.sub, '3 things coming up. I’ll start getting them ready.');
+  assert.deepEqual(w.notes[0], { id: 'gmail', head: 'Still reading Gmail', why: 'What I find shows up in Today.' });
+  assert.equal(w.notes[1].reconnect, true);
 });
 
 test('the Forget copy names what stays at Composio, word for word', () => {
@@ -220,12 +289,12 @@ test('forget hides the row at once and sends nothing; Undo puts it back and stil
   const m = await mount(k.React.createElement(k.Rows, { facts: FACTS, ms: 6000 }));
   click(m.$('[data-about-row="travel"] [data-row-forget]'));
   await settle();
-  assert.equal(m.$('[data-about-row="travel"]'), null, 'the forgotten row is still on screen');
+  assert.ok(!m.$('[data-about-row="travel"]'), 'the forgotten row is still on screen');
   assert.match(m.$('[data-undo-toast]').textContent, /Forgot “Flies TAP”/);
   click(m.$('[data-undo]'));
   await settle();
   assert.ok(m.$('[data-about-row="travel"]'), 'Undo did not put the row back');
-  assert.equal(m.$('[data-undo-toast]'), null);
+  assert.ok(!m.$('[data-undo-toast]'));
   assert.deepEqual(fetched, [], 'forget + Undo sent a request');
   m.done();
   await settle();
@@ -240,11 +309,13 @@ test('when the Undo time runs out the DELETE goes, once', async () => {
   click(m.$('[data-about-row="travel"] [data-row-forget]'));
   await settle();
   assert.deepEqual(fetched, []);
+  // Focus is on Undo now, which holds the time: leave it.
+  m.$('[data-elsewhere]').focus();
   await wait(120);
   await settle();
   assert.deepEqual(fetched.map((f) => `${f.method} ${f.p}`), ['DELETE /api/life/about/travel']);
-  assert.equal(m.$('[data-undo-toast]'), null);
-  assert.equal(m.$('[data-about-row="travel"]'), null);
+  assert.ok(!m.$('[data-undo-toast]'));
+  assert.ok(!m.$('[data-about-row="travel"]'));
   m.done();
 });
 
@@ -253,12 +324,76 @@ test('a refused forget puts the row back and says why', async () => {
   answers = { 'DELETE /api/life/about/travel': { status: 500, data: { error: 'The store is busy.' } } };
   const m = await mount(k.React.createElement(k.Rows, { facts: FACTS, ms: 20 }));
   click(m.$('[data-about-row="travel"] [data-row-forget]'));
+  await settle();
+  m.$('[data-elsewhere]').focus();
   await wait(80);
   await settle();
   assert.ok(m.$('[data-about-row="travel"]'), 'the row did not come back');
   assert.equal(m.$('[data-problem="forget"]').getAttribute('role'), 'alert');
   assert.match(m.$('[data-problem="forget"]').textContent, /“Flies TAP” is still here/);
   m.done();
+});
+
+const forgetTravel = async (ms) => {
+  need(k);
+  fetched.length = 0;
+  answers = { 'DELETE /api/life/about/travel': { facts: FACTS.slice(0, 2) } };
+  const m = await mount(k.React.createElement(k.Rows, { facts: FACTS, ms }));
+  const b = m.$('[data-about-row="travel"] [data-row-forget]');
+  b.focus();
+  click(b);
+  await settle();
+  return m;
+};
+const sentNow = () => fetched.map((f) => `${f.method} ${f.p}`);
+const pointer = (el, type) => el.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+
+test('after Forget focus is on Undo, and after Undo it is back on that row’s Forget', async () => {
+  const m = await forgetTravel(6000);
+  focused(m.$('[data-undo]'), 'focus did not go to Undo');
+  click(m.$('[data-undo]'));
+  await settle();
+  focused(m.$('[data-about-row="travel"] [data-row-forget]'), 'focus did not go back to the row');
+  m.done();
+});
+
+test('the Undo time stands still while Undo has focus or the pointer, then goes on', async () => {
+  const m = await forgetTravel(60);
+  await wait(160);
+  assert.ok(m.$('[data-undo-toast]'), 'the toast left while Undo had focus');
+  pointer(m.$('[data-undo]'), 'pointerover');
+  m.$('[data-elsewhere]').focus();
+  await wait(160);
+  assert.ok(m.$('[data-undo-toast]'), 'the toast left while the pointer was on Undo');
+  assert.deepEqual(sentNow(), []);
+  pointer(m.$('[data-undo]'), 'pointerout');
+  await wait(160);
+  assert.ok(!m.$('[data-undo-toast]'), 'the toast stays for good');
+  assert.deepEqual(sentNow(), ['DELETE /api/life/about/travel']);
+  focused(m.$('[data-elsewhere]'), 'the toast took focus along when it left');
+  m.done();
+});
+
+test('a tap elsewhere starts the time again on a phone, and focus never falls to the page when the toast goes', async () => {
+  const m = await forgetTravel(60);
+  // A phone's tap on plain text leaves focus where it was.
+  pointer(m.$('#t-head'), 'pointerdown');
+  focused(m.$('[data-undo]'));
+  await wait(160);
+  await settle();
+  assert.deepEqual(sentNow(), ['DELETE /api/life/about/travel']);
+  focused(m.$('#t-head'), 'focus is not on the section the row was in');
+  m.done();
+});
+
+test('closing the page while Undo holds the time still sends the forget, once', async () => {
+  const m = await forgetTravel(6000);
+  window.dispatchEvent(new Event('pagehide'));
+  await settle();
+  assert.deepEqual(sentNow(), ['DELETE /api/life/about/travel']);
+  m.done();
+  await settle();
+  assert.equal(sentNow().length, 1);
 });
 
 test('Change opens the row inline; Cancel sends nothing and focus goes back to the pencil', async () => {
@@ -274,8 +409,8 @@ test('Change opens the row inline; Cancel sends nothing and focus goes back to t
   assert.ok(m.$('[data-edit-save]') && m.$('[data-edit-cancel]'));
   click(m.$('[data-edit-cancel]'));
   await settle();
-  assert.equal(m.$('[data-about-editor]'), null);
-  assert.equal(document.activeElement, m.$('[data-about-row="home"] [data-row-change]'), 'focus did not go back to the pencil');
+  assert.ok(!m.$('[data-about-editor]'));
+  focused(m.$('[data-about-row="home"] [data-row-change]'), 'focus did not go back to the pencil');
   assert.deepEqual(fetched, [], 'Cancel sent a request');
   m.done();
 });
@@ -287,14 +422,14 @@ const TILES = [
   { id: 'gmail', group: 'email', kind: 'composio_gmail', name: 'Gmail', reads: 'Only bookings, tickets and receipts', state: 'connected', source_id: 'src_gmail' },
   { id: 'notion', group: 'notes', kind: 'composio_notion', name: 'Notion', reads: 'Only the pages you pick', state: 'not_connected' },
 ];
-async function step6(first, about = FACTS) {
+async function step6(first, about = FACTS, props = {}) {
   let release;
   const gate = new Promise((r) => (release = r));
   const labels = [];
   const real = { ...k.ob.onboardingSource };
   Object.assign(k.ob.onboardingSource, { firstRead: async () => (await gate, first()), about: async () => about });
   const headingRef = k.React.createRef();
-  const m = await mount(k.React.createElement(k.FoundStep, { spaceId: 'sp1', phone: true, headingRef, tiles: TILES, setPrimaryLabel: (l) => labels.push(l), onSeeAll: () => {} }));
+  const m = await mount(k.React.createElement(k.FoundStep, { spaceId: 'sp1', phone: true, headingRef, tiles: TILES, setPrimaryLabel: (l) => labels.push(l), onSeeAll: () => {}, ...props }));
   return { m, labels, release, restore: () => Object.assign(k.ob.onboardingSource, real) };
 }
 
@@ -327,7 +462,7 @@ test('step 6 partial: a calm warn line per app that didn’t answer, then what d
   const w = s.m.$('[data-partial="src_gmail"]');
   assert.ok(w, 'no warn line for Gmail');
   assert.equal(w.getAttribute('role'), 'status');
-  assert.match(w.textContent, /Gmail didn’t answer yet/);
+  assert.match(w.textContent, /Still reading Gmail\s*What I find shows up in Today\./);
   assert.match(s.m.text(), /1 thing coming up/);
   s.m.done();
   s.restore();
@@ -335,16 +470,32 @@ test('step 6 partial: a calm warn line per app that didn’t answer, then what d
 
 test('step 6 empty: "Nothing coming up yet", the try chips, no done ring', async () => {
   need(k);
-  const s = await step6(() => ({ ...READ, state: 'empty', moments: [] }), []);
+  const s = await step6(() => ({ ...READ, state: 'empty', sources: [READ.sources[0]], moments: [] }), []);
   s.release();
   await settle();
   assert.equal(s.m.$('h1').textContent, 'Nothing coming up yet');
-  assert.match(s.m.text(), /Your calendar is clear for the next 3 months/);
+  assert.match(s.m.text(), /nothing in your calendar to get ready for in the next 3 months/);
   assert.deepEqual(s.m.$$('[data-try]').map((b) => b.textContent), ['I fly to Lisbon May 3', 'Dentist Thursday 15:30']);
-  assert.equal(s.m.$('.ring-done'), null);
+  assert.ok(!s.m.$('.ring-done'));
   assert.ok(s.m.$('[data-know-empty]'), 'no "nothing yet" line for an empty About');
   s.m.done();
   s.restore();
+});
+
+test('step 6: Reconnect and Connect an app both go back to Your apps', async () => {
+  need(k);
+  for (const [sources, sel, head] of [[[is(MAIL, 'reconnect')], '[data-reconnect]', 'I couldn’t read Gmail'], [[YOURS], '[data-connect-app]', 'I haven’t read anything yet']]) {
+    let asked = 0;
+    const s = await step6(() => ({ ...READ, state: 'empty', sources, moments: [] }), [], { onApps: () => (asked += 1) });
+    s.release();
+    await settle();
+    assert.equal(s.m.$('h1').textContent, head);
+    assert.ok(s.m.$(sel), `no ${sel} button`);
+    click(s.m.$(sel));
+    assert.equal(asked, 1);
+    s.m.done();
+    s.restore();
+  }
 });
 
 test('step 6 error: the red block with "Look again", which asks once more', async () => {
@@ -368,6 +519,72 @@ test('step 6 error: the red block with "Look again", which asks once more', asyn
   assert.equal(s.m.$('[data-found]').getAttribute('data-found'), 'done');
   s.m.done();
   s.restore();
+});
+
+// ── About you: add later, and where focus starts ────────────────────────────────────────────────
+
+async function aboutYou(props = {}) {
+  need(k);
+  const real = { ...k.ob.onboardingSource };
+  const asked = { about: 0, people: 0, get: 0 };
+  const people = [];
+  Object.assign(k.ob.onboardingSource, {
+    about: async () => (asked.about++, []),
+    people: async () => (asked.people++, [...people]),
+    get: async () => (asked.get++, { step: 'done', skipped: [], tiles: TILES.map((t) => ({ ...t, meta: 'Reads only · stays in your kwant', sends: false, kept: 'kwant', route: 'quick', state: 'not_connected', source_id: undefined })), can_quick_connect: { mode: 'own', reason: null } }),
+  });
+  const m = await mount(k.React.createElement(k.AboutYou, { spaceId: 'sp1', phone: true, ...props }));
+  return { m, asked, people, restore: () => Object.assign(k.ob.onboardingSource, real) };
+}
+
+test('About you, empty: "Nobody yet." and "Nothing yet. What you tell me shows up here."', async () => {
+  const a = await aboutYou();
+  assert.match(a.m.$('[data-about-group="people"]').textContent, /Nobody yet\.(?! Add)/);
+  assert.match(a.m.$('[data-about-group="you"]').textContent, /Nothing yet\. What you tell me shows up here\./);
+  a.m.done();
+  a.restore();
+});
+
+for (const [step, label] of [['people', 'Add a person'], ['apps', 'Add an app']]) {
+  test(`About you: "${label}" opens that step again; Done reads the lists again and focus is back on the button`, async () => {
+    let apps = 0;
+    const a = await aboutYou({ onAppsChanged: () => (apps += 1) });
+    const b = a.m.$(`[data-about-group="${step}"] [data-about-add="${step}"]`);
+    assert.ok(b, `no "${label}" button in its group`);
+    assert.equal(b.textContent.trim(), label);
+    b.focus();
+    click(b);
+    await settle();
+    const d = document.querySelector(`[role="dialog"][data-about-again="${step}"]`);
+    assert.ok(d, 'the step did not open');
+    assert.equal(d.getAttribute('aria-modal'), 'true');
+    assert.ok(d.contains(document.activeElement), 'focus is not in the step');
+    const before = { ...a.asked };
+    a.people.push({ id: 'p9', name: 'Zoe', relation: 'Friend', birthday: '01-03', origin: 'typed' });
+    click([...d.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Done'));
+    await settle();
+    assert.ok(!document.querySelector('[data-about-again]'), 'Done did not close the step');
+    focused(a.m.$(`[data-about-add="${step}"]`), 'focus is not back on the button');
+    assert.ok(a.asked.people > before.people && a.asked.get > before.get, 'the lists were not read again');
+    assert.match(a.m.$('[data-about-group="people"]').textContent, /Zoe/);
+    assert.equal(apps, step === 'apps' ? 1 : 0);
+    a.m.done();
+    a.restore();
+  });
+}
+
+test('arriving from "See all in About you" puts focus on the heading once; opening the tab does not', async () => {
+  let done = 0;
+  const a = await aboutYou({ arrived: true, onArrived: () => (done += 1) });
+  assert.equal(document.activeElement?.tagName, 'H2');
+  assert.equal(document.activeElement.textContent.trim(), k.ay.ABOUT_HEAD);
+  assert.equal(done, 1);
+  a.m.done();
+  a.restore();
+  const b = await aboutYou();
+  assert.notEqual(document.activeElement?.tagName, 'H2');
+  b.m.done();
+  b.restore();
 });
 
 // ── Facts: an About fact changes in About you ───────────────────────────────────────────────────

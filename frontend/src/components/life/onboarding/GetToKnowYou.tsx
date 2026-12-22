@@ -22,6 +22,8 @@ export interface GetToKnowYouProps {
     ob: Onboarding;
     /** Step 6 names the primary itself: "Skip to Today" while reading, "Open Today" after. */
     setPrimaryLabel: (label: string) => void;
+    /** Step 6 goes back to Your apps (Reconnect, Connect an app). */
+    onApps: () => void;
   }) => React.ReactNode;
   /** The account's name, for "What should I call you?". */
   defaultName?: string;
@@ -143,7 +145,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
         return <NudgesStep {...props} />;
       case 'found':
         return renderFound ? (
-          renderFound({ onDone: () => void change({ step: 'done' }), headingRef: h1, ob, setPrimaryLabel: setFoundLabel })
+          renderFound({ onDone: () => void change({ step: 'done' }), headingRef: h1, ob, setPrimaryLabel: setFoundLabel, onApps: () => back('apps') })
         ) : (
           <>
             <Talk ref={h1} moment="think" phone={phone} title="Having a look" sub="Reading what you connected. Only you see what I find. You can leave; I’ll finish in the background." />

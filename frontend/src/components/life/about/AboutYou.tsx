@@ -1,17 +1,21 @@
 // kwant Life G1k: Settings › Life › About you (design.md "What I know about you (10)"; spec §9). Four groups:
 // - You: what the person told kwant (GET /api/life/about), each row with Change (inline Save/Cancel) and Forget;
 // - Your people: GET /api/life/people, change name, birthday and email (PATCH), forget (DELETE). The contacts file's
-//   people sit behind one "Show" row so a long list never buries the people typed here;
+//   people sit behind one "Show" row so a long list never buries the people typed here. "Add a person" and
+//   "Add an app" open that Get to know you step again over the page (StepAgain);
 // - From your apps: the connected apps, each with "Disconnect and forget"; when Composio can't be reached the answer's
 //   `composio_left` becomes the line "Remove kwant Life's Gmail at composio.dev too" (spec §8.3);
 // - Start over: "Forget everything about me" with a confirm. Apps stay connected.
 // Forget is instant with a 6 s Undo; the DELETE goes when the toast does. Nothing here is computed: rows are the server's.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, Contact, Link2, Mail, Users } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronDown, Contact, Link2, Mail, Plus, Users } from 'lucide-react';
 import { birthdayText, initialOf, lettermark, onboardingSource, type AboutFact, type Person, type Tile } from '../../../life/onboarding';
 import {
   ABOUT_HEAD,
   ABOUT_SUB,
+  ADD_APP,
+  ADD_PERSON,
   FORGET_ALL_BUTTON,
   FORGET_ALL_CONFIRM,
   FORGET_ALL_DONE,
@@ -32,9 +36,11 @@ import {
   personLine,
   sortAbout,
 } from '../../../life/aboutYou';
+import { useEscapeLayer } from '../../../escape';
 import { useFocusAfterRender } from '../../../focusAfterRender';
 import { AboutList, PersonEditor, RowShell, SourceChip, UndoToast, useForgetUndo } from './AboutRows';
 import { BadMsg, Tick } from '../onboarding/ui';
+import { StepAgain, type StepAgainProps } from '../onboarding/StepAgain';
 
 /** The round initial avatars of step 3 (token tints only). */
 const FACES = ['bg-bad/20 text-bad', 'bg-ok/20 text-ok', 'bg-working/20 text-working', 'bg-warn/20 text-warn'];
@@ -225,7 +231,7 @@ function AppRow({ spaceId, tile, onGone }: { spaceId: string; tile: Tile; onGone
         <button
           ref={opener}
           type="button"
-          className="kw-focus mt-1 min-h-[44px] rounded-[var(--kw-r-sm)] text-meta text-muted underline underline-offset-2 hover:text-ink2"
+          className="kw-focus mt-1 min-h-[44px] rounded-[var(--kw-r-sm)] text-meta text-muted text-left underline underline-offset-2 hover:text-ink2"
           aria-label={`Disconnect ${row.name} and forget what I learned`}
           onClick={() => setOpen(true)}
         >
@@ -236,13 +242,38 @@ function AppRow({ spaceId, tile, onGone }: { spaceId: string; tile: Tile; onGone
   );
 }
 
-export interface AboutYouProps {
-  spaceId: string;
-  /** Kept for LifeSettings; the page no longer draws its own host, so it lays out the same at every width. */
-  phone?: boolean;
+/** The step over the whole page. Escape and Done close it, Tab stays inside, and Settings behind it stays as it was. */
+function AgainDialog(props: StepAgainProps) {
+  const root = useRef<HTMLDivElement>(null);
+  useEscapeLayer(root, true, props.onClose, { modal: true });
+  return createPortal(
+    <div ref={root} role="dialog" aria-modal="true" aria-label={props.step === 'people' ? ADD_PERSON : ADD_APP} className="fixed inset-0 z-[70] bg-canvas outline-none" data-about-again={props.step}>
+      <StepAgain {...props} />
+    </div>,
+    document.body,
+  );
 }
 
-export function AboutYou({ spaceId }: AboutYouProps) {
+const AddButton = React.forwardRef<HTMLButtonElement, { label: string; onClick: () => void; data: string }>(function AddButton({ label, onClick, data }, ref) {
+  return (
+    <button ref={ref} type="button" aria-haspopup="dialog" className="kw-button kw-button-edge min-h-[44px] justify-self-start" onClick={onClick} data-about-add={data}>
+      <Plus size={16} aria-hidden="true" />
+      {label}
+    </button>
+  );
+});
+
+export interface AboutYouProps {
+  spaceId: string;
+  phone?: boolean;
+  /** Opened by "See all in About you": focus starts on the heading (once). A tab click keeps focus on the tab. */
+  arrived?: boolean;
+  onArrived?: () => void;
+  /** An app was added or disconnected here: Overview reads its own list again. */
+  onAppsChanged?: () => void;
+}
+
+export function AboutYou({ spaceId, phone = false, arrived, onArrived, onAppsChanged }: AboutYouProps) {
   const [facts, setFactsLoad] = useState<Load<AboutFact[]>>({ kind: 'loading' });
   const [people, setPeopleLoad] = useState<Load<Person[]>>({ kind: 'loading' });
   const [apps, setAppsLoad] = useState<Load<Tile[]>>({ kind: 'loading' });
@@ -259,32 +290,69 @@ export function AboutYou({ spaceId }: AboutYouProps) {
   const focusAfter = useFocusAfterRender();
   const allKeep = useRef<HTMLButtonElement>(null);
 
-  const loadFacts = useCallback(() => {
-    setFactsLoad({ kind: 'loading' });
+  const heading = useRef<HTMLHeadingElement>(null);
+  const addPerson = useRef<HTMLButtonElement>(null);
+  const addApp = useRef<HTMLButtonElement>(null);
+  const [again, setAgain] = useState<StepAgainProps['step'] | null>(null);
+  const came = useRef({ arrived, onArrived });
+  useEffect(() => {
+    if (!came.current.arrived) return;
+    came.current.arrived = false;
+    heading.current?.focus();
+    came.current.onArrived?.();
+  }, []);
+
+  // `read*` keeps what is on screen until the answer is here (after an add); `load*` says Loading first.
+  const readFacts = useCallback(() => {
     onboardingSource.about(spaceId).then(
       (v) => setFactsLoad({ kind: 'ok', v: sortAbout(v) }),
       () => setFactsLoad({ kind: 'error' }),
     );
   }, [spaceId]);
-  const loadPeople = useCallback(() => {
-    setPeopleLoad({ kind: 'loading' });
+  const readPeople = useCallback(() => {
     onboardingSource.people(spaceId).then(
       (v) => setPeopleLoad({ kind: 'ok', v }),
       () => setPeopleLoad({ kind: 'error' }),
     );
   }, [spaceId]);
-  const loadApps = useCallback(() => {
-    setAppsLoad({ kind: 'loading' });
+  const readApps = useCallback(() => {
     onboardingSource.get(spaceId).then(
       (o) => setAppsLoad({ kind: 'ok', v: o.tiles.filter((t) => appRow(t) !== null) }),
       () => setAppsLoad({ kind: 'error' }),
     );
   }, [spaceId]);
+  const loadFacts = useCallback(() => {
+    setFactsLoad({ kind: 'loading' });
+    readFacts();
+  }, [readFacts]);
+  const loadPeople = useCallback(() => {
+    setPeopleLoad({ kind: 'loading' });
+    readPeople();
+  }, [readPeople]);
+  const loadApps = useCallback(() => {
+    setAppsLoad({ kind: 'loading' });
+    readApps();
+  }, [readApps]);
   useEffect(() => {
     loadFacts();
     loadPeople();
     loadApps();
   }, [loadFacts, loadPeople, loadApps]);
+
+  /** What was just forgotten is sent first, so the step never lists it and the lists read after it are right. */
+  const openAgain = async (step: StepAgainProps['step']) => {
+    await undo.flush();
+    setAgain(step);
+  };
+  const closeAgain = () => {
+    const step = again;
+    setAgain(null);
+    readFacts();
+    readPeople();
+    readApps();
+    if (step === 'apps') onAppsChanged?.();
+    focusAfter(() => (step === 'people' ? addPerson.current : addApp.current));
+  };
   useEffect(() => {
     if (confirmAll) allKeep.current?.focus();
   }, [confirmAll]);
@@ -306,7 +374,7 @@ export function AboutYou({ spaceId }: AboutYouProps) {
   };
 
   const forgetAll = async () => {
-    undo.flush();
+    void undo.flush();
     setAllBusy(true);
     setAllNote(null);
     let failed = false;
@@ -363,7 +431,9 @@ export function AboutYou({ spaceId }: AboutYouProps) {
     <div className="grid gap-6 pb-24 lg:grid-cols-2 lg:items-start lg:gap-x-8" data-about-you>
       <header className="lg:col-span-2">
         <div className="min-w-0">
-          <h2 className="text-title font-semibold text-ink">{ABOUT_HEAD}</h2>
+          <h2 ref={heading} tabIndex={-1} className="text-title font-semibold text-ink outline-none" data-about-heading>
+            {ABOUT_HEAD}
+          </h2>
           <p className="text-ui text-ink2">{ABOUT_SUB}</p>
         </div>
       </header>
@@ -403,14 +473,17 @@ export function AboutYou({ spaceId }: AboutYouProps) {
                   <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-sunken text-ink2">
                     <Users size={18} />
                   </span>
-                  <span className="grid min-w-0 flex-1 justify-items-start gap-1 text-body text-ink">
-                    <span>{fileBirthdays ? `${fileBirthdays} ${fileBirthdays === 1 ? 'birthday' : 'birthdays'}` : `${fromFile.length} ${fromFile.length === 1 ? 'person' : 'people'}`}</span>
-                    {/* In a button, so the chip skips its "Why do I know this?" prefix: the name reads "23 birthdays, From your contacts file, Show". */}
-                    <SourceChip text="From your contacts file" why={false} />
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-ui font-semibold text-accent-ink">
-                    {showContacts ? 'Hide' : 'Show'}
-                    <ChevronDown size={16} aria-hidden="true" className={showContacts ? 'rotate-180' : ''} />
+                  {/* At 200% text "Show" takes its own line instead of running into the chip (Mira 12). */}
+                  <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="grid min-w-[min(100%,10rem)] flex-1 justify-items-start gap-1 text-body text-ink">
+                      <span>{fileBirthdays ? `${fileBirthdays} ${fileBirthdays === 1 ? 'birthday' : 'birthdays'}` : `${fromFile.length} ${fromFile.length === 1 ? 'person' : 'people'}`}</span>
+                      {/* In a button, so the chip skips its "Why do I know this?" prefix: the name reads "23 birthdays, From your contacts file, Show". */}
+                      <SourceChip text="From your contacts file" why={false} />
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-ui font-semibold text-accent-ink" data-contacts-show>
+                      {showContacts ? 'Hide' : 'Show'}
+                      <ChevronDown size={16} aria-hidden="true" className={showContacts ? 'rotate-180' : ''} />
+                    </span>
                   </span>
                 </button>
                 {showContacts ? (
@@ -422,6 +495,7 @@ export function AboutYou({ spaceId }: AboutYouProps) {
             ) : null}
           </ul>
         )}
+        <AddButton ref={addPerson} label={ADD_PERSON} data="people" onClick={() => void openAgain('people')} />
       </Group>
 
       </div>
@@ -449,17 +523,19 @@ export function AboutYou({ spaceId }: AboutYouProps) {
                   setAppsLoad((old) => (old.kind === 'ok' ? { kind: 'ok', v: old.v.filter((x) => x.id !== t.id) } : old));
                   loadPeople();
                   loadFacts();
+                  onAppsChanged?.();
                 }}
               />
             ))}
           </ul>
         )}
+        <AddButton ref={addApp} label={ADD_APP} data="apps" onClick={() => void openAgain('apps')} />
       </Group>
 
       <Group title={GROUP_START_OVER} id="start-over">
         <div className="grid gap-3 rounded-[var(--kw-r-lg)] bg-raised px-4 py-3 ring-1 ring-hairline-strong">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-[min(100%,10rem)] flex-1">
               <p className="text-body font-semibold text-ink">{FORGET_ALL_HEAD}</p>
               <p className="text-ui text-ink2">{FORGET_ALL_SUB}</p>
             </div>
@@ -500,7 +576,8 @@ export function AboutYou({ spaceId }: AboutYouProps) {
       </Group>
       </div>
 
-      <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} />
+      <UndoToast {...undo.toast} />
+      {again ? <AgainDialog spaceId={spaceId} phone={phone} step={again} onClose={closeAgain} /> : null}
     </div>
   );
 }

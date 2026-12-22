@@ -170,13 +170,14 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
             afterRender(() => heading.current?.focus({ preventScroll: true }));
           }
         }}
-        renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel }) => (
+        renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel, onApps }) => (
           <FoundStep
             spaceId={spaceId}
             phone={phone}
             headingRef={headingRef}
             tiles={shown.tiles}
             setPrimaryLabel={setPrimaryLabel}
+            onApps={onApps}
             onSeeAll={
               onOpenSettings
                 ? () => {
