@@ -18,6 +18,7 @@ use std::{
     iter::once,
     path::Path,
 };
+use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 /// How hard a passphrase is to guess: scrypt with N = 2^17 takes 128 MB of memory for a moment,
@@ -50,26 +51,41 @@ pub struct Passphrase(SecretString);
 impl Passphrase {
     /// A passphrase to lock a new file with. The error is a sentence for the person.
     pub fn new(text: &str) -> Result<Self, String> {
+        let text = one_form(text);
         if text.chars().count() < FEWEST {
             return Err(format!("Use a passphrase of at least {FEWEST} characters."));
         }
-        Self::to_open(text)
+        Self::to_open(&text)
     }
 
     /// A passphrase to open a file with, which another program may have locked.
     fn to_open(text: &str) -> Result<Self, String> {
+        let text = one_form(text);
         if text.is_empty() {
             return Err("The passphrase is empty.".into());
         }
         if text.chars().count() > MOST {
-            return Err(format!("Use a passphrase of at most {MOST} characters."));
+            return Err(too_long());
         }
         // `kwnt restore` asks for one line in a terminal, where these can't be typed
         if text.chars().any(char::is_control) {
             return Err("Use a passphrase on one line, without tabs.".into());
         }
-        Ok(Self(SecretString::from(text)))
+        Ok(Self(SecretString::from(text.as_str())))
     }
+}
+
+/// The same passphrase in one form (Unicode's NFC): some systems store an "é" as one character,
+/// others as an "e" and an accent. Files are locked with this form, so it can't change any more.
+fn one_form(text: &str) -> Zeroizing<String> {
+    // The form has at most three times the bytes, so this never grows and leaves no copy behind
+    let mut form = Zeroizing::new(String::with_capacity(text.len() * 3));
+    form.extend(text.nfc());
+    form
+}
+
+fn too_long() -> String {
+    format!("Use a passphrase of at most {MOST} characters.")
 }
 
 /// The passphrase for `kwnt snapshot`: from `file` (`-` is stdin), or typed twice in the terminal.
@@ -78,7 +94,8 @@ pub fn ask_new(file: Option<&Path>) -> Result<Passphrase, String> {
         return Passphrase::new(&text);
     }
     let first = Passphrase::new(&prompt("Passphrase for the snapshot: ")?)?;
-    if prompt("The same passphrase again: ")?.as_str() != first.0.expose_secret() {
+    let again = one_form(&prompt("The same passphrase again: ")?);
+    if again.as_str() != first.0.expose_secret() {
         return Err("The two passphrases are not the same.".into());
     }
     Ok(first)
@@ -106,12 +123,16 @@ fn read(file: Option<&Path>) -> Result<Option<Zeroizing<String>>, String> {
 }
 
 fn one_line(from: impl Read) -> Result<Zeroizing<String>, String> {
-    // Never grows, so no copy of it stays behind in memory
-    let most = MOST * 4 + 8;
+    // Never grows, so no copy of it stays behind in memory. A character has up to 12 bytes before
+    // it is in [`one_form`]
+    let most = MOST * 12 + 8;
     let mut bytes = Zeroizing::new(Vec::with_capacity(most + 1));
     from.take(most as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("can't read the passphrase: {e}"))?;
+    if bytes.len() == most {
+        return Err(too_long());
+    }
     let text = std::str::from_utf8(&bytes).map_err(|_| "The passphrase isn't readable text.")?;
     // Windows editors may put a mark in front and end the line with two characters
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

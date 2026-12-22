@@ -691,6 +691,77 @@ async fn a_locked_snapshot_in_the_data_folder_never_holds_itself() {
     }
 }
 
+/// The unlocked copy of the database never goes to the disk the locked file goes to, so stopping
+/// kwnt half way can't leave the saved keys there.
+#[tokio::test]
+async fn a_locked_snapshot_that_is_stopped_leaves_no_copy_next_to_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [dir, usb, temp] = ["data", "usb", "temp"].map(|n| tmp.path().join(n));
+    for d in [&dir, &usb, &temp] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let passphrase = tmp.path().join("passphrase.txt");
+    std::fs::write(&passphrase, PASSPHRASE).unwrap();
+    // Held by another program, so the copy is begun and can't get on until kwnt is stopped
+    let mut db = SqliteConnectOptions::new().filename(dir.join("kwnt.db")).create_if_missing(true).connect().await.unwrap();
+    for sql in ["CREATE TABLE notes (text TEXT)", "BEGIN EXCLUSIVE"] {
+        sqlx::query(sql).execute(&mut db).await.unwrap();
+    }
+    let copies = |d: &Path| -> Vec<PathBuf> {
+        let paths = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path());
+        paths.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".kwnt-snapshot-")).collect()
+    };
+    for out in [usb.join("kwant.tar.age"), PathBuf::from("-")] {
+        let mut cmd = kwnt(&dir);
+        cmd.arg("snapshot").arg("--passphrase-file").arg(&passphrase).arg("--out").arg(&out);
+        cmd.env("TMPDIR", &temp).env("TMP", &temp).env("TEMP", &temp);
+        let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        while [&dir, &usb, &temp].iter().all(|d| copies(d).is_empty()) {
+            let ended = child.try_wait().unwrap().is_some();
+            if ended || Instant::now() > end {
+                let _ = child.kill();
+                panic!("{}: no copy was begun: {}", out.display(), stderr(&child.wait_with_output().unwrap()));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!((copies(&usb), copies(&temp)), (vec![], vec![]), "{}", out.display());
+        let left = copies(&dir);
+        assert_eq!(left.len(), 1, "it was stopped during the copy, which is in the data folder");
+        std::fs::remove_dir_all(&left[0]).unwrap();
+    }
+}
+
+/// Some systems store an accented letter as one character, others as the letter and its accent.
+#[tokio::test]
+async fn a_passphrase_with_accents_opens_however_it_was_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, db) = data_dir(tmp.path()).await;
+    drop(db);
+    let (file, passphrase) = (tmp.path().join("kwant.tar.age"), tmp.path().join("passphrase.txt"));
+    let (one, two) = ("\u{fc}ber den See", "u\u{308}ber den See");
+    for (locked_with, opened_with) in [(one, two), (two, one)] {
+        std::fs::write(&passphrase, locked_with).unwrap();
+        assert_snapshot_ok(&locked_snapshot(&dir, &file, &passphrase));
+        let target = tmp.path().join(format!("restored-{}", locked_with.len()));
+        let out = restore_locked(&target, &file, opened_with);
+        assert!(out.status.success(), "{locked_with:?}, then {opened_with:?}: {}", stderr(&out));
+        // The form in the file is the short one, which other age tools get from most keyboards
+        manifest(&read_tar(&unlock(&std::fs::read(&file).unwrap(), one)));
+    }
+    // Letters count, not the pieces they come in
+    let syllable = "\u{1112}\u{1161}\u{11ab}";
+    std::fs::write(&passphrase, syllable.repeat(1024)).unwrap();
+    assert_snapshot_ok(&locked_snapshot(&dir, &file, &passphrase));
+    for (text, why) in [("e\u{301}".repeat(4), "at least 8 characters"), (syllable.repeat(1025), "at most 1024 characters")] {
+        std::fs::write(&passphrase, text).unwrap();
+        let out = locked_snapshot(&dir, &file, &passphrase);
+        assert!(!out.status.success() && stderr(&out).contains(why), "{why:?} in {}", stderr(&out));
+    }
+}
+
 // ---- KWNT_SCHEDULER=off ----
 
 struct Server {

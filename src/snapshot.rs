@@ -91,11 +91,16 @@ pub async fn snapshot(data_dir: &Path, out: &str, passphrase: Option<Passphrase>
         return Err("a snapshot isn't text; send it to a file or another program, not the terminal".into());
     }
     let target = if out == "-" { None } else { Some(OutFile::new(&dir, Path::new(out))?) };
-    let near = match &target {
-        Some(t) => t.folder.clone(),
-        None => fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("can't use the temp folder: {e}"))?,
+    let mut source = match &target {
+        // The copy of the database isn't locked, and stays behind when this is killed. So it never
+        // goes where the locked file goes, which may be a USB stick
+        _ if passphrase.is_some() => Source::take_here(&dir).await?,
+        Some(t) => Source::take(&dir, &t.folder).await?,
+        None => {
+            let temp = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("can't use the temp folder: {e}"))?;
+            Source::take(&dir, &temp).await?
+        }
     };
-    let mut source = Source::take(&dir, &near).await?;
     let objects = source.copy.note.database.objects;
     let passphrase = passphrase.as_ref();
     match target {
@@ -141,17 +146,14 @@ impl Source {
     /// Copies the database into a folder of its own in `near`.
     async fn take(dir: &Path, near: &Path) -> Result<Self, String> {
         let copy = DbCopy::make(&dir.join(DB), near).await?;
-        let mut skip: BTreeSet<PathBuf> = DB_LIVE.iter().map(|n| dir.join(n)).collect();
-        skip.insert(dir.join(DB));
-        skip.insert(dir.join(DB_RESTORING));
-        skip.insert(dir.join(LOST_FOUND));
+        let mut skip = left_out(dir);
         skip.insert(copy.folder.clone());
-        skip.extend(copies_in(dir));
         Ok(Self { dir: dir.to_path_buf(), skip, copy })
     }
 
-    /// For a running kwant's own export. The copy is made in the data folder: the temp folder of a
-    /// small server is often in memory, which a whole database would fill.
+    /// For a running kwant's own export and every locked snapshot. The copy is made in the data
+    /// folder, which holds the same database already. The temp folder of a small server is often in
+    /// memory, which a whole database would fill.
     pub async fn take_here(data_dir: &Path) -> Result<Self, String> {
         let dir = open_dir(data_dir)?;
         for old in copies_in(&dir) {
@@ -172,6 +174,24 @@ impl Source {
         };
         write_tar(&self.dir, &self.skip, self.copy, out)
     }
+}
+
+/// What no snapshot takes from the folder as it is: the live database and copies of it.
+fn left_out(dir: &Path) -> BTreeSet<PathBuf> {
+    let mut skip: BTreeSet<PathBuf> = DB_LIVE.iter().map(|n| dir.join(n)).collect();
+    skip.extend([DB, DB_RESTORING, LOST_FOUND].map(|n| dir.join(n)));
+    skip.extend(copies_in(dir));
+    skip
+}
+
+/// Opens every file and folder a snapshot would read, and says which one can't be read. For an
+/// answer before the first byte of a download is sent.
+pub fn check_readable(data_dir: &Path) -> Result<(), Stopped> {
+    // Without a data folder the snapshot itself says what is wrong
+    let Ok(dir) = open_dir(data_dir) else { return Ok(()) };
+    let skip = left_out(&dir);
+    let mut walk = Walk { dir: &dir, skip: &skip, tar: None };
+    walk.folder(Path::new(""))
 }
 
 /// How much room the copy of the database takes.
@@ -438,7 +458,8 @@ fn write_entries(tar: &mut Builder<Gate>, dir: &Path, skip: &BTreeSet<PathBuf>, 
     add_file(tar, Path::new(MANIFEST), 0o600, now, note.len() as u64, &mut note.as_slice())?;
     let file = copy.file.as_mut().ok_or("the database copy is gone")?;
     add_file(tar, Path::new(DB), 0o600, now, copy.note.database.bytes, file)?;
-    add_folder(tar, dir, Path::new(""), skip)
+    let mut walk = Walk { dir, skip, tar: Some(tar) };
+    walk.folder(Path::new("")).map_err(|s| s.why)
 }
 
 fn header(kind: EntryType, mode: u32, modified: SystemTime, size: u64) -> Header {
@@ -483,57 +504,90 @@ impl Read for Exactly<'_> {
     }
 }
 
-/// `Ok(None)` for a file that went away while it was read, which is fine; any other error isn't.
-fn unless_gone<T>(r: io::Result<T>, name: &Path) -> Result<Option<T>, String> {
-    match r {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("can't read {}: {e}", name.display())),
+/// Where a [`Walk`] through the data folder stopped, and why.
+#[derive(Debug)]
+pub struct Stopped {
+    pub name: PathBuf,
+    pub why: String,
+}
+
+impl Stopped {
+    fn unreadable(name: &Path, e: &io::Error) -> Self {
+        Self { name: name.to_path_buf(), why: format!("can't read {}: {e}", name.display()) }
+    }
+
+    fn unwritten(name: &Path, e: &io::Error) -> Self {
+        Self { name: name.to_path_buf(), why: format!("{}: {e}", name.display()) }
     }
 }
 
-/// Adds what is in `dir/inside`, by name, then what is in its folders.
-fn add_folder(tar: &mut Builder<Gate>, dir: &Path, inside: &Path, skip: &BTreeSet<PathBuf>) -> Result<(), String> {
-    let shown = if inside.as_os_str().is_empty() { dir } else { inside };
-    let Some(entries) = unless_gone(fs::read_dir(dir.join(inside)), shown)? else { return Ok(()) };
-    let mut names: Vec<OsString> = Vec::new();
-    for e in entries {
-        if let Some(e) = unless_gone(e, shown)? {
-            names.push(e.file_name());
-        }
+/// `Ok(None)` for a file that went away while it was read, which is fine; any other error isn't.
+fn unless_gone<T>(r: io::Result<T>, name: &Path) -> Result<Option<T>, Stopped> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Stopped::unreadable(name, &e)),
     }
-    names.sort();
-    for n in names {
-        let (name, path) = (inside.join(&n), dir.join(inside).join(&n));
-        if skip.contains(&path) {
-            continue;
-        }
-        let Some(meta) = unless_gone(fs::symlink_metadata(&path), &name)? else { continue };
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        let kind = meta.file_type();
-        if kind.is_dir() {
-            tar.append_data(&mut header(EntryType::Directory, fsx::mode_of(&meta), modified, 0), &name, io::empty())
-                .map_err(|e| format!("{}: {e}", name.display()))?;
-            add_folder(tar, dir, &name, skip)?;
-        } else if kind.is_symlink() {
-            let Some(to) = unless_gone(fs::read_link(&path), &name)? else { continue };
-            tar.append_link(&mut header(EntryType::Symlink, 0o777, modified, 0), &name, &to)
-                .map_err(|e| format!("{}: {e}", name.display()))?;
-        } else if kind.is_file() {
-            let Some(mut file) = open_plain(&path, &name)? else { continue };
-            let meta = file.metadata().map_err(|e| format!("can't read {}: {e}", name.display()))?;
-            if meta.is_file() {
-                add_file(tar, &name, fsx::mode_of(&meta), modified, meta.len(), &mut file)?;
+}
+
+/// Goes through the data folder. Without a `tar` it only opens everything, so that the check before
+/// an export and the export itself always agree on what must be readable.
+struct Walk<'a> {
+    dir: &'a Path,
+    skip: &'a BTreeSet<PathBuf>,
+    tar: Option<&'a mut Builder<Gate>>,
+}
+
+impl Walk<'_> {
+    /// Adds what is in `dir/inside`, by name, then what is in its folders.
+    fn folder(&mut self, inside: &Path) -> Result<(), Stopped> {
+        let at = self.dir.join(inside);
+        let shown = if inside.as_os_str().is_empty() { self.dir } else { inside };
+        let Some(entries) = unless_gone(fs::read_dir(&at), shown)? else { return Ok(()) };
+        let mut names: Vec<OsString> = Vec::new();
+        for e in entries {
+            if let Some(e) = unless_gone(e, shown)? {
+                names.push(e.file_name());
             }
         }
-        // A socket, pipe or device holds nothing to keep (a browser leaves sockets behind)
+        names.sort();
+        for n in names {
+            let (name, path) = (inside.join(&n), at.join(&n));
+            if self.skip.contains(&path) {
+                continue;
+            }
+            let Some(meta) = unless_gone(fs::symlink_metadata(&path), &name)? else { continue };
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let kind = meta.file_type();
+            if kind.is_dir() {
+                if let Some(tar) = &mut self.tar {
+                    tar.append_data(&mut header(EntryType::Directory, fsx::mode_of(&meta), modified, 0), &name, io::empty())
+                        .map_err(|e| Stopped::unwritten(&name, &e))?;
+                }
+                self.folder(&name)?;
+            } else if kind.is_symlink() {
+                let Some(to) = unless_gone(fs::read_link(&path), &name)? else { continue };
+                if let Some(tar) = &mut self.tar {
+                    tar.append_link(&mut header(EntryType::Symlink, 0o777, modified, 0), &name, &to)
+                        .map_err(|e| Stopped::unwritten(&name, &e))?;
+                }
+            } else if kind.is_file() {
+                let Some(mut file) = open_plain(&path, &name)? else { continue };
+                let meta = file.metadata().map_err(|e| Stopped::unreadable(&name, &e))?;
+                if let (true, Some(tar)) = (meta.is_file(), &mut self.tar) {
+                    add_file(tar, &name, fsx::mode_of(&meta), modified, meta.len(), &mut file)
+                        .map_err(|why| Stopped { name: name.clone(), why })?;
+                }
+            }
+            // A socket, pipe or device holds nothing to keep (a browser leaves sockets behind)
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Opens a file that was a plain file a moment ago. One that a bot swapped for a link since is
 /// left out, not followed, and a pipe can't hold the snapshot up.
-fn open_plain(path: &Path, name: &Path) -> Result<Option<File>, String> {
+fn open_plain(path: &Path, name: &Path) -> Result<Option<File>, Stopped> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(unix)]

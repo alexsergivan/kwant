@@ -4,9 +4,9 @@
 //! body, or open when the body says `"no_passphrase": true`. It holds every saved password and key,
 //! so it always takes the person's own sign-in, on this computer too.
 //!
-//! The database is copied before the answer starts, so what can go wrong early has a status of its
-//! own. After that a failure breaks the download off: a browser then keeps no file, and
-//! `kwnt restore` refuses what another program kept.
+//! Every file is opened once and the database is copied before the answer starts, so what can go
+//! wrong early has a status of its own. After that a failure breaks the download off: a browser
+//! then keeps no file, and `kwnt restore` refuses what another program kept.
 
 use super::space_move::ChanWriter;
 use super::{auth, mcp_suggest, AppState};
@@ -19,7 +19,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
-use std::io;
+use std::{io, path::Path};
 use zeroize::Zeroizing;
 
 /// Room that must be left once the database is copied, so kwant itself can go on writing.
@@ -36,6 +36,11 @@ const FAILED: &str = "The export didn't work, and nothing was changed. kwant's l
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "error": message, "code": code }))).into_response()
+}
+
+/// A bot may have picked the name, so it is quoted, and what can't be seen in it is spelled out.
+fn unreadable(name: &Path) -> String {
+    format!("kwant can't read {name:?}, so nothing was exported. Let kwant read it or move it out of kwant's data folder, then try again.")
 }
 
 /// How the file is to be locked; `None` is an open file. Read by hand: the usual answer to a bad
@@ -93,16 +98,24 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap, body: Byt
     // when the person leaves meanwhile, the copy is gone before another export can start
     let run = tokio::runtime::Handle::current();
     let copied = tokio::task::spawn_blocking(move || {
-        run.block_on(Source::take_here(&dir))
-            .map(|source| (source, turn))
+        // Found later, a file kwant can't read could only break the download off
+        if let Err(stopped) = snapshot::check_readable(&dir) {
+            tracing::warn!(error = %stopped.why, "export everything: a file can't be read");
+            let sentence = unreadable(&stopped.name);
+            return Err(("file_unreadable", sentence));
+        }
+        match run.block_on(Source::take_here(&dir)) {
+            Ok(source) => Ok((source, turn)),
+            Err(e) => {
+                tracing::warn!(error = %e, "export everything: the database could not be copied");
+                Err(("export_failed", FAILED.to_string()))
+            }
+        }
     })
     .await;
     let (source, turn) = match copied {
         Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "export everything: the database could not be copied");
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "export_failed", FAILED);
-        }
+        Ok(Err((code, why))) => return error(StatusCode::INTERNAL_SERVER_ERROR, code, &why),
         Err(e) => {
             tracing::error!(error = %e, "export everything: the copy stopped");
             return error(StatusCode::INTERNAL_SERVER_ERROR, "export_failed", FAILED);

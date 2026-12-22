@@ -184,7 +184,7 @@ docker compose exec -T kwnt kwnt snapshot --out - > kwant.tar   # kwant in Docke
 
 `kwnt snapshot`:
 
-- needs free room for one more copy of the database, next to the output file (in the temp folder for `--out -`), besides the snapshot itself;
+- needs free room for one more copy of the database, besides the snapshot itself: next to the output file, or in the temp folder for `--out -`. With a passphrase the copy is made in the data folder instead, so nothing unlocked ever reaches the disk the file goes to;
 - ends with `SNAPSHOT integrity=ok objects=N` on stderr and exit code 0 only when the database copy passed SQLite's `integrity_check`. Anything else is a failed snapshot: with `--out <file>` there is no new file, and what reached stdout has no end mark, so `kwnt restore` refuses it;
 - leaves out sockets and pipes, and whatever lives outside the data folder: folders you connected elsewhere on the disk, and the sign-ins the engines' own apps keep in your home folder (`/home/kwnt` in Docker). A link is stored as a link.
 
@@ -205,7 +205,7 @@ kwnt snapshot --lock --out kwant.tar.age           # asks for a passphrase, twic
 KWNT_DATA_DIR=/srv/kwant kwnt restore kwant.tar.age   # sees that it is locked and asks for it
 ```
 
-- **Without the passphrase nobody can open the file, you included.** kwant doesn't keep it anywhere. It has at least 8 characters, on one line.
+- **Without the passphrase nobody can open the file, you included.** kwant doesn't keep it anywhere. It has at least 8 characters, on one line. Accents work however a computer types them: kwant brings the passphrase to one form (Unicode NFC) first.
 - kwant asks for it in the terminal. A script gives `--passphrase-file <file>`, or `--passphrase-file -` to read it from stdin: just the passphrase, on one line. It is never part of the command itself, where other programs on the computer could read it.
 - A wrong passphrase, or a file that was cut short or changed on the way, is refused, and the folder stays as empty as it was.
 - Locking and opening take about 128 MB of memory for a moment. The file is in the standard [age](https://age-encryption.org) format, so the `age` tool opens it as well: `age -d kwant.tar.age > kwant.tar`. A file locked with that tool and a passphrase restores too, and takes 256 MB; kwant refuses files that ask for more.
@@ -269,9 +269,10 @@ Refusals are `{"error", "code"}`:
 | 403 | `hosted_locked` | on kwant Cloud |
 | 409 | `export_running` | one export at a time |
 | 507 | `disk_low` | no room for a copy of the database with 256 MB to spare |
+| 500 | `file_unreadable` | kwant can't read one of its files or folders; `error` names it |
 | 500 | `export_failed` | the copy failed; the log says why |
 
-The answer starts once the database is copied. If something fails after that, the connection breaks off instead of ending normally: treat such a download as failed. `kwnt restore` refuses it as well. Closing the connection stops the export and removes the copy.
+The answer starts once kwant could open every file and the database is copied. If something fails after that, the connection breaks off instead of ending normally: treat such a download as failed. `kwnt restore` refuses it as well. Closing the connection stops the export and removes the copy.
 
 ### Profiles
 
