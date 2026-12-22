@@ -287,7 +287,8 @@ function routes(o) {
     if (u.includes('/move/preview')) return json(o.preview ?? PREVIEW);
     if (u.endsWith('/move/start')) return json({ move_id: 'mv1' });
     if (u.endsWith('/move/status')) return json(o.status());
-    if (u.endsWith('/move/stop')) return json(null);
+    if (u.endsWith('/move/stop')) return o.stop ? o.stop(json) : json(null);
+    if (u.endsWith('/move/now')) return o.now ? o.now(json) : json(null);
     if (u === '/api/routines') return json([{ id: 'r1', name: 'Morning digest', enabled: true, next_run_at: '2026-12-07T09:00:00Z', kwant_id: 'k0' }]);
     return json([]);
   };
@@ -390,6 +391,180 @@ test('dialog: a failed move opens on the stopped screen with Try again', async (
   assert.match(host.textContent, /home-mini stopped answering at 140 of 240 MB/);
   assert.ok(host.querySelector('[data-move-retry]'));
   unmount();
+});
+
+// ---- Step 3's two buttons say when they fail (move-dialog-buttons-say-when-they-fail) ----
+
+const ON_HOME_MINI = { id: 'srv1', name: 'home-mini', url: SERVER.url };
+const uploading = () => status({ state: 'uploading', move_id: 'mv1', rows_sent: true, files_done_bytes: 60_000_000, files_total_bytes: 240_000_000, server: ON_HOME_MINI });
+const waiting = () => status({ state: 'waiting', move_id: 'mv1', waiting_for: [{ kwant_id: 'k0', name: 'Fay' }], server: ON_HOME_MINI });
+const moved = () => status({ state: 'done', move_id: 'mv1', rows_sent: true, files_done_bytes: 240_000_000, files_total_bytes: 240_000_000, counts: { bots: 3, messages: 1204, routines: 2 }, server: ON_HOME_MINI });
+const keptHere = () => status({ state: 'stopped', move_id: 'mv1', rows_sent: true, files_done_bytes: 60_000_000, files_total_bytes: 240_000_000, server: ON_HOME_MINI });
+/** Waits for the dialog's own once-a-second poll to show something; no fixed delay to be too short on a slow machine. */
+const until = async (what, fn) => {
+  const end = Date.now() + 10_000;
+  while (!fn()) {
+    assert.ok(Date.now() < end, `never happened: ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+/** A route answer the test lets go when it wants to. */
+const held = () => {
+  let release;
+  const answer = new Promise((r) => (release = r));
+  return { answer, release };
+};
+const moving = async (o) => {
+  localStorage.clear();
+  const calls = routes(o);
+  const { host, unmount } = mount(h(m.MoveSpaceDialog, { space: SPACE, kwants: KWANTS, onClose() {}, onMoved() {} }));
+  await until('step 3 opens', () => host.querySelector('[data-move-step="3"] [data-move-stop]'));
+  const step = () => host.querySelector('[data-move-step]').getAttribute('data-move-step');
+  const alert = () => host.querySelector('[role="alert"]')?.textContent ?? null;
+  const stopBtn = () => host.querySelector('[data-move-stop]');
+  const nowBtn = () => [...host.querySelectorAll('button')].find((b) => /^\s*Move now\s*$/.test(b.textContent));
+  const sent = (tail) => calls.filter((c) => c === `POST /api/spaces/spc_lw/move/${tail}`).length;
+  return { host, unmount, step, alert, stopBtn, nowBtn, sent };
+};
+const BROKE = "kwant couldn't stop the move. Try again.";
+
+test('moving: Stop that fails says the server\'s sentence, and pressing again clears it', async () => {
+  let answer = (json) => json({ error: BROKE, code: 'internal' }, 500);
+  const d = await moving({ status: uploading, stop: (json) => answer(json) });
+  assert.equal(d.alert(), null);
+  const shown = [];
+  const proto = dom.window.Element.prototype;
+  const scroll = proto.scrollIntoView;
+  proto.scrollIntoView = function () {
+    shown.push(this.getAttribute('role'));
+  };
+  click(d.stopBtn());
+  await settle();
+  proto.scrollIntoView = scroll;
+  assert.equal(d.alert(), BROKE);
+  assert.ok(shown.includes('alert'), 'a short window scrolls to the line');
+  assert.equal(d.stopBtn().getAttribute('aria-disabled'), null, 'it can be pressed again');
+  const wait = held();
+  answer = () => wait.answer;
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.sent('stop'), 2);
+  assert.equal(d.alert(), null, 'the old error goes when the button is pressed again');
+  wait.release(new Response('null'));
+  await settle();
+  d.unmount();
+});
+
+test('moving: Stop shows it is working, and a second press sends nothing', async () => {
+  const wait = held();
+  const d = await moving({ status: uploading, stop: () => wait.answer });
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.sent('stop'), 1);
+  assert.equal(d.stopBtn().getAttribute('aria-disabled'), 'true');
+  assert.ok(d.stopBtn().querySelector('.kw-move-spin'), 'the spinner');
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.sent('stop'), 1, 'one request');
+  wait.release(new Response('null'));
+  await settle();
+  assert.equal(d.stopBtn().getAttribute('aria-disabled'), null);
+  d.unmount();
+});
+
+test('moving: Stop too late is no error; the next check opens Done', async () => {
+  let st = uploading();
+  const d = await moving({
+    status: () => st,
+    stop: (json) => {
+      st = moved();
+      return json({ error: 'The move is done; the space runs on the server now.', code: 'too_late' }, 409);
+    },
+  });
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.alert(), null);
+  await until('Done', () => d.step() === '4');
+  assert.equal(d.alert(), null);
+  d.unmount();
+});
+
+test('moving: not_running and not_waiting are races too, no error line', async () => {
+  const d = await moving({
+    status: waiting,
+    now: (json) => json({ error: "The move isn't waiting for anything.", code: 'not_waiting' }, 409),
+    stop: (json) => json({ error: 'No move runs for this space.', code: 'not_running' }, 409),
+  });
+  click(d.nowBtn());
+  await settle();
+  assert.equal(d.sent('now'), 1);
+  assert.equal(d.alert(), null);
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.sent('stop'), 1);
+  assert.equal(d.alert(), null);
+  d.unmount();
+});
+
+test('moving: Move now that fails says so, and never blocks Stop', async () => {
+  const wait = held();
+  const d = await moving({ status: waiting, now: () => wait.answer });
+  click(d.nowBtn());
+  await settle();
+  assert.equal(d.nowBtn().getAttribute('aria-disabled'), 'true');
+  click(d.nowBtn());
+  await settle();
+  assert.equal(d.sent('now'), 1, 'one request');
+  assert.equal(d.stopBtn().getAttribute('aria-disabled'), null, 'a pending Move now leaves Stop alone');
+  wait.release(new Response(JSON.stringify({ error: "Fay's task didn't stop.", code: 'internal' }), { status: 500 }));
+  await settle();
+  assert.equal(d.alert(), "Fay's task didn't stop.");
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.sent('stop'), 1, 'Stop still works');
+  assert.equal(d.alert(), null);
+  d.unmount();
+});
+
+test('moving: kwant not answering at all reads as a sentence, not a TypeError', async () => {
+  const d = await moving({ status: uploading, stop: () => Promise.reject(new TypeError('Failed to fetch')) });
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.alert(), 'Couldn’t reach kwant.');
+  d.unmount();
+});
+
+test('moving: an error from step 3 is gone on Done', async () => {
+  let st = uploading();
+  const d = await moving({ status: () => st, stop: (json) => json({ error: BROKE, code: 'internal' }, 500) });
+  click(d.stopBtn());
+  await settle();
+  assert.equal(d.alert(), BROKE);
+  st = moved();
+  await until('Done', () => d.step() === '4');
+  await settle();
+  assert.equal(d.alert(), null);
+  d.unmount();
+});
+
+test('moving: an answer that comes after step 3 ended changes nothing', async () => {
+  let st = uploading();
+  const wait = held();
+  const d = await moving({ status: () => st, stop: () => wait.answer });
+  click(d.stopBtn());
+  await settle();
+  st = keptHere();
+  await until('the stopped screen', () => d.step() === 'stopped');
+  wait.release(new Response(JSON.stringify({ error: BROKE, code: 'internal' }), { status: 500 }));
+  await settle();
+  assert.equal(d.alert(), null);
+  // Try again: the new move's Stop starts fresh
+  st = uploading();
+  click(d.host.querySelector('[data-move-retry]'));
+  await until('step 3 again', () => d.step() === '3' && d.stopBtn());
+  assert.equal(d.stopBtn().getAttribute('aria-disabled'), null);
+  assert.equal(d.alert(), null);
+  d.unmount();
 });
 
 test('the tip: copy, Not now, and starting the flow', async () => {
