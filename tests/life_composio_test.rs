@@ -35,7 +35,13 @@ const ENV_VAR: &str = "KWNT_LIFE_COMPOSIO_KEY";
 /// Tests that touch this process's environment take turns.
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const TOOLKITS: [(Kind, &str); 3] = [(Kind::ComposioGmail, "gmail"), (Kind::ComposioCalendar, "googlecalendar"), (Kind::ComposioNotion, "notion")];
+const TOOLKITS: [(Kind, &str); 5] = [
+    (Kind::ComposioGmail, "gmail"),
+    (Kind::ComposioCalendar, "googlecalendar"),
+    (Kind::ComposioNotion, "notion"),
+    (Kind::ComposioOutlookMail, "outlook"),
+    (Kind::ComposioOutlookCalendar, "outlook"),
+];
 const COMPOSIO_KINDS: [Kind; 5] = [Kind::ComposioGmail, Kind::ComposioCalendar, Kind::ComposioNotion, Kind::ComposioOutlookMail, Kind::ComposioOutlookCalendar];
 
 fn fixture(toolkit: &str) -> Vec<String> {

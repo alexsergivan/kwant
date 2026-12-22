@@ -1,0 +1,1030 @@
+{
+  "source": "https://docs.composio.dev/toolkits/outlook",
+  "recorded": "2026-12-22 from Composio's public toolkit page (no dev key; names only, no personal data)",
+  "toolkit": "outlook",
+  "items": [
+    {
+      "slug": "OUTLOOK_ACCEPT_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_ADD_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_ADD_MAIL_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_BATCH_MOVE_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_BATCH_UPDATE_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_CALENDAR_CREATE_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CANCEL_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CANCEL_CALENDAR_GROUP_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CANCEL_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CONTACT_TRIGGER"
+    },
+    {
+      "slug": "OUTLOOK_COPY_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_COPY_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_COPY_MESSAGE_FROM_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_COPY_MESSAGE_FROM_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_COPY_ME_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_COUNT_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ATTACHMENT_UPLOAD_SESSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ATTACHMENT_UPLOAD_SESSION_IN_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_EVENT_ATTACHMENT_UPLOAD_SESSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_EVENT_IN_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_GROUP_CALENDAR_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_GROUP_CALENDAR_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CAL_GROUP_EVENT_ATTACH_UPLOAD"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CONTACT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CONTACT_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_CONTACT_FOLDER_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_DRAFT_REPLY"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_EMAIL_RULE"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_EVENT_ATTACHMENT_UPLOAD_SESSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_FORWARD_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_GROUP_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE_ATTACHMENT_UPLOAD_SESSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MAIL_FOLDER_MESSAGE_RULE"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MASTER_CATEGORY"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CALENDAR_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CHILD_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CONTACT_FOLDERS_CONTACTS"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CONTACT_FOLDERS_CONTACTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CONTACT_FOLDERS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_CONTACT_IN_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_EVENT_ATTACHMENT_UPLOAD_SESSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_FORWARD_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_INFERENCE_CLASSIFICATION_OVERRIDE"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_MAIL_FOLDER_MESSAGE_REPLY_ALL_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_MESSAGE_REPLY_ALL_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_REPLY_ALL_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_ME_REPLY_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_REPLY_ALL_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_TASK"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_CALENDAR_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_CALENDAR_GROUP_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_CALENDAR_GROUP_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_CONTACTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_EVENT_ATTACHMENT_UPLOAD_SESSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_EVENT_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MAIL_CHILD_FOLDER_MSG_EXT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MAIL_FOLDERS_CHILD_FOLDERS"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MAIL_FOLDER_MESSAGE_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MAIL_FOLDER_MESSAGE_REPLY_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MASTER_CATEGORY"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_CREATE_USER_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DECLINE_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_EVENT_FROM_SPECIFIC_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_FROM_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_GROUP_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_GROUP_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_GROUP_EVENT_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CHILD_CONTACT_FOLDER_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CHILD_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_FOLDER_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_FOLDER_CONTACT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_FOLDER_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_FROM_CHILD_FOLDER_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_FROM_FOLDER_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_CONTACT_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_EMAIL_RULE"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_EVENT_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MAIL_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MASTER_CATEGORY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MESSAGE_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_MESSAGE_PERMANENTLY_FROM_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_CONTACT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_CONTACT_FOLDER_CONTACT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_EVENTS_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_INFERENCE_CLASSIFICATION_OVERRIDE"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MAIL_FOLDERS_CHILD_FOLDERS_MESSAGES_EXTENS"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MAIL_FOLDERS_MESSAGES_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MAIL_FOLDERS_MESSAGES_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MAIL_FOLDER_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MAIL_FOLDER_CHILD_FOLDER_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MAIL_FOLDER_MESSAGE_RULE"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_ME_MESSAGES_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_PRIMARY_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_TODO_TASK"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_CALENDAR_EVENT_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_CHILD_FOLDER_CONTACT"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_CHILD_FOLDER_MESSAGE_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_CONTACT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_EVENT_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_MAIL_FOLDER_PERMANENTLY"
+    },
+    {
+      "slug": "OUTLOOK_DELETE_USER_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DISMISS_CALENDAR_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_DISMISS_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_DISMISS_EVENT_REMINDER_FROM_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_DISMISS_USER_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_DOWNLOAD_GROUP_POST_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DOWNLOAD_OUTLOOK_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_DOWNLOAD_PROFILE_PHOTO"
+    },
+    {
+      "slug": "OUTLOOK_EVENT_CHANGE_TRIGGER"
+    },
+    {
+      "slug": "OUTLOOK_EVENT_TRIGGER"
+    },
+    {
+      "slug": "OUTLOOK_FIND_MEETING_TIMES"
+    },
+    {
+      "slug": "OUTLOOK_FORWARD_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_FORWARD_USER_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_FROM_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_FROM_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_GROUP_CALENDAR_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_GROUP_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_GROUP_SCHEDULE"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_PERMISSION_FROM_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_SCHEDULE"
+    },
+    {
+      "slug": "OUTLOOK_GET_CALENDAR_VIEW"
+    },
+    {
+      "slug": "OUTLOOK_GET_CHILD_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_GET_CHILD_FOLDER_MESSAGE_CONTENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_CHILD_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_CONTACT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_GET_CONTACT_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_CONTACT_FOLDERS"
+    },
+    {
+      "slug": "OUTLOOK_GET_CONTACT_FROM_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_CONTACT_PHOTO_METADATA"
+    },
+    {
+      "slug": "OUTLOOK_GET_DRAFTS_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_DRIVE_ITEM"
+    },
+    {
+      "slug": "OUTLOOK_GET_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_EVENT_CALENDAR_FROM_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_GET_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_GET_GROUP_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_GET_GROUP_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_GROUP_POST_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_INFERENCE_CLASSIFICATION"
+    },
+    {
+      "slug": "OUTLOOK_GET_MAILBOX_SETTINGS"
+    },
+    {
+      "slug": "OUTLOOK_GET_MAIL_DELTA"
+    },
+    {
+      "slug": "OUTLOOK_GET_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_MAIL_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_GET_MAIL_FOLDER_MESSAGE_RULE"
+    },
+    {
+      "slug": "OUTLOOK_GET_MAIL_TIPS"
+    },
+    {
+      "slug": "OUTLOOK_GET_MASTER_CATEGORIES"
+    },
+    {
+      "slug": "OUTLOOK_GET_MASTER_CATEGORY"
+    },
+    {
+      "slug": "OUTLOOK_GET_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_GET_MESSAGE_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_CONTACTS"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_CONTACTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_CONTACT_FOLDERS_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_CONTACT_FROM_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_CONTACT_PHOTO"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_EVENT_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_MAIL_FOLDERS_MESSAGES_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_MAIL_FOLDER_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_MESSAGE_MIME_CONTENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_ME_OUTLOOK"
+    },
+    {
+      "slug": "OUTLOOK_GET_NESTED_FOLDER_MESSAGE_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_PLANNER_PLAN"
+    },
+    {
+      "slug": "OUTLOOK_GET_PROFILE"
+    },
+    {
+      "slug": "OUTLOOK_GET_SCHEDULE"
+    },
+    {
+      "slug": "OUTLOOK_GET_SUPPORTED_LANGUAGES"
+    },
+    {
+      "slug": "OUTLOOK_GET_SUPPORTED_TIME_ZONES"
+    },
+    {
+      "slug": "OUTLOOK_GET_TODO_TASK"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_BY_EMAIL"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CALENDAR_ALLOWED_SHARING_ROLES"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CALENDAR_GROUP_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CALENDAR_GROUP_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CALENDAR_GROUP_EVENT_ATTACHMENT"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_CHILD_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_GET_USER_MESSAGES_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_ASSIGNED_PLANNER_TASKS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDARS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_CALENDAR_VIEW"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_EVENT_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_GROUPS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_GROUP_CALENDARS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_GROUP_CALENDAR_EVENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_GROUP_EVENT_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_PERMISSIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CALENDAR_VIEW_DELTA"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CHATS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CHAT_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CHILD_FOLDER_CONTACTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CHILD_FOLDER_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CHILD_MAIL_FOLDERS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CONTACTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CONTACTS_DELTA"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CONTACT_FOLDERS_DELTA"
+    },
+    {
+      "slug": "OUTLOOK_LIST_CONTACT_FOLDER_CHILD_FOLDERS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_DIRECT_GROUP_MEMBERSHIPS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_EMAIL_RULES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_EVENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_EVENT_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_EVENT_CALENDAR_CALENDAR_PERMISSIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_EVENT_INSTANCES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_GROUP_CALENDAR_VIEW"
+    },
+    {
+      "slug": "OUTLOOK_LIST_GROUP_CONVERSATIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_GROUP_CONVERSATION_THREADS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_GROUP_POST_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_GROUP_THREADS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_GROUP_THREAD_POSTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_INFERENCE_CLASSIFICATION_OVERRIDES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_LICENSE_DETAILS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MAIL_FOLDERS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MAIL_FOLDERS_DELTA"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MAIL_FOLDER_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MAIL_FOLDER_MESSAGE_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MAIL_FOLDER_MESSAGE_RULES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MASTER_CATEGORIES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_MESSAGE_ATTACHMENTS_FROM_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_LIST_ME_CALENDAR_PERMISSIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_ME_EVENT_INSTANCES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_NOTIFICATION_SUBSCRIPTIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_ORGANIZATIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_OUTLOOK_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_PLACES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_PLANNER_PLAN_BUCKETS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_PRIMARY_CALENDAR_PERMISSIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_REMINDERS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_SENT_ITEMS_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_TODO_TASKS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_TO_DO_LISTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USERS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDARS_CALENDAR_PERMISSIONS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDARS_EVENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDAR_EVENTS_ATTACHMENTS"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDAR_EVENT_INSTANCES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDAR_GROUPS_CALENDAR_VIEW"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDAR_GROUP_EVENT_INSTANCES"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CALENDAR_VIEW"
+    },
+    {
+      "slug": "OUTLOOK_LIST_USER_CONTACTS"
+    },
+    {
+      "slug": "OUTLOOK_MESSAGE_TRIGGER"
+    },
+    {
+      "slug": "OUTLOOK_MOVE_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_MOVE_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_MOVE_MESSAGE_FROM_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_MOVE_MESSAGE_FROM_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_MOVE_ME_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_PERMANENT_DELETE_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_PIN_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_QUERY_EMAILS"
+    },
+    {
+      "slug": "OUTLOOK_REPLY_ALL"
+    },
+    {
+      "slug": "OUTLOOK_REPLY_EMAIL"
+    },
+    {
+      "slug": "OUTLOOK_REPORT_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_SEARCH_EVENTS"
+    },
+    {
+      "slug": "OUTLOOK_SEARCH_MESSAGES"
+    },
+    {
+      "slug": "OUTLOOK_SEARCH_PEOPLE"
+    },
+    {
+      "slug": "OUTLOOK_SEARCH_SITES"
+    },
+    {
+      "slug": "OUTLOOK_SEND_DRAFT"
+    },
+    {
+      "slug": "OUTLOOK_SEND_EMAIL"
+    },
+    {
+      "slug": "OUTLOOK_SENT_MESSAGE_TRIGGER"
+    },
+    {
+      "slug": "OUTLOOK_SNOOZE_CALENDAR_GROUP_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_SNOOZE_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_SNOOZE_USER_CALENDAR_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_SNOOZE_USER_EVENT_REMINDER"
+    },
+    {
+      "slug": "OUTLOOK_TRANSLATE_EXCHANGE_IDS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_EVENT_IN_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_GROUPS_CALENDARS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_GROUPS_CALENDARS_EVENTS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_GROUP_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CHILD_FOLDER_CONTACT"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CONTACT"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CONTACT_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CONTACT_FOLDERS_CONTACTS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_CONTACT_FOLDER_CHILD_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_EMAIL"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_EMAIL_RULE"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_EVENT_EXTENSION_IN_CALENDAR_GROUP"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_INFERENCE_CLASSIFICATION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_MAILBOX_SETTINGS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_MAIL_FOLDER"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_MASTER_CATEGORY"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_ME_CONTACTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_TODO_CHECKLIST_ITEM"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_TODO_TASK"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CALENDAR"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CALENDARS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CALENDAR_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CALENDAR_EVENT"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CALENDAR_PERMISSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CHILD_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CONTACTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CONTACTS_EXTENSIONS_DIRECT"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_CONTACT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_EVENTS_EXTENSIONS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_EVENT_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_INFERENCE_CLASSIFICATION_OVERRIDE"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_MAIL_FOLDERS_CHILD_FOLDERS"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_MAIL_FOLDER_MESSAGE"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_MAIL_FOLDER_MESSAGE_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_MAIL_FOLDER_MESSAGE_RULE"
+    },
+    {
+      "slug": "OUTLOOK_UPDATE_USER_MESSAGE_EXTENSION"
+    },
+    {
+      "slug": "OUTLOOK_WHO_AM_I"
+    }
+  ]
+}
