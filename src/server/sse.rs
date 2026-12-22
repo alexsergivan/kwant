@@ -286,7 +286,7 @@ mod tests {
             E::MessageAdded { message: json!({"id": "m", "channel_id": "c"}) },
             E::SkillUpdated { skill: json!({"id": "s", "kwant_id": null, "deleted": true}) },
             E::QuestionUpdated { question: json!({"id": "q", "kwant_id": "k"}) },
-            E::Activity { step: json!({"id": "s1"}) },
+            E::Activity { step: json!({"id": "s1"}), plan: None },
             E::HumanStepUpdated { step: json!({"id": "h", "kwant_id": "k"}) },
             E::WaitingUpdated { item: json!({"id": "w", "kind": "stopped", "status": "closed", "kwant_id": "k"}) },
             E::McpSuggestionUpdated { suggestion: json!({"id": "g", "space_id": "spc_default", "kwant_id": "k"}) },

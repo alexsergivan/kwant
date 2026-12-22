@@ -18,7 +18,7 @@
 //! items are ignored.
 
 use super::credentials::{normalize_origin, private_dir, write_private, Credential, CredentialMeta, CredentialStore, StoreError};
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use base64::{
     engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD},
     Engine,
@@ -149,7 +149,7 @@ impl SymKey {
         signed.extend_from_slice(&data);
         hmac::verify(&self.mac(), &signed, &tag).map_err(|_| CryptoFail)?;
         let dec = cbc::Decryptor::<aes::Aes256>::new_from_slices(self.enc(), &iv).map_err(|_| CryptoFail)?;
-        dec.decrypt_padded_vec_mut::<Pkcs7>(&data).map(Zeroizing::new).map_err(|_| StoreError::Crypto)
+        dec.decrypt_padded_vec::<Pkcs7>(&data).map(Zeroizing::new).map_err(|_| StoreError::Crypto)
     }
 
     pub fn decrypt_string(&self, enc_string: &str) -> Result<Zeroizing<String>, StoreError> {
@@ -161,7 +161,7 @@ impl SymKey {
         let mut iv = [0u8; 16];
         rng.fill(&mut iv).map_err(|_| CryptoFail)?;
         let enc = cbc::Encryptor::<aes::Aes256>::new_from_slices(self.enc(), &iv).map_err(|_| CryptoFail)?;
-        let data = enc.encrypt_padded_vec_mut::<Pkcs7>(plain);
+        let data = enc.encrypt_padded_vec::<Pkcs7>(plain);
         let mut signed = iv.to_vec();
         signed.extend_from_slice(&data);
         let tag = hmac::sign(&self.mac(), &signed);
@@ -422,7 +422,9 @@ pub struct BitwardenStore {
     config_path: PathBuf,
     config: std::sync::RwLock<Option<BitwardenConfig>>,
     session: tokio::sync::Mutex<Option<Session>>,
-    http: reqwest::Client,
+    /// Built on first use: a client loads the system TLS roots (~0.6 MB of heap), and most
+    /// servers never connect Bitwarden (heap-growth-find, fresh-machine `idle_anon_mb`).
+    http: std::sync::OnceLock<reqwest::Client>,
     rng: SystemRandom,
     /// The device id sent before any account is set up: random, and the same on every try while
     /// kwnt runs, so the code Bitwarden emails for a new device matches the device that types it.
@@ -466,14 +468,21 @@ impl BitwardenStore {
             config_path,
             config: std::sync::RwLock::new(config),
             session: tokio::sync::Mutex::new(None),
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap_or_default(),
+            http: std::sync::OnceLock::new(),
             rng: SystemRandom::new(),
             pending_device_id: uuid::Uuid::new_v4().to_string(),
         }
+    }
+
+    /// The client Bitwarden is reached with, built the first time it is.
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default()
+        })
     }
 
     pub fn config(&self) -> Option<BitwardenConfig> {
@@ -736,7 +745,7 @@ impl BitwardenStore {
     async fn prelogin(&self, ep: &Endpoints, email: &str, status: &mut Option<u16>) -> Result<(Kdf, String), UnlockError> {
         let mut last = String::new();
         for url in [format!("{}/accounts/prelogin", ep.identity), format!("{}/accounts/prelogin", ep.api)] {
-            let resp = Self::client_headers(self.http.post(&url))
+            let resp = Self::client_headers(self.http().post(&url))
                 .json(&json!({ "email": email }))
                 .send()
                 .await
@@ -753,7 +762,7 @@ impl BitwardenStore {
     }
 
     async fn token_request(&self, ep: &Endpoints, email: &str, form: Vec<(&str, String)>, status_out: &mut Option<u16>) -> Result<Value, UnlockError> {
-        let mut rb = Self::client_headers(self.http.post(format!("{}/connect/token", ep.identity))).form(&form);
+        let mut rb = Self::client_headers(self.http().post(format!("{}/connect/token", ep.identity))).form(&form);
         if form.iter().any(|(k, v)| *k == "grant_type" && v == "password") {
             rb = rb.header("Auth-Email", URL_SAFE_NO_PAD.encode(email));
         }
@@ -847,7 +856,7 @@ impl BitwardenStore {
             self.renew(s).await?;
         }
         for attempt in 0..2 {
-            let mut rb = Self::client_headers(self.http.request(method.clone(), format!("{}{path}", s.ep.api)))
+            let mut rb = Self::client_headers(self.http().request(method.clone(), format!("{}{path}", s.ep.api)))
                 .bearer_auth(s.access.as_str());
             if let Some(b) = body {
                 rb = rb.json(b);
@@ -1127,6 +1136,16 @@ pub async fn register_test_account(server: &str, email: &str, password: &str, it
 mod tests {
     use super::*;
 
+    /// heap-growth-find: a vault without Bitwarden never loads the TLS roots for it.
+    #[test]
+    fn the_bitwarden_client_is_built_on_the_first_call_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BitwardenStore::open(dir.path());
+        assert!(store.http.get().is_none());
+        let _ = store.http();
+        assert!(store.http.get().is_some());
+    }
+
     // Computed by an independent implementation (Node's crypto) for password
     // "DUMMY-master-pw-1", email "Dummy@kwnt.test", PBKDF2 600000.
     const KAT_MASTER_KEY_B64: &str = "CvEI1eQwuZ8tFkKq6EBO4FhDkorFZCPtQWMf4y12pSI=";
@@ -1142,6 +1161,27 @@ mod tests {
         let stretched = SymKey::stretch(&mk);
         assert_eq!(B64.encode(&stretched.0[..]), KAT_STRETCHED_B64);
         assert_eq!(stretched.decrypt_string(KAT_ENC_STRING).unwrap().as_str(), "DUMMY-KAT-plaintext");
+    }
+
+    // Back-compat vectors (R3, the RustCrypto bump): computed outside kwnt (Python `cryptography`
+    // for AES-256-CBC + HMAC-SHA256, Node's crypto.argon2Sync for Argon2id), so a change in the
+    // aes, cbc, sha2 or argon2 crates that would stop old vaults opening fails here.
+    const KAT_FIXED_KEY_ENC_STRING: &str = "2.EBESExQVFhcYGRobHB0eHw==|GxY0Di33/WJEfUhdcMqSVCKa91P8CIH/jDNfrv+LGWyVS75zZahnNjsHeeeSkbF4|l12SfPlrWDrJ/EhV2VvqBDfGvd93oeFEz8kO8Qld/Zs=";
+    const KAT_ARGON2ID_MASTER_KEY_B64: &str = "F2/zDEosgq5/wKFnho74xTP5NzwQKVLkk+43is2a2EY=";
+
+    #[test]
+    fn old_vault_data_still_opens() {
+        // Key bytes 0..64 (enc 0..32, mac 32..64), IV 16..32, three AES blocks of plaintext
+        let key: Vec<u8> = (0u8..64).collect();
+        let key = SymKey::from_slice(&key).unwrap();
+        assert_eq!(key.decrypt(KAT_FIXED_KEY_ENC_STRING).unwrap().as_slice(), b"DUMMY-vault-password that spans three blocks");
+        // What this build writes, that key opens again
+        let e = key.encrypt(b"DUMMY-vault-password that spans three blocks", &SystemRandom::new()).unwrap();
+        assert_eq!(key.decrypt(&e).unwrap().as_slice(), b"DUMMY-vault-password that spans three blocks");
+        // Argon2id, 16 MiB, 3 passes, 4 lanes, salt = SHA-256 of the salt string as given
+        let kdf = Kdf::Argon2id { iterations: 3, memory_mib: 16, parallelism: 4 };
+        let mk = master_key_salted("DUMMY-master-pw-1", "Dummy@kwnt.test", kdf).unwrap();
+        assert_eq!(B64.encode(&mk[..]), KAT_ARGON2ID_MASTER_KEY_B64);
     }
 
     #[test]

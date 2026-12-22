@@ -2,6 +2,7 @@
 // settings; a bot can only propose it (bot_delete action card).
 
 import { PersonCancelledError, personFetch } from './auth';
+import { liveChannels } from './channels';
 
 /** What deleting a bot removes, from GET /api/kwants/:id/usage; null when the server can't say. */
 export interface BotUsage {
@@ -144,7 +145,7 @@ export type AfterBotDelete<C, K> = { kind: 'stay' } | { kind: 'channel'; channel
  * there stay); the deleted bot's own chat moves to #general, else the first channel, else the first
  * bot left, else nothing.
  */
-export function chatAfterBotDelete<C extends { id: string; name: string }, K extends { id: string }>(o: {
+export function chatAfterBotDelete<C extends { id: string; name: string; archived_at?: string | null }, K extends { id: string }>(o: {
   deletedId: string;
   selectedId: string | null;
   isChannel: boolean;
@@ -153,7 +154,7 @@ export function chatAfterBotDelete<C extends { id: string; name: string }, K ext
   generalChannelId?: string | null;
 }): AfterBotDelete<C, K> {
   if (o.isChannel || o.selectedId !== o.deletedId) return { kind: 'stay' };
-  const channel = o.channels.find((c) => c.id === o.generalChannelId) ?? o.channels.find((c) => c.name === 'general') ?? o.channels[0];
+  const channel = o.channels.find((c) => c.id === o.generalChannelId) ?? o.channels.find((c) => c.name === 'general') ?? liveChannels(o.channels)[0];
   if (channel) return { kind: 'channel', channel };
   const bot = o.botsLeft.find((k) => k.id !== o.deletedId);
   return bot ? { kind: 'bot', bot } : { kind: 'none' };

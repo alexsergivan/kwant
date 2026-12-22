@@ -1368,8 +1368,12 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String, bots_page: bo
             let error = match refusal {
                 PageRefusal::Busy => crate::sandbox::service::BROWSER_RECONNECTING.to_string(),
                 PageRefusal::PagesFull => super::browser_pages::pages_full_message(),
-                PageRefusal::BrowserFull => super::browser_pages::browser_full_message(),
-                PageRefusal::Unavailable => crate::sandbox::service::BROWSER_UNREACHABLE_VIEW.to_string(),
+                // the view opens once and never retries: its own line, not the bot's "kept retrying"
+                PageRefusal::BrowserFull => super::browser_pages::browser_full_view_message(),
+                // same wording the person's other routes use (person_reason, computer-mode-honest
+                // F2): a missing Docker gets the card's own line, not the bot's Docker advice and
+                // not the calm "nothing to do here" meant for an outage that heals itself.
+                PageRefusal::Unavailable => super::routes::person_reason(state.browser_service.unavailable_reason()),
             };
             let _ = socket.send(Message::Text(json!({"type":"error","error":error}).to_string())).await;
             return Ok(());

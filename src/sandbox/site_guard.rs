@@ -54,6 +54,43 @@ pub struct Refusal {
     pub message: String,
 }
 
+/// The host the person typed, kept for kwnt's own address while a loopback address the bot
+/// opened was rewritten to it (`Browser::navigate`, the 0.12.24 workspace rewrite): to the
+/// site rules, `own` also counts as `typed`, so `localhost` on the allowed or blocked sites
+/// still matches the page that `localhost` opened. It only ever adds the name the rewrite
+/// replaced, and only for that one address; [`SiteRules::block_private`] never reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alias {
+    /// kwnt's own address on the browser's network, as [`SiteRules::check`] spells a host.
+    pub own: String,
+    /// The loopback host the bot typed (`localhost`, `127.0.0.1`, `app.localhost`, `[::1]`).
+    pub typed: String,
+}
+
+impl Alias {
+    /// The alias between the address the bot typed and the one actually opened after the
+    /// rewrite: `None` unless both are web addresses on different hosts.
+    pub fn between(typed_url: &str, opened_url: &str) -> Option<Alias> {
+        let typed = web_host(&url::Url::parse(typed_url.trim()).ok()?)?;
+        let own = web_host(&url::Url::parse(opened_url.trim()).ok()?)?;
+        (!typed.is_empty() && !own.is_empty() && typed != own).then_some(Alias { own, typed })
+    }
+}
+
+/// A web address's host as the rules compare it: a lowercase name without a trailing dot, an
+/// IPv4 address, or a bracketed IPv6 address. `None` for anything but http(s)/ws(s).
+fn web_host(parsed: &url::Url) -> Option<String> {
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    Some(match parsed.host() {
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').to_ascii_lowercase(),
+        Some(url::Host::Ipv4(ip)) => ip.to_string(),
+        Some(url::Host::Ipv6(ip)) => format!("[{ip}]"),
+        None => String::new(),
+    })
+}
+
 /// An entry as stored: lowercase host (`example.com`), or `*.example.com` for subdomains only.
 /// A pasted URL keeps its host. `Err` says what's wrong with it.
 pub fn normalize_site(entry: &str) -> Result<String, String> {
@@ -113,25 +150,42 @@ impl SiteRules {
     /// Whether the bot may open `url` as a page. Only web addresses are checked; `about:blank`,
     /// `data:` and the like reach no site.
     pub fn check(&self, url: &str) -> Result<(), Refusal> {
-        self.check_with(url, &system_resolve)
+        self.check_as(url, None, &system_resolve)
     }
 
     /// [`Self::check`] with the name lookup supplied (tests).
     pub fn check_with(&self, url: &str, resolve: &dyn Fn(&str, u16) -> Option<Vec<IpAddr>>) -> Result<(), Refusal> {
+        self.check_as(url, None, resolve)
+    }
+
+    /// [`Self::check`] while a loopback address was rewritten to kwnt's own (`alias`): the
+    /// allowed and blocked sites also match that address by the host the bot typed.
+    pub fn check_aliased(&self, url: &str, alias: Option<&Alias>) -> Result<(), Refusal> {
+        self.check_as(url, alias, &system_resolve)
+    }
+
+    /// [`Self::check_aliased`] with the name lookup supplied (tests).
+    pub fn check_as(&self, url: &str, alias: Option<&Alias>, resolve: &dyn Fn(&str, u16) -> Option<Vec<IpAddr>>) -> Result<(), Refusal> {
         if self.is_empty() {
             return Ok(());
         }
         let Ok(parsed) = url::Url::parse(url.trim()) else {
             return Ok(());
         };
-        if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        let Some(host) = web_host(&parsed) else {
             return Ok(());
-        }
-        let host = match parsed.host() {
-            Some(url::Host::Domain(d)) => d.trim_end_matches('.').to_ascii_lowercase(),
-            Some(url::Host::Ipv4(ip)) => ip.to_string(),
-            Some(url::Host::Ipv6(ip)) => format!("[{ip}]"),
-            None => String::new(),
+        };
+        // The host the bot typed, when this is the address its loopback host was rewritten to,
+        // and only where the rewrite itself would have opened it: never kwnt's own ports or API
+        // (`rewrite_loopback_for_workspace` refuses those, and so the alias doesn't cover them)
+        let rewritable = parsed
+            .port_or_known_default()
+            .is_some_and(|port| !crate::mcp::shell_risk::kwnt_url(&format!("http://127.0.0.1:{port}{}", parsed.path())));
+        let typed = alias.filter(|a| !host.is_empty() && a.own == host && rewritable).map(|a| a.typed.as_str());
+        let covers = |entry: &String| site_matches(entry, &host) || typed.is_some_and(|t| site_matches(entry, t));
+        let shown = match typed {
+            Some(t) => format!("{t} ({host})"),
+            None => host.clone(),
         };
         let refuse = |rule, entry: Option<String>, message: String| Refusal {
             rule,
@@ -140,19 +194,19 @@ impl SiteRules {
             entry,
             message,
         };
-        if let Some(entry) = self.blocked.iter().find(|e| site_matches(e, &host)) {
+        if let Some(entry) = self.blocked.iter().find(|e| covers(e)) {
             return Err(refuse(
                 BLOCKED,
                 Some(entry.clone()),
-                format!("Not opened: {host} is on this bot's blocked sites ({BLOCKED} has \"{entry}\")."),
+                format!("Not opened: {shown} is on this bot's blocked sites ({BLOCKED} has \"{entry}\")."),
             ));
         }
-        if !self.allowed.is_empty() && !self.allowed.iter().any(|e| site_matches(e, &host)) {
+        if !self.allowed.is_empty() && !self.allowed.iter().any(covers) {
             return Err(refuse(
                 ALLOWED,
                 None,
                 format!(
-                    "Not opened: {host} isn't on this bot's allowed sites ({ALLOWED}: {}). Work within those sites, or ask the person to add this one.",
+                    "Not opened: {shown} isn't on this bot's allowed sites ({ALLOWED}: {}). Work within those sites, or ask the person to add this one.",
                     self.allowed.join(", ")
                 ),
             ));
@@ -210,6 +264,8 @@ struct GuardState {
     /// The bot whose rules apply: the last one to act in this browser.
     driver: Option<String>,
     rules: Option<Arc<SiteRules>>,
+    /// Set by the bot's latest `navigate` when it rewrote a loopback address; see [`Alias`].
+    alias: Option<Arc<Alias>>,
     actor: Actor,
     refusal: Option<Refusal>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -238,12 +294,35 @@ impl SiteGuard {
         self.lock().driver.clone()
     }
 
+    /// A different bot taking the browser over doesn't inherit the previous bot's alias.
     pub fn set_driver(&self, kwant_id: &str) {
-        self.lock().driver = Some(kwant_id.to_string());
+        let mut state = self.lock();
+        if state.driver.as_deref() != Some(kwant_id) {
+            state.alias = None;
+        }
+        state.driver = Some(kwant_id.to_string());
     }
 
     pub fn rules(&self) -> Option<Arc<SiteRules>> {
         self.lock().rules.clone()
+    }
+
+    /// The alias the bot's latest `navigate` left: `Some` while it opened a rewritten loopback
+    /// address, so the page it lands on, its redirects and the links clicked from it are matched
+    /// by the host the bot typed too. Each bot `navigate` replaces it.
+    pub fn alias(&self) -> Option<Arc<Alias>> {
+        self.lock().alias.clone()
+    }
+
+    pub fn set_alias(&self, alias: Option<Alias>) {
+        self.lock().alias = alias.map(Arc::new);
+    }
+
+    /// Sets the rules without starting the guard task, for a test with no real browser behind
+    /// it (the rules still hold for [`Self::check`]). Never called outside `test-seams`.
+    #[cfg(feature = "test-seams")]
+    pub fn set_rules_for_test(&self, rules: SiteRules) {
+        self.lock().rules = (!rules.is_empty()).then(|| Arc::new(rules));
     }
 
     pub fn actor(&self) -> Actor {
@@ -312,8 +391,9 @@ impl SiteGuard {
         let Some(rules) = self.rules() else {
             return Ok(());
         };
+        let alias = self.alias();
         let url = url.to_string();
-        match tokio::task::spawn_blocking(move || rules.check(&url)).await {
+        match tokio::task::spawn_blocking(move || rules.check_aliased(&url, alias.as_deref())).await {
             Ok(result) => result,
             Err(_) => Ok(()),
         }
@@ -439,6 +519,7 @@ pub(crate) async fn run(
                 let Some(g) = guard.upgrade() else { return };
                 let person = g.actor() == Actor::Person || control.try_read().is_err();
                 let rules = if top && !person { g.rules() } else { None };
+                let alias = g.alias();
                 drop(g);
                         let (sink, guard, id, page) = (sink.clone(), guard.clone(), next(), page.clone());
                 let (close_id, front_id) = (next(), next());
@@ -446,7 +527,7 @@ pub(crate) async fn run(
                     let verdict = match rules {
                         Some(rules) => {
                             let u = url.clone();
-                            tokio::task::spawn_blocking(move || rules.check(&u)).await.unwrap_or(Ok(()))
+                            tokio::task::spawn_blocking(move || rules.check_aliased(&u, alias.as_deref())).await.unwrap_or(Ok(()))
                         }
                         None => Ok(()),
                     };
@@ -627,5 +708,133 @@ mod tests {
             assert!(no.message.contains("browser_block_private_network"), "{}", no.message);
         }
         assert_eq!(r.check_with("https://example.com/", &fake), Ok(()));
+    }
+
+    /// kwnt's own address on the browser's network after `localhost` was rewritten to it.
+    fn own() -> Alias {
+        Alias { own: "172.18.0.3".into(), typed: "localhost".into() }
+    }
+
+    // browser-localhost-site-rules, red before the fix: a bot kept to `localhost` was refused its
+    // own app once the 0.12.24 rewrite opened it as 172.18.0.3
+    #[test]
+    fn localhost_on_the_allow_list_opens_the_rewritten_own_address() {
+        let r = rules(&["localhost"], &[], false);
+        assert_eq!(r.check_as("http://172.18.0.3:3000/", Some(&own()), &fake), Ok(()));
+        assert_eq!(r.check_as("http://172.18.0.3:3000/settings?x=1", Some(&own()), &fake), Ok(()));
+        // A subdomain the bot typed is covered the way `localhost` covers it by name
+        let sub = Alias { own: "172.18.0.3".into(), typed: "app.localhost".into() };
+        assert_eq!(r.check_as("http://172.18.0.3:3000/", Some(&sub), &fake), Ok(()));
+        // An address on the list matches when the bot typed that address
+        let typed_ip = Alias { own: "172.18.0.3".into(), typed: "127.0.0.1".into() };
+        assert_eq!(rules(&["127.0.0.1"], &[], false).check_as("http://172.18.0.3:3000/", Some(&typed_ip), &fake), Ok(()));
+    }
+
+    // Red before the fix: a `localhost` block entry no longer matched after the rewrite
+    #[test]
+    fn localhost_on_the_block_list_refuses_the_rewritten_own_address_naming_it() {
+        let r = rules(&[], &["localhost"], false);
+        let no = r.check_as("http://172.18.0.3:3000/", Some(&own()), &fake).unwrap_err();
+        assert_eq!((no.rule, no.entry.as_deref()), (BLOCKED, Some("localhost")));
+        assert!(no.message.contains("localhost (172.18.0.3) is on this bot's blocked sites"), "{}", no.message);
+        // ...and it still wins over an allow-list that also has it
+        let r = rules(&["localhost"], &["localhost"], false);
+        assert_eq!(r.check_as("http://172.18.0.3:3000/", Some(&own()), &fake).unwrap_err().rule, BLOCKED);
+    }
+
+    // Red before the fix: the guard checks a page (and the live request guard each redirect and
+    // click) with the alias the bot's latest navigate left, and without it once that is cleared
+    #[tokio::test]
+    async fn the_guard_checks_with_the_alias_of_the_latest_navigate() {
+        let guard = SiteGuard::default();
+        // No browser behind it, so no guard task: the rules still hold for `check`
+        let _ = guard.set_rules(rules(&["localhost"], &[], false));
+        guard.set_alias(Some(own()));
+        assert_eq!(guard.alias().as_deref(), Some(&own()));
+        assert_eq!(guard.check("http://172.18.0.3:3000/").await, Ok(()));
+        guard.set_alias(None);
+        assert_eq!(guard.check("http://172.18.0.3:3000/").await.unwrap_err().rule, ALLOWED);
+    }
+
+    // Guards, green before and after the fix: the alias never lets in more than the host the bot
+    // typed, only for the own address, and `block_private` doesn't read it
+    #[test]
+    fn the_alias_adds_only_the_typed_host_and_only_for_the_own_address() {
+        // An allow-list without localhost still refuses the own address, naming both
+        let r = rules(&["example.com"], &[], false);
+        let no = r.check_as("http://172.18.0.3:3000/", Some(&own()), &fake).unwrap_err();
+        assert_eq!((no.rule, no.host.as_str()), (ALLOWED, "172.18.0.3"));
+        // Another private address is still refused while the alias is set
+        let r = rules(&["localhost"], &[], false);
+        for url in ["http://172.18.0.4:3000/", "http://10.0.0.1/", "http://evil.test/"] {
+            assert_eq!(r.check_as(url, Some(&own()), &fake).unwrap_err().rule, ALLOWED, "{url}");
+        }
+        // A block entry for another name doesn't catch the own address through the alias
+        assert_eq!(rules(&[], &["example.com"], false).check_as("http://172.18.0.3:3000/", Some(&own()), &fake), Ok(()));
+        // The private-network block stays exactly as it was: the own address is private
+        let r = rules(&[], &[], true);
+        assert_eq!(r.check_as("http://172.18.0.3:3000/", Some(&own()), &fake).unwrap_err().rule, PRIVATE);
+    }
+
+    /// kwnt's own ports and API on the own address, which the loopback rewrite never opens.
+    const KWNT_ON_OWN: [&str; 4] =
+        ["http://172.18.0.3:8799/", "http://172.18.0.3:8800/", "http://172.18.0.3:3000/api/x", "http://172.18.0.3:3000/api"];
+
+    // Guards, green before and after the fix: the alias covers only what the rewrite opens, so a
+    // redirect or click to kwnt's own port or API on the own address is refused as before
+    #[test]
+    fn the_alias_never_covers_kwnt_own_ports_or_api() {
+        let r = rules(&["localhost"], &[], false);
+        for url in KWNT_ON_OWN {
+            let no = r.check_as(url, Some(&own()), &fake).unwrap_err();
+            assert_eq!((no.rule, no.host.as_str()), (ALLOWED, "172.18.0.3"), "{url}");
+            assert!(!no.message.contains("localhost (172.18.0.3)"), "{url}: {}", no.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_guard_refuses_kwnt_own_ports_or_api_with_the_alias_set() {
+        let guard = SiteGuard::default();
+        let _ = guard.set_rules(rules(&["localhost"], &[], false));
+        guard.set_alias(Some(own()));
+        for url in KWNT_ON_OWN {
+            assert_eq!(guard.check(url).await.unwrap_err().rule, ALLOWED, "{url}");
+        }
+    }
+
+    // Guard, green before and after the fix: another bot driving the browser starts without the
+    // previous bot's alias; the same bot keeps it
+    #[test]
+    fn a_new_driver_does_not_inherit_the_alias() {
+        let guard = SiteGuard::default();
+        guard.set_driver("kw_a");
+        guard.set_alias(Some(own()));
+        guard.set_driver("kw_a");
+        assert_eq!(guard.alias().as_deref(), Some(&own()));
+        guard.set_driver("kw_b");
+        assert_eq!(guard.alias(), None);
+    }
+
+    #[test]
+    fn without_an_alias_nothing_changes() {
+        for r in [rules(&["localhost"], &[], false), rules(&[], &["localhost"], false), rules(&["example.com"], &["ads.example.com"], true)] {
+            for url in ["http://172.18.0.3:3000/", "http://localhost:3000/", "https://docs.example.com/", "https://x.ads.example.com/", "about:blank"] {
+                assert_eq!(r.check_as(url, None, &fake), r.check_with(url, &fake), "{url} {r:?}");
+            }
+        }
+        assert_eq!(rules(&["localhost"], &[], false).check_with("http://172.18.0.3:3000/", &fake).unwrap_err().rule, ALLOWED);
+        assert_eq!(rules(&[], &["localhost"], false).check_with("http://172.18.0.3:3000/", &fake), Ok(()));
+    }
+
+    #[test]
+    fn the_alias_is_read_from_the_typed_and_the_opened_address() {
+        assert_eq!(Alias::between("http://LOCALHOST:3000/x", "http://172.18.0.3:3000/x"), Some(own()));
+        assert_eq!(
+            Alias::between("http://[::1]:3000/", "http://172.18.0.3:3000/"),
+            Some(Alias { own: "172.18.0.3".into(), typed: "[::1]".into() })
+        );
+        assert_eq!(Alias::between("http://localhost:3000/", "http://localhost:3000/"), None);
+        assert_eq!(Alias::between("file:///etc/passwd", "http://172.18.0.3/"), None);
+        assert_eq!(Alias::between("not a url", "http://172.18.0.3/"), None);
     }
 }

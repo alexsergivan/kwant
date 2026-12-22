@@ -415,7 +415,7 @@ pub struct AnswerPayload {
 
 /// `POST /api/questions/:id/answer {choice} | {text}`: the waiting turn gets it at once; if the
 /// turn already ended, a new turn starts in the same chat with the answer.
-pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, Json(p): Json<AnswerPayload>) -> Response {
+pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(p): Json<AnswerPayload>) -> Response {
     let q = match load(&state, &id).await {
         Ok(q) => q,
         Err(r) => return r.into_response(),
@@ -436,7 +436,9 @@ pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, Json(
     if q.status != "open" {
         return error(StatusCode::CONFLICT, format!("the question is already {}", q.status));
     }
-    let Some((q, live)) = answer_with(&state, &id, &text).await else {
+    // prepush-yes: only the person's own answer can let a held push go, never a bot's token
+    let person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
+    let Some((q, live)) = answer_from(&state, &id, &text, None, person).await else {
         return error(StatusCode::CONFLICT, "the question was just closed");
     };
     Json(json!({"question": q, "resumed": if live { "turn" } else { "new_turn" }})).into_response()
@@ -452,15 +454,27 @@ pub async fn answer_with(state: &AppState, id: &str, text: &str) -> Option<(Ques
 /// [`answer_with`] from somewhere other than kwant (`via`: "telegram"): the question records
 /// `answered_via` and the answer message carries `source`.
 pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str>) -> Option<(Question, bool)> {
+    // Telegram answers come only from the paired person
+    answer_from(state, id, text, via, via == Some("telegram")).await
+}
+
+/// [`answer_via`]; `person`: the person gave this answer themselves (their own session on the
+/// card, or their paired Telegram), so a yes to a bot's question about a push kwant holds lets
+/// that push go ([`super::dev::prepush::release_on_yes`]) before the bot hears the answer, and
+/// the bot hears what it let go. The bot and the saved message get the answer whole; only the
+/// question keeps no more than [`MAX_ANSWER_CHARS`] of it.
+pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Option<(Question, bool)> {
+    let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     let q = close_via(state, id, "answered", Some(&text), via).await?;
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
     if let Some(via) = via {
         meta["source"] = json!(via);
     }
-    save_message(state, &q, "user", "user", text.clone(), meta).await;
+    save_message(state, &q, "user", "user", whole.to_string(), meta).await;
+    let told = with_release(state, &q, &text, whole, person).await;
     let live = match state.questions.take(&q.id) {
-        Some(tx) => tx.send(Reply::Answer(text.clone())).is_ok(),
+        Some(tx) => tx.send(Reply::Answer(told.clone())).is_ok(),
         None => false,
     };
     // A Dev mode brief's question has no turn behind it: the brief takes the answer instead; the
@@ -469,9 +483,20 @@ pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str
         && !super::keep_going::on_card_answer(state, &q, &text).await
         && !super::dev::tickets::hooks::on_question(state, &q, Some(&text), "card").await
     {
-        resume(state, &q, &text).await;
+        resume(state, &q, &told).await;
     }
     Some((q, live))
+}
+
+/// The answer as the asking bot hears it: the person's `whole` text, plus the note on a held push
+/// their yes let go (only when `person`). `text`, the answer as the question keeps it, is what
+/// counts as a yes.
+async fn with_release(state: &AppState, q: &Question, text: &str, whole: &str, person: bool) -> String {
+    let note = if person { super::dev::prepush::release_on_yes(state, q, text).await } else { None };
+    match note {
+        Some(n) => format!("{whole}\n\n(kwant: {n})"),
+        None => whole.to_string(),
+    }
 }
 
 /// The person answered an open question by typing in the chat instead of on its card (their
@@ -479,14 +504,25 @@ pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str
 /// the answer and `true` comes back, so no new turn is started. `false` when no turn is waiting
 /// (the caller routes the message to the bot that asked) or the question was already closed.
 pub async fn answer_by_message(state: &AppState, id: &str, text: &str) -> bool {
+    answer_typed(state, id, text, false).await.0
+}
+
+/// [`answer_by_message`] for a message the person typed themselves (`person`; see
+/// [`answer_from`]): also the note on a held push their yes let go, for the caller to add to
+/// what the asking bot hears when no turn was waiting.
+pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) -> (bool, Option<String>) {
+    let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
-    if close(state, id, "answered", Some(&text)).await.is_none() {
-        return false;
-    }
-    match state.questions.take(id) {
-        Some(tx) => tx.send(Reply::Answer(text)).is_ok(),
+    let Some(q) = close(state, id, "answered", Some(&text)).await else {
+        return (false, None);
+    };
+    let told = with_release(state, &q, &text, whole, person).await;
+    let note = (told != whole).then(|| told[whole.len()..].to_string());
+    let live = match state.questions.take(id) {
+        Some(tx) => tx.send(Reply::Answer(told)).is_ok(),
         None => false,
-    }
+    };
+    (live, note)
 }
 
 /// A late answer: a new turn in the question's chat, queued like any other turn. In an ended
@@ -522,13 +558,20 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
     tokio::spawn(async move {
         let _job = job;
         let snap = super::keep_going::snapshot(&scope.state, &scope.context_id(&kwant), &kwant).await;
-        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt, TurnOpts::default()).await else {
+        // mention-pushes-say-what: a team lead's push waits for the hand-offs its @mentions start
+        let gate = (in_chat && super::routes::is_team_channel_lead(&scope, &kwant).await).then(super::mention_push::Gate::new);
+        let mut opts = TurnOpts::default();
+        opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
+        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt, opts).await else {
             return;
         };
         // Like any reply in a person's chat: an @mention hands on (a late answer used to end
         // there, so a lead's "@Writer, go ahead" after it did nothing)
         if in_chat {
-            super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply.clone())], &answer).await;
+            let handed = super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply.clone())], &answer).await;
+            if let Some(gate) = gate {
+                gate.handed(handed);
+            }
             super::asks::consolidate(&scope).await;
         }
         if chain {
@@ -549,6 +592,14 @@ pub async fn cancel_for_turn(state: &AppState, turn_id: &str) {
         if let Some(tx) = state.questions.take(&q.id) {
             drop(tx);
         }
+        close(state, &q.id, "cancelled", None).await;
+    }
+}
+
+/// A channel was archived: its open questions are cancelled, so none waits on the person.
+pub async fn cancel_in_channel(state: &AppState, channel_id: &str) {
+    for q in state.db.list_questions(Some("open"), Some(channel_id), None).await.unwrap_or_default() {
+        drop(state.questions.take(&q.id));
         close(state, &q.id, "cancelled", None).await;
     }
 }

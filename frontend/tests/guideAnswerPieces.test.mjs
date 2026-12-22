@@ -53,7 +53,7 @@ test("routeReason: basis 'guide' says the server's sentence with the guide's own
   const r = { basis: 'guide', kwantName: 'Pip', reason: 'This is about kwant itself, so Pip answers it' };
   assert.equal(rr.pickedLine(r), 'This is about kwant itself, so Pip answers it.');
   assert.equal(rr.routeReasonText(r), 'This is about kwant itself, so Pip answers it.');
-  assert.equal(rr.routeLineWhy(r), 'This is about kwant itself, so Pip answers it.');
+  assert.equal(rr.routeLineWhy(r), 'This is about kwant itself.', 'name-once: the routing line names the guide already');
   assert.equal(rr.routeWhyText(r), 'This is about kwant itself, so Pip answers it.');
   // A clash made it "Pip Guide": the line follows the real name, not the server's fixed "Pip".
   assert.equal(rr.pickedLine({ ...r, kwantName: 'Pip Guide' }), 'This is about kwant itself, so Pip Guide answers it.');

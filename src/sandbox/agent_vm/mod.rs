@@ -991,6 +991,8 @@ fn primary_api_key(path: &Path) -> Option<String> {
 /// Environment the CLI keeps inside the container; everything else kwnt set is dropped.
 const PASS_ENV: &[&str] = &[
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+    // work transparency: claude's task tools, so an isolated turn shows its plan too
+    crate::drivers::cli::CLAUDE_TASK_TOOLS_ENV,
     "MCP_TOOL_TIMEOUT",
     "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
     "MCP_TIMEOUT",
@@ -1693,6 +1695,7 @@ mod tests {
         let key = turn.lease.key().to_string();
         let mut cmd = Command::new("/host/claude");
         cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1")
+            .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
             .env("MCP_TOOL_TIMEOUT", "330000")
             .env("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "330000")
             .env("ANTHROPIC_API_KEY", "sk-real")
@@ -1707,6 +1710,7 @@ mod tests {
         assert!(args.contains(&format!("ANTHROPIC_BASE_URL=http://127.0.0.1:8080/t/{key}/anthropic")));
         assert!(args.contains(&format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}")));
         assert!(args.contains(&"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1".to_string()));
+        assert!(args.contains(&"CLAUDE_CODE_ENABLE_TODO_TOOLS=1".to_string()), "the plan's task tools reach claude in the container");
         // The approval wait's limits reach claude in the container too (QA F-2)
         assert!(args.contains(&"MCP_TOOL_TIMEOUT=330000".to_string()), "{args:?}");
         assert!(args.contains(&"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=330000".to_string()), "{args:?}");

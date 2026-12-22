@@ -19,7 +19,7 @@ import {
   sourceDay,
   statsLine,
 } from '../automationDiscovery';
-import { channelLabel, formatWhen, onContinuity } from '../continuity';
+import { placeLabel, formatWhen, onContinuity } from '../continuity';
 import { newIdempotencyKey } from '../missions';
 import { scheduleWords } from '../botActions';
 import { RoutineForm } from './RoutinesPanel';
@@ -43,7 +43,7 @@ function placeText(s: Suggestion, channels: Channel[]): string {
   const id = s.delivery?.channel_id;
   if (!id) return 'direct chat';
   const c = channels.find((ch) => ch.id === id);
-  return c ? channelLabel(c.name) : 'a deleted channel';
+  return c ? placeLabel(c) : 'a deleted channel';
 }
 
 const Disclosure: React.FC<{ label: string; children: React.ReactNode; defaultOpen?: boolean }> = ({ label, children, defaultOpen = false }) => {

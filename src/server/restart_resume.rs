@@ -83,6 +83,8 @@ fn clip(s: &str, max: usize) -> String {
 const READ_ONLY_TOOLS: &[&str] = &[
     "read", "grep", "glob", "ls", "websearch", "webfetch", "notebookread", "todowrite", "todoread", "bashoutput",
     "view_image", "web_search",
+    // claude's task tools only touch its own to-do list
+    "taskcreate", "taskupdate", "tasklist", "taskget",
 ];
 /// Name prefixes and parts that only read (a browser look, a lookup).
 const READ_ONLY_PREFIXES: &[&str] = &["get_", "list_", "read_", "search_", "find_", "view_", "describe_", "fetch_"];
@@ -259,10 +261,10 @@ mod tests {
 
     #[test]
     fn reads_are_told_apart_from_steps_that_act() {
-        for name in ["Read", "Grep", "WebFetch", "mcp__browser__agent_browser_snapshot", "mcp__kwnt_tools__memory_search", "mcp__x__list_issues", "mcp__browser__agent_browser_get_text", "mcp__gh__get_file"] {
+        for name in ["Read", "Grep", "WebFetch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "mcp__browser__agent_browser_snapshot", "mcp__kwnt_tools__memory_search", "mcp__x__list_issues", "mcp__browser__agent_browser_get_text", "mcp__gh__get_file"] {
             assert!(read_only(name), "{name}");
         }
-        for name in ["Bash", "Write", "Edit", "mcp__browser__agent_browser_click", "mcp__slack__send_message", "mcp__gh__create_pull_request", "mcp__stripe__charge", "shell", "apply_patch", "mcp__browser__agent_browser_open", "Task"] {
+        for name in ["Bash", "Write", "Edit", "mcp__browser__agent_browser_click", "mcp__slack__send_message", "mcp__gh__create_pull_request", "mcp__stripe__charge", "shell", "apply_patch", "mcp__browser__agent_browser_open", "Task", "TaskStop"] {
             assert!(!read_only(name), "{name}");
         }
     }

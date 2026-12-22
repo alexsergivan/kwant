@@ -67,6 +67,7 @@ async fn test_mock_driver_streaming() {
     let dummy_kwant = Kwant {
         prompt_mode: Default::default(),
         memory_mode: Default::default(),
+        browser_mode: Default::default(),
         space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
         id: "k-1".into(),
         name: "CyberMage".into(),
@@ -107,6 +108,7 @@ async fn test_mock_driver_streaming() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let handle = tokio::spawn(async move {
@@ -139,6 +141,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
     let kwant = Kwant {
         prompt_mode: Default::default(),
         memory_mode: Default::default(),
+        browser_mode: Default::default(),
         space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
         id: "k-1".into(),
         name: "Architect".into(),
@@ -180,6 +183,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let solo_prompt = input_solo.format_system_prompt();
@@ -241,6 +245,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let team_prompt = input_team.format_system_prompt();
@@ -280,6 +285,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let ws_prompt = input_workspace.format_system_prompt();

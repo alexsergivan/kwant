@@ -8,7 +8,7 @@ use kwnt::{
     db::Database,
     drivers::events::RuntimeEvent,
     router::LayaRouter,
-    sandbox::service::BROWSER_DOWN_RETRY,
+    sandbox::service::{BROWSER_DOWN_RETRY, VM_NEEDS_DOCKER},
     server::{create_router, AppState},
     tools::ToolRunner,
 };
@@ -51,6 +51,21 @@ async fn test_all_browser_tools_fallback() {
     ] {
         assert!(runner.execute(tool, &args).await.unwrap_err().to_string().contains(BROWSER_DOWN_RETRY));
     }
+}
+
+/// #1799: when a browser step is refused because the service already knows why (e.g. VM mode with
+/// Docker missing), that reason is what the bot sees, not the generic self-heals-on-retry message
+/// which would be actively wrong here (installing Docker isn't something a retry fixes).
+#[tokio::test]
+async fn test_browser_tools_say_the_real_unavailable_reason_when_one_is_known() {
+    let tmp = tempdir().unwrap();
+    let runner = ToolRunner::new(tmp.path().to_path_buf())
+        .with_browser_unavailable_reason(VM_NEEDS_DOCKER.to_string());
+
+    let err = runner.execute("browser_navigate", &json!({ "url": "https://example.com" })).await
+        .unwrap_err().to_string();
+    assert!(err.contains(VM_NEEDS_DOCKER), "{err}");
+    assert!(!err.contains(BROWSER_DOWN_RETRY), "{err}");
 }
 
 #[tokio::test]

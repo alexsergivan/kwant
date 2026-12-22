@@ -87,7 +87,7 @@ async fn done_resumes_the_waiting_turn() {
                 assert!(!body.contains("Example") && !body.contains("example.com"), "no reason or URL in the notification");
                 notified = true;
             }
-            RuntimeEvent::Activity { step } if step["ref_id"] == id.as_str() => {
+            RuntimeEvent::Activity { step, .. } if step["ref_id"] == id.as_str() => {
                 assert_eq!(step["kind"], "human_step");
                 match step["status"].as_str() {
                     Some("waiting") => waiting = true,

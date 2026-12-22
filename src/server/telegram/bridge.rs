@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_secs(2);
 const STUCK_KINDS: &[&str] = &["delegation_stalled", "routine_failed", "spend_stopped", "turn_stopped"];
 /// Notify kinds that mean work is done (G5 "done", off by default).
 const DONE_KINDS: &[&str] = &["turn_finished", "delegation_finished"];
+/// kwant Life nudges (S10): Telegram's "life" switch, on by default.
+const LIFE_KINDS: &[&str] = &["life_ready", "life_now"];
 /// Choice buttons per row (design G5: two per row).
 const PER_ROW: usize = 2;
 /// The "✓" line added to an answered message.
@@ -621,7 +623,8 @@ async fn on_approval(state: &AppState, id: &str, tool_name: &str, details: &Valu
         Some(plain) => format!("<b>{}</b> wants to {}", text::escape(&who), text::escape(&clip(&plain, 120))),
         None => {
             let mut named = format!("<b>{}</b> wants to use <code>{}</code>", text::escape(&who), text::escape(&clip(tool, 80)));
-            if let Some(server) = server {
+            // kwant's own server is never named, "on kwnt_tools" means nothing to the person (#1810)
+            if let Some(server) = server.filter(|s| !crate::mcp::is_own_server(s)) {
                 named.push_str(&format!(" on <code>{}</code>", text::escape(&clip(server, 60))));
             }
             named
@@ -701,6 +704,8 @@ async fn on_notify(state: &AppState, space: &str, kind: &str, who: &str, title: 
         "stuck"
     } else if DONE_KINDS.contains(&kind) {
         "done"
+    } else if LIFE_KINDS.contains(&kind) {
+        "life"
     } else {
         return;
     };

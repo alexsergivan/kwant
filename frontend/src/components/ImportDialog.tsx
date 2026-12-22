@@ -218,7 +218,7 @@ export function pickedLabel(files: ReadonlyArray<{ name: string }>): string {
   return `${files.length} files: ${list}`;
 }
 
-export const UploadStep: React.FC<{ files: File[]; onFiles: (f: File[]) => void; inputRef: React.RefObject<HTMLInputElement> }> = ({ files, onFiles, inputRef }) => {
+export const UploadStep: React.FC<{ files: File[]; onFiles: (f: File[]) => void; inputRef: React.RefObject<HTMLInputElement | null> }> = ({ files, onFiles, inputRef }) => {
   const [over, setOver] = useState(false);
   const one = files.length === 1 ? files[0] : null;
   const problem = pickProblem(files);

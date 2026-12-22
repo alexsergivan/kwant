@@ -125,7 +125,8 @@ pub struct RunningTurn {
 #[derive(Debug, PartialEq)]
 pub enum MemoryError {
     Empty,
-    TooLong,
+    /// The cleaned text's length in characters, over [`MAX_MEMORY_CHARS`]
+    TooLong(usize),
     TooMany,
     TooManyPinned,
     /// A bot tried to unpin a note the person pinned
@@ -152,9 +153,10 @@ impl std::fmt::Display for MemoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MemoryError::Empty => write!(f, "memory text is empty"),
-            MemoryError::TooLong => write!(
+            MemoryError::TooLong(chars) => write!(
                 f,
-                "memory text is longer than {MAX_MEMORY_CHARS} characters"
+                "memory text is {chars} characters; the limit is {MAX_MEMORY_CHARS}. \
+                 Shorten it, or save the rest as a second note"
             ),
             MemoryError::TooMany => write!(
                 f,
@@ -186,8 +188,9 @@ pub fn clean_memory_text(text: &str) -> Result<String, MemoryError> {
     if text.is_empty() {
         return Err(MemoryError::Empty);
     }
-    if text.chars().count() > MAX_MEMORY_CHARS {
-        return Err(MemoryError::TooLong);
+    let chars = text.chars().count();
+    if chars > MAX_MEMORY_CHARS {
+        return Err(MemoryError::TooLong(chars));
     }
     Ok(text)
 }
@@ -1027,7 +1030,8 @@ impl Database {
             .ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))
     }
 
-    /// The kwant (and channel, when set) a routine runs as must share a space.
+    /// The kwant (and channel, when set) a routine runs as must share a space, and an enabled
+    /// routine's channel can't be archived ([`DbError::Conflict`]).
     pub(super) async fn routine_space(&self, input: &NewRoutine) -> Result<SpaceId, DbError> {
         let other = || DbError::OtherSpace("the bot and channel must be in the same space".into());
         let space = self.space_of_kwant(&input.kwant_id).await?.ok_or_else(other)?;
@@ -1035,11 +1039,15 @@ impl Database {
             if self.space_of_channel(channel).await?.as_ref() != Some(&space) {
                 return Err(other());
             }
+            if input.enabled && self.channel_archived(channel).await? {
+                return Err(DbError::Conflict(super::channel_archive::ROUTINE_CHANNEL_ARCHIVED.into()));
+            }
         }
         Ok(space)
     }
 
     /// Replaces every editable field. The routine may move with its kwant to that kwant's space.
+    /// Turned on or moved to another chat, it is no longer one its channel's archive paused.
     pub async fn update_routine(
         &self,
         id: &str,
@@ -1048,7 +1056,8 @@ impl Database {
         let space = self.routine_space(input).await?;
         let res = sqlx::query(
             "UPDATE routines SET kwant_id = ?, channel_id = ?, name = ?, instructions = ?, schedule = ?, enabled = ?, \
-             next_run_at = ?, space_id = ?, thread_id = ?, context_message_id = ?, task_class = ?, acceptance = ?, checks = ? \
+             next_run_at = ?, space_id = ?, thread_id = ?, context_message_id = ?, task_class = ?, acceptance = ?, checks = ?, \
+             paused_by_channel_archive = CASE WHEN ? OR channel_id IS NOT ? THEN 0 ELSE paused_by_channel_archive END \
              WHERE id = ?",
         )
         .bind(&input.kwant_id)
@@ -1064,6 +1073,8 @@ impl Database {
         .bind(&input.task_class)
         .bind(&input.acceptance)
         .bind(&input.checks)
+        .bind(input.enabled)
+        .bind(&input.channel_id)
         .bind(id)
         .execute(&self.pool)
         .await?;
@@ -1111,11 +1122,13 @@ impl Database {
 
     /// Enabled routines due by `now`, in every space that isn't archived or moved to another kwant;
     /// each runs in its own space. An archived space's routines never run, even one switched back
-    /// on by hand, and a moved space's run where it went.
+    /// on by hand, and a moved space's run where it went. Nor does one that delivers to an archived
+    /// channel.
     pub async fn due_routines(&self, now: DateTime<Utc>) -> Result<Vec<RoutineRow>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRow>(&format!(
             "{ROUTINE_SELECT} WHERE r.enabled = 1 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ? \
-             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) ORDER BY r.next_run_at"
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) \
+             AND (r.channel_id IS NULL OR r.channel_id NOT IN (SELECT id FROM channels WHERE archived_at IS NOT NULL)) ORDER BY r.next_run_at"
         ))
         .bind(now)
         .fetch_all(&self.pool)
@@ -1126,7 +1139,8 @@ impl Database {
     pub async fn next_routine_due(&self) -> Result<Option<DateTime<Utc>>, DbError> {
         let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
             "SELECT MIN(next_run_at) FROM routines WHERE enabled = 1 AND next_run_at IS NOT NULL \
-             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL)",
+             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) \
+             AND (channel_id IS NULL OR channel_id NOT IN (SELECT id FROM channels WHERE archived_at IS NOT NULL))",
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -1369,6 +1383,8 @@ impl Database {
         Ok(())
     }
 
+    /// Moves a routine on after a slot. One its channel's archive paused meanwhile stays paused: the
+    /// caller decided `enabled` from a row it read before that.
     pub async fn set_routine_schedule_state(
         &self,
         id: &str,
@@ -1376,7 +1392,11 @@ impl Database {
         enabled: bool,
         last_run_at: Option<DateTime<Utc>>,
     ) -> Result<(), DbError> {
-        sqlx::query("UPDATE routines SET next_run_at = ?, enabled = ?, last_run_at = COALESCE(?, last_run_at) WHERE id = ?")
+        sqlx::query(
+            "UPDATE routines SET next_run_at = CASE WHEN paused_by_channel_archive = 1 THEN NULL ELSE ? END, \
+             enabled = CASE WHEN paused_by_channel_archive = 1 THEN 0 ELSE ? END, \
+             last_run_at = COALESCE(?, last_run_at) WHERE id = ?",
+        )
             .bind(next_run_at)
             .bind(enabled)
             .bind(last_run_at)
@@ -1616,8 +1636,22 @@ mod tests {
         );
         assert_eq!(
             clean_memory_text(&"x".repeat(MAX_MEMORY_CHARS + 1)),
-            Err(MemoryError::TooLong)
+            Err(MemoryError::TooLong(MAX_MEMORY_CHARS + 1))
         );
+    }
+
+    /// memory-limit-upfront: the refusal names the cleaned text's real length (whitespace runs
+    /// count once, as saved) and points at a second note, so a bot knows how much to cut.
+    #[test]
+    fn too_long_names_the_length_and_a_second_note() {
+        let spaced = format!("{}   \n\n  {}", "a".repeat(400), "b".repeat(333));
+        let err = clean_memory_text(&spaced).unwrap_err();
+        assert_eq!(err, MemoryError::TooLong(734));
+        assert_eq!(
+            err.to_string(),
+            "memory text is 734 characters; the limit is 500. Shorten it, or save the rest as a second note"
+        );
+        assert!(clean_memory_text(&format!("{} {}", "a".repeat(250), "b".repeat(249))).is_ok(), "500 with the space");
     }
 
     /// routine-retry-once: a database from before `retry` keeps every run (trigger, note, rowid

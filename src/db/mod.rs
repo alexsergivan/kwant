@@ -16,6 +16,7 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod channel_archive;
 pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
@@ -31,6 +32,7 @@ pub mod parked;
 pub mod waiting;
 pub mod decisions;
 pub mod delivery_notes;
+pub mod plan_items;
 pub mod ideas;
 pub mod work_ahead;
 pub mod api_context;
@@ -81,8 +83,12 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_nudge;
 pub mod life_runner;
 pub mod life_switch;
+pub mod life_reads;
+pub mod life_sources;
+pub mod life_today;
 pub mod memory_tidy;
 pub mod channel_reads;
 pub mod life_geo;
@@ -95,6 +101,12 @@ pub const LEGACY_GENERAL_DESCRIPTION: &str = "Everyone in this space. Laya picks
 const OLD_GENERAL_DESCRIPTION: &str = "Main collaboration hub for all agents";
 /// How long a connection waits for SQLite's write lock (sqlx's default, kept explicit).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// pool-idle-timeout: how long an unused pooled connection stays open. Each connection keeps its
+/// own parsed copy of the schema (~0.5 MB at 653 objects), and with sqlx's default (10 min) an
+/// idle server kept every connection a burst opened. sqlx's sweep runs once per this period and
+/// counts from the previous sweep, so a connection closes 10-20 s after its last use; reopening
+/// one costs ~4 ms (open plus parsing the schema).
+pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Set once [`Database::migrate_chain_budget_default`] has run.
 const CHAIN_BUDGET_OPT_IN_DONE: &str = "chain_token_budget_opt_in_v1";
@@ -109,6 +121,7 @@ pub const FIRST_VERSION_SETTING: &str = "first_version";
 /// upgrade whose true first version we never recorded is treated as established, not fresh.
 const FIRST_VERSION_UNKNOWN: &str = "0.0.0";
 
+use channel_archive::CHANNEL_SELECT;
 use models::*;
 use spaces::SpaceId;
 use sqlx::{
@@ -139,6 +152,26 @@ pub enum DbError {
 
     #[error("{0}")]
     Conflict(String),
+}
+
+/// pool-idle-batch: one pooled connection kept for a few reads in a row. sqlx gives a
+/// connection back to the pool on a spawned task, and its idle queue is first in, first out, so
+/// separate [`Database`] reads in a row each take a different connection, and a background tick
+/// that does that every few seconds keeps all of them younger than [`POOL_IDLE_TIMEOUT`]. A tick
+/// that reads several things reads them through one of these instead: it keeps one connection
+/// open, not one per read. Dropped, the connection goes back to the pool.
+pub struct Held(sqlx::pool::PoolConnection<Sqlite>);
+
+impl Held {
+    /// [`Database::get_setting`] on this connection.
+    pub async fn get_setting(&mut self, key: &str) -> Result<Option<String>, DbError> {
+        setting_in(&mut *self.0, key).await
+    }
+}
+
+async fn setting_in<'e, E: sqlx::SqliteExecutor<'e>>(ex: E, key: &str) -> Result<Option<String>, DbError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?").bind(key).fetch_optional(ex).await?;
+    Ok(row.map(|r| r.0))
 }
 
 #[derive(Clone, Debug)]
@@ -246,6 +279,8 @@ impl Database {
             .await;
         // memory-off-per-bot (#2055): whether a bot keeps notes; additive, every old row is on.
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
+        // prompt-blocks-scoped (#2055): whether a bot may use its browser; additive, every old row is on.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN browser_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
@@ -267,6 +302,7 @@ impl Database {
         db.migrate_waiting().await?;
         db.migrate_decisions().await?;
         db.migrate_delivery_notes().await?;
+        db.migrate_plan_items().await?;
         db.migrate_work_ahead().await?;
         db.migrate_ideas().await?;
         db.migrate_api_context().await?;
@@ -307,6 +343,8 @@ impl Database {
         if spaces {
             let migration = db.migrate_spaces(data_dir, fresh).await?;
             db.require_spaces_schema(&migration).await?;
+            // Before anything reads a `Channel`, after the rebuild that could drop its columns
+            db.migrate_channel_archive().await?;
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
@@ -413,6 +451,11 @@ impl Database {
         db.migrate_life_runner().await?;
         // kwant Life switch: the person's birthday on the switch row (add-only)
         db.migrate_life_switch().await?;
+        // kwant Life's read log (the 10 background reads a day cap), add-only
+        db.migrate_life_reads().await?;
+        // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
+        db.migrate_life_sources().await?;
+        db.migrate_life_nudge().await?;
         // screen-control S3a: the bots the person turned screen control on for (add-only, no
         // foreign key, outside exports). After every step that can rebuild `kwants`, which would
         // drop its bot-gone trigger
@@ -424,12 +467,17 @@ impl Database {
         // secret-ballot-unlinkable F2: a row's old version is zeroed when it is replaced or
         // deleted, so freed space in the file never keeps data the app forgot (a closed vote's
         // ballot salt). Copies still in the write-ahead log go with [`Self::wipe_old_rows`]
-        let options = SqliteConnectOptions::from_str(&conn_str)?.busy_timeout(busy_timeout).pragma("secure_delete", "ON");
+        // pool-idle-timeout: `synchronous` is per connection, so it goes in the connect options
+        // and every pooled connection gets it, not just the one that once ran the query
+        let options = SqliteConnectOptions::from_str(&conn_str)?
+            .busy_timeout(busy_timeout)
+            .pragma("secure_delete", "ON")
+            .pragma("synchronous", "NORMAL");
         let pool = SqlitePoolOptions::new()
             .max_connections(10)
+            .idle_timeout(POOL_IDLE_TIMEOUT)
             .connect_with(options)
             .await?;
-        sqlx::query("PRAGMA synchronous = NORMAL;").execute(&pool).await?;
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.refresh_dev_on().await;
         db.refresh_life_on().await;
@@ -470,6 +518,22 @@ impl Database {
     /// up, so the lock is free before the caller returns.
     async fn begin_write(&self) -> Result<sqlx::Transaction<'static, Sqlite>, sqlx::Error> {
         self.pool.begin_with("BEGIN IMMEDIATE").await
+    }
+
+    /// pool-idle-batch: one pooled connection for a few reads in a row (see [`Held`]).
+    pub async fn hold(&self) -> Result<Held, DbError> {
+        Ok(Held(self.pool.acquire().await?))
+    }
+
+    /// How many connections the pool has open right now, idle or in use.
+    pub fn pool_size(&self) -> u32 {
+        self.pool.size()
+    }
+
+    /// Test hook: the pool itself, for tests that look at which connection a read used.
+    #[cfg(test)]
+    pub(crate) fn pool_for_tests(&self) -> &Pool<Sqlite> {
+        &self.pool
     }
 
     async fn seed_defaults(&self) -> Result<(), DbError> {
@@ -661,6 +725,17 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Sets whether a kwant may use its bot browser (prompt-blocks-scoped, #2055). Its browser
+    /// site rules and pages are never touched. Returns whether the bot exists.
+    pub async fn set_browser_mode(&self, id: &str, mode: crate::db::models::BrowserMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET browser_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip
     /// gets a new version's instructions, never over an edit). Returns whether it changed.
     pub async fn replace_persona_prompt(&self, id: &str, old: &str, new: &str) -> Result<bool, DbError> {
@@ -769,7 +844,7 @@ impl Database {
     }
 
     pub async fn list_channels(&self, space: &SpaceId) -> Result<Vec<Channel>, DbError> {
-        let rows = sqlx::query_as::<_, Channel>("SELECT * FROM channels WHERE space_id = ? ORDER BY created_at ASC")
+        let rows = sqlx::query_as::<_, Channel>(&format!("{CHANNEL_SELECT} WHERE c.space_id = ? ORDER BY c.created_at ASC"))
             .bind(space.as_str())
             .fetch_all(&self.pool)
             .await?;
@@ -778,9 +853,9 @@ impl Database {
 
     /// The space's #general (the oldest, if an old database has several).
     pub async fn general_channel(&self, space: &SpaceId) -> Result<Option<Channel>, DbError> {
-        Ok(sqlx::query_as::<_, Channel>(
-            "SELECT * FROM channels WHERE space_id = ? AND name = 'general' ORDER BY created_at ASC, rowid ASC LIMIT 1",
-        )
+        Ok(sqlx::query_as::<_, Channel>(&format!(
+            "{CHANNEL_SELECT} WHERE c.space_id = ? AND c.name = 'general' ORDER BY c.created_at ASC, c.rowid ASC LIMIT 1"
+        ))
         .bind(space.as_str())
         .fetch_optional(&self.pool)
         .await?)
@@ -797,7 +872,7 @@ impl Database {
     }
 
     pub async fn get_channel(&self, id: &str) -> Result<Option<Channel>, DbError> {
-        let row = sqlx::query_as::<_, Channel>("SELECT * FROM channels WHERE id = ?")
+        let row = sqlx::query_as::<_, Channel>(&format!("{CHANNEL_SELECT} WHERE c.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -935,11 +1010,7 @@ impl Database {
 
     // Settings CRUD
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
-        let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?")
-            .bind(key)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(|r| r.0))
+        setting_in(&self.pool, key).await
     }
 
     /// Saves `value` only when `key` is missing or blank, in one statement so two tabs saving at
@@ -1143,7 +1214,7 @@ impl Database {
         team_channel_id(&self.pool, space, team_name).await
     }
 
-    /// Deletes the team and keeps its chat, history and all, as an ordinary channel renamed to
+    /// Deletes the team and keeps its chat, history and all, as an archived channel renamed to
     /// `archived-team-<name>` (see [`archive_team_chat`]), in the same transaction.
     pub async fn delete_team(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
@@ -1475,7 +1546,8 @@ pub(crate) async fn insert_message_on(
 }
 
 /// [`insert_message_on`] with the attachments directory, so a shared file's card can get a
-/// preview. Without it a file card has no block.
+/// preview. Without it a file card has no block. An archived channel takes no message, whoever
+/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]).
 async fn insert_message_core(
     conn: &mut sqlx::SqliteConnection,
     id: Option<&str>,
@@ -1490,10 +1562,12 @@ async fn insert_message_core(
         .map(serde_json::to_string)
         .transpose()?;
 
-    sqlx::query(
+    // Checked by the insert itself, so a channel archived meanwhile is never written to
+    let added = sqlx::query(
         r#"
         INSERT INTO messages (id, channel_id, direct_kwant_id, sender_role, sender_id, text, reasoning_content, tool_calls, tokens_used, thread_id, meta)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+        WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ?2 AND archived_at IS NOT NULL)
         "#,
     )
     .bind(&id)
@@ -1509,6 +1583,9 @@ async fn insert_message_core(
     .bind(extra.meta.as_ref().map(|m| m.to_string()))
     .execute(&mut *conn)
     .await?;
+    if added.rows_affected() == 0 {
+        return Err(DbError::Conflict(channel_archive::CHANNEL_ARCHIVED.into()));
+    }
 
     let mut msg = sqlx::query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
         .bind(&id)
@@ -1519,8 +1596,9 @@ async fn insert_message_core(
 }
 
 /// Renames chat `chat`, now called `chat_name` (`team-<name>`), to [`archived_chat_name`].
-/// No team answers to an `archived-` name, so it becomes an ordinary channel; its messages, lead
-/// and members stay. Returns the new name.
+/// No team answers to an `archived-` name, so it belongs to none; its messages, lead and members
+/// stay. It is archived from then on and its routines pause (see [`channel_archive`]); the caller
+/// runs `server::channel_archive::settle` after the commit. Returns the new name.
 async fn archive_team_chat(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     space: &SpaceId,
@@ -1529,6 +1607,7 @@ async fn archive_team_chat(
 ) -> Result<String, DbError> {
     let name = archived_chat_name(tx, space.as_str(), chat_name).await?;
     sqlx::query("UPDATE channels SET name = ? WHERE id = ?").bind(&name).bind(chat).execute(&mut **tx).await?;
+    channel_archive::archive_on(tx, chat).await?;
     Ok(name)
 }
 
@@ -1662,5 +1741,60 @@ mod readme_starter_facts {
         let bots: Vec<&str> = starter_template().bots.iter().map(|b| b.name.as_str()).collect();
         let good = format!("A fresh install starts with @{}: {}. Make more.", starter_template().handle, bots.join(", "));
         assert_eq!(check(&good), Ok(()));
+    }
+}
+
+/// pool-idle-timeout: every pooled connection runs with `synchronous = NORMAL` (not only the one
+/// that once ran the query), and the connections a burst opened close again once idle.
+#[cfg(test)]
+mod pool_idle_timeout {
+    use super::{Database, POOL_IDLE_TIMEOUT};
+    use std::time::Duration;
+
+    async fn synchronous_of(conn: &mut sqlx::SqliteConnection) -> i64 {
+        sqlx::query_scalar("PRAGMA synchronous").fetch_one(conn).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_pooled_connection_runs_with_synchronous_normal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        // Held at once, so all but at most one are connections the pool opened after start
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(db.pool.acquire().await.unwrap());
+        }
+        let mut seen = Vec::new();
+        for conn in held.iter_mut() {
+            seen.push(synchronous_of(conn).await);
+        }
+        assert_eq!(seen, vec![1, 1, 1, 1], "NORMAL (1) on every connection, not FULL (2)");
+        assert_eq!(db.pool.options().get_idle_timeout(), Some(POOL_IDLE_TIMEOUT));
+        assert_eq!(db.pool.options().get_max_connections(), 10, "max 10 stays");
+    }
+
+    #[tokio::test]
+    async fn connections_a_burst_opened_close_once_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..5 {
+            held.push(db.pool.acquire().await.unwrap());
+        }
+        for conn in held.iter_mut() {
+            let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut **conn).await.unwrap();
+        }
+        drop(held);
+        assert!(db.pool.size() >= 5, "the burst opened 5: {}", db.pool.size());
+        // The sweep runs once per timeout and counts from the previous sweep: closed within 2x
+        let until = std::time::Instant::now() + POOL_IDLE_TIMEOUT * 2 + Duration::from_secs(10);
+        while db.pool.size() > 0 {
+            assert!(std::time::Instant::now() < until, "still {} open after {:?} idle", db.pool.size(), POOL_IDLE_TIMEOUT * 2);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        // The next query opens a fresh one, with the same settings
+        let mut late = db.pool.acquire().await.unwrap();
+        assert_eq!(synchronous_of(&mut late).await, 1, "a connection opened after idle runs with NORMAL too");
+        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut *late).await.unwrap();
     }
 }

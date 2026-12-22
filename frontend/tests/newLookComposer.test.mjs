@@ -345,5 +345,6 @@ test('wiring: the stream reads the setting from the appearance store, with no se
   assert.doesNotMatch(src, /localStorage\.setItem/);
   const chat = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
   assert.match(chat, /openThoughts\[msg\.id\] \?\? moreDetail/);
-  assert.match(chat, /defaultOpen=\{moreDetail\}/);
+  // live-steps-keep-open: the steps row also lands open when the person had the turn's live steps open
+  assert.match(chat, /defaultOpen=\{moreDetail \|\| \(landedSteps\?\.id === msg\.id && landedSteps\.open\)\}/);
 });

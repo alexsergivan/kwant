@@ -355,6 +355,17 @@ impl Database {
         Ok(out)
     }
 
+    /// The cards still `waiting` in channel `channel_id` become `expired` (it was archived). Returns their ids.
+    pub async fn expire_channel_approvals(&self, channel_id: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "UPDATE approvals SET status = 'expired' WHERE status = 'waiting' AND json_valid(resume) \
+             AND json_extract(resume, '$.channel_id') = ? RETURNING id",
+        )
+        .bind(channel_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The person pressed Retry on an expired card: `expired` → `retried`, once. Returns the
     /// ticket with its chat; `None` when it isn't expired (already retried, or never expired).
     pub async fn claim_expired_approval(&self, id: &str) -> Result<Option<(super::models::Approval, serde_json::Value)>, DbError> {

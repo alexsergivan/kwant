@@ -2,7 +2,7 @@
 // What landed and Reviews. The page fetches plan §3.2's routes, updates live on the `dev_card`
 // SSE (App re-sends it as DEV_CARD_EVENT) and mounts Iris's cards (#314) through DevDeskSlots.
 
-import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, Code, RefreshCw } from 'lucide-react';
 import { PageHeader } from './PageHeader';
 import { DEV_FEATURES, DEV_OFF, DevModeState, checkedLabel, DevTeamRef, cardRepoLabel, cardsOfRepo, gitOnlyRepo, devApi, devStore, deskStatus, firstRun, freshReviewsLine, repoFilters, reposSummary } from '../devMode';
@@ -31,9 +31,14 @@ import { NewTag } from './NewTag';
 import { PlainMessage } from './Message';
 import { plainError, type PlainError } from '../plainWords';
 import { markNewSeen } from '../whatsNew';
+import { lazyPreload } from '../lazyPreload';
 
 // The Map tab's UI loads with the tab, not in the app's first load (ui-perf budget, #1595).
-const MapPanel = lazy(() => import('./dev/MapTab').then((m) => ({ default: m.MapPanel })));
+// The Map tab needs Dev mode: the idle warm-up skips it once the open space is known to have Dev mode off (unknown still
+// warms it), and the tab itself warms it on hover or focus.
+const MapPanel = lazyPreload('devMap', () => import('./dev/MapTab').then((m) => ({ default: m.MapPanel })), {
+  idle: () => devStore.get(devStore.current())?.on !== false,
+});
 
 /** Fix it "Send to…" (#609): the card's recipients. Module-level, so each card fetches once. */
 const RECIPIENTS = (cardId: string): Promise<DevRecipients> =>
@@ -659,7 +664,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
               return (
                 <button
                   key={t.key}
-                  ref={(el) => (tabRefs.current[i] = el)}
+                  ref={(el) => { tabRefs.current[i] = el; }}
                   type="button"
                   role="tab"
                   id={`${tabsId}-${t.key}`}
@@ -669,6 +674,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                   onKeyDown={(e) => onTabKey(e, i)}
                   onClick={() => setTab(t.key)}
                   data-dev-tab={t.key}
+                  data-preload={t.key === 'map' ? 'devMap' : undefined}
                   className={`kw-dv-tab ${focusRing}`}
                 >
                   {t.label}

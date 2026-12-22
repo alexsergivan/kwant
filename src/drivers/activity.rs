@@ -22,6 +22,11 @@ pub const MAX_THINKING_CHARS: usize = 16_000;
 pub const MAX_TITLE: usize = 160;
 /// Longest step detail (characters).
 pub const MAX_DETAIL: usize = 500;
+/// Where a driver puts a finished task tool call's answer on its `ToolCallCompleted` result:
+/// `{"data": <claude's tool_use_result>, "text": <the result's text>}`. Read for the plan
+/// ([`super::plan::TaskBoard`]) and never broadcast ([`ActivityLog::redact_event`]).
+pub const TASK_RESULT_KEY: &str = "task_result";
+
 /// Longest reason a failed tool's live `ToolCallCompleted` event carries, cut after masking
 /// (29k). The drivers (Claude's, grok's, Codex's) send the whole reason.
 pub const LIVE_ERROR_MAX: usize = 600;
@@ -105,6 +110,17 @@ pub struct ActivityLog {
     /// The arguments of each open tool step (index in `steps`), as the engine sent them, so a
     /// refusal noted without the engine's id finds its own call (28q).
     open_args: HashMap<usize, Value>,
+    /// Work transparency slice 1: the engine's own plan ([`super::plan`]), from the turn's own
+    /// plan tool calls (never a delegated or sub-agent's, which come `Scoped`).
+    plan: super::plan::Plan,
+    /// The plan's scope: `("thread", id)`, else `("chat", id)`.
+    plan_scope: Option<(&'static str, String)>,
+    /// The plan changed since [`ActivityLog::take_plan_change`] last looked.
+    plan_changed: bool,
+    /// Claude's task tools: the turn's tasks by Claude's id ([`super::plan::TaskBoard`]).
+    tasks: super::plan::TaskBoard,
+    /// The turn's own open task tool calls, by call id: their tool name and arguments.
+    task_calls: HashMap<String, (String, Value)>,
 }
 
 /// A call kwnt refused on its own (28k), and which call that was (28q).
@@ -196,6 +212,7 @@ impl ActivityLog {
     /// and is kept on the step when it ends.
     pub fn observe(&mut self, event: &RuntimeEvent) -> Vec<Step> {
         let mut changed = Vec::new();
+        let own_call = !matches!(event, RuntimeEvent::Scoped { .. });
         match event.unscoped() {
             RuntimeEvent::ThinkingDelta(text) => {
                 if text.trim().is_empty() && self.thinking.is_none() {
@@ -233,9 +250,18 @@ impl ActivityLog {
                     self.open_args.insert(i, args.clone());
                     changed.push(self.steps[i].clone());
                 }
+                if own_call {
+                    self.see_plan(name, args);
+                    if super::plan::is_task_tool(name) {
+                        self.task_calls.insert(id.clone(), (name.clone(), args.clone()));
+                    }
+                }
             }
             RuntimeEvent::ToolCallCompleted { id, result } => {
                 changed.extend(self.close_thinking());
+                if let Some((name, args)) = self.task_calls.remove(id).filter(|_| own_call) {
+                    self.see_task(&name, &args, result);
+                }
                 if let Some(i) = self.tools.remove(id) {
                     let args = self.open_args.remove(&i);
                     let (status, why) = step_end(result);
@@ -515,6 +541,10 @@ impl ActivityLog {
                 if let Some(Value::String(text)) = result.get_mut("content") {
                     *text = crate::mcp::truncate_text(text, crate::mcp::RECORD_RESULT_MAX_CHARS);
                 }
+                // a task tool's answer is for the plan only: its titles go out masked there
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove(TASK_RESULT_KEY);
+                }
                 RuntimeEvent::ToolCallCompleted { id: id.clone(), result }
             }
             RuntimeEvent::Scoped { tag, event } => {
@@ -608,13 +638,76 @@ impl ActivityLog {
             .collect()
     }
 
-    /// What is saved on the reply as `meta.activity`.
+    /// What is saved on the reply as `meta.activity`: the steps, and the plan when the bot's own
+    /// plan tool sent one this turn (`plan`, contract v1; missing means no plan).
     pub fn to_json(&self) -> Value {
         let mut v = json!({ "steps": self.steps.iter().map(Step::to_json).collect::<Vec<_>>() });
         if self.dropped > 0 {
             v["dropped"] = json!(self.dropped);
         }
+        if let Some(plan) = self.plan_json() {
+            v["plan"] = plan;
+        }
         v
+    }
+
+    /// A plan tool call's list, masked like a step title and with home folders hidden.
+    fn see_plan(&mut self, name: &str, args: &Value) {
+        let Some(list) = super::plan::parse(name, args) else { return };
+        let secrets = &self.secrets;
+        let clean = |text: &str| hide_home_paths(&redact(text, secrets));
+        if self.plan.apply(list, clean, &now()) {
+            self.plan_changed = true;
+        }
+    }
+
+    /// A finished task tool call: the driver put Claude's `tool_use_result` and the result's text
+    /// under [`TASK_RESULT_KEY`]. A failed call changes nothing.
+    fn see_task(&mut self, name: &str, args: &Value, result: &Value) {
+        if result["status"] != "ok" {
+            return;
+        }
+        let task = &result[TASK_RESULT_KEY];
+        let Some(change) = self.tasks.finish(name, args, &task["data"], task["text"].as_str().unwrap_or_default()) else {
+            return;
+        };
+        let secrets = &self.secrets;
+        let clean = |text: &str| hide_home_paths(&redact(text, secrets));
+        if self.plan.apply_tasks(change, clean, &now()) {
+            self.plan_changed = true;
+        }
+    }
+
+    /// Where the plan's ids hold: the turn's thread, else its chat.
+    pub fn set_plan_scope(&mut self, kind: &'static str, id: String) {
+        self.plan_scope = Some((kind, id));
+    }
+
+    pub fn plan_scope(&self) -> Option<(&'static str, String)> {
+        self.plan_scope.clone()
+    }
+
+    /// The scope's plan items from earlier turns, so their ids and ticks hold this turn.
+    pub fn seed_plan(&mut self, items: Vec<super::plan::PlanItem>) {
+        self.plan.seed(items);
+    }
+
+    pub fn plan(&self) -> &super::plan::Plan {
+        &self.plan
+    }
+
+    /// The plan as it goes out (contract v1), once the bot's own plan tool sent a list this turn.
+    pub fn plan_json(&self) -> Option<Value> {
+        let (kind, id) = self.plan_scope.as_ref().map_or(("chat", ""), |(k, id)| (*k, id.as_str()));
+        self.plan.to_json(kind, id)
+    }
+
+    /// The plan, when it changed since the last call: what goes out next to the step.
+    pub fn take_plan_change(&mut self) -> Option<Value> {
+        if !std::mem::take(&mut self.plan_changed) {
+            return None;
+        }
+        self.plan_json()
     }
 }
 
@@ -1243,7 +1336,7 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
     // `mcp__server__tool`: kwnt's own tools read as built-ins (never "(kwnt_tools)", #1810), others
     // name their server
     let (server, tool) = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some(("kwnt" | "kwant" | crate::mcp::SELF_SERVER_NAME, t)) => (None, t),
+        Some((s, t)) if crate::mcp::is_own_server(s) => (None, t),
         Some((s, t)) => (Some(s), t),
         None => (None, name),
     };
@@ -1275,7 +1368,8 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
         "browser_act" | "browser_click" | "browser_type" => ("Using the browser".into(), None),
         "ask_user" => ("Asking you a question".into(), None),
         "request_human_step" => ("Asking you to do a step in the browser".into(), arg(args, &["reason"]).map(str::to_string)),
-        "todowrite" | "todo_list" | "update_plan" => ("Updating the plan".into(), None),
+        "todowrite" | "todo_list" | "update_plan" | "taskcreate" | "taskupdate" => ("Updating the plan".into(), None),
+        "tasklist" | "taskget" => ("Checking the plan".into(), None),
         _ => {
             let shown = match server {
                 Some(s) => format!("Using {tool} ({s})"),

@@ -28,6 +28,7 @@ import {
 import { NotifyEvent, TOAST_KINDS, browserNotifyEnabled, notificationPermission, shouldShowOsNotification } from './continuity';
 import { cardFromQuery, goalFromQuery, goalOfNotification, isNotificationOpen, placeOfQuery, resyncPushOnLoad, showDeviceNotification, spaceTargetOfNotification, targetFromQuery } from './push';
 import { openGoalOnBoard } from './goals';
+import { keepStreamOpen } from './connection';
 import { requestSpendStopFocus } from './spendStop';
 
 const INBOX_NEW: SpaceView = { kind: 'inbox', tab: 'new' };
@@ -214,8 +215,7 @@ export const App: React.FC = () => {
   const activeCount = spaces?.length ?? 0;
   useEffect(() => {
     if (activeCount < 2) return;
-    const sse = new EventSource(eventsUrl(null));
-    sse.onmessage = (e) => {
+    const onMessage = (e: MessageEvent) => {
       if (typeof e.data !== 'string' || !e.data.includes('otify')) return;
       try {
         const event = JSON.parse(e.data);
@@ -236,7 +236,18 @@ export const App: React.FC = () => {
         // not an event we know
       }
     };
-    return () => sse.close();
+    // N8: reopened after a proxy's 502 like the open space's stream (App.tsx), so other spaces' alerts keep coming
+    // without a reload. The sign-in check stays with App.tsx's stream, which already sends a signed-out browser away.
+    const kept = keepStreamOpen({
+      open: () => {
+        const sse = new EventSource(eventsUrl(null));
+        sse.onmessage = onMessage;
+        return sse;
+      },
+      onOpen: () => undefined,
+      onError: () => undefined,
+    });
+    return () => kept.dispose();
   }, [activeCount, goToNotified, reload]);
 
   // A tap on a notification from another space (sw.js posts it): switch there. The open space's

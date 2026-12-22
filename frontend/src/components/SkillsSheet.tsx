@@ -89,7 +89,9 @@ export const SkillsSheet: React.FC<SkillsSheetProps> = ({ open, kwantId, botName
   const [query, setQuery] = useState('');
   const [cat, setCat] = useState<SkillCategory>('all');
   const [favs, setFavs] = useState<Set<string>>(() => readFavs());
-  useEscapeLayer(rootRef, open, onClose, { modal: phone });
+  // A dialog on desktop too (skills-popover-escape-focus): focus moves in, Tab stays inside, and Escape gives focus
+  // back to the Skills chip, like BigModelPicker. aria-modal stays phone only (the desktop popover leaves the chat readable).
+  useEscapeLayer(rootRef, open, onClose, { modal: true });
 
   const load = useCallback(() => {
     setError(null);

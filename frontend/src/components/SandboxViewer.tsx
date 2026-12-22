@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Loader2, RefreshCw, Share2, MousePointerClick } from 'lucide-react';
 import { ComputerModeChip, ComputerModeError, LocalBrowserNote, OpenWindowButton, useComputerMode } from './ComputerModeSwitch';
 import { showsLocalWindow } from '../computerMode';
+import { keepStreamOpen } from '../connection';
 
 // Must match the sandbox Chromium --window-size (docker/entrypoint.sh)
 const VIEWPORT_W = 1280;
@@ -125,8 +126,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
 
   // Live updates when the bot (or the in-app pane) drives the same browser
   useEffect(() => {
-    const sse = new EventSource('/api/events');
-    sse.onmessage = (e) => {
+    const onMessage = (e: MessageEvent) => {
       try {
         const event = JSON.parse(e.data);
         if (event.data?.team_id !== teamId) return;
@@ -141,7 +141,17 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
         // ignore malformed events
       }
     };
-    return () => sse.close();
+    // N8: reopened after a proxy's 502, so the live picture comes back without a reload (polling covers the gap).
+    const kept = keepStreamOpen({
+      open: () => {
+        const sse = new EventSource('/api/events');
+        sse.onmessage = onMessage;
+        return sse;
+      },
+      onOpen: () => undefined,
+      onError: () => undefined,
+    });
+    return () => kept.dispose();
   }, [teamId, applyUrl]);
 
   useEffect(() => {

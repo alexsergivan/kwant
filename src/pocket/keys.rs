@@ -105,6 +105,16 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// Back-compat vector (R3, the RustCrypto bump): a PIN hash saved before it, computed outside
+    /// kwnt (Node's crypto.argon2Sync, argon2id 19 MiB, 2 passes, 1 lane), must still match.
+    #[test]
+    fn a_pin_hash_saved_before_the_crypto_bump_still_matches() {
+        let salt = "00112233445566778899aabbccddeeff";
+        let saved = "5c82b60e83b449b52e727666850da94261235bded81bd53bac15e7431503b13d";
+        assert_eq!(hash_secret("1234", salt), saved);
+        assert!(secret_matches("1234", salt, saved));
+    }
+
     #[test]
     fn keys_codes_and_hashes() {
         let k = new_key();

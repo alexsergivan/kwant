@@ -203,7 +203,7 @@ Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
 - `GET /api/health` → always `200` with `{"status": "ok", "app": "kwnt", "version", "laya_url", "laya", "scheduler"}`. It only says kwnt answers; `scheduler.stale` is reported, never acted on.
 - `GET /api/ready` → `200` only when this kwant really works, else `503` with the same body (kwant Cloud O2). Public like `/api/health`, `Cache-Control: no-store`. Use it for a health check that should restart or roll back a kwant that answers but doesn't work. Give that check a start period: it is `503` until the scheduler's first pass ends. A restart doesn't fix a failed `vault` or `version`:
   - `db`: the database takes a write (one upsert of the single `ready_heartbeat` row);
-  - `scheduler`: the background loop (routines, follow-ups, missions…) is running and finished a pass in the last 90 s. It wakes at least every 30 s, so 90 s is two missed wake-ups plus a slow pass. Not ready before its first pass ends either;
+  - `scheduler`: the background loop (routines, follow-ups, missions…) is running and finished a pass in the last 90 s. It wakes at least every 30 s, so 90 s is two missed wake-ups plus a slow pass. Not ready before its first pass ends either. A kwant started with `KWNT_SCHEDULER=off` never runs that loop on purpose, so there it passes as `{ "ok": true, "off": true }`;
   - `version`: equals `KWNT_EXPECT_VERSION` when that is set and not empty; unset, it passes and reports the version;
   - `vault`: the built-in password store opens with its key (`kwnt-vault.key` decrypts at least one saved-password file, when there are any). A locked Bitwarden vault is not a failure.
 

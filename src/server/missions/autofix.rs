@@ -138,7 +138,10 @@ fn is_auth(t: &str) -> bool {
 }
 
 fn is_quota(t: &str) -> bool {
-    QUOTA.iter().any(|p| t.contains(p)) || has_code(t, "402")
+    QUOTA.iter().any(|p| t.contains(p))
+        || crate::profiles::classify::hit_your_limit(t)
+        || crate::profiles::classify::has_cli_limit_line(t)
+        || has_code(t, "402")
 }
 
 fn is_transient(t: &str) -> bool {
@@ -778,6 +781,10 @@ async fn retry_routine(state: &AppState, a: &Attempt, failed: &Task) {
         return;
     };
     let routine_id = routine.id.clone();
+    if crate::server::channel_archive::read_archived(state, routine.channel_id.as_deref()).await == Some(true) {
+        let _ = state.db.move_attempt(a, "running", "failed", Some("the routine's channel is archived")).await;
+        return;
+    }
     let Some(run) = crate::server::scheduler::start_run(state, routine, crate::server::scheduler::RETRY).await else {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine run couldn't start")).await;
         return;
@@ -1357,6 +1364,17 @@ mod tests {
             "You've hit your limit · resets 5pm".to_string(),
             "You've hit your usage limit. Upgrade to Pro or try again in 3 hours 20 minutes.".to_string(),
             "5-hour limit reached ∙ resets 3pm".to_string(),
+            // limit-5-hour-wording: any "hit your <window> limit", as a turn's text or a routine's
+            "You've hit your 5-hour limit · resets 9pm (UTC)".to_string(),
+            "Verified: \"Worked ahead: You've hit your 5-hour limit · resets 9pm (UTC)\"".to_string(),
+            "You've hit your Sonnet limit · resets Mon 3am (UTC)".to_string(),
+            // limit-other-wordings: the CLI's other usage refusals
+            "You've reached your Fable limit.".to_string(),
+            "You've hit your channel's monthly spend limit.".to_string(),
+            "You've hit your team's shared budget. /model to switch models.".to_string(),
+            "Error: request failed\nYou're out of extra usage · resets 9pm (UTC)".to_string(),
+            "Your org is out of usage · add funds to continue".to_string(),
+            "Fable 5 requires usage credits.".to_string(),
             "Your credit balance is too low to access the Anthropic API".to_string(),
             "API Error: 429 {\"type\":\"error\",\"error\":{\"message\":\"usage limit reached\"}}".to_string(),
         ];

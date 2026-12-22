@@ -1,0 +1,18 @@
+{
+  "version": "0.12.22",
+  "date": "2026-12-18",
+  "highlights": [
+    {
+      "title": "Your plan holds on every engine",
+      "text": "When a change stops before the build, bots on Codex, grok and API engines also wait for your approval before writing code.",
+      "id": "plan-lock-every-engine",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "kwant now closes database connections it hasn't used for 10 seconds.",
+    "While kwant is idle, its Pocket apps and Ollama checks each read the database on one connection, so unused connections can close.",
+    "When you act on a blocked push's card, the bot's question about that push now closes, so kwant stops reminding you."
+  ]
+}

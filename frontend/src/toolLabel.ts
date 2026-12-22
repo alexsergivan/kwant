@@ -60,6 +60,11 @@ const VERBS: Record<string, Verb> = {
   // specific-step-titles: Claude Code's and Codex's other built-ins, so no step reads "Using ToolSearch"
   toolsearch: ['finding the right tool', 'find the right tool'],
   todowrite: ['updating its to-do list', 'update its to-do list'],
+  // Claude Code 2.1's task tools: the same to-do list, one task per call (tool_words.rs)
+  taskcreate: ['updating its to-do list', 'update its to-do list'],
+  taskupdate: ['updating its to-do list', 'update its to-do list'],
+  tasklist: ['checking its to-do list', 'check its to-do list'],
+  taskget: ['checking its to-do list', 'check its to-do list'],
   update_plan: ['updating its plan', 'update its plan'],
   exitplanmode: ['sharing its plan', 'share its plan'],
   search_files: ['searching the files', 'search the files'],

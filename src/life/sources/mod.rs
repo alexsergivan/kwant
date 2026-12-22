@@ -1,0 +1,680 @@
+//! kwant Life sources (S4, spec §2, Lin review §4 and R4): what the person added in Settings ›
+//! Life, read into `life_signals`. Nothing is read that the person didn't add.
+//!
+//! - **Calendar or contacts link** (`ics`, `vcard`): fetched through [`fetch`] (https only,
+//!   `public_only`, pinned addresses, 5 MB, 20 s, ETag). The link is a secret: it goes to the
+//!   vault (owner [`VAULT_OWNER`], user name = the source id) and `config` keeps only its origin
+//!   and a hint ("…a3f9"). The first hosted source (R4).
+//! - **Mailbox, read-only** (`mailbox`): the loose-ends IMAP reader (EXAMINE, BODY.PEEK); each
+//!   mail goes through [`mail::ingest`], so only booking JSON-LD or a booking sender's mail is
+//!   read, and a newsletter never reaches a model.
+//! - **Letters** (`letters`): a letter's confirmed deadline becomes a `deadline` signal.
+//! - **Tell** ([`tell`]): the person's own words, read by the reader; facts it can quote are
+//!   confirmed, a date it can't read stays uncertain.
+//!
+//! Calendars and mailboxes sync every [`SYNC_EVERY_MINUTES`] while the space has Life on.
+
+pub mod fetch;
+pub mod mail;
+
+use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
+use crate::db::life_sources::LifeSourceRow;
+use crate::db::spaces::SpaceId;
+use crate::db::DbError;
+use crate::life::ics::Candidate;
+use crate::life::moments::{MomentKind, SignalKind};
+use crate::life::reader::{Ask, LifeReader, ReadError, ReadOutput, ReadRequest, Started};
+use crate::sandbox::credentials::{CredentialStore, StoreError};
+use crate::server::AppState;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+/// The vault owner of every Life secret (spec §5.1 "Forget my Life data").
+pub const VAULT_OWNER: &str = "kwnt-life";
+pub const SYNC_EVERY_MINUTES: i64 = 30;
+/// How often the loop looks for sources that are due.
+pub const TICK_SECS: u64 = 300;
+/// Most sources synced in one tick.
+pub const MAX_SYNCS_PER_TICK: i64 = 20;
+/// The calendar window read (spec §2.2).
+pub const WINDOW_BACK_DAYS: i64 = 1;
+pub const WINDOW_AHEAD_DAYS: i64 = 120;
+/// Most sources one space may have.
+pub const MAX_SOURCES: usize = 20;
+/// The longest Tell text.
+pub const MAX_TELL_CHARS: usize = 2_000;
+pub const MAX_LABEL_CHARS: usize = 80;
+/// A new mailbox is read this far back; later syncs from a day before the last one.
+pub const MAILBOX_LOOKBACK_DAYS: i64 = 14;
+/// Most mails read in one mailbox sync.
+pub const MAX_MAILS_PER_SYNC: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ics,
+    Vcard,
+    Mailbox,
+    Letters,
+}
+
+impl Kind {
+    /// The kinds the person adds by `POST /api/life/sources` (the Tell box's `chat` source is
+    /// made by its first use).
+    pub fn parse(s: &str) -> Option<Kind> {
+        match s {
+            "ics" => Some(Kind::Ics),
+            "vcard" => Some(Kind::Vcard),
+            "mailbox" => Some(Kind::Mailbox),
+            "letters" => Some(Kind::Letters),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Ics => "ics",
+            Kind::Vcard => "vcard",
+            Kind::Mailbox => "mailbox",
+            Kind::Letters => "letters",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceError {
+    BadKind,
+    BadConfig(String),
+    /// The link or mail server is refused (`public_only`, not https…).
+    Refused(String),
+    TooMany,
+    AlreadyAdded,
+    VaultLocked,
+    Vault,
+    NotFound,
+    Db,
+}
+
+impl SourceError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            SourceError::BadKind => "bad_kind",
+            SourceError::BadConfig(_) => "bad_config",
+            SourceError::Refused(_) => "url_refused",
+            SourceError::TooMany => "too_many_sources",
+            SourceError::AlreadyAdded => "already_added",
+            SourceError::VaultLocked => "vault_locked",
+            SourceError::Vault => "vault",
+            SourceError::NotFound => "not_found",
+            SourceError::Db => "internal",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            SourceError::BadKind => "A Life source is a calendar link, a contacts link, a mailbox or your letters.".into(),
+            SourceError::BadConfig(m) | SourceError::Refused(m) => m.clone(),
+            SourceError::TooMany => format!("A space can have at most {MAX_SOURCES} Life sources."),
+            SourceError::AlreadyAdded => "That's already one of your Life sources.".into(),
+            SourceError::VaultLocked => "The password vault is locked. Unlock it and try again.".into(),
+            SourceError::Vault => "kwant couldn't use the password vault.".into(),
+            SourceError::NotFound => "That Life source isn't there any more.".into(),
+            SourceError::Db => "Something went wrong on kwant's side. Try again.".into(),
+        }
+    }
+}
+
+impl From<DbError> for SourceError {
+    fn from(e: DbError) -> Self {
+        tracing::warn!("life sources: {e}");
+        SourceError::Db
+    }
+}
+
+fn vault_err(e: StoreError) -> SourceError {
+    match e {
+        StoreError::Locked => SourceError::VaultLocked,
+        other => {
+            tracing::warn!("life sources: vault: {other}");
+            SourceError::Vault
+        }
+    }
+}
+
+/// `POST /api/life/sources`. `url` and `password` are secrets: they go to the vault only, and
+/// this type has no `Debug` so neither can reach a log.
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewSource {
+    pub kind: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// `ics`, `vcard`: the secret link.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// `mailbox`: the IMAP settings (never the password).
+    #[serde(default)]
+    pub mailbox: Option<crate::zombie::imap::ImapConfig>,
+    #[serde(default)]
+    pub password: Option<String>,
+    /// `mailbox`: the authentication servers whose DMARC verdict counts (`mx.google.com`).
+    #[serde(default)]
+    pub trusted_servers: Vec<String>,
+}
+
+/// A mailbox source's `config`.
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub struct MailboxConfig {
+    pub imap: crate::zombie::imap::ImapConfig,
+    #[serde(default)]
+    pub trusted_servers: Vec<String>,
+}
+
+/// The servers that write a mailbox's Authentication-Results, for the providers kwant knows.
+/// Elsewhere none: every booking fact from that mailbox waits for the person.
+pub fn default_trusted(host: &str) -> Vec<String> {
+    let h = host.trim().to_ascii_lowercase();
+    if h == "imap.gmail.com" || h == "imap.googlemail.com" {
+        vec!["mx.google.com".into()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn provider_name(host: &str) -> String {
+    let h = host.to_ascii_lowercase();
+    if h.ends_with("google.com") {
+        "Google Calendar".into()
+    } else if h.ends_with("icloud.com") {
+        "iCloud Calendar".into()
+    } else if h.ends_with("outlook.office365.com") || h.ends_with("outlook.live.com") || h.ends_with("outlook.com") {
+        "Outlook Calendar".into()
+    } else {
+        h
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.trim().chars().take(max).collect()
+}
+
+/// The person's time zone (Settings), or UTC.
+pub async fn person_tz(state: &AppState) -> String {
+    state.db.get_setting(crate::server::bot_actions::TIMEZONE_SETTING).await.ok().flatten().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "UTC".into())
+}
+
+/// A date or date-time a source wrote: RFC 3339, a local `YYYY-MM-DDTHH:MM[:SS]` (read as UTC),
+/// or a bare date (midnight UTC).
+pub fn when(v: &str) -> Option<DateTime<Utc>> {
+    let v = v.trim();
+    if let Ok(d) = DateTime::parse_from_rfc3339(v) {
+        return Some(d.with_timezone(&Utc));
+    }
+    for f in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(n) = NaiveDateTime::parse_from_str(v, f) {
+            return Some(Utc.from_utc_datetime(&n));
+        }
+    }
+    let d = NaiveDate::parse_from_str(v.get(..10)?, "%Y-%m-%d").ok()?;
+    Some(Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0)?))
+}
+
+/// The Moment a signal's fields point at: its start (none: no Moment, unless it is a cancel,
+/// which finds its Moment by key), end, place and title.
+pub(crate) fn hint_of(fields: &BTreeMap<String, SignalField>, kind: SignalKind, tz: &str, observed: DateTime<Utc>, cancel: bool) -> Option<MomentHint> {
+    let starts_at = match mail::first(fields, mail::START_KEYS).and_then(|f| when(&f.value)) {
+        Some(s) => s,
+        None if cancel => observed,
+        None => return None,
+    };
+    let ends_at = mail::first(fields, mail::END_KEYS).and_then(|f| when(&f.value)).filter(|e| *e >= starts_at);
+    let subject = mail::first(fields, mail::PLACE_KEYS).map(|f| clip(&f.value, 120));
+    let title = mail::first(fields, mail::TITLE_KEYS)
+        .map(|f| clip(&f.value, 120))
+        .or_else(|| subject.clone())
+        .unwrap_or_else(|| kind.as_str().replace('_', " "));
+    Some(MomentHint { title, starts_at, ends_at, tz: tz.to_string(), subject, kind: None })
+}
+
+fn field(value: impl Into<String>, quote: impl Into<String>, uncertain: bool) -> SignalField {
+    SignalField { value: value.into(), quote: quote.into(), uncertain }
+}
+
+// ---- The vault ----
+
+async fn save_secret(state: &AppState, id: &str, origin: &str, secret: &Zeroizing<String>) -> Result<(), SourceError> {
+    let store: &dyn CredentialStore = state.credentials.as_ref();
+    store.save(VAULT_OWNER, origin, id, secret.as_str()).await.map_err(vault_err)?;
+    Ok(())
+}
+
+/// The source's link or password, if the vault still has it.
+pub async fn secret_of(state: &AppState, source_id: &str) -> Result<Option<Zeroizing<String>>, SourceError> {
+    let store: &dyn CredentialStore = state.credentials.as_ref();
+    let Some(meta) = store.list(VAULT_OWNER).await.map_err(vault_err)?.into_iter().find(|m| m.username == source_id) else {
+        return Ok(None);
+    };
+    Ok(store.get(VAULT_OWNER, &meta.id).await.map_err(vault_err)?.map(|c| Zeroizing::new(c.password.clone())))
+}
+
+/// Deletes the source's secret. A locked vault deletes nothing.
+pub async fn forget_secret(state: &AppState, source_id: &str) -> Result<(), SourceError> {
+    let store: &dyn CredentialStore = state.credentials.as_ref();
+    for m in store.list(VAULT_OWNER).await.map_err(vault_err)?.into_iter().filter(|m| m.username == source_id) {
+        store.delete(VAULT_OWNER, &m.id).await.map_err(vault_err)?;
+    }
+    Ok(())
+}
+
+// ---- Add, list, delete ----
+
+/// Adds a source the person chose. A link is checked with `public_only` before anything is
+/// saved; the secret goes to the vault first, and is taken back if the row can't be written.
+pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<LifeSourceRow, SourceError> {
+    let kind = Kind::parse(req.kind.trim()).ok_or(SourceError::BadKind)?;
+    let existing = state.db.life_sources(space.as_str()).await?;
+    if existing.len() >= MAX_SOURCES {
+        return Err(SourceError::TooMany);
+    }
+    let id = format!("lsrc_{}", uuid::Uuid::new_v4().simple());
+    let label_or = |default: String| req.label.as_deref().map(|l| clip(l, MAX_LABEL_CHARS)).filter(|l| !l.is_empty() && !l.chars().any(char::is_control)).unwrap_or(default);
+    let (label, config, secret) = match kind {
+        Kind::Ics | Kind::Vcard => {
+            let (url, _, _) = fetch::check(req.url.as_deref().unwrap_or("")).await.map_err(SourceError::Refused)?;
+            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+            let origin = url.origin().ascii_serialization();
+            let hint = fetch::hint(url.as_str());
+            if existing.iter().any(|r| r.kind == kind.as_str() && r.config.contains(&format!("\"hint\":\"{hint}\"")) && r.config.contains(&format!("\"origin\":\"{origin}\""))) {
+                return Err(SourceError::AlreadyAdded);
+            }
+            let name = if kind == Kind::Vcard { format!("{host} contacts") } else { provider_name(&host) };
+            (label_or(format!("{name} · {hint}")), json!({"origin": origin, "host": host, "hint": hint}), Some((origin, Zeroizing::new(url.to_string()))))
+        }
+        Kind::Mailbox => {
+            let imap = req.mailbox.clone().ok_or_else(|| SourceError::BadConfig("The mailbox settings are missing.".into()))?;
+            imap.validate().map_err(SourceError::BadConfig)?;
+            if state.config.hosted {
+                if imap.accept_invalid_certs {
+                    return Err(SourceError::Refused("kwant Cloud only connects to a mail server with a valid certificate.".into()));
+                }
+                // On kwant Cloud a mail server is never this box or its network
+                let probe = format!("https://{}:{}/", imap.host.trim(), imap.port);
+                tokio::task::spawn_blocking(move || crate::mcp::fetch_risk::public_only(&probe))
+                    .await
+                    .map_err(|_| SourceError::Refused("kwant couldn't check this mail server.".into()))?
+                    .map_err(|why| SourceError::Refused(format!("kwant won't connect to this mail server: {why}.")))?;
+            }
+            let password = req.password.clone().filter(|p| !p.is_empty()).ok_or_else(|| SourceError::BadConfig("The mailbox password is missing.".into()))?;
+            let mut trusted: Vec<String> = req
+                .trusted_servers
+                .iter()
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty() && t.len() <= 100 && t.chars().all(|c| c.is_ascii_alphanumeric() || ".-*".contains(c)))
+                .take(5)
+                .collect();
+            if trusted.is_empty() {
+                trusted = default_trusted(&imap.host);
+            }
+            let origin = imap.vault_origin();
+            let label = label_or(format!("{} · mail", clip(&imap.username, 60)));
+            let config = serde_json::to_value(MailboxConfig { imap, trusted_servers: trusted }).map_err(|_| SourceError::Db)?;
+            (label, config, Some((origin, Zeroizing::new(password))))
+        }
+        Kind::Letters => {
+            if existing.iter().any(|r| r.kind == "letters") {
+                return Err(SourceError::AlreadyAdded);
+            }
+            (label_or("Your letters".into()), json!({}), None)
+        }
+    };
+    if let Some((origin, secret)) = &secret {
+        save_secret(state, &id, origin, secret).await?;
+    }
+    let row = LifeSourceRow {
+        id: id.clone(),
+        space_id: space.as_str().to_string(),
+        kind: kind.as_str().into(),
+        label,
+        config: config.to_string(),
+        enabled: true,
+        etag: None,
+        last_sync_at: None,
+        last_status: None,
+        last_error: None,
+        created_at: crate::clock::now(),
+    };
+    if let Err(e) = state.db.life_source_add(&row).await {
+        if secret.is_some() {
+            let _ = forget_secret(state, &id).await;
+        }
+        return Err(e.into());
+    }
+    Ok(row)
+}
+
+/// Deletes a source: its secret first (a locked vault deletes nothing), then the row.
+pub async fn delete(state: &AppState, space: &SpaceId, id: &str) -> Result<(), SourceError> {
+    state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
+    forget_secret(state, id).await?;
+    state.db.life_source_delete(space.as_str(), id).await?;
+    Ok(())
+}
+
+// ---- Calendar and contacts ----
+
+/// One calendar event as a signal, when `ics::classify` says it is for Life.
+pub fn ics_signal(e: &crate::life::ics::Event, source_id: &str, observed: DateTime<Utc>) -> Option<NewSignal> {
+    let candidate = crate::life::ics::classify(e)?;
+    let quote = e.summary_line.clone().or_else(|| e.location_line.clone()).filter(|q| !q.trim().is_empty())?;
+    let mut fields = BTreeMap::new();
+    if let (Some(s), Some(q)) = (&e.summary, &e.summary_line) {
+        fields.insert("title".to_string(), field(clip(s, 500), q.clone(), false));
+    }
+    if let (Some(l), Some(q)) = (&e.location, &e.location_line) {
+        fields.insert("place".to_string(), field(clip(l, 500), q.clone(), false));
+    }
+    let start = match (e.all_day, e.date) {
+        (true, Some(d)) => d.format("%Y-%m-%d").to_string(),
+        _ => e.start.to_rfc3339(),
+    };
+    fields.insert("start".to_string(), field(start, quote.clone(), e.tz_uncertain));
+    if let Some(end) = e.end.filter(|_| !e.all_day) {
+        fields.insert("end".to_string(), field(end.to_rfc3339(), quote.clone(), e.tz_uncertain));
+    }
+    if e.cancelled {
+        fields.insert("status".to_string(), field("cancelled", format!("STATUS:{}", e.status.as_deref().unwrap_or("CANCELLED")), false));
+    }
+    let (kind, moment_kind, subject) = match candidate {
+        Candidate::Birthday { name } => (SignalKind::Birthday, None, Some(name)),
+        Candidate::Appointment => (SignalKind::Appointment, None, e.location.clone().or_else(|| e.summary.clone())),
+        Candidate::Trip => (SignalKind::Event, Some(MomentKind::Trip), e.location.clone().or_else(|| e.summary.clone())),
+    };
+    let title = e.summary.as_deref().map(|s| clip(s, 120)).or_else(|| subject.clone()).unwrap_or_else(|| "Calendar event".into());
+    Some(NewSignal {
+        source_id: source_id.into(),
+        source_ref: e.source_ref.clone(),
+        kind,
+        strong_key: Some(e.source_ref.clone()),
+        fields,
+        source_label: "your calendar".into(),
+        parsed_by: "ics".into(),
+        observed_at: observed,
+        moment: MomentHint { title, starts_at: e.start, ends_at: e.end, tz: e.tz.clone(), subject: subject.map(|s| clip(&s, 120)), kind: moment_kind },
+    })
+}
+
+/// The birthdays in a contacts file that fall inside the window, as signals.
+pub fn vcard_signals(text: &str, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Vec<NewSignal> {
+    let mut out = Vec::new();
+    for c in crate::life::vcard::parse(text).cards {
+        let (Some(name), Some(bday), Some(line)) = (c.name.as_deref().map(|n| clip(n, 120)).filter(|n| !n.is_empty()), c.bday, c.bday_line.clone()) else { continue };
+        let Some(next) = bday.next_on_or_after(today) else { continue };
+        if (next - today).num_days() > WINDOW_AHEAD_DAYS {
+            continue;
+        }
+        let Some(starts_at) = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n)) else { continue };
+        let key = c.uid.clone().unwrap_or_else(|| format!("name:{}", crate::life::moments::normalize(&name)));
+        let key = format!("{key}#{}", next.year());
+        let mut fields = BTreeMap::new();
+        fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
+        fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), line, false));
+        out.push(NewSignal {
+            source_id: source_id.into(),
+            source_ref: key.clone(),
+            kind: SignalKind::Birthday,
+            strong_key: Some(key),
+            fields,
+            source_label: "your contacts".into(),
+            parsed_by: "vcard".into(),
+            observed_at: observed,
+            moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
+        });
+    }
+    out
+}
+
+/// Reads a fetched calendar or contacts file into signals. How many it stored.
+pub async fn ingest_feed(state: &AppState, space: &SpaceId, row: &LifeSourceRow, text: &str) -> Result<usize, DbError> {
+    let now = crate::clock::now();
+    let tz = person_tz(state).await;
+    let signals = if row.kind == "vcard" {
+        vcard_signals(text, &row.id, now.date_naive(), &tz, now)
+    } else {
+        let feed = crate::life::ics::parse(text, now - Duration::days(WINDOW_BACK_DAYS), now + Duration::days(WINDOW_AHEAD_DAYS), &tz);
+        feed.events.iter().filter_map(|e| ics_signal(e, &row.id, now)).collect()
+    };
+    let n = signals.len();
+    for s in signals {
+        state.db.life_ingest_signal(space, s).await?;
+    }
+    Ok(n)
+}
+
+// ---- Letters ----
+
+/// Each open letter's confirmed deadline as a `deadline` signal (Coming up only in L1).
+pub async fn ingest_letters(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<usize, DbError> {
+    let now = crate::clock::now();
+    let tz = person_tz(state).await;
+    let mut n = 0;
+    for (case_id, title, fields_json) in state.db.life_letter_cases(space.as_str()).await? {
+        let Ok(fields) = serde_json::from_str::<crate::documents::Fields>(&fields_json) else { continue };
+        let (Some(date), Some(d)) = (fields.confirmed_deadline(), fields.deadline.as_ref()) else { continue };
+        let Some(starts_at) = date.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n)) else { continue };
+        let quote = if d.quote.trim().is_empty() { "you set this deadline".to_string() } else { d.quote.clone() };
+        let title = clip(&title, 120);
+        let mut f = BTreeMap::new();
+        f.insert("deadline".to_string(), field(date.format("%Y-%m-%d").to_string(), quote, false));
+        f.insert("title".to_string(), field(title.clone(), title.clone(), false));
+        let signal = NewSignal {
+            source_id: row.id.clone(),
+            source_ref: case_id.clone(),
+            kind: SignalKind::Deadline,
+            strong_key: Some(case_id),
+            fields: f,
+            source_label: "your letter".into(),
+            parsed_by: "letter".into(),
+            observed_at: now,
+            moment: MomentHint { title, starts_at, ends_at: None, tz: tz.clone(), subject: None, kind: None },
+        };
+        state.db.life_ingest_signal(space, signal).await?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+// ---- Tell ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TellError {
+    Empty,
+    TooLong,
+    Read(ReadError),
+    Db,
+}
+
+impl From<DbError> for TellError {
+    fn from(e: DbError) -> Self {
+        tracing::warn!("life tell: {e}");
+        TellError::Db
+    }
+}
+
+/// "Tell kwant what's coming" (spec §2.6): the person's words are the source and the quote.
+/// What the reader can quote is confirmed; a date it couldn't read stays uncertain.
+pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn LifeReader) -> Result<Vec<Ingested>, TellError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(TellError::Empty);
+    }
+    if text.chars().count() > MAX_TELL_CHARS {
+        return Err(TellError::TooLong);
+    }
+    let source = match state.db.life_source_of_kind(space.as_str(), "chat").await? {
+        Some(s) => s,
+        None => {
+            let row = LifeSourceRow {
+                id: format!("lsrc_{}", uuid::Uuid::new_v4().simple()),
+                space_id: space.as_str().to_string(),
+                kind: "chat".into(),
+                label: "What you told kwant".into(),
+                config: "{}".into(),
+                enabled: true,
+                etag: None,
+                last_sync_at: None,
+                last_status: None,
+                last_error: None,
+                created_at: crate::clock::now(),
+            };
+            state.db.life_source_add(&row).await?;
+            row
+        }
+    };
+    let req = ReadRequest { space_id: space.as_str().to_string(), started: Started::Person, ask: Ask::Signals, text: text.to_string(), facts: BTreeMap::new() };
+    let proposals = match reader.read(&req).await {
+        Ok(ReadOutput::Signals(p)) => p,
+        Ok(ReadOutput::Items(_)) => Vec::new(),
+        Err(e) => return Err(TellError::Read(e)),
+    };
+    let digest = {
+        use sha2::Digest;
+        sha2::Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let now = crate::clock::now();
+    let tz = person_tz(state).await;
+    let mut out = Vec::new();
+    for (i, p) in proposals.into_iter().enumerate() {
+        let cancel = p.kind == SignalKind::Cancel;
+        let Some(moment) = hint_of(&p.fields, p.kind, &tz, now, cancel) else { continue };
+        let strong_key = mail::first(&p.fields, &["booking_ref"]).map(|f| f.value.clone());
+        let signal = NewSignal {
+            source_id: source.id.clone(),
+            source_ref: format!("tell:{digest}#{i}"),
+            kind: p.kind,
+            strong_key,
+            fields: p.fields,
+            source_label: "you told kwant".into(),
+            parsed_by: "person".into(),
+            observed_at: now,
+            moment,
+        };
+        let ingested = state.db.life_ingest_signal(space, signal).await?;
+        state.db.life_confirm_person_facts(space.as_str(), &ingested.signal_id).await?;
+        out.push(ingested);
+    }
+    Ok(out)
+}
+
+// ---- Sync ----
+
+/// What one sync did, for the source's status line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Synced {
+    pub status: &'static str,
+    pub signals: usize,
+    pub error: Option<String>,
+}
+
+async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<(usize, Option<ReadError>), String> {
+    let cfg: MailboxConfig = serde_json::from_str(&row.config).map_err(|_| "The mailbox settings are unreadable. Add the mailbox again.".to_string())?;
+    let password = secret_of(state, &row.id)
+        .await
+        .map_err(|e| e.message())?
+        .ok_or_else(|| "The mailbox password is gone from the password vault. Add the mailbox again.".to_string())?;
+    let now = crate::clock::now();
+    let since = row.last_sync_at.map(|t| t - Duration::days(1)).unwrap_or_else(|| now - Duration::days(MAILBOX_LOOKBACK_DAYS));
+    let mails = crate::zombie::imap::ImapSource::new(&row.id, cfg.imap.clone(), password, &[]).read_all(since).await?;
+    let reader = crate::life::reader::server_reader(state);
+    let (mut n, mut waiting) = (0, None);
+    for m in mails.iter().filter(|m| !m.in_sent).take(MAX_MAILS_PER_SYNC) {
+        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, reader.as_ref(), Started::Background)
+            .await
+            .map_err(|_| "kwant couldn't save what it found.".to_string())?;
+        n += out.ingested.len();
+        if let Some(e) = out.read_error {
+            waiting = Some(e);
+        }
+    }
+    Ok((n, waiting))
+}
+
+/// Syncs one source now and records how it went. Never logs the link or the text.
+pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
+    let space = SpaceId::new(row.space_id.clone());
+    let mut etag = row.etag.clone();
+    let result: Result<(usize, Option<ReadError>), String> = match row.kind.as_str() {
+        "ics" | "vcard" => match secret_of(state, &row.id).await {
+            Err(e) => Err(e.message()),
+            Ok(None) => Err("The link is gone from the password vault. Add it again.".into()),
+            Ok(Some(url)) => match fetch::fetch(&url, row.etag.as_deref()).await {
+                Err(e) => Err(e),
+                Ok(fetch::Fetched::NotModified) => Ok((0, None)),
+                Ok(fetch::Fetched::Body { text, etag: new_etag }) => {
+                    etag = new_etag;
+                    ingest_feed(state, &space, row, &text).await.map(|n| (n, None)).map_err(|_| "kwant couldn't save what it found.".to_string())
+                }
+            },
+        },
+        "mailbox" => sync_mailbox(state, &space, row).await,
+        "letters" => ingest_letters(state, &space, row).await.map(|n| (n, None)).map_err(|_| "kwant couldn't read your letters.".to_string()),
+        _ => Ok((0, None)),
+    };
+    let synced = match result {
+        Ok((signals, None)) => Synced { status: "ok", signals, error: None },
+        Ok((signals, Some(e))) => Synced { status: "waiting", signals, error: Some(e.line()) },
+        Err(e) => Synced { status: "error", signals: 0, error: Some(e) },
+    };
+    if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
+        tracing::warn!("life sources: couldn't record a sync: {e}");
+    }
+    synced
+}
+
+/// Syncs the sources that are due. Returns at once when no space has Life on.
+pub async fn tick(state: &AppState) {
+    let before = crate::clock::now() - Duration::minutes(SYNC_EVERY_MINUTES);
+    let due = match state.db.life_sources_due(before, MAX_SYNCS_PER_TICK).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("life sources: {e}");
+            return;
+        }
+    };
+    for row in &due {
+        sync(state, row).await;
+    }
+}
+
+pub fn spawn(state: AppState, shutdown: tokio_util::sync::CancellationToken) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)) => {}
+            }
+            tick(&state).await;
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_reads_the_forms_sources_write() {
+        assert_eq!(when("2027-01-10T09:30:00+01:00").unwrap().to_rfc3339(), "2027-01-10T08:30:00+00:00");
+        assert_eq!(when("2027-01-10T09:30").unwrap().to_rfc3339(), "2027-01-10T09:30:00+00:00");
+        assert_eq!(when("2027-01-10").unwrap().to_rfc3339(), "2027-01-10T00:00:00+00:00");
+        assert!(when("next Tuesday").is_none());
+        assert!(when("10. Jänner").is_none());
+    }
+
+    #[test]
+    fn only_gmail_has_a_trusted_server_by_default() {
+        assert_eq!(default_trusted("imap.gmail.com"), vec!["mx.google.com".to_string()]);
+        assert!(default_trusted("imap.example.org").is_empty());
+    }
+}

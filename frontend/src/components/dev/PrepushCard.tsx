@@ -32,6 +32,7 @@ import {
   STATE_WORD,
   canOverride,
   clearedParts,
+  comparedNote,
   foldLine,
   foldable,
   footer,
@@ -206,6 +207,21 @@ const withBranch = (text: string, branch: string): React.ReactNode => {
   );
 };
 
+/**
+ * prepush-card-says-how-compared: the server's note word for word; a `name` it quotes in backticks (scan::as_data_up_to)
+ * is drawn as code, like the branch elsewhere on the card, instead of showing the backticks.
+ */
+const withCode = (text: string): React.ReactNode =>
+  text.split(/`([^`\n]+)`/).map((part, i) =>
+    i % 2 ? (
+      <code key={i} className="dv-sha dv-sha-wrap">
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+
 /** The reviewer's verdict on one answer: a plain chip and its one line why. */
 const Verdict: React.FC<{ a: PrepushAnswer }> = ({ a }) => {
   const v = verdictWords(a);
@@ -286,6 +302,7 @@ const STORY_LED: Record<Story['step'], 'ok' | 'off' | 'run' | 'bad' | 'warn'> = 
   asks: 'warn',
   pushed: 'ok',
   blocked: 'bad',
+  not_pushed: 'bad',
   expired: 'off',
   replaced: 'off',
 };
@@ -321,8 +338,8 @@ const StoryLine: React.FC<{ story: Story; card: Card; bot: string; onOpenCard?: 
       <p role="status" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta">
         {/* The light stays beside the first line of text when a long line wraps on a phone (round 2). */}
         <span data-story-text className="flex min-w-0 items-start gap-2">
-          <Led s={STORY_LED[story.step]} className={`mt-[5px] shrink-0 ${story.step === 'pushed' || story.step === 'blocked' ? '' : 'dv-led-still'}`} />
-          <span data-story-now className={`min-w-0 [overflow-wrap:anywhere] ${story.step === 'pushed' ? 'font-medium text-ok' : story.step === 'blocked' ? 'text-bad' : 'text-zinc-200'}`}>
+          <Led s={STORY_LED[story.step]} className={`mt-[5px] shrink-0 ${story.step === 'pushed' || story.step === 'blocked' || story.step === 'not_pushed' ? '' : 'dv-led-still'}`} />
+          <span data-story-now className={`min-w-0 [overflow-wrap:anywhere] ${story.step === 'pushed' ? 'font-medium text-ok' : story.step === 'blocked' || story.step === 'not_pushed' ? 'text-bad' : 'text-zinc-200'}`}>
             {story.step === 'asks' ? `${bot}'s push still needs your OK.` : story.now}
           </span>
         </span>
@@ -603,6 +620,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   // while kwant re-runs it (P7) the block is calm news, and only after the hand-off (P4) is it red.
   const couldnt = !form && showsCouldntRun(card);
   const moved = !form && phase === 'P1' ? elsewhereWhy(card) : null;
+  // prepush-card-says-how-compared: the server's one sentence when it couldn't compare against the merge base
+  const compared = comparedNote(card);
   const anyway = (cls: string) =>
     onOverride && (
       <button type="button" className={cls} disabled={busy !== null} ref={opener} onClick={openForm}>
@@ -651,6 +670,11 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
               </span>
             )}
           </p>
+          {compared && (
+            <p data-prepush-compared={compared.how} className="mt-1 text-meta text-zinc-400 [overflow-wrap:anywhere]">
+              {withCode(compared.note)}
+            </p>
+          )}
         </div>
         {chip && (
           <span data-prepush-chip aria-live={couldnt || moved ? undefined : 'polite'} className={`${CHIP[chip.tone]} shrink-0 max-[420px]:order-last max-[420px]:ml-10`}>

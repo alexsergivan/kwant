@@ -28,6 +28,7 @@ pub mod recipient;
 pub mod post;
 pub mod prepush;
 pub mod connected_push;
+pub mod connected_fetch;
 pub mod repo;
 pub mod review;
 pub mod risk;

@@ -1,0 +1,26 @@
+{
+  "version": "0.12.25",
+  "date": "2026-12-19",
+  "highlights": [
+    {
+      "title": "Suggest a team keeps going",
+      "text": "When the first AI account in a space can't draft a team without its tools, Suggest a team now hands the draft to the next account instead of stopping with an error.",
+      "id": "team-draft-tries-next-account",
+      "image": null,
+      "open": null
+    },
+    {
+      "title": "Paste the whole sign-in line",
+      "text": "When you move a space to your own server, you can paste the whole line kwnt signin-link prints, not only the bare link inside it.",
+      "id": "signin-line-paste",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "In a draft goal, two check fields with similar names now each show their own name instead of the same label.",
+    "A bot running ansible-playbook with options before the playbook file now asks you first, like any other deploy.",
+    "On Windows, force-closing kwant no longer leaves an engine check such as claude --version running in the background.",
+    "A goal's timeline now shows the bot's report under a line saying a fix didn't work."
+  ]
+}

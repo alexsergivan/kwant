@@ -597,7 +597,7 @@ interface FileBlockProps {
 }
 
 /** Renders a file's lines once it scrolls near the viewport (no virtualiser). */
-function useNear(ref: React.RefObject<HTMLElement>, on: boolean): boolean {
+function useNear(ref: React.RefObject<HTMLElement | null>, on: boolean): boolean {
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
   useEffect(() => {
     if (near || !on || !ref.current || typeof IntersectionObserver === 'undefined') return;

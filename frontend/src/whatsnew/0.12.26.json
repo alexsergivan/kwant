@@ -1,0 +1,22 @@
+{
+  "version": "0.12.26",
+  "date": "2026-12-19",
+  "highlights": [
+    {
+      "title": "The watchdog spots more real keys",
+      "text": "The watchdog now flags a real key written where a placeholder usually goes when the key looks like a UUID or has /, + or = in it, as many cloud keys do.",
+      "id": "secret-shape-uuid-base64",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "In a result card's checks, the Passed, Failed, Error and Pending chips are now the same height as the other chips in results.",
+    "While a plan waits for approval, app tools that run commands or code now wait too, whatever they are called.",
+    "A bot waiting on you now looks it everywhere: its face, ring and team card match the Needs you list.",
+    "In the usage trend, a day with AI use but no reported cost no longer looks like a day without AI use.",
+    "A bot writing its own reminders for a gathering now knows it can add the price.",
+    "Asking a team to push or merge everything now just lands it, without starting a new piece of work.",
+    "In This week on the Mission board, the numbers now sit level across the row when a label wraps to two lines."
+  ]
+}

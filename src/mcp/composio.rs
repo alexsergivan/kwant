@@ -416,7 +416,9 @@ pub struct ComposioApi {
     connect_url: String,
     /// Composio's public app pages, for the keyless check.
     toolkits_url: String,
-    client: reqwest::Client,
+    /// Built on first use: a client loads the system TLS roots (~0.6 MB of heap), and a fresh
+    /// server may never call out (heap-growth-find, fresh-machine `idle_anon_mb`).
+    client: OnceLock<reqwest::Client>,
 }
 
 /// Whether `slug` looks like a Composio toolkit slug (`gmail`, `google_drive`, `x-twitter`).
@@ -508,14 +510,20 @@ impl ComposioApi {
             connect_url,
             toolkits_url,
             base_url,
-            client: reqwest::Client::builder()
+            client: OnceLock::new(),
+        }
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            reqwest::Client::builder()
                 .timeout(TIMEOUT)
                 // the key goes in a header: never follow a redirect to another host with it
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("kwnt/", env!("CARGO_PKG_VERSION")))
                 .build()
-                .unwrap_or_default(),
-        }
+                .unwrap_or_default()
+        })
     }
 
     /// [`API_URL_ENV`], else Composio's own API; [`CONNECT_URL_ENV`] for Composio Connect.
@@ -616,7 +624,7 @@ impl ComposioApi {
             return Some(false);
         }
         let url = format!("{}/{slug}", self.toolkits_url.trim_end_matches('/'));
-        let res = self.client.head(url).timeout(PAGE_CHECK_TIMEOUT).send().await.ok()?;
+        let res = self.client().head(url).timeout(PAGE_CHECK_TIMEOUT).send().await.ok()?;
         match res.status().as_u16() {
             200..=299 => Some(true),
             404 | 410 => Some(false),
@@ -714,7 +722,7 @@ impl ComposioApi {
                     q.append_pair("cursor", c);
                 }
             }
-            let body = self.send(self.client.get(url), api_key).await?;
+            let body = self.send(self.client().get(url), api_key).await?;
             for app in parse_apps(&body) {
                 if seen.insert(app.slug.clone()) {
                     apps.push(app);
@@ -738,7 +746,7 @@ impl ComposioApi {
             .append_pair("search", query)
             .append_pair("sort_by", "usage")
             .append_pair("limit", &PAGE.to_string());
-        let body = self.send(self.client.get(url), api_key).await?;
+        let body = self.send(self.client().get(url), api_key).await?;
         Ok(parse_apps(&body))
     }
 
@@ -748,7 +756,7 @@ impl ComposioApi {
     pub async fn create_session(&self, api_key: &str, user_id: &str) -> Result<Session, ComposioError> {
         let body = self
             .send(
-                self.client
+                self.client()
                     .post(self.url(&["api", "v3.1", "tool_router", "session"])?)
                     .json(&json!({"user_id": user_id, "manage_connections": {"enable": true}})),
                 api_key,
@@ -763,7 +771,7 @@ impl ComposioApi {
         if !valid_session_id(session_id) {
             return Ok(None);
         }
-        match self.send(self.client.get(self.url(&["api", "v3.1", "tool_router", "session", session_id])?), api_key).await {
+        match self.send(self.client().get(self.url(&["api", "v3.1", "tool_router", "session", session_id])?), api_key).await {
             Ok(body) => Ok(body["config"]["user_id"].as_str().or_else(|| body["user_id"].as_str()).map(str::to_string)),
             Err(ComposioError::Upstream(400 | 404, _)) => Ok(None),
             Err(e) => Err(e),
@@ -774,7 +782,7 @@ impl ComposioApi {
     pub async fn check_key(&self, api_key: &str) -> Result<(), ComposioError> {
         let mut url = self.url(&["api", "v3.1", "connected_accounts"])?;
         url.query_pairs_mut().append_pair("limit", "1");
-        self.send(self.client.get(url), api_key).await.map(|_| ())
+        self.send(self.client().get(url), api_key).await.map(|_| ())
     }
 
     /// A sign-in link for the app `slug` in an existing session.
@@ -784,7 +792,7 @@ impl ComposioApi {
         }
         let link = self
             .send(
-                self.client
+                self.client()
                     .post(self.url(&["api", "v3.1", "tool_router", "session", session_id, "link"])?)
                     .json(&json!({"toolkit": slug})),
                 api_key,
@@ -804,7 +812,7 @@ impl ComposioApi {
     ) -> Result<String, ComposioError> {
         let session = self
             .send(
-                self.client
+                self.client()
                     .post(self.url(&["api", "v3.1", "tool_router", "session"])?)
                     .json(&json!({"user_id": user_id})),
                 api_key,
@@ -828,7 +836,7 @@ impl ComposioApi {
             .append_pair("user_ids", user_id)
             .append_pair("statuses", "ACTIVE")
             .append_pair("limit", "200");
-        let body = self.send(self.client.get(url), api_key).await?;
+        let body = self.send(self.client().get(url), api_key).await?;
         Ok(active_apps(&body, user_id))
     }
 
@@ -845,7 +853,7 @@ impl ComposioApi {
             .append_pair("toolkit_slugs", slug)
             .append_pair("statuses", "ACTIVE")
             .append_pair("limit", &PAGE.to_string());
-        let body = self.send(self.client.get(url), api_key).await?;
+        let body = self.send(self.client().get(url), api_key).await?;
         Ok(has_active_account(&body, user_id, slug))
     }
 }
@@ -853,6 +861,15 @@ impl ComposioApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// heap-growth-find: the Composio client loads the TLS roots only when Composio is called.
+    #[test]
+    fn the_composio_client_is_built_on_the_first_call_only() {
+        let api = ComposioApi::new("http://127.0.0.1:9");
+        assert!(api.client.get().is_none());
+        let _ = api.client();
+        assert!(api.client.get().is_some());
+    }
 
     #[test]
     fn a_typed_name_gives_at_most_three_slugs() {

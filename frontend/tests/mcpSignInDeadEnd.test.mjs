@@ -37,7 +37,7 @@ test('copy per code and surface is Mira’s, word for word', () => {
   assert.deepEqual(ui.signInDeadEnd('no_client_registration', 'ElevenLabs', 'card'), {
     code: 'no_client_registration',
     error: `Couldn’t start the sign-in. ${NO_REG}`,
-    next: 'If ElevenLabs gives you an API key, add it under Headers in Settings › Apps & accounts › Advanced › Tool servers.',
+    next: 'If ElevenLabs gives you an API key, open it in Plugins & MCPs, then Manage tools, and add the key under Headers.',
   });
   assert.deepEqual(ui.signInDeadEnd('cimd_needs_https', 'ElevenLabs', 'servers'), { code: 'cimd_needs_https', error: HTTPS, next: LOCALHOST });
   assert.deepEqual(ui.signInDeadEnd('cimd_needs_https', 'ElevenLabs', 'card'), {
@@ -88,7 +88,7 @@ test('chat card, no_client_registration: "Try signing in again" is gone, the API
   assert.doesNotMatch(html, /<button/);
   assert.doesNotMatch(text(html), /Try signing in again|Sign in\b/);
   assert.ok(html.includes(`<p role="alert" class="text-bad break-words">Couldn’t start the sign-in. ${NO_REG.replace("'", '&#x27;')}</p>`));
-  assert.ok(html.includes('<p class="text-zinc-400 break-words">If ElevenLabs gives you an API key, add it under Headers in Settings › Apps &amp; accounts › Advanced › Tool servers.</p>'));
+  assert.ok(html.includes('<p class="text-zinc-400 break-words">If ElevenLabs gives you an API key, open it in Plugins &amp; MCPs, then Manage tools, and add the key under Headers.</p>'));
 });
 
 test('chat card, cimd_needs_https: "Try signing in again" is gone, the localhost step shows', () => {

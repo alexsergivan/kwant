@@ -272,6 +272,18 @@
   "push": false
  },
  {
+  "tool": "TaskCreate",
+  "ing": "updating its to-do list",
+  "base": "update its to-do list",
+  "push": false
+ },
+ {
+  "tool": "TaskList",
+  "ing": "checking its to-do list",
+  "base": "check its to-do list",
+  "push": false
+ },
+ {
   "tool": "Glob",
   "ing": "looking for files",
   "base": "look for files",

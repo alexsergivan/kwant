@@ -22,7 +22,7 @@ g.CSS ??= { escape: (x) => String(x).replace(/[^\w-]/g, (c) => '\\' + c) };
 const m = await loadBundled(`
   export * from './src/connectionSuggestions';
   export { ConnectionSuggestionCard } from './src/components/ConnectionSuggestionCard';
-  export { AppsAccounts } from './src/components/AppsAccounts';
+  export { PluginsPage } from './src/components/PluginsPage';
   export { createRoot } from 'react-dom/client';
   export { createElement } from 'react';
   export { flushSync } from 'react-dom';
@@ -111,23 +111,18 @@ test('1. the card’s button reads "Connect Gmail" and hands over its app and bo
   assert.deepEqual(m.connectSheetFor(gmail({ kwant_id: null })), { slug: 'gmail', name: 'Gmail', initial: { picked: [] } }, 'no bot: none ticked');
 });
 
-test('2. Apps & accounts given the card’s sheet opens Connect Gmail with that bot ticked', async () => {
+test('2. Plugins & MCPs given the card’s sheet opens Connect Gmail with that bot ticked', async () => {
   const composio = { id: 'composio', kind: 'mcp', name: 'Composio', description: 'Apps.', optional: true, added: false, connection_id: null, enabled: false, logins_stored: 'composio', warning: 'w', add: '/api/connections/composio' };
   const kwants = [{ id: 'k1', name: 'Scout', approvals_effective: 'ask' }, { id: 'k2', name: 'Ben', approvals_effective: 'ask' }];
-  mount(m.AppsAccounts, {
-    spaceName: 'Home', spaceMode: 'ask', kwants, data: { connections: [], counts: {}, vault: { status: 'ok' }, catalog: [composio] }, profiles: [], engines: [],
-    manageAccounts: () => null, advanced: () => h('p', null, 'ADVANCED'), phone: false, initialSheet: m.connectSheetFor(gmail()),
+  mount(m.PluginsPage, {
+    spaceId: 'spc_home', spaceName: 'Home', spaceMode: 'ask', kwants, data: { connections: [], counts: {}, vault: { status: 'ok' }, catalog: [composio] },
+    phone: false, connectApp: { ...m.connectSheetFor(gmail()), seq: 1 },
   });
   const sheet = await until(() => document.querySelector('[data-connect-sheet="gmail"]'), 'the Gmail sheet');
   assert.match(text(sheet), /Connect Gmail/);
   const ticked = (id) => sheet.querySelector(`[data-sheet-bot="${id}"] input`).checked;
   assert.equal(ticked('k1'), true, 'the bot that asked is ticked');
   assert.equal(ticked('k2'), false);
-
-  // Settings hands the card's sheet to Apps & accounts (and opens a fresh one on a second press).
-  const ss = src('components/SpaceSettings.tsx');
-  assert.match(ss, /initialSheet=\{p\.connectApp \? \{ slug: p\.connectApp\.slug, name: p\.connectApp\.name, initial: p\.connectApp\.initial \} : undefined\}/);
-  assert.match(ss, /key=\{`\$\{space\.id\}:\$\{p\.connectApp\?\.seq \?\? 0\}`\}/);
 });
 
 test('3. a card that said "isn’t added yet" turns Connected on focus and when Settings closes', async () => {
@@ -161,36 +156,33 @@ test('3. a card that said "isn’t added yet" turns Connected on focus and when 
   assert.doesNotMatch(text(c.host), /connects through Composio \(free\)/);
 });
 
-test('4. InboxNew and the tool notes still open Advanced; only the card opens the sheet', () => {
+test('4. InboxNew and the tool notes open Plugins & MCPs; only the card opens the sheet', () => {
   const app = src('App.tsx');
-  // 34h: it takes the row to open on (a chat line's or the Inbox's "Sign in again"), still in Advanced.
-  assert.match(app, /const openConnections = \(focusId\?: string\) => \{[\s\S]{0,300}openSpaceSettings\('apps', 'advanced'\);/);
+  // 34h: it takes the row to open on (a chat line's or the Inbox's "Sign in again").
+  assert.match(app, /const openConnections = \(focusId\?: string\) => \{[\s\S]{0,300}showPageRef\.current\('plugins'\);[\s\S]{0,200}setConnectionFocus\(/);
   assert.equal((app.match(/onOpenConnections=\{openConnections\}/g) ?? []).length, 2, 'InboxNew and the chat view tool notes');
   assert.match(app, /<ConnectionSuggestionCard[\s\S]{0,400}onOpenConnections=\{openConnectSheet\}/);
   assert.match(app, /recheck=\{settingsClosedCount\}/);
-  assert.match(app, /const openConnectSheet = \(meta: ConnectionSuggestionMeta\) => \{[\s\S]{0,200}openSpaceSettings\('apps', 'apps'\)/);
+  assert.match(app, /const openConnectSheet = \(meta: ConnectionSuggestionMeta\) => \{[\s\S]{0,200}openConnections\(\);[\s\S]{0,200}setConnectApp\(/);
 });
 
-test('5. after the sheet is closed, leaving Apps & accounts and coming back doesn’t open it again (Rigel’s QA defect 1)', async () => {
+test('5. the page tells App the sheet was shown, so leaving it and coming back doesn’t open it again (Rigel’s QA defect 1)', async () => {
   const composio = { id: 'composio', kind: 'mcp', name: 'Composio', description: 'Apps.', optional: true, added: false, connection_id: null, enabled: false, logins_stored: 'composio', warning: 'w', add: '/api/connections/composio' };
-  const props = (initialSheet) => ({
-    spaceName: 'Home', spaceMode: 'ask', kwants: [{ id: 'k1', name: 'Scout', approvals_effective: 'ask' }], data: { connections: [], counts: {}, vault: { status: 'ok' }, catalog: [composio] },
-    profiles: [], engines: [], manageAccounts: () => null, advanced: () => h('p', null, 'ADVANCED'), phone: false, initialSheet,
+  let connectApp = { ...m.connectSheetFor(gmail()), seq: 1 };
+  const props = () => ({
+    spaceId: 'spc_home', spaceName: 'Home', spaceMode: 'ask', kwants: [{ id: 'k1', name: 'Scout', approvals_effective: 'ask' }],
+    data: { connections: [], counts: {}, vault: { status: 'ok' }, catalog: [composio] }, phone: false, connectApp, onConnectAppDone: () => (connectApp = null),
   });
-  // The mechanism: Apps & accounts opens whatever sheet it is handed each time it mounts (a tab switch remounts it).
-  let a = mount(m.AppsAccounts, props(m.connectSheetFor(gmail())));
+  mount(m.PluginsPage, props());
   await until(() => document.querySelector('[data-connect-sheet="gmail"]'), 'the Gmail sheet');
+  assert.equal(connectApp, null, 'forgotten as soon as it’s open');
   for (const u of [...mounted]) u();
-  // Back on Apps & accounts after General: App has cleared connectApp, so nothing is handed over and no sheet opens.
-  a = mount(m.AppsAccounts, props(undefined));
+  mount(m.PluginsPage, props());
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(document.querySelector('[data-connect-sheet]'), null, 'no sheet by itself');
 
-  // App: every Settings tab change goes through changeSpaceSettingsTab, which clears connectApp first.
   const app = src('App.tsx');
-  assert.match(app, /const changeSpaceSettingsTab = \(tab: SpaceSettingsTab\) => \{\s*setConnectApp\(null\);\s*setSpaceSettingsTab\(tab\);/);
-  assert.match(app, /<SpaceSettings[\s\S]{0,200}onTab=\{changeSpaceSettingsTab\}/);
-  assert.doesNotMatch(app, /onTab=\{setSpaceSettingsTab\}/);
+  assert.match(app, /onConnectAppDone=\{\(\) => setConnectApp\(null\)\}/);
 });
 
 // Iris (2026-11-23), 34j connect-sheet-uses-app-name (autonomy/connect-sheet-uses-app-name/brief.md, Mira's
@@ -206,11 +198,11 @@ test('6. a suggested app that is not a built-in tile opens a sheet in the card�
   assert.deepEqual(m.connectSheetFor({ app: 'x_app', kwant_id: null }), { slug: 'x_app', initial: { picked: [] } });
 
   const composio = { id: 'composio', kind: 'mcp', name: 'Composio', description: 'Apps.', optional: true, added: false, connection_id: null, enabled: false, logins_stored: 'composio', warning: 'w', add: '/api/connections/composio' };
-  const props = (initialSheet) => ({
-    spaceName: 'Home', spaceMode: 'ask', kwants: [{ id: 'k1', name: 'Ben', approvals_effective: 'ask' }, { id: 'k2', name: 'Scout', approvals_effective: 'ask' }],
-    data: { connections: [], counts: {}, vault: { status: 'ok' }, catalog: [composio] }, profiles: [], engines: [], manageAccounts: () => null, advanced: () => h('p', null, 'ADVANCED'), phone: false, initialSheet,
+  const props = (connectApp) => ({
+    spaceId: 'spc_home', spaceName: 'Home', spaceMode: 'ask', kwants: [{ id: 'k1', name: 'Ben', approvals_effective: 'ask' }, { id: 'k2', name: 'Scout', approvals_effective: 'ask' }],
+    data: { connections: [], counts: {}, vault: { status: 'ok' }, catalog: [composio] }, phone: false, connectApp: { ...connectApp, seq: 1 },
   });
-  mount(m.AppsAccounts, props(m.connectSheetFor(gsc())));
+  mount(m.PluginsPage, props(m.connectSheetFor(gsc())));
   const sheet = await until(() => document.querySelector('[data-connect-sheet="google_search_console"]'), 'the Search Console sheet');
   const t = text(sheet);
   assert.match(t, /Connect Google Search Console/);
@@ -225,19 +217,19 @@ test('6. a suggested app that is not a built-in tile opens a sheet in the card�
   for (const u of [...mounted]) u();
 
   // An older caller with only a slug still opens the sheet (named by the slug, as before).
-  mount(m.AppsAccounts, props({ slug: 'google_search_console', initial: { picked: [] } }));
+  mount(m.PluginsPage, props({ slug: 'google_search_console', initial: { picked: [] } }));
   const old = await until(() => document.querySelector('[data-connect-sheet="google_search_console"]'), 'the slug-only sheet');
   assert.match(text(old), /Connect google_search_console/);
   for (const u of [...mounted]) u();
 
   // A built-in tile keeps its own name even if the card spelled it differently.
-  mount(m.AppsAccounts, props(m.connectSheetFor(gmail({ name: 'gmail inbox' }))));
+  mount(m.PluginsPage, props(m.connectSheetFor(gmail({ name: 'gmail inbox' }))));
   const g = await until(() => document.querySelector('[data-connect-sheet="gmail"]'), 'the Gmail sheet');
   assert.match(text(g), /Connect Gmail/);
   assert.doesNotMatch(text(g), /gmail inbox/);
 
   // App threads the name: connectApp's type carries it and is set from connectSheetFor.
   const app = src('App.tsx');
-  assert.match(app, /useState<\{ slug: string; name\?: string; initial: \{ picked: string\[\] \}; seq: number \} \| null>/);
+  assert.match(app, /useState<NonNullable<PluginsPageProps\['connectApp'\]> \| null>/);
   assert.match(app, /setConnectApp\(\{ \.\.\.connectSheetFor\(meta\), seq: Date\.now\(\) \}\)/);
 });

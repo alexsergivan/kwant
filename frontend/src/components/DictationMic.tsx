@@ -1,7 +1,7 @@
 // The dictation mic in the message box (Mira, autonomy/dictation/design.md): the hook that records and
 // turns speech into text, the mic button, the one dictation line inside the box, and the "isn't set up"
 // popover. The server does the speech work (#610); nothing goes to a bot before Send.
-import { useCallback, useEffect, useReducer, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react';
 import { AlertCircle, Check, Loader2, Mic, MicOff, RotateCcw, Square, Undo2, X } from 'lucide-react';
 import {
   ADDED_MS,
@@ -62,7 +62,7 @@ export interface DictationOptions {
   touch: boolean;
   /** The box's text now. */
   value: string;
-  textareaRef: RefObject<HTMLTextAreaElement>;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
   setValue: (v: string) => void;
   onToast?: (title: string) => void;
 }
@@ -83,8 +83,8 @@ export interface Dictation {
   why: string | null;
   popOpen: boolean;
   announce: { text: string; n: number };
-  micRef: RefObject<HTMLButtonElement>;
-  popRef: RefObject<HTMLDivElement>;
+  micRef: RefObject<HTMLButtonElement | null>;
+  popRef: RefObject<HTMLDivElement | null>;
   toggle: () => void;
   cancel: () => void;
   retry: () => void;
@@ -543,8 +543,9 @@ export function useDictation(o: DictationOptions): Dictation {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase === 'idle']);
 
-  // Leaving the chat or the space (or the box going away): stop and discard, and say so.
-  useEffect(
+  // Leaving the chat or the space (or the box going away): stop and discard, and say so. In the same commit as the
+  // switch, so words that arrive right then never land in the chat that just opened (draft-stays-in-its-chat).
+  useLayoutEffect(
     () => () => {
       setPopOpen(false);
       clearAdded();

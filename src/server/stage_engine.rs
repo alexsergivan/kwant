@@ -41,12 +41,20 @@
 //!   wears it, else the lead, which hands it on. Never while a card waits, a hand-off of the chat
 //!   is still open, a question waits, or after the person wrote, pressed Stop or stopped a hand-off.
 //!
+//! - **It runs itself (framework-runs-itself).** A step's `Done:` counts on its own line near the
+//!   top of the reply too ([`step_done_line`]). In `never` a step's block says to decide and move on
+//!   instead of asking for a yes ([`never_block`]), and a yes on the bot's own card finishes the
+//!   step. An untouched change is replaced after [`UNTOUCHED_STALE_MINUTES`]. When a step is "now"
+//!   and nothing runs for [`IDLE_MINUTES`], the watchdog ([`drive`]) gives its bot a turn, at most
+//!   [`MAX_NUDGES`] times, then marks the change Stuck; a failed turn gets one quick retry. A review
+//!   with critical or important findings sends the Build back, up to [`MAX_REVIEW_ROUNDS`] rounds.
+//!
 //! `GET /api/teams/:id/changes` ([`list`]) lists a team's changes for the person;
 //! `POST /api/teams/:id/changes/:change_id/gate` ([`gate`]) approves a waiting step or asks for changes.
 
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::framework_changes::{Change, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
+use crate::db::framework_changes::{Change, DriveState, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
 use crate::db::models::{Kwant, Message, Team};
 use crate::db::questions::{QuestionPlace, QuestionReason};
 use crate::db::waiting::NewWaitingItem;
@@ -67,6 +75,28 @@ use std::sync::OnceLock;
 pub const LIST_REFUSAL: &str = "only the person reads a team's changes";
 /// An open change nobody moved for this long is ended when the person asks for something new.
 pub const STALE_HOURS: i64 = 24;
+/// framework-runs-itself: an open change whose first step never moved is ended this much sooner
+/// when the person asks for something new (song-studio's "merge everything to main" kept one
+/// open for a day and swallowed every request after it).
+pub const UNTOUCHED_STALE_MINUTES: i64 = 60;
+/// The watchdog: a step that is "now" with nothing running for this long gets a turn.
+pub const IDLE_MINUTES: i64 = 10;
+/// A step whose last turn failed gets its one retry this soon.
+pub const RETRY_MINUTES: i64 = 1;
+/// Turns the watchdog gives one step at most; then the change shows Stuck.
+pub const MAX_NUDGES: u32 = 3;
+/// Review rounds that send the Build back at most; then the review waits for the person.
+pub const MAX_REVIEW_ROUNDS: u32 = 3;
+/// Characters of a review's findings the Build's next round gets.
+const FINDINGS_CHARS: usize = 1500;
+/// The watchdog's turn says this (with the step and the change's title).
+pub const CARRY_ON: &str = "Carry on with the";
+/// A lead's `Done:` with these words ends a change whose steps the request doesn't need.
+pub const NO_STEPS_LEFT: &str = "no steps left";
+/// The watchdog runs at most this often (seconds).
+const DRIVE_EVERY: i64 = 60;
+/// Open changes the watchdog reads at most per run.
+const DRIVE_LIMIT: i64 = 200;
 /// Hand-offs followed back to the team chat at most (a hand-off's own hand-off, …).
 const MAX_HOPS: usize = 6;
 /// Characters of the person's message a change's title keeps.
@@ -186,6 +216,50 @@ pub fn pack_rules() -> &'static [String] {
 fn missing_rules(instructions: Option<&str>) -> Vec<&'static str> {
     let have = instructions.unwrap_or("");
     pack_rules().iter().filter(|r| !have.contains(r.as_str())).map(String::as_str).collect()
+}
+
+// ── Merging the person has always allowed (steps-honour-always-merge) ──────────────────────
+
+/// The Coding pack's merge rule and kwant default's build step's last line (the pack's rule is
+/// this with "- " before it).
+pub const NEVER_MERGE: &str = "Never merge, push to the main branch, force-push, delete branches or tag a release. You merge.";
+/// What [`NEVER_MERGE`] says when the person has always allowed merging: a merge is how the change
+/// lands, so only merging and pushing to the main branch go; the rest stays theirs.
+pub const MERGE_OK: &str = "Never force-push, delete branches or tag a release. The person has said to merge without asking: \
+    once the pull request's checks pass, merge it yourself and say so.";
+/// Superpowers' Finish step 5 (packs/methods/superpowers/stages/finish.md).
+pub const FINISH_NEVER_MERGE: &str =
+    "5. Never merge, push to the main branch, force-push or delete the branch. The person decides how it's integrated: wait for them.";
+/// What Finish step 5 says when the person has always allowed merging.
+pub const FINISH_MERGE_OK: &str = "5. The person has said to merge without asking: once the full test suite passes and the pull \
+    request's checks are green (or the repo has no CI), squash-merge it yourself and say so. Never force-push or delete the branch.";
+/// Added when the team's own pinned instructions carry the pack's merge rule and the person has
+/// since always allowed merging: the step goes by the newer word.
+pub const MERGE_OK_OVER_TEAM: &str = "The person has since said to merge without asking: on this change, merge the pull request \
+    yourself once its checks pass, whatever the team's instructions say about merging. Force-pushing, deleting branches and \
+    tagging a release still need them.";
+
+/// `text` with its never-merge lines saying to merge, for a bot the person always allowed to.
+fn merge_swapped(text: &str) -> String {
+    text.replace(FINISH_NEVER_MERGE, FINISH_MERGE_OK).replace(NEVER_MERGE, MERGE_OK)
+}
+
+/// Whether the person has always allowed `bot` to merge to the main branch: a bot-wide "Always
+/// allow" on a merge's floor card (`prod_floor`, `<space>:push_main`, in the bot's or the team's
+/// space) or the same grant pressed team-wide for a team the bot is in.
+pub async fn merge_ok(state: &AppState, bot: &str, spaces: &[&str]) -> bool {
+    let kind = crate::mcp::risk_key::PROD_FLOOR;
+    let values: Vec<String> = spaces.iter().filter(|s| !s.is_empty()).map(|s| format!("{s}:push_main")).collect();
+    let bot_wide = state.db.list_bot_wide_allowed(bot).await.unwrap_or_default();
+    if bot_wide.iter().any(|g| g.kind == kind && values.contains(&g.value)) {
+        return true;
+    }
+    for v in &values {
+        if state.db.team_wide_allows(bot, kind, v).await.unwrap_or(false) {
+            return true;
+        }
+    }
+    false
 }
 
 /// kwant default's plan step 5 ends with this approval line (packs/methods/kwant/stages/plan.md).
@@ -308,6 +382,67 @@ pub fn path_line(reply: &str) -> Option<&'static str> {
     })
 }
 
+/// framework-runs-itself: the `Done:` that finishes a step: a line of its own among the reply's
+/// first three lines with words, or its last line, markdown decoration and case aside. Song-studio's
+/// Brainstorm reply had `Done: docs/…-design.md approved` as its second line and a thousand
+/// characters after it, and [`super::keep_going::done_line`] (last line only) missed it.
+/// Only the stage engine reads it this way; every other `Done:` reader keeps the last line.
+pub fn step_done_line(reply: &str) -> Option<String> {
+    if let Some(d) = super::keep_going::done_line(reply) {
+        return Some(d);
+    }
+    const DECO: [char; 7] = ['*', '_', '-', '>', '`', '#', ' '];
+    reply.lines().map(str::trim).filter(|l| !l.trim_matches(DECO).is_empty()).take(3).find_map(|line| {
+        let bare = line.trim_start_matches(DECO);
+        let rest = bare.get(..5).filter(|h| h.eq_ignore_ascii_case("done:")).map(|_| &bare[5..])?;
+        let what = rest.trim().trim_matches(['*', '_', '`', ' ']).trim();
+        (!what.is_empty()).then(|| what.to_string())
+    })
+}
+
+/// What a step block says in `never` instead of waiting for the person's yes.
+pub const NEVER_LINE: &str = "This change runs without stopping for the person: its stop choice is \"never\". Where this step says \
+    to ask the person to approve, review or say yes and to wait for it, don't: decide it yourself, say in your reply what you \
+    decided, post it and end your reply with `Done:` and what you made. Ask the person only for something that can't be \
+    undone or that the never-without-the-person rules keep for them.";
+
+/// The approval waits a step's text asks for, and what `never` says instead.
+const NEVER_SWAPS: [(&str, &str); 10] = [
+    // Superpowers' Brainstorm and Plan (the specific ones first: they end in the general one)
+    ("and ask the person to approve it. Until they say yes", "and that you settled it yourself. Until they say yes"),
+    ("and ask the person to review it. Until they say yes", "and that you settled it yourself. Until they say yes"),
+    ("Until they say yes, end with that question and no Done line.", "Don't wait for a yes: end with your `Done:` line."),
+    (" once they have.", "."),
+    ("Ask the person to approve the design and wait for their yes.", "Settle the design yourself; don't ask the person to approve it."),
+    ("Ask the person to review the plan and wait for their yes before anything is built.", "Settle the plan yourself; don't ask the person to review it first."),
+    ("Their yes sets `status: final`.", "Set `status: final` yourself once it is ready."),
+    ("Then wait for the person's yes.", "Then go on."),
+    // BMad's Stories
+    (
+        "Show the person the split and the order, with your reasons. Their yes approves the breakdown; starting the build is a separate yes.",
+        "Post the split and the order, with your reasons, and settle the breakdown yourself.",
+    ),
+    // Spec Kit's Implement, on open checklist items
+    (
+        "If any item is open, stop and ask the person whether to build anyway; wait for their yes.",
+        "If any item is open, decide yourself whether to build anyway and say why.",
+    ),
+];
+
+/// framework-runs-itself: a step's block for a change whose stop choice is `never`: the step's
+/// "wait for their yes" lines say to decide and move on, and [`NEVER_LINE`] says so for any the
+/// swaps miss. The pack's never-without-the-person rules stay as they are.
+pub fn never_block(block: &str) -> String {
+    if block.is_empty() {
+        return String::new();
+    }
+    let mut out = block.to_string();
+    for (from, to) in NEVER_SWAPS {
+        out = out.replace(from, to);
+    }
+    format!("{out}\n\n{NEVER_LINE}")
+}
+
 /// Whether no step of `c` has moved yet: the first is "now", the rest "upcoming", none waits.
 fn untouched(c: &Change) -> bool {
     c.gate.is_none() && c.steps.iter().enumerate().all(|(i, s)| s.status == if i == 0 { "now" } else { "upcoming" })
@@ -376,10 +511,23 @@ fn role_label<'a>(method: &'a Method, role_id: &str) -> &'a str {
 /// ([`super::frameworks::stage_block`]), the pack's rules the team's pinned `instructions` lack,
 /// and on the last step the request for proof. Pure, so the pack-rules test can read every step.
 /// `stops`: the change stops for the person after this step ([`stops_after`]).
-pub fn step_block(method: &Method, step_id: &str, hat_label: &str, instructions: Option<&str>, last: bool, fallback: Option<&str>, stops: bool) -> Option<String> {
+/// `merge_ok`: the person has always allowed this bot to merge ([`merge_ok`]), so the never-merge
+/// lines say to merge once the checks pass instead (steps-honour-always-merge).
+#[allow(clippy::too_many_arguments)]
+pub fn step_block(
+    method: &Method,
+    step_id: &str,
+    hat_label: &str,
+    instructions: Option<&str>,
+    last: bool,
+    fallback: Option<&str>,
+    stops: bool,
+    merge_ok: bool,
+) -> Option<String> {
     // The plan's approval line says what really happens: a stop when the change's stop choice
     // has one here (df3b), else a hand-on line, so there is no stop the person didn't choose
     let text = super::frameworks::stage_block(&method.id, step_id, hat_label)?;
+    let text = if merge_ok { merge_swapped(&text) } else { text };
     let mut block = match (stops, text.contains(WAIT_FOR_OK)) {
         (true, true) => text.replace(WAIT_FOR_OK, GATE_LINE),
         (true, false) => format!("{text}\n\n{GATE_LINE}"),
@@ -391,7 +539,11 @@ pub fn step_block(method: &Method, step_id: &str, hat_label: &str, instructions:
     let missing = missing_rules(instructions);
     if !missing.is_empty() {
         block.push_str("\n\nOn every step, never without the person:\n");
-        block.push_str(&missing.join("\n"));
+        let lines: Vec<String> = missing.iter().map(|r| if merge_ok { merge_swapped(r) } else { (*r).to_string() }).collect();
+        block.push_str(&lines.join("\n"));
+    }
+    if merge_ok && instructions.is_some_and(|i| i.contains(NEVER_MERGE)) {
+        block.push_str(&format!("\n\n{MERGE_OK_OVER_TEAM}"));
     }
     if last {
         block.push_str(
@@ -585,6 +737,113 @@ fn finish(c: &mut Change, method: &Method, now: usize) {
         hold(c, now);
     } else {
         complete(c, now);
+    }
+}
+
+// ── Review → fix → review (framework-runs-itself) ──────────────────────────────────────────
+
+/// Whether step `idx` reviews the build: after the build, worn by a reviewer or QA.
+fn review_step(method: &Method, steps: &[StepState], idx: usize) -> bool {
+    idx > build_index(method, steps) && steps.get(idx).and_then(|s| stage(method, &s.id)).is_some_and(|st| st.role_id == "reviewer" || st.role_id == "qa")
+}
+
+/// What a review's `Done:` (and reply) found that must be fixed: the counts before "critical",
+/// "important" or "high" ("0 critical, 1 important, 3 minor"; BMad's "4 findings (1 high)"),
+/// Spec Kit's "<n> tasks appended", and, with no count at all, a verdict "ready after the fixes".
+pub fn review_findings(done: &str, reply: &str) -> u32 {
+    let low = done.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let mut counted = false;
+    let mut n = 0u32;
+    for (i, w) in words.windows(2).enumerate() {
+        // "3 high-level notes" names no findings to fix
+        let level = words.get(i + 2).is_some_and(|x| *x == "level");
+        if let Ok(k) = w[0].parse::<u32>() {
+            if ["critical", "important", "high"].contains(&w[1]) && !level {
+                counted = true;
+                n = n.saturating_add(k);
+            }
+        }
+    }
+    for w in words.windows(3) {
+        if let Ok(k) = w[0].parse::<u32>() {
+            if w[1].starts_with("task") && w[2] == "appended" {
+                counted = true;
+                n = n.saturating_add(k);
+            }
+        }
+    }
+    let said = reply.to_lowercase();
+    if !counted && said.contains("ready after the fixes") && !said.contains("ready to finish") {
+        n = 1;
+    }
+    n
+}
+
+/// What a review's findings did to a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewMove {
+    /// The Build is "now" again, with the findings in its block.
+    Back,
+    /// The rounds are used up: the review waits for the person with its open findings.
+    Held,
+}
+
+/// Review step `now` ended with `found` findings to fix: the Build is "now" again and the steps
+/// from it to the review are "upcoming", until [`MAX_REVIEW_ROUNDS`]; then the review waits for
+/// the person. `None` when there is nothing to fix or no build before it.
+fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &str) -> Option<ReviewMove> {
+    if found == 0 || !review_step(method, &c.steps, now) {
+        return None;
+    }
+    let build = build_index(method, &c.steps);
+    if build >= now {
+        return None;
+    }
+    let findings: String = reply.trim().chars().take(FINDINGS_CHARS).collect();
+    c.drive.findings = Some(findings);
+    if c.drive.review_rounds >= MAX_REVIEW_ROUNDS {
+        hold(c, now);
+        return Some(ReviewMove::Held);
+    }
+    c.drive.review_rounds += 1;
+    c.steps[build].status = "now".into();
+    for s in &mut c.steps[build + 1..=now] {
+        s.status = "upcoming".into();
+    }
+    // Each of those steps gets a turn again
+    let again: Vec<String> = c.steps[build..=now].iter().map(|s| s.id.clone()).collect();
+    with_starts(&c.change_id, |s| {
+        for id in &again {
+            s.started.remove(id);
+        }
+    });
+    Some(ReviewMove::Back)
+}
+
+/// What the Build's block says on a round the review sent back.
+fn fix_note(c: &Change) -> Option<String> {
+    let findings = c.drive.findings.as_deref().filter(|_| c.drive.review_rounds > 0)?;
+    Some(format!(
+        "\n\nThe review sent this back (round {} of {MAX_REVIEW_ROUNDS}). Fix every critical and important finding below, \
+         tests first, run the full test suite, commit, and end your reply with `Done:`. Where you think the reviewer is wrong, \
+         say why instead of changing the code.\n\nThe review said:\n{findings}",
+        c.drive.review_rounds
+    ))
+}
+
+/// The steps of `c` a request doesn't need: what is still "now" or "upcoming" is skipped and the
+/// change ends (a lead's `Done: no steps left`). Its card, if any, is dismissed.
+async fn end_unneeded(state: &AppState, c: &mut Change) {
+    let card = c.gate.as_ref().and_then(|g| g.question_id.clone());
+    for s in &mut c.steps {
+        if s.status == "now" || s.status == "upcoming" {
+            s.status = "skipped".into();
+        }
+    }
+    c.gate = None;
+    if let Some(qid) = card {
+        super::questions::cancel_without_waiter(state, &qid).await;
     }
 }
 
@@ -817,6 +1076,13 @@ fn stale(c: &Change) -> bool {
     chrono::Utc::now() - c.updated_at > chrono::Duration::hours(STALE_HOURS)
 }
 
+/// framework-runs-itself: whether a person's new request replaces `c` (at `now`): it is stale, or
+/// its first step never moved for [`UNTOUCHED_STALE_MINUTES`]. The plan lock keeps [`stale`].
+fn replaceable(c: &Change, now: chrono::DateTime<chrono::Utc>) -> bool {
+    now - c.updated_at > chrono::Duration::hours(STALE_HOURS)
+        || (untouched(c) && now - c.updated_at > chrono::Duration::minutes(UNTOUCHED_STALE_MINUTES))
+}
+
 // ── Turns ───────────────────────────────────────────────────────────────────────────────────
 
 /// A turn's team and chat, when its team walks Framework steps.
@@ -875,17 +1141,207 @@ async fn team_in(state: &AppState, team_id: &str, channel_id: Option<&str>, thre
     Some(TeamTurn { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, context_id, members })
 }
 
+// ── A standing rule isn't a change (steps-honour-always-merge) ────────────────────────────
+
+/// How a standing rule opens: how to work from now on. "whenever"/"every time" are left out: they
+/// open a feature ("whenever a user signs up, add them to the list") as often as a rule.
+const RULE_OPENERS: &[&[&str]] = &[
+    &["always"],
+    &["never"],
+    &["from", "now", "on"],
+    &["from", "today", "on"],
+    &["from", "here", "on"],
+    &["don't", "ever"],
+    &["dont", "ever"],
+    &["do", "not", "ever"],
+    &["going", "forward"],
+];
+/// Words a rule may start with before its opener ("please always…", "ok so from now on…",
+/// "remember to always…", "I want you to always…"), and that alone fill a clause out ("thanks!").
+const RULE_FILLER: &[&str] = &[
+    "please", "pls", "ok", "okay", "so", "and", "also", "just", "remember", "to", "you", "we", "should", "must", "make",
+    "sure", "i", "want", "need", "team", "hey", "hi", "guys", "folks", "everyone", "all", "again", "thanks", "thank",
+    "thx", "ty", "rule", "note", "important", "reminder", "yes", "yeah", "bots",
+];
+/// Words that report a fault: "never loads" or "always fails at login" is a bug to fix, not a rule.
+const RULE_FAULTS: &[&str] = &[
+    "fail", "fails", "failed", "failing", "crash", "crashes", "crashed", "crashing", "broken", "breaks", "broke", "bug",
+    "bugs", "error", "errors", "wrong", "stuck", "hangs", "freezes", "loads", "loading", "shows", "appears", "missing",
+];
+/// The change verbs a rule about how the bots land their work may use: "always merge your code",
+/// "never push to main". Any other change verb ("make the header blue", "fix login") is a request.
+const RULE_VERBS: &[&str] = &["merge", "squash", "squash-merge", "rebase", "push", "force-push", "commit", "tag"];
+/// What a rule is about: how work lands. A rule names one of these or a [`RULE_VERBS`] verb;
+/// "never show the price on the page" names neither, so it stays a request.
+const RULE_NOUNS: &[&str] = &[
+    "pr", "prs", "mr", "mrs", "pull", "branch", "branches", "main", "master", "commits", "ci", "checks",
+];
+/// Longer than this, a message is more than a rule.
+const RULE_MAX_WORDS: usize = 40;
+
+fn rule_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|w| !w.starts_with('@'))
+        .flat_map(|w| {
+            w.to_lowercase()
+                .replace(['\u{2019}', '\u{2018}'], "'")
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// One clause of a rule: filler, then an opener; about how work lands ([`RULE_VERBS`],
+/// [`RULE_NOUNS`]); no fault; and no change verb but those, so "always merge your code and fix
+/// login" or "from now on, make the header blue" stay requests.
+fn rule_clause(words: &[String]) -> bool {
+    let start = words.iter().position(|w| !RULE_FILLER.contains(&w.as_str())).unwrap_or(words.len());
+    let rest = &words[start..];
+    let Some(open) = RULE_OPENERS.iter().find(|o| rest.len() > o.len() && rest.iter().zip(o.iter()).all(|(w, o)| w == o)) else {
+        return false;
+    };
+    // "never mind": calls the last ask off, no rule
+    if rest[open.len()] == "mind" || rest.iter().any(|w| RULE_FAULTS.contains(&w.as_str())) {
+        return false;
+    }
+    let change_verbs = crate::router::delivery::CHANGE_VERBS;
+    let about_landing = rest.iter().any(|w| RULE_VERBS.contains(&w.as_str()) || RULE_NOUNS.contains(&w.as_str()));
+    about_landing && rest.iter().all(|w| !change_verbs.contains(&w.as_str()) || RULE_VERBS.contains(&w.as_str()))
+}
+
+/// Whether the person's `text` only sets a standing rule for how the bots land their work: every
+/// sentence opens with "always", "never", "from now on", "don't ever"… (after "please", "ok",
+/// "remember to"…, and @names) and is about merging, pushing, committing or the branch, or only
+/// thanks. Such a message isn't a change to plan, even with a change verb in it ("always merge
+/// your code"): it goes to the lead as a normal turn, which saves the rule. A rule about anything
+/// else ("from now on, make the header blue") or with a request in it ("always merge, and fix the
+/// login") stays a change, as before.
+pub fn standing_rule(text: &str) -> bool {
+    let clauses: Vec<Vec<String>> =
+        text.split(['.', '!', '?', ';', '\n']).map(rule_words).filter(|w| !w.is_empty()).collect();
+    if clauses.is_empty() || clauses.iter().map(Vec::len).sum::<usize>() > RULE_MAX_WORDS {
+        return false;
+    }
+    let filler = |c: &Vec<String>| c.iter().all(|w| RULE_FILLER.contains(&w.as_str()));
+    clauses.iter().any(|c| rule_clause(c)) && clauses.iter().all(|c| rule_clause(c) || filler(c))
+}
+
+/// The verbs a request to land finished work uses: [`RULE_VERBS`], "land" and "ship".
+const LANDING_VERBS: &[&str] = &["land", "ship"];
+/// The other words a request to land finished work may hold: what lands ("everything", "it",
+/// "the changes", "all PRs") and where ("to main", "into master", "on GitHub"), with [`RULE_FILLER`]
+/// and [`RULE_NOUNS`]. Any other word ("the merge button", "the two settings pages", "the layers
+/// editor") makes it a request for work, so an unclear message stays a change.
+const LANDING_WORDS: &[&str] = &[
+    "and", "then", "now", "to", "into", "onto", "in", "on", "up", "the", "my", "your", "our", "everything", "it", "that",
+    "this", "these", "those", "them", "code", "work", "changes", "request", "requests", "origin", "remote", "github",
+    "gitlab", "yourself", "done", "finished", "pending", "remaining", "rest", "of", "left", "open", "can", "could", "pls",
+    "go", "ahead", "let's", "lets", "let", "us", "right", "away", "asap", "already",
+];
+/// Praise and sign-off a request to land work may open with: "great work! push everything to
+/// main", "lgtm, ship it". A sentence of only these (and [`RULE_FILLER`]) is no request of its own.
+const LANDING_ACKS: &[&str] = &[
+    "great", "good", "nice", "perfect", "awesome", "cool", "lgtm", "looks", "work", "job", "done", "well", "fine",
+];
+/// Longer than this, a message is more than a request to land work.
+const LANDING_MAX_WORDS: usize = 20;
+
+/// Whether `word` is `known`, or a typo of it: one edit off a word of 7+ letters, two off one of
+/// 9+ ("everythgin" is "everything"). Shorter words must match: one edit turns "these" into
+/// "theme" and "right" into "light", which are things to build ("ship the light theme").
+fn is_or_typo_of(word: &str, known: &str) -> bool {
+    if word == known {
+        return true;
+    }
+    let allowed = match known.chars().count() {
+        0..=6 => return false,
+        7..=8 => 1,
+        _ => 2,
+    };
+    let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), known.chars().collect());
+    if a.len().abs_diff(b.len()) > allowed {
+        return false;
+    }
+    // Levenshtein distance, one row at a time
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut row = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            row.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(row[j] + 1));
+        }
+        prev = row;
+    }
+    prev[b.len()] <= allowed
+}
+
+/// The [`LANDING_WORDS`] that join two actions: "open" right after one is a verb ("commit the
+/// changes and open the PR").
+const OPEN_JOINERS: &[&str] = &["and", "then", "to"];
+/// What "open" as a verb takes right after it ("open the PR", "open a PR").
+const OPEN_OBJECTS: &[&str] = &["the", "a", "an"];
+
+/// landing-open-the-pr: whether `words[i]`, "open", is the verb "open a PR", not the "open" of
+/// "merge all open PRs": the clause's first word, right after [`OPEN_JOINERS`], or right before
+/// [`OPEN_OBJECTS`]. "open PRs" after "all", "the" or "my" names PRs to land.
+fn opens_something(words: &[String], i: usize) -> bool {
+    words[i] == "open"
+        && (i == 0
+            || OPEN_JOINERS.contains(&words[i - 1].as_str())
+            || words.get(i + 1).is_some_and(|w| OPEN_OBJECTS.contains(&w.as_str())))
+}
+
+/// One clause of a request to land work: a landing verb ([`RULE_VERBS`], [`LANDING_VERBS`]) and
+/// nothing but [`RULE_FILLER`], [`RULE_NOUNS`] and [`LANDING_WORDS`] (or typos of them) beside it.
+/// A clause that asks to open something ([`opens_something`]) asks for new work, so it is none.
+fn landing_clause(words: &[String]) -> bool {
+    let verb = |w: &str| RULE_VERBS.contains(&w) || LANDING_VERBS.contains(&w);
+    let other = |w: &str| {
+        [RULE_FILLER, RULE_NOUNS, LANDING_WORDS].iter().any(|list| list.iter().any(|k| is_or_typo_of(w, k)))
+            // a typo of a word is no typo of a change verb: "fix" stays "fix"
+            && !crate::router::delivery::CHANGE_VERBS.contains(&w)
+    };
+    words.iter().any(|w| verb(w))
+        && words.iter().all(|w| verb(w) || other(w))
+        && !(0..words.len()).any(|i| opens_something(words, i))
+}
+
+/// landing-request-no-change: whether the person's `text` only asks to land work that is already
+/// done: "push everything to main", "merge everythgin to main", "ship it to main", "merge all PRs",
+/// "commit and push everything". Every sentence is one of those, or only thanks. It isn't a change
+/// to plan, though `keyword_plan` reads push and merge as change verbs: it goes to its bot as a
+/// normal turn, which lands the work or says nothing was left, and inside an open change it joins
+/// that change as before. "fix the merge button", "add a push button", "merge the two settings
+/// pages into one" and "ship the layers editor" name something to build, so they stay changes.
+pub fn landing_request(text: &str) -> bool {
+    let clauses: Vec<Vec<String>> =
+        text.split(['.', '!', '?', ';', ',', '\n']).map(rule_words).filter(|w| !w.is_empty()).collect();
+    if clauses.is_empty() || clauses.iter().map(Vec::len).sum::<usize>() > LANDING_MAX_WORDS {
+        return false;
+    }
+    let filler =
+        |c: &Vec<String>| c.iter().all(|w| RULE_FILLER.contains(&w.as_str()) || LANDING_ACKS.contains(&w.as_str()));
+    clauses.iter().any(|c| landing_clause(c)) && clauses.iter().all(|c| landing_clause(c) || filler(c))
+}
+
 /// #1785: whether the person's message `text` in team `team_id`'s chat `channel_id` starts a new
 /// change there, so its lead should get it: the team walks Framework steps, the chat has no open
 /// change of the team's (a stale one [`before_turn`] ends counts as none), and the words ask for a
-/// change as its caller reads them without a plan. A follow-up inside an open change routes as before.
+/// change as its caller reads them without a plan. A follow-up inside an open change routes as
+/// before. A standing rule ([`standing_rule`]) or a request to land done work
+/// ([`landing_request`]) starts none.
 pub(super) async fn starts_change(state: &AppState, team_id: &str, channel_id: &str, text: &str) -> bool {
     use crate::router::delivery::{keyword_plan, Deliverable};
-    if keyword_plan(text, &[]).kind != Deliverable::Change || team_in(state, team_id, Some(channel_id), None).await.is_none() {
+    if standing_rule(text)
+        || landing_request(text)
+        || keyword_plan(text, &[]).kind != Deliverable::Change
+        || team_in(state, team_id, Some(channel_id), None).await.is_none()
+    {
         return false;
     }
     let open = state.db.open_framework_change(channel_id).await.ok().flatten().filter(|c| c.team_id == team_id);
-    open.is_none_or(|c| stale(&c))
+    open.is_none_or(|c| replaceable(&c, chrono::Utc::now()))
 }
 
 fn hats_of(method: &Method, c: &Change, members: &[(String, String)]) -> Vec<Hat> {
@@ -904,8 +1360,36 @@ async fn save(state: &AppState, c: &mut Change) {
     if c.closed_at.is_some() {
         forget_starts(&c.change_id);
     }
+    settle_drive(c);
     if let Err(e) = state.db.update_framework_change(c).await {
         tracing::warn!(change = %c.change_id, "couldn't save a change's steps: {e}");
+    }
+    if let Some(closed_at) = c.closed_at {
+        close_waits(state, c, closed_at).await;
+    }
+}
+
+/// steps-honour-always-merge: change `c` closed at `closed_at`. What its lead asked the person in
+/// its chat while it ran, with no card (a step's "Which feature should the plan cover?"), ends with
+/// reason `change_closed`, so no reminder comes about a change that is over. A question card ends
+/// on its own (its gate's card is cancelled with the change); an ask after the close stays.
+async fn close_waits(state: &AppState, c: &Change, closed_at: chrono::DateTime<chrono::Utc>) {
+    match state.db.close_plain_waiting_during(&c.lead_bot_id, &c.context_id, c.created_at, closed_at).await {
+        Ok(rows) if !rows.is_empty() => {
+            tracing::info!(change = %c.change_id, closed = rows.len(), "a closed change closed what its lead waited on the person for");
+            super::waiting::closed(state, &rows, super::waiting::REASON_CHANGE_CLOSED);
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(change = %c.change_id, "couldn't close a closed change's waits: {e}"),
+    }
+}
+
+/// A change's step moved: the watchdog's count for the old step ends (its nudges, retry and
+/// Stuck), and the review rounds stay.
+fn settle_drive(c: &mut Change) {
+    let current = current_step(c);
+    if c.drive.step_id.is_some() && c.drive.step_id != current {
+        c.drive = DriveState { review_rounds: c.drive.review_rounds, findings: c.drive.findings.take(), ..DriveState::default() };
     }
 }
 
@@ -921,10 +1405,13 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let folder = scope.workspace_dir.as_deref();
     let _one = LOCK.lock().await;
     let mut open = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id);
-    // Only the person's own message in the team chat starts a change
+    // Only the person's own message in the team chat starts a change; a standing rule ("always
+    // merge your code") or a request to land done work ("push everything to main") starts none,
+    // whatever read it as a change. An open change still takes it.
     let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
+    let asks_change = asks_change && person.is_none_or(|m| !standing_rule(&m.text) && !landing_request(&m.text));
     if let Some(msg) = person {
-        if let Some(mut old) = open.take_if(|c| stale(c) && asks_change) {
+        if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
             save(state, &mut old).await;
         }
@@ -1007,7 +1494,17 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let last = now + 1 == c.steps.len();
     let fallback = c.fallback_reason.as_deref().filter(|_| tt.framework_id != DEFAULT_ID);
     let stops = stops_after(method, &c.steps, &c.stop_mode, now);
-    let mut block = step_block(method, step_id, hat, tt.team.instructions.as_deref(), last, fallback, stops).unwrap_or_default();
+    let merge = merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), tt.team.space_id.as_str()]).await;
+    let mut block = step_block(method, step_id, hat, tt.team.instructions.as_deref(), last, fallback, stops, merge).unwrap_or_default();
+    // framework-runs-itself: in `never` nothing waits for a yes
+    if c.stop_mode == "never" {
+        block = never_block(&block);
+    }
+    if now == build_index(method, &c.steps) && !block.is_empty() {
+        if let Some(note) = fix_note(&c) {
+            block.push_str(&note);
+        }
+    }
     if let Some(note) = c.gate_note.as_deref().filter(|_| !block.is_empty()) {
         block.push_str(&format!(
             "\n\nThe person asked for changes to this step: “{note}”. Rewrite it with that, post it again and end your reply with `Done:`."
@@ -1055,17 +1552,49 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     let mut moved = kwant.id == c.lead_bot_id && lead_pick(&mut c, method, path_line(reply));
     moved |= settle(state, &mut c).await;
     moved |= refresh(&mut c, method, folder).await;
-    let done = super::keep_going::done_line(reply).is_some();
+    // framework-runs-itself: a step's own `Done:` may stand near the top; ending the request
+    // (below) still reads the last line only
+    let step_done = step_done_line(reply);
+    let done = step_done.is_some();
+    let ends = super::keep_going::done_line(reply);
     let shown = proof(reply, folder);
+    // The lead says the request needs none of the steps left (the watchdog's turn offers it)
+    if kwant.id == c.lead_bot_id
+        && scope.delegation_depth == 0
+        && pending(&c).is_none()
+        && !c.finished()
+        && step_done.as_deref().is_some_and(|d| d.to_lowercase().contains(NO_STEPS_LEFT))
+    {
+        end_unneeded(state, &mut c).await;
+        save(state, &mut c).await;
+        return;
+    }
     // F1: the lead's resume before the build recaps its teammates' work ("Done: the spec is
     // written"): that `Done:` is no step of its own and no stand-in, and doesn't end the change
     let recap = resume && kwant.id == c.lead_bot_id && c.now_index().is_some_and(|n| n < build_index(method, &c.steps));
     // This reply's `Done:` finished (or held) a step its own bot wears, so it doesn't also end the change
     let mut used = false;
-    if let Some(now) = c.now_index().filter(|_| !recap) {
+    // framework-runs-itself: in `never`, the person's yes on the bot's own card finishes the step
+    if c.stop_mode == "never" && card_yes(state, &c, method, &hats).await {
+        if let Some(now) = c.now_index() {
+            finish(&mut c, method, now);
+            moved = true;
+            used = true;
+        }
+    }
+    if let Some(now) = c.now_index().filter(|_| !recap && !used) {
         let step_id = c.steps[now].id.clone();
         let last = now + 1 == c.steps.len();
-        if wears(method, &hats, &kwant.id, &step_id) {
+        let found = step_done.as_deref().map_or(0, |d| review_findings(d, reply));
+        if wears(method, &hats, &kwant.id, &step_id) && review_loop(&mut c, method, now, found, reply).is_some() {
+            // framework-runs-itself: the review found things to fix: the Build goes again (or the
+            // review waits for the person once the rounds are used up)
+            moved = true;
+            used = true;
+        } else if wears(method, &hats, &kwant.id, &step_id) {
+            if review_step(method, &c.steps, now) && done {
+                c.drive.findings = None;
+            }
             if last {
                 if shown.tests_passed.is_some() {
                     c.tests_passed = shown.tests_passed;
@@ -1101,7 +1630,7 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     // unless a step waits for the person (the change goes on once they answer), that `Done:` just
     // finished the lead's own step (a lead wearing BMad's Brief moves on to the PRD) or a step
     // before the build it stood in for (above)
-    if done && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
+    if ends.is_some() && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
         let ok_now = match c.now_index() {
             Some(now) => {
                 let last = now + 1 == c.steps.len();
@@ -1127,6 +1656,71 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
             note_move(&c, turn_began(scope, kwant));
         }
     }
+}
+
+/// framework-runs-itself: whether the person said yes, since `c` last moved, on a card the lead or
+/// the current step's bot asked in the change's chat. In `never` that is the step's approval:
+/// the bot asked although nothing waits for it, and the person agreed.
+async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) -> bool {
+    let Some(now) = c.now_index() else {
+        return false;
+    };
+    let doer = wearer(method, hats, &c.lead_bot_id, &c.steps[now].id);
+    let answered = state.db.list_questions(Some("answered"), Some(&c.context_id), None).await.unwrap_or_default();
+    answered.iter().any(|q| {
+        (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
+            && q.answered_at.is_some_and(|t| t > c.updated_at)
+            && asks_approval(&q.question)
+            && q.answer.as_deref().is_some_and(says_yes)
+    })
+}
+
+/// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on
+/// to the plan?"), not one about a single action inside it ("Delete the old migrations?"): only
+/// the first kind's yes finishes the step. A phrase followed by an action verb ("OK to delete the
+/// old migrations?", "Shall I proceed with deleting X?") asks about that action, so it doesn't count.
+fn asks_approval(question: &str) -> bool {
+    let q = question.to_lowercase();
+    let phrases = [
+        "approve", "approval", "sign off", "sign-off", "go ahead", "proceed", "move on", "carry on", "look good", "looks good",
+        "happy with", "ok to", "okay to", "good to go", "ready to", "go with",
+    ];
+    let mut found = false;
+    for w in phrases {
+        for (at, _) in q.match_indices(w) {
+            // the rest of the word first, so "proceeding with deleting X" reads like "proceed with …"
+            if names_an_action(q[at + w.len()..].trim_start_matches(char::is_alphanumeric)) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+/// Whether the words right after an approval phrase are an action of their own ("… and delete X",
+/// "… with deleting X", "… to run the migrations"), skipping linking words first.
+fn names_an_action(rest: &str) -> bool {
+    const LINKS: [&str; 7] = ["and", "with", "to", "by", "then", "me", "us"];
+    // not "start": "Ready to start the build?" signs off the plan
+    const ACTIONS: [&str; 19] = [
+        "delet", "remov", "drop", "renam", "overwrit", "reset", "run", "restart", "stop", "kill", "wip", "eras", "purg",
+        "truncat", "install", "uninstall", "deploy", "push", "forc",
+    ];
+    rest.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .find(|word| !LINKS.contains(word))
+        .is_some_and(|word| ACTIONS.iter().any(|a| word.starts_with(a)))
+}
+
+/// An answer that agrees: the gate's approval words ([`approves`]) or a plain yes ("Yes, go with B").
+fn says_yes(answer: &str) -> bool {
+    if approves(answer) {
+        return true;
+    }
+    let a = without_mentions(answer).trim_start_matches(['✓', '✔', ' ']).to_lowercase();
+    let first = a.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("");
+    ["yes", "approve", "approved", "ok", "okay", "go", "lgtm", "sure", "agreed"].contains(&first)
 }
 
 /// When `kwant`'s turn in this scope began (now when it isn't listed): a person's message after
@@ -1186,7 +1780,9 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     // The person pressed Stop, the change moved on or back, a card waits, or the step began
     let now = c.now_index().filter(|&i| c.steps[i].id == step_id && pending(&c).is_none());
     let (started, auto) = with_starts(&c.change_id, |s| (s.started.contains(&step_id), s.auto));
-    let Some(now) = now.filter(|_| !scope.cancel_token.is_cancelled() && !started && auto < c.steps.len()) else {
+    // framework-runs-itself: each review round may start the steps from the Build again
+    let cap = c.steps.len() * (1 + MAX_REVIEW_ROUNDS as usize);
+    let Some(now) = now.filter(|_| !scope.cancel_token.is_cancelled() && !started && auto < cap) else {
         forget();
         return None;
     };
@@ -1230,12 +1826,20 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     let label = |id: &str| stage(method, id).map_or_else(|| id.to_string(), |s| s.label.clone());
     let step = label(&step_id);
     let prev = c.steps[..now].iter().rev().find(|s| s.status == "done").map_or_else(|| "last step".to_string(), |s| label(&s.id));
+    // A review sent the Build back: say so, not "the Plan is done"
+    let back = c.drive.review_rounds > 0 && c.drive.findings.is_some() && now == build_index(method, &c.steps);
+    let why = if back {
+        let review = (now + 1..c.steps.len()).find(|&i| review_step(method, &c.steps, i)).map_or_else(|| "review".to_string(), |i| label(&c.steps[i].id));
+        format!("The {review} found things to fix")
+    } else {
+        format!("The {prev} is done")
+    };
     let yours = own || wears(method, &hats, &runner.id, &step_id);
     let prompt = if yours {
-        format!("[kwnt: The {prev} is done, so the {step} {NEXT_STEP}. It's yours: start it now; nobody needs to ask you.]")
+        format!("[kwnt: {why}, so the {step} {NEXT_STEP}. It's yours: start it now; nobody needs to ask you.]")
     } else {
         let who = bot_name(state, &wearer(method, &hats, &c.lead_bot_id, &step_id)).await;
-        format!("[kwnt: The {prev} is done, so the {step} {NEXT_STEP}. It's @{who}'s: hand it on to @{who} now with what they need to start.]")
+        format!("[kwnt: {why}, so the {step} {NEXT_STEP}. It's @{who}'s: hand it on to @{who} now with what they need to start.]")
     };
     with_starts(&c.change_id, |s| {
         s.started.insert(step_id.clone());
@@ -1244,6 +1848,258 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
         s.handing = (!yours).then(|| step_id.clone());
     });
     Some((runner, prompt, c.change_id.clone(), step_id))
+}
+
+// ── The watchdog (framework-runs-itself) ──────────────────────────────────────────────────
+
+/// What the watchdog does with one open change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveCall {
+    /// Something runs or waits on the person, or it isn't time yet.
+    Wait,
+    /// Give the step's bot a turn; `retry`: its last turn failed and this is its one quick retry.
+    Nudge { retry: bool },
+    /// The step had its nudges and is still "now": the change shows Stuck and nudging stops.
+    Stuck,
+}
+
+/// The watchdog's call on `c` at `now`. `idle_since`: when anything last happened in the change's
+/// chat (its last message, or the change's last move). `failed`: the chat's last message is a
+/// failed turn. `busy`: a turn runs, a hand-off is open, a card or question waits, the person
+/// stopped the work, or the person is mid-conversation. Pure, so the timings are tested as is.
+pub fn drive_call(c: &Change, idle_since: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, failed: bool, busy: bool) -> DriveCall {
+    if busy || c.closed_at.is_some() || pending(c).is_some() {
+        return DriveCall::Wait;
+    }
+    let Some(i) = c.now_index() else {
+        return DriveCall::Wait;
+    };
+    let d = &c.drive;
+    let same = d.step_id.as_deref() == Some(c.steps[i].id.as_str());
+    let (nudges, last, retried, stuck) = if same { (d.nudges, d.last_nudge_at, d.retried, d.stuck_at.is_some()) } else { (0, None, false, false) };
+    if stuck {
+        return DriveCall::Wait;
+    }
+    let since = last.map_or(idle_since, |l| l.max(idle_since));
+    let retry = failed && !retried;
+    let wait = chrono::Duration::minutes(if retry { RETRY_MINUTES } else { IDLE_MINUTES });
+    if now - since < wait {
+        return DriveCall::Wait;
+    }
+    if nudges >= MAX_NUDGES {
+        return DriveCall::Stuck;
+    }
+    DriveCall::Nudge { retry }
+}
+
+/// The step that is "now" got a nudge at `at`.
+fn nudged(c: &mut Change, at: chrono::DateTime<chrono::Utc>, retry: bool) {
+    let Some(i) = c.now_index() else {
+        return;
+    };
+    let step = c.steps[i].id.clone();
+    if c.drive.step_id.as_deref() != Some(step.as_str()) {
+        c.drive = DriveState { review_rounds: c.drive.review_rounds, findings: c.drive.findings.take(), ..DriveState::default() };
+        c.drive.step_id = Some(step);
+    }
+    c.drive.nudges += 1;
+    c.drive.last_nudge_at = Some(at);
+    c.drive.retried |= retry;
+}
+
+/// The step that is "now" stays put after its last nudge: the change is stuck, with one plain line.
+fn mark_stuck(c: &mut Change, method: &Method, at: chrono::DateTime<chrono::Utc>, failed: bool) {
+    let Some(i) = c.now_index() else {
+        return;
+    };
+    let step = stage(method, &c.steps[i].id).map_or_else(|| c.steps[i].id.clone(), |s| s.label.clone());
+    let why = if failed { "its last turn failed" } else { "it didn't end with `Done:`" };
+    c.drive.step_id = Some(c.steps[i].id.clone());
+    c.drive.stuck_at = Some(at);
+    c.drive.stuck_line = Some(format!("Stuck at the {step} of “{}”: kwnt gave it {MAX_NUDGES} more turns and {why}.", c.title));
+}
+
+/// The watchdog's turn for step `step` of change `title`. `yours`: the runner wears it; else it is
+/// the lead, which hands it on to `who`. `never`: the change doesn't stop for the person.
+fn nudge_prompt(step: &str, title: &str, yours: bool, who: &str, retry: bool, never: bool) -> String {
+    let again = if retry { "Your last turn on it failed, so this is a fresh try. " } else { "" };
+    let what = if yours && never {
+        "Nobody needs to ask you: decide what is still open yourself and keep going.".to_string()
+    } else if yours {
+        "Keep going with what the step says.".to_string()
+    } else {
+        format!("It's @{who}'s: hand it on to @{who} now with what they need to carry on.")
+    };
+    format!(
+        "[kwnt: {again}{CARRY_ON} {step} for “{title}”; end your reply with `Done:` when the step is done. {what} \
+         If the request needs none of the steps left, end your reply with `Done: {NO_STEPS_LEFT}`.]"
+    )
+}
+
+/// Whether the change's chat is busy for the watchdog (see [`drive_call`]).
+async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message]) -> bool {
+    let ctx = c.context_id.as_str();
+    if state.turns.has_job(ctx) || state.turns.active_turns().iter().any(|t| t.context_id == ctx) {
+        return true;
+    }
+    if !state.db.list_questions(Some("open"), Some(ctx), None).await.unwrap_or_default().is_empty() {
+        return true;
+    }
+    let waiting = state.db.list_waiting(None).await.unwrap_or_default();
+    let never = c.stop_mode == "never";
+    // A Stop the person pressed always stops it; in `never` a bot's plain "waiting on you" doesn't
+    if waiting.iter().any(|w| w.channel_id.as_deref() == Some(ctx) && w.status != "closed" && (!never || w.kind.as_deref() == Some(crate::db::waiting::STOPPED))) {
+        return true;
+    }
+    let from_here: Vec<_> =
+        state.db.list_delegations(None, None, 200).await.unwrap_or_default().into_iter().filter(|d| d.origin_context() == Some(ctx)).collect();
+    if from_here.iter().any(|d| d.is_open() || state.turns.has_job(&d.id)) {
+        return true;
+    }
+    // 32h: the person stopped a hand-off of this request, so the team stops with it
+    let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
+    if from_here.iter().any(|d| d.status == "cancelled" && last_person.is_none_or(|t| d.created_at >= t)) {
+        return true;
+    }
+    if super::bot_budget::held(state, &runner.id).await.is_some() || super::spend_stop::held(state, &runner.space_id).await.is_some() {
+        return true;
+    }
+    // Outside `never`, a bot that spoke last without finishing a step waits on the person (it asked
+    // them, or posted something for their read); a failed turn or a finished step waits on nobody
+    !never && msgs.last().is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
+}
+
+/// Whether a message is a failed turn's.
+fn turn_failed(m: &Message) -> bool {
+    m.meta.as_deref().and_then(|x| serde_json::from_str::<serde_json::Value>(x).ok()).is_some_and(|x| x["kind"] == "turn_failed")
+}
+
+static LAST_DRIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The scheduler's call: [`drive`] at most once a minute.
+pub async fn drive_tick(state: &AppState) {
+    let now = chrono::Utc::now();
+    let last = LAST_DRIVE.load(std::sync::atomic::Ordering::Relaxed);
+    if now.timestamp() - last < DRIVE_EVERY {
+        return;
+    }
+    LAST_DRIVE.store(now.timestamp(), std::sync::atomic::Ordering::Relaxed);
+    drive(state, now).await;
+}
+
+/// framework-runs-itself, the watchdog: every open change whose step is "now" while nothing runs
+/// in its chat for [`IDLE_MINUTES`] gets a turn for that step: its own bot's, else the lead's,
+/// which hands it on ("Carry on with the Build for “…”; end your reply with `Done:` …"). At most
+/// [`MAX_NUDGES`] per step, then the change shows Stuck in Needs attention and nudging stops. A
+/// failed turn gets one quick retry ([`RETRY_MINUTES`]). It reads only the database, so it carries
+/// on after a restart. Returns the changes it nudged.
+pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
+    let mut nudged_ids = Vec::new();
+    let Ok(open) = state.db.open_framework_changes(DRIVE_LIMIT).await else {
+        return nudged_ids;
+    };
+    for first in open {
+        if first.now_index().is_none() || pending(&first).is_some() || now - first.updated_at > chrono::Duration::hours(STALE_HOURS) {
+            continue;
+        }
+        let Some(tt) = team_in(state, &first.team_id, Some(&first.context_id), None).await else {
+            continue;
+        };
+        let msgs = state.db.list_messages(&first.context_id, 100).await.unwrap_or_default();
+        let _one = LOCK.lock().await;
+        // Read again under the lock: a turn may have moved it since
+        let Some(mut c) = state.db.framework_change(&first.change_id).await.ok().flatten().filter(|c| c.closed_at.is_none()) else {
+            continue;
+        };
+        let Some(i) = c.now_index() else { continue };
+        let (method, _) = resolve(&c.framework_id);
+        let hats = hats_of(method, &c, &tt.members);
+        let step_id = c.steps[i].id.clone();
+        let Some(lead) = state.db.get_kwant(&c.lead_bot_id).await.ok().flatten() else { continue };
+        let doer_id = wearer(method, &hats, &c.lead_bot_id, &step_id);
+        let doer = if doer_id == lead.id { None } else { state.db.get_kwant(&doer_id).await.ok().flatten() };
+        // The step's own bot when it isn't the lead and the step is its own; else the lead
+        let yours = wears(method, &hats, &lead.id, &step_id);
+        let runner = match (&doer, yours) {
+            (_, true) => lead.clone(),
+            (Some(d), false) => d.clone(),
+            (None, false) => lead.clone(),
+        };
+        // The person wrote after the last nudge or after it got stuck: the count starts again
+        let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
+        let drive_at = c.drive.stuck_at.max(c.drive.last_nudge_at);
+        if c.drive.step_id.as_deref() == Some(step_id.as_str()) && last_person.zip(drive_at).is_some_and(|(p, d)| p > d) {
+            c.drive = DriveState { review_rounds: c.drive.review_rounds, findings: c.drive.findings.take(), ..DriveState::default() };
+            let _ = state.db.set_framework_change_drive(&c.change_id, &c.drive).await;
+        }
+        let busy = chat_busy(state, &c, &runner, &msgs).await;
+        let last_at = msgs.iter().filter_map(|m| m.created_at).max();
+        let idle_since = last_at.map_or(c.updated_at, |t| t.max(c.updated_at));
+        let failed = msgs.last().is_some_and(turn_failed);
+        match drive_call(&c, idle_since, now, failed, busy) {
+            DriveCall::Wait => {}
+            DriveCall::Stuck => {
+                mark_stuck(&mut c, method, now, failed);
+                if let Err(e) = state.db.set_framework_change_drive(&c.change_id, &c.drive).await {
+                    tracing::warn!(change = %c.change_id, "couldn't mark a change stuck: {e}");
+                    continue;
+                }
+                // A Stuck row the person dismissed earlier doesn't hide this new one
+                if let Err(e) = state.db.reopen_attention("delegation", &c.change_id).await {
+                    tracing::warn!(change = %c.change_id, "couldn't show a stuck change again: {e}");
+                }
+                tracing::info!(change = %c.change_id, step = %step_id, "a Framework step stayed put after its nudges: stuck");
+                state.scheduler_wake.notify_one();
+            }
+            DriveCall::Nudge { retry } => {
+                nudged(&mut c, now, retry);
+                if let Err(e) = state.db.set_framework_change_drive(&c.change_id, &c.drive).await {
+                    tracing::warn!(change = %c.change_id, "couldn't count a nudge: {e}");
+                    continue;
+                }
+                let runs_it = runner.id != lead.id || yours || doer.is_none();
+                let who = doer.as_ref().map_or_else(|| lead.name.clone(), |d| d.name.clone());
+                let step = stage(method, &step_id).map_or_else(|| step_id.clone(), |s| s.label.clone());
+                let prompt = nudge_prompt(&step, &c.title, runs_it, &who, retry, c.stop_mode == "never");
+                // The lead hands it on: its own later step doesn't skip this one (as in next_turn)
+                with_starts(&c.change_id, |s| s.handing = (!runs_it).then(|| step_id.clone()));
+                tracing::info!(change = %c.change_id, step = %step_id, bot = %runner.id, nudge = c.drive.nudges, retry, "a Framework step sat idle: carrying it on");
+                nudged_ids.push(c.change_id.clone());
+                let (state, ctx, change_id) = (state.clone(), c.context_id.clone(), c.change_id.clone());
+                tokio::spawn(async move {
+                    nudge_turn(&state, runner, ctx, prompt, change_id, step_id).await;
+                });
+            }
+        }
+    }
+    nudged_ids
+}
+
+/// The watchdog's turn in the change's chat, held like a person's message (its Stop stops it),
+/// then its hand-offs, its asks and the next step, as [`start_next`] runs them.
+async fn nudge_turn(state: &AppState, runner: Kwant, context_id: String, prompt: String, change_id: String, step_id: String) {
+    let job = state.turns.start_job([context_id.clone()]);
+    let scope = match super::routes::scope_for(state, &runner, Some(context_id.clone()), None, &job, 0).await {
+        Ok(s) => s,
+        Err(e) => {
+            handed_on(&change_id);
+            tracing::warn!(change = %change_id, "couldn't carry a Framework step on: {e}");
+            return;
+        }
+    };
+    let mut opts = super::routes::TurnOpts::default();
+    opts.label = Some(NEXT_LABEL.into());
+    opts.extra_meta = Some(json!({ NEXT_KEY: { "change_id": change_id, "step_id": step_id, "nudge": true } }));
+    let done = Box::pin(super::routes::try_kwant_turn(&scope, &runner, prompt, opts)).await;
+    handed_on(&change_id);
+    let Ok(reply) = done else {
+        return;
+    };
+    let msgs = state.db.list_messages(&context_id, 100).await.unwrap_or_default();
+    let user_prompt = super::delegation::asked_text(&msgs).unwrap_or_default();
+    super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&runner.id), &[(runner.clone(), reply)], &user_prompt).await;
+    Box::pin(super::asks::consolidate(&scope)).await;
+    start_next(&scope, &runner).await;
 }
 
 /// df3b: a hand-off to `specialist` in team `team_id` (from `channel_id` or `thread_id`) while a
@@ -1639,7 +2495,7 @@ mod tests {
         for m in methods::builtin().iter().filter(|m| m.available) {
             for (i, s) in m.stages.iter().enumerate() {
                 for p in pinned {
-                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, i + 1 == m.stages.len(), None, false).unwrap();
+                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, i + 1 == m.stages.len(), None, false, false).unwrap();
                     let prompt = format!("[Team instructions]\n{}\n{block}", p.unwrap_or(""));
                     for rule in pack_rules() {
                         assert!(prompt.contains(rule.as_str()), "{}/{} with {p:?} lost {rule}", m.id, s.id);
@@ -1648,7 +2504,7 @@ mod tests {
             }
         }
         // A pinned copy isn't repeated
-        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false).unwrap();
+        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, false).unwrap();
         assert!(!block.contains("never without the person"), "{block}");
     }
 
@@ -1687,8 +2543,8 @@ mod tests {
 
     #[test]
     fn the_last_step_asks_for_proof_and_the_plan_doesnt() {
-        let plan = step_block(kwant(), "plan", "Lead", None, false, None, true).unwrap();
-        let build = step_block(kwant(), "build", "Developer", None, true, None, false).unwrap();
+        let plan = step_block(kwant(), "plan", "Lead", None, false, None, true, false).unwrap();
+        let build = step_block(kwant(), "build", "Developer", None, true, None, false, false).unwrap();
         assert!(plan.starts_with("\n\n[Framework step]\n") && plan.contains("You are wearing the Lead hat"));
         assert!(!plan.contains("last step"));
         assert!(build.contains("last step") && build.contains("test result: ok"));
@@ -1755,10 +2611,10 @@ mod tests {
     fn the_plan_prompt_waits_only_when_the_change_stops_there() {
         let coding = crate::teams::templates::get("coding").expect("the coding template");
         for instructions in [None, Some(coding.instructions.as_str())] {
-            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, false).unwrap();
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, false, false).unwrap();
             assert!(!block.contains("wait for the person's OK"), "{block}");
             assert!(block.contains(HAND_ON) && !block.contains(GATE_LINE), "{block}");
-            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, true).unwrap();
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, true, false).unwrap();
             assert!(!block.contains("wait for the person's OK") && !block.contains(HAND_ON), "{block}");
             assert!(block.contains(GATE_LINE), "{block}");
         }
@@ -1789,6 +2645,7 @@ mod tests {
             updated_at: now,
             gate: None,
             gate_note: None,
+            drive: Default::default(),
         }
     }
 
@@ -2167,5 +3024,501 @@ mod tests {
         assert_eq!(file_url(Some("https://github.com/acme/web"), None, Some("a.md")), None, "no branch, no link");
         assert_eq!(file_url(Some("https://github.com/acme/web"), Some("b"), None), None);
         assert_eq!(file_url(Some("https://github.com/acme/web/extra"), Some("b"), Some("a.md")), None);
+    }
+
+    // ── framework-runs-itself ──────────────────────────────────────────────────────────────
+
+    fn method(id: &str) -> &'static Method {
+        methods::get(id).unwrap()
+    }
+
+    /// A change on `framework`'s full path, its stop choice `mode`, with a change id of its own (the
+    /// review loop touches the starts map by id).
+    fn walk(framework: &str, mode: &str, id: &str) -> Change {
+        let mut c = change(&[]);
+        c.change_id = id.into();
+        c.framework_id = framework.into();
+        c.stop_mode = mode.into();
+        c.steps = first_steps(method(framework), "all");
+        c
+    }
+
+    fn ids_of(c: &Change) -> Vec<(&str, &str)> {
+        c.steps.iter().map(|s| (s.id.as_str(), s.status.as_str())).collect()
+    }
+
+    /// The day it broke (Dec 16, 16:31): song-studio's lead ended Brainstorm with `Done:` on its
+    /// second line and about 1,000 characters after it.
+    #[test]
+    fn a_done_line_near_the_top_finishes_the_step() {
+        let tail = "The design covers the studio's track list, the mixer and the export flow. ".repeat(14);
+        let reply = format!(
+            "I settled the open questions myself and wrote the design up.\n\
+             Done: docs/superpowers/specs/2026-12-16-song-studio-ux-design.md approved\n\n{tail}\n\nNext I'll turn it into a plan."
+        );
+        assert!(reply.len() > 1000);
+        assert_eq!(super::super::keep_going::done_line(&reply), None, "the last-line reader missed it");
+        assert_eq!(step_done_line(&reply).as_deref(), Some("docs/superpowers/specs/2026-12-16-song-studio-ux-design.md approved"));
+        // First line, markdown decoration, any case
+        assert_eq!(step_done_line("**Done:** the plan is written\n\nIt has 7 tasks.").as_deref(), Some("the plan is written"));
+        assert_eq!(step_done_line("> done: design approved\nMore words.").as_deref(), Some("design approved"));
+        assert_eq!(step_done_line("\n\n## Done: brief written\nrest").as_deref(), Some("brief written"));
+        // The last line still counts (F1's recap rule stays with keep_going)
+        assert_eq!(step_done_line("Wrote it.\nDone: plan at plans/x.md").as_deref(), Some("plan at plans/x.md"));
+        // Not a Done line: deep in the reply, inside a sentence, or empty
+        assert_eq!(step_done_line("One.\nTwo.\nThree.\nFour.\nDone: too far down\nFive."), None);
+        assert_eq!(step_done_line("We're nearly Done: just the tests.\nMore."), None);
+        assert_eq!(step_done_line("Done:\nThe rest."), None);
+        assert_eq!(step_done_line("Should I go on?"), None);
+    }
+
+    /// In `never`, no step block asks the person to approve and wait, and the pack's rules stay.
+    #[test]
+    fn a_never_change_decides_its_approvals_itself() {
+        for m in ["superpowers", "bmad", "openspec", "spec-kit", "kwant"].map(method) {
+            for (i, s) in m.stages.iter().enumerate() {
+                let block = step_block(m, &s.id, role_label(m, &s.role_id), None, i + 1 == m.stages.len(), None, false, false).unwrap();
+                let never = never_block(&block);
+                assert!(never.ends_with(NEVER_LINE), "{}/{}", m.id, s.id);
+                for gone in ["no Done line", "wait for their yes", "Their yes sets", "Then wait for the person's yes", "Their yes approves the breakdown"] {
+                    assert!(!never.contains(gone), "{}/{} still says {gone:?}: {never}", m.id, s.id);
+                }
+                for rule in pack_rules() {
+                    assert_eq!(block.contains(rule.as_str()), never.contains(rule.as_str()), "{}/{} lost {rule}", m.id, s.id);
+                }
+            }
+        }
+        let sp = method("superpowers");
+        let brainstorm = never_block(&step_block(sp, "brainstorm", "Lead", None, false, None, false, false).unwrap());
+        assert!(brainstorm.contains("Don't wait for a yes: end with your `Done:` line."), "{brainstorm}");
+        assert!(brainstorm.contains("End your reply with `Done: design docs/superpowers/specs/<file> approved`."), "{brainstorm}");
+        assert_eq!(never_block(""), "");
+    }
+
+    /// `never` walks every step with no stop for the person; the default stops once, before the build.
+    #[test]
+    fn a_never_change_walks_every_step_without_the_person() {
+        for (framework, steps) in [("superpowers", 5), ("bmad", 8)] {
+            let m = method(framework);
+            let mut c = walk(framework, "never", &format!("never-walk-{framework}"));
+            assert_eq!(c.steps.len(), steps);
+            for i in 0..c.steps.len() {
+                assert_eq!(c.now_index(), Some(i), "{framework}: {:?}", ids_of(&c));
+                finish(&mut c, m, i);
+                assert!(pending(&c).is_none(), "{framework} stopped for the person at {}", c.steps[i].id);
+            }
+            assert!(c.steps.iter().all(|s| s.status == "done"), "{framework}: {:?}", ids_of(&c));
+            let held = (0..steps).filter(|&i| stops_after(m, &c.steps, "before_build", i)).count();
+            assert_eq!(held, 1, "{framework}: the default stops once");
+        }
+    }
+
+    /// An untouched change is replaced after an hour; one that moved keeps a day.
+    #[test]
+    fn an_untouched_change_is_replaced_after_an_hour() {
+        let at = chrono::Utc::now();
+        let mut c = change(&["now", "upcoming"]);
+        c.updated_at = at - chrono::Duration::minutes(59);
+        assert!(!replaceable(&c, at));
+        c.updated_at = at - chrono::Duration::minutes(61);
+        assert!(replaceable(&c, at));
+        let mut moved = change(&["done", "now"]);
+        moved.updated_at = at - chrono::Duration::minutes(61);
+        assert!(!replaceable(&moved, at), "a change that moved isn't replaced after an hour");
+        moved.updated_at = at - chrono::Duration::hours(STALE_HOURS) - chrono::Duration::minutes(1);
+        assert!(replaceable(&moved, at));
+    }
+
+    /// The watchdog: 10 idle minutes give the step a turn, at most 3, then Stuck; a failed turn gets
+    /// one quick retry; anything running, a card or a question holds it; a new step starts again.
+    #[test]
+    fn the_watchdog_nudges_after_ten_idle_minutes_and_marks_stuck_after_three() {
+        let t0 = chrono::Utc::now();
+        let min = chrono::Duration::minutes;
+        let mut c = change(&["done", "now", "upcoming"]);
+        assert_eq!(drive_call(&c, t0, t0 + min(9), false, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, t0, t0 + min(10), false, true), DriveCall::Wait, "something runs");
+        for n in 1..=MAX_NUDGES as i64 {
+            let at = t0 + min(10 * n);
+            assert_eq!(drive_call(&c, t0, at, false, false), DriveCall::Nudge { retry: false }, "nudge {n}");
+            nudged(&mut c, at, false);
+            assert_eq!(drive_call(&c, t0, at + min(9), false, false), DriveCall::Wait, "10 minutes after nudge {n}");
+        }
+        assert_eq!(c.drive.nudges, 3);
+        let at = t0 + min(40);
+        assert_eq!(drive_call(&c, t0, at, false, false), DriveCall::Stuck);
+        mark_stuck(&mut c, kwant(), at, false);
+        assert_eq!(c.drive.stuck_at, Some(at));
+        assert!(c.drive.stuck_line.as_deref().is_some_and(|l| l.starts_with("Stuck at the s1 of “x”") && l.contains("didn't end with `Done:`")), "{:?}", c.drive.stuck_line);
+        assert_eq!(drive_call(&c, t0, at + min(60), false, false), DriveCall::Wait, "nudging stops");
+        // The step moves on: the count starts again
+        complete(&mut c, 1);
+        settle_drive(&mut c);
+        assert_eq!(c.drive, DriveState::default());
+        assert_eq!(drive_call(&c, at, at + min(10), false, false), DriveCall::Nudge { retry: false });
+        // A card waiting on the person holds it
+        hold(&mut c, 2);
+        assert_eq!(drive_call(&c, at, at + min(30), false, false), DriveCall::Wait);
+    }
+
+    #[test]
+    fn a_failed_step_turn_gets_one_quick_retry() {
+        let t0 = chrono::Utc::now();
+        let min = chrono::Duration::minutes;
+        let mut c = change(&["now", "upcoming"]);
+        assert_eq!(drive_call(&c, t0, t0 + chrono::Duration::seconds(30), true, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, t0, t0 + min(1), true, false), DriveCall::Nudge { retry: true });
+        nudged(&mut c, t0 + min(1), true);
+        assert!(c.drive.retried);
+        // It failed again: no second quick retry, the usual 10 minutes
+        assert_eq!(drive_call(&c, t0 + min(2), t0 + min(3), true, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, t0 + min(2), t0 + min(12), true, false), DriveCall::Nudge { retry: false });
+        let mut stuck = change(&["now"]);
+        mark_stuck(&mut stuck, kwant(), t0, true);
+        assert!(stuck.drive.stuck_line.as_deref().is_some_and(|l| l.contains("its last turn failed")));
+    }
+
+    #[test]
+    fn the_watchdogs_turn_says_carry_on_and_how_to_end() {
+        let own = nudge_prompt("Build", "Add search", true, "Dev", false, true);
+        assert!(own.contains("Carry on with the Build for “Add search”; end your reply with `Done:` when the step is done."), "{own}");
+        assert!(own.contains(CARRY_ON) && own.contains("Nobody needs to ask you") && own.contains(NO_STEPS_LEFT), "{own}");
+        let handed = nudge_prompt("Build", "Add search", false, "Dev", true, true);
+        assert!(handed.contains("It's @Dev's: hand it on to @Dev now") && handed.contains("Your last turn on it failed"), "{handed}");
+        let asks = nudge_prompt("Plan", "Add search", true, "Lead", false, false);
+        assert!(!asks.contains("Nobody needs to ask you"), "outside `never` the step's own rules hold: {asks}");
+    }
+
+    /// What a review found that must be fixed, in each Framework's own `Done:` shape.
+    #[test]
+    fn a_reviews_findings_are_counted_in_every_frameworks_shape() {
+        assert_eq!(review_findings("reviewed lin-x, 0 critical, 1 important, 2 minor", ""), 1, "Superpowers");
+        assert_eq!(review_findings("reviewed lin-x, 0 critical, 0 important, 4 minor", ""), 0);
+        assert_eq!(review_findings("review of story-2, 4 findings (1 high)", ""), 1, "BMad");
+        assert_eq!(review_findings("review of story-2, 3 findings (0 high)", ""), 0);
+        assert_eq!(review_findings("3 tasks appended to specs/001-search/tasks.md", ""), 3, "Spec Kit");
+        assert_eq!(review_findings("converged", ""), 0);
+        assert_eq!(review_findings("verified add-search, 2 critical", ""), 2, "OpenSpec");
+        assert_eq!(review_findings("reviewed it", "Verdict: ready after the fixes."), 1);
+        assert_eq!(review_findings("reviewed it", "Verdict: ready to finish."), 0);
+        assert_eq!(review_findings("reviewed lin-x, 3 high-level notes, 0 critical", ""), 0, "high-level is no severity");
+        assert_eq!(review_findings("2 high level notes, 1 high", ""), 1);
+    }
+
+    /// Superpowers: a review with 1 important sends the Build back with the findings; a clean second
+    /// review moves on to Finish. After 3 rounds the review waits for the person.
+    #[test]
+    fn a_review_with_findings_sends_the_build_back_until_it_is_clean() {
+        let m = method("superpowers");
+        let mut c = walk("superpowers", "never", "review-loop-superpowers");
+        for i in 0..3 {
+            finish(&mut c, m, i);
+        }
+        assert_eq!(c.now_index(), Some(3), "{:?}", ids_of(&c));
+        let reply = "1 important: the retry isn't covered by a test.\nDone: reviewed lin-x, 0 critical, 1 important, 2 minor";
+        let found = review_findings(&step_done_line(reply).unwrap(), reply);
+        assert_eq!(review_loop(&mut c, m, 3, found, reply), Some(ReviewMove::Back));
+        assert_eq!(ids_of(&c), [("brainstorm", "done"), ("plan", "done"), ("build", "now"), ("review", "upcoming"), ("finish", "upcoming")]);
+        assert_eq!(c.drive.review_rounds, 1);
+        let note = fix_note(&c).unwrap();
+        assert!(note.contains("round 1 of 3") && note.contains("the retry isn't covered by a test"), "{note}");
+        // The fix, then a clean review, then Finish
+        finish(&mut c, m, 2);
+        assert_eq!(review_loop(&mut c, m, 3, 0, "Done: reviewed lin-x, 0 critical, 0 important, 1 minor"), None);
+        finish(&mut c, m, 3);
+        assert_eq!(c.now_index(), Some(4));
+        finish(&mut c, m, 4);
+        assert!(c.steps.iter().all(|s| s.status == "done"), "{:?}", ids_of(&c));
+        // Out of rounds: the review waits for the person
+        let mut out = walk("superpowers", "never", "review-loop-held");
+        for i in 0..3 {
+            finish(&mut out, m, i);
+        }
+        out.drive.review_rounds = MAX_REVIEW_ROUNDS;
+        assert_eq!(review_loop(&mut out, m, 3, 1, reply), Some(ReviewMove::Held));
+        assert_eq!(pending(&out), Some(3));
+        // A step that isn't a review isn't looped
+        let mut early = walk("superpowers", "never", "review-loop-early");
+        assert_eq!(review_loop(&mut early, m, 0, 1, reply), None);
+    }
+
+    #[test]
+    fn a_bmad_and_spec_kit_review_loop_back_to_their_build() {
+        let m = method("bmad");
+        let mut c = walk("bmad", "never", "review-loop-bmad");
+        for i in 0..7 {
+            finish(&mut c, m, i);
+        }
+        assert_eq!(c.steps[7].id, "review");
+        let reply = "Done: review of story-2, 4 findings (1 high)";
+        assert_eq!(review_loop(&mut c, m, 7, review_findings(&step_done_line(reply).unwrap(), reply), reply), Some(ReviewMove::Back));
+        assert_eq!((c.steps[6].status.as_str(), c.steps[7].status.as_str()), ("now", "upcoming"));
+        let m = method("spec-kit");
+        let mut c = walk("spec-kit", "never", "review-loop-spec-kit");
+        let converge = c.steps.iter().position(|s| s.id == "converge").unwrap();
+        let implement = c.steps.iter().position(|s| s.id == "implement").unwrap();
+        for i in 0..converge {
+            finish(&mut c, m, i);
+        }
+        assert_eq!(review_loop(&mut c, m, converge, 2, "Done: 2 tasks appended to specs/001/tasks.md"), Some(ReviewMove::Back));
+        assert_eq!(c.steps[implement].status, "now");
+        // Spec Kit's Analyze comes before the build: not a review of it
+        let analyze = c.steps.iter().position(|s| s.id == "analyze").unwrap();
+        assert!(!review_step(m, &c.steps, analyze));
+    }
+
+    #[test]
+    fn a_plain_yes_on_the_bots_own_card_approves() {
+        for yes in ["Yes", "yes, go with B", "OK", "lgtm", "@Lead approve", "Approved."] {
+            assert!(says_yes(yes), "{yes}");
+        }
+        for no in ["No", "Not yet", "Change the colours first", "yesterday's one"] {
+            assert!(!says_yes(no), "{no}");
+        }
+        // Only a card about the step's work approves it, not a yes to one action inside the step
+        for asks in ["Approve the design?", "Does the plan look good?", "OK to move on to the build?", "Shall I proceed?", "Go with option B?"] {
+            assert!(asks_approval(asks), "{asks}");
+        }
+        for action in ["Delete the old migrations?", "Which colour for the header?", "Should I rename lib.rs?"] {
+            assert!(!asks_approval(action), "{action}");
+        }
+    }
+
+    /// framework-approval-wrong-card (Rigel's replay, framework-runs-itself qa.md): a polite phrase
+    /// ("ok to", "go ahead", "proceed", "start the") on a card about one action inside the step is
+    /// no sign-off, so a plain yes to it doesn't finish a `never` step.
+    #[test]
+    fn a_yes_to_a_card_about_another_action_does_not_approve() {
+        for action in [
+            "OK to delete the old migrations?",
+            "Should I go ahead and delete X?",
+            "Shall I proceed with deleting X?",
+            "Should I start the dev server?",
+            "Ready to delete the old branch?",
+            "Proceeding with deleting the old branch, OK?",
+        ] {
+            assert!(!asks_approval(action), "{action}");
+        }
+        // Still a sign-off when the phrase is about the step's work, not an action verb
+        for asks in ["Can I go ahead with the build?", "Ready to move on?", "Shall I proceed to the review?", "Ready to start the build?"] {
+            assert!(asks_approval(asks), "{asks}");
+        }
+    }
+
+    // ── steps-honour-always-merge ───────────────────────────────────────────────────────────
+
+    /// Dec 18 07:43: song-studio's Superpowers Finish said "Never merge … wait for them" although
+    /// Oleks had pressed Always allow on merging. With `merge_ok` the step says to merge; without
+    /// it, it is unchanged.
+    #[test]
+    fn finish_with_merge_ok_says_to_merge_and_without_it_waits() {
+        let sp = methods::get("superpowers").unwrap();
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let ok = step_block(sp, "finish", "Lead", Some(&coding.instructions), true, None, false, true).unwrap();
+        assert!(ok.contains(FINISH_MERGE_OK), "{ok}");
+        assert!(!ok.contains("Never merge"), "{ok}");
+        assert!(ok.contains("Never force-push or delete the branch"), "{ok}");
+        let not = step_block(sp, "finish", "Lead", Some(&coding.instructions), true, None, false, false).unwrap();
+        assert!(not.contains(FINISH_NEVER_MERGE), "{not}");
+        assert!(!not.contains("squash-merge it yourself"), "{not}");
+        // Without merge_ok the block is exactly what it was before
+        let old = super::super::frameworks::stage_block("superpowers", "finish", "Lead").unwrap();
+        assert!(not.starts_with(&old), "{not}");
+    }
+
+    /// The swaps match the packs' own text: if a pack's wording changes, this fails instead of the
+    /// swap quietly doing nothing.
+    #[test]
+    fn the_packs_still_carry_the_never_merge_lines_the_swap_replaces() {
+        let text = |m: &str, id: &str| super::super::frameworks::stage_block(m, id, "Lead").unwrap();
+        assert!(text("superpowers", "finish").contains(FINISH_NEVER_MERGE));
+        assert!(text(DEFAULT_ID, "build").contains(NEVER_MERGE));
+        assert_eq!(pack_rules()[0], format!("- {NEVER_MERGE}"));
+    }
+
+    /// The Coding pack's rule, appended on every step: with merge_ok it drops merging and pushing
+    /// to main and keeps force-push, deleting branches and tagging a release; kwant default's Build
+    /// line too. Without it both are unchanged.
+    #[test]
+    fn the_coding_pack_rule_with_merge_ok_keeps_force_push_delete_and_tag() {
+        for step in ["plan", "build"] {
+            let ok = step_block(kwant(), step, "Lead", None, false, None, false, true).unwrap();
+            assert!(!ok.contains("Never merge"), "{step}: {ok}");
+            assert!(ok.contains(&format!("- {MERGE_OK}")), "{step}: {ok}");
+            assert!(ok.contains("Never force-push, delete branches or tag a release."), "{step}: {ok}");
+            let not = step_block(kwant(), step, "Lead", None, false, None, false, false).unwrap();
+            assert!(not.contains(&format!("- {NEVER_MERGE}")), "{step}: {not}");
+            assert!(!not.contains("merge without asking"), "{step}: {not}");
+        }
+        let build = step_block(kwant(), "build", "Developer", None, true, None, false, true).unwrap();
+        assert!(build.matches(MERGE_OK).count() == 2, "the step's own line and the pack's rule: {build}");
+        // A team whose pinned instructions carry the rule hears the newer word on the step
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, true).unwrap();
+        assert!(pinned.contains(MERGE_OK_OVER_TEAM), "{pinned}");
+        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, false).unwrap();
+        assert!(!pinned.contains(MERGE_OK_OVER_TEAM), "{pinned}");
+    }
+
+    /// Dec 18 07:43:32: "always merge your code" opened a Superpowers change whose Plan asked
+    /// "Which feature should the plan cover?". A standing rule isn't a change; a real request
+    /// with "always" or "merge" in it still is.
+    #[test]
+    fn a_standing_rule_is_not_a_change_but_a_request_still_is() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for rule in [
+            "always merge your code",
+            "always merge MRs!",
+            "always merge your MRs!",
+            "from now on squash-merge",
+            "@StudioLead always merge your code",
+            "Please always merge your PRs once checks pass. Thanks!",
+            "never push to main without tests",
+            "don't ever force-push",
+            "ok, from now on merge everything yourself",
+            "remember to always merge your code",
+            "Always squash and merge",
+            "never commit directly to main",
+            "you should always merge",
+            "always run the tests and push the branch",
+            "ALWAYS MERGE YOUR MRS",
+        ] {
+            assert!(standing_rule(rule), "{rule}");
+        }
+        for request in [
+            // a one-off request to land work is no rule (landing_request reads it)
+            "merge everythgin to main",
+            "fix the merge button",
+            "fix the login, it always fails",
+            "the export always fails, fix it",
+            "always merge your code and fix the login button",
+            "always merge your code. Also add a search page",
+            "never mind",
+            "add a search page",
+            // Rigel's probes on #2368: rules about the product are requests
+            "whenever a user signs up, add them to the mailing list",
+            "every time the user saves, update the preview",
+            "always make the sidebar collapsed by default",
+            "never delete drafts when the user logs out",
+            "from now on, make the header blue",
+            "in the future add dark mode",
+            "always set the page title to the song name",
+            "never show the price on the page, remove it",
+            "never show the price on the page",
+            "always merge your code and fix login",
+            "always merge your code, now fix the login button",
+            "always merge your code - fix the login button too",
+            "always merge your code and then update the changelog page",
+            "never mind, add a search page",
+        ] {
+            assert!(!standing_rule(request), "{request}");
+        }
+        // What the old reading said: these were changes, so the rule check is what stops them.
+        // landing-request-no-change: "merge everythgin to main" now starts none either (Ada
+        // reversed #2368's call); landing_request stops it.
+        for (text, change) in [("always merge your code", true), ("merge everythgin to main", true), ("fix the merge button", true)] {
+            assert_eq!(keyword_plan(text, &[]).kind == Deliverable::Change, change, "{text}");
+        }
+        assert!(landing_request("merge everythgin to main") && !landing_request("fix the merge button"));
+    }
+
+    /// landing-request-no-change: Dec 18 23:43 "push everything to main" (and Dec 16/17 "merge
+    /// everythgin to main") opened a change with no change open. A request to land work already done
+    /// is not a change; one that names something to build, or is unclear, still is.
+    #[test]
+    fn a_request_to_land_done_work_is_not_a_change_but_building_still_is() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for land in [
+            "push everything to main",
+            "merge everythgin to main",
+            "push it",
+            "ship it to main",
+            "merge all PRs",
+            "commit and push everything",
+            "Push everything to main!",
+            "@StudioLead push everything to main",
+            "please merge the PR",
+            "can you push the changes to master?",
+            "ok, now push everything to GitHub. Thanks!",
+            "squash and merge it",
+            "go ahead and merge the open PRs",
+            "push the branch",
+            "land it",
+            "merge everything into main",
+            "PUSH EVERYTHING TO MAIN",
+            // Rigel's N1: praise or sign-off before the request
+            "great work! push everything to main",
+            "lgtm, ship it",
+            "Looks good. Merge it.",
+        ] {
+            assert!(landing_request(land), "{land}");
+            assert!(!standing_rule(land), "a one-off, no rule: {land}");
+        }
+        for change in [
+            "fix the merge button",
+            "add a push button",
+            "add a push notification",
+            "merge the two settings pages into one",
+            "ship the layers editor",
+            "push notifications to all users",
+            "push everything to main and fix the login",
+            "push everything to main. Also add a search page",
+            "merge it, then update the changelog page",
+            "deploy everything to production",
+            "push to production",
+            "remove the push button",
+            "merge failed, push it again",
+            "don't push to main",
+            "did you push everything to main?",
+            "always merge your code",
+            "make the merge button blue",
+            "push the new pricing page live",
+            "",
+            "thanks!",
+            // Rigel's D2: a short word one edit off an allowed one is a thing to build
+            "ship the light theme",
+            "ship the render",
+            "ship the dark theme",
+            "great, now add a search page",
+        ] {
+            assert!(!landing_request(change), "{change}");
+        }
+        // These read as changes to the keyword plan; landing_request is what keeps them out of the steps
+        for text in ["push everything to main", "merge all PRs", "fix the merge button"] {
+            assert_eq!(keyword_plan(text, &[]).kind, Deliverable::Change, "{text}");
+        }
+        // A typo of a word it allows, never of a change verb
+        assert!(is_or_typo_of("everythgin", "everything") && is_or_typo_of("everythin", "everything"));
+        assert!(!landing_request("push and remove everything"));
+        assert!(!is_or_typo_of("it", "is") && !is_or_typo_of("pages", "main"));
+        assert!(!is_or_typo_of("theme", "these") && !is_or_typo_of("light", "right") && !is_or_typo_of("render", "remote"));
+    }
+
+    /// landing-open-the-pr (Rigel's N3 in landing-request-no-change/qa.md): "commit the changes and
+    /// open the PR" read as a landing request ("open" is allowed for "merge all open PRs"), so the
+    /// bot was told there was no new PR to open and pushed only. "open" as a verb asks for new work.
+    #[test]
+    fn asking_to_open_a_pr_is_no_landing_request() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for change in [
+            "commit the changes and open the PR",
+            "push it and open the PR",
+            "merge it then open a pull request",
+            "open the PR",
+            "commit and open PR",
+            "push the branch and open PRs",
+            "Commit everything, then open the PR.",
+            "open the PR and push it",
+            "push it to open a PR",
+        ] {
+            assert!(!landing_request(change), "{change}");
+            if change != "open the PR" {
+                assert_eq!(keyword_plan(change, &[]).kind, Deliverable::Change, "{change}");
+            }
+        }
+        // "open" naming the PRs to land stays a landing request
+        for land in ["merge all open PRs", "go ahead and merge the open PRs", "merge my open PRs", "merge open PRs"] {
+            assert!(landing_request(land), "{land}");
+        }
     }
 }

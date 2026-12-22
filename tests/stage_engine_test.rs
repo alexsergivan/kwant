@@ -1287,3 +1287,303 @@ async fn the_leads_recap_after_a_handoff_finishes_no_step() {
     assert_eq!(statuses(c), spec_kit(2, "now"), "Specify done by its bot, Clarify still now after the lead's recap: {c}");
     assert!(c["closed_at"].is_null(), "the recap doesn't end the change: {c}");
 }
+
+// ── framework-runs-itself ───────────────────────────────────────────────────────────────────
+
+/// The prompts `name` got from the watchdog.
+fn carry_ons(name: &str) -> Vec<String> {
+    prompts_of(name).into_iter().filter(|p| p.contains("Carry on with the")).collect()
+}
+
+/// The day it broke (Dec 16, 16:31): a Superpowers lead on "never" ended Brainstorm with `Done:`
+/// on its second line and about 1,000 characters after it. The Plan turn starts by itself, and the
+/// Brainstorm block didn't ask the person to approve.
+#[tokio::test]
+async fn a_done_on_line_two_moves_the_brainstorm_on_by_itself() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "fr-superpowers", &[("FrA", "Tech Lead"), ("FrB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let tail = "The design covers the studio's track list, the mixer and the export flow. ".repeat(14);
+    behave(
+        "FrA",
+        &format!(
+            "I settled the open questions myself and wrote the design up.\n\
+             Done: docs/superpowers/specs/2026-12-16-song-studio-ux-design.md approved\n\n{tail}\n\nNext I'll turn it into a plan."
+        ),
+    );
+    behave("FrA.next", "Plan drafted: 6 tasks, tests first.");
+    // It reads as a change (router::delivery::keyword_plan), so it opens one; "redesign the song studio" read as nothing and opened none
+    say_in(&env, &channel, "@FrA update the song studio").await;
+    wait_for("the lead's Plan turn", || async { step_prompts("FrA").len() >= 2 }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("FrA");
+    assert_eq!(tl.len(), 2, "one Brainstorm turn, then one Plan turn: {tl:?}");
+    assert!(tl[0].contains("step \"Brainstorm\""), "{}", tl[0]);
+    assert!(tl[0].contains("its stop choice is \\\"never\\\"") || tl[0].contains("its stop choice is \"never\""), "{}", tl[0]);
+    assert!(!tl[0].contains("no Done line"), "never asks for no approval: {}", tl[0]);
+    assert!(tl[1].contains("step \"Plan\"") && tl[1].contains("step is next"), "kwnt started it, nobody asked: {}", tl[1]);
+    assert_eq!(person_messages(&env, &channel).await, 1, "the person wrote once");
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c)[..3], [pair("brainstorm", "done"), pair("plan", "now"), pair("build", "upcoming")]);
+    assert!(c["closed_at"].is_null(), "{c}");
+}
+
+/// The watchdog: a step that sits "now" with nothing running gets a turn after 10 minutes, at most
+/// 3, then the change shows Stuck in Needs attention and nudging stops. It reads the database only,
+/// so the clock is passed in.
+#[tokio::test]
+async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "fr-watchdog", &[("FwA", "Tech Lead"), ("FwB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    behave("FwA", "Here's what I have so far on the design.");
+    say_in(&env, &channel, "@FwA update the song studio").await;
+    wait_for("the lead's Brainstorm turn", || async { !step_prompts("FwA").is_empty() }).await;
+    settle(&env, &channel).await;
+    let open = env.state.db.open_framework_changes(50).await.unwrap();
+    let change_id = open.iter().find(|c| c.team_id == team_id).expect("the change").change_id.clone();
+
+    let t0 = chrono::Utc::now();
+    let min = chrono::Duration::minutes;
+    assert!(stage_engine::drive(&env.state, t0 + min(9)).await.is_empty(), "not idle for 10 minutes yet");
+    for n in 1..=3usize {
+        let nudged = stage_engine::drive(&env.state, t0 + min(11 * n as i64)).await;
+        assert_eq!(nudged, std::slice::from_ref(&change_id), "nudge {n}");
+        wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= n }).await;
+        settle(&env, &channel).await;
+    }
+    let turns = carry_ons("FwA");
+    assert!(turns[0].contains("Carry on with the Brainstorm for “update the song studio”"), "{}", turns[0]);
+    assert!(turns[0].contains("end your reply with `Done:` when the step is done"), "{}", turns[0]);
+    assert!(turns[0].contains("[Framework step]"), "the step's block comes with it: {}", turns[0]);
+
+    assert!(stage_engine::drive(&env.state, t0 + min(44)).await.is_empty(), "the fourth time it is stuck, not nudged");
+    let c = env.state.db.framework_change(&change_id).await.unwrap().unwrap();
+    assert_eq!(c.drive.nudges, 3);
+    assert!(c.drive.stuck_at.is_some());
+    assert!(c.drive.stuck_line.as_deref().is_some_and(|l| l.starts_with("Stuck at the Brainstorm of")), "{:?}", c.drive.stuck_line);
+    assert!(c.closed_at.is_none());
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    let row = rows.iter().find(|r| r.id == change_id).expect("a Stuck row in Needs attention");
+    assert_eq!((row.kind.as_str(), row.status.as_str(), row.channel_id.as_deref()), ("delegation", "stuck", Some(channel.as_str())));
+    assert_eq!(row.body, c.drive.stuck_line);
+
+    assert!(stage_engine::drive(&env.state, t0 + min(120)).await.is_empty(), "nudging stops");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(carry_ons("FwA").len(), 3);
+    assert_eq!(person_messages(&env, &channel).await, 1, "the person wrote once");
+
+    // The person dismisses the row; when the change gets stuck again later, it shows again
+    env.state.db.close_attention("delegation", &change_id, None, "dismissed").await.unwrap();
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    assert!(rows.iter().all(|r| r.id != change_id), "dismissed");
+    env.state.db.set_framework_change_drive(&change_id, &Default::default()).await.unwrap();
+    for n in 1..=3usize {
+        let nudged = stage_engine::drive(&env.state, t0 + min(120 + 11 * n as i64)).await;
+        assert_eq!(nudged, std::slice::from_ref(&change_id), "nudge {n} after the reset");
+        wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= 3 + n }).await;
+        settle(&env, &channel).await;
+    }
+    assert!(stage_engine::drive(&env.state, t0 + min(164)).await.is_empty(), "stuck again");
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    assert!(rows.iter().any(|r| r.id == change_id), "the new Stuck row shows although the old one was dismissed");
+}
+
+// ── steps-honour-always-merge ───────────────────────────────────────────────────────────────
+
+/// The person's Always allow on merging, as the floor card saves it (dev/floor.rs `grant_key`).
+const MERGE_GRANT: (&str, &str, &str) = ("prod_floor", "spc_default:push_main", "mcp__github__merge_pull_request");
+
+/// Dec 18 07:43: StudioLead had the person's Always allow on merging, yet its steps said "Never
+/// merge … You merge." With the grant, bot-wide or team-wide, the step block says to merge once
+/// the checks pass; without it, the never-merge line stays.
+#[tokio::test]
+async fn with_always_allow_on_merging_the_step_says_to_merge() {
+    let env = setup().await;
+    let merge_line = "Never force-push, delete branches or tag a release. The person has said to merge without asking";
+    let never_line = "Never merge, push to the main branch, force-push, delete branches or tag a release. You merge.";
+
+    // Bot-wide grant, Superpowers team without instructions: the pack rules come with the block
+    let (team_id, channel, ids) = team(&env, "am-bot-wide", &[("AmA", "Tech Lead"), ("AmB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let (kind, value, tool) = MERGE_GRANT;
+    env.state.db.save_bot_wide_allowed(&ids[0], kind, value, tool).await.unwrap();
+    behave("AmA", "Here's what I have so far on the design.");
+    say_in(&env, &channel, "@AmA update the song studio").await;
+    wait_for("the lead's Brainstorm turn", || async { !step_prompts("AmA").is_empty() }).await;
+    settle(&env, &channel).await;
+    let tl = step_prompts("AmA");
+    assert!(tl[0].contains(merge_line), "bot-wide grant: {}", tl[0]);
+    assert!(!tl[0].contains(never_line), "bot-wide grant: {}", tl[0]);
+
+    // No grant: the same team shape keeps the never-merge line
+    let (team_id, channel, _) = team(&env, "am-none", &[("AnA", "Tech Lead"), ("AnB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    behave("AnA", "Here's what I have so far on the design.");
+    say_in(&env, &channel, "@AnA update the song studio").await;
+    wait_for("the lead's Brainstorm turn", || async { !step_prompts("AnA").is_empty() }).await;
+    settle(&env, &channel).await;
+    let tl = step_prompts("AnA");
+    assert!(tl[0].contains(never_line), "no grant: {}", tl[0]);
+    assert!(!tl[0].contains(merge_line), "no grant: {}", tl[0]);
+
+    // Team-wide grant on a Coding pack team whose pinned instructions say "Never merge": the block
+    // says the person has since allowed it
+    let bots = coding_pack("Amt");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let (team_id, channel, ids) = team(&env, "am-team-wide", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    assert!(env.state.db.save_team_wide_allowed(&team_id, &ids[0], kind, value, tool).await.unwrap());
+    behave("AmtLead", "Plan: a small CLI and its tests.");
+    say_in_team(&env, &team_id, &channel, TODO_CLI).await;
+    wait_for("the lead's Plan turn", || async { !step_prompts("AmtLead").is_empty() }).await;
+    settle(&env, &channel).await;
+    let tl = step_prompts("AmtLead");
+    assert!(tl[0].contains("The person has since said to merge without asking"), "team-wide grant: {}", tl[0]);
+}
+
+/// Dec 18 07:47: "always merge your code" opened a new Superpowers change whose Plan step asked
+/// "Which feature should the plan cover?". A standing rule starts no change.
+/// landing-request-no-change (Dec 18 23:43): neither does "merge everythgin to main" (Ada reversed
+/// #2368's call): it asks to land work already done.
+#[tokio::test]
+async fn always_merge_your_code_is_a_rule_and_merge_everything_to_main_is_no_change() {
+    let env = setup().await;
+    let bots = coding_pack("Ar");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "am-rule", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    behave("ArLead", "Noted: I'll merge my own pull requests once their checks pass.");
+
+    who_gets(&env, &team_id, &channel, "always merge your code", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "a standing rule starts no change");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+    }
+
+    behave("ArLead", "Nothing to push: main is at 7fd5f7b.");
+    who_gets(&env, &team_id, &channel, "merge everythgin to main", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "a request to land done work starts no change");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+    }
+}
+
+/// The bots' replies in `channel` and the delivery plan each was given ([`delivery_plan::META_KEY`]).
+async fn reply_plans(env: &Env, channel: &str) -> Vec<(String, Value)> {
+    let plan = |m: &Message| {
+        let meta: Value = m.meta.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        meta[kwnt::server::delivery_plan::META_KEY].clone()
+    };
+    messages(env, channel).await.iter().filter(|m| m.sender_role == "kwant").map(|m| (m.text.clone(), plan(m))).collect()
+}
+
+/// landing-request-no-change, the replay of team-song-studio on Dec 18: at 23:43 "push everything
+/// to main" came with no change open and opened change 22881b7e; StudioLead's right answer
+/// (nothing to push, main at 7fd5f7b) was marked missing its PR link, and a continuation took the
+/// change's Plan step and asked the person which thing to plan. Now it opens no change, starts no
+/// step, and its plan has no link to check, so no continuation. With a change open (19:14) it
+/// still joins it, and "fix the merge button" is still a change.
+#[tokio::test]
+async fn push_everything_to_main_opens_no_change_and_joins_an_open_one() {
+    let env = setup().await;
+    let bots = coding_pack("Lr");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "lr-land", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    // A git project, so the turn has a delivery plan to check
+    std::fs::create_dir_all(team_folder(&env, "lr-land").join(".git")).unwrap();
+    let nothing = "There was nothing left to push: everything is already on GitHub main at 7fd5f7b.";
+    for n in &names {
+        behave(n, nothing);
+    }
+
+    let got = who_gets(&env, &team_id, &channel, "push everything to main", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "no change opens: {got:?}");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+        assert!(prompts_of(n).iter().all(|p| !p.contains("The reply was missing")), "{n} got no continuation");
+    }
+    let replies = reply_plans(&env, &channel).await;
+    assert_eq!(replies.len(), 1, "one reply, no continuation: {replies:?}");
+    let (text, plan) = &replies[0];
+    assert_eq!(text, nothing);
+    assert_eq!((plan["kind"].as_str(), plan["landing"].as_bool()), (Some("change"), Some(true)), "{plan}");
+    assert!(plan["show"].as_array().is_some_and(|s| !s.iter().any(|x| x == "link")), "no link to check: {plan}");
+    let asked = got.first().expect("a bot's turn");
+    assert!(prompts_of(asked).last().is_some_and(|p| p.contains("Landing work that is already done")), "the landing hint");
+
+    // A real request still opens a change, and "push everything to main" then joins it
+    behave("LrLead", "Plan: give the merge button its label back.");
+    let got = who_gets(&env, &team_id, &channel, "fix the merge button", &names).await;
+    assert_eq!(got, ["LrLead"], "the request goes to the lead");
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "fix the merge button is a change: {list:?}");
+    assert!(list[0]["closed_at"].is_null(), "the change is open");
+    let steps_before = step_prompts("LrLead").len();
+    assert!(steps_before >= 1, "the lead starts the steps");
+
+    // As at 19:14 Dec 18: the lead, inside the open change, is told to push; it keeps the change
+    behave("LrLead", "Pushed the branch; the PR is open.");
+    let got = who_gets(&env, &team_id, &channel, "@LrLead push everything to main", &names).await;
+    assert_eq!(got, ["LrLead"]);
+    let after = changes(&env, &team_id).await;
+    assert_eq!(after.len(), 1, "no second change: {after:?}");
+    assert_eq!(after[0]["change_id"], list[0]["change_id"], "the same change");
+    assert!(after[0]["closed_at"].is_null(), "still open: {}", after[0]);
+    assert!(step_prompts("LrLead").len() > steps_before, "the lead's turn is in the open change's step");
+}
+
+/// The open waits `kwant` has in `channel`.
+async fn plain_waits(env: &Env, channel: &str, kwant: &str) -> Vec<kwnt::db::waiting::WaitingItem> {
+    env.state.db.list_waiting(None).await.unwrap().into_iter().filter(|w| w.kwant_id == kwant && w.channel_id.as_deref() == Some(channel)).collect()
+}
+
+/// Dec 18: the Plan step of the change "always merge your code" opened asked "Which feature should
+/// the plan cover?"; the lead ended the change at 07:58, but the wait stayed open and would have
+/// reminded the person the next day. Closing a change closes the plain waits its lead opened in
+/// that chat during it; another bot's wait there stays.
+#[tokio::test]
+async fn closing_a_change_closes_the_plan_steps_wait() {
+    let env = setup().await;
+    let (team_id, channel, ids) = team(&env, "am-wait", &[("AwA", "Tech Lead"), ("AwB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    behave("AwA", "Done: docs/superpowers/specs/2026-12-18-merge-rule-design.md written");
+    behave("AwA.next", "I can't write the plan yet: there's no feature in the request.\n\nWhich feature should the plan cover?");
+    say_in(&env, &channel, "@AwA update the song studio").await;
+    wait_for("the lead's Plan turn", || async { step_prompts("AwA").len() >= 2 }).await;
+    settle(&env, &channel).await;
+
+    let lead_waits = plain_waits(&env, &channel, &ids[0]).await;
+    assert_eq!(lead_waits.len(), 1, "the Plan step's question waits on the person: {lead_waits:?}");
+    assert!(lead_waits[0].question.contains("Which feature should the plan cover?"), "{:?}", lead_waits[0]);
+    let other = kwnt::db::waiting::NewWaitingItem {
+        kwant_id: ids[1].clone(),
+        channel_id: Some(channel.clone()),
+        direct_kwant_id: None,
+        thread_id: None,
+        question_id: None,
+        message_id: None,
+        question: "Which port should the dev server use?".into(),
+        due_at: None,
+    };
+    env.state.db.add_waiting(&other).await.unwrap().expect("another bot's wait");
+
+    // The watchdog carries the Plan on; the lead ends the change: the request needs no steps
+    let done = "That was a working rule, not a feature.\nDone: no steps left";
+    behave("AwA", done);
+    behave("AwA.next", done);
+    let nudged = stage_engine::drive(&env.state, chrono::Utc::now() + chrono::Duration::minutes(11)).await;
+    assert_eq!(nudged.len(), 1, "the idle Plan is carried on");
+    wait_for("the watchdog's turn", || async { !carry_ons("AwA").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert!(!c["closed_at"].is_null(), "the lead's Done closed the change: {c}");
+    assert!(plain_waits(&env, &channel, &ids[0]).await.is_empty(), "the Plan step's wait closed with the change");
+    let theirs = plain_waits(&env, &channel, &ids[1]).await;
+    assert_eq!(theirs.len(), 1, "another bot's wait in the chat stays: {theirs:?}");
+}

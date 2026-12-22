@@ -85,7 +85,7 @@ async fn off_by_default_and_the_token_never_comes_back() {
     let v = status(&env).await;
     assert_eq!(v["state"], "off");
     assert_eq!(v["allow_approvals"], false);
-    assert_eq!(v["kinds"], json!({"question": true, "approval": true, "human_step": true, "stuck": true, "done": false}), "A20: done is off");
+    assert_eq!(v["kinds"], json!({"question": true, "approval": true, "human_step": true, "stuck": true, "done": false, "life": true}), "A20: done is off");
     assert!(tg.strays().is_empty());
 
     let mut events = env.state.event_sender.subscribe();
@@ -1753,6 +1753,33 @@ async fn an_approval_says_what_the_tool_does_and_never_its_arguments() {
             assert!(!body.contains(typed), "{typed} reached Telegram: {body}");
         }
     }
+}
+
+/// telegram-approval-own-server (#1810): a kwant tool outside the verb table keeps its name, but
+/// kwant's own server is never named ("on `kwnt_tools`" means nothing to the person). Any other
+/// server's name still shows, as the in-app card's and the push's words do (`tool_words::words`).
+#[tokio::test]
+async fn an_approval_for_an_unlisted_tool_never_names_kwants_own_server() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 81).await;
+    let first_line = |text: &str| text.split("\n\n").next().unwrap_or_default().to_string();
+
+    // Another server's tool kwant has no words for: still the tool and its server
+    let (_, _g) = approval(&env, json!({"source": "mcp", "server": "github", "tool": "list_workflow_runs", "arguments": {}, "kwant_name": "Concierge"})).await;
+    let github = tg.wait_send(&bot, |c| c.text().contains("list_workflow_runs")).await;
+    assert_eq!(
+        first_line(github.text()),
+        "<b>Concierge</b> wants to use <code>list_workflow_runs</code> on <code>github</code>.",
+        "{}",
+        github.text()
+    );
+
+    // kwant's own tool outside the verb table: its name, never `kwnt_tools`
+    let (_, _m) = approval(&env, json!({"source": "mcp", "server": "kwnt_tools", "tool": "memory_add", "arguments": {}, "kwant_name": "Concierge"})).await;
+    let own = tg.wait_send(&bot, |c| c.text().contains("memory_add")).await;
+    assert!(!own.text().contains("kwnt_tools"), "kwant's own server reached Telegram: {}", own.text());
+    assert_eq!(first_line(own.text()), "<b>Concierge</b> wants to use <code>memory_add</code>.", "{}", own.text());
 }
 
 // --- telegram-lag-catches-up (0.9.51) ---------------------------------------------------------

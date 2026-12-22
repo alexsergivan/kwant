@@ -429,6 +429,9 @@ export function jumpRoute(hit: Pick<SearchHit, 'message_id' | 'channel_id' | 'kw
 
 export const channelLabel = (name: string) => (name.startsWith('team-') ? `@${name.slice(5)}` : `#${name}`);
 
+/** Where a routine posts, in a form or a row: an archived channel says so. */
+export const placeLabel = (c: { name: string; archived_at?: string | null }) => (c.archived_at ? `${channelLabel(c.name)} (archived)` : channelLabel(c.name));
+
 // ---------------------------------------------------------------------------
 // Routine schedules
 

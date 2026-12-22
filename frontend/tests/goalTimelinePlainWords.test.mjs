@@ -133,11 +133,18 @@ test('g: a quoted report has no markdown and only its first paragraph', () => {
   assert.equal(q, 'What is failing\nHTTP 502 on `/`, the shop is down.');
   assert.doesNotMatch(q, /#|\*\*/);
   assert.equal(b.goalEventQuote({ kind: 'investigated', detail: { summary: '- one\n* two\n1. three' } }), 'one\ntwo\nthree');
-  assert.equal(b.goalEventQuote({ kind: 'fix_failed', detail: { excerpt: '### Tests\n__2 failed__' } }), 'Tests\n2 failed');
+  assert.equal(b.goalEventQuote({ kind: 'fix_failed', detail: { summary: '### Tests\n__2 failed__' } }), 'Tests\n2 failed');
   assert.equal(b.goalEventQuote({ kind: 'investigated', detail: { summary: '## \n\n' } }), null, 'nothing left: no quote');
   // A blank line after the heading (Mira, Rigel): the quote keeps the finding, not just the title.
   assert.equal(b.goalEventQuote({ kind: 'investigated', detail: { summary: '## What is failing\n\nThe shop answers 502.\n\n## Likely cause\nDisk' } }), 'What is failing\nThe shop answers 502.');
   assert.equal(b.goalEventQuote({ kind: 'investigated', detail: { summary: '# Investigation report\n\n## What is failing\n\nThe shop answers 502.\nSince 7:38.\n\nMore.' } }), 'Investigation report\nWhat is failing\nThe shop answers 502.\nSince 7:38.');
+});
+
+test('fix_failed quotes the summary the server writes; replanned shows no quote', () => {
+  assert.equal(b.goalEventQuote({ kind: 'fix_failed', detail: { summary: 'Tests failed again.' } }), 'Tests failed again.');
+  // The server copies the last fix_failed summary into `previous` (Rigel, Mira): quoting it would repeat the line above.
+  assert.equal(b.goalEventQuote({ kind: 'replanned', detail: { previous: 'Checked the wrong port.' } }), null);
+  assert.equal(b.goalEventQuote({ kind: 'replanned', detail: { previous: null } }), null);
 });
 
 test('the drawer timeline tells the week in plain words, with the bot’s name', () => {

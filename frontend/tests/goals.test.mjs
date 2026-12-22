@@ -261,6 +261,7 @@ test('a bot’s draft says who proposed it; the drawer shows its checks verbatim
   assert.equal(m.q('[data-goal="gd"]').dataset.status, 'checking');
   assert.ok(!m.q('[data-goal-approve]'), 'the drawer reads it again: no longer a draft');
   assert.match(m.q('[data-goals-notice]').textContent, /Approved: “Backups <b>run<\/b>” is being checked now\./);
+  assert.match(m.q('[data-goals-notice]').className, /\btext-ok\b/, 'goal-notice-says-nothing-happened: a real success stays green');
   m.done();
 
   // Dismiss asks first, then deletes the draft and closes the drawer; focus lands on New goal.
@@ -316,6 +317,9 @@ test('Check now, Pause and Delete are in the drawer and call the server; a goal 
   assert.ok(m3.q('[data-goal="g2"]'));
   assert.ok(!m3.q('[role="dialog"]'), 'the drawer closes');
   assert.match(m3.q('[data-goals-notice]').textContent, /already deleted/);
+  // goal-notice-says-nothing-happened: someone else deleted it, so the notice is neutral, not success green.
+  assert.doesNotMatch(m3.q('[data-goals-notice]').className, /text-ok/);
+  assert.match(m3.q('[data-goals-notice]').className, /\btext-zinc-400\b/);
   m3.done();
 
   const denied = fakeApi([g1], { check: async () => { throw new b.GoalError('Only you can change goals.', 403); } });
@@ -328,6 +332,31 @@ test('Check now, Pause and Delete are in the drawer and call the server; a goal 
   assert.equal(m4.q('[data-goal="g1"] [data-goal-error]').textContent, 'Only you can change goals.');
   assert.equal(m4.q('[data-goal="g1"] [data-goal-error]').getAttribute('role'), null);
   m4.done();
+});
+
+test('goal-notice-says-nothing-happened: a goal gone when its drawer opens says so in a neutral tone; Deleted stays green', async () => {
+  const g1 = goal();
+  const g2 = goal({ id: 'g2', title: 'Second' });
+  const api = fakeApi([g1, g2], { get: async () => { throw new b.GoalError('Not found', 404); } });
+  const m = await mount(b.GoalsStrip, { names, now: NOW, api, initial: { goals: [g1, g2] } });
+  await m.click('[data-goal="g1"] [data-goal-open]');
+  await settle();
+  assert.ok(!m.q('[role="dialog"]'), 'no drawer for a goal that isn’t there');
+  assert.equal(m.q('[data-goals-notice]').textContent, 'That goal was deleted.');
+  assert.doesNotMatch(m.q('[data-goals-notice]').className, /text-ok/);
+  assert.match(m.q('[data-goals-notice]').className, /\btext-zinc-400\b/);
+  m.done();
+
+  // The person's own delete is a real success: green, as before.
+  const api2 = fakeApi([g1, g2]);
+  const m2 = await mount(b.GoalsStrip, { names, now: NOW, api: api2, initial: { goals: [g1, g2] } });
+  await m2.open('g1');
+  await m2.click('[data-goal-delete]');
+  await m2.click('[data-confirm-yes]');
+  assert.equal(m2.q('[data-goals-notice]').textContent, `Deleted “${g1.title}”.`);
+  assert.match(m2.q('[data-goals-notice]').className, /\btext-ok\b/);
+  assert.doesNotMatch(m2.q('[data-goals-notice]').className, /text-zinc-400/);
+  m2.done();
 });
 
 test('New goal validates in plain words, focuses the first problem, and creates once', async () => {
@@ -376,6 +405,8 @@ test('New goal validates in plain words, focuses the first problem, and creates 
   assert.ok(!m.q('[role="dialog"]'), 'the panel closes');
   assert.ok(m.q('[data-goal="new1"]'));
   assert.match(m.q('[data-goals-notice]').textContent, /Created “The site stays up”\. Checking it now\./);
+  assert.match(m.q('[data-goals-notice]').className, /\btext-ok\b/, 'goal-notice-says-nothing-happened: Created stays green');
+  assert.doesNotMatch(m.q('[data-goals-notice]').className, /text-zinc-400/);
   m.done();
 });
 
@@ -878,6 +909,10 @@ test('Fix it refused with not_held (another tab pressed Run) reloads the goal an
   await settle(50);
   assert.match(m.text(), /already being fixed/);
   assert.doesNotMatch(m.text(), /isn’t on hold/);
+  // goal-notice-says-nothing-happened: another tab pressed Run, not this person, so no success green.
+  assert.match(m.q('[data-goals-notice]').textContent, /“.*” is already being fixed\./);
+  assert.doesNotMatch(m.q('[data-goals-notice]').className, /text-ok/);
+  assert.match(m.q('[data-goals-notice]').className, /\btext-zinc-400\b/);
   assert.equal(m.q('[data-goal="g1"]').dataset.status, 'fixing', 'the goal was read again');
   assert.ok(!m.q('[data-goal-fix]'), 'the stale buttons are gone');
   m.done();

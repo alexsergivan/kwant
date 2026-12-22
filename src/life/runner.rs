@@ -172,6 +172,19 @@ fn fact_instant(v: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(v.trim()).ok().map(|d| d.with_timezone(&Utc))
 }
 
+/// A sourced fact nobody disputes: the only kind kwant works something out from.
+pub fn known_fact<'a>(facts: &'a [LifeFact], key: &str) -> Option<&'a str> {
+    facts.iter().find(|f| f.key == key && (!f.uncertain || f.confirmed)).map(|f| f.value.as_str())
+}
+
+/// What a `data.route` step has to be on time for: the departure of the leg it drives to
+/// (`flight.out.departure_airport` → `flight.out.departure`), else the Moment's start. A trip's
+/// start is its earliest booking, so it isn't always the flight.
+pub fn route_start(m: &LifeMoment, facts: &[LifeFact], to: &str) -> DateTime<Utc> {
+    let leg = to.rsplit_once('.').map(|(group, _)| group).unwrap_or("");
+    known_fact(facts, &format!("{leg}.departure")).and_then(fact_instant).unwrap_or(m.starts_at)
+}
+
 /// What a step can see: the Moment, its sourced facts, and the results of earlier steps.
 struct Ctx<'a> {
     m: &'a LifeMoment,
@@ -187,7 +200,7 @@ impl Ctx<'_> {
     /// disputes. An uncertain fact is shown on the card but never used to work something out.
     fn fact(&self, key: &str) -> Option<String> {
         let m = self.m;
-        let stored = || self.facts.iter().find(|f| f.key == key && (!f.uncertain || f.confirmed)).map(|f| f.value.clone());
+        let stored = || known_fact(&self.facts, key).map(String::from);
         match key {
             "start" => Some(m.starts_at.to_rfc3339()),
             "end" => m.ends_at.map(|e| e.to_rfc3339()),
@@ -537,9 +550,7 @@ async fn run_auto(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx:
             let Some(place) = ctx.fact(to) else {
                 return Ok(Outcome::couldnt("work out the drive time: kwant doesn't know the address yet."));
             };
-            let leg = to.rsplit_once('.').map(|(group, _)| group).unwrap_or("");
-            let departs = ctx.fact(&format!("{leg}.departure")).as_deref().and_then(fact_instant).unwrap_or(m.starts_at);
-            let arrive_by = departs - Duration::minutes(i64::from(arrive_before_min.unwrap_or(ARRIVE_BUFFER_MIN)));
+            let arrive_by = route_start(m, &ctx.facts, to) - Duration::minutes(i64::from(arrive_before_min.unwrap_or(ARRIVE_BUFFER_MIN)));
             let ask = DataAsk::Route { to: place, arrive_by, travel: "driving".into() };
             let mut out = run_data(deps, space, ask, geo_on, now, json!({"arrive_by": arrive_by})).await;
             if let Some(r) = out.result.as_mut() {

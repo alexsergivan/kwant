@@ -97,6 +97,8 @@ pub struct LoginManager {
     /// Held while a login starts, so two starts for one home can't both spawn a CLI.
     starting: Arc<tokio::sync::Mutex<()>>,
     timeout: Duration,
+    /// Why no login starts here at all (a hosted kwant).
+    refused: Option<&'static str>,
 }
 
 impl Default for LoginManager {
@@ -123,7 +125,13 @@ impl LoginManager {
             flows: Default::default(),
             starting: Default::default(),
             timeout,
+            refused: None,
         }
+    }
+
+    /// A manager that starts no login and answers `why` instead.
+    pub fn refusing(why: &'static str) -> Self {
+        Self { refused: Some(why), ..Self::default() }
     }
 
     /// Starts a login, or returns the active one for this home.
@@ -157,6 +165,9 @@ impl LoginManager {
         env: &CliEnv,
         on_success: OnSuccess,
     ) -> Result<LoginView, StartError> {
+        if let Some(why) = self.refused {
+            return Err(StartError::Failed(why.into()));
+        }
         let _one_start = self.starting.lock().await;
         {
             let mut flows = self.flows.lock().unwrap();

@@ -491,11 +491,17 @@ async fn keep_going_turn(scope: &TurnScope, lead: &Kwant, n: usize) -> Option<St
     opts.extra_meta = Some(json!({ TURN_KEY: n }));
     opts.failure_meta = Some(json!({ TURN_KEY: n }));
     opts.purpose = Some("keep_going".into());
+    // mention-pushes-say-what: a team lead's push waits for the hand-offs its @mentions start
+    let gate = super::routes::is_team_channel_lead(scope, lead).await.then(super::mention_push::Gate::new);
+    opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
     let reply = try_kwant_turn(scope, lead, prompt, opts).await.ok()?;
     // What a hand-off passes on as the request: the person's own words as they are, anyone else's
     // framed as theirs, never a customer's or a bot's as the person's (20b, 22b)
     let user_prompt = super::delegation::asked_text(&msgs).unwrap_or_default();
-    super::routes::run_handoffs_boxed(scope, std::slice::from_ref(&lead.id), &[(lead.clone(), reply.clone())], &user_prompt).await;
+    let handed = super::routes::run_handoffs_boxed(scope, std::slice::from_ref(&lead.id), &[(lead.clone(), reply.clone())], &user_prompt).await;
+    if let Some(gate) = gate {
+        gate.handed(handed);
+    }
     super::asks::consolidate(scope).await;
     Some(reply)
 }

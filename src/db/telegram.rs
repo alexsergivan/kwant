@@ -15,7 +15,8 @@ pub const PAIRED: &str = "paired";
 pub const REJECTED: &str = "rejected";
 
 /// The needs-you kinds and their defaults (design §G5, decision A20).
-pub const DEFAULT_KINDS: &str = r#"{"question":true,"approval":true,"human_step":true,"stuck":true,"done":false}"#;
+/// "life": kwant Life nudges (S10), which the quiet budget already keeps few.
+pub const DEFAULT_KINDS: &str = r#"{"question":true,"approval":true,"human_step":true,"stuck":true,"done":false,"life":true}"#;
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
 pub struct TelegramLink {
