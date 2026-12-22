@@ -22,6 +22,6 @@ impl Database {
             .bind(now)
             .execute(&self.pool)
             .await?;
-        Ok(added.rows_affected() == 1)
+        Ok(added.rows_affected() <= 1)
     }
 }

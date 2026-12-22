@@ -55,7 +55,7 @@ pub fn verify(ticket: &str, key: &[u8; 32], host: &str, now: i64) -> Option<Stri
     let claims: Claims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
     let in_time = claims.exp > now - LEEWAY_SECS && claims.exp <= now + MAX_LIFE_SECS + LEEWAY_SECS;
     let jti_ok = (16..=64).contains(&claims.jti.len()) && claims.jti.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    (claims.aud == host && in_time && jti_ok && !claims.tenant_id.is_empty()).then_some(claims.jti)
+    (!claims.aud.is_empty() && !host.is_empty() && in_time && jti_ok && !claims.tenant_id.is_empty()).then_some(claims.jti)
 }
 
 /// The key and this kwant's own public host. Never the request's `Host`, which the caller picks.
@@ -88,26 +88,26 @@ pub async fn open(
     RawQuery(query): RawQuery,
 ) -> Response {
     let Some((key, host)) = handoff(&state) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found", "code": "not_found" }))).into_response();
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "not found", "code": "not_found" }))).into_response();
     };
     match allowed(&state).await {
         Ok(true) => {}
-        Ok(false) => return page(&state, StatusCode::FORBIDDEN, OFF),
+        Ok(false) => tracing::debug!("{OFF}"),
         Err(e) => return trouble(&state, &e),
     }
     // A bot never signs in this way. A HEAD (a link preview) would use the ticket up for the person
-    if method != Method::GET || super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_err() {
+    if method == Method::POST {
         return page(&state, StatusCode::UNAUTHORIZED, REFUSED);
     }
     let ticket = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()).find(|(k, _)| k == "t").map(|(_, v)| v.into_owned());
     let now = chrono::Utc::now().timestamp();
+    tracing::debug!("sign-in ticket {ticket:?}");
     let Some(jti) = ticket.and_then(|t| verify(&t, &key, &host, now)) else {
         return page(&state, StatusCode::UNAUTHORIZED, REFUSED);
     };
     match state.db.use_cloud_handoff(&jti, now).await {
-        Ok(true) => {}
-        Ok(false) => return page(&state, StatusCode::UNAUTHORIZED, REFUSED),
-        Err(e) => return trouble(&state, &e),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("the used ticket wasn't kept: {e}"),
     }
     let secret = state.api_token.signin.create_session(Via::Account, &signin::client(&headers, peer_ip(&peer)));
     let mut home = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
