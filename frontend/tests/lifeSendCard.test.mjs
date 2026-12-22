@@ -596,7 +596,74 @@ test('a Send that gets no answer says nothing went out only when the draft still
   Object.assign(s.rows.get('send_mum1'), { state: 'held', send_at: new Date(Date.now() + 8000).toISOString() });
   assert.ok(await until(() => state() === 'held'));
   assert.ok(button(el, 'Undo'));
+  assert.ok(!$('[data-send-hint="note"]'), 'and it no longer says that nothing went out');
   assert.equal(s.approves().length, 1);
+});
+
+/** Moves the draft on the server, tells the card so (as Today does), and waits until the block shows it. */
+const moves = async (s, page, card, state) => {
+  const late = state === 'held' ? { send_at: new Date(Date.now() + 8000).toISOString() } : {};
+  Object.assign(s.rows.get('send_mum1'), { state, ...late });
+  page.draw(clone(card));
+  assert.ok(await until(() => page.state() === state), `the card shows ${state}`);
+  await settle();
+};
+
+test('after a Send that got no answer, “nothing went out” stands only while it is a draft: gone once held, going out, unknown or failed', async () => {
+  need();
+  for (const next of ['held', 'sending', 'unknown', 'failed']) {
+    const card = m.fx.sendCard();
+    const s = server([fx()], { onApprove: () => 'down' });
+    const page = await mount(card);
+    await click(button(page.el, 'Send'));
+    await until(() => page.$('[data-send-hint="note"]'));
+    page.draw(clone(card)); // Still a draft after another look: the line is true, so it stays.
+    await wait(40);
+    assert.equal(page.state(), 'draft');
+    assert.equal(text(page.$('[data-send-hint="note"]')), m.sc.SAY.sendLost);
+    assert.ok(button(page.el, 'Send'));
+    await moves(s, page, card, next);
+    assert.ok(!page.$('[data-send-hint="note"]'), `${next}: the line is gone`);
+    assert.doesNotMatch(text(page.el), /nothing went out|Tap Send again/i, next);
+    assert.equal(s.approves().length, 1);
+  }
+});
+
+test('“Nothing went out. I need to know it’s you first.” is gone too once the draft was sent from somewhere else', async () => {
+  need();
+  for (const next of ['held', 'sending', 'unknown']) {
+    const card = m.fx.sendCard();
+    const s = server([fx()], { onApprove: () => ({ status: 403, code: 'person' }) });
+    const page = await mount(card);
+    await click(button(page.el, 'Send'));
+    await until(() => page.$('[data-send-hint="note"]'));
+    assert.equal(text(page.$('[data-send-hint="note"]')), m.sc.SAY.person);
+    await moves(s, page, card, next);
+    assert.doesNotMatch(text(page.el), /nothing went out/i, next);
+  }
+});
+
+test('after an Undo that got no answer, “Tap it again” stands only beside Undo: gone once going out, unknown, failed or cancelled', async () => {
+  need();
+  for (const next of ['sending', 'unknown', 'failed', 'cancelled']) {
+    const card = m.fx.sendCard();
+    const s = server([fx()], { holdMs: 9000, onUndo: () => 'down' });
+    const page = await mount(card);
+    await click(button(page.el, 'Send'));
+    await click(button(page.el, 'Undo'));
+    await until(() => page.$('[data-send-hint="note"]'));
+    page.draw(clone(card)); // Still held after another look: the line and Undo both stay.
+    await wait(40);
+    assert.equal(page.state(), 'held');
+    assert.equal(text(page.$('[data-send-hint="note"]')), m.sc.SAY.undoLost);
+    assert.ok(button(page.el, 'Undo'));
+    await moves(s, page, card, next);
+    assert.ok(!button(page.el, 'Undo'));
+    assert.ok(!page.$('[data-send-hint="note"]'), `${next}: the line is gone`);
+    assert.doesNotMatch(text(page.el), /Undo didn’t get through|Tap it again/, next);
+    // The Undo did work: a screen reader hears it, as the screen says it.
+    if (next === 'cancelled') assert.equal(page.live(), 'It didn’t go out.');
+  }
 });
 
 test('a card that is already settled says it isn’t waiting anymore, with no Send', async () => {
