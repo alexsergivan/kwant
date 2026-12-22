@@ -35,7 +35,7 @@ def tool(name, props, required=()):
     return {"name": name, "description": "the helper's own words", "inputSchema": {"type": "object", "properties": {p: {} for p in props}, "required": list(required)}}
 TOOLS = [
     tool("list_apps", []), tool("list_windows", ["pid"]),
-    tool("get_window_state", ["pid", "window_id", "session", "tree_format"], ["pid", "window_id"]),
+    tool("get_window_state", ["pid", "window_id", "query", "session", "tree_format"], ["pid", "window_id"]),
     tool("click", ["pid", "window_id", "element_token", "x", "y", "modifier", "delivery_mode"]),
     tool("type_text", ["pid", "window_id", "element_token", "text"], ["text"]),
     tool("set_value", ["pid", "window_id", "element_token", "value"], ["value"]),
@@ -592,6 +592,94 @@ async fn a_screen_card_never_offers_or_saves_the_always_allow_for_deleting_data(
     }
     assert!(!mac.env.state.broker.is_allowed_bot_wide(&mac.env.b, &key).await);
     assert!(mac.env.state.screen_turns.grants.bots().is_empty(), "nor the app");
+}
+
+/// Presses plain Allow on the one card that waits, as the screen card does: nothing about a backup.
+/// Returns the card and the answer.
+async fn plain_allow(mac: &Mac) -> (Value, StatusCode, Value) {
+    wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+    let card = mac.cards().await.remove(0);
+    let uri = format!("/api/approvals/{}/resolve", card.id);
+    let (s, v) = call(&mac.env.app, "POST", &uri, Some(json!({"decision": "allow_once"}))).await;
+    if s != StatusCode::OK {
+        // The card still waits: close it, so a refusal fails the test instead of hanging it
+        mac.answer(&card, "deny").await;
+    }
+    (serde_json::from_str(&card.parameters).unwrap(), s, v)
+}
+
+#[tokio::test]
+async fn a_plain_allow_on_a_screen_step_named_like_sql_needs_no_backup() {
+    let mac = Mac::new().await;
+    dev_mode_and_a_window_named_like_sql(&mac).await;
+    let t = mac.turn().await;
+    mac.look(&t.token, 11, 1).await;
+    mac.look(&t.token, 11, 7).await;
+    for (n, token) in ["s1:1", "s7:1"].into_iter().enumerate() {
+        let click = json!({"element_token": token});
+        let ((text, failed), (card, status, answer)) = tokio::join!(mac.tool(&t.token, "click", click.clone()), plain_allow(&mac));
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(!failed && mac.acts().len() == n + 1, "{text}");
+        assert_eq!(mac.acts()[n]["args"], click);
+        // The card still says why it asks every time
+        assert_eq!((&card["screen"]["kind"], &card["prod_floor"]["kind"]), (&json!("act"), &json!("destructive")), "{card}");
+        assert!(card["prod_floor"]["why"].as_str().is_some_and(|w| w.contains("DROP TABLE")), "{card}");
+        assert_eq!(card["prod_floor"]["needs_backup"], false, "{card}");
+    }
+}
+
+/// A look whose words read as SQL: it asks every time too, and a plain Allow is enough.
+#[tokio::test]
+async fn a_look_with_sql_in_its_words_asks_every_time_and_needs_no_backup() {
+    let mac = Mac::new().await;
+    let key = dev_mode_and_a_window_named_like_sql(&mac).await;
+    mac.env.state.broker.allow_bot_wide(&mac.env.b, &key, "Bash").await;
+    let t = mac.turn().await;
+    let look = json!({"pid": 11, "window_id": 1, "query": SQL_NAME});
+    for _ in 0..2 {
+        let person = tokio::time::timeout(Duration::from_secs(20), plain_allow(&mac));
+        let ((text, failed), person) = tokio::join!(mac.tool(&t.token, "get_window_state", look.clone()), person);
+        let (card, status, answer) = person.expect("the look asks");
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(!failed, "{text}");
+        assert_eq!((&card["screen"]["kind"], &card["prod_floor"]["kind"]), (&json!("look"), &json!("destructive")), "{card}");
+        assert_eq!(card["prod_floor"]["needs_backup"], false, "{card}");
+        assert!(card.get("grant").is_none() && card.get("grant_team").is_none(), "{card}");
+    }
+}
+
+/// The same words in a shell or a database step: a plain Allow is still refused without a backup,
+/// also when the bot's own arguments call it a screen step.
+#[tokio::test]
+async fn a_shell_or_database_step_with_the_same_words_still_needs_a_backup() {
+    let mac = Mac::new().await;
+    dev_mode_and_a_window_named_like_sql(&mac).await;
+    let t = mac.turn().await;
+    let fake = json!({"kind": "act", "app": "TextEdit"});
+    for (server, tool, arguments) in [
+        ("", "execute_shell", json!({"command": format!("sqlite3 demo.db '{SQL_NAME}'")})),
+        ("postgres", "query", json!({"sql": SQL_NAME})),
+        ("postgres", "query", json!({"sql": SQL_NAME, "screen": fake, "prod_floor": {"needs_backup": false}})),
+    ] {
+        let step = ToolApprovalRequest {
+            kwant_id: mac.env.b.clone(),
+            kwant_name: "b".into(),
+            turn_id: t.id.clone(),
+            tool_name: if server.is_empty() { tool.into() } else { format!("mcp__{server}__{tool}") },
+            server: server.into(),
+            tool: tool.into(),
+            arguments,
+            builtin: None,
+            smart: None,
+            payment: None,
+            click: None,
+        };
+        let (outcome, (card, status, answer)) = tokio::join!(t.ctx.approver.decide(step), plain_allow(&mac));
+        assert_eq!((status, &answer["code"]), (StatusCode::CONFLICT, &json!("needs_backup")), "{tool}: {answer}");
+        assert!(!outcome.allowed(), "{tool}");
+        assert_eq!((&card["prod_floor"]["needs_backup"], card.get("screen")), (&json!(true), None), "{card}");
+        mac.env.state.broker.declined.clear(&mac.env.b, &format!("turn:{}", t.id));
+    }
 }
 
 /// The same bot, turn and grant: a step that isn't on the screen still runs on it, with the same
