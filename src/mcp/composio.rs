@@ -934,6 +934,38 @@ impl ComposioApi {
         Ok(ids.len())
     }
 
+    /// Who owns the connected account `id`, as `(user_id, toolkit slug)`; `None` when Composio
+    /// has no account with that id (404). kwant Life checks this before it removes an account it
+    /// made for the bots (onboarding spec §7), so an id that now names someone else's account is
+    /// never deleted.
+    pub async fn connected_account(&self, api_key: &str, id: &str) -> Result<Option<(String, String)>, ComposioError> {
+        if !valid_session_id(id) {
+            return Ok(None);
+        }
+        let url = self.url(&["api", "v3.1", "connected_accounts", id])?;
+        let body = match self.send(self.client().get(url), api_key).await {
+            Ok(body) => body,
+            Err(ComposioError::Upstream(404, _)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let user = body["user_id"].as_str().unwrap_or_default();
+        let toolkit = body["toolkit"]["slug"].as_str().unwrap_or_default();
+        if body["id"].as_str() != Some(id) || user.is_empty() || toolkit.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((user.to_string(), toolkit.to_string())))
+    }
+
+    /// Removes the one connected account `id` (and the sign-in Composio keeps for it). The caller
+    /// checked whose it is first ([`Self::connected_account`]).
+    pub async fn delete_connected_account_id(&self, api_key: &str, id: &str) -> Result<(), ComposioError> {
+        if !valid_session_id(id) {
+            return Err(ComposioError::Upstream(400, "not a connected account id".into()));
+        }
+        self.send(self.client().delete(self.url(&["api", "v3.1", "connected_accounts", id])?), api_key).await?;
+        Ok(())
+    }
+
     /// The id of `user_id`'s first working (ACTIVE) connected account for the app `slug`, or
     /// `None` when it has none. kwant Life keeps it in the source's `config` (not a secret).
     pub async fn active_account_id(&self, api_key: &str, user_id: &str, slug: &str) -> Result<Option<String>, ComposioError> {
