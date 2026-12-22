@@ -313,6 +313,53 @@ async fn first_read_empty_is_honest() {
     assert_eq!(p.sources[0].line, DEFERRED_LINE);
 }
 
+/// An app whose sign-in ran out says `reconnect`, not `error`: only the person can fix it, and
+/// the screen says so by this status.
+#[tokio::test]
+async fn first_read_says_which_source_needs_a_new_sign_in() {
+    const SIGN_IN: &str = "Sign in to this app again so I can keep reading it.";
+    /// Answers with the status the source's id names.
+    struct Says;
+    #[async_trait::async_trait]
+    impl Syncer for Says {
+        async fn sync(&self, _state: &AppState, row: &LifeSourceRow, _ctx: &SyncCtx) -> Synced {
+            let (status, error) = match row.id.as_str() {
+                "lsrc_signin" => ("reconnect", Some(SIGN_IN.to_string())),
+                "lsrc_noline" => ("reconnect", None),
+                "lsrc_broken" => ("error", Some("The calendar didn't answer.".to_string())),
+                "lsrc_odd" => ("something_new", None),
+                _ => ("ok", None),
+            };
+            Synced { status, signals: 0, events: 0, error }
+        }
+    }
+    let env = setup().await;
+    life_on(&env).await;
+    for id in ["lsrc_signin", "lsrc_noline", "lsrc_broken", "lsrc_odd", "lsrc_fine"] {
+        add_source(&env, id, "ics").await;
+    }
+    let read = || async {
+        let (_, reader) = counting_reader(&env);
+        match within("the first read", first_read::run(&env.state, &space(), Arc::new(Says), reader, long())).await {
+            Ok(p) => p,
+            Err(e) => panic!("the first read didn't run: {e:?}"),
+        }
+    };
+    let p = read().await;
+    let of = |id: &str| p.sources.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} is listed"));
+    for (id, status) in [("lsrc_signin", "reconnect"), ("lsrc_noline", "reconnect"), ("lsrc_broken", "error"), ("lsrc_odd", "error"), ("lsrc_fine", "ok")] {
+        assert_eq!(of(id).status, status, "{id}");
+        assert!(!of(id).line.is_empty(), "{id} has a line");
+    }
+    assert_eq!(of("lsrc_signin").line, SIGN_IN);
+    assert_eq!(p.state, "empty", "nothing is coming up");
+
+    // With something to show, one app that needs a sign-in makes it partial
+    until_free(&env).await;
+    env.state.db.life_ingest_signal(&space(), flight("mail", "300", 20)).await.unwrap();
+    assert_eq!(read().await.state, "partial");
+}
+
 #[tokio::test]
 async fn first_read_caps_model_reads_at_5() {
     let env = setup().await;

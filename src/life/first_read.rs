@@ -101,7 +101,8 @@ pub struct SourceLine {
     pub id: String,
     pub kind: String,
     pub label: String,
-    /// `ok`, `waiting`, `error` or `timeout` (`reconnect` comes with the Composio sources, G1e).
+    /// `ok`, `waiting`, `reconnect` (the person has to sign in to this app again), `error` or
+    /// `timeout`.
     pub status: &'static str,
     pub signals: usize,
     pub line: String,
@@ -295,6 +296,7 @@ fn source_line(row: &LifeSourceRow, outcome: Outcome) -> Option<SourceLine> {
             "gone" => return None,
             "ok" => ("ok", s.signals, found_line(&row.kind, s.signals, s.events)),
             "waiting" => ("waiting", s.signals, s.error.unwrap_or_else(|| COULD_NOT.into())),
+            "reconnect" => ("reconnect", s.signals, s.error.unwrap_or_else(|| COULD_NOT.into())),
             _ => ("error", s.signals, s.error.unwrap_or_else(|| COULD_NOT.into())),
         },
         Outcome::Timeout => ("timeout", 0, TIMEOUT_LINE.to_string()),
