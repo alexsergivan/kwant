@@ -199,3 +199,38 @@ test('a new bot is titled from its job, else untitled, never "AI Specialist"', a
   assert.equal(hasCustomMoreOptions({ ...base, title: 'AI Specialist' }), false);
   assert.equal(hasCustomMoreOptions({ ...base, title: 'Editor' }), true);
 });
+
+// name-save-browser-bubble: an old long name, edited once, got the browser's own "Please shorten this text" bubble on
+// Save next to kwant's red counter. The form validates itself (noValidate), so the one message is kwant's.
+test('an old long name changed but still too long is refused in kwant words, not the browser bubble', async () => {
+  const long = 'L'.repeat(53);
+  const initial = { name: long, title: 'Old', persona_prompt: 'x', avatar_sprite: 'default', preferred_model: 'auto', soul: '' };
+  const v = await open({ initial });
+  assert.equal(v.$('form').noValidate, true, 'the browser would add its own bubble for the same problem');
+  assert.equal(v.$('#agent-name').maxLength, 40, 'typing still stops at 40');
+  await v.type(v.$('#agent-name'), 'M' + 'L'.repeat(52));
+  await submit(v);
+  assert.equal(v.sent.length, 0, 'a changed name over 40 is not saved');
+  const footer = v.$('[data-form-footer]');
+  assert.match(footer.textContent, /Use 40 or fewer characters\./, 'the counter sentence shows by Save');
+  assert.equal(footer.textContent.match(/Use 40 or fewer characters\./g).length, 1, 'said once');
+  assert.equal(document.activeElement, v.$('#agent-name'), 'focus goes back to the name');
+  v.done();
+});
+
+test('an old long name left as it was still saves; an empty name is still refused', async () => {
+  const long = 'L'.repeat(53);
+  const initial = { name: long, title: 'Old', persona_prompt: 'x', avatar_sprite: 'default', preferred_model: 'auto', soul: '' };
+  let v = await open({ initial });
+  await submit(v);
+  assert.equal(v.sent.length, 1, 'an untouched older name saves');
+  assert.equal(v.sent[0].name, long);
+  v.done();
+
+  v = await open({ initial });
+  await v.type(v.$('#agent-name'), '   ');
+  assert.equal(v.$('button[type="submit"]').disabled, true, 'Save cannot be pressed without a name');
+  await submit(v);
+  assert.equal(v.sent.length, 0, 'an empty name is not saved');
+  v.done();
+});
