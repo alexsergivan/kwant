@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
@@ -47,6 +47,33 @@ impl Drop for ProcessGroup {
             return;
         }
         kill_group(self.pid);
+    }
+}
+
+/// Writes a turn's prompt to its CLI's stdin and closes it, from a task of its own: the CLI's
+/// output is read meanwhile, so neither side waits for the other. A CLI that ends before reading
+/// it all says itself what went wrong; the broken pipe is not a second error. Dropping it stops
+/// the writing. Declare it before the [`ProcessGroup`], so a cancelled turn kills the CLI first
+/// and it never takes half a prompt for the whole one.
+struct PromptFeed(tokio::task::JoinHandle<()>);
+
+impl PromptFeed {
+    fn start(mut stdin: tokio::process::ChildStdin, prompt: String) -> Self {
+        Self(tokio::spawn(async move {
+            let written = match stdin.write_all(prompt.as_bytes()).await {
+                Ok(()) => stdin.shutdown().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = written {
+                tracing::debug!(error = %e, "the CLI stopped reading its prompt");
+            }
+        }))
+    }
+}
+
+impl Drop for PromptFeed {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -1967,6 +1994,9 @@ impl Driver for CliDriver {
             }
         }
         let mut codex_out_file: Option<String> = None;
+        // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
+        // more, and a long chat's prompt can be longer
+        let mut stdin_prompt: Option<String> = None;
         // Lives until the CLI exits; dropping it deletes the per-turn MCP config file.
         let mut _mcp_config: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 21d: the curl config claude's repeat-guard hooks post through; lives as long as the CLI
@@ -2079,7 +2109,9 @@ impl Driver for CliDriver {
                 cmd.arg("--json")
                     .arg("-o")
                     .arg(&out_file)
-                    .arg(&full_prompt);
+                    // The prompt is read from stdin
+                    .arg("-");
+                stdin_prompt = Some(full_prompt);
                 codex_out_file = Some(out_file);
             }
             "grok" => {
@@ -2273,8 +2305,8 @@ impl Driver for CliDriver {
                 // JSON lines as claude works, ending in one result that tells a usage limit or
                 // sign-out apart from a reply; partial messages keep a long answer from looking stalled
                 cmd.arg("--output-format").arg("stream-json").arg("--verbose").arg("--include-partial-messages");
-                // This computer's settings (Mac hardening, 21d's repeat-guard hooks) go before the
-                // prompt, so the prompt stays the last argument (QA 21d round 3)
+                // This computer's settings (Mac hardening, 21d's repeat-guard hooks) go before `-p`
+                // and any prompt after it (QA 21d round 3)
                 if isolated.is_none() {
                     let mut settings = self.local_settings_args(cfg!(target_os = "macos"));
                     if let Some(hook) = &repeat_hook {
@@ -2284,7 +2316,14 @@ impl Driver for CliDriver {
                     cmd.args(settings);
                     settings_added = true;
                 }
-                cmd.arg("-p").arg(&effective_prompt);
+                cmd.arg("-p");
+                if self.tool_kind == "claude" {
+                    // `-p` alone: claude reads the prompt from stdin
+                    stdin_prompt = Some(effective_prompt);
+                } else {
+                    // Another CLI started this way isn't known to read stdin
+                    cmd.arg(&effective_prompt);
+                }
             }
         }
         if let Some(t) = &isolated {
@@ -2295,7 +2334,7 @@ impl Driver for CliDriver {
             if let Some(env) = &self.profile_env {
                 env.apply(&mut cmd);
             }
-            // claude's own settings were added before its prompt; the other CLIs' overrides
+            // claude's own settings were added before its `-p`; the other CLIs' overrides
             // follow their other options
             if !settings_added {
                 cmd.args(self.local_settings_args(cfg!(target_os = "macos")));
@@ -2303,7 +2342,7 @@ impl Driver for CliDriver {
         }
 
         // codex's reply comes from its -o file; its stdout carries the `--json` steps
-        cmd.stdin(Stdio::null());
+        cmd.stdin(if stdin_prompt.is_some() { Stdio::piped() } else { Stdio::null() });
         cmd.stdout(Stdio::piped());
         // codex reports a usage limit or sign-out only on stderr
         cmd.stderr(if codex_out_file.is_some() {
@@ -2319,6 +2358,7 @@ impl Driver for CliDriver {
         let oom_before = crate::tools::shell::oom_kills();
         match cmd.spawn() {
             Ok(mut child) => {
+                let feed = child.stdin.take().zip(stdin_prompt).map(|(stdin, prompt)| PromptFeed::start(stdin, prompt));
                 let mut group = ProcessGroup::of(&child);
                 let stdout_pipe = child.stdout.take();
                 let stderr_pipe = child.stderr.take();
@@ -2345,6 +2385,8 @@ impl Driver for CliDriver {
                 let ((), stderr) = tokio::join!(read_stdout, read_stderr);
                 let exit = child.wait().await.ok();
                 group.disarm();
+                // Something the CLI left running may still hold its stdin open, unread
+                drop(feed);
                 if input.no_tools {
                     let problem = if is_codex {
                         codex_stream.used_tools().then(|| "used a tool".to_string())
@@ -3614,6 +3656,16 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 args
             }
 
+            /// The prompt a body with [`READ_PROMPT`] was given: all of its stdin or, with nothing
+            /// there, its last argument.
+            fn prompt(&self) -> String {
+                let stdin = std::fs::read(self.path("stdin")).unwrap_or_default();
+                if stdin.is_empty() {
+                    return self.argv().pop().unwrap_or_default();
+                }
+                String::from_utf8(stdin).expect("the prompt is UTF-8")
+            }
+
             async fn run(&self, input: TurnInput) -> Result<TurnOutput, DriverError> {
                 let (tx, mut rx) = mpsc::channel(256);
                 let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -3624,6 +3676,8 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         }
 
         const RECORD: &str = "printf '%s\\0' \"$@\" > {dir}/argv";
+        /// Reads stdin to its end, for [`Fake::prompt`].
+        const READ_PROMPT: &str = "cat > {dir}/stdin";
 
         /// Work transparency: a claude turn with tools turns claude's task tools on; a no-tools
         /// claude turn and other engines don't get the variable
@@ -3734,10 +3788,11 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 assert_eq!(v["sandbox"]["enabled"], true, "with the Mac hardening, in the same object");
             }
             assert!(argv.iter().all(|a| !a.contains("tokTOK123")), "the token stays out of argv: {argv:?}");
-            // The prompt stays the last argument, after the settings (QA 21d round 3: the hooks
-            // after it hid an ask_user call from a CLI that reads its prompt last)
-            assert_eq!(argv[argv.len() - 2], "-p", "{argv:?}");
-            assert!(argv.iter().position(|a| a == "--settings").unwrap() < argv.len() - 2, "{argv:?}");
+            // `-p` stays last, after the settings; only a prompt may follow it (QA 21d round 3: the
+            // hooks after it hid an ask_user call from a CLI that reads its prompt last)
+            let p = argv.iter().position(|a| a == "-p").unwrap();
+            assert!(argv.len() - p <= 2, "{argv:?}");
+            assert!(argv.iter().position(|a| a == "--settings").unwrap() < p, "{argv:?}");
             assert_eq!(std::fs::read_to_string(fake.path("curl")).unwrap(), format!("url = \"{url}/hook\"\n"));
             let left: Vec<_> = std::fs::read_dir(cfg.path()).unwrap().flatten().map(|e| e.file_name()).collect();
             assert!(left.is_empty(), "the turn's config files go with it: {left:?}");
@@ -4022,12 +4077,123 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 &format!(
                     "if [ \"$1\" = mcp ]; then echo '[{{\"name\":\"usersrv\"}}]'; exit 0; fi\n\
                      {RECORD}\n\
+                     {READ_PROMPT}\n\
                      out=''; prev=''\n\
                      for a in \"$@\"; do [ \"$prev\" = -o ] && out=\"$a\"; prev=\"$a\"; done\n\
                      printf 'The card.' > \"$out\"\n\
                      {body}"
                 ),
             )
+        }
+
+        /// A turn whose message is `bytes` long, with a start and an end to look for.
+        fn long_turn(bytes: usize) -> TurnInput {
+            let (start, end) = ("START ", " END");
+            TurnInput { prompt: format!("{start}{}{end}", "x".repeat(bytes - start.len() - end.len())), ..turn(false) }
+        }
+
+        /// How a prompt ends when the message is `text`. (Its start holds the time, to the minute.)
+        fn request_of(text: &str) -> String {
+            format!("\n\n### Current User Request:\n{text}")
+        }
+
+        fn claude_reading_its_prompt() -> Fake {
+            Fake::new("claude", &format!("{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_RESULT}'"))
+        }
+
+        /// prompt-goes-in-by-stdin: Linux refuses a single argument of 131,072 bytes or more, so a
+        /// very long chat stopped the bot from starting
+        #[tokio::test]
+        async fn a_very_long_prompt_reaches_claude_whole() {
+            let fake = claude_reading_its_prompt();
+            let input = long_turn(200_000);
+            let request = request_of(&input.prompt);
+            let out = fake.run(input).await.expect("the turn runs");
+            assert_eq!(out.text, "The card.");
+            let got = fake.prompt();
+            assert!(got.starts_with("[Current date]") && got.ends_with(&request), "{} bytes arrived", got.len());
+        }
+
+        #[tokio::test]
+        async fn a_very_long_prompt_reaches_codex_whole() {
+            let fake = fake_codex("");
+            let input = long_turn(200_000);
+            let request = request_of(&input.prompt);
+            let out = fake.run(input).await.expect("the turn runs");
+            assert_eq!(out.text, "The card.");
+            let got = fake.prompt();
+            assert!(got.starts_with("[System Context: ") && got.ends_with(&request), "{} bytes arrived", got.len());
+        }
+
+        #[tokio::test]
+        async fn the_prompt_is_in_no_argument() {
+            for fake in [claude_reading_its_prompt(), fake_codex("")] {
+                let input = TurnInput { prompt: "PROMPT-MARKER".into(), ..turn(false) };
+                fake.run(input).await.unwrap();
+                let argv = fake.argv();
+                assert!(!argv.is_empty(), "{} didn't run", fake.kind);
+                assert!(!argv.iter().any(|a| a.contains("PROMPT-MARKER")), "{}: {argv:?}", fake.kind);
+                assert!(fake.prompt().contains("PROMPT-MARKER"), "{}", fake.kind);
+            }
+        }
+
+        /// Spaces, quotes, a first `-` and the last line breaks included
+        #[tokio::test]
+        async fn a_short_prompt_arrives_byte_for_byte() {
+            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please"] {
+                for fake in [claude_reading_its_prompt(), fake_codex("")] {
+                    fake.run(TurnInput { prompt: text.into(), ..turn(false) }).await.unwrap();
+                    let got = fake.prompt();
+                    assert!(got.ends_with(&request_of(text)), "{}: {got:?}", fake.kind);
+                }
+            }
+        }
+
+        /// More than a pipe holds (64 KiB), less than Linux takes as one argument
+        const MORE_THAN_A_PIPE: usize = 100_000;
+
+        #[tokio::test]
+        async fn a_cli_that_ends_without_reading_its_prompt_gives_its_own_error() {
+            let fake = Fake::new("claude", "exit 3");
+            let why = execution_error(fake.run(long_turn(MORE_THAN_A_PIPE)).await);
+            assert_eq!(why, "claude CLI exited with status 3 and no output");
+            // And one that answered without it has answered
+            let fake = Fake::new("claude", &format!("echo '{CLAUDE_RESULT}'"));
+            assert_eq!(fake.run(long_turn(MORE_THAN_A_PIPE)).await.unwrap().text, "The card.");
+        }
+
+        /// The CLI fills its output before it reads a word: neither side may wait for the other
+        #[tokio::test]
+        async fn a_cli_that_talks_before_it_reads_is_not_stuck() {
+            let talk = r#"yes '{"type":"system","subtype":"status"}' | head -n 10000"#;
+            let fake = Fake::new("claude", &format!("{talk}\n{READ_PROMPT}\necho '{CLAUDE_RESULT}'"));
+            let out = tokio::time::timeout(Duration::from_secs(30), fake.run(long_turn(MORE_THAN_A_PIPE))).await.expect("the turn is stuck");
+            assert_eq!(out.unwrap().text, "The card.");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn stopping_a_turn_while_its_prompt_goes_in_ends_the_cli() {
+            // It never reads, so the prompt is still going in when the turn is stopped
+            let fake = Fake::new("claude", "echo $$ > {dir}/pid.part; mv {dir}/pid.part {dir}/pid\nexec sleep 60");
+            let (driver, pid_file) = (fake.driver(), fake.path("pid"));
+            let (tx, mut rx) = mpsc::channel(256);
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let task = tokio::spawn(async move { driver.stream_turn(long_turn(MORE_THAN_A_PIPE), tx).await });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let pid = loop {
+                if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+                    break pid.trim().to_string();
+                }
+                assert!(Instant::now() < deadline && !task.is_finished(), "the CLI didn't start");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            task.abort();
+            let _ = task.await;
+            while std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")) {
+                assert!(Instant::now() < deadline, "the CLI (pid {pid}) outlived its stopped turn");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
 
         #[tokio::test]
@@ -4118,7 +4284,8 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let argv = fake.argv();
             assert!(has_pair(&argv, "--sandbox", "read-only"), "{argv:?}");
             assert!(!argv.iter().any(|a| a == "workspace-write"), "{argv:?}");
-            assert!(argv.iter().any(|a| a.contains("[Plan lock]")), "the prompt says why writes fail: {argv:?}");
+            let prompt = fake.prompt();
+            assert!(prompt.contains("[Plan lock]"), "the prompt says why writes fail: {prompt}");
         }
 
         #[tokio::test]

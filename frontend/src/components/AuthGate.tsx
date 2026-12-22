@@ -18,6 +18,7 @@ import {
 } from '../auth';
 import { clearComposerDrafts } from '../composerDrafts';
 import { fillTimeZone } from '../continuity';
+import { copyText } from '../copyText';
 import { AuthContext, useAuth } from '../authContext';
 
 export { useAuth };
@@ -246,25 +247,10 @@ export function tokenFromPaste(value: string): string {
 const Command: React.FC<{ children: string }> = ({ children }) => {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      // Plain http on an IP isn't a secure context, so the Clipboard API may be missing
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(children);
-      else {
-        const area = document.createElement('textarea');
-        area.value = children;
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.appendChild(area);
-        area.select();
-        const ok = document.execCommand('copy');
-        area.remove();
-        if (!ok) return;
-      }
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Nothing to do: the command stays selectable
-    }
+    // When it can't, nothing to do: the command stays selectable
+    if (!(await copyText(children))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
   return (
     <div className="flex items-start gap-1.5 bg-zinc-950 border border-zinc-800 rounded-md pl-2 pr-1 py-1">
