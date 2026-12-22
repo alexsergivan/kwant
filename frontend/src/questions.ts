@@ -92,6 +92,20 @@ export function foldedAnswerIds(messages: ReadonlyArray<{ id: string; meta?: unk
   return new Set(answers.filter(([, q]) => cards.has(q)).map(([id]) => id));
 }
 
+/**
+ * search-lands-on-the-answer-card: the message to scroll to for `id`. A folded answer ({@link foldedAnswerIds}) has no
+ * row of its own, so it is its question's card; any other message is itself.
+ */
+export function answerCardId(messages: ReadonlyArray<{ id: string; meta?: unknown }>, id: string): string {
+  const meta = parseMetaObject(messages.find((m) => m.id === id)?.meta);
+  if (meta?.kind !== 'question_answer' || typeof meta.question_id !== 'string') return id;
+  const card = messages.find((m) => {
+    const q = m.meta ? parseMetaObject(m.meta) : null;
+    return q?.kind === 'ask_user' && q.question_id === meta.question_id;
+  });
+  return card?.id ?? id;
+}
+
 /** The saved text of each folded answer (`folded`: {@link foldedAnswerIds}) by question id, for its card to show. */
 export function foldedAnswerTexts(messages: ReadonlyArray<{ id: string; text: string; meta?: unknown }>, folded: ReadonlySet<string>): Map<string, string> {
   const texts = new Map<string, string>();

@@ -40,6 +40,7 @@ import { BTN, Bar, GHOST, HALF, ICON, LATER_CLS, LinkField, PRIMARY, Qr, Row, ST
 import { creatureFor, renderCreature } from '../ModernAvatar';
 import { GuestCreature, HowTo, NoQuickLink, useGuestPort, validSantaJoin } from './PocketSanta';
 import { KitSend } from '../PocketShareSheet';
+import { copyText } from '../../copyText';
 
 // ---------------------------------------------------------------------------------------------------
 // The block (validate.rs check_split, split.rs view and host_summary)
@@ -898,12 +899,7 @@ const SplitActions: React.FC<{
   const phase = splitPhase(s);
   const copy = async () => {
     if (!url) return;
-    try {
-      await navigator.clipboard.writeText(inviteText(block.name, url));
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
+    setCopied((await copyText(inviteText(block.name, url))) ? 'yes' : 'failed');
   };
   const copyBtn = (primary: boolean) =>
     url ? (

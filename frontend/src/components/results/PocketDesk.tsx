@@ -62,6 +62,7 @@ import {
   TimesEditor,
   UpcomingList,
 } from './PocketDeskBooking';
+import { copyText } from '../../copyText';
 
 // ---------------------------------------------------------------------------------------------------
 // Validation. A guest's words may hold anything a guest typed ("<b>hi</b>" included): they are kept as plain
@@ -922,12 +923,7 @@ const ShareLink: React.FC<{ d: DeskInfo; started?: boolean }> = ({ d, started = 
         if ((e as Error)?.name === 'AbortError') return;
       }
     }
-    try {
-      await navigator.clipboard.writeText(url);
-      setState('copied');
-    } catch {
-      setState('failed');
-    }
+    setState((await copyText(url)) ? 'copied' : 'failed');
   };
   return (
     <button type="button" onClick={go} className={`${PRIMARY} ${FULL}`} data-action="share-link">

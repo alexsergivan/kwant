@@ -50,6 +50,7 @@ import {
   whatsappText,
   whatsappUrl,
 } from '../pocketShare';
+import { copyText } from '../copyText';
 
 /** What both layers need to know about a pocket. `join` when the caller has it (the chat card's live read). */
 export interface SharePocket {
@@ -456,12 +457,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
   const share = canWebShare();
 
   const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(message);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
+    setCopied((await copyText(message)) ? 'yes' : 'failed');
   };
   const webShare = async () => {
     if (!url) return;

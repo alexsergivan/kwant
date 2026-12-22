@@ -3,6 +3,7 @@ import { Check, Copy, Loader2, Sparkles, Trash2, X } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { useEscapeLayer } from '../../escape';
 import type { ReleaseNotesSheetProps } from '../../dev/types';
+import { copyText } from '../../copyText';
 
 /**
  * The release-notes draft (design §4 "Release notes draft"): a bottom sheet on a phone, a centred panel
@@ -21,13 +22,10 @@ export const ReleaseNotesSheet: React.FC<ReleaseNotesSheetProps> = ({ card, onSa
 
   const copy = async () => {
     if (!card.markdown) return;
-    try {
-      await navigator.clipboard.writeText(card.markdown);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard blocked (plain http): the text stays selectable.
-    }
+    // Couldn't copy: the text stays selectable.
+    if (!(await copyText(card.markdown))) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
   };
 
   const save = async () => {
