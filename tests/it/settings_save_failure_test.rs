@@ -46,11 +46,13 @@ async fn read_back(env: &Env) -> Value {
     call(&env.app, "GET", "/api/settings", None).await.1
 }
 
-/// Saving `body` is a 500 that names `what` and says what to do, and nothing else.
+/// Saving `body` is a 500 that names `what` and says what to do, and nothing else. The code is the one
+/// every 500 under `/api/` gets (`server::error_shape`).
 async fn not_saved(env: &Env, body: Value, what: &str) {
     let (s, v) = save(env, body.clone()).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{body} answered {v}");
-    assert_eq!(v, json!({"error": format!("Could not save {what}. Check free disk space, then save again.")}), "{body}");
+    let error = format!("Could not save {what}. Check free disk space, then save again.");
+    assert_eq!(v, json!({"error": error, "code": "server_error"}), "{body}");
 }
 
 #[tokio::test]
@@ -115,13 +117,14 @@ async fn an_api_key_that_wasnt_saved_says_so_and_shows_nowhere() {
         ("mistral_api_key", "the Mistral API key"),
     ] {
         // `not_saved` compares the whole answer, so neither the key nor the trigger's words are in it
-        not_saved(&env, json!({field: "sk-Zq7-new-key-9931"}), what).await;
+        not_saved(&env, json!({field: "sk-Zq7-new-key-WxTail"}), what).await;
     }
     drop(guard);
 
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains(REASON), "the reason is logged: {log}");
-    for part in ["Zq7", "new-key", "9931"] {
+    // Letters in each part: the log's own times and counts can't match by chance
+    for part in ["Zq7", "new-key", "WxTail"] {
         assert!(!log.contains(part), "{part} of the key is in the log: {log}");
     }
     assert_eq!(env.state.db.get_setting("openai_api_key").await.unwrap().as_deref(), Some("sk-the-old-one"));
