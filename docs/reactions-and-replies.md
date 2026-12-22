@@ -100,7 +100,7 @@ For a 👎, reconsider that message briefly: say what you'd change, or ask what 
 A 👍 or 👎 never approves an approval card, a payment, a human step or a decision card: those keep their own buttons, and only the person's click on them counts.
 ```
 
-Each excerpt is plain text, up to 120 characters. The note appears once: putting a reaction in a turn's note marks it `told`, and later notes leave told reactions out. This holds even when the reaction and the bot's reply were made in the same second, since timestamps have 1-second precision. A reaction made before the bot's last reply isn't listed either.
+Each excerpt is plain text, up to 120 characters. Its double quotes become single ones, as they do in the `(replying to …)` line below, so a message can't close its own quote. The note appears once: putting a reaction in a turn's note marks it `told`, and later notes leave told reactions out. This holds even when the reaction and the bot's reply were made in the same second, since timestamps have 1-second precision. A reaction made before the bot's last reply isn't listed either.
 
 In history, which covers every engine and the API drivers, a reacted bot message ends with `(The person reacted 👍 to this message.)`. Only the prompt changes; the stored text stays as it is.
 
