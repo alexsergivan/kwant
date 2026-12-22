@@ -117,3 +117,39 @@ test('the chat header says the same as the row for a parked, a silent and a work
 test('App builds the header from the row\'s own rule', () => {
   assert.ok(/attentionStatus\(botWaits, \{\s*working: liveLineHides\(busyKwants\[botWaits\.kwant\.id\], botWaits\.rank\),/.test(read('src/App.tsx')), 'headAttention asks liveLineHides');
 });
+
+// sidebar-parked-bot-standing-by: a bot parked on a usage limit with nothing waiting has no turn running. Its row said
+// "Working · Back 16:42 · usage limit" while its chat header said "Standing by"; now both stand by, the limit line kept.
+test('a parked bot\'s limit line reads Standing by, its words kept', () => {
+  const back = h4.h4LimitLine(h4Line({ status: 'queued', reason_code: 'usage_limit', back_at: '2026-12-21T16:42:00Z' }), now);
+  assert.match(back, /^Back .+ · usage limit$/);
+  assert.deepEqual(s.busyStatus(back), { kind: 'standing', detail: back });
+  assert.equal(s.statusLineText(s.busyStatus(back)), `Standing by · ${back}`);
+});
+
+test('a parked bot with no time to come back reads Standing by', () => {
+  const waits = h4.h4LimitLine(h4Line({ status: 'queued', reason_code: 'usage_limit' }), now);
+  assert.equal(waits, 'Waits for the usage limit');
+  assert.deepEqual(s.busyStatus(waits), { kind: 'standing', detail: waits });
+});
+
+test('a parked bot with nothing waiting says Standing by in its row and its header', () => {
+  for (const line of limitLines) {
+    const row = s.rowStatus({ busyLine: line, warn: false, asked: false, attLine: false, status: 'queued' });
+    const head = s.headStatusLine({ working: false, subtitle: 'Role', attention: s.attentionStatus(undefined, { working: s.liveLineHides(line, 5) }) });
+    assert.equal(row.kind, 'standing', `row: ${line}`);
+    assert.equal(s.statusLineText(row), `Standing by · ${line}`, `row: ${line}`);
+    assert.equal(head.kind, row.kind, `header: ${line}`);
+    assert.equal(s.botStatusLine('queued', { busyLine: line }).kind, 'standing', `card: ${line}`);
+  }
+});
+
+test('working, silent and queued lines keep their kinds', () => {
+  assert.equal(s.busyStatus('Working on the weekly plan').kind, 'working');
+  assert.equal(s.busyStatus('Double-checking the result').kind, 'working');
+  for (const line of ['Working on Back to school · usage limit', 'Working on Waits for the usage limit']) assert.equal(s.busyStatus(line).kind, 'working', line);
+  for (const line of quietLines) assert.equal(s.busyStatus(line).kind, 'working', line);
+  assert.deepEqual(s.busyStatus('Waiting to work here'), { kind: 'standing', detail: 'queued here' });
+  assert.equal(s.busyStatus('Asked you a question').kind, 'waiting');
+  assert.equal(s.busyStatus('Needs you in the browser').kind, 'waiting');
+});

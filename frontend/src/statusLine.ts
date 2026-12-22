@@ -44,6 +44,9 @@ export function busyStatus(line: string): StatusLineValue {
   if (/^Needs you /.test(line)) return { kind: 'waiting', detail: strip(line, /^Needs you /) };
   if (/^Asked you /.test(line)) return { kind: 'waiting', detail: `asked ${strip(line, /^Asked you /) ?? ''}`.trim() };
   if (/^Waiting to work\b/.test(line)) return { kind: 'standing', detail: `queued ${strip(line, /^Waiting to work\b/) ?? ''}`.trim() };
+  // sidebar-parked-bot-standing-by: a bot parked on a usage limit has no turn running, so it stands by, as its chat
+  // header says. The limit line stays its detail: "Standing by · Back 16:42 · usage limit".
+  if (isLimitLine(line)) return { kind: 'standing', detail: line };
   if (/^Working\b/.test(line)) return { kind: 'working', detail: strip(line, /^Working\b/) };
   // An audit's line ("Double-checking …") and anything else a running turn says.
   return { kind: 'working', detail: line };
