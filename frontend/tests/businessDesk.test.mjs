@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
 
-const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, planAsk, readyEngines } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts';`);
+const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, kickoff, planAsk, readyEngines } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts';`);
 const biz = (start, bots = {}) => ({ id: 'b', name: 'Forno', start, brief: '', styleId: null, ottoId: null, bots, created: 0 });
 
 test('siteOf reads a bare domain or a full address, and nothing else', () => {
@@ -65,6 +65,9 @@ test('planIn: the whole plan from its title on; talk about a plan, or one with h
   assert.equal(m.planIn(`\`\`\`markdown\n${PLAN}\`\`\``), PLAN.trim());
   assert.equal(m.planIn('I will write the "# Business plan: Forno" next.'), null);
   assert.equal(m.planIn('# Business plan: Forno\n\n## Summary\nto follow'), null);
+  // Any other opening makes the server ask Otto for mockups after the plan (router/delivery.rs CHANGE_VERBS).
+  for (const start of ['idea', 'site', 'find', 'fuzzy']) assert.match(m.kickoff({ ...biz(start), brief: 'an idea' }), /^(Write|Create) /, start);
+  assert.match(m.siteTask(biz('idea'), 'x.md', PLAN, 'Bento grid'), /^Build /);
   assert.match(m.ottoPersona(biz('idea'), 'it'), /"# Business plan: Forno"/, 'Otto knows the title line');
   assert.match(m.planAsk(biz('idea')), /"# Business plan: Forno"/, 'an Otto made before this step is told');
 });

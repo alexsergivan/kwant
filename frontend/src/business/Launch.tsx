@@ -4,7 +4,7 @@ import { CircleCheck, Circle, Download, Loader2, X } from 'lucide-react';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { SpaceDocsTab } from '../components/SpaceDocsTab';
 import { errText, type DeskProps } from './apps';
-import { docText, previewDoc, siteFiles, type SiteFile } from './firstSteps';
+import { docText, previewDoc, siteFiles, waitsForPerson, type SiteFile } from './firstSteps';
 import { planAsk, sendTo } from './otto';
 
 export type Sheet = { kind: 'docs' } | { kind: 'plan'; doc: string } | { kind: 'site'; botId: string };
@@ -33,20 +33,31 @@ export const LaunchSteps: React.FC<DeskProps> = (d) => {
   const { stage, planDoc } = biz;
   const siteBot = biz.bots.site && d.kwants.some((k) => k.id === biz.bots.site) ? biz.bots.site : null;
   const [ready, setReady] = useState(false);
+  const [waits, setWaits] = useState(false);
   const [asking, setAsking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     setReady(false);
-    if (!siteBot || stage !== 'site') return;
+    setWaits(false);
+    const bot = stage === 'site' ? siteBot : stage === 'plan' ? biz.ottoId : null;
+    if (!bot) return;
     let alive = true;
-    const look = () => document.visibilityState === 'visible' && siteFiles(siteBot).then((f) => alive && setReady(f.length > 0), () => {});
-    look();
-    const iv = window.setInterval(look, 15_000);
+    const look = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const [files, card] = await Promise.all([stage === 'site' ? siteFiles(bot) : [], waitsForPerson(bot)]);
+      if (!alive) return;
+      setReady(files.length > 0);
+      setWaits(card);
+    };
+    // A failed look says nothing new; the next one is 15 s away.
+    const tick = () => void look().catch(() => {});
+    tick();
+    const iv = window.setInterval(tick, 15_000);
     return () => {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [siteBot, stage]);
+  }, [siteBot, stage, biz.ottoId]);
   // A business made before the plan step existed starts it from here.
   const start = async () => {
     setAsking(true);
@@ -61,6 +72,7 @@ export const LaunchSteps: React.FC<DeskProps> = (d) => {
       setAsking(false);
     }
   };
+  const inbox = { label: t('openInbox'), run: d.onOpenInbox };
   const problem = err ?? (d.launch.err ? t('error', { e: d.launch.err }) : null);
   return (
     <div className="flex flex-col gap-2 border-t biz-line pt-3">
@@ -68,14 +80,14 @@ export const LaunchSteps: React.FC<DeskProps> = (d) => {
         <Step
           state={planDoc ? 'done' : stage || asking ? 'doing' : 'todo'}
           title={t('stepPlan')}
-          sub={t(planDoc ? 'stepPlanDone' : stage ? 'stepPlanDoing' : 'stepPlanTodo')}
-          action={planDoc ? { label: t('open'), run: () => d.openSheet({ kind: 'plan', doc: planDoc }) } : !stage && !asking && biz.ottoId ? { label: t('startStep'), run: start } : undefined}
+          sub={t(planDoc ? 'stepPlanDone' : waits ? 'stepWaits' : stage ? 'stepPlanDoing' : 'stepPlanTodo')}
+          action={planDoc ? { label: t('open'), run: () => d.openSheet({ kind: 'plan', doc: planDoc }) } : waits ? inbox : !stage && !asking && biz.ottoId ? { label: t('startStep'), run: start } : undefined}
         />
         <Step
           state={ready ? 'done' : stage === 'filed' || stage === 'site' ? 'doing' : 'todo'}
           title={t('stepSite')}
-          sub={t(ready ? 'stepSiteDone' : stage === 'filed' || stage === 'site' ? 'stepSiteDoing' : 'stepSiteTodo')}
-          action={ready ? { label: t('open'), run: () => d.openSheet({ kind: 'site', botId: siteBot! }) } : stage === 'site' && siteBot ? { label: t('follow'), run: () => d.onOpenBot(siteBot) } : undefined}
+          sub={t(ready ? 'stepSiteDone' : waits && stage === 'site' ? 'stepWaits' : stage === 'filed' || stage === 'site' ? 'stepSiteDoing' : 'stepSiteTodo')}
+          action={ready ? { label: t('open'), run: () => d.openSheet({ kind: 'site', botId: siteBot! }) } : waits && stage === 'site' ? inbox : stage === 'site' && siteBot ? { label: t('follow'), run: () => d.onOpenBot(siteBot) } : undefined}
         />
       </ul>
       {problem && (

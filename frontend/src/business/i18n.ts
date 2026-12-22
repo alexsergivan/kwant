@@ -138,6 +138,7 @@ const en = {
   stepSiteTodo: 'WebBuilder builds it from the plan.',
   stepSiteDoing: 'WebBuilder is building it on its own.',
   stepSiteDone: 'Ready to look at. It’s online only once you say so.',
+  stepWaits: 'Stopped until you answer its request.',
   siteFiles: 'Download the site ({n} files)',
   planBy: 'Written by Otto on {date}',
 };
@@ -273,6 +274,7 @@ const it: Record<Key, string> = {
   stepSiteTodo: 'WebBuilder lo crea partendo dal piano.',
   stepSiteDoing: 'WebBuilder lo sta creando da solo.',
   stepSiteDone: 'Pronto da guardare. Va online solo quando lo dici tu.',
+  stepWaits: 'Fermo finché non rispondi alla sua richiesta.',
   siteFiles: 'Scarica il sito ({n} file)',
   planBy: 'Scritto da Otto il {date}',
 };
@@ -407,6 +409,7 @@ const de: Record<Key, string> = {
   stepSiteTodo: 'WebBuilder baut sie nach dem Plan.',
   stepSiteDoing: 'WebBuilder baut sie gerade selbstständig.',
   stepSiteDone: 'Fertig zum Ansehen. Online geht sie erst, wenn du es sagst.',
+  stepWaits: 'Wartet, bis du seine Anfrage beantwortest.',
   siteFiles: 'Website herunterladen ({n} Dateien)',
   planBy: 'Von Otto geschrieben am {date}',
 };

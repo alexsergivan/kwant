@@ -50,7 +50,7 @@ export function planStyle(b: Business, plan: string): WebStyle {
   return styleById(b.styleId) ?? styleById(named?.toLowerCase()) ?? pickStyle(`${b.name} ${b.brief}`);
 }
 
-export const siteTask = (b: Business, doc: string, plan: string, style: string) => `Task from Otto for "${b.name}": build the whole website now, start to finish, on your own. Don't ask questions first; where the plan leaves a choice, take the best one and say so at the end.
+export const siteTask = (b: Business, doc: string, plan: string, style: string) => `Build the whole website for "${b.name}" now, start to finish, on your own. Otto hands you this with the business plan below; everything you need is in this message, so don't look anything up. Don't ask questions first; where the plan leaves a choice, take the best one and say so at the end.
 Style: ${style} (use the style skill in your instructions).
 
 What to make
@@ -60,7 +60,7 @@ What to make
 - Contact is a mailto: or tel: link, not a form that sends nowhere.
 
 How to deliver
-- If you can write files, work in a site/ folder and check every link and page there against your skill's budgets.
+- If you can write files, work in a site/ folder inside your own folder and check every link and page there against your skill's budgets. Write each file with your file tool, one at a time, never through the shell: a long shell command stops until the person approves it.
 - Share each file with share_file under exactly its file name, index.html last. The person sees the site on their desk from those files.
 - Don't publish it, buy a domain or open an account. End with the list of placeholders to fill in and ask where it should go live.
 
@@ -82,6 +82,13 @@ export function siteOfFiles(list: Array<SiteFile & { source?: string }>): SiteFi
   const files = list.filter((f) => f.source === 'agent' && /\.(html?|css|js|svg|xml|txt|png|jpe?g|webp)$/i.test(f.name) && !seen.has(f.name) && seen.add(f.name));
   if (!seen.has('index.html')) return [];
   return files.sort((a, b) => Number(b.name === 'index.html') - Number(a.name === 'index.html') || a.name.localeCompare(b.name));
+}
+
+/** Whether a bot stopped at an approval card: nothing moves until the person answers it. */
+export async function waitsForPerson(botId: string): Promise<boolean> {
+  const r = await fetch('/api/approvals', { cache: 'no-store' });
+  const list = r.ok ? await r.json() : [];
+  return Array.isArray(list) && list.some((a) => a.kwant_id === botId && (a.status === 'pending' || a.status === 'waiting'));
 }
 
 export async function siteFiles(botId: string): Promise<SiteFile[]> {
