@@ -304,10 +304,17 @@ test('host: the banner and Settings open a version by hand; Show me opens the pl
 
 // ---------- the sheet ----------
 
-const view = (props) =>
-  ui.renderToStaticMarkup(
-    React.createElement(ui.WhatsNewSheetView, { entry: v076, changelog: content.changelog['0.7.6'], phone: false, updatedFrom: '0.7.5', onClose() {}, onOpen() {}, ...props }),
-  );
+const view = (props) => {
+  try {
+    return ui.renderToStaticMarkup(
+      React.createElement(ui.WhatsNewSheetView, { entry: v076, changelog: content.changelog['0.7.6'], phone: false, updatedFrom: '0.7.5', onClose() {}, onOpen() {}, ...props }),
+    );
+  } catch (e) {
+    // Red proof only: React throws inside the bundle, a data: URL, so the stack is 58 MB and the reporter hangs on it.
+    e.stack = `${e.name}: ${e.message}`;
+    throw e;
+  }
+};
 
 test('sheet: highlights, Show me only where there is a place, every fix, one main button', () => {
   const html = view({});
