@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
 
-const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, kickoff } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/launch.ts';`);
+const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, kickoff } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts';`);
 const biz = (start, bots = {}) => ({ id: 'b', name: 'Forno', start, brief: '', styleId: null, ottoId: null, bots, created: 0 });
 
 test('siteOf reads a bare domain or a full address, and nothing else', () => {

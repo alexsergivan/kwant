@@ -35,7 +35,7 @@ export interface DeskProps extends Props {
   onNew: () => void;
   openTool: (fn: FnId) => void;
   openSheet: (s: Sheet) => void;
-  /** The plan and website steps (launch.ts): why they stopped, and starting again. */
+  /** The plan and website steps (firstSteps.ts): why they stopped, and starting again. */
   launch: { err: string | null; retry: () => void };
 }
 

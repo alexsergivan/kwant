@@ -100,7 +100,7 @@ export interface Business {
   ottoId: string | null;
   bots: Partial<Record<FnId, string>>;
   created: number;
-  /** Where the first two steps stand (launch.ts): Otto writes the plan → it's in Documents → WebBuilder has the
+  /** Where the first two steps stand (firstSteps.ts): Otto writes the plan → it's in Documents → WebBuilder has the
    *  website. Missing on a business made before these steps: it starts them only when asked. */
   stage?: 'plan' | 'filed' | 'site';
   /** The plan's file name in the space's Documents. */
@@ -186,7 +186,7 @@ const KICKOFF: Record<StartKind, string> = {
   fuzzy: 'I have an idea but it isn’t clear yet. Ask me only about what’s missing, in one message. As soon as I answer, write the business plan.',
 };
 
-/** What Otto is asked for; launch.ts finds the plan by its title line. */
+/** What Otto is asked for; firstSteps.ts finds the plan by its title line. */
 const planRules = (b: Business) => `The business plan is one reply holding the whole document in markdown, at most 2,500 words, in the language you speak with me. Its first line is exactly "# Business plan: ${b.name}" (keep the words "Business plan" in English), and nothing follows it. Give each part a "## " heading:
 1. Summary. 2. The offer. 3. Customers. 4. Market and competitors. 5. Prices and how it earns. 6. Finding customers. 7. Running it. 8. Legal duties in its country. 9. Costs and income for the first 12 months, as a table. 10. Risks. 11. Website brief: the one action a visitor should take, the pages, what each says, and a line "Style: <id>" with an id from your style list. 12. The first 90 days, the website first.
 Mark every number and fact you assumed as an assumption. It goes to Documents and the website is built from it, so it has to be complete.`;

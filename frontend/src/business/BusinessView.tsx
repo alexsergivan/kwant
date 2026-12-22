@@ -10,7 +10,7 @@ import { ensureOtto, kickoff, loadState, saveState, sendTo, workingIds, type Biz
 import { OttoMark } from './OttoMark';
 import { errText, isFn, siteOf, type AppId, type DeskProps, type Props } from './apps';
 import { LaunchSheet, type Sheet } from './Launch';
-import { useLaunch } from './launch';
+import { useLaunch } from './firstSteps';
 import { Dock, OttoWindow, PlanCard, RightRail } from './DeskParts';
 import { TaskSheet } from './TaskSheet';
 import { Widgets } from './Widgets';

@@ -4,7 +4,7 @@ import { CircleCheck, Circle, Download, Loader2, X } from 'lucide-react';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { SpaceDocsTab } from '../components/SpaceDocsTab';
 import { errText, type DeskProps } from './apps';
-import { docText, previewDoc, siteFiles, type SiteFile } from './launch';
+import { docText, previewDoc, siteFiles, type SiteFile } from './firstSteps';
 import { planAsk, sendTo } from './otto';
 
 export type Sheet = { kind: 'docs' } | { kind: 'plan'; doc: string } | { kind: 'site'; botId: string };
