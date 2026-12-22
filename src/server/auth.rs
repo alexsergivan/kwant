@@ -1138,6 +1138,10 @@ mod tests {
         assert!(person_only(&Method::PATCH, "/api/life/people/lpp_a"));
         assert!(person_only(&del, "/api/life/people/lpp_a"));
         assert!(person_only(&post, "/api/life/people/import"));
+        // G1g: the Notion page pickers, and what a source reads
+        assert!(person_only(&get, "/api/life/notion/pages"));
+        assert!(person_only(&get, "/api/life/composio/notion/pages"));
+        assert!(person_only(&Method::PATCH, "/api/life/sources/lsrc_a"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

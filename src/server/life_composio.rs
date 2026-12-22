@@ -10,12 +10,15 @@
 //!   Life's own Composio user. `GET /api/life/composio/:toolkit/status?space=` → `{connected}`.
 //!   Without a key: 409 with `needs_key`, `needs_project_key` or `cloud_off` (hosted without
 //!   `KWNT_LIFE_COMPOSIO_KEY`), and no Composio call.
+//! - `GET /api/life/composio/notion/pages?space=&q=` → `{pages: [{id, title}]}`, at most 50: the
+//!   Notion picker (slice G1g). One read of the month's budget; the titles are only answered,
+//!   never stored. Without a key: as above.
 //!
 //! Errors: `{error: code, code, message}`.
 
 use super::AppState;
 use crate::db::spaces::SpaceId;
-use crate::life::composio::{self as life_composio, KeySource, KEY_NAME, KEY_ORIGIN};
+use crate::life::composio::{self as life_composio, KeySource, LifeComposioError, KEY_NAME, KEY_ORIGIN};
 use crate::life::key_guard;
 use crate::mcp::composio;
 use crate::sandbox::credentials::{CredentialStore, StoreError};
@@ -33,6 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/life/composio/key", put(save_key).delete(remove_key))
         .route("/api/life/composio/:toolkit/link", post(link))
         .route("/api/life/composio/:toolkit/status", get(status))
+        .route("/api/life/composio/:toolkit/pages", get(pages))
 }
 
 fn fail(status: StatusCode, code: &str, message: &str) -> Response {
@@ -183,5 +187,28 @@ async fn status(State(state): State<AppState>, Path(toolkit): Path<String>, RawQ
     match state.composio_api.is_connected(secret, &user, slug).await {
         Ok(connected) => Json(json!({"connected": connected})).into_response(),
         Err(e) => composio_failed(e, state.config.hosted),
+    }
+}
+
+/// The page picker: Notion only.
+async fn pages(State(state): State<AppState>, Path(toolkit): Path<String>, RawQuery(raw): RawQuery) -> Response {
+    if toolkit != "notion" {
+        return fail(StatusCode::NOT_FOUND, "unknown_app", "That app has no pages to pick.");
+    }
+    let space = match space_of(&state, raw.as_deref()).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let (key, user, _, _) = match ready(&state, &toolkit, raw.as_deref()).await {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Some(secret) = key.secret() else { return no_key(key.name()) };
+    let q = super::life_sources::query_param(raw.as_deref(), "q");
+    match crate::life::sources::notion::search_composio(&state, &space, secret, &user, &q).await {
+        Ok(pages) => Json(json!({"pages": pages})).into_response(),
+        Err(e @ LifeComposioError::Reconnect) => fail(StatusCode::CONFLICT, "not_connected", &e.message()),
+        Err(e @ (LifeComposioError::Budget | LifeComposioError::Waiting { .. })) => fail(StatusCode::TOO_MANY_REQUESTS, "waiting", &e.message()),
+        Err(e) => fail(StatusCode::BAD_GATEWAY, "unreachable", &e.message()),
     }
 }

@@ -15,12 +15,15 @@
 //! - **Gmail and Google Calendar** (`composio_gmail`, `composio_calendar`, slice G1f): read
 //!   through Life's own Composio project ([`google`]), every
 //!   [`crate::db::life_sources::COMPOSIO_SYNC_EVERY_HOURS`] hours (each read is billed).
+//! - **Notion** (`composio_notion`, `notion_token`, slice G1g): the pages the person picked, through
+//!   Life's Composio or with a pasted token ([`notion`]), once a day.
 //!
 //! Calendars and mailboxes sync every [`SYNC_EVERY_MINUTES`] while the space has Life on.
 
 pub mod fetch;
 pub mod google;
 pub mod mail;
+pub mod notion;
 
 use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
 use crate::db::life_sources::LifeSourceRow;
@@ -123,7 +126,17 @@ impl Kind {
     /// answers `bad_kind`, as for any kind it doesn't know. People is never added there: the
     /// first `POST /api/life/people` makes it (G1d).
     pub fn addable(self) -> bool {
-        matches!(self, Kind::Ics | Kind::Vcard | Kind::Mailbox | Kind::Letters | Kind::ComposioGmail | Kind::ComposioCalendar)
+        matches!(
+            self,
+            Kind::Ics
+                | Kind::Vcard
+                | Kind::Mailbox
+                | Kind::Letters
+                | Kind::ComposioGmail
+                | Kind::ComposioCalendar
+                | Kind::ComposioNotion
+                | Kind::NotionToken
+        )
     }
 }
 
@@ -145,6 +158,10 @@ pub enum SourceError {
     NeedsKey(&'static str),
     /// Composio couldn't be asked.
     Composio,
+    /// Notion refused the pasted token.
+    NotionToken,
+    /// Notion couldn't be asked.
+    Notion,
 }
 
 impl SourceError {
@@ -162,6 +179,8 @@ impl SourceError {
             SourceError::NotConnected => "not_connected",
             SourceError::NeedsKey(reason) => reason,
             SourceError::Composio => "composio_unreachable",
+            SourceError::NotionToken => "token_refused",
+            SourceError::Notion => "notion_unreachable",
         }
     }
 
@@ -178,6 +197,8 @@ impl SourceError {
             SourceError::NotConnected => "Sign in on composio.dev first, then add it again.".into(),
             SourceError::NeedsKey(_) => "Life needs its Composio key first.".into(),
             SourceError::Composio => "Composio couldn't be reached; try again in a minute.".into(),
+            SourceError::NotionToken => "Notion didn't accept the token. Copy it again from your integration.".into(),
+            SourceError::Notion => "Notion couldn't be reached; try again in a minute.".into(),
         }
     }
 }
@@ -199,8 +220,8 @@ fn vault_err(e: StoreError) -> SourceError {
     }
 }
 
-/// `POST /api/life/sources`. `url` and `password` are secrets: they go to the vault only, and
-/// this type has no `Debug` so neither can reach a log.
+/// `POST /api/life/sources`. `url`, `password` and `token` are secrets: they go to the vault only, and
+/// this type has no `Debug` so none can reach a log.
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewSource {
@@ -218,6 +239,12 @@ pub struct NewSource {
     /// `mailbox`: the authentication servers whose DMARC verdict counts (`mx.google.com`).
     #[serde(default)]
     pub trusted_servers: Vec<String>,
+    /// `notion_token`: the pasted integration token.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// `composio_notion`, `notion_token`: the picked page ids.
+    #[serde(default)]
+    pub pages: Vec<String>,
 }
 
 /// A mailbox source's `config`.
@@ -391,12 +418,34 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             let (config, name) = composio_config(state, space, kind).await?;
             (label_or(name.into()), config, None)
         }
+        Kind::ComposioNotion => {
+            if existing.iter().any(|r| r.kind == kind.as_str()) {
+                return Err(SourceError::AlreadyAdded);
+            }
+            let pages = notion::check_pages(&req.pages).map_err(SourceError::BadConfig)?;
+            if pages.is_empty() {
+                return Err(SourceError::BadConfig("Pick at least one Notion page.".into()));
+            }
+            let (mut config, name) = composio_config(state, space, kind).await?;
+            config["pages"] = json!(pages);
+            (label_or(name.into()), config, None)
+        }
+        Kind::NotionToken => {
+            if existing.iter().any(|r| r.kind == kind.as_str()) {
+                return Err(SourceError::AlreadyAdded);
+            }
+            // The picker needs the token, so the pages may come after it (`change`)
+            let pages = notion::check_pages(&req.pages).map_err(SourceError::BadConfig)?;
+            let token = Zeroizing::new(req.token.as_deref().unwrap_or_default().trim().to_string());
+            let looks_right = (token.starts_with("ntn_") || token.starts_with("secret_")) && token.len() <= 200 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !looks_right {
+                return Err(SourceError::BadConfig("That isn't a Notion integration token (it starts with ntn_ or secret_).".into()));
+            }
+            state.notion_api.check(&token).await.map_err(notion_err)?;
+            (label_or("Notion".into()), json!({"pages": pages}), Some((notion::NOTION_HOST.to_string(), token)))
+        }
         // Refused above (`addable`): their slices bring the add path
-        Kind::ComposioNotion
-        | Kind::ComposioOutlookMail
-        | Kind::ComposioOutlookCalendar
-        | Kind::NotionToken
-        | Kind::People => return Err(SourceError::BadKind),
+        Kind::ComposioOutlookMail | Kind::ComposioOutlookCalendar | Kind::People => return Err(SourceError::BadKind),
     };
     if let Some((origin, secret)) = &secret {
         save_secret(state, &id, origin, secret).await?;
@@ -423,7 +472,50 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
     Ok(row)
 }
 
-/// A Gmail or Google Calendar source's `config` (§5.6) and its default label, once Life's
+/// A Notion answer as the add and picker routes' error.
+pub fn notion_err(e: notion::NotionFail) -> SourceError {
+    match e {
+        notion::NotionFail::Token => SourceError::NotionToken,
+        _ => SourceError::Notion,
+    }
+}
+
+/// `PATCH /api/life/sources/:id`: the Notion pages Life reads, or whether Gmail also brings
+/// birthdays from Google contacts. Turning that off removes the contacts it brought.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    #[serde(default)]
+    pub pages: Option<Vec<String>>,
+    #[serde(default)]
+    pub people: Option<bool>,
+}
+
+pub async fn change(state: &AppState, space: &SpaceId, id: &str, change: Change) -> Result<LifeSourceRow, SourceError> {
+    let row = state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
+    let kind = Kind::parse(&row.kind);
+    match (change.pages, change.people) {
+        (Some(pages), None) if matches!(kind, Some(Kind::ComposioNotion | Kind::NotionToken)) => {
+            let pages = notion::check_pages(&pages).map_err(SourceError::BadConfig)?;
+            if pages.is_empty() {
+                return Err(SourceError::BadConfig("Pick at least one Notion page.".into()));
+            }
+            state.db.life_source_config_put(space.as_str(), id, "pages", &json!(pages)).await?;
+        }
+        (None, Some(on)) if kind == Some(Kind::ComposioGmail) => {
+            // Read them at the next sync, not a day after the last time it was on
+            state.db.life_source_config_put(space.as_str(), id, "people_synced_at", &serde_json::Value::Null).await?;
+            state.db.life_source_config_put(space.as_str(), id, "people", &json!(on)).await?;
+            if !on && state.db.life_people_drop_contacts(space.as_str(), id).await? > 0 {
+                crate::life::people::sync_now(state, space).await?;
+            }
+        }
+        _ => return Err(SourceError::BadConfig("That can't be changed on this source.".into())),
+    }
+    state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)
+}
+
+/// A Gmail, Google Calendar or Notion source's `config` (§5.6) and its default label, once Life's
 /// Composio user has an ACTIVE account for the app: `not_connected` otherwise, and no row.
 async fn composio_config(state: &AppState, space: &SpaceId, kind: Kind) -> Result<(serde_json::Value, &'static str), SourceError> {
     let toolkit = crate::life::composio::toolkit(kind).ok_or(SourceError::BadKind)?;
@@ -439,8 +531,11 @@ async fn composio_config(state: &AppState, space: &SpaceId, kind: Kind) -> Resul
         Err(e) if e.is_key() => return Err(SourceError::NeedsKey("key_refused")),
         Err(_) => return Err(SourceError::Composio),
     };
-    let name = if kind == Kind::ComposioGmail { "Gmail" } else { "Google Calendar" };
-    Ok((json!({"toolkit": toolkit, "user": user, "key_source": key.name(), "account_id": account, "people": false}), name))
+    let mut config = json!({"toolkit": toolkit, "user": user, "key_source": key.name(), "account_id": account});
+    if kind != Kind::ComposioNotion {
+        config["people"] = json!(false);
+    }
+    Ok((config, app_name(toolkit)))
 }
 
 /// What a removal left behind: the apps whose Composio sign-in kwant couldn't remove.
@@ -488,6 +583,10 @@ pub async fn delete(state: &AppState, space: &SpaceId, id: &str, forget: bool) -
     } else {
         state.db.life_source_delete(space.as_str(), id).await?;
     }
+    if row.kind == Kind::ComposioGmail.as_str() {
+        // The contacts it brought are gone: so are their birthdays
+        crate::life::people::sync_now(state, space).await?;
+    }
     Ok(removed)
 }
 
@@ -524,6 +623,10 @@ async fn remove_composio_account(state: &AppState, space: &SpaceId, row: &LifeSo
 pub fn tile_meta(kind: &str) -> &'static str {
     if tile_sends(kind) {
         "Reads to learn · sends only when you tap Send · sign-in kept by Composio"
+    } else if kind == "composio_notion" {
+        "Reads to learn · sign-in kept by Composio"
+    } else if kind == "notion_token" {
+        "A Notion token can see every page you can. I only read the pages you pick."
     } else {
         "Reads only · stays in your kwant"
     }
@@ -835,7 +938,7 @@ pub struct Synced {
     pub status: &'static str,
     pub signals: usize,
     /// Items this pass read: calendar events in the window (a link or Google Calendar), mails
-    /// fetched (Gmail); other kinds 0. The first read's line uses it.
+    /// fetched (Gmail), pages (Notion); other kinds 0. The first read's line uses it.
     pub events: usize,
     pub error: Option<String>,
 }
@@ -919,12 +1022,13 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synce
             Err(e) => Err(saved(e, "kwant couldn't read your people.")),
         },
         "composio_calendar" | "composio_gmail" => {
-            let read = if row.kind == "composio_gmail" { google::sync_gmail(state, &space, row).await } else { google::sync_calendar(state, &space, row).await };
+            let read = if row.kind == "composio_gmail" { google::sync_gmail(state, &space, row, ctx).await } else { google::sync_calendar(state, &space, row).await };
             read.map(|r| (r.signals, r.events, r.waiting)).map_err(|e| match e {
                 google::GoogleFail::Gone => Stop::Gone,
                 other => Stop::Status(other.status(), other.message()),
             })
         }
+        "composio_notion" | "notion_token" => notion::sync_notion(state, &space, row, ctx).await,
         _ => Ok((0, 0, None)),
     };
     let synced = match result {

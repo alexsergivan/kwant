@@ -309,10 +309,12 @@ const NEW_KINDS: [&str; 7] =
     ["composio_notion", "composio_outlook_mail", "composio_outlook_calendar", "notion_token", "people", "composio_gmail", "composio_calendar"];
 /// The new kinds G1f reads, adds and syncs (Gmail and Google Calendar): `life_composio_google_test`.
 const G1F_KINDS: [&str; 2] = ["composio_gmail", "composio_calendar"];
+/// The new kinds G1g reads, adds and syncs (Notion): `life_notion_people_test`.
+const G1G_KINDS: [&str; 2] = ["composio_notion", "notion_token"];
 
 /// The new kinds no slice reads yet.
 fn idle_kinds() -> impl Iterator<Item = &'static str> {
-    NEW_KINDS.into_iter().filter(|k| !G1F_KINDS.contains(k))
+    NEW_KINDS.into_iter().filter(|k| !G1F_KINDS.contains(k) && !G1G_KINDS.contains(k))
 }
 
 async fn raw_pool(data: &std::path::Path) -> sqlx::SqlitePool {
