@@ -2,9 +2,12 @@
 //! person's alone: `/api/life/…` is `person_only` by path, and each handler refuses a bot's or an
 //! MCP turn token again. 404 `life_off` while the space has Life off.
 //!
-//! - `GET   /api/life/sends/:id` → the draft as the card shows it
-//! - `PATCH /api/life/sends/:id` `{to?, cc?, subject?, body?, event?}`, only in `draft` → the
-//!   new draft (new `hash`, new `expires_at`); an edit always needs a new tap
+//! - `GET   /api/life/sends/:id` → the draft as the card shows it; `remember_for` is the name of
+//!   the person the Moment is about, absent when there is none
+//! - `PATCH /api/life/sends/:id` `{to?, cc?, subject?, body?, event?, remember?}`, only in `draft`
+//!   → the new draft (new `hash`, new `expires_at`); an edit always needs a new tap. `remember`
+//!   also keeps the one address the person typed as that person's email, or is 422 `remember`
+//!   with nothing written
 //! - `POST  /api/life/sends/:id/approve` `{hash}` + header `X-Life-Version` → `{state:"held", send_at}`
 //! - `POST  /api/life/sends/:id/undo` → `{state:"cancelled", draft_id}` while held, 409 `too_late` after;
 //!   `draft_id` is null when the card has nothing to send any more, so no new draft was made
@@ -22,9 +25,10 @@ use super::super::life_runner_routes::{deps, error, gate, internal};
 use super::super::spaces::Scope;
 use super::super::AppState;
 use super::today_routes::{changed, zone};
-use crate::db::life_sends::{Again, Approve, LifeSendRow, UndoSend};
+use crate::db::life_sends::{Again, Approve, LifeSendRow, Patched, UndoSend};
 use crate::db::spaces::SpaceId;
 use crate::life::moments::State as Moment;
+use crate::life::people;
 use crate::life::runner;
 use crate::life::send::{self, EventPart, Payload};
 use axum::extract::{Path, State};
@@ -76,6 +80,10 @@ async fn answer(state: &AppState, row: &LifeSendRow) -> Response {
         Ok(b) => b,
         Err(e) => return internal(e),
     };
+    let person = match state.db.life_person_of_moment(&row.space_id, &row.moment_id).await {
+        Ok(p) => p,
+        Err(e) => return internal(e),
+    };
     let route = match (row.source_id.as_ref(), send::SendKind::parse(&row.kind)) {
         (Some(_), Some(send::SendKind::CalendarInvite)) => "calendar",
         (Some(_), Some(_)) => "gmail",
@@ -98,6 +106,9 @@ async fn answer(state: &AppState, row: &LifeSendRow) -> Response {
     });
     if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
         o.extend(e.clone());
+        if let Some(p) = person {
+            o.insert("remember_for".into(), json!(p.name));
+        }
     }
     Json(out).into_response()
 }
@@ -112,7 +123,7 @@ async fn read(State(state): State<AppState>, headers: HeaderMap, Scope(space): S
     }
 }
 
-/// The person's edit. `remember` (People's email) comes with G1d.
+/// The person's edit. `remember` keeps the new address for the person the Moment is about.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditBody {
@@ -121,6 +132,8 @@ struct EditBody {
     subject: Option<String>,
     body: Option<String>,
     event: Option<EventPart>,
+    #[serde(default)]
+    remember: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -128,6 +141,17 @@ struct Recipient {
     addr: String,
     origin: String,
     new_to_you: bool,
+}
+
+/// The one address `remember` may keep: the draft's only `to`, which the person typed.
+fn typed_address(p: &Payload, recipients: &[Recipient]) -> Option<String> {
+    let [to] = p.to.as_slice() else { return None };
+    let typed = recipients.iter().any(|r| &r.addr == to && r.origin == "typed");
+    people::check_email(to).ok().filter(|_| typed)
+}
+
+fn cannot_remember() -> Response {
+    error(StatusCode::UNPROCESSABLE_ENTITY, "remember", "kwant can keep one address you typed, for the person this card is about.")
 }
 
 async fn edit(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>, Json(body): Json<EditBody>) -> Response {
@@ -180,10 +204,17 @@ async fn edit(State(state): State<AppState>, headers: HeaderMap, Scope(space): S
         };
         recipients.push(Recipient { addr: addr.clone(), origin: "typed".into(), new_to_you: !known });
     }
+    let remember = if body.remember {
+        let Some(address) = typed_address(&p, &recipients) else { return cannot_remember() };
+        Some(address)
+    } else {
+        None
+    };
     let recipients = serde_json::to_string(&recipients).unwrap_or_else(|_| "[]".into());
-    match state.db.life_send_patch(space.as_str(), &id, &payload, &recipients, crate::clock::now()).await {
-        Ok(Some(row)) => answer(&state, &row).await,
-        Ok(None) => conflict("already", "This draft can't be changed any more."),
+    match state.db.life_send_patch(space.as_str(), &id, &payload, &recipients, remember.as_deref(), crate::clock::now()).await {
+        Ok(Patched::Draft(row)) => answer(&state, &row).await,
+        Ok(Patched::NotDraft) => conflict("already", "This draft can't be changed any more."),
+        Ok(Patched::NoPerson) => cannot_remember(),
         Err(e) => internal(e),
     }
 }
