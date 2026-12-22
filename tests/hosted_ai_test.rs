@@ -29,7 +29,7 @@ use kwnt::{
     db::{
         custom_api::ProfileEndpoint,
         models::{LlmProfile, NewLlmProfile, ProfileKey},
-        spaces::SpaceId,
+        spaces::{NewSpace, SpaceId},
         Database,
     },
     drivers::{
@@ -642,21 +642,36 @@ impl Kwant {
         call(&self.app, "POST", &format!("/api/teams/suggest?space={space}"), Some(body)).await
     }
 
+    /// A space as one moved in or restored: nothing has asked about it, so it has no "kwant AI" yet.
+    async fn quiet_space(&self, name: &str) -> String {
+        let new = NewSpace { name: name.into(), icon: "box".into(), color: None, this_machine_enabled: false };
+        let id = self.state.db.create_space(&new).await.unwrap().id;
+        assert!(self.kwant_ai(&id).await.is_empty(), "the space already has the account");
+        id
+    }
+
+    /// How many accounts can run, as the space says it: at 0 the wizard's button reads "Add an AI
+    /// account first" and never asks for a team.
+    async fn ready_accounts(&self, space: &str) -> u64 {
+        let (s, v) = call(&self.app, "GET", &format!("/api/spaces/{space}"), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["counts"]["ready_accounts"].as_u64().expect("counts.ready_accounts")
+    }
+
     /// An account with its own key whose last check passed, as one that works.
     async fn works(&self, id: &str) {
         self.state.db.set_profile_key(id, &ProfileKey("own-key".into())).await.unwrap();
         self.state.profiles.set_status(id, ProfileStatus { signed_in: Some(true), account_label: None });
     }
 
-    /// Makes two bots and #general in `space`, sends it [`OFF_TOPIC`] and returns why that went
+    /// Makes two bots in `space`, sends its #general [`OFF_TOPIC`] and returns why that went
     /// where it went (`basis`).
     async fn first_message(&self, space: &str) -> Option<String> {
-        let bots = [self.bot(space, "Quill", "auto").await, self.bot(space, "Ink", "auto").await];
-        let general = json!({"name": "general", "member_kwants": bots});
-        let (s, v) = call(&self.app, "POST", &format!("/api/channels?space={space}"), Some(general)).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
+        self.bot(space, "Quill", "auto").await;
+        self.bot(space, "Ink", "auto").await;
+        let general = self.state.db.general_channel(&SpaceId::new(space)).await.unwrap().expect("#general").id;
         let mut rx = self.state.event_sender.subscribe();
-        let body = json!({"channel_id": v["id"], "prompt": OFF_TOPIC, "sender_id": "user"});
+        let body = json!({"channel_id": general, "prompt": OFF_TOPIC, "sender_id": "user"});
         let (s, v) = call(&self.app, "POST", "/api/chat/send", Some(body)).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -683,8 +698,7 @@ async fn a_team_is_suggested_on_kwant_ai_in_a_new_space() {
     let (url, gw) = gateway().await;
     gw.answer(Answer::Team);
     let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
-    let space = kwant.space("Fresh").await;
-    assert!(kwant.kwant_ai(&space).await.is_empty(), "the space already has the account");
+    let space = kwant.quiet_space("Fresh").await;
 
     let (s, v) = kwant.suggest(&space).await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -696,6 +710,23 @@ async fn a_team_is_suggested_on_kwant_ai_in_a_new_space() {
     assert_eq!(key_of(&calls[0].0), KEY);
     assert_eq!(calls[0].1["model"], EVERYDAY, "{}", calls[0].1);
     assert!(calls[0].1.get("tools").is_none(), "{}", calls[0].1);
+}
+
+/// The wizard asks for a team only where the space says an account can run. A new space on Cloud
+/// says "kwant AI" can, and an older account beside it doesn't count.
+#[tokio::test]
+async fn a_hosted_space_counts_kwant_ai_as_its_one_ready_account() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let fresh = kwant.space("Fresh").await;
+    assert_eq!(kwant.ready_accounts(&fresh).await, 1);
+    let moved = kwant.quiet_space("Moved in").await;
+    for (n, name) in ["My gateway", "My other gateway"].into_iter().enumerate() {
+        let id = kwant.brought_in(&moved, name, &url, n as i64, true, false).await;
+        kwant.works(&id).await;
+    }
+    assert_eq!(kwant.ready_accounts(&moved).await, 1);
 }
 
 /// An older account that works and comes first in the list is never asked: the draft runs on
@@ -752,7 +783,7 @@ async fn the_first_message_of_a_new_space_gets_the_concierge() {
     let tmp = TempDir::new().unwrap();
     let (url, _gw) = gateway().await;
     let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
-    let space = kwant.space("Fresh").await;
+    let space = kwant.quiet_space("Fresh").await;
     assert_eq!(kwant.first_message(&space).await.as_deref(), Some("concierge"));
     assert_eq!(kwant.concierges(&space).await, 1);
 }
@@ -764,11 +795,12 @@ async fn no_concierge_when_kwant_ai_cannot_be_made() {
     let tmp = TempDir::new().unwrap();
     let (old_url, old) = gateway().await;
     let kwant = start(config(tmp.path(), true, "ftp://ai.example.net/v1", Some(KEY)).await).await;
-    let space = kwant.space("Moved in").await;
+    let space = kwant.quiet_space("Moved in").await;
     let id = kwant.brought_in(&space, "My gateway", &old_url, 0, true, true).await;
     kwant.works(&id).await;
     assert_ne!(kwant.first_message(&space).await.as_deref(), Some("concierge"));
     assert_eq!(kwant.concierges(&space).await, 0);
+    assert_eq!(kwant.ready_accounts(&space).await, 0);
     assert!(kwant.kwant_ai(&space).await.is_empty());
     assert!(old.calls().is_empty(), "something ran on the older account");
 }
@@ -791,6 +823,7 @@ async fn a_self_run_kwant_suggests_a_team_on_its_own_accounts_in_order() {
     let a = kwant.brought("First", &first_url, 1, true, true).await;
     kwant.works(&b).await;
     kwant.works(&a).await;
+    assert_eq!(kwant.ready_accounts(DEFAULT).await, 2);
 
     let (s, v) = kwant.suggest(DEFAULT).await;
     assert_eq!(s, StatusCode::OK, "{v}");
