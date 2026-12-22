@@ -338,18 +338,21 @@ fn failed_reply(e: &ApiError) -> String {
 }
 
 /// The kwant AI gateway's refusals whose `message` is a plain sentence for the person (spec §7.2
-/// and §8.1): out of this month's AI, a prompt too long for one answer, the provider in trouble,
-/// a bot calling too often.
-const GATEWAY_CODES: [&str; 4] = ["kwant_ai_paused", "kwant_ai_too_long", "kwant_ai_unavailable", "kwant_ai_busy"];
+/// and §8.1): out of this month's AI, a kwant whose AI is off, a prompt too long for one answer,
+/// the provider in trouble, a bot calling too often.
+const GATEWAY_CODES: [&str; 5] =
+    ["kwant_ai_paused", "kwant_ai_not_active", "kwant_ai_too_long", "kwant_ai_unavailable", "kwant_ai_busy"];
 
 /// The gateway's own sentence in `e` (which [`error_message`] wrote as "code: sentence"), when it
-/// is one of [`GATEWAY_CODES`].
+/// is one of [`GATEWAY_CODES`], or a 402 with a `kwant_ai_*` code this kwant doesn't know yet:
+/// read as a provider's 402, that one would say the month is used up.
 fn gateway_sentence(e: &ApiError) -> Option<&str> {
-    GATEWAY_CODES
-        .iter()
-        .find_map(|code| e.message.strip_prefix(code)?.strip_prefix(':'))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let (code, sentence) = e.message.split_once(':')?;
+    let new_code = |code: &str| {
+        code.strip_prefix("kwant_ai_").is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+    };
+    let known = GATEWAY_CODES.contains(&code) || (e.status == Some(402) && new_code(code));
+    Some(sentence.trim()).filter(|s| known && !s.is_empty())
 }
 
 /// The gateway alias a hosted turn asks for (spec §7.2 step 3, §8.1): [`HARD`] for a code
@@ -380,7 +383,7 @@ struct Budget {
     refuse: usize,
 }
 
-/// A normal month: under the gateway's 100k, with room for its more cautious estimate.
+/// A normal month: under the gateway's 100k.
 const BUDGET: Budget = Budget { fold: 80_000, shorten: 90_000, refuse: 95_000 };
 /// A light month (the gateway caps the prompt at 32k): compacted past 28k, not sent past 32k.
 const LIGHT_BUDGET: Budget = Budget { fold: 28_000, shorten: 28_000, refuse: 32_000 };
@@ -407,10 +410,19 @@ impl Budget {
     }
 }
 
-/// The estimated prompt of a call with `messages` and `tools`: characters ÷ 3.5, rounding up.
+/// Room for the fields a call has besides its messages and tools (`stream`, `max_tokens`, the
+/// effort, `tool_choice`), in bytes.
+const CALL_FIELDS_BYTES: usize = 300;
+
+/// The estimated prompt of a hosted call with `messages` and `tools`, counted the way the gateway
+/// counts it: the bytes of the request as it is sent ÷ 3, rounding up. Bytes, not characters: a
+/// Cyrillic letter is two, so a chat in Ukrainian fills the prompt twice as fast as its length says.
 fn prompt_estimate(messages: &[Value], tools: &[Value]) -> usize {
-    let chars: usize = messages.iter().chain(tools).map(|v| v.to_string().chars().count()).sum();
-    (chars * 2).div_ceil(7)
+    let mut bytes = anthropic_body(EVERYDAY, messages, 0).to_string().len() + CALL_FIELDS_BYTES;
+    if !tools.is_empty() {
+        bytes += json!(anthropic_tools(tools)).to_string().len();
+    }
+    bytes.div_ceil(3)
 }
 
 /// Folds the conversation in `messages[history]` down to its newest [`KEEP_RECENT`] messages (the
@@ -606,6 +618,8 @@ const KEEP_RECENT: usize = 8;
 const HISTORY_LOOKBACK: i64 = 200;
 /// The longest a single message may be in the text the summariser reads.
 const SUMMARY_MESSAGE_MAX_CHARS: usize = 4000;
+/// How short a hosted summary call may cut each message to stay within its [`Budget`].
+const SUMMARY_MESSAGE_MIN_CHARS: usize = 100;
 
 /// What a turn sends of the conversation before its prompt: a summary of the older messages, if
 /// any, and the messages after it.
@@ -613,6 +627,9 @@ const SUMMARY_MESSAGE_MAX_CHARS: usize = 4000;
 struct History {
     summary: Option<String>,
     messages: Vec<crate::db::models::Message>,
+    /// The hosted gateway refused the summary call because this kwant's AI is paused or off: the
+    /// turn ends with its sentence instead of asking again for the reply.
+    refused: Option<ApiError>,
 }
 
 /// The messages after `through_id`, or `None` when it isn't among them (deleted, or so far back
@@ -622,8 +639,9 @@ fn after_summary(messages: &[crate::db::models::Message], through_id: &str) -> O
     Some(messages[at + 1..].to_vec())
 }
 
-/// The summariser's request: the earlier summary, if any, and the messages to fold into it.
-fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::models::Message]) -> Vec<Value> {
+/// The summariser's request: the earlier summary, if any, and the messages to fold into it, each
+/// cut to `max_chars`.
+fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::models::Message], max_chars: usize) -> Vec<Value> {
     let mut transcript = String::new();
     if let Some(earlier) = earlier {
         transcript.push_str(&format!("[Summary so far]\n{earlier}\n\n[Messages since]\n"));
@@ -639,7 +657,7 @@ fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::mode
                 (None, None) => "Person".into(),
             },
         };
-        let text = crate::mcp::truncate_text(&m.text, SUMMARY_MESSAGE_MAX_CHARS);
+        let text = crate::mcp::truncate_text(&m.text, max_chars);
         transcript.push_str(&format!("[{who}]: {text}\n\n"));
     }
     vec![
@@ -2011,7 +2029,7 @@ impl ApiDriver {
     /// `KEEP_RECENT` are folded into a new summary. When there is nowhere to keep a summary, or
     /// writing one fails, the turn sends the newest `HISTORY_WINDOW` messages as before.
     async fn conversation_history(&self, request: &ChatRequest<'_>, input: &TurnInput) -> History {
-        let fallback = || History { summary: None, messages: input.history.clone() };
+        let fallback = || History { messages: input.history.clone(), ..History::default() };
         let Some(db) = conversation_store(input) else {
             return fallback();
         };
@@ -2030,16 +2048,23 @@ impl ApiDriver {
             if earlier.is_none() {
                 return fallback();
             }
-            return History { summary: earlier.map(str::to_string), messages: pending };
+            return History { summary: earlier.map(str::to_string), messages: pending, refused: None };
         }
         let split = pending.len() - KEEP_RECENT;
         let (fold, keep) = pending.split_at(split);
-        let messages = summary_request(&input.kwant.name, earlier, fold);
+        let mut max_chars = SUMMARY_MESSAGE_MAX_CHARS;
+        let mut messages = summary_request(&input.kwant.name, earlier, fold, max_chars);
+        // The hosted account's prompt budget covers this call too: a long transcript is cut evenly
+        while request.hosted && max_chars > SUMMARY_MESSAGE_MIN_CHARS && prompt_estimate(&messages, &[]) > Budget::now().fold {
+            max_chars /= 2;
+            messages = summary_request(&input.kwant.name, earlier, fold, max_chars);
+        }
         let body = if is_anthropic(request.url) {
             anthropic_body(request.model, &messages, SUMMARY_MAX_TOKENS)
         } else {
             json!({"model": request.model, "messages": messages, "stream": false, "temperature": 0.2, "max_tokens": SUMMARY_MAX_TOKENS})
         };
+        let mut refused = None;
         let summary = match self.post_with_retry(request, &body).await {
             Ok(reply) => {
                 let usage = Usage::parse(&reply["usage"]);
@@ -2048,6 +2073,7 @@ impl ApiDriver {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "could not summarise the conversation; sending its newest messages");
+                refused = Some(e).filter(|e| request.hosted && e.status == Some(402) && gateway_sentence(e).is_some());
                 None
             }
         };
@@ -2055,8 +2081,8 @@ impl ApiDriver {
             // Today's behaviour, after the summary we already have
             let from = pending.len().saturating_sub(HISTORY_WINDOW);
             return match earlier {
-                Some(earlier) => History { summary: Some(earlier.to_string()), messages: pending[from..].to_vec() },
-                None => fallback(),
+                Some(earlier) => History { summary: Some(earlier.to_string()), messages: pending[from..].to_vec(), refused },
+                None => History { refused, ..fallback() },
             };
         };
         let through_id = fold.last().map(|m| m.id.clone()).unwrap_or_default();
@@ -2064,7 +2090,7 @@ impl ApiDriver {
         if let Err(e) = db.save_api_summary(kwant_id, context_id, &saved).await {
             tracing::warn!(error = %e, "could not save the conversation summary");
         }
-        History { summary: Some(saved.summary), messages: keep.to_vec() }
+        History { summary: Some(saved.summary), messages: keep.to_vec(), refused: None }
     }
 
     /// Calls the model, running any MCP tool calls it asks for and calling it again with the
@@ -2479,7 +2505,10 @@ impl Driver for ApiDriver {
                 strict_turns(messages)
             };
 
-            let outcome = self.chat_loop(&request, messages, session.get(), &caller, &event_tx).await;
+            let outcome = match history.refused {
+                Some(e) => Err(e),
+                None => self.chat_loop(&request, messages, session.get(), &caller, &event_tx).await,
+            };
             session.finish().await;
             // #1480: a provider error that didn't fail over is the turn's result, flagged as an
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
@@ -3028,7 +3057,28 @@ mod tests {
         assert_eq!(gateway_sentence(&e("kwant_ai_busy: Slow down a little.")), Some("Slow down a little."));
         assert_eq!(gateway_sentence(&e("kwant_ai_paused:   ")), None);
         assert_eq!(gateway_sentence(&e("overloaded_error: Overloaded")), None);
-        assert_eq!(gateway_sentence(&e("kwant_ai_pausedx: nope")), None);
+        // A kwant whose AI is off, and a refusal this kwant doesn't know yet, say so themselves
+        assert_eq!(gateway_sentence(&e("kwant_ai_not_active: Its AI is off.")), Some("Its AI is off."));
+        assert_eq!(gateway_sentence(&e("kwant_ai_something_new: Read this.")), Some("Read this."));
+        assert_eq!(gateway_sentence(&e("kwant_ai_: nope")), None);
+        assert_eq!(gateway_sentence(&e("billing_error: Your credit is too low")), None);
+        let other = ApiError { status: Some(400), ..e("kwant_ai_pausedx: nope") };
+        assert_eq!(gateway_sentence(&other), None, "an unknown code counts on a 402 only");
+    }
+
+    /// The estimate is the gateway's: the bytes of the whole request ÷ 3, so a Cyrillic letter
+    /// counts twice, and never under what is sent.
+    #[test]
+    fn the_prompt_estimate_counts_bytes_as_sent() {
+        let latin = [json!({"role": "user", "content": "a".repeat(30_000)})];
+        let cyrillic = [json!({"role": "user", "content": "\u{436}".repeat(30_000)})];
+        assert!((10_000..10_300).contains(&prompt_estimate(&latin, &[])), "{}", prompt_estimate(&latin, &[]));
+        assert!((20_000..20_300).contains(&prompt_estimate(&cyrillic, &[])), "{}", prompt_estimate(&cyrillic, &[]));
+        let tools = [fake_tool("mcp__files__read", "reads a file", 3_000)];
+        let mut body = anthropic_body(HARD, &cyrillic, 32_000);
+        body["tools"] = json!(anthropic_tools(&tools));
+        body["stream"] = json!(true);
+        assert!(prompt_estimate(&cyrillic, &tools) >= body.to_string().len().div_ceil(3));
     }
 
     /// The hosted prompt budget (AI4b): past `fold` the conversation keeps its newest
