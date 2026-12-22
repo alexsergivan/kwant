@@ -19,7 +19,7 @@ use axum::{
     body::{to_bytes, Body},
     extract::State,
     http::{HeaderMap, Request, StatusCode},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -58,6 +58,11 @@ const PAUSED: &str = "kwant's AI has reached this month's limit and pauses until
 const TOO_LONG: &str = "This conversation got too long for one answer. Start a new thread, or ask me to summarise it first.";
 const UNAVAILABLE: &str = "kwant's AI provider is having trouble; kwant will try again";
 
+/// What a proxy answers when the gateway behind it is down.
+const PROXY_PAGE: &str = "<html><head><title>502 Bad Gateway</title></head><body>upstream ai-internal.example.net</body></html>";
+/// What the wizard says when a draft failed for a reason that isn't the person's to know.
+const NO_DRAFT: &str = "the AI couldn't draft a team this time; try again or put it another way";
+
 /// What the stub gateway answers.
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
@@ -69,6 +74,8 @@ enum Answer {
     Team,
     /// The key is refused, as by a server the account is signed out of.
     SignedOut,
+    /// A proxy in front of the gateway answers with its own web page.
+    BadGateway,
 }
 
 #[derive(Clone)]
@@ -148,6 +155,7 @@ async fn gateway() -> (String, Gateway) {
                     Answer::Reply => reply(&body),
                     Answer::Team => reply_with(&body, team()),
                     Answer::SignedOut => refusal(StatusCode::UNAUTHORIZED, "authentication_error", "invalid x-api-key"),
+                    Answer::BadGateway => (StatusCode::BAD_GATEWAY, [("retry-after", "0")], Html(PROXY_PAGE)).into_response(),
                     Answer::Paused => refusal(StatusCode::PAYMENT_REQUIRED, "kwant_ai_paused", PAUSED),
                     Answer::TooLong => refusal(StatusCode::PAYLOAD_TOO_LARGE, "kwant_ai_too_long", TOO_LONG),
                     Answer::Unavailable => refusal(StatusCode::SERVICE_UNAVAILABLE, "kwant_ai_unavailable", UNAVAILABLE),
@@ -758,6 +766,32 @@ async fn a_paused_month_says_so_when_a_team_is_suggested() {
     let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
     let (s, v) = kwant.suggest(DEFAULT).await;
     assert_eq!((s, v["code"].as_str(), v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed"), Some(PAUSED)), "{v}");
+}
+
+/// A gateway that can't be reached: the person reads the general line, never its address.
+#[tokio::test]
+async fn an_unreachable_gateway_stays_out_of_a_failed_suggestion() {
+    let tmp = TempDir::new().unwrap();
+    // Held for the whole test, never listening: a call to it is refused
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap();
+    let kwant = start(config(tmp.path(), true, &format!("http://{closed}/v1"), Some(KEY)).await).await;
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert!(!v.to_string().contains(&closed.to_string()), "the gateway's address reached the person: {v}");
+    assert_eq!((s, v["code"].as_str(), v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed"), Some(NO_DRAFT)), "{v}");
+}
+
+/// A proxy's error page in front of the gateway: the general line, none of the page.
+#[tokio::test]
+async fn a_proxys_error_page_stays_out_of_a_failed_suggestion() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    gw.answer(Answer::BadGateway);
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let (s, v) = kwant.suggest(DEFAULT).await;
+    assert_eq!((s, v["code"].as_str(), v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("draft_failed"), Some(NO_DRAFT)), "{v}");
+    assert!(!gw.calls().is_empty(), "nothing reached the gateway");
 }
 
 /// "kwant AI" set aside until a known time is out of usage, not missing.
