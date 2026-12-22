@@ -160,8 +160,6 @@ deleting a bot or team, undo, Loose ends, Parallel Universe, letters) refuse a b
 any bearer that isn't the API token, with 403 from anywhere. From another machine they need the API
 token (401 `{person_only:true}`); from this machine they don't, so the person on it is never asked.
 A bot with a shell here could call them with a bare `curl`, but it could also read the token file.
-One route asks for the sign-in on this machine too, whatever `KWNT_REQUIRE_TOKEN` says:
-`POST /api/export/everything`, which hands out every saved password in one file.
 
 `KWNT_REQUIRE_TOKEN=always` requires the token for local requests too, person-only routes included
 (the strict setup; `kwnt serve` then prints the sign-in link on loopback too); `never` turns the check
@@ -180,7 +178,7 @@ KWNT_DATA_DIR=/srv/kwant-copy KWNT_PORT=8899 KWNT_SCHEDULER=off kwnt serve   # l
 docker compose exec -T kwnt kwnt snapshot --out - > kwant.tar   # kwant in Docker
 ```
 
-**Keep the file private.** It isn't encrypted unless you add `--lock` ([below](#take-kwant-to-another-computer)), and it holds your saved passwords and keys together with the key that opens them. `--out <file>` makes it readable only by you; a file your shell makes (`> kwant.tar`) gets your usual permissions, so run `umask 077` first.
+**Keep the file private.** It isn't encrypted, and it holds your saved passwords and keys together with the key that opens them. `--out <file>` makes it readable only by you; a file your shell makes (`> kwant.tar`) gets your usual permissions, so run `umask 077` first.
 
 `kwnt snapshot`:
 
@@ -195,23 +193,6 @@ docker compose exec -T kwnt kwnt snapshot --out - > kwant.tar   # kwant in Docke
 - keeps the files' permissions, not their owner. A `config.toml` in the snapshot that sets `data_dir` still names the old folder, so pass the new one as above.
 
 **`KWNT_SCHEDULER=off`** starts a kwant that never acts by itself, so a copy can run next to the original without doing its work twice: no routines (a webhook call is recorded as skipped), follow-ups, missions or resumed work, no notifications, no Telegram or bot email polling, no pocket apps listener. Your own chats and **Run now** still work, and so do sign-in, the update check (`KWNT_UPDATE_CHECK`) and HTTPS for your own domain. kwant says so once at startup. Any other value, or none, is the usual kwant.
-
-### Take kwant to another computer
-
-Lock the file with a passphrase, move it any way you like, and open it into an empty folder over there:
-
-```bash
-kwnt snapshot --lock --out kwant.tar.age           # asks for a passphrase, twice
-KWNT_DATA_DIR=/srv/kwant kwnt restore kwant.tar.age   # sees that it is locked and asks for it
-```
-
-- **Without the passphrase nobody can open the file, you included.** kwant doesn't keep it anywhere. It has at least 8 characters, on one line.
-- kwant asks for it in the terminal. A script gives `--passphrase-file <file>`, or `--passphrase-file -` to read it from stdin: just the passphrase, on one line. It is never part of the command itself, where other programs on the computer could read it.
-- A wrong passphrase, or a file that was cut short or changed on the way, is refused, and the folder stays as empty as it was.
-- Locking and opening take about 128 MB of memory for a moment. The file is in the standard [age](https://age-encryption.org) format, so the `age` tool opens it as well: `age -d kwant.tar.age > kwant.tar`. A file locked with that tool and a passphrase restores too, and takes 256 MB; kwant refuses files that ask for more.
-- Stop the old kwant, or start one of the two with `KWNT_SCHEDULER=off`, so they don't both do the same work.
-
-The same file comes from a running kwant over the API: [Export everything](#export-everything).
 
 ## API reference
 
@@ -248,30 +229,6 @@ Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
 - `GET /api/auth/status` → `{"auth_required": bool, "authenticated": bool, "person_auth_required": bool, "person_authenticated": bool}`
 - `POST /api/auth/session` `{"token": "..."}` → `204` + `Set-Cookie: kwnt_token=...`; `401` when wrong
 - `DELETE /api/auth/session` → `204`, clears the cookie
-
-### Export everything
-
-`POST /api/export/everything` → the whole kwant as one download, the same file `kwnt snapshot` writes. Only the person gets it, signed in (session cookie or API token), on this computer too; a bot's turn token never does.
-
-```jsonc
-{ "passphrase": "…" }        // → kwant-2026-12-22.tar.age, locked
-{ "no_passphrase": true }    // → kwant-2026-12-22.tar, readable by anyone who has it
-```
-
-Refusals are `{"error", "code"}`:
-
-| Status | `code` | When |
-| --- | --- | --- |
-| 400 | `passphrase_missing`, `passphrase_both` | neither field, or both |
-| 400 | `passphrase_bad` | shorter than 8 characters, longer than 1024, or more than one line |
-| 400 | `bad_body` | anything else in the body |
-| 401, 403 | `person_only` | not signed in; a bot's token |
-| 403 | `hosted_locked` | on kwant Cloud |
-| 409 | `export_running` | one export at a time |
-| 507 | `disk_low` | no room for a copy of the database with 256 MB to spare |
-| 500 | `export_failed` | the copy failed; the log says why |
-
-The answer starts once the database is copied. If something fails after that, the connection breaks off instead of ending normally: treat such a download as failed. `kwnt restore` refuses it as well. Closing the connection stops the export and removes the copy.
 
 ### Profiles
 

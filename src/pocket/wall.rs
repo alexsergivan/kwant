@@ -986,8 +986,7 @@ fn free_bytes(_: &Path) -> Option<u64> {
     None
 }
 
-/// Bytes free on the disk with the data folder.
-pub(crate) fn disk_free(state: &AppState) -> Option<u64> {
+fn disk_free(state: &AppState) -> Option<u64> {
     if let Some(fake) = state.pocket.fake_free_disk() {
         return Some(fake);
     }

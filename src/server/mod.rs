@@ -411,7 +411,6 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/kwants/:id/usage", get(routes::kwant_usage))
         .route("/api/kwants/:id/export", get(import_routes::export_kwant))
         .route("/api/export", get(import_routes::export_space))
-        .route("/api/export/everything", post(export_everything::export))
         .route("/api/import/prompts", get(import_routes::prompts))
         .route("/api/import/preview", post(import_routes::preview))
         .route("/api/import/apply", post(import_routes::apply))

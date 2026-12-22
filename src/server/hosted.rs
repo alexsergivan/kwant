@@ -35,10 +35,8 @@ const ENGINE_PREFIXES: [&str; 2] = ["/api/profiles", "/api/engines"];
 /// Writes that only read again: an account's status, its limits, what the engines answer.
 const OPEN: [&str; 3] = ["/api/profiles/:id/check", "/api/profiles/:id/usage", "/api/engines/recheck"];
 
-/// Writes that change the server: its version, where bots' commands run, what is installed on it. And
-/// the export of everything: there the account page gives that file, also while the kwant is stopped.
-const SERVER: [&str; 5] =
-    ["/api/app/update/install", "/api/settings/computer", "/api/setup/install", "/api/setup/dictation", "/api/export/everything"];
+/// Writes that change the server: its version, where bots' commands run, what is installed on it.
+const SERVER: [&str; 4] = ["/api/app/update/install", "/api/settings/computer", "/api/setup/install", "/api/setup/dictation"];
 
 type Sent = fn(&SaveSettingsPayload) -> Option<&str>;
 
