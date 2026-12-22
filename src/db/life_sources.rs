@@ -128,11 +128,12 @@ impl Database {
             .await?)
     }
 
-    /// Deletes the row and its read-mail marks. Its signals stay until the Moments they made
-    /// end (or Forget my Life data).
+    /// Deletes the row, its read-mail marks and its bots grant (G1i). Its signals stay until the
+    /// Moments they made end (or Forget my Life data).
     pub async fn life_source_delete(&self, space: &str, id: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM life_mail_seen WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM life_composio_grants WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?;
         let n = sqlx::query("DELETE FROM life_sources WHERE space_id = ? AND id = ?").bind(space).bind(id).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;
         Ok(n > 0)
@@ -192,6 +193,8 @@ impl Database {
         if super::life_sends::in_flight_in(&mut tx, space, Some(id)).await? {
             return Err(DbError::Conflict(super::life_sends::SENDING.into()));
         }
+        // Its bots grant (G1i): the caller already took back the bots' account Life made
+        sqlx::query("DELETE FROM life_composio_grants WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?;
         // Its drafts (G1m): nothing it would have sent stays
         sqlx::query("DELETE FROM life_sends WHERE space_id = ? AND source_id = ? AND state = 'draft'").bind(space).bind(id).execute(&mut *tx).await?;
         let mut forgot = SourceForgot { source: true, ..SourceForgot::default() };

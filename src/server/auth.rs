@@ -1151,6 +1151,8 @@ mod tests {
         assert!(person_only(&Method::PATCH, "/api/life/people/lpp_a"));
         assert!(person_only(&del, "/api/life/people/lpp_a"));
         assert!(person_only(&post, "/api/life/people/import"));
+        // G1i: only the person gives their bots an app Life reads, or takes it back
+        assert!(person_only(&put, "/api/life/sources/lsrc_a/bots"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

@@ -1572,6 +1572,8 @@ mod tests {
         assert!(!MOVED_TABLES.contains(&"life_reads"));
         assert!(!MOVED_TABLES.contains(&"life_mail_seen"));
         assert!(!MOVED_TABLES.contains(&"life_geo_cache"));
+        // G1i: a bots grant is this install's (the bots' Composio doesn't move with Life)
+        assert!(!MOVED_TABLES.contains(&"life_composio_grants"));
         for t in MOVED_TABLES {
             assert!(owned_where(t).is_some(), "{t} has an owned_where arm");
         }

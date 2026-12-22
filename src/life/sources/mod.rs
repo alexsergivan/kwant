@@ -465,7 +465,7 @@ impl Removed {
     }
 }
 
-fn app_name(toolkit: &str) -> &'static str {
+pub(crate) fn app_name(toolkit: &str) -> &'static str {
     match toolkit {
         "gmail" => "Gmail",
         "googlecalendar" => "Google Calendar",
@@ -476,8 +476,9 @@ fn app_name(toolkit: &str) -> &'static str {
 }
 
 /// Deletes a source: its secret first (a locked vault deletes nothing), then for a Composio
-/// source Life's connected account for that app (§8.3; when Composio can't be asked, the row is
-/// still deleted and the app is named in `composio_left`), then the row. With `forget`, what the
+/// source Life's connected account for that app and the bots' account Life made for its grant
+/// (§8.3, G1i; when Composio can't be asked, the row is still deleted and the app is named in
+/// `composio_left`), then the row with its grant. With `forget`, what the
 /// source taught Life goes too ([`crate::db::Database::life_source_forget`], §5.6).
 pub async fn delete(state: &AppState, space: &SpaceId, id: &str, forget: bool) -> Result<Removed, SourceError> {
     let row = state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
@@ -490,6 +491,10 @@ pub async fn delete(state: &AppState, space: &SpaceId, id: &str, forget: bool) -
     if let Some(kind) = Kind::parse(&row.kind).filter(|k| k.is_composio()) {
         if let Some(toolkit) = crate::life::composio::toolkit(kind) {
             if !remove_composio_account(state, space, &row, kind, toolkit).await {
+                removed.composio_left.push(toolkit);
+            }
+            // The bots' account Life made for it (G1i, §8.3); the grant row goes with the source
+            if !crate::life::grant::source_removed(state, space, id).await && !removed.composio_left.contains(&toolkit) {
                 removed.composio_left.push(toolkit);
             }
         }

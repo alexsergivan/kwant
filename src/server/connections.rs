@@ -469,6 +469,24 @@ async fn composio_setup(state: &AppState, space: &SpaceId) -> Option<ComposioSet
     Some(ComposioSetup { server, key, session, connect })
 }
 
+/// The bots' own Composio in a space, as kwant Life's bots grant needs it (onboarding spec §7):
+/// its key, the Composio user apps are connected for (none on Composio Connect, whose apps are
+/// the key's own account) and the one-key setup's session. Deliberately not `Debug`: it holds a
+/// key.
+pub(crate) struct BotsComposio {
+    pub key: String,
+    pub user: Option<String>,
+    pub session_id: Option<String>,
+    pub connect: bool,
+}
+
+/// The space's Composio connector, when it has one with a key. Nothing here calls Composio.
+pub(crate) async fn bots_composio(state: &AppState, space: &SpaceId) -> Option<BotsComposio> {
+    let setup = composio_setup(state, space).await?;
+    let key = setup.key.clone()?;
+    Some(BotsComposio { user: setup.user_id(), session_id: setup.session.as_ref().map(|s| s.session_id.clone()), connect: setup.connect, key })
+}
+
 // Apps connected on Composio, per space, kept a minute so the Connections list costs at most
 // one Composio call a minute. Keyed by space and Composio client (one per server; tests make
 // their own), and fingerprinted by key and user, so a new key or user starts over.
