@@ -142,7 +142,7 @@ async fn synced_one(message: &Value) -> (Kwant, sources::Synced) {
     let k = kwant().await;
     answer_one(&k.fake, message);
     let row = source(&k, MAIL, "composio_outlook_mail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     (k, synced)
 }
 
@@ -246,7 +246,7 @@ async fn outlook_mail_goes_through_the_mail_gate() {
     answer_mail(&k.fake);
     let row = source(&k, MAIL, "composio_outlook_mail").await;
 
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     assert_eq!((synced.events, synced.signals), (3, 2), "three booking senders' mails read, two bookings found: {synced:?}");
 
@@ -267,7 +267,7 @@ async fn outlook_mail_goes_through_the_mail_gate() {
     let row = reload(&k, MAIL).await;
     let config: Value = serde_json::from_str(&row.config).unwrap();
     assert!(config["session_id"].as_str().is_some_and(|s| s.starts_with("sess_")), "{config}");
-    let again = sources::sync(&k.state, &row).await;
+    let again = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!((again.status, again.events, again.signals), ("ok", 0, 0), "{again:?}");
     assert_eq!(executes_of(&k.fake, outlook::MAIL_MESSAGE).len(), 3);
     assert_eq!(executes_of(&k.fake, outlook::MAIL_LIST).len(), 2);
@@ -280,7 +280,7 @@ async fn outlook_fetches_only_booking_senders_and_sets_top() {
     answer_mail(&k.fake);
     let row = source(&k, MAIL, "composio_outlook_mail").await;
     let before = Utc::now();
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
 
     // The list: the Inbox's last 14 days, ids and senders only, `top` always set
     let lists = executes_of(&k.fake, outlook::MAIL_LIST);
@@ -312,10 +312,10 @@ async fn outlook_fetches_only_booking_senders_and_sets_top() {
     let many: Vec<Value> = (0..80).map(|i| json!({"id": format!("AAMkMany{i:04}="), "from": {"emailAddress": {"address": "noreply@booking.com"}}})).collect();
     k.fake.lock().unwrap().answers.insert(outlook::MAIL_LIST.into(), json!({"value": many}));
     let row = source(&k, MAIL, "composio_outlook_mail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     assert_eq!(executes_of(&k.fake, outlook::MAIL_MESSAGE).len(), 50);
-    sources::sync(&k.state, &reload(&k, MAIL).await).await;
+    sources::sync(&k.state, &reload(&k, MAIL).await, &sources::SyncCtx::background()).await;
     let fetched: BTreeSet<String> = executes_of(&k.fake, outlook::MAIL_MESSAGE).iter().map(|m| m["message_id"].as_str().unwrap().to_string()).collect();
     assert_eq!((executes_of(&k.fake, outlook::MAIL_MESSAGE).len(), fetched.len()), (80, 80));
 }
@@ -407,16 +407,64 @@ async fn outlook_stops_fetching_when_the_reader_has_to_wait() {
     let k = kwant().await;
     let ids = five_for_the_reader(&k.fake);
     let row = source(&k, MAIL, "composio_outlook_mail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.events, synced.signals), ("waiting", 1, 0), "{synced:?}");
     assert_eq!(executes_of(&k.fake, outlook::MAIL_MESSAGE).len(), 1, "one mail asked, the rest left for later");
 
     // The next sync asks once more, for the same mail: nothing was marked read or skipped
-    let again = sources::sync(&k.state, &reload(&k, MAIL).await).await;
+    let again = sources::sync(&k.state, &reload(&k, MAIL).await, &sources::SyncCtx::background()).await;
     assert_eq!((again.status, again.events), ("waiting", 1), "{again:?}");
     let fetched: Vec<String> = executes_of(&k.fake, outlook::MAIL_MESSAGE).iter().map(|m| m["message_id"].as_str().unwrap().to_string()).collect();
     assert_eq!(fetched, [ids[0].clone(), ids[0].clone()]);
     assert!(seen_refs(&k).await.is_empty());
+}
+
+/// Keeps who started each read, and finds nothing.
+#[derive(Default)]
+struct Asked(Mutex<Vec<Started>>);
+
+#[async_trait::async_trait]
+impl LifeReader for Asked {
+    async fn read(&self, req: &ReadRequest) -> Result<ReadOutput, ReadError> {
+        self.0.lock().unwrap().push(req.started);
+        Ok(ReadOutput::Signals(Vec::new()))
+    }
+}
+
+/// A sync the person started that may make `calls` Composio calls, as the first read's (§6).
+fn first_read(calls: u32) -> (sources::SyncCtx, Arc<Asked>) {
+    let asked = Arc::new(Asked::default());
+    (sources::SyncCtx { started: Started::Person, reader: Some(asked.clone()), calls: Some(Arc::new(sources::CallBudget::new(calls))) }, asked)
+}
+
+#[tokio::test]
+async fn outlook_syncs_keep_the_first_reads_limits() {
+    let k = kwant().await;
+    let ids = five_for_the_reader(&k.fake);
+    source(&k, MAIL, "composio_outlook_mail").await;
+    source(&k, CALENDAR, "composio_outlook_calendar").await;
+
+    // Three calls: the list and two mails, read by the first read's own reader as the person's
+    let (ctx, asked) = first_read(3);
+    let synced = sources::sync(&k.state, &reload(&k, MAIL).await, &ctx).await;
+    assert_eq!((synced.status, synced.events), ("waiting", 2), "{synced:?}");
+    assert_eq!(executes(&k.fake).len(), 3);
+    // The two mails say the same word for word, so the reader is asked once
+    assert_eq!(*asked.0.lock().unwrap(), [Started::Person]);
+
+    // None left: the calendar and the mail list aren't asked at all
+    for id in [CALENDAR, MAIL] {
+        let synced = sources::sync(&k.state, &reload(&k, id).await, &ctx).await;
+        assert_eq!((synced.status, synced.events, synced.signals), ("waiting", 0, 0), "{id}: {synced:?}");
+    }
+    assert_eq!(executes(&k.fake).len(), 3);
+
+    // The next sync goes on with the rest: the two that were read aren't fetched again
+    let (ctx, _) = first_read(50);
+    let synced = sources::sync(&k.state, &reload(&k, MAIL).await, &ctx).await;
+    assert_eq!((synced.status, synced.events), ("ok", 3), "{synced:?}");
+    let fetched: Vec<String> = executes_of(&k.fake, outlook::MAIL_MESSAGE).iter().map(|m| m["message_id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(fetched, ids);
 }
 
 #[test]
@@ -430,6 +478,7 @@ fn outlook_one_unreadable_mail_does_not_hold_the_others() {
         ReadError::Unavailable,
         ReadError::SpendStop("Today's limit is reached.".into()),
         ReadError::NoReader("No reader.".into()),
+        ReadError::Deferred,
     ] {
         assert!(outlook::stop_fetching(&e, 1), "{e:?}");
     }
@@ -448,7 +497,7 @@ async fn outlook_calendar_events_become_ics_signals() {
     answer_calendar(&k.fake);
     let row = source(&k, CALENDAR, "composio_outlook_calendar").await;
 
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     assert_eq!(synced.events, 7, "the event 400 days out is outside the window: {synced:?}");
     assert_eq!(synced.signals, 3, "the standup and the weekly duty are no Life events: {synced:?}");
@@ -479,7 +528,7 @@ async fn outlook_calendar_events_become_ics_signals() {
     assert_eq!(tile["sends"], false);
     assert_eq!(tile["meta"], "Reads only · sign-in kept by Composio");
     // Syncing again re-reads (one billed read) and adds no signal twice
-    let again = sources::sync(&k.state, &reload(&k, CALENDAR).await).await;
+    let again = sources::sync(&k.state, &reload(&k, CALENDAR).await, &sources::SyncCtx::background()).await;
     assert_eq!((again.status, again.signals), ("ok", 3), "{again:?}");
     assert_eq!(signals(&k, CALENDAR).await.len(), 3);
 }
@@ -545,7 +594,7 @@ async fn outlook_reconnect_on_401() {
     save_key(&k, "ak_badLifeKey0123456789").await;
     for (id, kind) in KINDS {
         let row = source(&k, id, kind).await;
-        let synced = sources::sync(&k.state, &row).await;
+        let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
         assert_eq!((synced.status, synced.signals), ("reconnect", 0), "{kind}: {synced:?}");
         let row = reload(&k, id).await;
         assert_eq!(row.last_status.as_deref(), Some("reconnect"), "{kind}");
@@ -561,7 +610,7 @@ async fn outlook_reconnect_on_401() {
     let k = kwant_at(&url, fake, None).await;
     for (id, kind) in KINDS {
         let row = source(&k, id, kind).await;
-        let synced = sources::sync(&k.state, &row).await;
+        let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
         assert_eq!(synced.status, "reconnect", "{kind}: {synced:?}");
     }
     assert!(hits(&k.fake).is_empty());
@@ -608,7 +657,7 @@ async fn outlook_stores_reply_addrs_only_for_signals() {
     let k = kwant().await;
     answer_mail(&k.fake);
     let row = source(&k, MAIL, "composio_outlook_mail").await;
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
 
     let kept = threads(&k).await;
     let found = signals(&k, MAIL).await;
@@ -639,7 +688,7 @@ async fn outlook_reply_to_other_domain_is_new_to_you() {
     let k = kwant().await;
     answer_mail(&k.fake);
     let row = source(&k, MAIL, "composio_outlook_mail").await;
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     let (db, sp) = (&k.state.db, space());
     assert!(!db.life_addr_known(sp.as_str(), "stay@hotel-bled.example").await.unwrap(), "a Reply-To on another domain stays new to you");
     assert!(db.life_addr_known(sp.as_str(), "noreply@booking.com").await.unwrap());
@@ -686,7 +735,7 @@ async fn both_synced(k: &Kwant) {
     answer_calendar(&k.fake);
     for (id, kind) in KINDS {
         let row = source(k, id, kind).await;
-        let synced = sources::sync(&k.state, &row).await;
+        let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
         assert_eq!(synced.status, "ok", "{kind}: {synced:?}");
     }
 }
@@ -711,7 +760,7 @@ async fn outlook_disconnect_and_forget_removes_what_it_learned() {
     assert_eq!(signals(&k, CALENDAR).await.len(), 3, "the calendar keeps what it found");
 
     // A sync that was still running when the source went writes nothing
-    let gone = sources::sync(&k.state, &row_of(MAIL, "composio_outlook_mail")).await;
+    let gone = sources::sync(&k.state, &row_of(MAIL, "composio_outlook_mail"), &sources::SyncCtx::background()).await;
     assert_eq!(gone.status, "gone", "{gone:?}");
     assert!(signals(&k, MAIL).await.is_empty());
     assert!(threads(&k).await.is_empty());

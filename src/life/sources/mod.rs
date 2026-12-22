@@ -1052,9 +1052,9 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synce
         "composio_calendar" | "composio_gmail" | "composio_outlook_mail" | "composio_outlook_calendar" => {
             let read = match row.kind.as_str() {
                 "composio_gmail" => google::sync_gmail(state, &space, row, ctx).await,
-                "composio_outlook_mail" => outlook::sync_mail(state, &space, row).await,
-                "composio_outlook_calendar" => outlook::sync_calendar(state, &space, row).await,
-                _ => google::sync_calendar(state, &space, row).await,
+                "composio_outlook_mail" => outlook::sync_mail(state, &space, row, ctx).await,
+                "composio_outlook_calendar" => outlook::sync_calendar(state, &space, row, ctx).await,
+                _ => google::sync_calendar(state, &space, row, ctx).await,
             };
             read.map(|r| (r.signals, r.events, r.waiting)).map_err(|e| match e {
                 google::GoogleFail::Gone => Stop::Gone,

@@ -23,6 +23,7 @@ use kwnt::{
     },
     life::composio as lc,
     life::moments::{Event, SignalKind, State},
+    life::reader::{LifeReader, ReadError, ReadOutput, ReadRequest, Started},
     life::sources::{self, google},
     mcp::composio::ComposioApi,
     router::LayaRouter,
@@ -307,13 +308,13 @@ async fn gmail_does_not_fetch_every_waiting_mail_again() {
     };
 
     // Each new mail is fetched once, so the booking behind the five is found at once
-    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.events, synced.signals), ("waiting", 6, 1), "{synced:?}");
 
     // Then one a sync asks whether the reader is back, a different one each time
     for id in &ids[..2] {
         let before = fetched(0).len();
-        let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+        let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &sources::SyncCtx::background()).await;
         assert_eq!((synced.status, synced.events), ("waiting", 1), "{synced:?}");
         assert_eq!(fetched(before), std::slice::from_ref(id));
     }
@@ -326,7 +327,7 @@ async fn gmail_does_not_fetch_every_waiting_mail_again() {
         f.answers.insert(format!("{}:{REBUILT}", google::GMAIL_MESSAGE), booking);
     }
     let before = fetched(0).len();
-    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.signals), ("waiting", 1), "{synced:?}");
     assert_eq!(fetched(before), [REBUILT.to_string(), ids[2].clone()]);
 
@@ -338,10 +339,58 @@ async fn gmail_does_not_fetch_every_waiting_mail_again() {
             f.answers.insert(format!("{}:{id}", google::GMAIL_MESSAGE), readable.clone());
         }
     }
-    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.events), ("ok", 5), "{synced:?}");
-    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.events), ("ok", 0), "{synced:?}");
+}
+
+/// Keeps who started each read, and finds nothing.
+#[derive(Default)]
+struct Asked(std::sync::Mutex<Vec<Started>>);
+
+#[async_trait::async_trait]
+impl LifeReader for Asked {
+    async fn read(&self, req: &ReadRequest) -> Result<ReadOutput, ReadError> {
+        self.0.lock().unwrap().push(req.started);
+        Ok(ReadOutput::Signals(Vec::new()))
+    }
+}
+
+/// A sync the person started that may make `calls` Composio calls, as the first read's (§6).
+fn first_read(calls: u32) -> (sources::SyncCtx, Arc<Asked>) {
+    let asked = Arc::new(Asked::default());
+    (sources::SyncCtx { started: Started::Person, reader: Some(asked.clone()), calls: Some(Arc::new(sources::CallBudget::new(calls))) }, asked)
+}
+
+#[tokio::test]
+async fn google_syncs_keep_the_first_reads_limits() {
+    let k = kwant().await;
+    let ids = five_wait_and_one_books(&k.fake);
+    source(&k, GMAIL, "composio_gmail").await;
+    source(&k, CALENDAR, "composio_calendar").await;
+
+    // Three calls: the list and two mails, read by the first read's own reader as the person's
+    let (ctx, asked) = first_read(3);
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &ctx).await;
+    assert_eq!((synced.status, synced.events), ("waiting", 2), "{synced:?}");
+    assert_eq!(executes(&k.fake).len(), 3);
+    // The two mails say the same word for word, so the reader is asked once
+    assert_eq!(*asked.0.lock().unwrap(), [Started::Person]);
+
+    // None left: the calendar and the mail list aren't asked at all
+    for id in [CALENDAR, GMAIL] {
+        let synced = sources::sync(&k.state, &reload(&k, id).await, &ctx).await;
+        assert_eq!((synced.status, synced.events, synced.signals), ("waiting", 0, 0), "{id}: {synced:?}");
+    }
+    assert_eq!(executes(&k.fake).len(), 3);
+
+    // The next sync goes on with the rest: the two that were read aren't fetched again
+    let (ctx, _) = first_read(50);
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await, &ctx).await;
+    assert_eq!((synced.status, synced.events), ("ok", 4), "{synced:?}");
+    let fetched: Vec<String> = executes_of(&k.fake, google::GMAIL_MESSAGE).iter().map(|a| a["message_id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(fetched, ids.iter().cloned().chain([RAW.to_string()]).collect::<Vec<_>>());
 }
 
 // ---- Calendar ----

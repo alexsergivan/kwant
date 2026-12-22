@@ -28,7 +28,7 @@ use crate::db::DbError;
 use crate::life::composio::{self as lc, Life, LifeCall, LifeComposioError};
 use crate::life::ics::Event;
 use crate::life::people::{self, MAX_IMPORT_PEOPLE, MAX_NAME_CHARS};
-use crate::life::reader::{ReadError, Started};
+use crate::life::reader::ReadError;
 use crate::life::sources::Kind;
 use crate::server::AppState;
 use base64::Engine;
@@ -435,12 +435,15 @@ pub(super) async fn keep_session(state: &AppState, row: &LifeSourceRow, config: 
 }
 
 /// One Google Calendar sync: one read, each Life event stored as an `ics` signal.
-pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<GoogleRead, GoogleFail> {
+pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRow, sync: &SyncCtx) -> Result<GoogleRead, GoogleFail> {
     let c = ctx(state, row).await?;
     let mut config = config_of(row);
     let now = crate::clock::now();
     let life = Life { api: state.composio_api.as_ref(), db: &state.db, key: c.key.secret().unwrap_or_default(), user: &c.user, space: space.as_str(), reads_cap: c.cap, now };
     let session = config.get("session_id").and_then(Value::as_str).map(str::to_string);
+    if !sync.claim_call() {
+        return Ok(GoogleRead { waiting: Some(ReadError::Deferred), ..GoogleRead::default() });
+    }
     let ran = lc::run(&life, Kind::ComposioCalendar, session.as_deref(), LifeCall { slug: CALENDAR_LIST, args: calendar_args(now) })
         .await
         .map_err(GoogleFail::Composio)?;
@@ -541,11 +544,14 @@ pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow, 
     let now = crate::clock::now();
     let life = Life { api: state.composio_api.as_ref(), db: &state.db, key: c.key.secret().unwrap_or_default(), user: &c.user, space: space.as_str(), reads_cap: c.cap, now };
     let mut session = config.get("session_id").and_then(Value::as_str).map(str::to_string);
+    if !sync.claim_call() {
+        return Ok(GoogleRead { waiting: Some(ReadError::Deferred), ..GoogleRead::default() });
+    }
     let listed = lc::run(&life, Kind::ComposioGmail, session.as_deref(), LifeCall { slug: GMAIL_LIST, args: gmail_list_args() }).await.map_err(GoogleFail::Composio)?;
     keep_session(state, row, &mut config, &listed.session_id).await?;
     session = Some(listed.session_id.clone());
     let trusted = super::default_trusted(GMAIL_IMAP_HOST);
-    let reader = crate::life::reader::server_reader(state);
+    let reader = sync.reader(state);
     let mut read = GoogleRead::default();
     let waiting = state.db.life_mail_waiting(&row.id).await.map_err(saved)?;
     let mut todo = Vec::new();
@@ -564,6 +570,11 @@ pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow, 
             break;
         }
         let seen_ref = format!("gmail:{id}");
+        // The first read's calls are used up: the next sync reads the rest
+        if !sync.claim_call() {
+            read.waiting = Some(ReadError::Deferred);
+            break;
+        }
         let ran = lc::run(&life, Kind::ComposioGmail, session.as_deref(), LifeCall { slug: GMAIL_MESSAGE, args: gmail_message_args(&id) })
             .await
             .map_err(GoogleFail::Composio)?;
@@ -576,7 +587,7 @@ pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow, 
             state.db.life_mail_mark_seen(space.as_str(), &row.id, &seen_ref, crate::clock::now()).await.map_err(saved)?;
             continue;
         };
-        let out = mail::ingest(state, space, &row.id, &raw, &trusted, reader.as_ref(), Started::Background).await.map_err(saved)?;
+        let out = mail::ingest(state, space, &row.id, &raw, &trusted, reader.as_ref(), sync.started).await.map_err(saved)?;
         read.signals += out.ingested.len();
         if !out.ingested.is_empty() {
             let thread = str_in(&ran.data, &["threadId"]).filter(|t| valid_gmail_id(t)).map(str::to_string).or(list_thread).unwrap_or_else(|| id.clone());

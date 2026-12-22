@@ -19,11 +19,11 @@
 
 use super::google::{array_in, clean_text, config_of, ctx, header_list, keep_session, reply_addrs, saved, write_rfc822, GoogleFail, GoogleRead, MAX_EVENTS};
 use super::mail::{self, is_booking_sender};
-use super::{person_tz, LifeSourceRow, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS};
+use super::{person_tz, LifeSourceRow, SyncCtx, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS};
 use crate::db::spaces::SpaceId;
 use crate::life::composio::{self as lc, Life, LifeCall};
 use crate::life::ics::{windows_zone, Event};
-use crate::life::reader::{ReadError, Started};
+use crate::life::reader::ReadError;
 use crate::life::sources::Kind;
 use crate::routines::{canonical_tz, local_datetime, local_instant};
 use crate::server::AppState;
@@ -257,13 +257,16 @@ pub fn outlook_events(data: &Value, person_tz: &str, from: DateTime<Utc>, to: Da
 // ---- Sync ----
 
 /// One Outlook calendar sync: one read, each Life event stored as an `ics` signal.
-pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<GoogleRead, GoogleFail> {
+pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRow, sync: &SyncCtx) -> Result<GoogleRead, GoogleFail> {
     let c = ctx(state, row).await?;
     let mut config = config_of(row);
     let now = crate::clock::now();
     let tz = person_tz(state).await;
     let life = Life { api: state.composio_api.as_ref(), db: &state.db, key: c.key.secret().unwrap_or_default(), user: &c.user, space: space.as_str(), reads_cap: c.cap, now };
     let session = config.get("session_id").and_then(Value::as_str).map(str::to_string);
+    if !sync.claim_call() {
+        return Ok(GoogleRead { waiting: Some(ReadError::Deferred), ..GoogleRead::default() });
+    }
     let ran = lc::run(&life, Kind::ComposioOutlookCalendar, session.as_deref(), LifeCall { slug: CALENDAR_VIEW, args: calendar_args(now) })
         .await
         .map_err(GoogleFail::Composio)?;
@@ -300,18 +303,21 @@ pub fn stop_fetching(e: &ReadError, unread: usize) -> bool {
 /// the mail gate, until the reader has to wait ([`stop_fetching`]). A message that made a signal
 /// keeps its reply addresses and its Outlook id (the id a reply has to name) in
 /// `life_mail_threads`.
-pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<GoogleRead, GoogleFail> {
+pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow, sync: &SyncCtx) -> Result<GoogleRead, GoogleFail> {
     let c = ctx(state, row).await?;
     let mut config = config_of(row);
     let now = crate::clock::now();
     let life = Life { api: state.composio_api.as_ref(), db: &state.db, key: c.key.secret().unwrap_or_default(), user: &c.user, space: space.as_str(), reads_cap: c.cap, now };
     let mut session = config.get("session_id").and_then(Value::as_str).map(str::to_string);
+    if !sync.claim_call() {
+        return Ok(GoogleRead { waiting: Some(ReadError::Deferred), ..GoogleRead::default() });
+    }
     let listed = lc::run(&life, Kind::ComposioOutlookMail, session.as_deref(), LifeCall { slug: MAIL_LIST, args: mail_list_args(now) })
         .await
         .map_err(GoogleFail::Composio)?;
     keep_session(state, row, &mut config, &listed.session_id).await?;
     session = Some(listed.session_id.clone());
-    let reader = crate::life::reader::server_reader(state);
+    let reader = sync.reader(state);
     let mut read = GoogleRead::default();
     let mut unread = 0;
     for id in booking_ids(&listed.data) {
@@ -321,6 +327,11 @@ pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -
         }
         // The next sync goes on with the older ones
         if read.events >= MAX_MESSAGES {
+            break;
+        }
+        // The first read's calls are used up: the next sync reads the rest
+        if !sync.claim_call() {
+            read.waiting = Some(ReadError::Deferred);
             break;
         }
         let ran = lc::run(&life, Kind::ComposioOutlookMail, session.as_deref(), LifeCall { slug: MAIL_MESSAGE, args: mail_message_args(&id) })
@@ -335,7 +346,7 @@ pub async fn sync_mail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -
             state.db.life_mail_mark_seen(space.as_str(), &row.id, &seen_ref, crate::clock::now()).await.map_err(saved)?;
             continue;
         };
-        let out = mail::ingest(state, space, &row.id, &raw, TRUSTED, reader.as_ref(), Started::Background).await.map_err(saved)?;
+        let out = mail::ingest(state, space, &row.id, &raw, TRUSTED, reader.as_ref(), sync.started).await.map_err(saved)?;
         read.signals += out.ingested.len();
         if !out.ingested.is_empty() {
             let message_id = crate::mail::parse::parse(&raw, TRUSTED).and_then(|p| p.message_id);

@@ -43,7 +43,7 @@ pub const MOVE_FORMAT_OLDEST: u32 = 1;
 pub type RowMap = Map<String, Value>;
 
 /// The tables a move carries, in the order an import writes them (each after what it points to).
-pub const MOVED_TABLES: [&str; 18] = [
+pub const MOVED_TABLES: [&str; 19] = [
     "kwants",
     "kwant_scope",
     "kwant_memories",

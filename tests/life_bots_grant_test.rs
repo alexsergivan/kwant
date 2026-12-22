@@ -159,7 +159,7 @@ async fn life_reads_without_bots_grant() {
     // No bots' connector in the space at all
     assert!(k.state.db.list_mcp_servers(&SpaceId::default_space()).await.unwrap().is_empty());
 
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     let seen = hits(&k.fake);
     assert!(!seen.is_empty() && seen.iter().all(|s| s.key == LIFE_KEY), "Life read with its own key only: {seen:?}");
