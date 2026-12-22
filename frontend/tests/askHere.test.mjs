@@ -736,7 +736,7 @@ test('30a: keyboard "Go to the approval" (strip, pill, Answer ↑) focuses the c
   assert.match(chat, /if \(!a \|\| a === document\.body \|\| stripSlotRef\.current\?\.contains\(a\)\) textareaRef\.current\?\.focus\(\{ preventScroll: true \}\);/);
   // The flash wrapper is always there, so flashing the card on landing doesn't remount it (and drop its focus).
   // 30j: the flash only toggles kw-flash on the same wrapper (see the 30h test for the exact classes).
-  assert.match(chat, /<div\s+key=\{approval\.id\}\s+className=\{`[^`]*\$\{flashId === approval\.id \? ' kw-flash' : ''\}`\}[^>]*>\n\s*<ModernApprovalCard approval=\{approval\} onResolve=\{onResolveApproval\} \/>\n\s*<\/div>/);
+  assert.match(chat, /<div\s+key=\{approval\.id\}\s+className=\{`[^`]*\$\{flashId === approval\.id \? ' kw-flash' : ''\}`\}[^>]*>\n\s*<ModernApprovalCard approval=\{approval\} onResolve=\{onResolveApproval\}(?: approvalsOff=\{[^\n]*\})? \/>\n\s*<\/div>/);
   assert.doesNotMatch(chat, /<ModernApprovalCard key=\{approval\.id\}/);
   // The dev production-floor card is a landing place too.
   assert.match(floor, /data-approval-card=\{id\}[\s\S]{0,400}tabIndex=\{-1\}/);
