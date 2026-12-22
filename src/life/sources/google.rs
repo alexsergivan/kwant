@@ -449,11 +449,22 @@ pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRo
     Ok(read)
 }
 
+/// The contact list in a `GMAIL_GET_PEOPLE` answer: Composio's schema puts Google's answer (the
+/// people and the next page's token) under `other_contacts`.
+fn contacts_in(data: &Value) -> &Value {
+    [data, &data["response_data"], &data["data"]].into_iter().map(|v| &v["other_contacts"]).find(|v| v.is_object()).unwrap_or(data)
+}
+
+/// The next page's token in a `GMAIL_GET_PEOPLE` answer.
+fn contacts_page_token(data: &Value) -> Option<&str> {
+    str_in(contacts_in(data), &["nextPageToken", "next_page_token"]).filter(|t| t.len() <= 2048)
+}
+
 /// The people with a name and a birthday in a `GMAIL_GET_PEOPLE` answer. Nothing else in it is
 /// looked at: no address, phone or birth year.
 pub fn people_of(data: &Value) -> Vec<ImportedPerson> {
     let mut out: Vec<ImportedPerson> = Vec::new();
-    for p in array_in(data, &["otherContacts", "connections", "people"]) {
+    for p in array_in(contacts_in(data), &["otherContacts", "connections", "people"]) {
         let Some(origin_ref) = p["resourceName"].as_str().filter(|r| !r.is_empty() && r.len() <= 200 && !r.chars().any(char::is_control)) else { continue };
         let name = p["names"].as_array().into_iter().flatten().find_map(|n| n["displayName"].as_str()).unwrap_or_default();
         let Ok(name) = people::check_name(&clean_text(name, MAX_NAME_CHARS)) else { continue };
@@ -492,7 +503,7 @@ async fn read_people(state: &AppState, space: &SpaceId, row: &LifeSourceRow, lif
             Err(e) => return Err(GoogleFail::Composio(e)),
         };
         found.extend(people_of(&ran.data));
-        page_token = str_in(&ran.data, &["nextPageToken", "next_page_token"]).filter(|t| t.len() <= 2048).map(str::to_string);
+        page_token = contacts_page_token(&ran.data).map(str::to_string);
         if page_token.is_none() || found.len() >= MAX_IMPORT_PEOPLE {
             break;
         }
@@ -593,5 +604,19 @@ mod tests {
         let q = gmail_query();
         assert!(q.starts_with("newer_than:14d (from:(booking.com OR "), "{q}");
         assert!(q.ends_with(") OR category:travel)"), "{q}");
+    }
+
+    /// #2653 QA F1: Composio's schema puts the list and its page token under `other_contacts`;
+    /// read one level up, contacts were billed and nobody was imported.
+    #[test]
+    fn contacts_are_read_where_composio_puts_them() {
+        let list = json!({"otherContacts": [{"resourceName": "otherContacts/c1", "names": [{"displayName": "Mara Zeleni"}], "birthdays": [{"date": {"month": 3, "day": 9}}]}], "nextPageToken": "page-2"});
+        let wrapped = json!({"display_url": "", "people_data": {}, "other_contacts": list.clone()});
+        for data in [wrapped.clone(), json!({"response_data": wrapped}), list] {
+            let names: Vec<String> = people_of(&data).into_iter().map(|p| p.name).collect();
+            assert_eq!(names, vec!["Mara Zeleni".to_string()], "{data}");
+            assert_eq!(contacts_page_token(&data), Some("page-2"), "{data}");
+        }
+        assert!(people_of(&json!({"people_data": {}, "other_contacts": {}})).is_empty());
     }
 }
