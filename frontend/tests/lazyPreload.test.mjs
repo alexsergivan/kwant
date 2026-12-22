@@ -116,3 +116,29 @@ test('focus or pointer events on a page with no global Element do not throw', as
   assert.deepEqual(errors, [], 'no listener threw');
   assert.equal(calls, 1, 'the control still warms its panel');
 });
+
+// lazy-preload-skip-unreachable-panels: a panel that cannot open here (Move space outside the desktop app, the Dev
+// desk Map with Dev mode off) says so with `idle`, and the idle warm-up leaves its chunk alone. Hover or focus on its
+// opener still fetches it. Last in the file: the idle warm-up runs once per page.
+test('the idle warm-up skips a panel whose idle() says no, keeps the default ones, and hover still warms it', async () => {
+  let skipped = 0;
+  let warmed = 0;
+  m.lp.lazyPreload('t-idle-no', async () => (skipped++, { default: () => null }), { idle: () => false });
+  m.lp.lazyPreload('t-idle-default', async () => (warmed++, { default: () => null }));
+  g.window.requestIdleCallback = (fn) => (fn(), 1);
+  try {
+    m.lp.preloadPanelsWhenIdle();
+    for (let i = 0; i < 20; i++) await tick();
+  } finally {
+    delete g.window.requestIdleCallback;
+  }
+  assert.equal(warmed, 1, 'a panel with no idle check is warmed as before');
+  assert.equal(skipped, 0, 'a panel whose idle() is false is not fetched at idle');
+  const btn = document.createElement('button');
+  btn.dataset.preload = 't-idle-no';
+  document.body.append(btn);
+  btn.dispatchEvent(new dom.window.Event('pointerover', { bubbles: true }));
+  await tick();
+  btn.remove();
+  assert.equal(skipped, 1, 'hover on its opener still fetches it');
+});

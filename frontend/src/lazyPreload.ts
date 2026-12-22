@@ -7,17 +7,28 @@
 //
 // Warm-up runs in two ways, neither touching the first load: every panel once the app is idle after first paint
 // (`preloadPanelsWhenIdle`, skipped under Save-Data), and one panel when the pointer or focus reaches a control marked
-// `data-preload="<name>"` (always, since the person is about to open it).
+// `data-preload="<name>"` (always, since the person is about to open it). A panel that cannot open for most people
+// (Move space outside the desktop app, the Dev desk Map with Dev mode off) passes `idle`, and the idle warm-up skips
+// it while that says no; hover and focus on its opener still fetch it.
 import { createElement, lazy, useState, type ComponentProps, type ComponentType } from 'react';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the same bound React.lazy uses
 type AnyComponent = ComponentType<any>;
 export type Preloadable<T extends AnyComponent> = T & { preload: () => Promise<unknown> };
 
-const panels = new Map<string, () => Promise<unknown>>();
+export interface PreloadOptions {
+  /** Asked when the idle warm-up reaches this panel: false skips it there (default: warm it). */
+  idle?: () => boolean;
+}
+
+const panels = new Map<string, { warm: () => Promise<unknown>; idle?: () => boolean }>();
 
 /** React.lazy, plus `.preload()`; `name` lets a `data-preload` control warm it up. */
-export function lazyPreload<T extends AnyComponent>(name: string, load: () => Promise<{ default: T }>): Preloadable<T> {
+export function lazyPreload<T extends AnyComponent>(
+  name: string,
+  load: () => Promise<{ default: T }>,
+  opts: PreloadOptions = {},
+): Preloadable<T> {
   let loaded: T | null = null;
   let pending: Promise<{ default: T }> | null = null;
   const preload = () =>
@@ -36,13 +47,13 @@ export function lazyPreload<T extends AnyComponent>(name: string, load: () => Pr
   }
   Panel.displayName = `Preloadable(${name})`;
   const quiet = () => preload().catch(() => undefined);
-  panels.set(name, quiet);
+  panels.set(name, { warm: quiet, idle: opts.idle });
   return Object.assign(Panel, { preload: quiet }) as unknown as Preloadable<T>;
 }
 
 /** The named panel's chunk, fetched now (pointer or focus is on its opener). */
 export function preloadPanel(name: string): void {
-  void panels.get(name)?.();
+  void panels.get(name)?.warm();
 }
 
 const saveData = (): boolean =>
@@ -62,14 +73,19 @@ function afterIdle(fn: () => void): () => void {
 }
 const FIRST = ['settings', 'search', 'newBot'];
 
-/** Once per page: after first paint, when the browser is idle, fetch every registered panel's chunk one after another. */
+/** Once per page: after first paint, when the browser is idle, fetch every registered panel's chunk one after another
+ *  (a panel whose `idle()` says no when its turn comes is left for its opener). */
 export function preloadPanelsWhenIdle(): () => void {
   if (idleStarted || saveData()) return () => undefined;
   return afterIdle(() => {
     idleStarted = true;
     // The panels opened most go first, so a quick click after load is the likeliest to find its chunk ready.
     const order = [...FIRST.filter((n) => panels.has(n)), ...[...panels.keys()].filter((n) => !FIRST.includes(n))];
-    void order.reduce<Promise<unknown>>((prev, name) => prev.then(panels.get(name)), Promise.resolve());
+    const step = (name: string) => () => {
+      const p = panels.get(name);
+      return p && (p.idle?.() ?? true) ? p.warm() : undefined;
+    };
+    void order.reduce<Promise<unknown>>((prev, name) => prev.then(step(name)), Promise.resolve());
   });
 }
 
