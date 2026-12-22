@@ -1693,6 +1693,8 @@ struct Tally {
     catalog_cost: f64,
     /// A call had no usage or no known price: the catalog cost is unknown.
     cost_unknown: bool,
+    /// Ollama only: the largest call's [`word_chars`] and the prompt tokens reported for it.
+    largest: (usize, u64),
 }
 
 impl ChatRequest<'_> {
@@ -1760,6 +1762,30 @@ fn prompt_chars(body: &Value) -> (usize, usize, usize) {
     (tools, system, messages)
 }
 
+/// Characters of words in an OpenAI-style request: the messages' text, the tool calls in them and
+/// the strings of the tool schemas. JSON syntax, field names and pictures are left out, so the
+/// count is on the low side.
+fn word_chars(body: &Value) -> usize {
+    fn strings(v: &Value) -> usize {
+        match v {
+            Value::String(s) => s.chars().count(),
+            Value::Array(a) => a.iter().map(strings).sum(),
+            Value::Object(o) => o.values().map(strings).sum(),
+            _ => 0,
+        }
+    }
+    let message = |m: &Value| {
+        let text = match &m["content"] {
+            Value::Array(parts) => parts.iter().map(|p| strings(&p["text"])).sum(),
+            content => strings(content),
+        };
+        let calls = m["tool_calls"].as_array().map(Vec::as_slice).unwrap_or_default();
+        text + calls.iter().map(|c| strings(&c["function"])).sum::<usize>()
+    };
+    let messages = body["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    messages.iter().map(message).sum::<usize>() + strings(&body["tools"])
+}
+
 /// Records one model call, if the request has somewhere to record it. Never fails the turn.
 async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Option<Usage>, body: &Value) {
     let took = request.tally().attempt_started.take().map(|t| t.elapsed());
@@ -1768,6 +1794,10 @@ async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Op
         let mut t = request.tally();
         t.calls += 1;
         t.generating_ms += duration_ms.unwrap_or(0) as u64;
+        if request.ollama {
+            let prompt_tokens = usage.map_or(0, |u| u.input + u.cache_read + u.cache_creation);
+            t.largest = t.largest.max((word_chars(body), prompt_tokens));
+        }
     }
     // The gateway's price is the call's for the hosted account (the catalog has no `kwant-ai/*`)
     let gateway = usage.and_then(|u| u.cost).filter(|_| request.hosted);
@@ -2528,6 +2558,10 @@ impl Driver for ApiDriver {
                     .await;
                 let usage = *request.turn_usage.lock().unwrap_or_else(|e| e.into_inner());
                 let catalog_cost_usd = request.usage_detail().and_then(|d| d.catalog_cost_usd);
+                let (chars, prompt_tokens) = request.tally().largest;
+                let ollama_sent = (ollama_engine && !is_error).then(|| {
+                    Box::new(super::OllamaSent { root: super::ollama_root(Some(&url)), model: model.clone(), chars, prompt_tokens })
+                });
                 return Ok(TurnOutput {
                     text,
                     reasoning: Some(format!("Model: {} [Effort: {}]", model, effort)),
@@ -2536,6 +2570,7 @@ impl Driver for ApiDriver {
                     model: Some(model.clone()),
                     is_error,
                     catalog_cost_usd,
+                    ollama_sent,
                     ..Default::default()
                 });
             }
@@ -3383,6 +3418,30 @@ mod tests {
         assert_eq!(tools, json!([{"type": "function"}]).to_string().len());
         assert_eq!(system, json!({"role": "system", "content": "sys"}).to_string().len());
         assert_eq!(messages, json!({"role": "user", "content": "hi"}).to_string().len());
+    }
+
+    #[tokio::test]
+    async fn an_ollama_turn_keeps_its_largest_call_in_words() {
+        let body = json!({
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": [{"type": "text", "text": "héé"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAAAAAA"}}]},
+                {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "function": {"name": "look", "arguments": "{}"}}]},
+            ],
+            "tools": [{"type": "function", "function": {"name": "look", "parameters": {"properties": {"q": {"type": "string"}}}}}],
+        });
+        // sys + héé + look + {} and function + look + string
+        assert_eq!(word_chars(&body), 3 + 3 + 4 + 2 + 8 + 4 + 6);
+        let small = json!({"messages": [{"role": "user", "content": "hi"}]});
+        let usage = |tokens| Usage::parse(&json!({"prompt_tokens": tokens, "completion_tokens": 1, "total_tokens": tokens + 1}));
+        let mut ollama = request("http://localhost:11434/v1/chat/completions", "k");
+        ollama.ollama = true;
+        record_call(&ollama, crate::db::usage::PURPOSE_REPLY, usage(20), &body).await;
+        record_call(&ollama, crate::db::usage::PURPOSE_TOOL_ROUND, usage(5), &small).await;
+        assert_eq!(ollama.tally().largest, (30, 20));
+        let other = request("https://api.openai.com/v1/chat/completions", "k");
+        record_call(&other, crate::db::usage::PURPOSE_REPLY, usage(20), &body).await;
+        assert_eq!(other.tally().largest, (0, 0), "only Ollama's calls are measured");
     }
 
     #[tokio::test]

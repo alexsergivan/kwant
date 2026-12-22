@@ -1170,6 +1170,25 @@ pub struct TurnOutput {
     /// `usage.cost_usd` stays what the engine itself reported.
     #[serde(skip)]
     pub catalog_cost_usd: Option<f64>,
+    /// What a finished turn on the Ollama engine sent, to compare with the window Ollama reads
+    /// (see `crate::server::ollama_window`). Boxed: turn futures are large.
+    #[serde(skip)]
+    pub ollama_sent: Option<Box<OllamaSent>>,
+}
+
+/// The largest model call of a turn on the Ollama engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OllamaSent {
+    /// The Ollama server's root address.
+    pub root: String,
+    /// The model id as sent to it.
+    pub model: String,
+    /// Characters of words in the call: messages, tool calls and tool descriptions, without JSON
+    /// syntax or pictures.
+    pub chars: usize,
+    /// The prompt tokens Ollama reported for that call, counted after it cut the prompt; 0 when
+    /// it reported none.
+    pub prompt_tokens: u64,
 }
 
 impl TurnOutput {

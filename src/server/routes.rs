@@ -5057,6 +5057,9 @@ async fn run_kwant_turn_inner(
                     }
                 } else {
                     let saved = scope.save(&asst_msg, meta).await;
+                    if let (Some(sent), true, None) = (output.ollama_sent, saved.is_some(), &opts.discussion) {
+                        super::ollama_window::check_after_reply(scope, target_kwant, *sent);
+                    }
                     if let (Some(m), false) = (&saved, decisions.is_empty()) {
                         super::decide::note_bot_decisions(state, target_kwant, m).await;
                     }
