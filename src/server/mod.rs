@@ -98,6 +98,7 @@ pub mod concierge;
 pub mod guide;
 pub mod rerouting;
 pub mod import_routes;
+pub mod export_everything;
 pub mod inbox;
 pub mod inbox_done;
 pub mod inbox_pockets;
@@ -242,6 +243,8 @@ pub struct AppState {
     pub moves: Arc<space_move_relay::Moves>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// kwant Cloud E1: held while an export of everything runs, so there is only one at a time
+    pub exporting: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -326,6 +329,7 @@ impl AppState {
             pocket,
             moves: Arc::default(),
             ready: Arc::default(),
+            exporting: Arc::default(),
         }
     }
 

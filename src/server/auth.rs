@@ -1098,6 +1098,9 @@ mod tests {
     fn person_only_routes() {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
+        assert!(person_only(&post, "/api/export/everything"));
+        assert!(person_only(&post, "/api/export/everything/"));
+        assert!(!person_only(&get, "/api/export"), "one space's bots, without keys");
         assert!(person_only(&get, "/api/tool-notes"));
         assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
