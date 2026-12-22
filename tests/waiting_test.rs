@@ -448,3 +448,37 @@ async fn a_card_leaves_blocked_lines_other_bots_and_other_chats_alone() {
     assert!(reasons_for(&mut events, &blocked).is_empty());
     assert!(away_rows(&env, &b).await.iter().any(|r| r["id"] == blocked.as_str()));
 }
+
+/// one-nudge-per-message: a card stands in only while it still waits itself. The person wrote to
+/// another bot in the chat, which ends the card's wait but leaves the card open: what its bot asks
+/// next still gets its one reminder.
+#[tokio::test]
+async fn a_card_whose_wait_ended_does_not_silence_the_next_question() {
+    let env = setup().await;
+    let (a, b) = (add_bot(&env, "Lead12").await, add_bot(&env, "Mate12").await);
+    let (s, c) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "press", "lead_kwant_id": a, "member_kwants": [b]})), None).await;
+    assert!(s.is_success(), "{s} {c}");
+    let channel = c["id"].as_str().unwrap();
+    let here = (Some(channel), None);
+    let card = waits(&env, &a, here, "Use the office printer?", true, 1).await;
+
+    let send = json!({"channel_id": channel, "prompt": "@Mate12 tidy the paper tray", "sender_id": "user"});
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(send), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    settle(&env).await;
+    let card = env.state.db.get_waiting(&card).await.unwrap().unwrap();
+    assert_eq!(card.status, "closed", "the person wrote here");
+    let question = env.state.db.get_question(card.question_id.as_deref().unwrap()).await.unwrap().unwrap();
+    assert_eq!(question.status, "open", "the message was for another bot");
+
+    let asked = waits(&env, &a, here, "Which week should I chart?", false, 1).await;
+    let mut events = env.state.event_sender.subscribe();
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(2)).await, 1);
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "one reminder, once");
+    let msgs = messages(&env, channel).await;
+    assert_eq!(reminders(&msgs), 1);
+    let r = msgs.iter().find(|m| meta(m)["kind"] == "waiting_reminder").unwrap();
+    assert!(r.text.contains("Which week should I chart?"), "{}", r.text);
+    assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
+    assert_eq!(env.state.db.get_waiting(&asked).await.unwrap().unwrap().status, "reminded");
+}
