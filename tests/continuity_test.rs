@@ -472,7 +472,7 @@ async fn memory_api_caps_and_ownership() {
     );
     let id = m["id"].as_str().unwrap().to_string();
 
-    let (status, _) = req(
+    let (status, body) = req(
         &app,
         "POST",
         &format!("/api/kwants/{k1}/memories"),
@@ -480,6 +480,11 @@ async fn memory_api_caps_and_ownership() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // memory-limit-upfront: the person's panel reads the same plain refusal, with the count
+    assert_eq!(
+        body["error"],
+        "memory text is 501 characters; the limit is 500. Shorten it, or save the rest as a second note"
+    );
     let (status, _) = req(
         &app,
         "POST",
@@ -787,6 +792,41 @@ async fn memory_add_points_at_a_near_duplicate() {
     assert!(text.contains(&format!("[{}] Prefers tea, never coffee", first.id)) && text.contains("memory_update"), "{text}");
     let (text, _) = tool("memory_add", json!({"text": "Works at a bakery in Maribor"})).await;
     assert!(!text.contains("similar"), "{text}");
+}
+
+/// memory-limit-upfront, the live case (StudioLead, Dec 18): a bot merges new facts into one of
+/// its notes and the rewrite grows past the limit. The update is refused with the real length and
+/// the way out, the note keeps its old text, and a 500-character rewrite then saves.
+#[tokio::test]
+async fn an_update_grown_past_the_limit_is_refused_with_its_length() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap();
+    let k = &kwants[0];
+    let tool = self_tools(&app, &state, k).await;
+    let old = format!("Studio session notes: {}", "mix bus at -6 dB, ".repeat(20));
+    let (text, err) = tool("memory_add", json!({"text": old})).await;
+    assert!(!err, "{text}");
+    let note = state.db.list_memories(&k.id).await.unwrap().pop().unwrap();
+    let grown = format!("{} Also: {}", note.text, "vocal take 3 is the keeper, ".repeat(6)).trim_end().to_string();
+    let n = grown.chars().count();
+    assert!(n > 500, "{n}");
+
+    let (text, err) = tool("memory_update", json!({"id": note.id, "text": grown})).await;
+    assert!(err, "{text}");
+    assert_eq!(
+        text,
+        format!("memory text is {n} characters; the limit is 500. Shorten it, or save the rest as a second note")
+    );
+    let find = |list: Vec<kwnt::db::continuity::Memory>| list.into_iter().find(|m| m.id == note.id).unwrap();
+    assert_eq!(find(state.db.list_memories(&k.id).await.unwrap()).text, note.text, "unchanged");
+
+    // Exactly at the limit: the first 499 characters (no trailing space) plus one more
+    let fits = format!("{}.", grown.chars().take(499).collect::<String>().trim_end());
+    let fits = format!("{fits}{}", "x".repeat(500 - fits.chars().count()));
+    assert_eq!(fits.chars().count(), 500);
+    let (text, err) = tool("memory_update", json!({"id": note.id, "text": fits})).await;
+    assert!(!err, "{text}");
+    assert_eq!(find(state.db.list_memories(&k.id).await.unwrap()).text, fits);
 }
 
 /// The memory list as the app reads it: (text, suggest_pin) per note, oldest first.

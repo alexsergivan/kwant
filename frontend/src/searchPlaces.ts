@@ -1,6 +1,7 @@
 // search-finds-everything (#1812): Ctrl K also finds bots, teams, channels and pages. Everything here is matched on
 // the client from lists the app already holds; no server call, no new numbers.
 import { channelLabel } from './continuity';
+import { teamOfChannel } from './teamChannel';
 import {
   APP_SETTINGS_PAGES,
   APP_SETTINGS_PAGE_LABELS,
@@ -103,9 +104,6 @@ function ranked<T>(items: T[], rank: (x: T) => number): T[] {
     .map((e) => e.x);
 }
 
-/** A team's own channel is its chat: it is found under Bots & teams, not again under Channels. */
-const isTeamChannel = (c: Channel) => c.name.startsWith('team-');
-
 export function matchPlaces(
   term: string,
   lists: { kwants: Kwant[]; teams?: Team[]; channels?: Channel[]; pages?: SearchPage[] },
@@ -128,7 +126,9 @@ export function matchPlaces(
     row.kind === 'team' ? matchRank(t, row.team.name) : row.kind === 'bot' ? (matchRank(t, row.kwant.name) === -1 ? 4 : matchRank(t, row.kwant.name)) : 9;
   const both = [...teamRows, ...botRows].map((row, i) => ({ row, i, r: byRank(row) })).sort((a, b) => a.r - b.r || a.i - b.i);
   const channels = ranked(
-    (lists.channels ?? []).filter((c) => !isTeamChannel(c)),
+    // A team's own chat is found under Bots & teams, not again under Channels. Which channel is a team's chat is
+    // kwant's own rule (teamOfChannel), so a `team-lunch` no team owns is a channel here, as in the sidebar.
+    (lists.channels ?? []).filter((c) => !teamOfChannel(lists.teams ?? [], c)),
     (c) => matchRank(t, c.name, channelLabel(c.name), c.description),
   );
   const pages = ranked(lists.pages ?? [], (p) => {
@@ -179,10 +179,19 @@ export function rememberChat(spaceId: string, chat: RecentChat): RecentChat[] {
   return next;
 }
 
-/** The recent chats that still exist, as rows. A deleted bot or channel just drops out. */
-export function recentRows(recent: RecentChat[], lists: { kwants: Kwant[]; teams?: Team[]; channels?: Channel[] }): PlaceRow[] {
+/**
+ * The recent chats that still exist, as rows. A deleted bot or channel just drops out.
+ * search-enter-skips-open-chat: `open` (the chat on screen now) is left out, so Ctrl K then Enter goes back to the
+ * previous chat instead of re-opening this one.
+ */
+export function recentRows(
+  recent: RecentChat[],
+  lists: { kwants: Kwant[]; teams?: Team[]; channels?: Channel[] },
+  open?: RecentChat | null,
+): PlaceRow[] {
   const rows: PlaceRow[] = [];
   for (const r of recent) {
+    if (open && r.kind === open.kind && r.id === open.id) continue;
     if (r.kind === 'bot') {
       const kwant = lists.kwants.find((k) => k.id === r.id);
       if (kwant) rows.push({ kind: 'bot', key: `recent-bot-${kwant.id}`, kwant });
@@ -195,6 +204,24 @@ export function recentRows(recent: RecentChat[], lists: { kwants: Kwant[]; teams
     }
   }
   return rows;
+}
+
+/**
+ * The chat on screen now, as search's recent list names it: a team's own channel is the team. None while a page,
+ * Settings or a conversation covers the chat, or the phone shows the list: then its recent row still takes you there.
+ */
+export function shownChat(view: {
+  page: string;
+  settingsOpen: boolean;
+  threadOpen: boolean;
+  phoneList: boolean;
+  selectedId: string;
+  isChannel: boolean;
+  teamId: string | null;
+}): RecentChat | null {
+  if (view.page !== 'chat' || view.settingsOpen || view.threadOpen || view.phoneList || !view.selectedId) return null;
+  if (view.teamId) return { kind: 'team', id: view.teamId };
+  return { kind: view.isChannel ? 'channel' : 'bot', id: view.selectedId };
 }
 
 /** What search hands back: a place row, or a message hit. */

@@ -38,7 +38,7 @@ import { QuestionCard } from './components/QuestionCard';
 import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
-import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
+import { LiveActivity, appendThinking, applyActivity, applyPlan, parseStep, seedActivity } from './activity';
 import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
 import { WorkingRow, workingRows, cancelTurn, stopAllTargets } from './workingGroup';
 import { StatusBar } from './components/StatusBar';
@@ -131,7 +131,7 @@ import { browserTabDoc, createTabSignal } from './tabSignal';
 import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
-import { openSearchPick, readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
+import { openSearchPick, readRecentChats, rememberChat, searchPages, shownChat, type PlaceTarget } from './searchPlaces';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
@@ -207,10 +207,11 @@ import {
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
-import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { loadOpenedAt, saveOpenedAt } from './openedAt';
 import { attentionStatus, busyStatus, cardLines, headStatusLine } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
@@ -931,8 +932,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return next.size === prev.size ? prev : next;
     });
   }, [awayList, awayDone]);
-  /** H5: when the person last opened each bot's chat (a finished item older than that is read). */
-  const [openedAt, setOpenedAt] = useState<Record<string, number>>({});
+  /** H5: when the person last opened each bot's chat (a finished item older than that is read). Kept in this browser
+   * per space, so a reload doesn't bring back Done items already opened (the component remounts for every space). */
+  const [openedAt, setOpenedAt] = useState<Record<string, number>>(() => loadOpenedAt(space.id));
+  useEffect(() => saveOpenedAt(space.id, openedAt), [space.id, openedAt]);
   // H4 (#499): each bot's status from the server; null on an older server (today's lines stay).
   const [h4Status, setH4Status] = useState<Record<string, H4Status> | null>(null);
   // H3: messages the server held instead of starting a turn (a stuck bot, or one waiting on you).
@@ -2204,7 +2207,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             const turnId: string | undefined = typeof event.turn_id === 'string' ? event.turn_id : undefined;
             if (!step || !ctx || !turnId) break;
             const cur = activityRef.current[turnId];
-            setActivityMap({ ...activityRef.current, [turnId]: { ...applyActivity(cur, turnId, step), ctx } });
+            setActivityMap({ ...activityRef.current, [turnId]: { ...applyPlan(applyActivity(cur, turnId, step), event.data?.plan), ctx } });
             if (!(ctx in liveRef.current)) markLiveKwant(ctx, event.kwant_id);
             break;
           }
@@ -4955,7 +4958,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   );
   // A team turn waiting on one bot's question: its teammates that already replied read "Done" (UX audit #2).
   const doneKwants = doneLines(messages, awaitingBotHere, isChannel, (id) => botOf(id, kwants));
-  const botStatus = withLimitWaits(botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant }), h4Status);
+  // avatar-dot-matches-needs-you: the bots in the Needs you list, one set for the avatar dot and the header pill, built
+  // from the same markHolds asks as the list, so a bot's face, ring and team card say Waiting for you only when it is listed.
+  const needsYouListed = useMemo(
+    () => needsYouListedIds(awayItems, prepush.cards, devOn, openStepsByKwant(humanSteps), new Set(kwants.map((k) => k.id)), openStepsByKwant(humanSteps, true)),
+    [awayItems, prepush.cards, devOn, humanSteps, kwants],
+  );
+  const botStatus = withLimitWaits(botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant, listed: needsYouListed }), h4Status);
 
   // Avatar moods and the background-tab signal come from the same state as the sidebar's dots.
   const needsYouNow = Object.entries(botStatus).filter(([, st]) => st === 'needs_you').map(([id]) => id);
@@ -5301,10 +5310,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
   // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
-  const monitorNeeds = new Set([
-    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
-    ...needsYouNow,
-  ]);
+  // A bot fixing its own held push (Dev mode) is working, so it counts here and is not hidden as waiting on you.
+  const monitorNeeds = new Set([...needsYouListed, ...needsYouNow]);
   const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
   const openRunning = (r: MonitorRow<Kwant>) => {
     const t = r.turn;
@@ -6720,6 +6727,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             teams={teams}
             pages={searchPages({ missionBoard, devDesk: devOn, ideaJar: true, pocketApps: true, parallel: true, plugins: true, life: lifeOn })}
             recent={readRecentChats(space.id)}
+            openChat={shownChat({ page, settingsOpen: !!spaceSettingsTab, threadOpen: !!openThreadId, phoneList: isPhone && phoneView !== 'chat', selectedId, isChannel, teamId: selectedTeamId })}
             onOpenPlace={(place: PlaceTarget) => openSearchPick({ place }, searchPickTo)}
             onJump={(hit) => openSearchPick({ hit }, searchPickTo)}
             onOpenNote={(kwantId, noteId) => {

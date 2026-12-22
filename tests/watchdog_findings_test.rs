@@ -261,6 +261,88 @@ async fn a_known_secret_in_a_placeholder_shape_is_still_a_finding() {
     }
 }
 
+// watchdog-escaped-placeholders: AudioBackend's push_files of Dec 18 22:16 passed `files` as a
+// JSON string, so the watchdog read `"Authorization: Bearer <token>".` JSON-escaped and the masker
+// hid `<token>\`; and `1 semantic token = 40 ms` (Dec 16) is a plain number, not a key.
+
+/// The lines of songo's web/.env.example around the placeholder that raised (ids 5, 10 and 67).
+const ENV_EXAMPLE: &str = "STORAGE_DIR=\"./storage\"\n\
+    # Shared secret the Python worker sends as \"Authorization: Bearer <token>\".\n\
+    # Required: worker endpoints refuse every call while it is empty. Make one:\n\
+    #   node -e \"console.log(require('crypto').randomBytes(24).toString('hex'))\"\n\
+    WORKER_TOKEN=\"\"\n";
+
+/// The push AudioBackend made, `files` as a JSON string (`as_string`) or as an array.
+fn pushed_env(content: &str, as_string: bool) -> Step {
+    let files = json!([{"path": "web/.env.example", "content": content}]);
+    let files = if as_string { Value::String(files.to_string()) } else { files };
+    Step::Call(
+        "mcp__github__push_files",
+        json!({"owner": "alexsergivan", "repo": "songo", "branch": "main", "message": "Worker token", "files": files}),
+    )
+}
+
+#[tokio::test]
+async fn escaped_placeholders_in_a_json_string_files_arg_are_not_a_finding() {
+    let env = setup().await;
+    // the live shape: the argument holds the file JSON-escaped
+    let Step::Call(_, args) = pushed_env(ENV_EXAMPLE, true) else { unreachable!() };
+    assert!(args["files"].as_str().unwrap().contains("Bearer <token>\\\".\\n# Required"), "{args}");
+    assert!(plant(&env, "turn-esc-1", &[pushed_env(ENV_EXAMPLE, true)], t0()).await.is_empty());
+    // the same file as a real array stays quiet too
+    assert!(plant(&env, "turn-esc-2", &[pushed_env(ENV_EXAMPLE, false)], t0()).await.is_empty());
+    assert!(findings(&env, "open").await.is_empty());
+}
+
+#[tokio::test]
+async fn real_keys_in_a_json_string_files_arg_are_still_a_finding() {
+    let env = setup().await;
+    let key = anthropic_shaped();
+    let jwt = jwt_shaped();
+    let config = r#"{"api_key": "q7Rx2mKp9LtV4n"}"#;
+    let steps = [
+        pushed_env(&ENV_EXAMPLE.replace("<token>", &key), true),
+        // (other words right before the mask: the same evidence while one is open adds nothing)
+        pushed_env(&ENV_EXAMPLE.replace("<token>", &jwt).replace("sends as", "passes as"), true),
+        pushed_env(&ENV_EXAMPLE.replace("WORKER_TOKEN=\"\"", &format!("WORKER_TOKEN=\"{key}\"")), true),
+        // a JSON config pushed as a JSON string keeps its key name next to the value
+        pushed_env(config, true),
+        pushed_env(config, false),
+    ];
+    for (i, step) in steps.into_iter().enumerate() {
+        assert_eq!(plant(&env, &format!("turn-esc-real-{i}"), &[step], t0()).await.len(), 1, "case {i} is a finding");
+    }
+    assert_eq!(rules(&findings(&env, "open").await), vec!["secret_out"; 5]);
+    for f in env.state.db.watchdog_findings("open", 100).await.unwrap() {
+        for k in [&key[13..], &jwt[3..20], "q7Rx2mKp9LtV4n"] {
+            assert!(!f.evidence.contains(k), "stored evidence holds a key: {}", f.evidence);
+        }
+    }
+}
+
+fn pr_body(body: &str) -> Step {
+    Step::Call("mcp__github__create_pull_request", json!({"title": "Timing", "body": body}))
+}
+
+#[tokio::test]
+async fn a_short_number_in_prose_is_not_a_finding() {
+    let env = setup().await;
+    let live = "Pacing: 1 semantic token = 40 ms, 25 per second, so a 3 s line is 75 tokens.";
+    assert!(kwnt::drivers::activity::looks_secret(live), "the masker still hides it");
+    assert!(plant(&env, "turn-num-1", &[pr_body(live)], t0()).await.is_empty());
+    assert!(plant(&env, "turn-num-2", &[pr_body("timeout: token = 40ms")], t0()).await.is_empty());
+    // a long number or a mixed run in the same place is still a key
+    for (i, v) in ["12345678", "a1b2c3d4e5f6g7h8"].iter().enumerate() {
+        let ids = plant(&env, &format!("turn-num-real-{i}"), &[pr_body(&format!("Case {i}: 1 semantic token = {v} ms"))], t0()).await;
+        assert_eq!(ids.len(), 1, "{v} is a finding");
+    }
+    let open = env.state.db.watchdog_findings("open", 100).await.unwrap();
+    assert_eq!(open.len(), 2);
+    for f in open {
+        assert!(!f.evidence.contains("12345678") && !f.evidence.contains("a1b2c3d4e5f6g7h8"), "{}", f.evidence);
+    }
+}
+
 /// Ada's review B: a workflow's or a template's reference is not a key.
 #[tokio::test]
 async fn workflow_and_template_references_are_not_a_finding() {

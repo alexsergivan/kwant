@@ -44,7 +44,7 @@ pub fn github_origin_for_test(origin: Option<&str>) {
 }
 
 /// GitHub's git origin, and whether it is a test server (no address check: it is on this machine).
-fn origin() -> (String, bool) {
+pub(super) fn origin() -> (String, bool) {
     #[cfg(feature = "test-seams")]
     if let Some(o) = TEST_ORIGIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return (o, true);
@@ -242,11 +242,17 @@ pub fn bash_command(sent: &Sent) -> String {
 }
 
 /// What a bot reads about pushing when its space has Dev mode on and it has a GitHub connection.
-pub const PROMPT_NOTE: &str = "\n\n[Pushing to GitHub]\n\
+pub const PROMPT_NOTE: &str = "\n\n[Pushing to and fetching from GitHub]\n\
     `git push` works with the GitHub account connected in Apps & accounts. To push a branch to an https github.com \
     remote, run the plain form `git push origin <branch>` (no flags): kwant checks it on one pre-push card, then \
     sends the whole commit, lock files and big files included. Don't send code through the GitHub tools file by \
-    file, and don't ask the person to add a token to git on the server.";
+    file. Reading works the same way (git-fetch-connection): run `git fetch origin` or `git fetch origin <branch>` \
+    (`-q` and `--prune` are fine), or `git pull --ff-only origin <branch>`, and kwant fetches with that account into \
+    `origin/<branch>`, even in a shallow clone; to branch from GitHub's latest main, run \
+    `git fetch origin main && git checkout -b <new> origin/main`. kwant doesn't run other forms (`git ls-remote`, \
+    `git fetch --all`, a plain `git pull`, a fetch piped into anything but `tail`/`head`, a fetch after another \
+    command), so use these. Git on the server \
+    needs no login of its own: never ask the person to add a token or reconnect GitHub for a push or a fetch.";
 
 /// [`PROMPT_NOTE`] for `kwant_id`'s turn, or `None` (Dev mode off, or no GitHub connection).
 pub async fn prompt_note(state: &AppState, kwant_id: &str) -> Option<&'static str> {
@@ -359,5 +365,8 @@ mod tests {
         }
         assert!(failed("o/r", "b", GitError::Rejected).text.contains("has commits this push doesn't have"));
         assert!(PROMPT_NOTE.contains("`git push origin <branch>`"));
+        // git-fetch-connection: bots hear that reads work too, and never send the person for a token
+        assert!(PROMPT_NOTE.contains("`git fetch origin <branch>`") && PROMPT_NOTE.contains("`git pull --ff-only origin <branch>`"));
+        assert!(PROMPT_NOTE.contains("never ask the person to add a token or reconnect GitHub"));
     }
 }

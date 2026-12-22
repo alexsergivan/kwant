@@ -662,3 +662,56 @@ test('a server that answers the map route with a web page (200, not JSON) hides 
   }
   getBody = { map: null };
 });
+
+// map-tab-says-read-partly (Radar sweep 67 pick 3): the server stores `read_partly: [{folder_id, limits}]` for a linked
+// folder it read only in part (src/server/dev/map/draw.rs); the Map tab says so under that folder.
+const withReadPartly = (rp) => ({ ...structuredClone(AFTER_ADD), read_partly: rp });
+
+test('parseMap reads read_partly per linked folder; a map without it, or with a malformed one, has none and does not throw', () => {
+  const a = map.parseMap(withReadPartly([{ folder_id: 'a', limits: ['time'] }]));
+  assert.deepEqual(map.readPartlyOf(a, 'a'), ['time']);
+  assert.equal(map.readPartlyOf(a, 'b'), null);
+  assert.deepEqual(map.readPartlyOf(map.parseMap(withReadPartly([{ folder_id: 'engine-core', limits: ['time', 'paths'] }])), 'engine-core'), ['time', 'paths']);
+  // An older server sends no field: no notice.
+  assert.equal(map.readPartlyOf(map.parseMap(structuredClone(AFTER_ADD)), 'engine-core'), null);
+  // Malformed: not an array, an entry without folder_id, limits not a list or empty.
+  for (const rp of ['engine-core', { 'engine-core': ['time'] }, [null, 7, { limits: ['time'] }], [{ folder_id: 'engine-core' }], [{ folder_id: 'engine-core', limits: [] }], [{ folder_id: 'engine-core', limits: 'time' }]]) {
+    let parsed;
+    assert.doesNotThrow(() => (parsed = map.parseMap(withReadPartly(rp))), JSON.stringify(rp));
+    assert.ok(parsed, JSON.stringify(rp));
+    assert.equal(map.readPartlyOf(parsed, 'engine-core'), null, JSON.stringify(rp));
+  }
+});
+
+test('readPartlyLine says only part of the folder was read and what may be missing, with the reason from limits', () => {
+  const tail = ', so some of its files and links may be missing.';
+  assert.equal(map.readPartlyLine(['time']), `Only part of this folder was read (listing stopped after a time limit)${tail}`);
+  assert.equal(map.readPartlyLine(['paths']), `Only part of this folder was read (it has more files than can be listed)${tail}`);
+  assert.equal(map.readPartlyLine(['time', 'paths']), `Only part of this folder was read (listing stopped after a time limit, and it has more files than can be listed)${tail}`);
+  // A limit this app doesn't know yet (Juno's "tree") still gets the plain line.
+  assert.equal(map.readPartlyLine(['tree']), `Only part of this folder was read${tail}`);
+});
+
+test('a linked folder read only in part shows one muted line under its head, and its parts move down to make room', async () => {
+  const before = await panel(structuredClone(AFTER_ADD));
+  assert.equal(before.querySelector('[data-map-read-partly]'), null, 'no field: no line');
+  const plainTop = parseFloat(before.querySelector('[data-map-part="book"]').style.top);
+  const plainH = parseFloat(before.querySelector('.kw-dm-region[data-linked]').style.height);
+  document.body.replaceChildren();
+  const host = await panel(withReadPartly([{ folder_id: 'engine-core', limits: ['time'] }, { folder_id: 'not-linked', limits: ['paths'] }]));
+  const lines = [...host.querySelectorAll('[data-map-read-partly]')];
+  assert.equal(lines.length, 1, 'only the linked folder gets a line');
+  assert.equal(lines[0].dataset.mapReadPartly, 'engine-core');
+  assert.ok(host.querySelector('[data-map-linked="engine-core"]').contains(lines[0]), 'the line sits in the folder head');
+  assert.equal(text(lines[0]), map.readPartlyLine(['time']));
+  const top = parseFloat(host.querySelector('[data-map-part="book"]').style.top);
+  assert.ok(top > plainTop, 'its parts start under the line');
+  assert.equal(parseFloat(host.querySelector('.kw-dm-region[data-linked]').style.height) - plainH, top - plainTop, 'the region grows by the same amount');
+});
+
+test('phone: the read-partly line shows under the linked folder head', async () => {
+  const host = await panel(withReadPartly([{ folder_id: 'engine-core', limits: ['paths'] }]), { phone: true });
+  const line = host.querySelector('.kw-dm-ph-region [data-map-read-partly="engine-core"]');
+  assert.ok(line);
+  assert.equal(text(line), map.readPartlyLine(['paths']));
+});

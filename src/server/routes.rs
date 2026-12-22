@@ -2419,6 +2419,10 @@ pub(super) struct TurnOpts {
     /// The turn sends no `turn_finished` notification when it ends (the caller notifies, see
     /// [`super::missions::runner`]).
     pub(super) quiet_finish: bool,
+    /// The lead's review turn right after its results turn: its reply is saved only for a card
+    /// sent back (or not reviewed), clipped to its first sentence (see
+    /// [`super::delegation::AfterResults`]).
+    pub(super) after_results_review: Option<super::delegation::AfterResults>,
     /// A team lead's turn whose @mentions may hand work on after it ends: its push waits for
     /// those hand-offs (see [`super::mention_push`]).
     pub(super) mention_push: Option<super::mention_push::Slot>,
@@ -3453,6 +3457,9 @@ async fn run_kwant_turn_inner(
         tag: tag.clone(),
         activity: super::activity::TurnActivity::start(state.event_sender.clone(), tag.clone()),
     };
+    // Work transparency: the bot's own plan keeps its ids across turns in this thread or chat.
+    // Boxed so its query doesn't grow this future's frame
+    Box::pin(event_broadcast.activity.keep_plan(state.db.clone(), target_kwant.space_id.clone())).await;
     let park_prompt = prompt.clone();
     let db = state.db.clone();
     let router = state.router.clone();
@@ -3779,6 +3786,16 @@ async fn run_kwant_turn_inner(
                             prompt, nav.url, nav.title, clickable.join(" | "), preview
                         )
                     };
+                    if let Some(note) = &nav.workspace_note {
+                        final_prompt = format!("{}\n\n[Sandbox Browser Note: {}]", final_prompt, note);
+                    }
+                }
+                Err(crate::sandbox::BrowserError::WorkspaceUnreachable(port)) => {
+                    page_failed = true;
+                    final_prompt = format!(
+                        "{}\n\n[Sandbox Browser State: Tried to open {} in the right-panel bot browser, but nothing answered on port {} in your workspace. Tell the user to start the server listening on all addresses (e.g. `next dev -H 0.0.0.0`, `vite --host`), then try again. Do not say the address looks wrong.]",
+                        prompt, target_url, port
+                    );
                 }
                 Err(crate::sandbox::BrowserError::Navigation(reason)) => {
                     page_failed = true;
@@ -4829,13 +4846,19 @@ async fn run_kwant_turn_inner(
             }
 
             let mut reply_text = output.text.clone();
-            let saved = match &opts.discussion {
+            // review-verdict-on-card: a review after the results turn speaks only for a send-back
+            let review_line = match &opts.after_results_review {
+                Some(review) if !opts.unsaved => Some(review.chat_line(state, &output.text).await),
+                _ => None,
+            };
+            let saved = match (&opts.discussion, review_line) {
                 _ if opts.unsaved => None,
-                None => Some((
+                (_, Some(line)) => line.map(|text| (text, with_notices(opts.label.clone().or(output.reasoning)))),
+                (None, None) => Some((
                     output.text.clone(),
                     with_notices(opts.label.clone().or(output.reasoning)),
                 )),
-                Some(question_label) => match discussion::parse_reply(&output.text) {
+                (Some(question_label), None) => match discussion::parse_reply(&output.text) {
                     discussion::Reply::Pass => None,
                     discussion::Reply::AskUser(q) => match question_label {
                         Some(label) => Some((q, with_notices(Some(label.clone())))),
@@ -5643,7 +5666,12 @@ async fn send_chat_routed(
         _ => typed_answer,
     };
     if let Some((asker, qid)) = &asked {
-        if super::questions::answer_by_message(&state, qid, &payload.prompt).await {
+        let (answered, note) = super::questions::answer_typed(&state, qid, &payload.prompt, from_person).await;
+        // prepush-yes: the bot that asked hears what the person's yes let go
+        if let Some(note) = note {
+            payload.prompt.push_str(&note);
+        }
+        if answered {
             return Ok(Json(json!({
                 "status": "answered",
                 "user_message_id": saved_user_msg.id,
@@ -7697,6 +7725,9 @@ fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, J
             "error": format!("The site could not be reached ({}). The browser is working; check the address.", reason)
         })));
     }
+    if matches!(error, crate::sandbox::BrowserError::WorkspaceUnreachable(_)) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": error.to_string()})));
+    }
     tracing::warn!("Sandbox browser request failed: {}", error);
     if crate::sandbox::outage(&error) == crate::sandbox::Outage::Busy {
         return browser_busy();
@@ -7811,6 +7842,9 @@ pub async fn navigate_sandbox(
     page["team_id"] = json!(super::browser_pages::page_team(&team_id));
     page["requested_url"] = json!(payload.url);
     page["status_code"] = json!(nav.status_code);
+    if let Some(note) = &nav.workspace_note {
+        page["note"] = json!(note);
+    }
     Ok(Json(page))
 }
 
@@ -8761,6 +8795,21 @@ pub async fn execute_tool(
             Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
             None => None,
         };
+        // override-back-on-bot-push-failed: a push that didn't go leaves the override for the retry
+        super::dev::prepush::give_back(state, &pass, sent.as_ref()).await;
+        // git-fetch-connection: a pinned fetch from GitHub goes with the bot's GitHub connection
+        // too, and the command that runs only prints how it went (and merges a pull)
+        let fetched = match (&pass.push, &sent) {
+            (None, None) => super::dev::connected_fetch::run(state, team_id.unwrap_or("default"), &command, &workspace).await,
+            _ => None,
+        };
+        if let Some(fetched) = fetched {
+            let mut args = args.clone();
+            args["command"] = serde_json::Value::String(fetched.bash_command());
+            let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+            out["command"] = serde_json::Value::String(command);
+            return Ok(out);
+        }
         let mut out = match sent {
             Some(sent) => serde_json::json!({
                 "command": command,

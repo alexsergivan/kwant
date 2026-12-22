@@ -18,7 +18,7 @@
 //! items are ignored.
 
 use super::credentials::{normalize_origin, private_dir, write_private, Credential, CredentialMeta, CredentialStore, StoreError};
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use base64::{
     engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD},
     Engine,
@@ -149,7 +149,7 @@ impl SymKey {
         signed.extend_from_slice(&data);
         hmac::verify(&self.mac(), &signed, &tag).map_err(|_| CryptoFail)?;
         let dec = cbc::Decryptor::<aes::Aes256>::new_from_slices(self.enc(), &iv).map_err(|_| CryptoFail)?;
-        dec.decrypt_padded_vec_mut::<Pkcs7>(&data).map(Zeroizing::new).map_err(|_| StoreError::Crypto)
+        dec.decrypt_padded_vec::<Pkcs7>(&data).map(Zeroizing::new).map_err(|_| StoreError::Crypto)
     }
 
     pub fn decrypt_string(&self, enc_string: &str) -> Result<Zeroizing<String>, StoreError> {
@@ -161,7 +161,7 @@ impl SymKey {
         let mut iv = [0u8; 16];
         rng.fill(&mut iv).map_err(|_| CryptoFail)?;
         let enc = cbc::Encryptor::<aes::Aes256>::new_from_slices(self.enc(), &iv).map_err(|_| CryptoFail)?;
-        let data = enc.encrypt_padded_vec_mut::<Pkcs7>(plain);
+        let data = enc.encrypt_padded_vec::<Pkcs7>(plain);
         let mut signed = iv.to_vec();
         signed.extend_from_slice(&data);
         let tag = hmac::sign(&self.mac(), &signed);
@@ -1161,6 +1161,27 @@ mod tests {
         let stretched = SymKey::stretch(&mk);
         assert_eq!(B64.encode(&stretched.0[..]), KAT_STRETCHED_B64);
         assert_eq!(stretched.decrypt_string(KAT_ENC_STRING).unwrap().as_str(), "DUMMY-KAT-plaintext");
+    }
+
+    // Back-compat vectors (R3, the RustCrypto bump): computed outside kwnt (Python `cryptography`
+    // for AES-256-CBC + HMAC-SHA256, Node's crypto.argon2Sync for Argon2id), so a change in the
+    // aes, cbc, sha2 or argon2 crates that would stop old vaults opening fails here.
+    const KAT_FIXED_KEY_ENC_STRING: &str = "2.EBESExQVFhcYGRobHB0eHw==|GxY0Di33/WJEfUhdcMqSVCKa91P8CIH/jDNfrv+LGWyVS75zZahnNjsHeeeSkbF4|l12SfPlrWDrJ/EhV2VvqBDfGvd93oeFEz8kO8Qld/Zs=";
+    const KAT_ARGON2ID_MASTER_KEY_B64: &str = "F2/zDEosgq5/wKFnho74xTP5NzwQKVLkk+43is2a2EY=";
+
+    #[test]
+    fn old_vault_data_still_opens() {
+        // Key bytes 0..64 (enc 0..32, mac 32..64), IV 16..32, three AES blocks of plaintext
+        let key: Vec<u8> = (0u8..64).collect();
+        let key = SymKey::from_slice(&key).unwrap();
+        assert_eq!(key.decrypt(KAT_FIXED_KEY_ENC_STRING).unwrap().as_slice(), b"DUMMY-vault-password that spans three blocks");
+        // What this build writes, that key opens again
+        let e = key.encrypt(b"DUMMY-vault-password that spans three blocks", &SystemRandom::new()).unwrap();
+        assert_eq!(key.decrypt(&e).unwrap().as_slice(), b"DUMMY-vault-password that spans three blocks");
+        // Argon2id, 16 MiB, 3 passes, 4 lanes, salt = SHA-256 of the salt string as given
+        let kdf = Kdf::Argon2id { iterations: 3, memory_mib: 16, parallelism: 4 };
+        let mk = master_key_salted("DUMMY-master-pw-1", "Dummy@kwnt.test", kdf).unwrap();
+        assert_eq!(B64.encode(&mk[..]), KAT_ARGON2ID_MASTER_KEY_B64);
     }
 
     #[test]

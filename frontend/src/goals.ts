@@ -762,11 +762,11 @@ export function plainQuote(v: string | null): string | null {
   return out.length ? out.join('\n') : null;
 }
 
-/** A bot's report quoted under its timeline line (investigate summary, failure excerpt). Untrusted text: show it as text only. */
+/** A bot's report quoted under its timeline line (investigate summary, fix_failed summary). A replanned line has no quote: its `previous` repeats the fix_failed quote above it. Untrusted text: show it as text only. */
 export function goalEventQuote(e: Pick<GoalEvent, 'kind' | 'detail'>): string | null {
   const d = e.detail ?? {};
   if (e.kind === 'investigated') return lookFailed(e) ? 'It stopped without a report.' : plainQuote(s(d.summary) ?? s(d.report));
-  if (e.kind === 'replanned' || e.kind === 'fix_failed') return plainQuote(s(d.excerpt) ?? s(d.reason));
+  if (e.kind === 'fix_failed') return plainQuote(s(d.summary));
   return null;
 }
 
@@ -1323,7 +1323,9 @@ export function stripSummary(goals: Goal[], now: number = Date.now()): string {
 
 const ORDER: Record<string, number> = { needs_you: 0, not_met: 1, fixing: 2, waiting: 3, draft: 4, unknown: 5, checking: 6, met: 7, paused: 8 };
 export function sortGoals(goals: Goal[]): Goal[] {
-  return [...goals].sort((a, b) => (ORDER[a.status] ?? 5) - (ORDER[b.status] ?? 5) || a.priority - b.priority || a.title.localeCompare(b.title));
+  // Own keys only: a status of `constructor` would read Object's own function and break the whole order.
+  const rank = (s: string) => (Object.prototype.hasOwnProperty.call(ORDER, s) ? ORDER[s] : 5);
+  return [...goals].sort((a, b) => rank(a.status) - rank(b.status) || a.priority - b.priority || a.title.localeCompare(b.title));
 }
 
 /** Plan v2 B.0 rule 5: cards show only for goals that want a look; the rest fold into the one-line summary. */
@@ -1428,7 +1430,18 @@ const SPEC_NAMES: Record<string, string> = {
   timeout_secs: 'Time limit (seconds)',
 };
 
-/** Every field of a check's spec, verbatim, for a draft the person approves: nothing summarised away. */
-export function specLines(spec: Record<string, unknown>): { name: string; value: string }[] {
-  return Object.entries(spec ?? {}).map(([k, v]) => ({ name: SPEC_NAMES[k] ?? humanize(k), value: typeof v === 'string' ? v : JSON.stringify(v) }));
+/** Every field of a check's spec, verbatim, for a draft the person approves: nothing summarised away.
+ *  `key` is the raw spec key (unique within one spec). Every `name` in one spec is distinct: a name that reads
+ *  "Other" or that an earlier field already uses gets its raw key added, e.g. "Value at (json_pointer)". */
+export function specLines(spec: Record<string, unknown>): { key: string; name: string; value: string }[] {
+  const used = new Set<string>();
+  return Object.entries(spec ?? {}).map(([k, v]) => {
+    // Own keys only: a bot can store any spec key, and `__proto__` would otherwise name the field with Object.prototype.
+    const base = (Object.prototype.hasOwnProperty.call(SPEC_NAMES, k) ? SPEC_NAMES[k] : humanize(k)) || 'Other';
+    const raw = k === '' ? 'no name' : k.trim() === '' ? JSON.stringify(k) : k;
+    let name = base === 'Other' || used.has(base) ? `${base} (${raw})` : base;
+    for (let n = 2; used.has(name); n++) name = `${base} (${raw}, ${n})`;
+    used.add(name);
+    return { key: k, name, value: typeof v === 'string' ? v : JSON.stringify(v) };
+  });
 }

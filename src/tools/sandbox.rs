@@ -32,13 +32,17 @@ pub async fn browser_navigate_with_controller(
     let ctrl = require_browser(controller, unavailable_reason)?;
     let nav = ctrl.navigate(url).await
         .map_err(|e| ToolError::Execution(format!("Browser navigation failed: {}", e)))?;
-    Ok(json!({
+    let mut result = json!({
         "status": "navigated",
         "url": nav.url,
         "title": nav.title,
         "status_code": nav.status_code,
         "message": format!("Navigated to {}", nav.url)
-    }))
+    });
+    if let Some(note) = &nav.workspace_note {
+        result["note"] = json!(note);
+    }
+    Ok(result)
 }
 
 pub const PLACEHOLDER_PNG: &str =

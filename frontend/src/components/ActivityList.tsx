@@ -248,6 +248,12 @@ const StepRow: React.FC<{
   const topDetail = detailIsResult || detailIsInput ? undefined : detail;
   const callInput = detailIsInput ? detail! : input && !same(input) ? input : '';
   const callResult = detailIsResult ? detail! : call?.result && !same(call.result) ? call.result : '';
+  // show-command-once (Mira's follow-up on #2233): when the drawn Input already holds the command, raw or JSON-escaped
+  // as formatArgs prints it, "Show command" would only offer it again, so it isn't drawn. A title's command cut at 80
+  // ("…") counts by what is left of it. A shell step with no recorded call keeps its button.
+  const cmdHead = cmd && cmd.endsWith('…') ? cmd.slice(0, -1) : cmd;
+  const inputHasCmd =
+    !!cmdHead && !!callInput && (callInput.includes(cmdHead) || callInput.includes(JSON.stringify(cmdHead).slice(1, -1)));
   const tone: 'bad' | 'plain' = step.status === 'failed' && !retried ? 'bad' : 'plain';
   const hasBody = !!detail || !!callInput || !!callResult;
   // 26d: a step that failed or wasn't approved in time says so in words, not only by its icon, even when a later
@@ -337,7 +343,7 @@ const StepRow: React.FC<{
       ) : (
         <div className="flex items-start gap-2">{head}</div>
       )}
-      {cmd && <ShowCommand cmd={cmd} id={`${listId}-${step.id}-cmd`} />}
+      {cmd && !inputHasCmd && <ShowCommand cmd={cmd} id={`${listId}-${step.id}-cmd`} />}
     </li>
   );
 };

@@ -49,7 +49,8 @@ const teams = [{ id: 't1', name: 'Bakery crew', icon: 'users', lead_kwant_id: 'k
 const channels = [
   { id: 'c1', name: 'general', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
   { id: 'c2', name: 'bake-off', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
-  { id: 'c3', name: 'team-bakery-crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
+  // Team "Bakery crew"'s own chat: the server names it `team-<team name>`.
+  { id: 'c3', name: 'team-Bakery crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
 ];
 const pages = m.searchPages({ missionBoard: true, devDesk: true, plugins: true });
 const HIT = { message_id: 'msg1', channel_id: 'c1', channel_name: 'general', kwant_id: null, author: 'Baker', snippet: 'the <mark>board</mark> meeting', created_at: '2026-11-30T08:00:00Z' };
@@ -115,7 +116,7 @@ test('searchPages: sidebar pages only when on, every Settings tab with where it 
 test('matchPlaces: name starts first, then a word, then inside; a team chat is not a channel twice', () => {
   const g = m.matchPlaces('bak', { kwants, teams, channels, pages });
   assert.deepEqual(g.bots.map((r) => r.key), ['team-t1', 'bot-k1'], 'team and bot that start with it, team first');
-  assert.deepEqual(g.channels.map((r) => r.key), ['channel-c2'], 'team-bakery-crew is found as the team');
+  assert.deepEqual(g.channels.map((r) => r.key), ['channel-c2'], 'the team chat team-Bakery crew is found as the team');
   assert.equal(m.matchPlaces('@bak', { kwants, teams }).bots[0].key, 'team-t1', '@ is how the sidebar writes a team');
   assert.equal(m.matchPlaces('backend', { kwants }).bots[0].key, 'bot-k3', 'a role matches too');
   assert.equal(m.matchPlaces('lead', { kwants }).bots[0].key, 'bot-k2');
@@ -128,6 +129,29 @@ test('matchPlaces: name starts first, then a word, then inside; a team chat is n
   assert.equal(m.matchRank('a.b', 'xa.b'), 3, 'the term is text, never a pattern');
   const many = Array.from({ length: 9 }, (_, i) => bot(`b${i}`, `Bot ${i}`));
   assert.equal(m.matchPlaces('bot', { kwants: many }).bots.length, m.PLACE_ROWS);
+});
+
+test('an unowned team- channel is a channel; a team chat is kept out, even in other case (search-unowned-team-channel)', () => {
+  // The server names a team's chat `team-<team name>` (db/mod.rs), so team "Bakery crew" chats in "team-Bakery crew".
+  const crew = [{ id: 't1', name: 'Bakery crew', icon: 'users', lead_kwant_id: 'k1', member_kwants: ['k1'] }];
+  const lunch = { id: 'c4', name: 'team-lunch', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  const chat = { id: 'c5', name: 'team-Bakery crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  const all = [...channels, lunch, chat];
+  // No team is called lunch, so the sidebar lists team-lunch under Channels, and search finds it there.
+  assert.deepEqual(m.matchPlaces('lunch', { kwants, teams: crew, channels: all, pages }).channels.map((r) => r.key), ['channel-c4']);
+  assert.deepEqual(m.matchPlaces('@lunch', { kwants, teams: crew, channels: all }).channels.map((r) => r.key), ['channel-c4'], 'as the sidebar writes it');
+  const g = m.matchPlaces('bakery', { kwants, teams: crew, channels: all, pages });
+  assert.deepEqual(g.bots.map((r) => r.key), ['team-t1'], 'the team chat comes up as the team');
+  assert.ok(!g.channels.some((r) => r.key === 'channel-c5'), 'and not again under Channels');
+  // A team renamed by an older version kept its chat under another case; it is still that team's chat.
+  const renamed = [{ id: 't2', name: 'bakery-crew', icon: 'users', lead_kwant_id: 'k1', member_kwants: ['k1'] }];
+  const old = { id: 'c6', name: 'team-Bakery-Crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  assert.deepEqual(m.matchPlaces('bakery', { kwants, teams: renamed, channels: [old] }).channels, [], 'case aside');
+  // A chat carrying its team's id is that team's chat whatever its name.
+  const byId = { id: 't2', name: 'team-ovens', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  assert.deepEqual(m.matchPlaces('ovens', { kwants, teams: renamed, channels: [byId] }).channels, [], 'id match');
+  // With no teams loaded no channel is a team chat, the same as the sidebar.
+  assert.deepEqual(m.matchPlaces('lunch', { kwants, channels: [lunch] }).channels.map((r) => r.key), ['channel-c4'], 'no teams');
 });
 
 test('F2: a whole name typed ranks above a longer name that starts with it, bot or team', () => {
@@ -234,6 +258,84 @@ test('the empty box lists recent chats; Enter opens the newest', async () => {
   assert.equal(opened[0].kind, 'bot');
   assert.equal(opened[0].kwant.id, 'k2');
   root.unmount();
+});
+
+// search-enter-skips-open-chat (Radar sweep 67 pick 4, #1812 QA N3): the chat on screen now is always the newest
+// recent chat, so Ctrl K then Enter re-opened it. The empty box leaves it out; Enter goes back to the previous chat.
+test('search-enter-skips-open-chat: the empty box leaves out the open chat; Enter opens the previous one', async () => {
+  routes = {};
+  const { root, opened } = await mount({ recent: [{ kind: 'bot', id: 'k2' }, { kind: 'channel', id: 'c1' }], openChat: { kind: 'bot', id: 'k2' } });
+  assert.deepEqual(groupNames(), ['Recent chats']);
+  const opts = [...document.querySelectorAll('[role="option"]')];
+  assert.equal(opts.length, 1);
+  assert.match(opts[0].textContent, /#general/);
+  await key('Enter');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].kind, 'channel');
+  assert.equal(opened[0].channel.id, 'c1');
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: with no open chat nothing is dropped', async () => {
+  routes = {};
+  const { root } = await mount({ recent: [{ kind: 'bot', id: 'k2' }, { kind: 'channel', id: 'c1' }], openChat: null });
+  const opts = [...document.querySelectorAll('[role="option"]')];
+  assert.deepEqual(opts.map((o) => (/Ada/.test(o.textContent) ? 'k2' : /#general/.test(o.textContent) ? 'c1' : '?')), ['k2', 'c1']);
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: the open chat as the only recent one leaves no Recent chats header', async () => {
+  routes = {};
+  const { root, opened } = await mount({ recent: [{ kind: 'team', id: 't1' }], openChat: { kind: 'team', id: 't1' } });
+  assert.deepEqual(groupNames(), []);
+  assert.equal(document.querySelectorAll('[data-search-group="recent"]').length, 0);
+  assert.equal(document.querySelectorAll('[role="option"]').length, 0);
+  assert.match(document.querySelector('#search-results').textContent, /Type a word to find a bot, team, channel or page/);
+  await key('Enter');
+  assert.equal(opened.length, 0);
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: a typed query still finds the open chat, ranked as before', async () => {
+  routes = { '/api/search': () => json([]), '/api/search/extra': () => json({ notes: [], files: [] }) };
+  const { root, opened } = await mount({ recent: [{ kind: 'bot', id: 'k2' }, { kind: 'channel', id: 'c1' }], openChat: { kind: 'bot', id: 'k2' } });
+  await type('ada');
+  assert.ok(!groupNames().includes('Recent chats'));
+  assert.equal(groupNames()[0], 'Bots & teams');
+  await key('Enter');
+  assert.equal(opened[0].kind, 'bot');
+  assert.equal(opened[0].kwant.id, 'k2');
+  root.unmount();
+});
+
+test('search-enter-skips-open-chat: recentRows leaves out only the open chat, matched by kind and id', () => {
+  const recent = [{ kind: 'bot', id: 'k2' }, { kind: 'team', id: 't1' }, { kind: 'channel', id: 'c1' }];
+  const ids = (rows) => rows.map((r) => r.kwant?.id ?? r.team?.id ?? r.channel?.id);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels }, { kind: 'team', id: 't1' })), ['k2', 'c1']);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels }, { kind: 'channel', id: 'k2' })), ['k2', 't1', 'c1']);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels }, null)), ['k2', 't1', 'c1']);
+  assert.deepEqual(ids(m.recentRows(recent, { kwants, teams, channels })), ['k2', 't1', 'c1']);
+});
+
+test('search-enter-skips-open-chat: shownChat names the chat on screen, and nothing while it is covered', () => {
+  assert.equal(typeof m.shownChat, 'function');
+  const chat = { page: 'chat', settingsOpen: false, threadOpen: false, phoneList: false, selectedId: 'k2', isChannel: false, teamId: null };
+  assert.deepEqual(m.shownChat(chat), { kind: 'bot', id: 'k2' });
+  assert.deepEqual(m.shownChat({ ...chat, selectedId: 'c1', isChannel: true }), { kind: 'channel', id: 'c1' });
+  // A team's own channel is listed as the team, as rememberChat keeps it.
+  assert.deepEqual(m.shownChat({ ...chat, selectedId: 'c3', isChannel: true, teamId: 't1' }), { kind: 'team', id: 't1' });
+  assert.equal(m.shownChat({ ...chat, page: 'board' }), null);
+  assert.equal(m.shownChat({ ...chat, settingsOpen: true }), null);
+  assert.equal(m.shownChat({ ...chat, threadOpen: true }), null);
+  assert.equal(m.shownChat({ ...chat, phoneList: true }), null);
+  assert.equal(m.shownChat({ ...chat, selectedId: '' }), null);
+});
+
+test('search-enter-skips-open-chat: App passes the chat on screen to search', async () => {
+  const fs = await import('node:fs');
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const modal = app.slice(app.indexOf('<SearchModal'), app.indexOf('/>', app.indexOf('onOpenNote=', app.indexOf('<SearchModal'))));
+  assert.match(modal, /openChat=\{shownChat\(\{ page, settingsOpen: !!spaceSettingsTab, threadOpen: !!openThreadId, /);
 });
 
 test('without onOpenPlace search stays as it was: no place groups, no recent list', async () => {

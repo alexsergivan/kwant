@@ -22,6 +22,8 @@
 //!   real CLI did on Dec 16 (limit-5-hour-wording).
 //! - A no-tools turn (`--tools ""`) first prints claude's init line with no tools; with `TOOLSON`
 //!   the line still lists Bash (a CLI that can't turn its own tools off: no-tools-unblocks).
+//!   So does an account whose home (`CLAUDE_CONFIG_DIR`) holds a `tools-on` file, for one
+//!   account of several only (team-draft-tries-next-account).
 //!   With `TOOLCALL` it then calls Bash anyway, even with its tools held down (L4), so no rung
 //!   of the no-tools ladder can run the turn ("couldn't run anywhere").
 //! - `CAPPED:<tag>` / `CAPALWAYS:<tag>`: end at the model-call cap; the continuation doesn't / does too.
@@ -125,9 +127,12 @@ if so and not os.path.exists(so_flag):
     open(so_flag, "w").close()
     time.sleep(int(so[-1][1]) / 1000.0)
 # A no-tools turn (--tools ""): say so first, like claude's init line, or kwnt stops the run.
-# TOOLSON: the init line still lists Bash, like a CLI that can't turn its own tools off
+# TOOLSON: the init line still lists Bash, like a CLI that can't turn its own tools off; so does
+# an account whose home holds a tools-on file (that account only)
 if "--tools" in args:
-    print(json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"] if "TOOLSON" in prompt else [],
+    home = os.environ.get("CLAUDE_CONFIG_DIR")
+    tools_on = "TOOLSON" in prompt or bool(home and os.path.exists(os.path.join(home, "tools-on")))
+    print(json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"] if tools_on else [],
         "mcp_servers": [], "skills": [], "slash_commands": []}))
     # TOOLCALL: it calls a tool anyway, held run (L4) or not, so kwnt stops every rung
     if "TOOLCALL" in prompt:

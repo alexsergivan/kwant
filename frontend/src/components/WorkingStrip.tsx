@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Square } from 'lucide-react';
+import { ArrowUp, Route, Square } from 'lucide-react';
 import type { LiveActivity } from '../activity';
 import { formatElapsed, liveTurnStart, stripSentence, waitingOn } from '../workingStrip';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
 import { WatchButton } from './WatchLive';
+import { StripPlan, stripPlanParts, validStripPlan } from './work/planLine';
 
 interface WorkingStripProps {
   active: boolean;
@@ -34,6 +35,14 @@ interface WorkingStripProps {
    * on it". On a phone, where the live bubble is hidden, the strip also carries "Open the task".
    */
   audit?: { line: string; short?: string; onOpenTask?: () => void } | null;
+  /**
+   * Work transparency slice 1 (Iris, design.md section 2 point 2): the running plan's place, from workModel's
+   * stepCounts. With it the strip shows while the bot works too, with a second line "Step 4 of 7 | Next: ..." and
+   * See plan. Without it the strip is as before (36d: only while the bot waits on the person).
+   */
+  plan?: StripPlan | null;
+  /** Opens the Work tab (the Work sheet on a phone): openWork(). See plan shows only with it. */
+  onSeePlan?: () => void;
 }
 
 /**
@@ -45,7 +54,7 @@ interface WorkingStripProps {
  * On desktop (0.8.0) it is the same kind of quiet line at desktop size. Both sit inside the composer
  * section (ChatView renders them there; on a phone too since 0.8.1 F4), lined up with the box below.
  */
-export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title, live, since, queued, awaitingAnswer, awaitingBrowser, awaitingTools, writing, onStop, onAnswer, onWatch, phone: forcePhone, audit }) => {
+export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title, live, since, queued, awaitingAnswer, awaitingBrowser, awaitingTools, writing, onStop, onAnswer, onWatch, phone: forcePhone, audit, plan, onSeePlan }) => {
   const mountedAt = useRef(Date.now());
   const [now, setNow] = useState(() => Date.now());
   const phoneLayout = usePhoneLayout();
@@ -68,6 +77,24 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
   const answer = on && onAnswer && (phone || on === 'question') ? on : null;
   // 36d (working-scene/design.md §3): the scene in the stream is the one working status, so the strip is only the
   // "needs you" line: it shows while the bot waits on the person and Answer ↑ would show. Never while it works.
+  if (validStripPlan(plan)) {
+    return (
+      <PlanStrip
+        name={name}
+        title={title}
+        sentence={sentence.text}
+        plan={plan}
+        elapsed={elapsed}
+        waiting={waiting}
+        waitingOn={on}
+        answer={answer}
+        phone={phone}
+        onAnswer={onAnswer}
+        onSeePlan={onSeePlan}
+        onStop={onStop}
+      />
+    );
+  }
   if (!answer) return null;
   if (phone) {
     return (
@@ -176,6 +203,144 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
           Stop
         </button>
       )}
+    </div>
+  );
+};
+
+/**
+ * Work transparency slice 1 (Iris, design.md section 3 "Strip", mockup 01): the strip while a plan runs. 56 px on
+ * desktop and phone, working-soft (warn-soft while it waits on you), avatar 28, line 1 the sentence, line 2 "Step 4 of 7
+ * | Next: ...", the clock, and See plan. Answer keeps its place in front of See plan while the bot waits on you. Plan
+ * text is the bot's words: React text only, no links.
+ */
+const PlanStrip: React.FC<{
+  name: string;
+  title: string;
+  sentence: string;
+  plan: StripPlan;
+  elapsed: string;
+  waiting: boolean;
+  waitingOn: 'question' | 'approval' | null;
+  answer: 'question' | 'approval' | null;
+  phone: boolean;
+  onAnswer?: (on: 'question' | 'approval') => void;
+  onSeePlan?: () => void;
+  onStop?: () => void;
+}> = ({ name, title, sentence, plan, elapsed, waiting, waitingOn, answer, phone, onAnswer, onSeePlan, onStop }) => {
+  const [where, next] = stripPlanParts(plan);
+  const amber = !!waitingOn;
+  // Name once (name-once/spec.md C, Oleks Dec 19): while the bot works, the working scene in the stream is on screen
+  // and already says who and what ("Getting started", "Working . 0:04"). So the strip says only where the plan is:
+  // "Step 4 of 7 | Next: ..." and See plan, with no name, no creature, no sentence and no clock. Queued and waiting
+  // turns have no scene, so there line 1 keeps its words ("TechLead is waiting for your answer").
+  const scene = !waiting;
+  // Mira's fix 4: on a phone the waiting strip keeps "TechLead is waiting for your answer" whole (it may wrap, never
+  // cut), so See plan goes (the header's Work button opens the same sheet) and Stop is its icon alone.
+  const seePlan = onSeePlan && !(phone && amber);
+  const iconBtn = 'kws-hit shrink-0 inline-flex h-11 w-11 items-center justify-center rounded-md';
+  const planLine = (
+    <>
+      <span className="tabular-nums">{where}</span>
+      {next && (
+        <>
+          <span aria-hidden="true" className="mx-1.5 text-muted">|</span>
+          <span className="sr-only">. </span>
+          {next}
+        </>
+      )}
+    </>
+  );
+  return (
+    <div
+      role="group"
+      aria-label={`${name}'s plan`}
+      className={`kws-strip kws-strip-plan mx-auto mb-2 flex w-full max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] pl-3 ${scene ? 'min-h-11 py-0.5' : 'min-h-14 py-1.5'} ${phone ? 'pr-1' : 'pr-2'} ring-1 ring-inset ${
+        amber ? 'bg-warn-soft ring-warn/35' : 'bg-working-soft ring-working/30'
+      }`}
+      data-working-strip=""
+      data-strip-plan=""
+      data-strip-scene={scene ? '' : undefined}
+      data-waiting-on={waitingOn ?? undefined}
+    >
+      {scene ? (
+        <p className="min-w-0 flex-1 truncate text-ui text-ink" role="status" aria-live="polite" data-strip-plan-line="">
+          {planLine}
+        </p>
+      ) : (
+        <>
+          <span className="shrink-0 inline-flex">
+            <ModernAvatar role={title} name={name} size={28} />
+          </span>
+          <div className="min-w-0 flex-1" role="status" aria-live="polite">
+            <p className={`text-ui font-semibold leading-5 text-ink ${phone && amber ? 'break-words' : 'truncate'}`} data-strip-sentence="">
+              {sentence}
+            </p>
+            <p className="truncate text-meta text-ink2" data-strip-plan-line="">
+              {planLine}
+            </p>
+          </div>
+        </>
+      )}
+      {!answer && !scene && (
+        <span className={`shrink-0 tabular-nums text-meta text-muted${phone ? ' hidden min-[400px]:inline' : ''}`} aria-hidden="true" data-working-elapsed="">
+          {elapsed}
+        </span>
+      )}
+      {answer && (
+        <button
+          type="button"
+          onClick={() => onAnswer?.(answer)}
+          data-strip-answer=""
+          className="kws-hit shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-semibold text-warn hover:bg-warn/10 active:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink"
+        >
+          Answer
+          <ArrowUp size={12} aria-hidden="true" />
+        </button>
+      )}
+      {seePlan &&
+        (phone ? (
+          // Icon alone on a phone, 44 x 44, labelled: its words would squeeze "Step 4 of 7" out at 390 px.
+          <button
+            type="button"
+            onClick={onSeePlan}
+            data-see-plan=""
+            aria-label={`See plan from ${name}`}
+            title="See plan"
+            className={`${iconBtn} text-ink hover:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--kw-focus)]`}
+          >
+            <Route size={16} aria-hidden="true" />
+          </button>
+        ) : (
+          <button type="button" onClick={onSeePlan} data-see-plan="" className="kw-button kw-button-quiet kw-button-edge kw-button-sm shrink-0 gap-1.5 text-meta font-semibold text-ink">
+            <Route size={14} aria-hidden="true" />
+            <span>See plan</span>
+          </button>
+        ))}
+      {onStop &&
+        (phone ? (
+          <button
+            type="button"
+            onClick={onStop}
+            data-strip-stop=""
+            aria-label={`Stop ${name}`}
+            title="Stop"
+            className={`${iconBtn} text-ink2 hover:bg-ink/[0.06] hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--kw-focus)]`}
+          >
+            <Square size={12} className="fill-current" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onStop}
+            data-strip-stop=""
+            aria-label={`Stop ${name}`}
+            title="Stop"
+            className="kws-hit shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-medium text-ink2 hover:bg-ink/[0.06] hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kw-focus)]"
+          >
+            <Square size={10} className="fill-current" aria-hidden="true" />
+            Stop
+          </button>
+        ))}
     </div>
   );
 };

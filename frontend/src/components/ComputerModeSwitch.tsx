@@ -7,11 +7,11 @@ import {
   ComputerMode,
   ComputerSettings,
   SwitchState,
+  chipLook,
   computerModes,
   dockerInstallCommand,
   fetchComputerSettings,
   initialSwitchState,
-  modeLabel,
   needsDocker,
   otherMode,
   saveComputerMode,
@@ -223,7 +223,7 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
                   {saving && <span className="sr-only">(switching)</span>}
                 </span>
                 <span id={`computer-mode-${id}-hint`} className="block mt-1 text-meta leading-snug">
-                  <span className={reason ? 'text-zinc-500' : 'text-zinc-500'}>{hint}</span>
+                  <span className="text-zinc-500">{hint}</span>
                   {note && (
                     <>
                       {' '}
@@ -254,12 +254,7 @@ export const ComputerModeChip: React.FC<{ api: ComputerModeApi }> = ({ api }) =>
   const reason = unavailableReason(settings, next);
   const Icon = ICONS[current];
   const short = computerModes(settings).find((m) => m.id === current)!.short;
-  const label = (m: ComputerMode) => modeLabel(m, settings);
-  const title = state.pending
-    ? `Switching to ${label(current)}…`
-    : reason
-      ? `Using ${label(current)}. ${label(next)} is unavailable: ${reason}`
-      : `Using ${label(current)}. Click to switch to ${label(next)}.`;
+  const { tone, title } = chipLook(settings, state, current);
   return (
     <button
       type="button"
@@ -269,9 +264,11 @@ export const ComputerModeChip: React.FC<{ api: ComputerModeApi }> = ({ api }) =>
       title={title}
       aria-label={title}
       className={`flex items-center gap-1 px-1.5 py-1 rounded-md border text-meta font-semibold transition-colors disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-        current === 'local'
-          ? 'border-warn/30 bg-warn/10 text-warn enabled:hover:bg-warn/20'
-          : 'border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20'
+        tone === 'unavailable'
+          ? 'border-zinc-800 bg-zinc-950/60 text-zinc-400 enabled:hover:bg-zinc-900'
+          : tone === 'local'
+            ? 'border-warn/30 bg-warn/10 text-warn enabled:hover:bg-warn/20'
+            : 'border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20'
       }`}
     >
       {state.pending ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Icon size={12} aria-hidden="true" />}

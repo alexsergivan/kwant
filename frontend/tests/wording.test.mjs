@@ -101,6 +101,8 @@ const RULED_CLOUD = /\bkwant AI\b|\bManaged by kwant Cloud\b|\bself-hosted kwant
 // Plugins & MCPs (Lumi's autonomy/plugins-page/design/design.md, Words): a sign-in an app ended names kwant as the side
 // that was signed out, and on Cloud a login is kept "on kwant Cloud", never "on this computer".
 const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
+// Work tab (Mira's work-transparency/design.md, Trust): a solid tick is kwant's own check, so kwant is the one who checked.
+const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -113,7 +115,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
@@ -132,6 +134,12 @@ export function findBareWording() {
 
 test('no visible text says a bare "kwant", "kwnt" or "agent"', () => {
   assert.deepEqual(findBareWording(), []);
+});
+
+test('Work tab: the only "kwant" in the path and the strip is the ruled "Checked by kwant"', () => {
+  assert.deepEqual(findBareWording().filter((h) => /components\/work\/|WorkingStrip\.tsx/.test(h)), []);
+  assert.ok('Checked by kwant'.replace(RULED_WORK, '') === '', 'RULED_WORK allows the solid-tick label');
+  assert.ok(BAD.test('kwant did it'.replace(RULED_WORK, '')), 'RULED_WORK allows nothing else');
 });
 
 test('the page title and Home Screen name say "kwant" (plain words, row 45)', () => {

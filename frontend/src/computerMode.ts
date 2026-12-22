@@ -209,6 +209,31 @@ export function switchReducer(state: SwitchState, action: SwitchAction): SwitchS
 /** The mode a control should show as selected. */
 export const shownMode = (s: SwitchState): ComputerMode | null => s.pending ?? s.settings?.mode ?? null;
 
+export interface ChipLook {
+  tone: 'local' | 'vm' | 'unavailable';
+  title: string;
+}
+
+/** The browser pane chip's colour and words. Neutral, not sky/warn, when the mode it shows can't
+ *  actually run (#1799 in a second place): the chip must never claim a dead mode is in use. */
+export function chipLook(settings: ComputerSettings, state: SwitchState, current: ComputerMode): ChipLook {
+  const next = otherMode(current);
+  const label = (m: ComputerMode) => modeLabel(m, settings);
+  if (state.pending) return { tone: current, title: `Switching to ${label(current)}…` };
+  const currentReason = unavailableReason(settings, current);
+  if (currentReason) {
+    return {
+      tone: 'unavailable',
+      title: needsDocker(currentReason) ? VM_NEEDS_DOCKER_LINE : `${label(current)} can't run here: ${currentReason} Click to use ${label(next)}.`,
+    };
+  }
+  const nextReason = unavailableReason(settings, next);
+  return {
+    tone: current,
+    title: nextReason ? `Using ${label(current)}. ${label(next)} is unavailable: ${nextReason}` : `Using ${label(current)}. Click to switch to ${label(next)}.`,
+  };
+}
+
 /** null when this server has no computer setting (older build) or it couldn't be read. */
 export async function fetchComputerSettings(): Promise<ComputerSettings | null> {
   const res = await fetch('/api/settings/computer', { cache: 'no-store' });

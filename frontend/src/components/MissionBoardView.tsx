@@ -469,8 +469,8 @@ export const InsightsStrip: React.FC<{
     <section aria-label="This week" data-insights>
       <dl className={`grid grid-cols-2 sm:grid-cols-3 ${items.length > 5 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
         {items.map((it, i) => (
-          <div key={it.label} title={it.hint} className={`${card} px-3 py-2 ${i === items.length - 1 && items.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''}`}>
-            <dt className="text-meta text-zinc-400 break-words line-clamp-2">{it.label}</dt>
+          <div key={it.label} title={it.hint} className={`${card} px-3 py-2 lg:grid lg:grid-cols-[minmax(0,1fr)] lg:grid-rows-[calc(var(--kw-lh-meta)*2)_auto_auto] lg:content-start ${i === items.length - 1 && items.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''}`}>
+            <dt className="text-meta text-zinc-400 break-words line-clamp-2 lg:self-end">{it.label}</dt>
             <dd className={`text-title font-semibold tabular-nums ${it.tone ? valueTone[it.tone] ?? 'text-zinc-100' : 'text-zinc-100'}`}>{it.value}</dd>
             {it.sub && <dd className="text-meta text-zinc-400 truncate">{it.sub}</dd>}
           </div>
@@ -1557,7 +1557,10 @@ export const FailureBox: React.FC<{
   const a = task.autofix ?? null;
   const recovery = recoveryText(task);
   if (!f && !a) return null;
-  const tone = f ? failureTone(f.class) : 'violet';
+  // A task that was retried and is working again, in review or verified shows its failure as history.
+  const live = task.state === 'failed' || task.state === 'blocked' || task.state === 'needs_you' || a?.status === 'scheduled' || a?.status === 'running';
+  const settled = task.state === 'verified' || task.state === 'review';
+  const tone = f ? (settled && !live ? 'zinc' : failureTone(f.class)) : 'violet';
   const fix = fixText ? fixTextShown(fixText, f?.summary, f ? failureClassLabel(f.class) : null) : null;
   // With a "To fix", a skipped retry gets one short line (or none), not the reason again.
   const folded = fix && a ? skippedWithFixText(a) : undefined;
@@ -1567,10 +1570,10 @@ export const FailureBox: React.FC<{
   const earlier = failures.slice(0, -1).reverse();
   const latest = failures[failures.length - 1];
   return (
-    <section aria-labelledby="fail-h" className="space-y-2" data-failure>
+    <section aria-labelledby="fail-h" className="space-y-2" data-failure={live ? 'now' : 'earlier'}>
       <h4 id="fail-h" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
         <Wrench size={13} className="text-zinc-400" aria-hidden="true" />
-        What went wrong
+        {live ? 'What went wrong' : 'Last failure'}
       </h4>
       <div className={`${card} px-3 py-2.5 space-y-2 text-meta`}>
         {f && (

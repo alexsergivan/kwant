@@ -167,7 +167,8 @@ pub fn waits_on_prepush_card(text: &str, branch: &str) -> bool {
     (lower.contains("pre-push") || lower.contains("prepush")) && names_branch(text, branch)
 }
 
-fn names_branch(text: &str, branch: &str) -> bool {
+/// Whether `text` names exactly `branch` (see [`waits_on_prepush_card`]).
+pub fn names_branch(text: &str, branch: &str) -> bool {
     let branch = branch.trim();
     if branch.is_empty() {
         return false;
@@ -199,6 +200,8 @@ pub const REASON_RESUMED: &str = "resumed";
 pub const REASON_PLACE_GONE: &str = "place_gone";
 pub const REASON_DISMISSED: &str = "dismissed";
 pub const REASON_CHANNEL_ARCHIVED: &str = "channel_archived";
+/// steps-honour-always-merge: the Framework change the item asked about closed.
+pub const REASON_CHANGE_CLOSED: &str = "change_closed";
 
 /// A waiting item's kind as the event and `GET /api/waiting` name it.
 fn kind_of(w: &WaitingItem) -> &'static str {

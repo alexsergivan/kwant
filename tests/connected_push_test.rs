@@ -442,6 +442,44 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     let grant = env.state.db.prepush_grant_of_card(&card.id).await.unwrap().expect("the override's grant");
     assert!(grant.used_at.is_none(), "the grant waits for the bot's push: {grant:?}");
 
+    // 5b. override-back-on-bot-push-failed (Rigel's N1 on #2333): the bot's own push on the
+    // person's override, which kwant sends for it, is turned down too (GitHub still has the other
+    // bot's commits). The override stays for the bot's retry: the card doesn't say it was pushed
+    let reads_before = ref_reads();
+    let (allowed, ran) = bash(&env, "t7b", push, &folder).await;
+    assert_eq!(allowed["behavior"], "allow", "the override lets the bot's push go: {allowed}");
+    let (code, stdout, _) = ran.unwrap();
+    assert_eq!((code, stdout.as_str()), (1, ""), "GitHub said no");
+    assert!(ref_reads() > reads_before, "kwant tried");
+    assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), ahead, "nothing went");
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::OVERRIDDEN, "the override is back for the retry");
+    // The same commit, pushed again, goes on the override once more
+    let pass = prepush::check_command(&env.state, &env.a, push, &folder).await.expect("the retry may go");
+    assert_eq!(pass.overrides, vec![card.id.clone()]);
+
+    // The approver of a claude turn uses the person's Override grant for that push too
+    // (BrokerApprover::granted; this test's FixedApprover doesn't): it comes back with the override.
+    // A push that went, or one kwant didn't send (the bot's own command ran), gives nothing back
+    let grant = pass.grant.clone().expect("the override's grant covers the retry");
+    let (went, refused) = (
+        connected_push::Sent { ok: true, text: "Pushed".into(), why: None },
+        connected_push::Sent { ok: false, text: "GitHub said no".into(), why: Some("rejected") },
+    );
+    assert_eq!(prepush::use_up(&env.state, &pass).await, None);
+    assert!(env.state.db.use_prepush_grant(&grant.id, &card.id).await.unwrap(), "as the approver does");
+    prepush::give_back(&env.state, &pass, Some(&went)).await;
+    prepush::give_back(&env.state, &pass, None).await;
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::PUSHED, "a push that went keeps it used");
+    assert!(env.state.db.prepush_grant_of_card(&card.id).await.unwrap().unwrap().used_at.is_some());
+    prepush::give_back(&env.state, &pass, Some(&refused)).await;
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::OVERRIDDEN);
+    assert!(env.state.db.prepush_grant_of_card(&card.id).await.unwrap().unwrap().used_at.is_none(), "the grant is back too");
+    // Still one push per override: a second push on it while the first is out is refused
+    assert_eq!(prepush::use_up(&env.state, &pass).await, None);
+    assert!(prepush::use_up(&env.state, &pass).await.is_some_and(|why| why.contains("another push used it")));
+    prepush::give_back(&env.state, &pass, Some(&refused)).await;
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::OVERRIDDEN);
+
     // 6. The bot pushes again from a worktree of the same repo (another folder), as StudioLead did.
     // Another commit there isn't covered by the person's override
     let wt = env.tmp.path().join("folders").join("conn-push");

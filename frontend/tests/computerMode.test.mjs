@@ -197,6 +197,38 @@ test('chip names the current mode and offers the other one', () => {
   assert.match(blocked, /VM \(browser and built-in shell isolated\) is unavailable: Docker is not installed/);
 });
 
+test('chipLook: honest tone and words for every state (#1799 in the chip)', () => {
+  const vm = m.chipLook(settings('vm'), ready(settings('vm')), 'vm');
+  assert.deepEqual(vm, { tone: 'vm', title: 'Using VM (browser and built-in shell isolated). Click to switch to Local computer.' });
+
+  const local = m.chipLook(settings('local'), ready(settings('local')), 'local');
+  assert.deepEqual(local, { tone: 'local', title: 'Using Local computer. Click to switch to VM (browser and built-in shell isolated).' });
+
+  const pendingState = m.switchReducer(ready(settings('local')), { type: 'start', mode: 'vm' });
+  const pending = m.chipLook(settings('local'), pendingState, 'vm');
+  assert.deepEqual(pending, { tone: 'vm', title: 'Switching to VM (browser and built-in shell isolated)…' });
+
+  const vmDown = settings('vm', true, false, { vm: LINUX_DOCKER_REASON });
+  const unavailable = m.chipLook(vmDown, ready(vmDown), 'vm');
+  assert.equal(unavailable.tone, 'unavailable');
+  assert.equal(unavailable.title, m.VM_NEEDS_DOCKER_LINE);
+
+  const otherDown = settings('vm', true, false, { vm: 'No browser service is set for this container.' });
+  const otherReason = m.chipLook(otherDown, ready(otherDown), 'vm');
+  assert.equal(otherReason.tone, 'unavailable');
+  assert.equal(otherReason.title, "VM (browser and built-in shell isolated) can't run here: No browser service is set for this container. Click to use Local computer.");
+});
+
+test('chip: the saved default mode that cannot run is drawn neutral, not sky, with the Docker line', () => {
+  const vmDown = settings('vm', true, false, { vm: LINUX_DOCKER_REASON });
+  const html = render(m.ComputerModeChip, ready(vmDown));
+  assert.match(html, /border-zinc-800 bg-zinc-950\/60 text-zinc-400/);
+  assert.doesNotMatch(html, /border-sky-500/, 'the chip must not look "in use" when the mode cannot run');
+  assert.doesNotMatch(html, /border-warn/);
+  assert.match(html, new RegExp(m.VM_NEEDS_DOCKER_LINE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(html, /disabled=""/, 'Local always runs, so the click to switch stays enabled');
+});
+
 test('local note text', () => {
   assert.match(m.renderToStaticMarkup(m.createElement(m.LocalBrowserNote)), /Your bots&#x27;? Chrome is open as a window on your computer\./);
 });

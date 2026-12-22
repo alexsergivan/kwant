@@ -160,6 +160,14 @@ import type { FloorResolveOpts } from '../dev/types';
 import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
+import { WorkTab } from './work/WorkTab';
+import { WorkButton, WorkSheet } from './work/WorkSheet';
+import { parsePlan, planCounts, workView } from './work/workModel';
+import { chatWorkInput } from './work/chatWork';
+import { onOpenWork, openWork } from './work/openWork';
+import { PlannedLine } from './work/PlannedLine';
+import { savedPlanCount } from './work/savedPlan';
+import type { StripPlan } from './work/planLine';
 import { StepsPath } from '../stepsPath';
 import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
@@ -633,7 +641,8 @@ export const renderFormattedText = (text: string): React.ReactNode => {
 };
 
 /**
- * 36c router-one-line: who answers, as one quiet line. "✦ Sent to Quant, the team lead · Why · Change".
+ * 36c router-one-line: who answers, as one quiet line. "✦ Sent to the team lead · Why · Who else" (name-once: the
+ * reply header below names the bot; with no role it reads "Sent to Quant").
  * The short why shows inline from md up and behind "Why" on phones; "Change" opens the candidates in place.
  * The router's own name and its offline note never show here: Details (routeWhyText) and Settings keep them.
  */
@@ -665,9 +674,16 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
         ) : (
           <>
             <span className="min-w-0">
+              {/* name-once (Oleks, Dec 19): the reply header right below names the bot, so with a role the line
+                  says only the role ("Sent to the team lead"); with no role it keeps the name. A typed title's leading capital article is lowercased mid-sentence
+                  ("Sent to the Team Lead", not "The Team Lead"; Mira's design check). A discussion keeps
+                  its lead's name: several bots are in play. */}
               {isDiscuss ? 'Team discussion led by ' : 'Sent to '}
-              <b className="font-semibold text-zinc-200">{routing.kwantName}</b>
-              {role && `, ${role}`}
+              {role && !isDiscuss ? (
+                <b className="font-semibold text-zinc-200" data-route-role="">{/^(the|a|an|your)\s/i.test(role) ? role.replace(/^(The|A|An|Your)\s/, (m) => m.toLowerCase()) : `the ${role}`}</b>
+              ) : (
+                <b className="font-semibold text-zinc-200">{routing.kwantName}</b>
+              )}
               {why && <span className="hidden md:inline"> · {why}</span>}
             </span>
             {why && (
@@ -966,12 +982,43 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [teamId],
   );
   const panelTabs = useMemo<PanelTab[]>(() => {
-    const tabs: PanelTab[] = ['browser', 'terminal', 'files'];
+    const tabs: PanelTab[] = ['work', 'browser', 'terminal', 'files'];
     if (sideTasks) tabs.push('sidetasks');
     if (panelTools) tabs.push('tools');
     return tabs;
   }, [!!sideTasks, !!panelTools]);
   const panelTab = shownTab(panelView.tab, panelTabs);
+  // work-transparency slice 1: the Work tab (desktop Panel) and the phone's Work sheet read the same view.
+  const workShown = paneNarrow ? false : vmOpen && panelTab === 'work';
+  const [workSheetOpen, setWorkSheetOpen] = useState(false);
+  const workBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => setWorkSheetOpen(false), [contextKey]);
+  useEffect(() => {
+    if (!paneNarrow) setWorkSheetOpen(false);
+  }, [paneNarrow]);
+  // The bot of a 1:1 chat: its earlier plan carries over to a turn that doesn't change it (s1-contract.md §4).
+  const workBotId = home?.kind === 'bot' ? home.bot?.id : undefined;
+  // Replies may name their bot by name rather than id, and a room's live turn only has the speaker's name (F2).
+  const workBotName = streamingSpeakerName || (home?.kind === 'bot' ? home.bot?.name : undefined);
+  const work = useMemo(
+    () => workView(chatWorkInput({ messages, live: liveActivity, streaming: isStreaming, liveBotId: workBotId, liveBotName: workBotName })),
+    // Only while it is on screen: a hidden tab costs nothing per streamed event.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [workShown || workSheetOpen ? messages : null, workShown || workSheetOpen ? liveActivity : null, isStreaming, workShown, workSheetOpen, workBotId, workBotName],
+  );
+  const openWorkHere = useCallback(() => {
+    if (paneNarrow) {
+      setWorkSheetOpen(true);
+      return;
+    }
+    setPanelView({ tab: 'work', logins: false });
+    if (!vmOpen) {
+      setPanelFocus((n) => n + 1);
+      toggleVm();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneNarrow, vmOpen, setPanelView]);
+  useEffect(() => onOpenWork(openWorkHere), [openWorkHere]);
   // Anything that asks for the page (a bot opening its browser, Solve, a card's Sign in) shows Browser
   const showBrowser = useCallback(() => setPanelViewState((v) => (v.tab === 'browser' ? v : { tab: 'browser', logins: false })), []);
   useEffect(() => {
@@ -1608,6 +1655,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
   // one-ask-one-reply F1: the group card takes over from the single scene with 2 or more working rows (D1).
   const grouped = showsGroup(working) && !discussionState?.inProgress;
+  // work-transparency slice 1 (Iris): the running plan's place for the strip's second line ("Step 4 of 7 | Next: ...").
+  // The live plan rides the turn's activity (data.plan, seeded from /api/turns on load); counts are the plan's own.
+  const stripPlan = useMemo<StripPlan | null>(() => {
+    if (!isStreaming) return null;
+    const plan = parsePlan(liveActivity?.plan);
+    if (!plan) return null;
+    const c = planCounts(plan);
+    return { step: c.n, total: c.m, next: c.next ?? undefined };
+  }, [isStreaming, liveActivity?.plan]);
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
   // #1278: when the live turn started, for the time on its name line. Taken once, when the row stops waiting in line,
   // so it never ticks or moves; a step that started well before that (the chat was reopened mid-turn) moves it back.
@@ -1697,7 +1753,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // new-look-monitor B2a (audit C12): desktop has no strip. The header's monitor pill and the bot's own status line
   // carry who is working; the question card in the stream and the approval pill carry "Answer", and the header's
   // Bot browser button carries "Watch". Phones (≤ 767 px) keep the strip exactly as before.
-  const workingStrip = askOnly || !phone || (grouped && !stripWaitsOn) ? null : (
+  // work-transparency slice 1 (design.md section 2 point 2): with a running plan the strip shows on desktop too, while
+  // the bot works and while it waits on you, with "Step N of M | Next: ..." and See plan (the Work tab or sheet).
+  // Mira's re-check of #2409: on desktop the strip is the plan strip only, for one bot; with several bots working the
+  // group card carries them and desktop keeps no strip (B2a). The strip never gets Stop: the composer's Stop is the one.
+  const workingStrip = askOnly || (!phone && (!stripPlan || grouped)) || (grouped && !stripWaitsOn) ? null : (
     <WorkingStrip
       active={isStreaming}
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
@@ -1714,6 +1774,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onWatch={onWatchBrowser && !vmOpen ? onWatchBrowser : undefined}
       phone={phone}
       audit={liveAudit}
+      plan={grouped ? null : stripPlan}
+      // See plan only when it would open something: not while the Work tab already shows beside the chat.
+      onSeePlan={workShown ? undefined : openWork}
     />
   );
   // Cards are last in the stream. While the person follows the chat, keep the bottom pinned when a
@@ -2856,6 +2919,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const filesOnly = files.length > 0 && isSharedFileMessage(msg.meta);
     const isThoughtOpen = openThoughts[msg.id] ?? moreDetail;
     const savedActivity = !isUser && msg.meta ? parseActivityMeta(msg.meta) : null;
+    // work-transparency slice 1: this reply's turn wrote a plan (meta.activity.plan, contract v1): "7 steps planned  See plan".
+    const plannedCount = msg.sender_role === 'kwant' && !msg.id.startsWith('temp-') ? savedPlanCount(msg.meta) : 0;
     const outcome = replyOutcome(savedActivity?.steps);
     const ranOn = isUser ? null : ranOnLabel(msg.meta);
     // reply-details-model-name: Details names the model like the chip and the bar (per-space store, no fetch).
@@ -3165,6 +3230,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {!isUser && msg.tool_calls && !savedActivity && <ToolCallsList raw={msg.tool_calls} />}
 
           {done && <DoneCheckLine done={done} />}
+
+          {plannedCount > 0 && <PlannedLine count={plannedCount} botName={displayName} onSeePlan={openWork} />}
 
           {asksOk && (
             <ApproveRow
@@ -3779,6 +3846,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           )}
 
+          {/* work-transparency slice 1: the phone's Work sheet (the desktop has the Panel's Work tab) */}
+          {paneNarrow && <WorkButton open={workSheetOpen} onClick={() => setWorkSheetOpen((o) => !o)} buttonRef={workBtn} />}
           {/* No header Stop while the working strip shows (always, when a reply runs): the composer's stop square is the one Stop. */}
           {/* Sandbox VM & Live Browser Toggle Button */}
           <button
@@ -4013,6 +4082,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ? discussionState.currentSpeaker
                         : streamingSpeakerName || title
                     }
+                    showName={false}
                     audit={liveAudit}
                     live={liveActivity}
                     since={liveSince}
@@ -4775,11 +4845,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 : { tab: panelTab === 'terminal' ? 'terminal' : 'browser', logins: panelTab === 'browser' && panelView.logins, onView: setPanelView }
             }
           />
+        {panelTab === 'work' && (
+          <WorkTab view={work} botName={liveSpeaker} botId={headBotId} onShowMessage={jumpToToolReply} onBackToChat={focusComposer} />
+        )}
         {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} />}
         {panelTab === 'sidetasks' && sideTasks && <PanelSideTasks {...sideTasks} />}
         {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
     ) : null}
+      {paneNarrow && (
+        <WorkSheet open={workSheetOpen} onClose={() => setWorkSheetOpen(false)} returnFocus={workBtn}>
+          <WorkTab
+            view={work}
+            botName={liveSpeaker}
+            botId={headBotId}
+            phone
+            onShowMessage={(id) => {
+              setWorkSheetOpen(false);
+              jumpToToolReply(id);
+            }}
+            onBackToChat={() => {
+              setWorkSheetOpen(false);
+              focusComposer();
+            }}
+          />
+        </WorkSheet>
+      )}
       {layerPhase && (
         <DropLayer
           phase={layerPhase}

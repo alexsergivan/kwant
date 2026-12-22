@@ -780,6 +780,7 @@ impl BrowserService {
         let state = lock.as_ref()?;
         let session = state.sessions.get(key)?;
         let ctrl = BrowserController::at_endpoint(&state.endpoint, Some(session.target.clone()), false);
+        ctrl.set_browser_elsewhere(true);
         ctrl.set_cookie_jar(Some(self.cookie_jar(page_team(key))));
         ctrl.wake_before_use();
         Some(ctrl)
@@ -908,6 +909,7 @@ impl BrowserService {
             Some(ctrl) => ctrl,
             None => {
                 let ctrl = BrowserController::at_endpoint(&state.endpoint, Some(session.target.clone()), false);
+                ctrl.set_browser_elsewhere(!local);
                 state.controllers.insert(id.to_string(), ctrl.clone());
                 ctrl
             }

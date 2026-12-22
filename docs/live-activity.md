@@ -116,6 +116,58 @@ ends. Masked:
 - Slack and AWS keys
 - whole words that look like provider keys: `sk-…`, `xai-…`, `ghp_…`/`gho_…`/`ghu_…`/`ghs_…`/`ghr_…`, `github_pat_…`, `glpat-…`, `AIza…`, `hf_…`, `npm_…`
 
+### The bot's plan: `plan` (work transparency slice 1)
+
+When the engine has its own plan tool and uses it, kwnt keeps the bot's to-do list and sends it
+next to the step: Claude's `TodoWrite`, Codex's `update_plan` and its `todo_list` item. Engines
+without a plan tool (grok, the API engines) send no `plan` at all. The full contract, with
+examples, is `s1-contract.md` / `s1-fixture.json` (work-transparency folder); in short:
+
+- live: `data.plan` on an `activity` event, **only on the event where the plan changed** (the plan
+  tool's own step). It is the whole plan; replace the turn's plan with it. A re-sent identical list
+  sends nothing.
+- after a reload: `meta.activity.plan`; mid-turn: `activity.plan` on `GET /api/turns`. Missing
+  means the bot's plan tool sent no list this turn.
+
+```json
+{ "v": 1, "source": "todowrite", "scope": { "kind": "thread", "id": "…" },
+  "updated_at": "2026-12-19T12:00:00.000Z", "total": 3, "done": 1, "current": "p2", "truncated": 0,
+  "items": [ { "id": "p1", "n": 1, "text": "Read the brief", "status": "completed", "updated_at": "…" },
+             { "id": "p2", "n": 2, "text": "Write the table", "active_text": "Writing the table",
+               "status": "in_progress", "updated_at": "…" } ] }
+```
+
+- `items` follow the bot's latest order, then the dropped ones. `status` is `pending`,
+  `in_progress`, `completed` or `dropped` (an item the bot took off its list; kept, never deleted).
+  `total` and `done` leave dropped items out; `current` is the first `in_progress` item's id, or
+  `null` (Codex's `todo_list` only says done or not).
+- ids (`p1`, `p2`, …) are stable for the same text (case and spacing aside) in this bot's thread,
+  or its chat when there is no thread, across turns: a re-sent or reordered list keeps its ids and
+  ticks. They are saved in the `bot_plan_items` table, which exports and space moves leave behind.
+- titles only: each text goes through the redaction above, home folders become `~`, it is put on
+  one line and cut at 160 characters with "…". At most 50 items; `truncated` counts the rest of an
+  over-long list. Only the turn's own plan tool counts, never a delegated turn's.
+- a client that doesn't know `plan` ignores it: older frontends read only `data.step` and
+  `meta.activity.steps` / `dropped`.
+- Codex: each changed `todo_list` arrives as its own "Updating the plan" step (`<item id>`, then
+  `<item id>#1`, …), like each Claude `TodoWrite`.
+- Claude Code 2.1 (print mode) has no `TodoWrite`; kwnt starts it with
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (not on a no-tools or customer turn), which gives it the task
+  tools instead: `TaskCreate {subject, description, activeForm?}`, `TaskUpdate {taskId, status?,
+  subject?, activeForm?}`, `TaskList {}` and `TaskGet {taskId}`. They need no approval, stay
+  allowed while a plan is locked, and fold into the same plan with `source` `task_tools`: one
+  task per call (a create adds it, an update ticks or renames it, `deleted` drops it), and only
+  `TaskList`, the whole list, drops what it leaves out. Each turn is a new Claude session whose
+  task list starts empty, so the turn's first task call drops what earlier turns left live (ids
+  stay; a task with the same title gets its old id back). A task past the 50-item cap counts once
+  in `truncated`. Claude's ids are read from its
+  `tool_use_result` (or the result text); the `description` is never read. Unused, the tools add
+  about 26 prompt tokens per model call (they are deferred: names only until the bot loads them).
+- A Claude helper's (sub-agent's) plan calls are not the bot's plan: their lines carry
+  `parent_tool_use_id`, and they go out with no input, so a helper's `TodoWrite` never replaces
+  the plan and its task calls never change it. A helper's task still lands in Claude's shared
+  task list, so it shows once the bot itself calls `TaskList`.
+
 ### Per-engine coverage
 
 | engine | thinking | tool steps | approvals |

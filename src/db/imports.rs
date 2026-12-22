@@ -172,7 +172,7 @@ fn fingerprint(name: &str, title: &str, persona: &str, soul: &str, avatar: &str,
         h.update((part.len() as u64).to_le_bytes());
         h.update(part.as_bytes());
     }
-    format!("{:x}", h.finalize())
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn kwant_fingerprint(k: &Kwant) -> String {

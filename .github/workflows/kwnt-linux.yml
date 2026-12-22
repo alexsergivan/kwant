@@ -331,7 +331,11 @@ jobs:
     name: laya (amd64, not pushed)
     # docker-compose.yml builds this on the first `docker compose up -d` (no CI job did, until now);
     # skipped unless this run's own diff touches it, so other kwnt-linux PRs don't pay for the build.
-    if: ${{ github.event_name != 'pull_request' || !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof')) }}
+    # Tags and plain pushes (mac-v* via mac.yml's workflow_call) skip this job outright: laya pulls
+    # download.pytorch.org, PyPI and an unauthenticated Hugging Face download, none of which release
+    # builds build or push, so an upstream hiccup there must never hold a release. workflow_dispatch
+    # always runs it, as a manual drift check.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof'))) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -342,16 +346,16 @@ jobs:
         id: changed
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            changed=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}")
-            echo "$changed"
-          else
-            changed="docker/laya.Dockerfile"
-          fi
-          if grep -qE '^(docker/laya\.Dockerfile|docker-compose\.yml)$' <<< "$changed"; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "run=1" >> "$GITHUB_OUTPUT"
           else
-            echo "run=0" >> "$GITHUB_OUTPUT"
+            changed=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}")
+            echo "$changed"
+            if grep -qE '^(docker/laya\.Dockerfile|docker-compose\.yml)$' <<< "$changed"; then
+              echo "run=1" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=0" >> "$GITHUB_OUTPUT"
+            fi
           fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.changed.outputs.run == '1'
