@@ -1,0 +1,22 @@
+{
+  "source": "Google Calendar API error shape (developers.google.com/calendar/api/guides/errors, 403 insufficientPermissions) as Composio wraps an execute error; Composio's toolkit page lists no scope for its managed Google Calendar auth config",
+  "recorded": "2026-12-21 without a Composio dev key: NOT a live recording. Whether managed Calendar can write is still unverified (onboarding spec §12 Q4)",
+  "verdict": "unverified",
+  "default": "ics_fallback: on this answer to GOOGLECALENDAR_CREATE_EVENT the send goes failed, the source's config.can_write = false, and the card offers the .ics (§5.7.9, G1m)",
+  "slug": "GOOGLECALENDAR_CREATE_EVENT",
+  "answer": {
+    "data": {},
+    "successful": false,
+    "error": "Request had insufficient authentication scopes.",
+    "log_id": "log_scope_1",
+    "status_code": 403,
+    "upstream": {
+      "error": {
+        "code": 403,
+        "message": "Request had insufficient authentication scopes.",
+        "errors": [{"message": "Insufficient Permission", "domain": "global", "reason": "insufficientPermissions"}],
+        "status": "PERMISSION_DENIED"
+      }
+    }
+  }
+}

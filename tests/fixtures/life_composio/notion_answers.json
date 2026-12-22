@@ -1,0 +1,149 @@
+{
+ "source": "Answer shapes from Notion's public API reference (search, retrieve a page, retrieve block children, page markdown) and the public schemas of Composio's NOTION_SEARCH_NOTION_PAGE and NOTION_GET_PAGE_MARKDOWN; written 2026-12-22 without a dev key or a Notion account",
+ "note": "Synthetic content; no personal data. {DAY} is replaced by the test with a day two weeks ahead",
+ "search": {
+  "object": "list",
+  "results": [
+   {
+    "object": "page",
+    "id": "1f0a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    "archived": false,
+    "in_trash": false,
+    "properties": {
+     "Name": {
+      "id": "title",
+      "type": "title",
+      "title": [
+       {
+        "type": "text",
+        "plain_text": "Trips",
+        "text": {
+         "content": "Trips"
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "object": "page",
+    "id": "2e1b3c4d-5e6f-4a70-9b8c-0d1e2f3a4b5c",
+    "archived": false,
+    "in_trash": false,
+    "properties": {
+     "Name": {
+      "id": "title",
+      "type": "title",
+      "title": [
+       {
+        "type": "text",
+        "plain_text": "Salary talks",
+        "text": {
+         "content": "Salary talks"
+        }
+       }
+      ]
+     }
+    }
+   },
+   {
+    "object": "database",
+    "id": "3d2c4d5e-6f70-4b81-8c9d-1e2f3a4b5c6d",
+    "archived": false,
+    "in_trash": false,
+    "properties": {
+     "Name": {
+      "id": "title",
+      "type": "title",
+      "title": [
+       {
+        "type": "text",
+        "plain_text": "A database",
+        "text": {
+         "content": "A database"
+        }
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "has_more": false,
+  "next_cursor": null
+ },
+ "markdown": {
+  "object": "page_markdown",
+  "id": "1f0a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+  "markdown": "# Trips\n\nFlight TP 1234 from Lisbon to Berlin, departs on {DAY} at 09:30.\n\nBooking reference QX7PLM\n",
+  "truncated": false,
+  "unknown_block_ids": []
+ },
+ "page": {
+  "object": "page",
+  "id": "1f0a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+  "archived": false,
+  "in_trash": false,
+  "properties": {
+   "Name": {
+    "id": "title",
+    "type": "title",
+    "title": [
+     {
+      "type": "text",
+      "plain_text": "Trips",
+      "text": {
+       "content": "Trips"
+      }
+     }
+    ]
+   }
+  }
+ },
+ "children": {
+  "object": "list",
+  "results": [
+   {
+    "object": "block",
+    "type": "paragraph",
+    "has_children": false,
+    "paragraph": {
+     "rich_text": [
+      {
+       "type": "text",
+       "plain_text": "Flight TP 1234 from Lisbon to Berlin, "
+      },
+      {
+       "type": "text",
+       "plain_text": "departs on {DAY} at 09:30."
+      }
+     ]
+    }
+   },
+   {
+    "object": "block",
+    "type": "child_page",
+    "id": "2e1b3c4d-5e6f-4a70-9b8c-0d1e2f3a4b5c",
+    "has_children": true,
+    "child_page": {
+     "title": "Salary talks"
+    }
+   },
+   {
+    "object": "block",
+    "type": "to_do",
+    "has_children": false,
+    "to_do": {
+     "rich_text": [
+      {
+       "type": "text",
+       "plain_text": "Booking reference QX7PLM"
+      }
+     ],
+     "checked": false
+    }
+   }
+  ],
+  "has_more": false,
+  "next_cursor": null
+ }
+}
