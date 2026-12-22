@@ -64,9 +64,13 @@ async fn hosted() -> Env {
 }
 
 async fn with_key(key: Option<String>) -> Env {
+    with_key_and_account(key, Some("https://kwant.si/account")).await
+}
+
+async fn with_key_and_account(key: Option<String>, account: Option<&str>) -> Env {
     setup_with(|state| {
         state.config.cloud_handoff_pubkey = key;
-        state.config.cloud_url = Some("https://kwant.si/account".into());
+        state.config.cloud_url = account.map(String::from);
         state.api_token = Arc::new(ApiToken::for_tests(TOKEN, Require::Auto, state.config.port).with_public_base(&format!("https://{HOST}")));
     })
     .await
@@ -103,13 +107,33 @@ fn sessions(env: &Env) -> usize {
     env.state.api_token.signin.sessions().len()
 }
 
+const USED: (&str, &str) =
+    ("This link doesn’t work any more", "It works once, for one minute. Go back to your account and press “Open my kwant” again.");
+const OFF: (&str, &str) =
+    ("You can’t open this kwant from your account", "That’s turned off in this kwant’s settings. You can still sign in here another way.");
+const TROUBLE: (&str, &str) = ("That didn’t work", "Something went wrong on our side. Go back to your account and try again in a minute.");
+const TO_ACCOUNT: &str = "<a href=\"https://kwant.si/account\">Go to your account</a>";
+/// Not the account: with this way in turned off, that would only lead back here.
+const ANOTHER_WAY: &str = "<a href=\"/\">Sign in another way</a>";
+
+fn assert_says(what: &str, page: &Page, (heading, line): (&str, &str), button: &str) {
+    assert!(page.text.contains(&format!("<title>{heading} · kwant</title>")), "{what}: {}", page.text);
+    let main = format!("<main><h1>{heading}</h1><p>{line}</p>{button}</main>");
+    assert!(page.text.contains(&main), "{what}: {}", page.text);
+}
+
 /// A plain page that says what to do, with no session and no trace of the ticket.
 fn assert_refused(what: &str, page: &Page, status: StatusCode) {
     assert_eq!(page.status, status, "{what}: {}", page.text);
     assert!(page.headers.get("set-cookie").is_none(), "{what}");
     assert!(page.header("content-type").starts_with("text/html"), "{what}");
     assert_eq!((page.header("cache-control"), page.header("referrer-policy")), ("no-store", "no-referrer"), "{what}");
-    assert!(page.text.contains("<a href=\"https://kwant.si/account\">Open your kwant from your account again</a>"), "{what}: {}", page.text);
+    let (words, button) = match status {
+        StatusCode::FORBIDDEN => (OFF, ANOTHER_WAY),
+        StatusCode::INTERNAL_SERVER_ERROR => (TROUBLE, TO_ACCOUNT),
+        _ => (USED, TO_ACCOUNT),
+    };
+    assert_says(what, page, words, button);
     assert!(page.text.contains("history.replaceState(null,'','/api/auth/cloud')"), "{what}: the ticket leaves the address bar");
     assert!(!page.text.contains("kh1."), "{what}");
 }
@@ -306,11 +330,22 @@ async fn turned_off_it_is_a_403_and_uses_nothing_up() {
     let t = ticket("switch");
     let page = open(&env.app, &t).await;
     assert_refused("off", &page, StatusCode::FORBIDDEN);
-    assert!(page.text.contains("turned off in this kwant's settings"), "{}", page.text);
     assert_eq!(sessions(&env), 0);
 
     call(&env.app, "POST", "/api/settings", Some(json!({ "allow_account_signin": true }))).await;
     assert_eq!(open(&env.app, &t).await.status, StatusCode::SEE_OTHER);
+}
+
+/// Without `KWNT_CLOUD_URL`, or with one that isn't a web address, there is nothing to link to.
+#[tokio::test]
+async fn without_an_account_address_the_page_names_kwant_si() {
+    for account in [None, Some("javascript:alert(1)")] {
+        let env = with_key_and_account(Some(public(&pair(7))), account).await;
+        let line = "It works once, for one minute. Go back to your kwant.si account and press “Open my kwant” again.";
+        assert_says("a wrong ticket", &open(&env.app, "hello").await, (USED.0, line), "");
+        env.state.db.set_setting("allow_account_signin", "off").await.unwrap();
+        assert_says("off", &open(&env.app, &ticket("no-link")).await, OFF, ANOTHER_WAY);
+    }
 }
 
 #[tokio::test]

@@ -92,7 +92,7 @@ pub async fn open(
     };
     match allowed(&state).await {
         Ok(true) => {}
-        Ok(false) => tracing::debug!("{OFF}"),
+        Ok(false) => tracing::debug!("{}", OFF.line),
         Err(e) => return trouble(&state, &e),
     }
     // A bot never signs in this way. A HEAD (a link preview) would use the ticket up for the person
@@ -115,9 +115,29 @@ pub async fn open(
     with_session_cookie(home, &secret, &headers)
 }
 
-const REFUSED: &str = "This sign-in works once, for one minute, and it can't be used any more.";
-const OFF: &str = "Signing in from your kwant.si account is turned off in this kwant's settings. Turn it on from a device that is signed in.";
-const TROUBLE: &str = "Something went wrong here, so you aren't signed in.";
+/// What a page says when nobody is signed in. Its button leads to the account, or to `button`.
+struct Words {
+    heading: &'static str,
+    line: &'static str,
+    button: Option<(&'static str, &'static str)>,
+}
+
+const REFUSED: Words = Words {
+    heading: "This link doesn’t work any more",
+    line: "It works once, for one minute. Go back to your account and press “Open my kwant” again.",
+    button: None,
+};
+/// Never back to the account: that only leads here again.
+const OFF: Words = Words {
+    heading: "You can’t open this kwant from your account",
+    line: "That’s turned off in this kwant’s settings. You can still sign in here another way.",
+    button: Some(("/", "Sign in another way")),
+};
+const TROUBLE: Words = Words {
+    heading: "That didn’t work",
+    line: "Something went wrong on our side. Go back to your account and try again in a minute.",
+    button: None,
+};
 
 fn trouble(state: &AppState, e: &DbError) -> Response {
     tracing::warn!("signing in from a kwant.si account failed: {e}");
@@ -127,17 +147,28 @@ fn trouble(state: &AppState, e: &DbError) -> Response {
 /// Takes the ticket out of the address bar and the history.
 const FORGET: &str = "history.replaceState(null,'','/api/auth/cloud')";
 
-fn page(state: &AppState, status: StatusCode, what: &str) -> Response {
-    let again = "Open your kwant from your account again";
+const STYLE: &str = ":root{color-scheme:dark}\
+body{margin:0;background:#0d0a1f;color:#ddd5ff;font:1rem/1.6 system-ui,sans-serif}\
+main{max-width:32.5rem;margin:0 auto;padding:3.5rem 1rem}\
+h1{margin:0;color:#f4f1ff;font-size:1.875rem;line-height:1.15;text-wrap:balance}\
+p{margin:.875rem 0 0;font-size:1.1875rem}\
+a{display:inline-flex;align-items:center;min-height:3rem;margin-top:1.5rem;padding:0 1.25rem;border:1px solid #8a72ec;color:#f4f1ff;font-weight:600;text-decoration:none}\
+a:hover{background:#1a133e;border-color:#b8a9fb}\
+a:focus-visible{outline:2px solid #ffd23f;outline-offset:3px}";
+
+fn page(state: &AppState, status: StatusCode, words: Words) -> Response {
+    let Words { heading, line, button } = words;
     let account = state.config.cloud_url.as_deref().and_then(|u| url::Url::parse(u).ok()).filter(|u| matches!(u.scheme(), "http" | "https"));
-    let again = match account {
-        Some(url) => format!("<a href=\"{}\">{again}</a>", url.as_str().replace('&', "&amp;").replace('"', "&quot;")),
-        None => again.to_string(),
+    let account = account.map(|url| (url.as_str().replace('&', "&amp;").replace('"', "&quot;"), "Go to your account"));
+    let (line, button) = match button.map(|(to, label)| (to.to_string(), label)).or(account) {
+        Some((to, label)) => (line.to_string(), format!("<a href=\"{to}\">{label}</a>")),
+        // No address to link to, so say whose account
+        None => (line.replace("your account", "your kwant.si account"), String::new()),
     };
     let body = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>kwant</title>\
-         <script>{FORGET}</script><style>:root{{color-scheme:light dark}}body{{font:1rem/1.5 system-ui;max-width:24rem;margin:20vh auto;padding:0 1rem}}</style>\
-         <main><h1>You aren't signed in</h1><p>{what}</p><p>{again}.</p></main></html>"
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{heading} · kwant</title>\
+         <script>{FORGET}</script><style>{STYLE}</style>\
+         <main><h1>{heading}</h1><p>{line}</p>{button}</main></html>"
     );
     let csp = format!(
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
