@@ -50,6 +50,8 @@ import { usePhoneLayout } from '../../usePhoneLayout';
 import { useAfterRender } from '../../focusAfterRender';
 import { KIND_DONE, KIND_HELPER, KIND_TONE, KIND_WORD, LifeError, acceptedCounts, afterYesText, asksArrival, cancelPage, lifeApi, lineBits, lineText, shownLines, shownQuotes, walkUrl, type LineBit } from '../../life/prepCard';
 import type { NotNowUntil, PrepCard as Card, PrepLine, PrepReceipt } from '../../life/prepTypes';
+import { sendIdOf, showsSend, type SendView } from '../../life/sendCard';
+import { SendBlock } from './SendBlock';
 import { NotNowMenu, QuoteBlock, StepsSheet, WhySheet, reduceMotion } from './PrepSheets';
 
 type Icon = LucideIcon;
@@ -136,6 +138,13 @@ export interface PrepCardProps {
   onStale?: (card: Card, currentVersion: number | null) => void;
   /** Undo window, ms (tests shorten it). */
   undoMs?: number;
+  /** G1o part 2: opens the edit form on the draft to send. No Edit button without it. */
+  onEdit?: (send: SendView) => void;
+  /** Opens the Google sign-in when a send needs it again. No Reconnect button without it. */
+  onReconnect?: () => void;
+  /** How long a new draft ignores Send, and how often a send is looked at, ms (tests shorten them). */
+  sendArmMs?: number;
+  sendPollMs?: number;
 }
 
 const Tile: React.FC<{ card: Card; icon?: Icon; tone?: string }> = ({ card, icon, tone }) => {
@@ -370,7 +379,7 @@ const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: stri
 /** Looks good and Not now are held for the Undo time, folded, before anything is sent (there is no un-accept or un-snooze route). */
 type Hold = { kind: 'accept'; out: string[]; at: number } | { kind: 'not_now'; until: NotNowUntil; at: number };
 
-export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, undoMs = UNDO_MS }) => {
+export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, undoMs = UNDO_MS, onEdit, onReconnect, sendArmMs, sendPollMs }) => {
   const phone = usePhoneLayout();
   const [card, setCard] = useState<Card>(given);
   const [busy, setBusy] = useState(false);
@@ -629,9 +638,11 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     return folded(never ? BellOff : MoonStar, 'accent', card.title, card.sub ?? '', null, card.state);
   }
 
-  if (card.state === 'accepted' && !L1B.has(card.kind)) return folded(Check, 'ok', card.title, acceptedCounts(card.after_yes), null, 'accepted');
+  // G1o: a card with a draft to send stays open through accepted and doing, so Undo and how it ended stay in view.
+  const sendId = showsSend(card) ? sendIdOf(card) : null;
+  if (card.state === 'accepted' && !L1B.has(card.kind) && !sendId) return folded(Check, 'ok', card.title, acceptedCounts(card.after_yes), null, 'accepted');
 
-  const header = (opts: { pill?: React.ReactNode; sub?: React.ReactNode; chip?: boolean; tile?: React.ReactNode; title?: string }) => (
+  const header = (opts: { pill?: React.ReactNode; sub?: React.ReactNode; chip?: boolean; tile?: React.ReactNode; title?: string; oneLine?: boolean }) => (
     <div className="flex items-start gap-3">
       {opts.tile ?? <Tile card={card} />}
       <div className="min-w-0 flex-1">
@@ -639,8 +650,10 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
           {opts.title ?? card.title}
         </h3>
         {opts.sub}
-        {opts.pill && <div className="mt-1">{opts.pill}</div>}
-        {opts.chip !== false && card.why?.source && <SourceChip card={card} onOpen={() => setSheet('why')} />}
+        <div className={opts.oneLine ? 'flex flex-wrap items-center gap-x-2' : 'contents'}>
+          {opts.pill && <div className="mt-1">{opts.pill}</div>}
+          {opts.chip !== false && card.why?.source && <SourceChip card={card} onOpen={() => setSheet('why')} />}
+        </div>
       </div>
     </div>
   );
@@ -654,15 +667,80 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     </article>
   );
 
-  // Buttons: phone 2 columns, the first spanning both; desktop one row.
-  const actions = (first: React.ReactNode, rest: React.ReactNode[]) => (
-    <div className={phone ? `mt-4 grid gap-2 ${rest.length ? 'grid-cols-2' : ''}` : 'mt-4 flex flex-wrap items-center gap-2'}>
+  // Buttons: phone 2 columns, the first spanning both; desktop one row. `wide`: a long first button gets its own row.
+  const actions = (first: React.ReactNode, rest: React.ReactNode[], wide = false) => (
+    <div className={phone ? `mt-4 grid gap-2 ${rest.length && !(wide && rest.length === 1) ? 'grid-cols-2' : ''}` : 'mt-4 flex flex-wrap items-center gap-2'}>
       <div className={phone && rest.length > 1 ? 'col-span-2' : phone && rest.length === 1 ? '' : ''}>{first}</div>
       {rest.map((r, i) => (
         <div key={i}>{r}</div>
       ))}
     </div>
   );
+
+  const seeSteps = (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      className="kw-focus relative rounded-sm font-medium text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden"
+      onClick={() => setSheet('steps')}
+    >
+      See every step
+    </button>
+  );
+  const changed = card.changed ? (
+    <p className="mt-3 flex items-center gap-2 rounded-[var(--kw-r-md)] bg-sunken px-3 py-2 text-meta text-ink2">
+      <Sparkles size={14} aria-hidden="true" className="shrink-0 text-accent-ink" />
+      <span className="min-w-0 flex-1">{card.changed.text}</span>
+      {card.changed.receipt_id && (
+        <button type="button" className="kw-button kw-button-quiet kw-button-sm" disabled={busy} onClick={() => run(() => lifeApi.undo(card.changed!.receipt_id!))}>
+          Undo
+        </button>
+      )}
+    </p>
+  ) : null;
+
+  if (sendId) {
+    const others = lines.filter((l) => l.send_id !== sendId);
+    const also = acceptedCounts(card.after_yes);
+    return article(
+      'send',
+      <SendBlock
+        card={card}
+        sendId={sendId}
+        head={(pill) => header({ pill, oneLine: true })}
+        lines={
+          <>
+            {changed}
+            {others.length > 0 && (
+              <ul className="mt-3 flex flex-col">
+                {others.map((l) => (
+                  <LineRow key={l.step} line={l} />
+                ))}
+              </ul>
+            )}
+          </>
+        }
+        alsoYes={
+          card.state === 'ready' && also ? (
+            <p className="mt-3 text-meta text-muted" data-send-also>
+              Send also sets up {also}. {seeSteps}
+            </p>
+          ) : null
+        }
+        notNow={card.state === 'ready' ? <NotNowMenu card={card} disabled={busy} onPick={notNow} /> : null}
+        actions={actions}
+        keepFocus={keepFocus}
+        onCard={(next) => {
+          setCard(next);
+          onChange?.(next);
+        }}
+        onEdit={onEdit}
+        onReconnect={onReconnect}
+        armMs={sendArmMs}
+        pollMs={sendPollMs}
+      />,
+    );
+  }
 
   if (card.state === 'accepted' && L1B.has(card.kind) && card.kind !== 'parked')
     return article(
@@ -1020,27 +1098,9 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   const afterYes = (
     <p className="mt-3 text-meta text-muted">
       After your yes: {ay.what}. {ay.safe}{' '}
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        className="kw-focus relative rounded-sm font-medium text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden"
-        onClick={() => setSheet('steps')}
-      >
-        See every step
-      </button>
+      {seeSteps}
     </p>
   );
-  const changed = card.changed ? (
-    <p className="mt-3 flex items-center gap-2 rounded-[var(--kw-r-md)] bg-sunken px-3 py-2 text-meta text-ink2">
-      <Sparkles size={14} aria-hidden="true" className="shrink-0 text-accent-ink" />
-      <span className="min-w-0 flex-1">{card.changed.text}</span>
-      {card.changed.receipt_id && (
-        <button type="button" className="kw-button kw-button-quiet kw-button-sm" disabled={busy} onClick={() => run(() => lifeApi.undo(card.changed!.receipt_id!))}>
-          Undo
-        </button>
-      )}
-    </p>
-  ) : null;
 
   if (mode === 'change') {
     const toggle = (step: string) =>

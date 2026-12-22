@@ -249,6 +249,8 @@ const idOk = (id: string) => {
 };
 
 export const lifeApi = {
+  /** The card as the server has it now. */
+  read: (id: string) => call('GET', `/api/life/moments/${idOk(id)}`),
   accept: (id: string, version: number, leftOut: string[], opts?: CallOptions) =>
     call('POST', `/api/life/moments/${idOk(id)}/accept`, { version, left_out: leftOut }, opts),
   change: (id: string, text: string) => call('POST', `/api/life/moments/${idOk(id)}/change`, { text }),
