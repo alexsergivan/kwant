@@ -380,6 +380,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
     let segs: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     match segs.as_slice() {
         ["", "api", "sandbox", _, "passwords", ..] => true,
+        // kwant Cloud E1: the whole kwant as one file, with every saved password and key. The handler
+        // asks for the person's sign-in on this computer too
+        ["", "api", "export", "everything"] => true,
         // Folders isolated bots used (#446 item 6): forgetting one lets host CLIs load its files
         // again, so only the person reads or changes the list
         ["", "api", "isolated-folders", ..] => true,
@@ -635,6 +638,16 @@ pub(super) fn require_person_token(state: &AppState, headers: &HeaderMap, peer: 
         return Err(person_token_required());
     }
     Ok(())
+}
+
+/// For what always takes the person's own sign-in (the whole kwant as a file, with every key): a
+/// session or the API token, on this computer too and whatever `KWNT_REQUIRE_TOKEN` says.
+#[allow(clippy::result_large_err)]
+pub(super) fn require_signed_in(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if presented_token_ok(&state.api_token, headers) {
+        return Ok(());
+    }
+    Err(person_token_required())
 }
 
 fn person_token_required() -> Response {
@@ -1098,6 +1111,9 @@ mod tests {
     fn person_only_routes() {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
+        assert!(person_only(&post, "/api/export/everything"));
+        assert!(person_only(&post, "/api/export/everything/"));
+        assert!(!person_only(&get, "/api/export"), "one space's bots, without keys");
         assert!(person_only(&get, "/api/tool-notes"));
         assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));

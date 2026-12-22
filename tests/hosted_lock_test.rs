@@ -325,6 +325,8 @@ async fn the_server_itself_is_the_services_to_change() {
         ("PUT", "/api/settings/computer", json!({ "mode": "local" })),
         ("POST", "/api/setup/install", json!({ "item": "nothing" })),
         ("DELETE", "/api/setup/dictation", Value::Null),
+        // The account page gives that file instead
+        ("POST", "/api/export/everything", json!({ "no_passphrase": true })),
     ] {
         assert_locked(&format!("{method} {uri}"), &call(&e, method, uri, body).await, SERVER_SENTENCE);
     }

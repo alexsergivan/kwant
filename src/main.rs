@@ -117,8 +117,9 @@ pub enum Commands {
     },
 
     /// Write everything kwant keeps (the database, chats, bots' files, settings) into one tar file.
-    /// Works while kwant runs. The file is not encrypted and holds your saved passwords and keys
-    /// with the key that opens them, so keep it private. Needs room for one more copy of the database
+    /// Works while kwant runs. The file holds your saved passwords and keys with the key that opens
+    /// them. Without --lock or --passphrase-file it is not encrypted, so keep it private. Needs room
+    /// for one more copy of the database
     Snapshot {
         /// The file to write (readable only by you), or - for stdout
         #[arg(long)]
@@ -126,14 +127,24 @@ pub enum Commands {
         /// The file's format
         #[arg(long, default_value = "tar", value_parser = ["tar"])]
         format: String,
+        /// Lock the file with a passphrase, asked for in the terminal. The age tool opens it too
+        #[arg(long)]
+        lock: bool,
+        /// Lock the file with the passphrase in this file (one line), or - for stdin
+        #[arg(long, value_name = "FILE")]
+        passphrase_file: Option<PathBuf>,
     },
 
     /// Put a file from `kwnt snapshot` back into an empty or missing data folder (--data-dir or
     /// KWNT_DATA_DIR). Never writes over anything. Start the copy with KWNT_SCHEDULER=off to look
     /// at it while the original still runs
     Restore {
-        /// The file `kwnt snapshot` wrote
+        /// The file `kwnt snapshot` or Export everything wrote. For a locked one kwnt asks for the
+        /// passphrase
         file: PathBuf,
+        /// Read the passphrase from this file (one line), or - for stdin, instead of asking
+        #[arg(long, value_name = "FILE")]
+        passphrase_file: Option<PathBuf>,
     },
 
     /// Business packs: ready-made teams as folders (pack.json, skills/*.md, README.md)
@@ -336,18 +347,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         }
-        Some(Commands::Snapshot { out, format: _ }) => match kwnt::snapshot::snapshot(&config.data_dir, &out).await {
-            Ok(objects) => {
-                eprintln!("SNAPSHOT integrity=ok objects={objects}");
-                // Nothing may be logged after that line
-                std::process::exit(0);
+        Some(Commands::Snapshot { out, format: _, lock, passphrase_file }) => {
+            let passphrase = (lock || passphrase_file.is_some()).then(|| kwnt::snapshot::ask_new(passphrase_file.as_deref()));
+            let done = match passphrase.transpose() {
+                Ok(p) => kwnt::snapshot::snapshot(&config.data_dir, &out, p).await,
+                Err(e) => Err(e),
+            };
+            match done {
+                Ok(objects) => {
+                    eprintln!("SNAPSHOT integrity=ok objects={objects}");
+                    // Nothing may be logged after that line
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("kwnt snapshot: {}", e.replace('\n', " "));
+                    std::process::exit(1);
+                }
             }
-            Err(e) => {
-                eprintln!("kwnt snapshot: {}", e.replace('\n', " "));
-                std::process::exit(1);
-            }
-        },
-        Some(Commands::Restore { file }) => match kwnt::snapshot::restore(&config.data_dir, &file).await {
+        }
+        Some(Commands::Restore { file, passphrase_file }) => match kwnt::snapshot::restore(&config.data_dir, &file, || {
+            kwnt::snapshot::ask_to_open(passphrase_file.as_deref())
+        })
+        .await
+        {
             Ok(r) => {
                 let dir = config.data_dir.display();
                 println!("Restored kwant {}'s data from {} into {dir} ({} files).", r.kwant_version, r.created_at, r.files);
