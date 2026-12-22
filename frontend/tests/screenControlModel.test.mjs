@@ -89,15 +89,16 @@ test('the live region speaks when the count or the state changes, never on the f
 
 test('the tools row: its line, its link and its switch in every case', () => {
   const tool = (over, on, free = false) => s.toolsRowView(over && s.parseScreen(answer(over)), on, free);
-  const normal = { sub: 'Sees your open apps. Clicks and types after you allow.', warn: false, link: false, disabled: false };
+  const normal = { sub: 'Sees everything on your screen. Clicks and types after you allow.', warn: false, link: false, disabled: false };
   assert.deepEqual(tool({}, false), normal);
   assert.deepEqual(tool({}, true), normal);
   assert.deepEqual(tool({ permissions: none }, false), normal, 'not ready matters only to a bot that has it on');
   assert.deepEqual(tool({ enabled: false }, true), { sub: 'Off for every bot in Settings › General › Computer.', warn: false, link: true, disabled: true });
   assert.deepEqual(tool({ permissions: none }, true), { sub: 'Needs 2 macOS permissions in Settings › General › Computer.', warn: true, link: true, disabled: false });
   assert.equal(tool({ permissions: { accessibility: 'denied' } }, true).sub, 'Needs 1 macOS permission in Settings › General › Computer.');
-  assert.equal(tool({ helper: { state: 'failed', error: 'disk' } }, true).sub, 'Needs the screen helper in Settings › General › Computer.');
-  assert.equal(tool({}, true, true).sub, 'Looks without asking (approvals off). Clicks and typing still ask you.');
+  assert.equal(tool({ helper: { state: 'failed', error: 'disk' } }, true).sub, 'Needs the screen helper. Get it in Settings › General › Computer.');
+  assert.equal(tool({ helper: { state: 'none' } }, true).sub, 'Needs the screen helper. Get it in Settings › General › Computer.');
+  assert.equal(tool({}, true, true).sub, 'Sees everything on your screen without asking (approvals off). Clicks and typing still ask you.');
   for (const reason of ['vm', 'not_mac']) assert.equal(tool({ available: false, reason }, true), null);
   assert.equal(tool(null, true), null);
 });
