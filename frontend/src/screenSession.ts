@@ -1,6 +1,6 @@
 // screen-control-s4b: which bot uses this Mac's screen now, from the server's `screen_session` and
-// `screen_session_ended` events, and the person's Stop. Pure state and one call, apart from the strip that draws them.
-// The server has no route that reads a running session, so after a page load a strip shows from the next event on.
+// `screen_session_ended` events and its list of running sessions, and the person's Stop. Pure state and two calls, apart from the strip that
+// draws them. The list (GET /api/screen, #2689) is read when the page loads or reconnects; between reads the events tell.
 
 /** One turn's use of the screen, as the server last told it. */
 export interface ScreenSession {
@@ -25,8 +25,16 @@ export interface ScreenUse {
   stopped: Readonly<Record<string, ScreenStopped>>;
   /** Turns that are over, so a late event can't bring their strip back. */
   over: ReadonlyArray<string>;
+  /** While the server's list is on its way: what was heard since it was asked for, which is newer than the list. */
+  reading: Heard | null;
 }
-export const NO_SCREEN_USE: ScreenUse = { sessions: [], stopped: {}, over: [] };
+interface Heard {
+  /** Turns that used the screen or ended, also ones this page didn't hold. */
+  turns: ReadonlyArray<string>;
+  /** Bots whose every session ended (Stop, a switch turned off). */
+  bots: ReadonlyArray<string>;
+}
+export const NO_SCREEN_USE: ScreenUse = { sessions: [], stopped: {}, over: [], reading: null };
 const OVER_KEPT = 50;
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
@@ -43,6 +51,10 @@ const endSessions = (u: ScreenUse, ends: (s: ScreenSession) => boolean): ScreenU
   if (gone.length === 0) return u;
   return { ...u, sessions: u.sessions.filter((s) => !ends(s)), over: [...u.over, ...gone.map((s) => s.turnId)].slice(-OVER_KEPT) };
 };
+
+const heardTurn = (u: ScreenUse, turnId: string | null): ScreenUse =>
+  u.reading && turnId ? { ...u, reading: { ...u.reading, turns: [...u.reading.turns, turnId] } } : u;
+const heardBot = (u: ScreenUse, botId: string): ScreenUse => (u.reading ? { ...u, reading: { ...u.reading, bots: [...u.reading.bots, botId] } } : u);
 
 function stop(u: ScreenUse, botId: string, wasUsing: boolean, cleared: string[]): ScreenUse {
   const next = endSessions(u, (s) => s.botId === botId);
@@ -65,18 +77,18 @@ export function applyScreenEvent(u: ScreenUse, type: unknown, data: unknown): Sc
     if (!botId || !turnId || u.over.includes(turnId)) return u;
     const actions = typeof d.actions === 'number' && Number.isInteger(d.actions) && d.actions >= 0 ? d.actions : 0;
     const s: ScreenSession = { botId, turnId, apps: names(d.apps), actions, waiting: d.waiting === true };
-    return { ...u, sessions: [...u.sessions.filter((x) => x.turnId !== turnId), s], stopped: withoutNote(u, botId) };
+    return { ...heardTurn(u, turnId), sessions: [...u.sessions.filter((x) => x.turnId !== turnId), s], stopped: withoutNote(u, botId) };
   }
   if (type === 'screen_session_ended' || type === 'ScreenSessionEnded') {
     const botId = text(d.agent_id);
     if (!botId) return u;
     const turnId = text(d.turn_id);
-    if (d.reason === 'finished') return endSessions(u, (s) => s.botId === botId && (!turnId || s.turnId === turnId));
-    return stop(u, botId, false, names(d.cleared_grants));
+    if (d.reason === 'finished') return endSessions(turnId ? heardTurn(u, turnId) : heardBot(u, botId), (s) => s.botId === botId && (!turnId || s.turnId === turnId));
+    return stop(heardBot(u, botId), botId, false, names(d.cleared_grants));
   }
   if (type === 'turn_ended' || type === 'TurnEnded') {
     const turnId = text(d.turn_id);
-    return turnId ? endSessions(u, (s) => s.turnId === turnId) : u;
+    return turnId ? endSessions(heardTurn(u, turnId), (s) => s.turnId === turnId) : u;
   }
   if (type === 'turn_started' || type === 'TurnStarted') {
     const botId = text(d.kwant_id);
@@ -88,8 +100,37 @@ export function applyScreenEvent(u: ScreenUse, type: unknown, data: unknown): Sc
 /** After the server's list of turns was read: `before` are the turns this page held, `now` the ones that still run. */
 export const turnsRead = (u: ScreenUse, before: Readonly<Record<string, unknown>>, now: Readonly<Record<string, unknown>>): ScreenUse =>
   endSessions(u, (s) => s.turnId in before && !(s.turnId in now));
-/** After the connection dropped, a session whose turn this page doesn't follow may have ended unheard. */
-export const connectionBack = (u: ScreenUse, turns: Readonly<Record<string, unknown>>): ScreenUse => endSessions(u, (s) => !(s.turnId in turns));
+/** After the connection dropped, a session whose turn this page doesn't follow may have ended unheard. Not in `over`: the list may still have it. */
+export const connectionBack = (u: ScreenUse, turns: Readonly<Record<string, unknown>>): ScreenUse => {
+  const sessions = u.sessions.filter((s) => s.turnId in turns);
+  return sessions.length === u.sessions.length ? u : { ...u, sessions };
+};
+
+/** The running sessions as the server lists them; null when it doesn't say (an older server, an error): not known, not "none". */
+export async function fetchSessions(): Promise<unknown[] | null> {
+  try {
+    const res = await fetch('/api/screen', { cache: 'no-store' });
+    const list = res.ok ? obj(await res.json()).sessions : null;
+    return Array.isArray(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
+/** The list was asked for: from now on, what is heard is newer than it. */
+export const sessionsAsked = (u: ScreenUse): ScreenUse => ({ ...u, reading: { turns: [], bots: [] } });
+/** The list is here. It says what runs, except for a turn or a bot heard of since it was asked for. */
+export function sessionsRead(u: ScreenUse, list: unknown[] | null): ScreenUse {
+  const heard = u.reading;
+  const done: ScreenUse = { ...u, reading: null };
+  if (!heard || !list) return done;
+  const newer = u.sessions.filter((s) => heard.turns.includes(s.turnId));
+  const older = list.filter((entry) => {
+    const d = obj(entry);
+    return !heard.turns.includes(String(d.turn_id)) && !heard.bots.includes(String(d.agent_id));
+  });
+  const listed = older.reduce<ScreenUse>((v, entry) => applyScreenEvent(v, 'screen_session', entry), { ...done, sessions: [] });
+  return { ...listed, sessions: [...listed.sessions, ...newer] };
+}
 
 export type StopAnswer = { ok: true; stopped: boolean; cleared: string[] } | { ok: false };
 /** How long Stop waits for its answer before the person may press again. */
@@ -117,8 +158,9 @@ export async function stopScreen(botId: string): Promise<StopAnswer> {
 /** Stop's answer, in case its event never came: the strip goes, and the note stays or comes. */
 export function applyStopAnswer(u: ScreenUse, botId: string, a: StopAnswer): ScreenUse {
   if (!a.ok) return u;
-  if (!a.stopped && a.cleared.length === 0) return endSessions(u, (s) => s.botId === botId);
-  return stop(u, botId, a.stopped, a.cleared);
+  const v = heardBot(u, botId);
+  if (!a.stopped && a.cleared.length === 0) return endSessions(v, (s) => s.botId === botId);
+  return stop(v, botId, a.stopped, a.cleared);
 }
 
 const NAMES_SHOWN = 3;

@@ -32,7 +32,7 @@ import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalModeApi, approvalsOff } from './approvalMode';
 import { ScreenStrip } from './components/ScreenStrip';
-import { NO_SCREEN_USE, applyScreenEvent, applyStopAnswer, connectionBack, stopScreen, turnsRead } from './screenSession';
+import { NO_SCREEN_USE, applyScreenEvent, applyStopAnswer, connectionBack, fetchSessions, sessionsAsked, sessionsRead, stopScreen, turnsRead } from './screenSession';
 import { closeTip, recordAllow, tipDue } from './approvalsTip';
 import { ApprovalsTip, TIP_DONE } from './components/ApprovalsTip';
 import { QuestionCard } from './components/QuestionCard';
@@ -658,6 +658,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab(tab);
     // new-look 4b: Settings › Routines closes Settings and opens the Routines page (the sidebar row's view).
     if (tab === 'routines') showPageRef.current('routines');
+    setSettingsFocusRow(null);
   };
   const closeSpaceSettings = () => {
     setSpaceSettingsTab(null);
@@ -830,6 +831,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [pendingWatchReport, setPendingWatchReport] = useState(false);
   const [ideaToast, setIdeaToast] = useState<{ id: string; state: IdeaDropToastState } | null>(null);
   const [jarAnnouncement, setJarAnnouncement] = useState('');
+  // One focus per opening: cleared once the row has it, and when the person goes to another page of Settings.
   const [settingsFocusRow, setSettingsFocusRow] = useState<string | null>(null);
   const closeIdeaToast = useCallback(() => setIdeaToast(null), []);
   // Open jar from the toast: land in the jar's own "Drop an idea…" field. The view may still be loading,
@@ -1356,6 +1358,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   /** screen-control-s4b: the bots using this Mac's screen, and the note after a Stop. */
   const [screenUse, setScreenUse] = useState(NO_SCREEN_USE);
+  const screenReadRef = useRef(0);
+  /** On every connect: the sessions that run now, so Stop is there without waiting for the next event. */
+  const readScreenSessions = async () => {
+    const mine = ++screenReadRef.current;
+    setScreenUse(sessionsAsked);
+    const list = await fetchSessions();
+    // A newer connect asked again: its answer counts
+    if (mine === screenReadRef.current) setScreenUse((u) => sessionsRead(u, list));
+  };
   /** Running turns after a (re)connect; chats whose reply ended meanwhile stop spinning. */
   const hydrateFromServer = async () => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
@@ -1398,13 +1409,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
    */
   const rereadTurns = async (fresh = false) => {
     const seen = turnEventsRef.current;
+    // Before asking: a turn that starts while the answer is on its way isn't in it, and still runs
+    const before = turnsRef.current;
     const { turns: list } = await threadsApi.turns();
     if (fresh && turnEventsRef.current !== seen) return;
     const map = hydrateTurns(list);
     seedTurnUsage(list);
     setDeciding(hydrateDeciding(list));
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
-    const before = turnsRef.current;
     turnsRef.current = map;
     setTurns(map);
     setScreenUse((u) => turnsRead(u, before, map));
@@ -1869,6 +1881,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (!isChannelRef.current && selectedIdRef.current) loadThreads(selectedIdRef.current);
         refreshOpenDelegations();
       }
+      void readScreenSessions();
       dropped = false;
     };
 
@@ -6672,9 +6685,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onManageTeam={(t) => setEditingTeam(t)}
           onOpenTools={() => setIsMcpOpen(true)}
           scope={settingsScope}
-          onScope={setSettingsScope}
+          onScope={(scope) => {
+            setSettingsFocusRow(null);
+            setSettingsScope(scope);
+          }}
           appPage={appSettingsPage}
-          onAppPage={setAppSettingsPage}
+          onAppPage={(page) => {
+            setSettingsFocusRow(null);
+            setAppSettingsPage(page);
+          }}
           onOpenArchived={onOpenArchived}
           onOpenPlugins={() => openConnections()}
           pluginCounts={pluginCounts}
@@ -6694,6 +6713,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 tokensUsed={tokensUsed}
                 onOpenApiKeys={() => openSpaceSettings('apps', 'accounts')}
                 focusRow={settingsFocusRow}
+                onRowFocused={() => setSettingsFocusRow(null)}
                 onOpenBotBudget={raiseBudget}
                 page={page}
                 onOpenExport={() => openSpaceSettings('import')}

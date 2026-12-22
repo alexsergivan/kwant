@@ -35,11 +35,27 @@ const bot = (id, name) => ({ id, name, title: 'Helper', persona_prompt: '', avat
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 let answer;
 let posts;
+/** GET /api/screen, as src/server/screen.rs answers since #2689; null: a server without that. */
+let screen;
+let reads;
+let turns;
+const OLD_SERVER = {
+  available: true, reason: null, os: null, enabled: true, bots_on: ['k1'],
+  helper: { state: 'ready', got_mb: 12, total_mb: 12, error: null },
+  permissions: { accessibility: 'granted', screen_recording: 'granted' },
+};
+const lists = (...sessions) => () => json({ ...OLD_SERVER, sessions });
+/** An answer that waits until the test lets it go. */
+const held = (make) => {
+  let go;
+  const wait = new Promise((r) => (go = r));
+  return { get: () => wait.then(make), go: async () => { go(); await settle(); } };
+};
 const routes = {
   '/api/kwants': () => [bot('k1', 'Mia'), bot('k2', 'Lin')],
   '/api/channels': () => [{ id: 'ch1', name: 'general', kwant_ids: ['k1', 'k2'], created_at: '' }],
   '/api/teams': () => [],
-  '/api/turns': () => ({ turns: [] }),
+  '/api/turns': () => ({ turns }),
   '/api/away': () => ({ unseen: { total: 0 }, items: [], groups: {} }),
   '/api/engines': () => [{ id: 'claude', kind: 'cli', enabled: true, status: 'ready', ready: true }],
   '/api/automation-discovery': () => ({ setting: 'off', daily_cap: 3, blocked_by: [], last_scan_at: null, suggestions: [], stats: {} }),
@@ -49,6 +65,10 @@ g.fetch = g.window.fetch = async (url, init) => {
   if (u.pathname === '/api/screen/stop') {
     posts.push([init?.method, JSON.parse(init.body)]);
     return answer();
+  }
+  if (u.pathname === '/api/screen') {
+    reads += 1;
+    return screen();
   }
   return json(u.pathname in routes ? routes[u.pathname]() : init?.method === 'PUT' ? {} : []);
 };
@@ -77,6 +97,9 @@ const open = async (botId = 'k1') => {
 };
 beforeEach(() => {
   posts = [];
+  reads = 0;
+  turns = [];
+  screen = () => json(OLD_SERVER);
   answer = () => json({ ok: true, stopped: true, cleared_grants: [] });
 });
 afterEach(() => {
@@ -90,6 +113,24 @@ const send = async (type, data) => {
   assert.ok(live.length > 0, 'the app listens to the server');
   for (const x of live) x.onmessage({ data: JSON.stringify({ type, data }) });
   await settle();
+};
+/** The stream opens, for the first time or again. */
+const connect = async () => {
+  for (const x of sources.filter((y) => !y.closed && y.onmessage)) x.onopen({});
+  await settle();
+};
+/** The connection drops, and the app has asked for a new one (after about a second; here at once). */
+const drop = async () => {
+  const real = g.setTimeout;
+  g.setTimeout = (f, ms, ...rest) => real(f, ms >= 500 && ms < 3000 ? 0 : ms, ...rest);
+  try {
+    const was = sources.length;
+    for (const x of sources.filter((y) => !y.closed && y.onmessage)) x.onerror({});
+    await settle();
+    assert.ok(sources.length > was, 'the app reconnects');
+  } finally {
+    g.setTimeout = real;
+  }
 };
 const session = (over = {}) => ({ agent_id: 'k1', turn_id: 't1', apps: ['TextEdit'], actions: 1, waiting: false, ...over });
 const ended = (over = {}) => ({ agent_id: 'k1', turn_id: 't1', reason: 'finished', cleared_grants: [], ...over });
@@ -209,6 +250,160 @@ test('after a dropped connection, a session whose run ended unheard is gone', ()
   assert.equal(s.turnsRead(one, {}, {}).sessions.length, 1, 'a turn this page never followed is not known to be over');
 });
 
+// ---- after a page load or a reconnect: GET /api/screen lists what runs (#2689)
+
+test('a page loaded in the middle of a session shows the strip at once, and its Stop works', async () => {
+  screen = lists(session({ apps: ['TextEdit'], actions: 3, waiting: true }));
+  await open();
+  await connect();
+  assert.ok(strip(), 'no event was needed');
+  assert.equal(line(), 'TextEdit, 3 actions. Waiting for you.');
+  await press();
+  assert.deepEqual(posts, [['POST', { agent_id: 'k1' }]]);
+  assert.ok(!strip());
+  assert.equal(note(), 'Screen control stopped. Mia’s run stopped too.');
+});
+
+test('it is read with screen control off too, since a session can still run', async () => {
+  screen = () => json({ ...OLD_SERVER, available: false, reason: 'vm', enabled: false, sessions: [session()] });
+  await open();
+  await connect();
+  assert.ok(strip());
+});
+
+test('a run that ends while the list is on its way stays ended', async () => {
+  for (const [type, data] of [
+    ['screen_session_ended', ended()],
+    ['turn_ended', { kwant_id: 'k1', turn_id: 't1', context_id: 'k1' }],
+    ['screen_session_ended', ended({ reason: 'switched_off' })],
+    ['screen_session_ended', ended({ turn_id: null, reason: 'stopped' })],
+  ]) {
+    const slow = held(lists(session()));
+    screen = slow.get;
+    reads = 0;
+    await open();
+    await connect();
+    assert.equal(reads, 1, 'the list is asked for');
+    await send(type, data);
+    await slow.go();
+    assert.ok(!strip(), `${type} ${data.reason ?? ''}: the list is older than the end`);
+    root.unmount();
+    document.body.replaceChildren();
+    sources.length = 0;
+  }
+});
+
+test('Stop pressed while the list is on its way: the strip doesn’t come back, and the note stays', async () => {
+  const slow = held(lists(session()));
+  screen = slow.get;
+  await open();
+  await connect();
+  await send('screen_session', session());
+  await press();
+  assert.equal(note(), 'Screen control stopped. Mia’s run stopped too.');
+  await slow.go();
+  assert.ok(!strip());
+  assert.equal(note(), 'Screen control stopped. Mia’s run stopped too.');
+});
+
+test('an event heard while the list is on its way is newer than the list', async () => {
+  for (const list of [lists(session({ actions: 2 })), lists()]) {
+    const slow = held(list);
+    screen = slow.get;
+    await open();
+    await connect();
+    await send('screen_session', session({ apps: ['TextEdit', 'Safari'], actions: 5 }));
+    await slow.go();
+    assert.equal(line(), 'TextEdit and Safari, 5 actions.');
+    root.unmount();
+    document.body.replaceChildren();
+    sources.length = 0;
+  }
+});
+
+test('after a dropped connection the list says what runs: one that ended unheard goes, one that began unheard comes', async () => {
+  turns = [{ turn_id: 't1', kwant_id: 'k1', context_id: 'k1', state: 'running', started_at: '2026-12-22T10:00:00Z' }];
+  screen = lists(session());
+  await open();
+  await connect();
+  assert.equal(line(), 'TextEdit, 1 action.');
+  await drop();
+  screen = lists(session({ turn_id: 't2', apps: ['Notes'], actions: 4 }));
+  await connect();
+  assert.equal(reads, 2, 'asked once per connect');
+  assert.equal(document.querySelectorAll('[data-screen-strip]').length, 1);
+  assert.equal(line(), 'Notes, 4 actions.');
+  await drop();
+  screen = lists();
+  await connect();
+  assert.ok(!strip(), 'an empty list means nothing runs');
+});
+
+test('only the newest connect’s list counts, whichever answer comes first', async () => {
+  const first = held(lists(session({ actions: 1 })));
+  const second = held(lists(session({ actions: 8 })));
+  screen = first.get;
+  await open();
+  await connect();
+  await drop();
+  screen = second.get;
+  await connect();
+  await first.go();
+  assert.ok(!strip(), 'asked before the connection dropped');
+  await second.go();
+  assert.equal(line(), 'TextEdit, 8 actions.');
+});
+
+test('a server that doesn’t list sessions, or fails, takes no strip away', async () => {
+  turns = [{ turn_id: 't1', kwant_id: 'k1', context_id: 'k1', state: 'running', started_at: '2026-12-22T10:00:00Z' }];
+  screen = lists(session());
+  await open();
+  await connect();
+  for (const unknown of [
+    () => json(OLD_SERVER),
+    () => json({ ...OLD_SERVER, sessions: null }),
+    () => json({ error: 'no' }, 500),
+    () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } }),
+    () => Promise.reject(new TypeError('Failed to fetch')),
+  ]) {
+    await drop();
+    screen = unknown;
+    await connect();
+    assert.ok(strip(), 'not known is not “nothing runs”');
+  }
+  assert.equal(reads, 6);
+});
+
+test('a session dropped as unknown on reconnect comes back with the list', () => {
+  const one = s.applyScreenEvent(s.NO_SCREEN_USE, 'screen_session', session());
+  const back = s.sessionsAsked(s.connectionBack(one, {}));
+  assert.equal(back.sessions.length, 0);
+  assert.equal(s.sessionsRead(back, [session()]).sessions.length, 1);
+  assert.equal(s.sessionsRead(s.sessionsAsked(s.applyScreenEvent(one, 'screen_session_ended', ended())), [session()]).sessions.length, 0, 'one heard to end does not');
+});
+
+test('a turn that starts while the running turns are read keeps its strip', async () => {
+  const slow = held(() => json({ turns: [] }));
+  const before = g.fetch;
+  g.fetch = g.window.fetch = (url, init) => (new URL(String(url), 'http://localhost').pathname === '/api/turns' ? slow.get() : before(url, init));
+  try {
+    await open();
+    await connect();
+    await send('turn_started', { kwant_id: 'k1', turn_id: 't1', context_id: 'k1' });
+    await send('screen_session', session());
+    await slow.go();
+    assert.ok(strip());
+  } finally {
+    g.fetch = g.window.fetch = before;
+  }
+});
+
+test('the list: the last started is the one shown, and an entry it can’t read is skipped', () => {
+  const u = s.sessionsRead(s.sessionsAsked(s.NO_SCREEN_USE), [session(), null, { agent_id: 'k1' }, session({ turn_id: 't2' }), session({ agent_id: 'k2', turn_id: 't3' })]);
+  assert.deepEqual(u.sessions.map((x) => x.turnId), ['t1', 't2', 't3']);
+  assert.equal(u.reading, null);
+});
+
 test('events it can’t read change nothing', () => {
   for (const [type, data] of [['screen_session', null], ['screen_session', { agent_id: 'k1' }], ['screen_session', []], ['screen_session_ended', {}], ['screen_session_paused', session()]]) {
     assert.equal(s.applyScreenEvent(s.NO_SCREEN_USE, type, data), s.NO_SCREEN_USE);
@@ -222,6 +417,7 @@ test('guard: a server without these events shows no strip, no note and no gap', 
   await open();
   await send('turn_started', { kwant_id: 'k1', turn_id: 't1', context_id: 'k1' });
   await send('turn_ended', { kwant_id: 'k1', turn_id: 't1', context_id: 'k1' });
+  await connect();
   assert.ok(!document.querySelector('[data-screen-use]'));
   assert.equal(posts.length, 0);
 });
