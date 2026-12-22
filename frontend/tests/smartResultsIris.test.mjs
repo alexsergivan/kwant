@@ -27,6 +27,7 @@ const m = await loadBundled(`
   export { blockJson, blockMarkdown } from './src/components/results/exporters';
   export { formatWhen } from './src/components/results/Verification';
   export { validPocket } from './src/components/results/Pocket';
+  export { loadMath } from './src/richReply';
   import React from 'react';
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { MarkdownRenderer } from './src/components/MarkdownRenderer';
@@ -244,10 +245,16 @@ test('copy-keeps-names-as-written: every kind of mark reads back as written, in 
   assert.equal(readBack(m.blockMarkdown(checksOf([['http', 'https://a.shop/x_y_?q=a|b']])))[0].check.href, 'https://a.shop/x_y_?q=a%7Cb');
 });
 
-test("copy-keeps-names-as-written: a check's output keeps its characters; its lines stay lines in CSV and one cell in Markdown", () => {
-  const b = checksOf([['command', 'pytest']], { excerpt: 'test_a_b ok\r\n__main__ *done*' });
-  assert.match(m.blockCsv(b), /,"test_a_b ok\r\n__main__ \*done\*",$/);
+test("copy-keeps-names-as-written: a check's output keeps its characters, on one line in CSV and Markdown", () => {
+  const b = checksOf([['command', 'pytest']], { excerpt: 'test_a_b ok\r\n\t__main__ *done*' });
+  assert.deepEqual(csvColumn(b, 'excerpt'), ['test_a_b ok __main__ *done*']);
   assert.deepEqual(column(b, 'excerpt'), ['test_a_b ok __main__ *done*']);
+});
+
+test('copy-keeps-names-as-written: a "$x$" in a check reads back as written with math loaded', async () => {
+  await m.loadMath();
+  assert.match(m.drawn('$x$'), /katex/, 'math is on: an unescaped one is drawn as a formula');
+  assert.deepEqual(column(checksOf([['command', '$x$']]), 'check'), ['$x$']);
 });
 
 test('copy-keeps-names-as-written: a file name keeps every character', () => {
@@ -300,6 +307,12 @@ test('copy-keeps-names-as-written: the JSON copy of a verification stays raw', (
 test('copy-keeps-names-as-written: a check that starts with "=" once its kind is cut off is still guarded in CSV', () => {
   assert.deepEqual(csvColumn(checksOf([['command', '=1+1'], ['command', '  =1+1']]), 'check'), ["'=1+1", "'=1+1"]);
   assert.match(m.blockCsv(checksOf([['command', 'x']], { excerpt: '\n =1+1' })), /,'=1\+1,$/, 'blank space in front does not get past it');
+});
+
+test('copy-keeps-names-as-written: no later line of a check\'s output can start a CSV line with "="', () => {
+  const lines = m.blockCsv(checksOf([['command', 'x']], { excerpt: 'ok\n=1+1\nend' })).split(/[\r\n]+/);
+  assert.deepEqual(lines.filter((l) => l.startsWith('=')), []);
+  assert.equal(lines.length, 2, 'the heading and one row');
 });
 
 test("copy-keeps-names-as-written: the reply's prose still loses its marks", () => {
