@@ -1072,6 +1072,12 @@ impl IsolatedTurn {
         format!("/tmp/kwnt-turn-{}.pid", &self.lease.key()[..12])
     }
 
+    /// What [`Drop`] runs in the container. No `--` before the group: the image's `sh` is dash,
+    /// whose `kill` refuses it and stops nothing.
+    fn stop_script(&self) -> String {
+        format!("p=$(cat {f} 2>/dev/null) && kill -TERM -$p 2>/dev/null; rm -f {f}", f = self.pid_file())
+    }
+
     /// Writes this turn's `--mcp-config` where the container sees it and returns its path in
     /// the container, and the names of servers left out. Only kwnt's own endpoints come along
     /// (through the broker); the container has no network for anything else.
@@ -1119,11 +1125,12 @@ impl IsolatedTurn {
 
     /// The `docker exec` that runs `cmd` (kwnt's claude command, built as for this computer) in
     /// the bot's container instead. Only [`PASS_ENV`] survives; the home, broker address and a
-    /// stand-in credential are set; provider settings are pinned to the broker.
+    /// stand-in credential are set; provider settings are pinned to the broker. `-i` passes stdin
+    /// on, where claude reads its prompt.
     pub fn wrap(&self, cmd: &Command) -> Command {
         let std = cmd.as_std();
         let mut out = Command::new("docker");
-        out.args(["exec", "-w"]).arg(&self.workdir);
+        out.args(["exec", "-i", "-w"]).arg(&self.workdir);
         let mut env: Vec<(String, String)> = std
             .get_envs()
             .filter_map(|(k, v)| {
@@ -1170,7 +1177,7 @@ impl Drop for IsolatedTurn {
         // Killing `docker exec` doesn't stop what it started in the container: TERM the turn's
         // process group, then, after the container's last turn, remove the container (R-9)
         let (vm, container) = (self.vm.clone(), self.container.clone());
-        let script = format!("p=$(cat {f} 2>/dev/null) && kill -TERM -- -$p 2>/dev/null; rm -f {f}", f = self.pid_file());
+        let script = self.stop_script();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 let _ = crate::helper_process::output(Command::new("docker").args(["exec", &container, "sh", "-c", &script]).kill_on_drop(true)).await;
@@ -1687,6 +1694,77 @@ mod tests {
         }
     }
 
+    /// prompt-goes-in-by-stdin: the wrapped command, run by a stand-in `docker` that, like the real
+    /// one, passes stdin on only with `-i`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_wrapped_turn_reads_its_prompt_from_stdin() {
+        use tokio::io::AsyncWriteExt;
+        let d = tempfile::tempdir().unwrap();
+        let vm = AgentVm::with_parts(d.path(), BrokerConfig::new(d.path().join("broker.log")), None, AgentsInVmConfig::default(), None);
+        let turn = test_turn(&vm, None, d.path());
+        let mut cmd = Command::new("/host/claude");
+        cmd.args(["--model", "haiku", "-p"]);
+        let args: Vec<OsString> = turn.wrap(&cmd).as_std().get_args().map(OsString::from).collect();
+        // Run by `sh`, so no file written here has to be executed
+        let docker = r#"
+            [ "$1" = exec ] || exit 9; shift
+            interactive=
+            while :; do case "$1" in -i) interactive=1; shift ;; -w|-e) shift 2 ;; *) break ;; esac; done
+            [ "$1" = kwnt-agent-x ] || exit 8; shift
+            [ -n "$interactive" ] || exec < /dev/null
+            [ "$1 $2 $3 $4" = "setsid -w sh -c" ] || exit 7
+            inner=$5; shift 5
+            [ "$1 $2" = "sh claude" ] || exit 6; shift 2
+            exec setsid -w sh -c "$inner" sh cat
+        "#;
+        let mut child = Command::new("sh")
+            .args(["-c", docker, "docker"])
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let prompt = "p".repeat(200_000);
+        let (mut stdin, sent) = (child.stdin.take().unwrap(), prompt.clone());
+        // A `docker` without `-i` never reads it: only what arrives counts
+        let feed = tokio::spawn(async move {
+            let _ = stdin.write_all(sent.as_bytes()).await;
+        });
+        let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await.expect("the command ends").unwrap();
+        feed.abort();
+        let _ = std::fs::remove_file(turn.pid_file());
+        assert!(out.status.success(), "{:?} for {args:?}", out.status);
+        assert!(out.stdout == prompt.as_bytes(), "{} of {} bytes arrived", out.stdout.len(), prompt.len());
+    }
+
+    /// prompt-goes-in-by-stdin: Stop. The script runs in `sh`, dash here as in the agent image.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_stop_script_ends_the_turns_process_group() {
+        let d = tempfile::tempdir().unwrap();
+        let vm = AgentVm::with_parts(d.path(), BrokerConfig::new(d.path().join("broker.log")), None, AgentsInVmConfig::default(), None);
+        let turn = test_turn(&vm, None, d.path());
+        let pid_file = turn.pid_file();
+        // Started as `wrap` starts claude
+        let mut child = Command::new("setsid")
+            .args(["-w", "sh", "-c", &format!("echo $$ > {pid_file}; exec \"$@\""), "sh", "sleep", "60"])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !std::fs::read_to_string(&pid_file).is_ok_and(|p| p.ends_with('\n')) {
+            assert!(Instant::now() < deadline, "the turn didn't start");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let ran = Command::new("sh").args(["-c", &turn.stop_script()]).status().await.unwrap();
+        assert!(ran.success(), "{ran:?}");
+        assert!(!Path::new(&pid_file).exists(), "the pid file goes too");
+        let ended = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+        assert!(ended.is_ok(), "the turn's process outlived Stop");
+    }
+
     #[tokio::test]
     async fn wrap_keeps_only_allowed_env_and_points_claude_at_the_broker() {
         let d = tempfile::tempdir().unwrap();
@@ -1701,7 +1779,7 @@ mod tests {
             .env("ANTHROPIC_API_KEY", "sk-real")
             .env("CLAUDE_CONFIG_DIR", "/home/p/.claude")
             .env("AWS_SECRET_ACCESS_KEY", "x")
-            .args(["--model", "haiku", "-p", "hi"]);
+            .args(["--model", "haiku", "-p"]);
         let w = turn.wrap(&cmd);
         let args: Vec<String> = w.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let all = args.join("\u{1}");
@@ -1714,7 +1792,7 @@ mod tests {
         // The approval wait's limits reach claude in the container too (QA F-2)
         assert!(args.contains(&"MCP_TOOL_TIMEOUT=330000".to_string()), "{args:?}");
         assert!(args.contains(&"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=330000".to_string()), "{args:?}");
-        assert!(args.windows(2).any(|p| p == ["exec", "-w"]));
+        assert!(args[0] == "exec" && args.windows(2).any(|p| p == ["-w", "/w/proj"]), "{args:?}");
         let settings = args.last().unwrap();
         assert!(settings.contains(&format!("/t/{key}/anthropic")) && settings.contains("CLAUDE_CODE_USE_BEDROCK"));
         assert!(w.as_std().get_envs().next().is_none(), "docker itself gets no extra env");
