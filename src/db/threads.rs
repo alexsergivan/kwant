@@ -75,6 +75,10 @@ pub fn continued_title(source: &str) -> String {
     format!("{base}{SUFFIX}")
 }
 
+/// What a hand-off's row says when its result message couldn't be posted in the chat it came
+/// from (two failed writes in a row; see [`Database::note_delegation_result_lost`]).
+pub const RESULT_LOST_NOTE: &str = "The result couldn't be shown in this chat; open the hand-off's thread to read it.";
+
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
 pub struct Delegation {
     pub id: String,
@@ -852,6 +856,21 @@ impl Database {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// delegation-result-lost-says-so: both tries to post `id`'s result message failed, so the
+    /// hand-off says so on its own row: [`RESULT_LOST_NOTE`] in `error`, after the reason a failed
+    /// one already gives. Once only (a second loss adds nothing); a re-run clears it with `error`.
+    pub async fn note_delegation_result_lost(&self, id: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE delegations SET error = CASE WHEN TRIM(COALESCE(error, '')) = '' THEN ?1 ELSE error || ' · ' || ?1 END \
+             WHERE id = ?2 AND INSTR(COALESCE(error, ''), ?1) = 0",
+        )
+        .bind(RESULT_LOST_NOTE)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
