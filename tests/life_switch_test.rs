@@ -309,7 +309,7 @@ async fn forget_deletes_the_spaces_life_rows_and_secrets_only() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         v["forgot"],
-        json!({"sources": 1, "signals": 1, "moments": 1, "facts": 1, "steps": 1, "receipts": 1, "kind_prefs": 1, "nudges": 1, "secrets": 1}),
+        json!({"sources": 1, "signals": 1, "moments": 1, "facts": 1, "steps": 1, "receipts": 1, "kind_prefs": 1, "nudges": 1, "people": 0, "secrets": 1}),
         "{v}"
     );
     assert_eq!(v["on"], false, "forgetting turns Life off too: {v}");
