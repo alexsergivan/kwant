@@ -439,7 +439,12 @@ pub async fn with_accounts(state: &AppState, space: &SpaceId, mut reports: Vec<E
 /// engine's own login is ready and the engine is on, any other account when it is signed in
 /// and its engine is on, plus each engine that runs with no account at all (Ollama) when it is
 /// on and ready, so the space never says "no account yet" while the sidebar says Ollama is ready.
+/// On a hosted kwant only "kwant AI" takes turns, so it is the one that counts.
 pub async fn ready_accounts(state: &AppState, space: &SpaceId) -> usize {
+    if state.config.hosted {
+        let accounts = call_accounts(state, space).await;
+        return accounts.ready.len() + usize::from(accounts.limited.is_some());
+    }
     let reports = state.engines.snapshot();
     let accountless = reports.iter().filter(|r| runs_without_account(r)).count();
     let Some((profiles, avail)) = accounts(state, space).await else {
