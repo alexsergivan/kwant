@@ -1,5 +1,6 @@
-//! kwant Life's Gmail reply addresses (onboarding spec §5.7.4, slice G1f): for each signal a
-//! `composio_gmail` message made, the thread it came from and up to 3 addresses a reply could go
+//! kwant Life's Gmail and Outlook reply addresses (onboarding spec §5.7.4, slices G1f and G1l): for
+//! each signal a `composio_gmail` or `composio_outlook_mail` message made, the thread it came from
+//! (Outlook: the message's own id, which a reply names) and up to 3 addresses a reply could go
 //! to, read by the mail header parser (never a model). A `Reply-To` on another domain than the
 //! message's `From` is stored as new to you and never makes its address known (DMARC vouches for
 //! `From`, not for `Reply-To`). Forget and "Disconnect and forget" delete the rows; a move leaves

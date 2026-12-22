@@ -75,7 +75,7 @@ impl GoogleFail {
     }
 }
 
-fn saved(e: DbError) -> GoogleFail {
+pub(super) fn saved(e: DbError) -> GoogleFail {
     match e {
         DbError::Gone => GoogleFail::Gone,
         other => {
@@ -124,7 +124,7 @@ pub fn gmail_message_args(message_id: &str) -> Value {
 // ---- Answers ----
 
 /// The first array under one of `keys`, in `data` or in Composio's `response_data` wrapper.
-fn array_in<'a>(data: &'a Value, keys: &[&str]) -> &'a [Value] {
+pub(super) fn array_in<'a>(data: &'a Value, keys: &[&str]) -> &'a [Value] {
     for v in [data, &data["response_data"], &data["data"]] {
         for k in keys {
             if let Some(a) = v[*k].as_array() {
@@ -184,10 +184,10 @@ fn clean_header(v: &str) -> String {
 const REBUILT_HEADERS: &[&str] = &["From", "To", "Subject", "Date", "Message-ID", "Reply-To"];
 const AUTH_RESULTS: &str = "Authentication-Results";
 
-/// The payload's headers in order, and whether they came as a list of `{name, value}` whose
+/// A message's headers in order, and whether they came as a list of `{name, value}` whose
 /// every entry is one (only then can the `Authentication-Results` order be trusted).
-fn payload_headers(payload: &Value) -> (Vec<(String, String)>, bool) {
-    match &payload["headers"] {
+pub(super) fn header_list(headers: &Value) -> (Vec<(String, String)>, bool) {
+    match headers {
         Value::Array(list) => {
             let mut out = Vec::new();
             let mut ordered = true;
@@ -231,23 +231,19 @@ fn b64_lines(s: &str) -> String {
     enc.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("\r\n")
 }
 
-/// A minimal RFC 822 mail from a Gmail payload (§5.3): From, To, Subject, Date, Message-ID and
-/// Reply-To (first of each), and every `Authentication-Results` in the payload's order, but only
-/// when the headers came as a well-formed list; otherwise none, so DMARC is uncertain. The body
-/// is `multipart/alternative` with the payload's text and html, base64.
-pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
-    let payload = [&data["payload"], &data["response_data"]["payload"], &data["data"]["payload"]].into_iter().find(|p| p.is_object())?;
-    let (headers, ordered) = payload_headers(payload);
+/// Writes a rebuilt mail: the first of each header in `keep`, every `Authentication-Results` in
+/// order when `ordered` (else none), and `text` and `html` as base64 parts. `None` without a From.
+pub(super) fn write_rfc822(headers: &[(String, String)], ordered: bool, keep: &[&str], text: Option<String>, html: Option<String>) -> Option<Vec<u8>> {
     let mut out = String::new();
     let mut written: Vec<&str> = Vec::new();
-    for (name, value) in &headers {
+    for (name, value) in headers {
         if name.eq_ignore_ascii_case(AUTH_RESULTS) {
             if ordered {
                 out.push_str(&format!("{AUTH_RESULTS}: {}\r\n", clean_header(value)));
             }
             continue;
         }
-        let Some(canon) = REBUILT_HEADERS.iter().find(|h| h.eq_ignore_ascii_case(name)) else { continue };
+        let Some(canon) = keep.iter().find(|h| h.eq_ignore_ascii_case(name)) else { continue };
         if written.contains(canon) {
             continue;
         }
@@ -256,11 +252,6 @@ pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
     }
     if !written.contains(&"From") {
         return None;
-    }
-    let (mut text, mut html) = (None, None);
-    payload_bodies(payload, &mut text, &mut html, 0);
-    if text.is_none() && html.is_none() {
-        text = str_in(data, &["messageText"]).map(str::to_string);
     }
     out.push_str(&format!("MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"{REBUILT_BOUNDARY}\"\r\n\r\n"));
     for (mime, body) in [("text/plain", text), ("text/html", html)] {
@@ -272,6 +263,21 @@ pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
     }
     out.push_str(&format!("--{REBUILT_BOUNDARY}--\r\n"));
     Some(out.into_bytes())
+}
+
+/// A minimal RFC 822 mail from a Gmail payload (§5.3): From, To, Subject, Date, Message-ID and
+/// Reply-To (first of each), and every `Authentication-Results` in the payload's order, but only
+/// when the headers came as a well-formed list; otherwise none, so DMARC is uncertain. The body
+/// is `multipart/alternative` with the payload's text and html, base64.
+pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
+    let payload = [&data["payload"], &data["response_data"]["payload"], &data["data"]["payload"]].into_iter().find(|p| p.is_object())?;
+    let (headers, ordered) = header_list(&payload["headers"]);
+    let (mut text, mut html) = (None, None);
+    payload_bodies(payload, &mut text, &mut html, 0);
+    if text.is_none() && html.is_none() {
+        text = str_in(data, &["messageText"]).map(str::to_string);
+    }
+    write_rfc822(&headers, ordered, REBUILT_HEADERS, text, html)
 }
 
 /// The RFC 822 bytes of a `GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID` answer: `raw` when Composio gave
@@ -311,7 +317,7 @@ pub fn reply_addrs(raw: &[u8]) -> Vec<ReplyAddr> {
 
 // ---- Calendar events ----
 
-fn clean_text(s: &str, max: usize) -> String {
+pub(super) fn clean_text(s: &str, max: usize) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max).collect::<String>().trim().to_string()
 }
 
@@ -372,17 +378,17 @@ pub fn google_event(v: &Value, person_tz: &str, from: DateTime<Utc>, to: DateTim
 // ---- Sync ----
 
 /// A Composio source's `config` (§5.6). No secret: the key is in the vault or the env.
-fn config_of(row: &LifeSourceRow) -> Map<String, Value> {
+pub(super) fn config_of(row: &LifeSourceRow) -> Map<String, Value> {
     serde_json::from_str::<Value>(&row.config).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
 }
 
-struct Ctx {
-    key: lc::KeySource,
-    user: String,
-    cap: i64,
+pub(super) struct Ctx {
+    pub(super) key: lc::KeySource,
+    pub(super) user: String,
+    pub(super) cap: i64,
 }
 
-async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
+pub(super) async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
     let key = lc::key(state).await;
     if key.secret().is_none() {
         return Err(GoogleFail::NoKey);
@@ -392,7 +398,7 @@ async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
 }
 
 /// Keeps the read session Composio used in the source's `config`.
-async fn keep_session(state: &AppState, row: &LifeSourceRow, config: &mut Map<String, Value>, session: &str) -> Result<(), GoogleFail> {
+pub(super) async fn keep_session(state: &AppState, row: &LifeSourceRow, config: &mut Map<String, Value>, session: &str) -> Result<(), GoogleFail> {
     if config.get("session_id").and_then(Value::as_str) == Some(session) {
         return Ok(());
     }

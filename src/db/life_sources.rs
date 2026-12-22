@@ -44,7 +44,7 @@ pub struct LifeSourceRow {
 
 /// Links, mailboxes and letters sync this often.
 pub const LINK_SYNC_EVERY_MINUTES: i64 = 30;
-/// Gmail and Google Calendar through Composio sync this often (every read is billed, §5.8).
+/// Gmail, Google Calendar and Outlook through Composio sync this often (every read is billed, §5.8).
 pub const COMPOSIO_SYNC_EVERY_HOURS: i64 = 4;
 
 /// What "Disconnect and forget" removed.
@@ -152,7 +152,7 @@ impl Database {
 
     /// Enabled sources of spaces with Life on that kwant fetches and that are due at `now`, oldest
     /// first: links, mailboxes and letters [`LINK_SYNC_EVERY_MINUTES`] after their last sync,
-    /// Gmail and Google Calendar (Composio, every read billed) [`COMPOSIO_SYNC_EVERY_HOURS`]
+    /// Gmail, Google Calendar and Outlook (Composio, every read billed) [`COMPOSIO_SYNC_EVERY_HOURS`]
     /// after theirs (onboarding spec §5.8). Never synced is always due.
     pub async fn life_sources_due(&self, now: DateTime<Utc>, limit: i64) -> Result<Vec<LifeSourceRow>, DbError> {
         Ok(sqlx::query_as::<_, LifeSourceRow>(
@@ -160,7 +160,7 @@ impl Database {
              FROM life_sources s JOIN life_spaces l ON l.space_id = s.space_id AND l.on_ = 1 \
              WHERE s.enabled = 1 \
                AND ((s.kind IN ('ics', 'vcard', 'mailbox', 'letters') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?1)) \
-                 OR (s.kind IN ('composio_gmail', 'composio_calendar') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?2))) \
+                 OR (s.kind IN ('composio_gmail', 'composio_calendar', 'composio_outlook_mail', 'composio_outlook_calendar') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?2))) \
              ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?3",
         )
         .bind(now - chrono::Duration::minutes(LINK_SYNC_EVERY_MINUTES))
