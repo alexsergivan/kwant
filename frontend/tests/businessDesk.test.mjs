@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
 
-const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, kickoff } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts';`);
+const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, planAsk, readyEngines } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts';`);
 const biz = (start, bots = {}) => ({ id: 'b', name: 'Forno', start, brief: '', styleId: null, ottoId: null, bots, created: 0 });
 
 test('siteOf reads a bare domain or a full address, and nothing else', () => {
@@ -49,6 +49,15 @@ test('pickModel: the newest Opus and Sonnet the account lists, by its own order'
   assert.equal(m.pickModel('balanced', engines), 'claude/claude-sonnet-5-6');
 });
 
+test('readyEngines: a list still being checked is read again, so the bot gets its model', async (t) => {
+  const claude = { id: 'claude', status: 'ready', models: [{ id: 'opus', label: 'Opus 5.6', default: true }] };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ engines: [claude] }));
+  assert.equal(m.pickModel('deep', await m.readyEngines([{ ...claude, status: 'checking', models: [] }])), 'claude/opus');
+  assert.equal(fetch.mock.callCount(), 1);
+  await m.readyEngines([claude]);
+  assert.equal(fetch.mock.callCount(), 1, 'a list that is ready is used as it is');
+});
+
 const PLAN = '# Business plan: Forno\n\n## Summary\nBread.\n## The offer\nx\n## Customers\ny\n## Website brief\n- **Style:** bento\n';
 
 test('planIn: the whole plan from its title on; talk about a plan, or one with hardly any parts, is not one', () => {
@@ -56,7 +65,8 @@ test('planIn: the whole plan from its title on; talk about a plan, or one with h
   assert.equal(m.planIn(`\`\`\`markdown\n${PLAN}\`\`\``), PLAN.trim());
   assert.equal(m.planIn('I will write the "# Business plan: Forno" next.'), null);
   assert.equal(m.planIn('# Business plan: Forno\n\n## Summary\nto follow'), null);
-  for (const start of ['idea', 'site', 'find', 'fuzzy']) assert.match(m.kickoff(biz(start)), /"# Business plan: Forno"/, start);
+  assert.match(m.ottoPersona(biz('idea'), 'it'), /"# Business plan: Forno"/, 'Otto knows the title line');
+  assert.match(m.planAsk(biz('idea')), /"# Business plan: Forno"/, 'an Otto made before this step is told');
 });
 
 test('planName: a name the documents folder takes, a new one for a second plan', () => {

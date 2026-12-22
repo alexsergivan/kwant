@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ExternalLink, Globe, Loader2, Monitor, Moon, Plus, Search, Sun, X } from 'lucide-react';
 import { useEngines } from '../useEngines';
 import { LANGS, defaultLang, translator, type Lang, type T } from './i18n';
-import { ensureOtto, kickoff, loadState, saveState, sendTo, workingIds, type BizState, type Business, type FnId, type StartKind } from './otto';
+import { ensureOtto, kickoff, loadState, readyEngines, saveState, sendTo, workingIds, type BizState, type Business, type FnId, type StartKind } from './otto';
 import { OttoMark } from './OttoMark';
 import { errText, isFn, siteOf, type AppId, type DeskProps, type Props } from './apps';
 import { LaunchSheet, type Sheet } from './Launch';
@@ -85,7 +85,7 @@ export const BusinessView: React.FC<Props> = (p) => {
           onCancel={() => setCreating(false)}
           onCreate={async (start, name, brief) => {
             const b: Business = { id: uid(), name, start, brief, styleId: null, ottoId: null, bots: {}, created: Date.now() };
-            const otto = await ensureOtto(b, p.kwants, engines, lang);
+            const otto = await ensureOtto(b, p.kwants, await readyEngines(engines), lang);
             p.onBotsAdded([otto]);
             await sendTo(otto.id, kickoff(b));
             update((s) => ({ ...s, businesses: [...s.businesses, { ...b, ottoId: otto.id, stage: 'plan' }], activeId: b.id, launches: { ...s.launches, [otto.id]: Date.now() } }));

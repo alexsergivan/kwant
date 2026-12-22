@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { problemText } from '../components/SpaceDocsTab';
 import { spaceDocsApi } from '../spaceDocs';
 import { errText, type DeskProps } from './apps';
-import { ensureBot, lastMessages, loadState, sendTo, type Business } from './otto';
+import { ensureBot, lastMessages, loadState, readyEngines, sendTo, type Business } from './otto';
 import { pickStyle, styleById, type WebStyle } from './styles';
 
 /** The plan in one of Otto's replies: from its title line to the end. Null when the reply only talks about it. */
@@ -131,13 +131,11 @@ export function useLaunch(d: Omit<DeskProps, 'openTool' | 'openSheet' | 'launch'
         patchBiz(id, (x) => ({ ...x, planDoc, stage: 'filed' }));
         return;
       }
-      // Engines not read yet: wait, or the bot would be made without its model.
-      if (!engines) return;
       const plan = await docText(spaceId, b.planDoc!);
       if (!alive) return;
       const style = planStyle(b, plan);
       const b2: Business = { ...b, styleId: style.id };
-      const bot = await ensureBot('site', b2, kwants, engines, lang);
+      const bot = await ensureBot('site', b2, kwants, await readyEngines(engines), lang);
       if (!kwants.some((k) => k.id === bot.id)) onBotsAdded([bot]);
       // Kept before the task goes out, so a retry uses this bot instead of making a second one.
       patchBiz(id, (x) => ({ ...x, styleId: style.id, bots: { ...x.bots, site: bot.id } }));
