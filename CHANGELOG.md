@@ -8,6 +8,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.34] - 2026-12-22
+
+kwant 0.12.34: smaller changes and fixes.
+
+### Changed
+- In a browser, the app no longer downloads the Move space dialog in the background, and the Dev desk Map is fetched in the background only when Dev mode may be on; hovering or focusing the Map tab still fetches it (#2516)
+
+### Fixed
+- When the browser is full, a job's live view now says so in one plain line instead of the bots' "kept retrying this step" text (#2508)
+- The tool directory's background sync stops after five empty pages in a row instead of asking a misbehaving registry for up to 5,000 empty pages (#2512)
+- On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." no longer gets a red or green mark, the same as "None" without the full stop (#2515)
+
+## [Mac 0.12.33] - 2026-12-22
+
+kwant 0.12.33: smaller changes and fixes.
+
+### Fixed
+- Asking a bot to "commit the changes and open the PR" now opens the PR and shows its link, instead of only pushing (#2494)
+- A bot kept to `localhost` can open its own app in the browser, and a `localhost` entry in blocked sites matches again (#2496)
+- After a Dev repo is re-keyed, Redraw refreshes its repo copies again, and its map no longer offers to add a repo it already copied (#2498)
+- On the Goals strip, "That goal was deleted.", "That goal was already deleted." and "is already being fixed" now show in a neutral colour instead of success green, since you didn't do them (#2503)
+- The Inbox's "Needs you" heading is no longer amber when nothing needs you (#2504)
+
+## [Mac 0.12.32] - 2026-12-21
+
+kwant 0.12.32: smaller changes and fixes.
+
+### Changed
+- Ctrl K then Enter on an empty search box now goes to the chat you had open before, not the one you are already in (#2485)
+
+## [Mac 0.12.31] - 2026-12-21
+
+kwant 0.12.31: smaller changes and fixes.
+
+### Fixed
+- A task that is working again or verified no longer says "What went wrong" over its old failure: the box now says "Last failure", and a verified task's failure badge is muted (#2468)
+- When a linked folder was too big to read in full, the Map tab now says so in one line under that folder, with the reason (#2470)
+
 ## [Mac 0.12.30] - 2026-12-21
 
 kwant 0.12.30: smaller changes and fixes.

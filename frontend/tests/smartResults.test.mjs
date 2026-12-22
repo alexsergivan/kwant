@@ -413,6 +413,48 @@ A is fastest.`;
   });
 });
 
+test('comparison-none-with-a-full-stop: "None.", "N/A." and "n/a." in Cons stay plain text; a sentence that starts with None keeps its mark', async () => {
+  const reply = `Five hosts.
+
+| Host | Pros | Cons |
+|---|---|---|
+| A | Fast | None. |
+| B | Cheap | N/A. |
+| C | Solid | n/a. |
+| D | Quiet | None of the above work well. |
+| E | Small | None found in tests |
+
+A is fastest.`;
+  const consCells = ['None.', 'N/A.', 'n/a.', 'None of the above work well.', 'None found in tests'];
+  const prosCells = ['Fast', 'Cheap', 'Solid', 'Quiet', 'Small'];
+  const block = comparison({
+    columns: [
+      { key: 'host', label: 'Host', numeric: false, unit: null, role: 'label' },
+      { key: 'pros', label: 'Pros', numeric: false, unit: null, role: 'pros' },
+      { key: 'cons', label: 'Cons', numeric: false, unit: null, role: 'cons' },
+    ],
+    rows: consCells.map((c, i) => ({ id: `r${i}`, cells: ['ABCDE'[i], prosCells[i], c] })),
+    highlight_row: null,
+    highlight_reason: null,
+  });
+  const v = await mount(h(m.MarkdownRenderer, { content: reply, results: set(block), messageId: 'mfs' }));
+  assert.ok(v.host.querySelector('[data-smart-result="comparison"]'), 'the block renders');
+  const cards = [...v.host.querySelectorAll('[data-smart-result="comparison"] > div.sm\\:hidden > ul > li')];
+  assert.equal(cards.length, 5);
+  cards.forEach((card, i) => {
+    const [pros, cons] = [...card.querySelectorAll('dd')].slice(-2);
+    assert.deepEqual([...pros.querySelectorAll('ul li')].map((li) => li.textContent), [prosCells[i]], 'a real Pros keeps its mark');
+    if (i < 3) {
+      assert.equal(cons.querySelector('ul')?.outerHTML ?? null, null, `Cons "${consCells[i]}" gets no list and no mark`);
+      assert.equal(cons.querySelector('.text-bad'), null, `Cons "${consCells[i]}" has no red mark`);
+      assert.equal(cons.textContent.trim(), consCells[i]);
+    } else {
+      assert.deepEqual([...cons.querySelectorAll('ul li')].map((li) => li.textContent), [consCells[i]], `Cons "${consCells[i]}" is a real con and keeps its mark`);
+      assert.ok(cons.querySelector('ul li .text-bad'), `Cons "${consCells[i]}" keeps its red mark`);
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Steps
 

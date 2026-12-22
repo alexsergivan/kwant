@@ -25,7 +25,8 @@ const m = await loadBundled(`
   export * from './src/kwantActivity';
   export * from './src/modelBadgeData';
   export { devStore, emptyState } from './src/devMode';
-  export { ModernAvatar, AvatarModelBadge } from './src/components/ModernAvatar';
+  export { ModernAvatar, AvatarModelBadge, modelBadgeSnapshot } from './src/components/ModernAvatar';
+  export * as pick from './src/modelPick';
 `);
 const { React, createRoot, flushSync } = m;
 const h = React.createElement;
@@ -33,35 +34,39 @@ const settle = async (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 const ready = (id, extra = {}) => ({ id, name: id, kind: 'cli', status: 'ready', detail: null, version: null, models: [], checked_at: null, enabled: true, ready: true, ...extra });
 const ENGINES = [
-  ready('claude', { models: [{ id: 'sonnet', label: 'Sonnet', default: true }, { id: 'haiku', label: 'Haiku', default: false }] }),
+  // The server's own labels (drivers/engines.rs): "Claude Sonnet (latest)".
+  ready('claude', { models: [{ id: 'sonnet', label: 'Claude Sonnet (latest)', default: true }, { id: 'haiku', label: 'Claude Haiku (latest)', default: false }] }),
   ready('codex', { models: [{ id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', default: true }] }),
   ready('grok', { models: [] }),
 ];
 const run = (engine, model, model_label, picked_by) => ({ engine, family: engine, model, model_label, tier: null, picked_by });
+// badge-tip-uses-chips-words: the tip's words come from the chip's rows (the space's catalog, else the engines').
+const namesOf = (engines, catalog = null) => m.pick.badgeNames?.(catalog, m.pick.engineRows(engines, null)) ?? null;
+const N = (engines = ENGINES) => namesOf(engines);
 
 // ---- The rule: the brief's table ----
 
 test('pinned, not working: that engine\'s mark, "Runs on …"', () => {
-  const b = m.modelBadgeFor({ preferred_model: 'claude/sonnet', last_ran_on: null }, null, ENGINES);
+  const b = m.modelBadgeFor({ preferred_model: 'claude/sonnet', last_ran_on: null }, null, ENGINES, N());
   assert.equal(b.mark, 'claude');
   assert.equal(b.resting, false);
   assert.equal(b.cantRun, null);
-  assert.equal(b.label, 'Runs on Claude · Sonnet');
+  assert.equal(b.label, 'Runs on Claude Sonnet');
 });
 
-test('pinned: the model is named like the reply\'s ran-on line, with the server\'s real labels', () => {
+test('pinned: the model is named like the chip, with the server\'s real labels', () => {
   const real = [ready('claude', { models: [{ id: 'sonnet', label: 'Claude Sonnet (latest)', default: true }] }), ready('codex', { models: [{ id: 'gpt-5.5', label: 'GPT-5.5', default: true }] })];
-  assert.equal(m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, real).label, 'Runs on Claude · Sonnet');
-  assert.equal(m.modelBadgeFor({ preferred_model: 'codex/gpt-5.5' }, null, real).label, 'Runs on Codex · GPT-5.5');
-  assert.equal(m.modelBadgeFor({ preferred_model: 'claude' }, null, real).label, 'Runs on Claude');
+  assert.equal(m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, real, N(real)).label, 'Runs on Claude Sonnet');
+  assert.equal(m.modelBadgeFor({ preferred_model: 'codex/gpt-5.5' }, null, real, N(real)).label, 'Runs on GPT-5.5');
+  assert.equal(m.modelBadgeFor({ preferred_model: 'claude' }, null, real, N(real)).label, 'Runs on Claude');
 });
 
 test('pinned, signed in but out of usage for now: not greyed (failover still runs it), and a bare model id reads as a name', () => {
   // The real server shape (drivers/engines.rs): status 'error', "Quota exceeded until … UTC", no models.
   const out = [{ ...ready('claude'), status: 'error', detail: 'Quota exceeded until 08:15 UTC', ready: false, models: [] }, ready('codex')];
-  const b = m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, out);
+  const b = m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, out, N(out));
   assert.equal(b.cantRun, null);
-  assert.equal(b.label, 'Runs on Claude · Sonnet');
+  assert.equal(b.label, 'Runs on Claude Sonnet');
   // The older shape (status 'ready', not ready now) still counts the same.
   const old = [{ ...ready('claude'), ready: false, models: [] }, ready('codex')];
   assert.equal(m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, old).cantRun, null);
@@ -74,20 +79,20 @@ test('pinned, a failed check that is not about usage still reads as needing a si
 
 test('pinned, working: the same mark; on failover the mark it moved to', () => {
   const k = { preferred_model: 'claude/sonnet' };
-  const live = m.modelBadgeFor(k, run('claude', 'sonnet', 'Sonnet', 'pinned'), ENGINES);
+  const live = m.modelBadgeFor(k, run('claude', 'sonnet', 'Sonnet', 'pinned'), ENGINES, N());
   assert.equal(live.mark, 'claude');
-  assert.equal(live.label, 'Runs on Claude · Sonnet');
-  const moved = m.modelBadgeFor(k, run('codex', 'gpt-6.1-sol', 'GPT-6.1 Sol', 'fallback'), ENGINES);
+  assert.equal(live.label, 'Runs on Claude Sonnet');
+  const moved = m.modelBadgeFor(k, run('codex', 'gpt-6.1-sol', 'GPT-6.1 Sol', 'fallback'), ENGINES, N());
   assert.equal(moved.mark, 'codex');
-  assert.equal(moved.label, 'Moved to Codex · GPT-6.1 Sol for this reply');
+  assert.equal(moved.label, 'Moved to GPT-6.1 Sol for this reply');
 });
 
 test('auto, resting: last reply\'s mark at 60% with the ✦ corner; never ran: Laya\'s ✦', () => {
-  const rest = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, null, ENGINES);
+  const rest = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, null, ENGINES, N());
   assert.equal(rest.mark, 'claude');
   assert.equal(rest.resting, true);
   assert.equal(rest.auto, true);
-  assert.equal(rest.label, 'kwant picks the AI. Last reply: Claude · Sonnet');
+  assert.equal(rest.label, 'kwant picks the AI. Last reply: Claude Sonnet');
   const never = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: null }, null, ENGINES);
   assert.equal(never.mark, 'laya');
   assert.equal(never.resting, false);
@@ -97,18 +102,18 @@ test('auto, resting: last reply\'s mark at 60% with the ✦ corner; never ran: L
 });
 
 test('auto, working: Laya\'s pick for this reply at full opacity', () => {
-  const b = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, run('claude', 'haiku', 'Haiku', 'laya'), ENGINES);
+  const b = m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, run('claude', 'haiku', 'Haiku', 'laya'), ENGINES, N());
   assert.equal(b.mark, 'claude');
   assert.equal(b.resting, false);
-  assert.equal(b.label, 'kwant picked Claude · Haiku for this reply');
+  assert.equal(b.label, 'kwant picked Claude Haiku for this reply');
   assert.notEqual(b.key, m.modelBadgeFor({ preferred_model: 'auto', last_ran_on: run('claude', 'sonnet', 'Sonnet', 'laya') }, null, ENGINES).key);
 });
 
 test('can\'t run: greyed, and the tooltip says signed out, off or not set up', () => {
   const out = ENGINES.map((e) => (e.id === 'claude' ? { ...e, status: 'signed_out', ready: false } : e));
-  const b = m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, out);
+  const b = m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, out, N(out));
   assert.equal(b.cantRun, 'signed_out');
-  assert.equal(b.label, 'Runs on Claude · Sonnet · signed out');
+  assert.equal(b.label, 'Runs on Claude Sonnet · signed out');
   const off = ENGINES.map((e) => (e.id === 'grok' ? { ...e, enabled: false } : e));
   const o = m.modelBadgeFor({ preferred_model: 'grok' }, null, off);
   assert.equal(o.cantRun, 'off');
@@ -118,9 +123,9 @@ test('can\'t run: greyed, and the tooltip says signed out, off or not set up', (
   const ns = m.modelBadgeFor({ preferred_model: 'grok' }, null, none);
   assert.equal(ns.cantRun, 'not_set_up');
   assert.equal(ns.label, 'Runs on Grok · not set up');
-  // An id that starts with the family's name reads as a name: "grok-4" → "Grok 4".
+  // A bare id keeps its AI in front, like the chip (Mira's n1): "Grok · grok-4".
   const gout = ENGINES.map((e) => (e.id === 'grok' ? { ...e, status: 'signed_out', ready: false } : e));
-  assert.equal(m.modelBadgeFor({ preferred_model: 'grok/grok-4' }, null, gout).label, 'Runs on Grok · Grok 4 · signed out');
+  assert.equal(m.modelBadgeFor({ preferred_model: 'grok/grok-4' }, null, gout, N(gout)).label, 'Runs on Grok · grok-4 · signed out');
   // Still checking, or not loaded, isn't can't-run yet.
   assert.equal(m.modelBadgeFor({ preferred_model: 'claude' }, null, null).cantRun, null);
   assert.equal(m.modelBadgeFor({ preferred_model: 'claude' }, null, out.map((e) => (e.id === 'claude' ? { ...e, status: 'checking' } : e))).cantRun, null);
@@ -178,7 +183,7 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
   assert.equal(badge().getAttribute('data-model-badge'), 'claude');
   assert.ok(badge().hasAttribute('data-badge-resting'));
   assert.ok(host.querySelector('[data-badge-spark]'), 'the ✦ corner while resting');
-  assert.equal(badge().getAttribute('aria-label'), 'kwant picks the AI. Last reply: Claude · Sonnet');
+  assert.equal(badge().getAttribute('aria-label'), 'kwant picks the AI. Last reply: Claude Sonnet');
   assert.equal(badge().getAttribute('aria-live'), null, 'not announced on its own');
 
   flushSync(() => {
@@ -201,14 +206,14 @@ test('a live change: Claude, then Laya picks Grok, then failover to Codex; resti
   flushSync(() => m.turnRunsOn('k1', run('codex', 'gpt-6.1-sol', 'GPT-6.1 Sol', 'fallback')));
   await drain();
   assert.equal(badge().getAttribute('data-model-badge'), 'codex');
-  assert.equal(badge().getAttribute('title'), 'Moved to Codex · GPT-6.1 Sol for this reply');
+  assert.equal(badge().getAttribute('title'), 'Moved to GPT-6.1 Sol for this reply');
 
   flushSync(() => m.turnEnded('k1', 'turn_1'));
   flushSync(() => t.mock.timers.tick(200));
   await drain();
   assert.equal(badge().getAttribute('data-model-badge'), 'codex', 'rests on the engine it ended on');
   assert.ok(badge().hasAttribute('data-badge-resting'));
-  assert.equal(badge().getAttribute('title'), 'kwant picks the AI. Last reply: Codex · GPT-6.1 Sol');
+  assert.equal(badge().getAttribute('title'), 'kwant picks the AI. Last reply: GPT-6.1 Sol');
 
   // The bot list is read again: its last_ran_on takes over.
   flushSync(() => {
@@ -239,7 +244,7 @@ test('reduced motion: the mark changes at once, with no fade', async () => {
 test('tooltip: the badge and the bot list\'s name say the same', () => {
   m.setBadgeBots([{ id: 'k1', preferred_model: 'claude/sonnet', last_ran_on: null }]);
   drawBadge();
-  assert.equal(badge().getAttribute('title'), 'Runs on Claude · Sonnet');
+  assert.equal(badge().getAttribute('title'), 'Runs on Claude Sonnet');
   assert.equal(badge().getAttribute('role'), 'img');
   assert.equal(badge().getAttribute('aria-label'), badge().getAttribute('title'));
   const sidebar = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
@@ -251,7 +256,7 @@ test('new look D: no badge on the tile at any size; the avatar tooltip names the
   for (const size of [20, 24, 32, 48, 96]) {
     draw({ size });
     assert.equal(badge(), null, `${size} px: no badge on the tile`);
-    assert.equal(host.querySelector('.kw-avatar').getAttribute('title').split('\n')[1], m.modelBadgeFor({ preferred_model: 'claude' }, null, ENGINES).label, `${size} px: the tooltip's second line`);
+    assert.equal(host.querySelector('.kw-avatar').getAttribute('title').split('\n')[1], m.modelBadgeFor({ preferred_model: 'claude' }, null, ENGINES, N()).label, `${size} px: the tooltip's second line`);
   }
   draw({ size: 32, modelBadge: false });
   assert.equal(host.querySelector('.kw-avatar').getAttribute('title').includes('\n'), false, 'opted out: just the name');
@@ -291,7 +296,7 @@ test('can\'t run: the badge is greyed out', () => {
   assert.equal(badge().getAttribute('data-badge-cant-run'), 'signed_out');
   assert.ok(host.querySelector('[data-model-badge] .text-zinc-500'));
   assert.ok(badge().classList.contains('bg-zinc-950'), 'darker than the resting badge');
-  assert.equal(badge().getAttribute('title'), 'Runs on Claude · Sonnet · signed out');
+  assert.equal(badge().getAttribute('title'), 'Runs on Claude Sonnet · signed out');
   flushSync(() => m.setBadgeEngines(ENGINES));
   assert.equal(badge().hasAttribute('data-badge-cant-run'), false);
 });
@@ -306,7 +311,7 @@ test('turn_runs_on for a turn whose start went unseen still lets go when it ends
 test('0.9.8 #7: a bot pinned to a signed-out engine with failover off gets no green dot; failover on keeps it', () => {
   const gout = ENGINES.map((e) => (e.id === 'grok' ? { ...e, status: 'signed_out', ready: false } : e));
   const grokBot = { preferred_model: 'grok/grok-4' };
-  assert.equal(m.pinnedCantRun({ ...grokBot, profile_failover: false }, gout), 'Runs on Grok · Grok 4 · signed out', 'the badge’s own tip');
+  assert.equal(m.pinnedCantRun({ ...grokBot, profile_failover: false }, gout, N(gout)), 'Runs on Grok · grok-4 · signed out', 'the badge’s own tip');
   assert.equal(m.pinnedCantRun({ ...grokBot, profile_failover: true }, gout), null, 'failover on: its turn moves on and runs');
   assert.equal(m.pinnedCantRun(grokBot, gout), null, 'unknown failover is the server default (on)');
   assert.equal(m.pinnedCantRun({ ...grokBot, profile_failover: false }, ENGINES), null, 'Grok signed in');
@@ -314,7 +319,7 @@ test('0.9.8 #7: a bot pinned to a signed-out engine with failover off gets no gr
   assert.equal(m.pinnedCantRun({ ...grokBot, profile_failover: false }, null), null, 'engines not loaded yet: no claim');
   // The sidebar row passes it to the dot: can't run (grey) with the badge's tip instead of the green Available
   const side = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
-  assert.match(side, /const pinnedTip = pinnedCantRun\(k, engines\.engines\);\n\s+const status = asked \? 'needs_you' : statusOf\(k\.id, botStatus, pinnedTip \? false : canRun\);/);
+  assert.match(side, /const pinnedTip = pinnedCantRun\(k, engines\.engines, modelBadgeNames\(\)\);\n\s+const status = asked \? 'needs_you' : statusOf\(k\.id, botStatus, pinnedTip \? false : canRun\);/);
   // Pixel's FIX on #1186: the same ternary now also feeds the row button's hover title (avatarStatusTitle),
   // so it is hoisted into a const the avatar span reads instead of repeating the expression inline.
   // new look D (Rigel S2): otherwise the tooltip says the row's StatusLine words.
@@ -349,25 +354,74 @@ test('the badge tip adds the usage line and an amber dot only when low', async (
   const root = createRoot(host);
   const u = (five) => ({ checked_at: new Date().toISOString(), source: 'turn', status: 'ok', windows: [{ kind: 'five_hour', used_pct: five, resets_at: null }, { kind: 'weekly', used_pct: 56, resets_at: null }] });
   const acct = { id: 'work', engine: 'claude', name: 'Work', kind: 'cli_home', enabled: true, is_default: true, priority: 1, home_dir: null, has_key: false, signed_in: true, account_label: null, limited_until: null, last_error: null, usage: u(7) };
-  m.setBadgeEngines([ready('claude', { uses: { profile_id: 'work', label: 'Work' }, models: [{ id: 'sonnet', label: 'Sonnet', default: true }] })]);
+  m.setBadgeEngines([ready('claude', { uses: { profile_id: 'work', label: 'Work' }, models: [{ id: 'sonnet', label: 'Claude Sonnet (latest)', default: true }] })]);
   m.setBadgeBots([{ id: 'ku', preferred_model: 'claude/sonnet' }]);
   m.setBadgeProfiles([acct]);
   flushSync(() => root.render(h(m.AvatarModelBadge, { kwantId: 'ku', size: 40 })));
   await settle();
   let b = host.querySelector('[data-model-badge]');
-  assert.equal(b.getAttribute('title'), 'Runs on Claude · Sonnet\n5-hour 93% left · Weekly 44% left');
-  assert.equal(b.getAttribute('aria-label'), 'Runs on Claude · Sonnet. 5-hour 93% left · Weekly 44% left');
+  assert.equal(b.getAttribute('title'), 'Runs on Claude Sonnet\n5-hour 93% left · Weekly 44% left');
+  assert.equal(b.getAttribute('aria-label'), 'Runs on Claude Sonnet. 5-hour 93% left · Weekly 44% left');
   assert.equal(host.querySelector('[data-badge-low]'), null);
   flushSync(() => m.setBadgeProfiles([{ ...acct, usage: u(85) }]));
   await settle();
   b = host.querySelector('[data-model-badge]');
-  assert.equal(b.getAttribute('title'), 'Runs on Claude · Sonnet\n5-hour 15% left · Weekly 44% left');
+  assert.equal(b.getAttribute('title'), 'Runs on Claude Sonnet\n5-hour 15% left · Weekly 44% left');
   const dot = host.querySelector('[data-badge-low]');
   assert.ok(dot);
   assert.equal(dot.style.width, '5px'); // 40 px avatar → 14 px badge → 5 px dot (design §5)
   flushSync(() => m.setBadgeProfiles(null));
   await settle();
-  assert.equal(host.querySelector('[data-model-badge]').getAttribute('title'), 'Runs on Claude · Sonnet');
+  assert.equal(host.querySelector('[data-model-badge]').getAttribute('title'), 'Runs on Claude Sonnet');
   root.unmount();
   host.remove();
+});
+
+// ---- badge-tip-uses-chips-words: the tip names the model in the chip's words ("Claude Haiku 5.5") ----
+
+test('badge-tip-uses-chips-words: pinned, Auto and failed-over tips name the model like the chip', () => {
+  // The space's catalog, as the chip reads it: the catalog's names, not the engine's short labels.
+  const CATALOG = m.pick.engineRows([
+    ready('claude', { models: [{ id: 'sonnet', label: 'Claude Sonnet 5.5', default: true }, { id: 'haiku', label: 'Claude Haiku 5.5', default: false }] }),
+    ready('codex', { models: [{ id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', default: true }] }),
+  ], null);
+  const names = namesOf(ENGINES, CATALOG);
+  const chip = (bot) => m.pick.modelChipLabel(bot, CATALOG, m.pick.engineRows(ENGINES, null));
+  const pinned = { preferred_model: 'claude/sonnet', last_ran_on: null };
+  assert.equal(m.modelBadgeFor(pinned, null, ENGINES, names).label, 'Runs on Claude Sonnet 5.5');
+  assert.equal(m.modelBadgeFor(pinned, null, ENGINES, names).label, `Runs on ${chip(pinned)}`, 'the chip\'s own words');
+  assert.equal(m.modelBadgeFor(pinned, run('claude', 'sonnet', 'Sonnet', 'pinned'), ENGINES, names).label, 'Runs on Claude Sonnet 5.5');
+  assert.equal(m.modelBadgeFor(pinned, run('codex', 'gpt-6.1-sol', 'GPT-6.1 Sol', 'fallback'), ENGINES, names).label, 'Moved to GPT-6.1 Sol for this reply');
+  const auto = { preferred_model: 'auto', last_ran_on: run('claude', 'haiku', 'Haiku', 'laya') };
+  assert.equal(m.modelBadgeFor(auto, run('claude', 'haiku', 'Haiku', 'laya'), ENGINES, names).label, 'kwant picked Claude Haiku 5.5 for this reply');
+  assert.equal(m.modelBadgeFor(auto, null, ENGINES, names).label, 'kwant picks the AI. Last reply: Claude Haiku 5.5');
+  // Can't run keeps its suffix after the chip's words.
+  const out = ENGINES.map((e) => (e.id === 'claude' ? { ...e, status: 'signed_out', ready: false } : e));
+  assert.equal(m.modelBadgeFor(pinned, null, out, names).label, 'Runs on Claude Sonnet 5.5 · signed out');
+  // A bare id keeps its AI in front (Mira's n1).
+  assert.equal(m.modelBadgeFor({ preferred_model: 'grok/grok-4.7-build-fast' }, null, ENGINES, names).label, 'Runs on Grok · grok-4.7-build-fast');
+  // Before the catalog is read: the engines' rows, still the chip's words then ("Claude Sonnet", not "Claude · Sonnet").
+  assert.equal(m.modelBadgeFor(pinned, null, ENGINES, namesOf(ENGINES)).label, 'Runs on Claude Sonnet');
+  assert.equal(m.modelBadgeFor({ preferred_model: 'claude/sonnet' }, null, ENGINES, namesOf(ENGINES)).label, `Runs on ${m.pick.modelChipLabel({ preferred_model: 'claude/sonnet' }, null, m.pick.engineRows(ENGINES, null))}`);
+  // Mira's n2: Ollama names its model with no AI in front, in the chip and the tip alike.
+  const local = [...ENGINES, ready('ollama', { kind: 'local', models: [{ id: 'llama3.2', label: 'llama3.2', default: true }] })];
+  const lb = { preferred_model: 'ollama/llama3.2' };
+  assert.equal(m.modelBadgeFor(lb, null, local, namesOf(local)).label, 'Runs on llama3.2');
+  assert.equal(m.modelBadgeFor(lb, null, local, namesOf(local)).label, `Runs on ${m.pick.modelChipLabel(lb, null, m.pick.engineRows(local, null))}`);
+});
+
+test('badge-tip-uses-chips-words: the avatar tip and the bot row title read the open space\'s catalog', () => {
+  m.setBadgeEngines(ENGINES);
+  m.setBadgeProfiles(null);
+  m.setBadgeBots([{ id: 'k1', preferred_model: 'claude/sonnet', last_ran_on: null }]);
+  m.setBadgeSpace?.('space-1');
+  drawBadge();
+  assert.equal(badge().getAttribute('title'), 'Runs on Claude Sonnet', 'engine rows until the catalog is read');
+  flushSync(() => m.pick.setCatalogRows('space-1', m.pick.engineRows([ready('claude', { models: [{ id: 'sonnet', label: 'Claude Sonnet 5.5', default: true }] })], null)));
+  assert.equal(badge().getAttribute('title'), 'Runs on Claude Sonnet 5.5', 'the catalog\'s name once read');
+  assert.equal(m.modelBadgeSnapshot('k1').label, 'Runs on Claude Sonnet 5.5', 'the bot row title (Sidebar) says the same');
+  // Another space's catalog doesn't name this one's models.
+  flushSync(() => m.pick.setCatalogRows('space-2', m.pick.engineRows([ready('claude', { models: [{ id: 'sonnet', label: 'Other Sonnet', default: true }] })], null)));
+  assert.equal(badge().getAttribute('title'), 'Runs on Claude Sonnet 5.5');
+  m.setBadgeSpace?.(null);
 });

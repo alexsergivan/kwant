@@ -1277,6 +1277,20 @@ async fn reply_check_answer(state: &AppState, r: &Ready, tag: &MailTag, from: &s
     .await;
 }
 
+/// The most bytes of an email answer a bot gets. A late answer is in its new turn's prompt twice
+/// (the chat's history and the answer itself), and codex gets that prompt and the bot's
+/// instructions as one argument, which Linux refuses from 131,072 bytes on.
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
+
+/// `text`, or when it is over [`MAX_ANSWER_BYTES`] its first part and a line that says so.
+fn first_part(text: &str) -> String {
+    if text.len() <= MAX_ANSWER_BYTES {
+        return text.to_string();
+    }
+    let kept = text[..text.floor_char_boundary(MAX_ANSWER_BYTES)].trim_end();
+    format!("{kept}\n[This email was longer. kwant kept the first part.]")
+}
+
 async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &str) {
     let Some(qid) = tag.question_id.as_deref() else {
         return;
@@ -1345,7 +1359,7 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
             .await;
             return;
         }
-        None => text.trim().to_string(),
+        None => first_part(text.trim()),
     };
     match super::questions::answer_via(state, qid, &picked, Some("email")).await {
         Some(_) => {

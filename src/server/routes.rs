@@ -6729,6 +6729,17 @@ pub async fn load_turn_limits(state: &AppState) {
     state.turns.limiter.set_limits(per_agent, global);
 }
 
+/// Writes one setting of [`save_settings`]. When it can't (a full disk, a read-only folder) the log
+/// gets the reason and the person a 500 that names `what`, in the screen's words. Settings before it
+/// in the same save stay saved, so the sentence never says that nothing was.
+async fn keep_setting(state: &AppState, key: &str, value: &str, what: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    state.db.set_setting(key, value).await.map_err(|e| {
+        tracing::warn!("saving the setting {key} failed: {e}");
+        let error = format!("Could not save {what}. Check free disk space, then save again.");
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error })))
+    })
+}
+
 pub async fn save_settings(
     State(state): State<AppState>,
     payload: Result<Json<SaveSettingsPayload>, axum::extract::rejection::JsonRejection>,
@@ -6883,66 +6894,65 @@ pub async fn save_settings(
         return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e }))));
     }
     // A new key or Ollama URL is checked right away, in the background
+    let typed = |key: Option<String>| key.filter(|k| !k.starts_with('•') && !k.is_empty());
     let mut engines_changed = false;
-    if let Some(key) = payload.anthropic_api_key {
-        if !key.starts_with('•') && !key.is_empty() {
-            let _ = state.db.set_setting("anthropic_api_key", &key).await;
-            engines_changed = true;
+    let mut kept = Ok(());
+    for (key, value, what) in [
+        ("anthropic_api_key", typed(payload.anthropic_api_key), "the Anthropic API key"),
+        ("xai_api_key", typed(payload.xai_api_key), "the xAI Grok API key"),
+        ("openai_api_key", typed(payload.openai_api_key), "the OpenAI API key"),
+        ("mistral_api_key", mistral_key.map(|k| k.0), "the Mistral API key"),
+        ("ollama_url", payload.ollama_url.filter(|u| !u.is_empty()), "the Ollama address"),
+    ] {
+        let Some(value) = value else { continue };
+        kept = keep_setting(&state, key, &value, what).await;
+        if kept.is_err() {
+            break;
         }
-    }
-    if let Some(key) = payload.xai_api_key {
-        if !key.starts_with('•') && !key.is_empty() {
-            let _ = state.db.set_setting("xai_api_key", &key).await;
-            engines_changed = true;
-        }
-    }
-    if let Some(key) = payload.openai_api_key {
-        if !key.starts_with('•') && !key.is_empty() {
-            let _ = state.db.set_setting("openai_api_key", &key).await;
-            engines_changed = true;
-        }
-    }
-    if let Some(key) = mistral_key {
-        let _ = state.db.set_setting("mistral_api_key", &key.0).await;
         engines_changed = true;
     }
-    if let Some(url) = payload.ollama_url {
-        if !url.is_empty() {
-            let _ = state.db.set_setting("ollama_url", &url).await;
-            engines_changed = true;
-        }
-    }
+    // Also when a later one failed: those before it are saved
     if engines_changed {
         let state = state.clone();
         tokio::spawn(async move {
             super::engine_routes::recheck_all(&state, &SpaceId::default_space()).await;
         });
     }
+    kept?;
     if let Some(minutes) = payload.captcha_timeout_minutes {
         let _ = state.db.set_setting(super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string()).await;
     }
     if payload.max_turns_per_agent.is_some() || payload.max_turns_global.is_some() {
         let (per_agent, global) = state.turns.limiter.limits();
         let per_agent = payload.max_turns_per_agent.unwrap_or(per_agent);
+        // Each runs once it is saved, so what runs is what the next start reads
+        keep_setting(&state, PER_AGENT_SETTING, &per_agent.to_string(), "the limit on replies at once per bot").await?;
+        state.turns.limiter.set_limits(per_agent, global);
         let global = payload.max_turns_global.unwrap_or(global);
-        let _ = state.db.set_setting(PER_AGENT_SETTING, &per_agent.to_string()).await;
-        let _ = state.db.set_setting(GLOBAL_SETTING, &global.to_string()).await;
+        keep_setting(&state, GLOBAL_SETTING, &global.to_string(), "the limit on replies at once in total").await?;
         state.turns.limiter.set_limits(per_agent, global);
     }
     if let Some(n) = payload.chain_token_budget {
-        let _ = state.db.set_setting(super::budget::SETTING, &n.to_string()).await;
+        keep_setting(&state, super::budget::SETTING, &n.to_string(), "the limit on hand-offs per request").await?;
     }
     if payload.daily_spend_stop_tokens.is_some() || payload.daily_spend_stop_usd.is_some() {
         let before = super::spend_stop::limits(&state).await;
-        if let Some(n) = payload.daily_spend_stop_tokens {
-            let _ = state.db.set_setting(super::spend_stop::SETTING_TOKENS, &n.to_string()).await;
+        let mut kept = Ok(());
+        for (key, value) in [
+            (super::spend_stop::SETTING_TOKENS, payload.daily_spend_stop_tokens.map(|n| n.to_string())),
+            (super::spend_stop::SETTING_USD, payload.daily_spend_stop_usd.map(|v| v.to_string())),
+        ] {
+            let Some(value) = value else { continue };
+            kept = keep_setting(&state, key, &value, "the daily spending stop").await;
+            if kept.is_err() {
+                break;
+            }
         }
-        if let Some(v) = payload.daily_spend_stop_usd {
-            let _ = state.db.set_setting(super::spend_stop::SETTING_USD, &v.to_string()).await;
-        }
+        // Compares what is stored, so a half that was saved before the other failed still counts
         if super::spend_stop::limits(&state).await != before {
             super::spend_stop::limits_changed(&state).await;
         }
+        kept?;
     }
     if let Some(m) = payload.delegation_follow_up_minutes {
         let _ = state.db.set_setting(super::delegation::FOLLOW_UP_SETTING, &m.to_string()).await;

@@ -1276,8 +1276,25 @@ fn is_or_typo_of(word: &str, known: &str) -> bool {
     prev[b.len()] <= allowed
 }
 
+/// The [`LANDING_WORDS`] that join two actions: "open" right after one is a verb ("commit the
+/// changes and open the PR").
+const OPEN_JOINERS: &[&str] = &["and", "then", "to"];
+/// What "open" as a verb takes right after it ("open the PR", "open a PR").
+const OPEN_OBJECTS: &[&str] = &["the", "a", "an"];
+
+/// landing-open-the-pr: whether `words[i]`, "open", is the verb "open a PR", not the "open" of
+/// "merge all open PRs": the clause's first word, right after [`OPEN_JOINERS`], or right before
+/// [`OPEN_OBJECTS`]. "open PRs" after "all", "the" or "my" names PRs to land.
+fn opens_something(words: &[String], i: usize) -> bool {
+    words[i] == "open"
+        && (i == 0
+            || OPEN_JOINERS.contains(&words[i - 1].as_str())
+            || words.get(i + 1).is_some_and(|w| OPEN_OBJECTS.contains(&w.as_str())))
+}
+
 /// One clause of a request to land work: a landing verb ([`RULE_VERBS`], [`LANDING_VERBS`]) and
 /// nothing but [`RULE_FILLER`], [`RULE_NOUNS`] and [`LANDING_WORDS`] (or typos of them) beside it.
+/// A clause that asks to open something ([`opens_something`]) asks for new work, so it is none.
 fn landing_clause(words: &[String]) -> bool {
     let verb = |w: &str| RULE_VERBS.contains(&w) || LANDING_VERBS.contains(&w);
     let other = |w: &str| {
@@ -1285,7 +1302,9 @@ fn landing_clause(words: &[String]) -> bool {
             // a typo of a word is no typo of a change verb: "fix" stays "fix"
             && !crate::router::delivery::CHANGE_VERBS.contains(&w)
     };
-    words.iter().any(|w| verb(w)) && words.iter().all(|w| verb(w) || other(w))
+    words.iter().any(|w| verb(w))
+        && words.iter().all(|w| verb(w) || other(w))
+        && !(0..words.len()).any(|i| opens_something(words, i))
 }
 
 /// landing-request-no-change: whether the person's `text` only asks to land work that is already
@@ -1658,15 +1677,40 @@ async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) -
 
 /// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on
 /// to the plan?"), not one about a single action inside it ("Delete the old migrations?"): only
-/// the first kind's yes finishes the step.
+/// the first kind's yes finishes the step. A phrase followed by an action verb ("OK to delete the
+/// old migrations?", "Shall I proceed with deleting X?") asks about that action, so it doesn't count.
 fn asks_approval(question: &str) -> bool {
     let q = question.to_lowercase();
-    [
+    let phrases = [
         "approve", "approval", "sign off", "sign-off", "go ahead", "proceed", "move on", "carry on", "look good", "looks good",
-        "happy with", "ok to", "okay to", "good to go", "ready to", "start the", "go with",
-    ]
-    .iter()
-    .any(|w| q.contains(w))
+        "happy with", "ok to", "okay to", "good to go", "ready to", "go with",
+    ];
+    let mut found = false;
+    for w in phrases {
+        for (at, _) in q.match_indices(w) {
+            // the rest of the word first, so "proceeding with deleting X" reads like "proceed with …"
+            if names_an_action(q[at + w.len()..].trim_start_matches(char::is_alphanumeric)) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+/// Whether the words right after an approval phrase are an action of their own ("… and delete X",
+/// "… with deleting X", "… to run the migrations"), skipping linking words first.
+fn names_an_action(rest: &str) -> bool {
+    const LINKS: [&str; 7] = ["and", "with", "to", "by", "then", "me", "us"];
+    // not "start": "Ready to start the build?" signs off the plan
+    const ACTIONS: [&str; 19] = [
+        "delet", "remov", "drop", "renam", "overwrit", "reset", "run", "restart", "stop", "kill", "wip", "eras", "purg",
+        "truncat", "install", "uninstall", "deploy", "push", "forc",
+    ];
+    rest.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .find(|word| !LINKS.contains(word))
+        .is_some_and(|word| ACTIONS.iter().any(|a| word.starts_with(a)))
 }
 
 /// An answer that agrees: the gate's approval words ([`approves`]) or a plain yes ("Yes, go with B").
@@ -3240,6 +3284,27 @@ mod tests {
         }
     }
 
+    /// framework-approval-wrong-card (Rigel's replay, framework-runs-itself qa.md): a polite phrase
+    /// ("ok to", "go ahead", "proceed", "start the") on a card about one action inside the step is
+    /// no sign-off, so a plain yes to it doesn't finish a `never` step.
+    #[test]
+    fn a_yes_to_a_card_about_another_action_does_not_approve() {
+        for action in [
+            "OK to delete the old migrations?",
+            "Should I go ahead and delete X?",
+            "Shall I proceed with deleting X?",
+            "Should I start the dev server?",
+            "Ready to delete the old branch?",
+            "Proceeding with deleting the old branch, OK?",
+        ] {
+            assert!(!asks_approval(action), "{action}");
+        }
+        // Still a sign-off when the phrase is about the step's work, not an action verb
+        for asks in ["Can I go ahead with the build?", "Ready to move on?", "Shall I proceed to the review?", "Ready to start the build?"] {
+            assert!(asks_approval(asks), "{asks}");
+        }
+    }
+
     // ── steps-honour-always-merge ───────────────────────────────────────────────────────────
 
     /// Dec 18 07:43: song-studio's Superpowers Finish said "Never merge … wait for them" although
@@ -3427,5 +3492,33 @@ mod tests {
         assert!(!landing_request("push and remove everything"));
         assert!(!is_or_typo_of("it", "is") && !is_or_typo_of("pages", "main"));
         assert!(!is_or_typo_of("theme", "these") && !is_or_typo_of("light", "right") && !is_or_typo_of("render", "remote"));
+    }
+
+    /// landing-open-the-pr (Rigel's N3 in landing-request-no-change/qa.md): "commit the changes and
+    /// open the PR" read as a landing request ("open" is allowed for "merge all open PRs"), so the
+    /// bot was told there was no new PR to open and pushed only. "open" as a verb asks for new work.
+    #[test]
+    fn asking_to_open_a_pr_is_no_landing_request() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for change in [
+            "commit the changes and open the PR",
+            "push it and open the PR",
+            "merge it then open a pull request",
+            "open the PR",
+            "commit and open PR",
+            "push the branch and open PRs",
+            "Commit everything, then open the PR.",
+            "open the PR and push it",
+            "push it to open a PR",
+        ] {
+            assert!(!landing_request(change), "{change}");
+            if change != "open the PR" {
+                assert_eq!(keyword_plan(change, &[]).kind, Deliverable::Change, "{change}");
+            }
+        }
+        // "open" naming the PRs to land stays a landing request
+        for land in ["merge all open PRs", "go ahead and merge the open PRs", "merge my open PRs", "merge open PRs"] {
+            assert!(landing_request(land), "{land}");
+        }
     }
 }

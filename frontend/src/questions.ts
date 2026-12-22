@@ -155,10 +155,13 @@ export function turnsAwaitingAnswer(map: Record<string, Question>): Set<string> 
   return out;
 }
 
+/** A typed answer's length as the server counts it: trimmed, whole characters (an emoji is one, not two). */
+export const answerLength = (text: string) => Array.from(text.trim()).length;
+
 /** Problem with a typed answer, or null. */
 export function answerTextError(text: string): string | null {
   if (!text.trim()) return 'Type an answer or tap a choice.';
-  if (text.length > ANSWER_MAX) return `Answers are at most ${ANSWER_MAX} characters.`;
+  if (answerLength(text) > ANSWER_MAX) return `Answers are at most ${ANSWER_MAX} characters.`;
   return null;
 }
 

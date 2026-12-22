@@ -1,0 +1,16 @@
+{
+  "version": "0.12.31",
+  "date": "2026-12-21",
+  "highlights": [
+    {
+      "id": "failure-box-heading-follows-state",
+      "title": "Old failures read as old",
+      "text": "When a retried task is working again or verified, its failure box now says Last failure instead of What went wrong, so it no longer looks like it is failing right now.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "The Map tab now says when a linked folder was only read in part, and why, so missing files are not a mystery."
+  ]
+}

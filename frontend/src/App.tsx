@@ -122,7 +122,7 @@ import { notSentTo, plainError, type PlainContext, type PlainError } from './pla
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
-import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
+import { setBadgeBots, setBadgeEngines, setBadgeProfiles, setBadgeSpace } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
@@ -130,7 +130,7 @@ import { browserTabDoc, createTabSignal } from './tabSignal';
 import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
-import { openSearchPick, readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
+import { openSearchPick, readRecentChats, rememberChat, searchPages, shownChat, type PlaceTarget } from './searchPlaces';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
@@ -5024,6 +5024,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [kwants]);
   useEffect(() => setBadgeEngines(engines.engines), [engines.engines]);
   useEffect(() => setBadgeProfiles(profiles), [profiles]);
+  // The tip names the model from this space's catalog, like the chip (badge-tip-uses-chips-words).
+  useEffect(() => setBadgeSpace(space.id), [space.id]);
 
   // What the empty chat shows: a bot's home, #general's, a team's home, or nothing special for another channel.
   const chatHome: ChatHome = currentKwant
@@ -6691,6 +6693,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             teams={teams}
             pages={searchPages({ missionBoard, devDesk: devOn, ideaJar: true, pocketApps: true, parallel: true, plugins: true, life: lifeOn })}
             recent={readRecentChats(space.id)}
+            openChat={shownChat({ page, settingsOpen: !!spaceSettingsTab, threadOpen: !!openThreadId, phoneList: isPhone && phoneView !== 'chat', selectedId, isChannel, teamId: selectedTeamId })}
             onOpenPlace={(place: PlaceTarget) => openSearchPick({ place }, searchPickTo)}
             onJump={(hit) => openSearchPick({ hit }, searchPickTo)}
             onOpenNote={(kwantId, noteId) => {

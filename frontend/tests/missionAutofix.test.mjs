@@ -345,3 +345,30 @@ test('a line about a pending retry goes once the task is verified or otherwise s
   assert.match(ui.detail(detailProps(task({ state: 'verified' }), { notice: { text: 'Could not retry it.', error: true } })), /Could not retry it/);
   assert.match(ui.detail(detailProps(task({ state: 'verified' }), { notice: { text: 'Marked still valid.', error: false } })), /Marked still valid/);
 });
+
+// Radar sweep 67 pick 5 / waiting-checks qa.md:40-44: a task that was retried and is working again, or verified,
+// still said "What went wrong" over its old failure. The heading follows the task's state now.
+const heading = (html) => html.match(/<h4 id="fail-h"[^>]*>([\s\S]*?)<\/h4>/)?.[1].replace(/<[^>]+>/g, '').trim();
+
+test('a failed, blocked or needs-you task still says What went wrong over its failure', () => {
+  for (const state of ['failed', 'blocked', 'needs_you']) {
+    assert.equal(heading(ui.failure({ task: failed({ state, autofix: null }), now: NOW })), 'What went wrong', state);
+  }
+});
+
+test('a retried task that is working again or verified shows its failure as the last one, not what is wrong now', () => {
+  for (const state of ['working', 'verified', 'review']) {
+    const html = ui.failure({ task: failed({ state, autofix: attempt({ status: 'succeeded' }) }), now: NOW });
+    assert.equal(heading(html), 'Last failure', state);
+    assert.doesNotMatch(html, /What went wrong/, state);
+    assert.match(html, /npm test: 2 tests failed/, `${state}: the body still says what failed`);
+  }
+  assert.match(ui.failure({ task: failed({ state: 'verified', autofix: null }), now: NOW }), /data-failure-class="check_failed"><span class="[^"]*border-zinc-700[^"]*">A check failed/, 'verified mutes the badge');
+  assert.match(ui.failure({ task: failed({ state: 'failed', autofix: null }), now: NOW }), /data-failure-class="check_failed"><span class="[^"]*border-bad\/30[^"]*">A check failed/, 'failed keeps its tone');
+});
+
+test('a task waiting on a live AutoFix retry still says What went wrong', () => {
+  for (const status of ['scheduled', 'running']) {
+    assert.equal(heading(ui.failure({ task: failed({ state: 'ready', autofix: attempt({ status, strategy: 'wait_and_retry' }) }), now: NOW })), 'What went wrong', status);
+  }
+});

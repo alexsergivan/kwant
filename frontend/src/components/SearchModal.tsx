@@ -136,7 +136,9 @@ export const SearchModal: React.FC<{
   pages?: SearchPage[];
   /** Chats opened lately, newest first; listed while the box is empty. */
   recent?: RecentChat[];
-}> = ({ isOpen, onClose, kwants, channels = [], onJump, onOpenNote, onOpenPlace, teams = [], pages = [], recent = [] }) => {
+  /** The chat on screen now (shownChat): left out of the recent list, so Enter on the empty box goes to the previous chat. */
+  openChat?: RecentChat | null;
+}> = ({ isOpen, onClose, kwants, channels = [], onJump, onOpenNote, onOpenPlace, teams = [], pages = [], recent = [], openChat = null }) => {
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   // 33p: the term these hits came from; groups order by it, not the live input, so they don't jump while typing.
@@ -227,8 +229,8 @@ export const SearchModal: React.FC<{
     [onOpenPlace, q, kwants, teams, channels, pages],
   );
   const recentList = useMemo(
-    () => (onOpenPlace && !hasWord(q) ? recentRows(recent, { kwants, teams, channels }) : []),
-    [onOpenPlace, q, recent, kwants, teams, channels],
+    () => (onOpenPlace && !hasWord(q) ? recentRows(recent, { kwants, teams, channels }, openChat) : []),
+    [onOpenPlace, q, recent, kwants, teams, channels, openChat],
   );
   const placeCount = places.bots.length + places.channels.length + places.pages.length;
   const flat = useMemo<Row[]>(
