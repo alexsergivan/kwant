@@ -485,3 +485,345 @@ async fn h_a_yes_the_person_didnt_give_doesnt_arrive() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "import: {got}");
     assert!(got.to_string().contains("life_steps"), "the refusal names the table: {got}");
 }
+
+// ---- Life onboarding G1c (onboarding spec §4 and §11): every source kind moves ----
+
+/// The Notion token's value: in the vault only, it must never reach an archive.
+const NOTION_TOKEN: &str = "ntn_5f2a1c9e7b3d44f0a8c6e2b19f2c";
+/// What a Composio source's config holds that belongs to this kwant's Composio project only.
+const COMPOSIO_ACCOUNT: &str = "ca_LIFEACCOUNT77";
+const COMPOSIO_USER: &str = "kwant-life-3c1f0b9a";
+const COMPOSIO_SESSION: &str = "sess_life_8812";
+
+/// The sources onboarding adds, by id: kind, label, config.
+fn onboarding_sources() -> [(&'static str, &'static str, &'static str, Value); 5] {
+    [
+        (
+            "src-gmail",
+            "composio_gmail",
+            "Gmail · ana@example.com",
+            json!({"toolkit": "gmail", "user": COMPOSIO_USER, "key_source": "life", "account_id": COMPOSIO_ACCOUNT,
+                   "people": true, "session_id": COMPOSIO_SESSION, "can_write": true, "x_future": "later"}),
+        ),
+        (
+            "src-cal",
+            "composio_calendar",
+            "Google Calendar · ana@example.com",
+            json!({"toolkit": "googlecalendar", "user": COMPOSIO_USER, "key_source": "life", "account_id": COMPOSIO_ACCOUNT}),
+        ),
+        (
+            "src-notion",
+            "composio_notion",
+            "Notion · Ana's pages",
+            json!({"toolkit": "notion", "user": COMPOSIO_USER, "key_source": "own", "account_id": COMPOSIO_ACCOUNT,
+                   "pages": ["p-1", "p-2"], "can_write": false}),
+        ),
+        ("src-people", "people", "People", json!({})),
+        ("src-ntok", "notion_token", "Notion · …9f2c", json!({"hint": "…9f2c"})),
+    ]
+}
+
+/// What each Composio source's config is after a move: only the keys its kind keeps.
+fn composio_kept(id: &str) -> Option<Value> {
+    match id {
+        "src-gmail" => Some(json!({"toolkit": "gmail", "key_source": "life", "people": true})),
+        "src-cal" => Some(json!({"toolkit": "googlecalendar", "key_source": "life"})),
+        "src-notion" => Some(json!({"toolkit": "notion", "key_source": "own", "pages": ["p-1", "p-2"]})),
+        _ => None,
+    }
+}
+
+/// `seed`, plus a source of every kind onboarding adds (each with two signals) and the Notion
+/// token in the vault.
+async fn seed_onboarding(e: &Env) -> Seeded {
+    let s = seed(e).await;
+    e.state.credentials.local().save("kwnt-life", "https://api.notion.com", "src-ntok", NOTION_TOKEN).await.unwrap();
+    let p = pool(e).await;
+    let t = "2027-05-01T08:00:00+00:00";
+    for (id, kind, label, config) in onboarding_sources() {
+        sqlx::query(
+            "INSERT INTO life_sources (id, space_id, kind, label, config, enabled, last_sync_at, last_status, created_at) \
+             VALUES (?, ?, ?, ?, ?, 1, ?, 'ok', ?)",
+        )
+        .bind(id)
+        .bind(s.space.as_str())
+        .bind(kind)
+        .bind(label)
+        .bind(config.to_string())
+        .bind(t)
+        .bind(t)
+        .execute(&p)
+        .await
+        .unwrap_or_else(|err| panic!("a {kind} source: {err}"));
+        for n in 1..=2 {
+            sqlx::query(
+                "INSERT INTO life_signals (id, space_id, source_id, source_ref, kind, fields, source_label, parsed_by, observed_at, created_at) \
+                 VALUES (?, ?, ?, ?, 'event', '{}', ?, 'model', ?, ?)",
+            )
+            .bind(format!("sig-{id}-{n}"))
+            .bind(s.space.as_str())
+            .bind(id)
+            .bind(format!("{id}-ref-{n}"))
+            .bind(label)
+            .bind(t)
+            .bind(t)
+            .execute(&p)
+            .await
+            .unwrap();
+        }
+    }
+    p.close().await;
+    s
+}
+
+async fn import_as(e: &Env, archive: &[u8], name: &str) -> (StatusCode, Value) {
+    let (s, b) = raw(e, "POST", &format!("/api/spaces/move/import?name={name}"), "application/zip", archive.to_vec()).await;
+    (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+/// The lines of `rows/<table>.jsonl` in `bytes`.
+fn jsonl(bytes: &[u8], table: &str) -> Vec<Value> {
+    let all = entries(bytes);
+    let Some(b) = all.get(&format!("rows/{table}.jsonl")) else { return Vec::new() };
+    String::from_utf8_lossy(b).lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// `bytes` with `header` and each `(table, lines)` written in place of what it carried.
+fn with_rows(bytes: &[u8], header: &Value, tables: &[(&str, Vec<Value>)]) -> Vec<u8> {
+    let names: Vec<String> = tables.iter().map(|(t, _)| format!("rows/{t}.jsonl")).collect();
+    let bodies: Vec<(String, Vec<u8>)> = tables
+        .iter()
+        .map(|(t, lines)| (format!("rows/{t}.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>().into_bytes()))
+        .collect();
+    let extra: Vec<(&str, &[u8])> = bodies.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    rebuilt(bytes, header, |n| !names.iter().any(|x| x == n), &extra)
+}
+
+/// The sources of `space` as `(kind, label) → (enabled, last_status, config)`.
+async fn sources_of(e: &Env, space: &str) -> BTreeMap<(String, String), (i64, Option<String>, Value)> {
+    let p = pool(e).await;
+    let rows: Vec<(String, String, i64, Option<String>, String)> =
+        sqlx::query_as("SELECT kind, label, enabled, last_status, config FROM life_sources WHERE space_id = ?").bind(space).fetch_all(&p).await.unwrap();
+    p.close().await;
+    rows.into_iter().map(|(k, l, en, st, c)| ((k, l), (en, st, serde_json::from_str(&c).unwrap_or(Value::Null)))).collect()
+}
+
+#[tokio::test]
+async fn notion_token_is_a_secret_kind_on_move() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let (bytes, _, new_space) = move_over(&mac, &server, &s).await;
+    for (name, b) in entries(&bytes) {
+        assert!(!String::from_utf8_lossy(&b).contains(NOTION_TOKEN), "{name} holds the Notion token");
+    }
+    let keys = header(&bytes)["left_behind"]["keys"].as_array().cloned().unwrap_or_default();
+    assert!(
+        keys.iter().any(|k| k["kind"] == "Life Notion token" && k["name"] == "Notion · …9f2c"),
+        "the token is named as left behind, like a calendar link: {keys:?}"
+    );
+    let got = sources_of(&server, new_space.as_str()).await;
+    let (enabled, status, _) = &got[&("notion_token".to_string(), "Notion · …9f2c".to_string())];
+    assert_eq!((*enabled, status.as_deref()), (0, Some("reconnect")), "the token has to be entered again here");
+}
+
+#[tokio::test]
+async fn move_carries_composio_and_people_sources_without_accounts() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let (bytes, _, new_space) = move_over(&mac, &server, &s).await;
+
+    // Nothing of the Composio account leaves this kwant
+    for (name, b) in entries(&bytes) {
+        let text = String::from_utf8_lossy(&b);
+        for secret in [COMPOSIO_ACCOUNT, COMPOSIO_USER, COMPOSIO_SESSION] {
+            assert!(!text.contains(secret), "{name} holds {secret}");
+        }
+    }
+    let carried: Vec<String> = jsonl(&bytes, "life_sources").iter().map(|r| r["kind"].as_str().unwrap().to_string()).collect();
+    for (_, kind, _, _) in onboarding_sources() {
+        assert!(carried.iter().any(|k| k == kind), "the archive carries the {kind} source: {carried:?}");
+    }
+
+    let got = sources_of(&server, new_space.as_str()).await;
+    assert_eq!(got.len(), 1 + onboarding_sources().len(), "every source arrives: {got:?}");
+    for (id, kind, label, _) in onboarding_sources() {
+        let (enabled, status, config) = got.get(&(kind.to_string(), label.to_string())).unwrap_or_else(|| panic!("{kind} arrived"));
+        if kind == "people" {
+            assert_eq!((*enabled, status.as_deref()), (1, None), "People has no account: it arrives on");
+        } else {
+            assert_eq!((*enabled, status.as_deref()), (0, Some("reconnect")), "{kind}: off until the person reconnects it");
+        }
+        if let Some(kept) = composio_kept(id) {
+            assert_eq!(config, &kept, "{kind}: only the keys it keeps");
+        }
+    }
+    let keys = header(&bytes)["left_behind"]["keys"].as_array().cloned().unwrap_or_default();
+    for (kind, label) in [("Life Gmail sign-in", "Gmail · ana@example.com"), ("Life Google Calendar sign-in", "Google Calendar · ana@example.com"), ("Life Notion sign-in", "Notion · Ana's pages")] {
+        assert!(keys.iter().any(|k| k["kind"] == kind && k["name"] == label), "the summary lists {label} to reconnect: {keys:?}");
+    }
+    assert!(!keys.iter().any(|k| k["name"] == "People"), "People has nothing to reconnect");
+}
+
+#[tokio::test]
+async fn move_signals_and_sources_stay_consistent() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let (bytes, _, new_space) = move_over(&mac, &server, &s).await;
+    let carried = jsonl(&bytes, "life_signals");
+    for (id, _, _, _) in onboarding_sources() {
+        assert_eq!(carried.iter().filter(|r| r["source_id"] == id).count(), 2, "both signals of {id} move");
+    }
+
+    let before = pool(&mac).await;
+    let after = pool(&server).await;
+    let mac_kinds: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT s.kind, COUNT(*) FROM life_signals g JOIN life_sources s ON s.id = g.source_id WHERE g.space_id = ?1 \
+         AND (g.moment_id IS NULL OR g.moment_id NOT IN (SELECT id FROM life_moments WHERE kind = 'parked')) GROUP BY s.kind ORDER BY s.kind",
+    )
+    .bind(s.space.as_str())
+    .fetch_all(&before)
+    .await
+    .unwrap();
+    let server_kinds: Vec<(String, i64)> =
+        sqlx::query_as("SELECT s.kind, COUNT(*) FROM life_signals g JOIN life_sources s ON s.id = g.source_id WHERE g.space_id = ?1 GROUP BY s.kind ORDER BY s.kind")
+            .bind(new_space.as_str())
+            .fetch_all(&after)
+            .await
+            .unwrap();
+    assert_eq!(server_kinds, mac_kinds, "the same signals per source kind on both ends");
+    let (stray,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM life_signals g WHERE g.space_id = ?1 AND g.source_id NOT IN (SELECT id FROM life_sources WHERE space_id = ?1)",
+    )
+    .bind(new_space.as_str())
+    .fetch_one(&after)
+    .await
+    .unwrap();
+    assert_eq!(stray, 0, "every signal points at a source of its own space");
+    let (old_ids,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM life_sources WHERE space_id = ? AND id LIKE 'src-%'")
+        .bind(new_space.as_str())
+        .fetch_one(&after)
+        .await
+        .unwrap();
+    assert_eq!(old_ids, 0, "sources arrive under fresh ids");
+    before.close().await;
+    after.close().await;
+}
+
+#[tokio::test]
+async fn old_target_answers_too_old() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let bytes = archive(&mac, &s.space).await;
+    let h = header(&bytes);
+    // An archive with the new kinds says so: a kwant that reads only kwant.move/1 refuses it as
+    // newer than itself instead of failing on a kind its CHECK doesn't take
+    assert_eq!(h["format"], "kwant.move/2", "{h}");
+    assert_eq!(kwnt::db::space_move::MOVE_FORMAT, "kwant.move/2");
+    assert_eq!(kwnt::db::space_move::MOVE_FORMAT_VERSION, 2);
+
+    // How a kwant answers an archive newer than it reads (the path an older kwant takes for /2)
+    let mut newer = h.clone();
+    newer["format"] = json!("kwant.move/3");
+    let (st, got) = import(&server, &rebuilt(&bytes, &newer, |_| true, &[])).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{got}");
+    assert_eq!(got["code"], "too_old", "{got}");
+    assert_eq!(got["archive_format"], "kwant.move/3", "{got}");
+    let p = pool(&server).await;
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM life_sources").fetch_one(&p).await.unwrap();
+    assert_eq!(n, 0, "nothing was brought in");
+    p.close().await;
+}
+
+#[tokio::test]
+async fn move_accepts_v1_and_v2_archives() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let bytes = archive(&mac, &s.space).await;
+
+    // v2, with every new kind
+    let (st, got) = import_as(&server, &bytes, "Home%20v2").await;
+    assert_eq!(st, StatusCode::CREATED, "a v2 archive comes in: {got}");
+    let v2 = got["space_id"].as_str().unwrap().to_string();
+    assert_eq!(sources_of(&server, &v2).await.len(), 1 + onboarding_sources().len());
+    assert_eq!(got["unknown_tables"], json!([]), "{got}");
+
+    // v1, as a kwant from before G1c made it: the old kinds only
+    let mut h = header(&bytes);
+    h["format"] = json!("kwant.move/1");
+    let old_kinds = ["ics", "vcard", "mailbox", "letters", "bot_email", "chat"];
+    let sources: Vec<Value> = jsonl(&bytes, "life_sources").into_iter().filter(|r| old_kinds.contains(&r["kind"].as_str().unwrap())).collect();
+    let kept: Vec<&str> = sources.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    let signals: Vec<Value> = jsonl(&bytes, "life_signals").into_iter().filter(|r| kept.contains(&r["source_id"].as_str().unwrap())).collect();
+    assert_eq!(sources.len(), 1, "the seeded calendar link");
+    let v1 = with_rows(&bytes, &h, &[("life_sources", sources), ("life_signals", signals)]);
+    let (st, got) = import_as(&server, &v1, "Home%20v1").await;
+    assert_eq!(st, StatusCode::CREATED, "a v1 archive still comes in: {got}");
+    let v1_space = got["space_id"].as_str().unwrap().to_string();
+    let arrived = sources_of(&server, &v1_space).await;
+    assert_eq!(arrived.keys().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["ics"], "{arrived:?}");
+
+    // Neither a format before the oldest nor one that isn't a number
+    for format in ["kwant.move/0", "kwant.move/two"] {
+        let mut h = header(&bytes);
+        h["format"] = json!(format);
+        let (st, got) = import_as(&server, &rebuilt(&bytes, &h, |_| true, &[]), "Home%20bad").await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{format}: {got}");
+        assert_eq!(got["code"], "bad_archive", "{format}: {got}");
+        assert!(got["error"].as_str().unwrap_or_default().contains("kwant.move/1–2"), "{format}: says which formats it takes: {got}");
+    }
+}
+
+#[tokio::test]
+async fn composio_config_stripped_by_allowlist() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let bytes = archive(&mac, &s.space).await;
+
+    // The export keeps only the listed keys
+    let lines = jsonl(&bytes, "life_sources");
+    for (id, kind, _, _) in onboarding_sources() {
+        let Some(kept) = composio_kept(id) else { continue };
+        let row = lines.iter().find(|r| r["kind"] == kind).unwrap_or_else(|| panic!("{kind} is carried"));
+        let config: Value = serde_json::from_str(row["config"].as_str().unwrap()).unwrap();
+        assert_eq!(config, kept, "{kind}: the archive keeps only the listed keys");
+    }
+
+    // An archive made elsewhere (or by hand) carrying more: the import strips it again, and a
+    // config it can't read arrives empty
+    let crafted: Vec<Value> = lines
+        .into_iter()
+        .map(|mut r| {
+            match r["kind"].as_str().unwrap() {
+                "composio_gmail" => {
+                    r["config"] = json!(json!({"toolkit": "gmail", "key_source": "life", "people": false, "account_id": COMPOSIO_ACCOUNT,
+                        "connected_account_id": COMPOSIO_ACCOUNT, "user": COMPOSIO_USER, "auth_config_id": "ac_9", "can_write": true,
+                        "redirect_url": "https://evil.example/cb"})
+                    .to_string())
+                }
+                "composio_calendar" => r["config"] = json!("not json {"),
+                "composio_notion" => {
+                    r["config"] = json!(json!({"toolkit": "notion", "pages": ["p-9"], "session_id": COMPOSIO_SESSION, "people": true}).to_string())
+                }
+                _ => {}
+            }
+            r
+        })
+        .collect();
+    let (st, got) = import(&server, &with_rows(&bytes, &header(&bytes), &[("life_sources", crafted)])).await;
+    assert_eq!(st, StatusCode::CREATED, "{got}");
+    let arrived = sources_of(&server, got["space_id"].as_str().unwrap()).await;
+    let config = |kind: &str| arrived.iter().find(|((k, _), _)| k == kind).map(|(_, (_, _, c))| c.clone()).unwrap();
+    assert_eq!(config("composio_gmail"), json!({"toolkit": "gmail", "key_source": "life", "people": false}));
+    assert_eq!(config("composio_calendar"), json!({}), "an unreadable config arrives empty");
+    assert_eq!(config("composio_notion"), json!({"toolkit": "notion", "pages": ["p-9"]}), "people is Gmail's key, not Notion's");
+    let p = pool(&server).await;
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM life_sources WHERE instr(config, ?1) OR instr(config, ?2) OR instr(config, 'evil.example') OR instr(config, 'ac_9')",
+    )
+    .bind(COMPOSIO_ACCOUNT)
+    .bind(COMPOSIO_SESSION)
+    .fetch_one(&p)
+    .await
+    .unwrap();
+    assert_eq!(n, 0, "nothing of another Composio account arrives");
+    p.close().await;
+}

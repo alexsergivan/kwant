@@ -536,7 +536,7 @@ async fn keys_b_a_sealed_move_lands_the_keys_with_the_same_values_and_none_in_th
     }
     // move.json is the plain move's: scrubbed, and every key still named in left_behind
     let header: Value = serde_json::from_slice(&list[0].1).unwrap();
-    assert_eq!(header["format"], "kwant.move/1");
+    assert_eq!(header["format"], "kwant.move/2");
     assert_eq!(header["left_behind"]["keys"], all_keys(), "{header}");
 
     // The same box with one byte changed: the move lands, the keys don't
@@ -694,4 +694,57 @@ async fn keys_g_send_encrypted_to_a_server_without_a_move_key_fails_before_the_h
     let v = call(&m, "GET", &format!("/api/spaces/{}", seeded.space.as_str()), Value::Null).await.1;
     assert!(v["moved"].is_null() && v["moving"].is_null(), "{v}");
     assert!(s.state.db.list_spaces().await.unwrap().iter().all(|sp| sp.name != SPACE), "nothing went to the server");
+}
+
+// --- kwant Life's key (onboarding spec §5.1, N1d, slice G1e) --------------------------------
+
+/// A sealed move to a server whose kwant Life holds `life_key`; how the job ended.
+async fn sealed_move_with_life_key(life_key: &str) -> (Server, Value) {
+    use kwnt::sandbox::credentials::CredentialStore;
+    let (m, s) = (mac().await, server().await);
+    let store: &dyn CredentialStore = s.state.credentials.as_ref();
+    store
+        .save(kwnt::life::VAULT_OWNER, kwnt::life::composio::KEY_ORIGIN, kwnt::life::composio::KEY_NAME, life_key)
+        .await
+        .unwrap();
+    let seeded = seed(&m).await;
+    let srv = add_server(&m, &s).await;
+    start(&m, &seeded.space, &srv, json!({ "keys": "send_encrypted" })).await;
+    let end = wait_end(&m, &seeded.space).await;
+    assert_no_secret("the job's status", end.to_string().as_bytes());
+    (s, end)
+}
+
+/// No half copy of the space on the server: no space by its name, no connection rows, no
+/// staging folder.
+async fn nothing_landed(s: &Server) {
+    let spaces = s.state.db.list_spaces().await.unwrap();
+    assert!(spaces.iter().all(|sp| !sp.name.starts_with(SPACE)), "{:?}", spaces.iter().map(|s| &s.name).collect::<Vec<_>>());
+    for sp in &spaces {
+        assert!(s.state.db.list_mcp_servers(&SpaceId::new(&sp.id)).await.unwrap().is_empty(), "a connection was written");
+    }
+    let dir = s.tmp.path().join("spaces");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            assert!(!e.file_name().to_string_lossy().ends_with(".moving"), "a staging folder was left: {:?}", e.file_name());
+        }
+    }
+}
+
+#[tokio::test]
+async fn move_import_refuses_life_key_in_connection() {
+    // In a connection's header (Bearer form) and in a stdio connection's setting
+    for life_key in [MCP_HEADER.trim_start_matches("Bearer "), MCP_ENV] {
+        let (s, end) = sealed_move_with_life_key(life_key).await;
+        assert_eq!(end["state"], "failed", "{end}");
+        assert!(end.to_string().contains("same_as_life"), "the person sees why: {end}");
+        assert!(end.to_string().contains(kwnt::life::key_guard::MOVE_SAME_AS_LIFE), "{end}");
+        nothing_landed(&s).await;
+    }
+    // The negative: a Life key no connection holds lets the move land with its keys
+    let (s, end) = sealed_move_with_life_key("ak_LifeKeyNotInThisSpace0042").await;
+    assert_eq!(end["state"], "done", "{end}");
+    assert_eq!(end["keys"]["opened"], 4, "{end}");
+    let (_, conns) = landed(&s, end["server_space_id"].as_str().unwrap()).await;
+    assert_eq!(conns.len(), 2);
 }
