@@ -40,6 +40,9 @@ use std::{
 use tempfile::{tempdir, TempDir};
 use tower::ServiceExt;
 
+#[path = "support/skip.rs"]
+mod skip;
+
 const ROUTE: &str = "/api/export/everything";
 const TOKEN: &str = "test-api-token-0123456789";
 const PASSPHRASE: &str = "a long enough passphrase";
@@ -312,6 +315,36 @@ async fn a_full_disk_is_said_before_anything_is_written() {
     assert_says("a full disk", answer, StatusCode::INSUFFICIENT_STORAGE, "disk_low", low).await;
     assert!(copies(&e).is_empty());
     e.state.pocket.set_fake_free_disk(Some(ROOM_TO_SPARE + (1 << 30)));
+    assert_eq!(export(&e, json!({ "no_passphrase": true })).await.status(), StatusCode::OK);
+}
+
+/// Said in an answer of its own, not by a download that breaks off.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_kwant_cannot_read_is_named_before_the_download_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env(Require::Auto).await;
+    let shop = e.state.config.data_dir.join("workspace/shop");
+    std::fs::create_dir(&shop).unwrap();
+    // A bot can pick a name like this one
+    let file = shop.join("two\nlines.md");
+    std::fs::write(&file, "hello").unwrap();
+    let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for (path, usual, name) in [(&file, 0o600, r#""workspace/shop/two\nlines.md""#), (&shop, 0o700, r#""workspace/shop""#)] {
+        mode(path, 0o000);
+        // root (or CAP_DAC_READ_SEARCH) still reads it: nothing to test there
+        if std::fs::File::open(path).is_ok() {
+            mode(path, usual);
+            skip::skip_or_fail("a user that file modes apply to (this one opens a mode 000 file: root?)", "run the tests as a normal user");
+            return;
+        }
+        let answer = export(&e, json!({ "passphrase": PASSPHRASE })).await;
+        mode(path, usual);
+        let sentence = format!("kwant can't read {name}, so nothing was exported. Let kwant read it or move it out of kwant's data folder, then try again.");
+        assert_says(name, answer, StatusCode::INTERNAL_SERVER_ERROR, "file_unreadable", &sentence).await;
+        assert!(copies(&e).is_empty(), "no copy of the database stays behind");
+    }
+    // Readable again, and the way is free
     assert_eq!(export(&e, json!({ "no_passphrase": true })).await.status(), StatusCode::OK);
 }
 
