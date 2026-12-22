@@ -636,14 +636,25 @@ async fn send_source(db: &Database, space: &SpaceId, kind: &str, want: Option<&s
 /// A send step while the card is prepared (onboarding spec §5.7, G1n): the text, the address
 /// and a draft written through the send door (`life_send_draft`), or the card line saying what
 /// is missing. Nothing here sends: the person's Send tap holds the draft, and only the send
-/// worker sends it.
+/// worker sends it. When this pass writes no draft ([`write_draft`] answers without a `send_id`),
+/// the draft of an earlier pass ends and the step says `nothing_to_send`.
+async fn draft_send(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
+    let mut out = write_draft(db, deps, space, step, ctx).await?;
+    let drafted = out.result.as_ref().is_some_and(|r| r.get("send_id").is_some());
+    if !drafted && db.life_send_nothing(space, &ctx.m.id, &step.key, ctx.now).await? {
+        out.result.get_or_insert_with(|| json!({}))["nothing_to_send"] = json!(true);
+    }
+    Ok(out)
+}
+
+/// [`draft_send`]'s draft, by the step's verb:
 /// - `email.send` to `person.email`: the person's own typed email in People, never a guess. With
 ///   none, the text stays on the card with an offer to add the email, and no draft.
 /// - `email.send` to `thread`: a reply on the mail thread that made the moment, to its Reply-To
 ///   (else its From), through that thread's own Gmail account.
 /// - `calendar.invite`: the moment as an event, with the People named by its `guests` fact who
 ///   have an email. With none, it can't be prepared and says so.
-async fn draft_send(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
+async fn write_draft(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
     let m = ctx.m;
     // Gone out, or going out now: never written again (and no model call)
     if let Some(row) = db.life_send_newest(space, &m.id, &step.key).await? {
@@ -861,7 +872,7 @@ async fn run_steps(
             }
         }
         if !due(step, &ctx) {
-            db.life_step_drop(space, &m.id, &step.key).await?;
+            db.life_step_drop(space, &m.id, &step.key, now).await?;
             continue;
         }
         if waiting_to_retry(db, space, m, step, rows.get(&step.key), now, started).await? {

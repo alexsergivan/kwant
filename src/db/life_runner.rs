@@ -133,8 +133,11 @@ impl Database {
     }
 
     /// A step whose `when`/`if` no longer holds goes away, unless it already ran after the yes or
-    /// the person left it out.
-    pub async fn life_step_drop(&self, space: &SpaceId, moment_id: &str, key: &str) -> Result<(), DbError> {
+    /// the person left it out. Its send draft ends in the same transaction (G1n), so no draft
+    /// outlives the step that shows it. Only a draft: a held or sending row is the person's own
+    /// Send tap, and stays.
+    pub async fn life_step_drop(&self, space: &SpaceId, moment_id: &str, key: &str, now: DateTime<Utc>) -> Result<(), DbError> {
+        let mut tx = self.begin_write().await?;
         sqlx::query(
             "DELETE FROM life_steps WHERE space_id = ? AND moment_id = ? AND step_key = ? \
              AND state IN ('pending', 'running', 'ready', 'failed')",
@@ -142,8 +145,18 @@ impl Database {
         .bind(space.as_str())
         .bind(moment_id)
         .bind(key)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM life_steps WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(key)
+            .fetch_one(&mut *tx)
+            .await?;
+        if kept == 0 {
+            super::life_sends::end_draft_in(&mut tx, space.as_str(), moment_id, key, super::life_sends::LINE_NOTHING, now).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -167,16 +180,7 @@ impl Database {
             .await?;
             // A left-out send step's draft ends with it, so the card never waits on it (G1n).
             // Only a draft: a held or sending row is the person's own Send tap, and stays
-            sqlx::query(
-                "UPDATE life_sends SET state = 'cancelled', result = 'Left out', updated_at = ? \
-                 WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'draft'",
-            )
-            .bind(now)
-            .bind(space.as_str())
-            .bind(moment_id)
-            .bind(key)
-            .execute(&mut *tx)
-            .await?;
+            super::life_sends::end_draft_in(&mut tx, space.as_str(), moment_id, key, "Left out", now).await?;
         }
         tx.commit().await?;
         Ok(())

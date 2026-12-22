@@ -8,6 +8,9 @@
 //! - The birthday wish goes to the person's own typed email, and only when there is one.
 //! - The appointment's reschedule reply goes to the thread's Reply-To.
 //! - The plain accept refuses a card that still keeps its send step (409 `tap_send`).
+//! - Preparing a card again never leaves a draft the card doesn't show: a step that goes away,
+//!   or has nothing to send now, ends its draft, stops holding up the plain accept, and "Try
+//!   again" can't bring its old address or text back (QA round 1, B1 and F1).
 //! - `run_outward` never calls the send door; a Send tap leaves the step waiting with no
 //!   Composio call at all (the fake in `tests/life_fake` counts every call).
 //!
@@ -23,7 +26,8 @@ use common::*;
 use kwnt::db::life_mail_threads::ReplyAddr;
 use kwnt::db::life_sends::LifeSendRow;
 use kwnt::db::spaces::SpaceId;
-use kwnt::life::deps::{Ask, Deps, GenItem, GenShape, LifeReader, NotYet, ReadError, ReadOutput, ReadRequest};
+use kwnt::life::deps::{Ask, Deps, GenItem, GenShape, LifeReader, NotYet, ReadError, ReadOutput, ReadRequest, Started};
+use kwnt::life::moments::Event;
 use kwnt::life::playbook::validate;
 use kwnt::life::runner::{self, AfterYes, Prepared};
 use kwnt::mcp::composio::ComposioApi;
@@ -185,8 +189,22 @@ impl LifeReader for Reader {
     }
 }
 
+/// A reader that can't be reached: no step gets a text.
+struct Offline;
+
+#[async_trait]
+impl LifeReader for Offline {
+    async fn read(&self, _req: &ReadRequest) -> Result<ReadOutput, ReadError> {
+        Err(ReadError::Unavailable)
+    }
+}
+
 fn deps() -> Deps {
-    Deps { data: Arc::new(NotYet), reader: Arc::new(Reader), pockets: Arc::new(NotYet) }
+    deps_with(Arc::new(Reader))
+}
+
+fn deps_with(reader: Arc<dyn LifeReader>) -> Deps {
+    Deps { data: Arc::new(NotYet), reader, pockets: Arc::new(NotYet) }
 }
 
 struct S {
@@ -239,8 +257,46 @@ async fn person(s: &S, name: &str, email: Option<&str>) -> (String, String) {
 }
 
 async fn prepared(s: &S, moment: &str) {
-    let out = runner::prepare(&s.env.state.db, &deps(), &home(), moment, Utc::now()).await.unwrap();
+    prepared_with(s, moment, deps()).await;
+}
+
+async fn prepared_with(s: &S, moment: &str, deps: Deps) {
+    let out = runner::prepare(&s.env.state.db, &deps, &home(), moment, Utc::now()).await.unwrap();
     assert!(matches!(out, Prepared::Ready { .. }), "{out:?}");
+}
+
+/// The ready card goes back to preparing, as a Change does.
+async fn change(s: &S, moment: &str) {
+    s.env.state.db.life_apply(&home(), moment, Event::Change).await.unwrap().expect("a ready card takes a Change");
+}
+
+/// Changes (or, with `None`, removes) the person's email through the People route.
+async fn set_email(s: &S, person: &str, email: Option<&str>) {
+    let (st, v) = call(&s.env.app, "PATCH", &format!("/api/life/people/{person}"), Some(json!({ "email": email }))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+}
+
+async fn send_row(s: &S, id: &str) -> LifeSendRow {
+    s.env.state.db.life_send(HOME, id).await.unwrap().unwrap()
+}
+
+/// Every send row the space has, oldest first.
+async fn send_states(s: &S) -> Vec<String> {
+    sqlx::query_scalar("SELECT state FROM life_sends ORDER BY rowid").fetch_all(&s.pool).await.unwrap()
+}
+
+/// The Send tap on `id`, for the text with `hash`.
+async fn approve(s: &S, moment: &str, id: &str, hash: &str) -> (StatusCode, Value) {
+    let ver = version(s, moment).await.to_string();
+    call_with(&s.env.app, "POST", &format!("/api/life/sends/{id}/approve"), Some(json!({ "hash": hash })), &[("x-life-version", &ver)]).await
+}
+
+/// "Try again" on `id` is refused as "nothing to send here", and writes nothing.
+async fn again_is_refused(s: &S, id: &str) {
+    let before = send_states(s).await;
+    let (st, v) = call(&s.env.app, "POST", &format!("/api/life/sends/{id}/again"), None).await;
+    assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("state")), "{v}");
+    assert_eq!(send_states(s).await, before, "a refused again writes no row");
 }
 
 async fn step(s: &S, moment: &str, key: &str) -> kwnt::db::life_runner::LifeStep {
@@ -348,11 +404,12 @@ async fn run_outward_never_calls_run_send() {
 
 // ---- the reschedule reply ----
 
-#[tokio::test]
-async fn reschedule_reply_goes_to_thread_reply_to() {
-    let s = on().await;
+const DENTIST: &str = "lmom_dentist";
+
+/// A dentist appointment that clashes with a team call, made from the clinic's mail.
+async fn clashing_dentist(s: &S) {
     let start = Utc::now() + Duration::hours(20);
-    let appt = "lmom_dentist";
+    let appt = DENTIST;
     for (id, title, from, to) in [
         (appt, "Dentist", start, start + Duration::minutes(45)),
         ("lmom_call", "Team call", start + Duration::minutes(15), start + Duration::hours(1)),
@@ -401,7 +458,13 @@ async fn reschedule_reply_goes_to_thread_reply_to() {
         ReplyAddr { addr: "booking@clinic.example.com".into(), via: "reply_to".into(), new_to_you: false },
     ];
     s.env.state.db.life_mail_thread_put(HOME, GMAIL, "lsig_dentist", "thr_1", Some("<m1@clinic.example.com>"), &addrs).await.unwrap();
+}
 
+#[tokio::test]
+async fn reschedule_reply_goes_to_thread_reply_to() {
+    let s = on().await;
+    clashing_dentist(&s).await;
+    let appt = DENTIST;
     prepared(&s, appt).await;
     let reschedule = step(&s, appt, "reschedule").await;
     assert_eq!(reschedule.state, "ready");
@@ -416,5 +479,162 @@ async fn reschedule_reply_goes_to_thread_reply_to() {
     assert_eq!(recipients, json!([{"addr": "booking@clinic.example.com", "origin": "thread", "new_to_you": false}]));
     let (st, v) = accept(&s, appt, &[]).await;
     assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("tap_send")), "{v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+// ---- the card is prepared again (QA round 1: B1, F1) ----
+
+#[tokio::test]
+async fn dropped_step_ends_its_draft() {
+    let s = on().await;
+    clashing_dentist(&s).await;
+    prepared(&s, DENTIST).await;
+    let old = newest(&s, DENTIST, "reschedule").await.expect("a reply draft");
+    assert_eq!(old.state, "draft");
+
+    // The call goes away, so there is no clash and no reschedule step
+    sqlx::query("DELETE FROM life_moments WHERE id = 'lmom_call'").execute(&s.pool).await.unwrap();
+    change(&s, DENTIST).await;
+    prepared(&s, DENTIST).await;
+    let steps = s.env.state.db.life_steps(&home(), DENTIST).await.unwrap();
+    assert!(steps.iter().all(|x| x.step_key != "reschedule"), "{steps:?}");
+    let row = send_row(&s, &old.id).await;
+    assert_eq!((row.state.as_str(), row.result.as_deref()), ("cancelled", Some("Not sent: there is nothing to send any more.")));
+
+    let (st, v) = approve(&s, DENTIST, &old.id, &old.hash).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    again_is_refused(&s, &old.id).await;
+    let (st, v) = accept(&s, DENTIST, &[]).await;
+    assert_eq!(st, StatusCode::OK, "nothing to send any more is a plain yes: {v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn removed_email_ends_the_draft() {
+    let s = on().await;
+    let (anna_id, anna) = person(&s, "Anna", Some("anna@example.com")).await;
+    prepared(&s, &anna).await;
+    let old = newest(&s, &anna, "wish").await.expect("a draft for the wish");
+
+    set_email(&s, &anna_id, None).await;
+    change(&s, &anna).await;
+    prepared(&s, &anna).await;
+    let row = send_row(&s, &old.id).await;
+    assert_eq!((row.state.as_str(), row.result.as_deref()), ("cancelled", Some("Not sent: there is nothing to send any more.")));
+    // The wish stays on the card, with the offer to add an email
+    let wish = step(&s, &anna, "wish").await;
+    let shown: Value = serde_json::from_str(wish.result.as_deref().unwrap()).unwrap();
+    assert_eq!((wish.state.as_str(), &shown["offer"]["add_email"]["person_id"]), ("ready", &json!(anna_id)), "{shown}");
+
+    let (st, v) = approve(&s, &anna, &old.id, &old.hash).await;
+    assert_eq!(st, StatusCode::CONFLICT, "the removed address can't be sent to: {v}");
+    again_is_refused(&s, &old.id).await;
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!(st, StatusCode::OK, "nothing to send any more is a plain yes: {v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+/// The old draft had already expired, so there is no live row to end: the step still says it has
+/// nothing to send.
+#[tokio::test]
+async fn removed_email_after_the_draft_expired_is_a_plain_yes() {
+    let s = on().await;
+    let (anna_id, anna) = person(&s, "Anna", Some("anna@example.com")).await;
+    prepared(&s, &anna).await;
+    let old = newest(&s, &anna, "wish").await.expect("a draft for the wish");
+    s.env.state.db.life_send_expire_drafts(Utc::now() + Duration::hours(25)).await.unwrap();
+    assert_eq!(send_row(&s, &old.id).await.state, "expired");
+    // Expired alone still waits: the person kept the wish and hasn't sent it
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("tap_send")), "{v}");
+
+    set_email(&s, &anna_id, None).await;
+    change(&s, &anna).await;
+    prepared(&s, &anna).await;
+    again_is_refused(&s, &old.id).await;
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+/// The text couldn't be written this time: the older text isn't left behind to be sent. The next
+/// pass that can write it makes a new draft, and the card waits for its Send again.
+#[tokio::test]
+async fn failed_text_ends_the_draft_until_the_next_one() {
+    let s = on().await;
+    let (_, anna) = person(&s, "Anna", Some("anna@example.com")).await;
+    prepared(&s, &anna).await;
+    let old = newest(&s, &anna, "wish").await.expect("a draft for the wish");
+    change(&s, &anna).await;
+    prepared_with(&s, &anna, deps_with(Arc::new(Offline))).await;
+    assert_eq!(step(&s, &anna, "wish").await.state, "failed");
+    assert_eq!(send_row(&s, &old.id).await.state, "cancelled");
+    again_is_refused(&s, &old.id).await;
+
+    change(&s, &anna).await;
+    let out = runner::prepare_started(&s.env.state.db, &deps(), &home(), &anna, Utc::now(), Started::Person).await.unwrap();
+    assert!(matches!(out, Prepared::Ready { .. }), "{out:?}");
+    assert_eq!(step(&s, &anna, "wish").await.state, "ready");
+    assert_eq!(send_states(&s).await, ["cancelled", "draft"]);
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("tap_send")), "{v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn again_refuses_a_left_out_step() {
+    let s = on().await;
+    let (_, anna) = person(&s, "Anna", Some("anna@example.com")).await;
+    prepared(&s, &anna).await;
+    let old = newest(&s, &anna, "wish").await.expect("a draft for the wish");
+    // Left out while the card stays ready (the accept route would finish the Moment)
+    s.env.state.db.life_leave_out(&home(), &anna, &[("wish", "ask")], Utc::now()).await.unwrap();
+    assert_eq!(send_row(&s, &old.id).await.state, "cancelled");
+    again_is_refused(&s, &old.id).await;
+    assert_eq!(step(&s, &anna, "wish").await.state, "left_out");
+    // Already left out, so the plain accept doesn't ask for it again
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn changed_email_needs_a_new_tap() {
+    let s = on().await;
+    let (anna_id, anna) = person(&s, "Anna", Some("anna@example.com")).await;
+    prepared(&s, &anna).await;
+    let old = newest(&s, &anna, "wish").await.expect("a draft for the wish");
+    set_email(&s, &anna_id, Some("new@example.com")).await;
+    change(&s, &anna).await;
+    prepared(&s, &anna).await;
+    let new = newest(&s, &anna, "wish").await.unwrap();
+    assert_ne!(new.id, old.id);
+    let payload: Value = serde_json::from_str(&new.payload).unwrap();
+    assert_eq!(payload["to"], json!(["new@example.com"]), "{payload}");
+    // Neither the old draft nor the old text's hash works any more
+    let (st, v) = approve(&s, &anna, &old.id, &old.hash).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    let (st, v) = approve(&s, &anna, &new.id, &old.hash).await;
+    assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("changed")), "{v}");
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("tap_send")), "{v}");
+    let (st, v) = approve(&s, &anna, &new.id, &new.hash).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(send_states(&s).await, ["cancelled", "held"]);
+    assert_eq!(executes(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn preparing_again_never_holds_or_sends() {
+    let s = on().await;
+    let (_, anna) = person(&s, "Anna", Some("anna@example.com")).await;
+    prepared(&s, &anna).await;
+    for _ in 0..3 {
+        change(&s, &anna).await;
+        prepared(&s, &anna).await;
+    }
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("tap_send")), "{v}");
+    assert_eq!(send_states(&s).await, ["cancelled", "cancelled", "cancelled", "draft"]);
     assert_eq!(executes(&s.fake), 0);
 }
