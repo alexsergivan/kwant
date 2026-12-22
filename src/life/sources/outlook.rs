@@ -23,7 +23,7 @@ use super::{person_tz, LifeSourceRow, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS};
 use crate::db::spaces::SpaceId;
 use crate::life::composio::{self as lc, Life, LifeCall};
 use crate::life::ics::{windows_zone, Event};
-use crate::life::reader::Started;
+use crate::life::reader::{ReadError, Started};
 use crate::life::sources::Kind;
 use crate::routines::{canonical_tz, local_datetime, local_instant};
 use crate::server::AppState;
@@ -249,6 +249,11 @@ pub fn outlook_events(data: &Value, person_tz: &str, from: DateTime<Utc>, to: Da
 }
 
 // ---- Sync ----
+
+/// Red proof: the rule the fix adds, answering as the code does today (never stops).
+pub fn stop_fetching(_e: &ReadError, _unread: usize) -> bool {
+    false
+}
 
 /// One Outlook calendar sync: one read, each Life event stored as an `ics` signal.
 pub async fn sync_calendar(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<GoogleRead, GoogleFail> {
