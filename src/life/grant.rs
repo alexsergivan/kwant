@@ -10,7 +10,9 @@
 //!   is never taken for one Life made.
 //! - Off: an account Life made is removed only after Composio says it is still the bots' user's,
 //!   for this app; any mismatch (or no such account) forgets the row and touches nothing on
-//!   Composio. An account the bots had before is never removed.
+//!   Composio. An account the bots had before is never removed. An account Life made whose id it
+//!   never learned (Composio Connect has no user to look it up by) is left too, and the person is
+//!   told it is still there.
 //! - Not offered on kwant Cloud (hosted).
 
 use crate::db::spaces::SpaceId;
@@ -139,9 +141,10 @@ pub async fn turn_on(state: &AppState, space: &SpaceId, source: &str, done: bool
         return Ok(Turned { on: true, created_by_life: Some(g.created_by_life), ..Turned::default() });
     }
     let have = bots_have(state, &bots, toolkit).await?;
-    let made_by_life = done && take_pending(state, space, source);
     if have {
-        // After Life's link: the account is the one Life made. Else the bots had it already
+        // After Life's link: the account is the one Life made. Else the bots had it already.
+        // Taken only once signed in: a `done` that comes too early (409) keeps the link pending
+        let made_by_life = done && take_pending(state, space, source);
         let account = match (&bots.user, made_by_life) {
             (Some(user), true) => state.composio_api.active_account_id(&bots.key, user, toolkit).await?,
             _ => None,
@@ -204,15 +207,28 @@ pub async fn turn_off(state: &AppState, space: &SpaceId, source: &str) -> Result
         let message = format!("Your bots still have {} from before; remove it in Plugins & MCPs.", app_name(toolkit));
         return Ok(Turned { message: Some(message), ..Turned::default() });
     }
+    if grant.bots_account_id.is_none() {
+        // Life made it but never learned its id (Composio Connect has no user to look it up by):
+        // nothing on Composio is touched, and the person is told it is still there
+        state.db.life_grant_delete(space.as_str(), source).await?;
+        return Ok(Turned { message: Some(no_id(toolkit)), ..Turned::default() });
+    }
     let taken = take_back(state, space, &grant.toolkit, grant.bots_account_id.as_deref()).await?;
     state.db.life_grant_delete(space.as_str(), source).await?;
     Ok(Turned { message: matches!(taken, TakenBack::Unmatched).then(|| UNMATCHED.to_string()), ..Turned::default() })
+}
+
+/// Off for an account Life made without learning its id: it stays on the bots' Composio.
+fn no_id(toolkit: &str) -> String {
+    format!("Your bots still have the {} Life connected for them; I can't remove it from here. Remove it in Plugins & MCPs.", app_name(toolkit))
 }
 
 /// A source is being removed (§8.3): takes back the bots' account Life made for it. The caller
 /// deletes the row with the source. Whether nothing Life made is left on the bots' Composio.
 pub async fn source_removed(state: &AppState, space: &SpaceId, source: &str) -> bool {
     let grant = match state.db.life_grant(space.as_str(), source).await {
+        // Life made it but has no id to remove it by: it is left on the bots' Composio
+        Ok(Some(g)) if g.created_by_life && g.bots_account_id.is_none() => return false,
         Ok(Some(g)) if g.created_by_life => g,
         Ok(_) => return true,
         Err(e) => {
