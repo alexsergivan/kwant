@@ -3388,9 +3388,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <ArchivedAsk messageId={msg.id} from={kwantName(msg.sender_id) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : 'kwant')} text={text} flash={flash} />
   );
   const renderQuestion = (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => {
+    const q = questionView(meta, questions[meta.question_id]);
+    // D1: closed by the archive, also after a Restore; by time when it has no reason (older).
+    if (q.status === 'cancelled' && q.closed_reason === 'channel_archived') return closedAsk(msg, flash, meta.question);
     if (readOnlyChat) {
-      // D1: open, or cancelled by the archive itself, it reads "Closed when the channel was archived", never "skipped".
-      const q = questionView(meta, questions[meta.question_id]);
       if (q.status === 'open' || closedByArchive(openChannel, q.status, questions[meta.question_id]?.answered_at)) return closedAsk(msg, flash, meta.question);
     }
     const live = questions[meta.question_id];

@@ -6,13 +6,20 @@ mod common;
 
 use axum::{http::StatusCode, Router};
 use chrono::{DateTime, Duration, Utc};
-use common::{call, invocations_with, messages, setup, wait_for};
+use common::{call, call_tool_marker, invocations_with, messages, setup, wait_for};
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{models::NewMessage, parked::NewParkedTurn, threads::NewDelegation, waiting::NewWaitingItem, Database},
+    db::{
+        models::NewMessage,
+        parked::NewParkedTurn,
+        questions::{QuestionPlace, QuestionReason},
+        threads::NewDelegation,
+        waiting::NewWaitingItem,
+        Database,
+    },
     router::LayaRouter,
-    server::{create_router, scheduler, AppState},
+    server::{create_router, questions, scheduler, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -416,4 +423,63 @@ async fn a_run_cut_short_by_the_archive_is_a_skip_not_a_failure() {
     let since = Utc::now() - Duration::hours(1);
     let failed = db.away_failed(&kwnt::db::spaces::SpaceId::new(space.clone()), since, Utc::now(), 50).await.unwrap();
     assert!(failed.iter().all(|f| f.id != runs[0].id), "{failed:?}");
+}
+
+/// The question as `GET /api/questions/:id` gives it, and its card's meta in the chat.
+async fn question_and_card(env: &common::Env, chat: &str, q: &str) -> (Value, Value) {
+    let v = ok(&env.app, "GET", &format!("/api/questions/{q}"), None).await["question"].clone();
+    let msgs = messages(env, chat).await;
+    let card = msgs.iter().find(|m| Some(m.id.as_str()) == v["message_id"].as_str()).unwrap_or_else(|| panic!("no card for {v}"));
+    (v, serde_json::from_str(card.meta.as_deref().expect("the card's meta")).unwrap())
+}
+
+#[tokio::test]
+async fn a_question_the_archive_closed_still_says_so_after_a_restore_and_a_skipped_one_does_not() {
+    let env = setup().await;
+    let app = &env.app;
+    let (space, _) = home(app).await;
+    let (team_id, chat) = team(app, &space, &env.a, "asks").await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), channel_id: Some(chat.clone()), ..Default::default() };
+    let choices = ["Yes".to_string(), "No".to_string()];
+    let mut asked = Vec::new();
+    for text in ["Post it at 9?", "Add a caption?"] {
+        let q = questions::ask_without_waiter(&env.state, &place, "Mia", text, &choices, QuestionReason::default()).await;
+        asked.push(q.expect("it is asked").id);
+    }
+    let (open, skipped) = (&asked[0], &asked[1]);
+    ok(app, "POST", &format!("/api/questions/{skipped}/cancel"), None).await;
+
+    ok(app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
+    ok(app, "POST", &format!("/api/channels/{chat}/restore"), None).await;
+
+    for (q, why) in [(open, json!("channel_archived")), (skipped, Value::Null)] {
+        let (v, card) = question_and_card(&env, &chat, q).await;
+        assert_eq!((v["status"].as_str(), &v["closed_reason"]), (Some("cancelled"), &why), "{v}");
+        assert_eq!((card["status"].as_str(), &card["closed_reason"]), (Some("cancelled"), &why), "{card}");
+    }
+}
+
+/// The archive also stops the turn that waits on the question, and a stopped turn closes its own
+/// question without a reason: the archive's close has to come first.
+#[tokio::test]
+async fn a_question_a_running_turn_waits_on_is_closed_by_the_archive_not_by_the_stop() {
+    let env = setup().await;
+    let app = &env.app;
+    let (space, _) = home(app).await;
+    let (team_id, chat) = team(app, &space, &env.a, "live").await;
+    let args = json!({"question": "Post it now?", "choices": ["Yes", "No"], "why_you": "outside", "checked": "Read the plan."});
+    let prompt = format!("Go {} REPLYTAG:archasks", call_tool_marker("ask_user", args));
+    ok(app, "POST", "/api/chat/send", Some(json!({"channel_id": chat, "prompt": prompt, "sender_id": "user"}))).await;
+    let open = format!("/api/questions?status=open&context_id={chat}");
+    wait_for("the question", || async { ok(app, "GET", &open, None).await.as_array().is_some_and(|l| !l.is_empty()) }).await;
+    let q = id(&ok(app, "GET", &open, None).await[0]);
+    assert!(env.state.questions.is_waiting(&q), "its turn waits for the answer");
+
+    ok(app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
+    wait_for("the turn to stop", || async { !env.state.turns.has_job(&chat) }).await;
+    ok(app, "POST", &format!("/api/channels/{chat}/restore"), None).await;
+
+    let (v, card) = question_and_card(&env, &chat, &q).await;
+    assert_eq!((v["status"].as_str(), v["closed_reason"].as_str()), (Some("cancelled"), Some("channel_archived")), "{v}");
+    assert_eq!((card["status"].as_str(), card["closed_reason"].as_str()), (Some("cancelled"), Some("channel_archived")), "{card}");
 }
