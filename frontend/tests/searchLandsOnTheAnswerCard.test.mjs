@@ -117,6 +117,27 @@ test(T + 'a quote of an answer jumps to its card and lights it up', async (t) =>
   assert.deepEqual(lit(), ['card-q1']);
 });
 
+/** Picks a message far up; the smooth scroll ends with it above the view, as when rows on the way settle taller. */
+async function endedShort(t, between) {
+  const c = await pick(t, TWO, 'u1');
+  const box = c.host.querySelector('[role="log"]');
+  box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600 });
+  c.row('u1').getBoundingClientRect = () => ({ top: -300, bottom: -100, left: 0, right: 0, width: 0, height: 200 });
+  centred = [];
+  between?.(box);
+  box.dispatchEvent(new dom.window.Event('scrollend'));
+  await tick(250);
+  return centred;
+}
+
+test(T + 'a jump whose scroll ended short of the message still lands on it', async (t) => {
+  assert.deepEqual(await endedShort(t), ['u1']);
+});
+
+test(T + "guard: a reader who scrolls during the jump isn't pulled back", async (t) => {
+  assert.deepEqual(await endedShort(t, (box) => box.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaY: 120, bubbles: true }))), []);
+});
+
 test(T + 'guard: App hands the card its light', () => {
   const src = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(src, /<QuestionCard\s[^/]*?flash=\{flash\}\s*\/>/);

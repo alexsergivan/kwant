@@ -1575,14 +1575,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
       box.removeEventListener('scrollend', onEnd);
       window.clearTimeout(t);
       if (jumpEndRef.current === stop) jumpEndRef.current = null;
-      // Only when the scroll got there: a reader who scrolled away mid-jump is not pulled back.
-      if (settle && target.isConnected && onScreen(target, box)) target.scrollIntoView({ block, behavior: 'auto' });
+      // A reader who scrolled away mid-jump is not pulled back: their own input ends the jump first (`stop`).
+      if (settle && target.isConnected) target.scrollIntoView({ block, behavior: 'auto' });
       jumpingRef.current = false;
     };
-    // A scrollend with the target still off screen (a wheel mid-jump can end one early while the jump goes on) waits
-    // for the next; the timer is the last word.
+    // A scrollend with the target still off screen: rows that settled on the way moved it past where the scroll was
+    // heading. A moment for the reader to take over, then it lands on the real heights.
     const onEnd = () => {
-      if (target.isConnected && onScreen(target, box)) end(true);
+      if (!target.isConnected) return;
+      if (onScreen(target, box)) return end(true);
+      window.clearTimeout(t);
+      t = window.setTimeout(() => end(true), 100);
     };
     const stop = () => end(false);
     jumpEndRef.current = stop;
