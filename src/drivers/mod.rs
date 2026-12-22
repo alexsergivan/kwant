@@ -333,6 +333,24 @@ pub fn user_history_text(msg: &crate::db::models::Message) -> String {
     }
 }
 
+/// Who wrote a "user" message that isn't the person's, where kwant quotes it back in a reply (the
+/// text itself gets [`user_history_text`]'s frame): "bot Pip (not the person)". `None` for the
+/// person's own message, and for one that isn't a "user" message. The label also goes inside
+/// `(replying to …: "…")`, so a name loses the brackets and quotes that could close that.
+pub(crate) fn other_writer_label(msg: &crate::db::models::Message) -> Option<String> {
+    let clean = |name: String| {
+        let name = name.replace(['(', ')', '"'], " ");
+        frame_safe_name(&name.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    if let Some(name) = from_customer(msg) {
+        return Some(format!("customer {} (an outside person, not the person)", clean(name)));
+    }
+    if let Some(name) = from_agent(msg) {
+        return Some(format!("outside agent {} (not the person)", clean(name)));
+    }
+    from_bot(msg).map(|name| format!("bot {} (not the person)", clean(name)))
+}
+
 /// Frames text another bot wrote, wherever it reaches a bot (history, handoffs, delegated tasks
 /// and their results), so it is never mistaken for the person's own words or authority.
 /// The frame's markers can't be forged from inside: any "[Message from" / "[End of message" in the
