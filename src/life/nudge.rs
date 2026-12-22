@@ -22,6 +22,7 @@ use crate::db::life_nudge::{ready_reason, DueReminder};
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use crate::life::deps::{DataAsk, Deps};
+use crate::life::fact_names::facts_of;
 use crate::life::playbook::{Kind, Verb};
 use crate::life::runner::{known_fact, playbook_for, route_start, ARRIVE_BUFFER_MIN};
 use crate::life::today;
@@ -278,7 +279,7 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
     if !points_for(nudge_at).iter().any(|(k, t)| now >= *t && !checked.iter().any(|c| c == k) && first.is_none_or(|f| f < *t)) {
         return Ok(false);
     }
-    let facts = db.life_facts(space, &m.id).await?;
+    let facts = facts_of(db, space, m).await?;
     if !same_start(arrive_by, before, route_start(m, &facts, to)) {
         return Ok(false);
     }
@@ -335,7 +336,7 @@ async fn reminders(db: &Database, space: &SpaceId, moments: &[LifeMoment], tz: &
             continue;
         };
         if let Some((key, to, before)) = route_step(m).filter(|(key, _, _)| *key == r.at_key) {
-            let start = route_start(m, &db.life_facts(space, &m.id).await?, to);
+            let start = route_start(m, &facts_of(db, space, m).await?, to);
             let step = db.life_steps(space, &m.id).await?.into_iter().find(|s| s.step_key == key).and_then(|s| s.result);
             let arrive_by = step.and_then(|r| serde_json::from_str::<Value>(&r).ok()).and_then(|r| r.get("arrive_by").and_then(Value::as_str).and_then(instant));
             if arrive_by.is_some_and(|a| same_start(a, before, start)) {
@@ -551,7 +552,7 @@ impl Push for Notify {
 /// The life loop: one tick a minute until shutdown.
 pub fn spawn(state: crate::server::AppState, shutdown: CancellationToken) {
     tokio::spawn(async move {
-        let deps = crate::server::life_runner_routes::deps();
+        let deps = crate::server::life_runner_routes::deps(&state);
         let out = Notify(state.clone());
         loop {
             tokio::select! {

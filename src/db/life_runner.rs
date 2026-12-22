@@ -1,6 +1,7 @@
 //! The prep runner's rows (spec §4, S7): step results, receipts with their Undo, and the
 //! reminders a `reminder.arm` step arms, and when a failed model step may try again. `life_steps` and `life_receipts` are S1's tables
-//! ([`super::life`]); this slice adds `life_reminders` and `life_step_retries`, additive like every Life table.
+//! ([`super::life`]); this slice adds `life_reminders` and `life_step_retries`, additive like every Life table,
+//! and `life_steps.made_version`: the Moment version a ready step was made for.
 //!
 //! The yes is still guarded by S1's triggers: an `ask` step can't reach `doing` or `done` unless
 //! its Moment has the person's yes, whoever writes the row.
@@ -42,6 +43,9 @@ pub struct LifeStep {
     /// The card's "I couldn't …" line when the step failed.
     pub error: Option<String>,
     pub updated_at: DateTime<Utc>,
+    /// The Moment version a ready step was made for, so a pass that starts again keeps it. `None`:
+    /// not finished, or written by an older kwant.
+    pub made_version: Option<i64>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -74,13 +78,20 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
-pub(super) const STEP_COLS: &str = "id, moment_id, step_key, mode, state, result, error, updated_at";
+pub(super) const STEP_COLS: &str = "id, moment_id, step_key, mode, state, result, error, updated_at, made_version";
 pub(super) const RECEIPT_COLS: &str = "id, space_id, moment_id, step_key, action, summary, detail, undo, created_at";
 
 impl Database {
     pub(super) async fn migrate_life_runner(&self) -> Result<(), DbError> {
         for stmt in TABLES.iter().chain(INDEXES.iter()) {
             sqlx::query(stmt).execute(&self.pool).await?;
+        }
+        // Add-only; older binaries ignore it
+        let has: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('life_steps') WHERE name = 'made_version')")
+            .fetch_one(&self.pool)
+            .await?;
+        if !has {
+            sqlx::query("ALTER TABLE life_steps ADD COLUMN made_version INTEGER").execute(&self.pool).await?;
         }
         Ok(())
     }
@@ -111,11 +122,30 @@ impl Database {
         error: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<bool, DbError> {
+        self.life_step_put_made(space, moment_id, key, mode, state, result, error, None, now).await
+    }
+
+    /// [`Database::life_step_put`] with the Moment version the result was made for. Writes nothing
+    /// when the Moment is gone, so "Forget my Life data" in the middle of a pass leaves no row.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn life_step_put_made(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        key: &str,
+        mode: &str,
+        state: &str,
+        result: Option<&str>,
+        error: Option<&str>,
+        made_version: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
         let res = sqlx::query(
-            "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, result, error, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, result, error, updated_at, made_version) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 \
+             WHERE EXISTS (SELECT 1 FROM life_moments WHERE space_id = ?2 AND id = ?3) \
              ON CONFLICT(moment_id, step_key) DO UPDATE SET state = excluded.state, result = excluded.result, \
-             error = excluded.error, updated_at = excluded.updated_at \
+             error = excluded.error, updated_at = excluded.updated_at, made_version = excluded.made_version \
              WHERE life_steps.space_id = excluded.space_id AND life_steps.state != 'left_out'",
         )
         .bind(new_id("lstep"))
@@ -127,6 +157,7 @@ impl Database {
         .bind(result)
         .bind(error)
         .bind(now)
+        .bind(made_version)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
@@ -373,11 +404,14 @@ impl Database {
         Ok(())
     }
 
-    /// The earliest timed retry at this Moment version.
+    /// The earliest timed retry at this Moment version, of a step that is still on the card and
+    /// still failed (a retry row outlives a step that was left out or dropped).
     pub async fn life_step_retry_next(&self, space: &SpaceId, moment_id: &str, version: i64) -> Result<Option<DateTime<Utc>>, DbError> {
         Ok(sqlx::query_scalar(
-            "SELECT retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND version = ? AND retry_at IS NOT NULL \
-             ORDER BY retry_at LIMIT 1",
+            "SELECT r.retry_at FROM life_step_retries r JOIN life_steps s \
+               ON s.space_id = r.space_id AND s.moment_id = r.moment_id AND s.step_key = r.step_key AND s.state = 'failed' \
+             WHERE r.space_id = ? AND r.moment_id = ? AND r.version = ? AND r.retry_at IS NOT NULL \
+             ORDER BY r.retry_at LIMIT 1",
         )
         .bind(space.as_str())
         .bind(moment_id)

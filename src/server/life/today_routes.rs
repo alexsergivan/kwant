@@ -67,7 +67,7 @@ fn local_morning(tz: &str, now: DateTime<Utc>, days: i64, hour: u32) -> DateTime
 }
 
 /// Tells the space's open Todays that a Moment changed.
-pub(in crate::server) fn changed(state: &AppState, space: &SpaceId, id: &str, to: &str) {
+pub(crate) fn changed(state: &AppState, space: &SpaceId, id: &str, to: &str) {
     let _ = state.event_sender.send(RuntimeEvent::Life {
         space_id: space.as_str().to_string(),
         on: None,
@@ -252,7 +252,7 @@ async fn accept(State(state): State<AppState>, headers: HeaderMap, Scope(space):
     // On its own task: closing the phone half way doesn't stop what the yes started
     let (st, sp, mid) = (state.clone(), space.clone(), id.clone());
     let run = tokio::spawn(async move {
-        if let Err(e) = runner::after_yes(&st.db, &deps(), &sp, &mid, crate::clock::now()).await {
+        if let Err(e) = runner::after_yes(&st.db, &deps(&st), &sp, &mid, crate::clock::now()).await {
             tracing::warn!("kwant Life: the steps after a yes stopped: {e}");
         }
         match st.db.life_moment(&sp, &mid).await {

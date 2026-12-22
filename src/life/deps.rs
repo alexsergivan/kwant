@@ -1,23 +1,20 @@
-//! What the prep runner (S7) needs from slices that aren't merged yet, behind traits so the
-//! runner and its tests don't wait for them (spec §11 row S7):
+//! What the prep runner (S7) reaches outside its own tables, behind traits so its tests can bring
+//! their own (spec §11 row S7):
 //!
-//! - [`LifeData`]: public map and weather lookups (S8, `life/geo.rs`).
-//! - [`LifeReader`]: the one no-tools model call behind `gen.*` and `draft.text` (S5, Lin's
-//!   `life::reader` contract, copied here until it lands).
-//! - [`LifePockets`]: making and ending the pocket a `pocket.create` step shares (pocket kits, S11
-//!   for the wishlist).
+//! - [`LifeData`]: public map and weather lookups (S8, [`crate::life::data`]).
+//! - [`LifeReader`]: the one no-tools model call behind `gen.*` and `draft.text` (S5,
+//!   [`crate::life::reader`]).
+//! - [`LifePockets`]: making and ending the pocket a `pocket.create` step shares
+//!   ([`crate::life::pockets`]).
 //!
-//! [`Deps::not_yet`] is what a running kwant uses until those land: every call answers with a
-//! plain "not in this kwant yet", so the step fails and its card line says "I couldn't …". It
-//! never guesses, and nothing outside kwant is reached.
+//! A running kwant gets its own from `server::life_runner_routes::deps`. [`NotYet`] answers for a
+//! helper that isn't there yet with a plain "not in this kwant yet", so the step fails and its
+//! card line says "I couldn't …". It never guesses, and nothing outside kwant is reached.
 
-use crate::db::life::SignalField;
 use crate::db::spaces::SpaceId;
-use crate::life::moments::SignalKind;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// One public lookup a `data.*` step asks for.
@@ -59,116 +56,8 @@ pub trait LifeData: Send + Sync {
     async fn fetch(&self, space: &SpaceId, ask: &DataAsk) -> Result<DataAnswer, String>;
 }
 
-// ---------------------------------------------------------------------------------------------
-// S5 reader: a copy of Lin's final contract (`crate::life::reader` on lin-life-reader, Dec 14
-// 16:38 UTC; autonomy/kwant-life/s7/s5-reader-contract.md). Same names and shapes, so when that
-// branch lands this block becomes `pub use crate::life::reader::{...};` and nothing else changes.
-// `line()` and `retry_at()` here are stand-ins; Lin's wording and times win.
-// ---------------------------------------------------------------------------------------------
-
-/// Background = sync fallback or a scheduled `gen.*` step (counts toward the 10 a day, pauses
-/// while kwant AI is `light`). Person = Tell, Change, Make my wishlist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Started {
-    Person,
-    Background,
-}
-
-/// `gen.list` / `gen.note` / `draft.text`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GenShape {
-    List,
-    Note,
-    Draft,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ask {
-    /// §2.7: facts in untrusted source text (mail, chat, a Change line). Not used by the runner.
-    Signals,
-    /// §3.2: one gen step; `template` is one of `playbook::TEMPLATES`.
-    Gen { shape: GenShape, template: String },
-}
-
-#[derive(Debug, Clone)]
-pub struct ReadRequest {
-    pub space_id: String,
-    pub started: Started,
-    pub ask: Ask,
-    /// Untrusted text. For Gen: the person's own words; item quotes are checked against it.
-    pub text: String,
-    /// Gen only: the facts the template uses.
-    pub facts: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Proposal {
-    pub kind: SignalKind,
-    pub fields: BTreeMap<String, SignalField>,
-}
-
-/// `idea`: kwant's suggestion (or the whole note/draft text), never a fact. A non-idea item
-/// always has a quote that passed `quote_in` against the request's `text`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GenItem {
-    pub text: String,
-    pub quote: Option<String>,
-    pub idea: bool,
-}
-
-/// Note and Draft are `Items` with exactly one idea item.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ReadOutput {
-    Signals(Vec<Proposal>),
-    Items(Vec<GenItem>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ReadError {
-    /// Estimate over 60k tokens; nothing sent.
-    TooLong,
-    /// 10 background reads used today.
-    DailyLimit,
-    /// Background only; `until` = the 1st of next month, UTC.
-    Light { until: DateTime<Utc> },
-    Paused { message: String, resets_at: Option<DateTime<Utc>> },
-    /// 503 or unreachable: the runner applies 1 min → 10 min → 1 h.
-    Unavailable,
-    SpendStop(String),
-    /// No Claude and not hosted.
-    NoReader(String),
-    Failed(String),
-}
-
-impl ReadError {
-    /// The card's "I couldn't …" sentence.
-    pub fn line(&self) -> String {
-        match self {
-            ReadError::TooLong => "I couldn't write this: there was too much to read.".into(),
-            ReadError::DailyLimit => "I couldn't write this today: kwant used today's background reads.".into(),
-            ReadError::Light { .. } => "I couldn't write this: kwant AI is on light until next month.".into(),
-            ReadError::Paused { message, .. } => format!("I couldn't write this: {message}"),
-            ReadError::Unavailable => "I couldn't write this: the AI didn't answer. kwant tries again soon.".into(),
-            ReadError::SpendStop(m) | ReadError::NoReader(m) | ReadError::Failed(m) => format!("I couldn't write this: {m}"),
-        }
-    }
-
-    /// Earliest retry; `None` = no automatic retry.
-    pub fn retry_at(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        match self {
-            ReadError::TooLong | ReadError::NoReader(_) | ReadError::Failed(_) | ReadError::SpendStop(_) => None,
-            ReadError::Unavailable => Some(now + chrono::Duration::minutes(1)),
-            ReadError::DailyLimit => (now.date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0).map(|d| d.and_utc()),
-            ReadError::Light { until } => Some(*until),
-            ReadError::Paused { resets_at, .. } => *resets_at,
-        }
-    }
-}
-
-#[async_trait]
-pub trait LifeReader: Send + Sync {
-    async fn read(&self, req: &ReadRequest) -> Result<ReadOutput, ReadError>;
-}
+/// The one no-tools model call behind `gen.*` and `draft.text` (S5).
+pub use crate::life::reader::{Ask, GenItem, GenShape, LifeReader, Proposal, ReadError, ReadOutput, ReadRequest, Started};
 
 /// A pocket a `pocket.create` step made. The person shares the link themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,13 +83,13 @@ pub struct Deps {
 }
 
 impl Deps {
-    /// Until S5, S8 and the pocket wiring land: every lookup, read and pocket fails plainly.
+    /// Every lookup, read and pocket fails plainly.
     pub fn not_yet() -> Self {
         Deps { data: Arc::new(NotYet), reader: Arc::new(NotYet), pockets: Arc::new(NotYet) }
     }
 }
 
-/// The stand-in for the slices that aren't merged yet.
+/// The stand-in for a helper that isn't there yet.
 pub struct NotYet;
 
 pub const NOT_YET_DATA: &str = "map and weather lookups come in a later kwant";

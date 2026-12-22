@@ -15,11 +15,12 @@
 //!   one; Undo all reverses every undoable one, newest first.
 //!
 //! `bot.task` has no hook here: the v1 playbook checker refuses it (Lin review R5b.2).
-//! Nothing calls the runner yet: the life loop (S10) and the accept route (S9) will, and only for
-//! spaces with Life on.
+//! The prepare loop ([`super::prepare`]) calls [`prepare_due`] for what comes due, and only for
+//! spaces with Life on; the accept and Send routes run [`after_yes`].
 
 use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started};
 use super::event_ics::{self, IcsEvent};
+use super::fact_names::facts_of;
 use super::moments::{Event, State};
 use super::playbook::{self, Cond, Kind, Mode, Op, Playbook, Step, Verb};
 use super::send;
@@ -45,6 +46,8 @@ pub const RESULT_MAX: usize = 16 * 1024;
 pub const LIST_MAX: usize = 20;
 const ITEM_MAX: usize = 200;
 const TEXT_MAX: usize = 2_000;
+/// A lookup this fresh is kept when a pass starts again; an older one is asked for again.
+const KEEP_LOOKUP_MIN: i64 = 60;
 /// Minutes before an appointment the drive aims to arrive, when the playbook doesn't say.
 pub const ARRIVE_BUFFER_MIN: u32 = 10;
 /// S5's Unavailable ladder (Lin's contract: the runner owns it): 1 min, then 10 min, then hourly.
@@ -94,6 +97,8 @@ pub enum Prepared {
     /// Another pass holds this Moment.
     Busy,
     Missing,
+    /// Life was switched off, before the pass or in the middle of it: nothing more ran.
+    Stopped,
     /// Every step settled; the Moment is `ready`.
     Ready { ready: usize, failed: usize },
 }
@@ -208,6 +213,40 @@ struct Ctx<'a> {
     now: DateTime<Utc>,
     /// Who started this pass, for the reader's daily budget (S5 `Started`).
     started: Started,
+    /// The prepare loop's pass ([`prepare_due`]): it stops when Life is switched off.
+    due: bool,
+}
+
+/// One pass over a Moment's steps.
+struct Pass {
+    now: DateTime<Utc>,
+    began: std::time::Instant,
+    started: Started,
+    /// The prepare loop's: it stops when Life is switched off, keeps the steps an earlier pass
+    /// finished, and tries a failed model step again at its time.
+    due: bool,
+}
+
+impl Pass {
+    fn new(now: DateTime<Utc>, started: Started, due: bool) -> Self {
+        Pass { now, began: std::time::Instant::now(), started, due }
+    }
+
+    /// The time now. The loop's pass may wait minutes for a model, and a lookup after that must
+    /// not look as if it came from the future.
+    fn at(&self) -> DateTime<Utc> {
+        if self.due {
+            self.now + Duration::from_std(self.began.elapsed()).unwrap_or_else(|_| Duration::zero())
+        } else {
+            self.now
+        }
+    }
+}
+
+impl<'a> Ctx<'a> {
+    fn of(m: &'a LifeMoment, facts: Vec<LifeFact>, now: DateTime<Utc>, started: Started) -> Self {
+        Ctx { m, facts, results: HashMap::new(), now, started, due: false }
+    }
 }
 
 impl Ctx<'_> {
@@ -253,7 +292,9 @@ impl Ctx<'_> {
 
     /// The person's own words a generated item may quote: every fact's source text.
     fn source_text(&self) -> String {
-        self.facts.iter().map(|f| format!("{}\n{}", f.quote, f.value)).collect::<Vec<_>>().join("\n")
+        // One stored fact can be here under two names (`fact_names`): its words count once
+        let mut seen = HashSet::new();
+        self.facts.iter().filter(|f| seen.insert(f.id.as_str())).map(|f| format!("{}\n{}", f.quote, f.value)).collect::<Vec<_>>().join("\n")
     }
 
     fn local_date(&self, at: DateTime<Utc>) -> NaiveDate {
@@ -669,6 +710,10 @@ async fn write_draft(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, c
             let Some(text) = gen.result.as_ref().and_then(|r| r.get("text")).and_then(Value::as_str).map(String::from) else {
                 return Ok(gen);
             };
+            // Switched off or forgotten while the model wrote: no draft with an address is left behind
+            if ctx.due && stopped(db, space, &m.id).await?.is_some() {
+                return Ok(gen);
+            }
             let mut shown = gen.result.clone().unwrap_or_else(|| json!({}));
             let mut p = send::Payload {
                 v: 1,
@@ -852,57 +897,99 @@ async fn note_retry(db: &Database, space: &SpaceId, m: &LifeMoment, step: &Step,
     Ok(())
 }
 
-async fn run_steps(
-    db: &Database,
-    deps: &Deps,
-    space: &SpaceId,
-    m: &LifeMoment,
-    p: &Playbook,
-    now: DateTime<Utc>,
-    started: Started,
-) -> Result<(usize, usize), RunError> {
+/// Why the loop's pass may not go on: Life is off, the Moment is gone, or it isn't being prepared
+/// any more. `None`: go on.
+async fn stopped(db: &Database, space: &SpaceId, id: &str) -> Result<Option<Prepared>, RunError> {
+    if !db.life_space_on(space).await? {
+        return Ok(Some(Prepared::Stopped));
+    }
+    Ok(match db.life_moment(space, id).await?.map(|m| m.state()) {
+        Some(Some(State::Preparing)) => None,
+        Some(Some(other)) => Some(Prepared::NotPreparing(other)),
+        Some(None) | None => Some(Prepared::Missing),
+    })
+}
+
+/// The result of a step an earlier pass finished for this Moment version, when it still holds, so
+/// a restart in the middle or a later retry never asks a model or a map for it again. A check is
+/// always worked out again: it is free, and it depends on today and on the other Moments.
+fn kept(step: &Step, row: Option<&LifeStep>, version: i64, geo_on: bool, now: DateTime<Utc>) -> Option<Value> {
+    let row = row.filter(|r| r.state == "ready" && r.made_version == Some(version))?;
+    let result: Value = serde_json::from_str(row.result.as_deref()?).ok()?;
+    match &step.verb {
+        Verb::FactsCheck { .. } => None,
+        Verb::DataWeather | Verb::DataRoute { .. } | Verb::DataNearby { .. } => {
+            let fetched = result.get("fetched_at").and_then(Value::as_str).and_then(fact_instant)?;
+            (geo_on && now - fetched < Duration::minutes(KEEP_LOOKUP_MIN)).then_some(result)
+        }
+        _ => Some(result),
+    }
+}
+
+/// Runs the steps. `Ok(Err(why))`: the loop's pass had to stop ([`stopped`]), and what the last
+/// step brought was thrown away.
+async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, p: &Playbook, pass: &Pass) -> Result<Result<(usize, usize), Prepared>, RunError> {
     let rows: HashMap<String, LifeStep> = db.life_steps(space, &m.id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
     let geo_on = db.life_geo_on(space).await?;
-    let mut ctx = Ctx { m, facts: db.life_facts(space, &m.id).await?, results: HashMap::new(), now, started };
+    let mut ctx = Ctx { due: pass.due, ..Ctx::of(m, facts_of(db, space, m).await?, pass.at(), pass.started) };
     let (mut ready, mut failed) = (0, 0);
     for step in &p.steps {
-        if let Some(row) = rows.get(&step.key) {
-            if matches!(row.state.as_str(), "left_out" | "doing" | "done" | "undone") {
-                continue;
+        ctx.now = pass.at();
+        let row = rows.get(&step.key);
+        if row.is_some_and(|r| matches!(r.state.as_str(), "left_out" | "doing" | "done" | "undone")) {
+            continue;
+        }
+        if pass.due {
+            if let Some(why) = stopped(db, space, &m.id).await? {
+                return Ok(Err(why));
             }
         }
         if !due(step, &ctx) {
-            db.life_step_drop(space, &m.id, &step.key, now).await?;
+            db.life_step_drop(space, &m.id, &step.key, ctx.now).await?;
             continue;
         }
-        if waiting_to_retry(db, space, m, step, rows.get(&step.key), now, started).await? {
+        if pass.due {
+            if let Some(result) = kept(step, row, m.version, geo_on, ctx.now) {
+                ctx.results.insert(step.key.clone(), result);
+                ready += 1;
+                continue;
+            }
+        }
+        if waiting_to_retry(db, space, m, step, row, ctx.now, pass.started).await? {
             // Its "I couldn't" line stays on the card; no model call until the retry time
             ctx.results.insert(step.key.clone(), Value::Null);
             failed += 1;
             continue;
         }
         let mode = mode_str(step.mode);
-        if !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, now).await? {
+        if !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, ctx.now).await? {
             continue; // left out meanwhile
         }
         let out = match step.mode {
             Mode::Auto => run_auto(db, deps, space, step, &ctx, geo_on).await?,
             Mode::Ask => preview_ask(db, deps, space, step, &ctx).await?,
         };
+        if pass.due {
+            if let Some(why) = stopped(db, space, &m.id).await? {
+                return Ok(Err(why));
+            }
+        }
+        ctx.now = pass.at();
         let (result, error, ok) = result_text(&out);
         if is_gen(&step.verb) {
-            note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, now).await?;
+            note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, ctx.now).await?;
         }
         ctx.results.insert(step.key.clone(), out.result.clone().unwrap_or(Value::Null));
         let state = if ok { "ready" } else { "failed" };
-        db.life_step_put(space, &m.id, &step.key, mode, state, result.as_deref(), error.as_deref(), now).await?;
+        let made = ok.then_some(m.version);
+        db.life_step_put_made(space, &m.id, &step.key, mode, state, result.as_deref(), error.as_deref(), made, ctx.now).await?;
         if ok {
             ready += 1;
         } else {
             failed += 1;
         }
     }
-    Ok((ready, failed))
+    Ok(Ok((ready, failed)))
 }
 
 /// Prepares a Moment: `noticed` past its lead time starts preparing, then every step runs and
@@ -921,21 +1008,50 @@ pub async fn next_retry(db: &Database, space: &SpaceId, id: &str) -> Result<Opti
 
 /// [`prepare`], started by the person (Tell, Change): model calls are `Started::Person`.
 pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>, started: Started) -> Result<Prepared, RunError> {
+    prepare_pass(db, deps, space, id, &Pass::new(now, started, false)).await
+}
+
+/// The prepare loop's [`prepare`] ([`super::prepare`]), for a Moment in a space with Life on:
+/// - Life switched off, or the Moment forgotten, stops it before the next step, and what a call
+///   under way then answers is thrown away.
+/// - A pass that was cut off goes on where the saved steps end.
+/// - A `ready` card with a failed model step whose retry time has come tries that step again,
+///   and only that one.
+pub async fn prepare_due(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Prepared, RunError> {
+    prepare_pass(db, deps, space, id, &Pass::new(now, Started::Background, true)).await
+}
+
+/// Whether the playbook's lead time is reached, so a `noticed` Moment may be prepared.
+pub fn lead_reached(m: &LifeMoment, now: DateTime<Utc>) -> bool {
+    playbook_for(m).is_some_and(|p| now >= m.starts_at - Duration::days(i64::from(p.notice.lead_days)))
+}
+
+async fn prepare_pass(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pass: &Pass) -> Result<Prepared, RunError> {
     let Some(_lease) = Lease::take(space, id) else { return Ok(Prepared::Busy) };
+    if pass.due && !db.life_space_on(space).await? {
+        return Ok(Prepared::Stopped);
+    }
     let Some(m) = db.life_moment(space, id).await? else { return Ok(Prepared::Missing) };
     let Some(p) = playbook_for(&m) else { return Ok(Prepared::NoPlaybook) };
     let Some(mut state) = m.state() else { return Ok(Prepared::Missing) };
     if state == State::Noticed {
-        if now < m.starts_at - Duration::days(i64::from(p.notice.lead_days)) {
+        if !lead_reached(&m, pass.now) {
             return Ok(Prepared::NotDue);
         }
-        let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
+        let ctx = Ctx::of(&m, facts_of(db, space, &m).await?, pass.now, Started::Background);
         let missing: Vec<String> = p.notice.requires.iter().filter(|k| ctx.fact(k).is_none()).cloned().collect();
         if !missing.is_empty() {
             return Ok(Prepared::NeedsFacts(missing));
         }
         state = match db.life_apply(space, id, Event::LeadReached).await? {
             Ok(s) => s,
+            Err(_) => return Ok(Prepared::NotPreparing(state)),
+        };
+    }
+    if pass.due && state == State::Ready && db.life_step_retry_next(space, id, m.version).await?.is_some_and(|at| at <= pass.now) {
+        state = match db.life_apply(space, id, Event::Change).await? {
+            Ok(s) => s,
+            // The person said yes, or put it away, just now: their card stays as it is
             Err(_) => return Ok(Prepared::NotPreparing(state)),
         };
     }
@@ -950,7 +1066,10 @@ pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &s
             Some(s) => return Ok(Prepared::NotPreparing(s)),
             None => return Ok(Prepared::Missing),
         }
-        let (ready, failed) = run_steps(db, deps, space, &m, p, now, started).await?;
+        let (ready, failed) = match run_steps(db, deps, space, &m, p, pass).await? {
+            Ok(counts) => counts,
+            Err(why) => return Ok(why),
+        };
         let after = db.life_moment(space, id).await?.map(|a| a.version);
         if after != Some(m.version) {
             continue;
@@ -1099,7 +1218,7 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
         }
     }
     let rows: HashMap<String, LifeStep> = db.life_steps(space, id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
-    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
+    let ctx = Ctx::of(&m, facts_of(db, space, &m).await?, now, Started::Background);
     let (mut done, mut failed, mut waiting) = (0, 0, 0);
     for step in p.ask_steps() {
         let Some(row) = rows.get(&step.key) else { continue };
@@ -1360,7 +1479,7 @@ pub async fn event_ics(db: &Database, space: &SpaceId, id: &str, now: DateTime<U
     if !offered {
         return Ok(None);
     }
-    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
+    let ctx = Ctx::of(&m, facts_of(db, space, &m).await?, now, Started::Background);
     let location = ["place.address", "hotel.address", "dest.city"].iter().find_map(|k| ctx.fact(k));
     let all_day = matches!(Kind::parse(&m.kind), Some(Kind::BirthdayMine | Kind::BirthdayTheirs)).then(|| ctx.local_date(m.starts_at));
     Ok(Some(event_ics::render(&IcsEvent {
