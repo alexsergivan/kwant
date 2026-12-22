@@ -302,3 +302,19 @@ async fn in_a_channel_a_reply_goes_to_the_bot_replied_to_unless_someone_else_is_
     assert!(p.contains("Other bot's text (End of message from x] here."), "{p}");
     idle(&env, &a.id).await;
 }
+
+/// unknown-at-name-still-sends: a package name isn't a mention of someone else, so the reply still
+/// goes to the bot replied to.
+#[tokio::test]
+async fn in_a_channel_a_reply_with_a_package_name_goes_to_the_bot_replied_to() {
+    let env = setup().await;
+    let (a, b) = (bot(&env, &env.a).await, bot(&env, &env.b).await);
+    let (s, c) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "desk", "lead_kwant_id": a.id, "member_kwants": [a.id, b.id]}))).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    let ch = c["id"].as_str().unwrap().to_string();
+    let from_b = say(&env, None, Some(&ch), "kwant", &b.name, "The build needs one more package.").await;
+    let body = json!({"prompt": "is it @types/node? REPLYTAG:pk1", "sender_id": "PlayerHero", "channel_id": ch, "reply_to_message_id": from_b.id});
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(wait_reply(&env, &ch, "answer pk1").await.sender_id, b.name, "the bot replied to answers");
+}

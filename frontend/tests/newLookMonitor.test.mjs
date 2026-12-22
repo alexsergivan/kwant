@@ -315,3 +315,100 @@ test('+ New: in a narrow sidebar the menu narrows to the room left of the +, so 
   // Never narrower than 176 px; the labels truncate, the three faces stay
   assert.equal(await open(68, 68 + 150), '176px');
 });
+
+// ---- running-now-fits-phone: the open list stays on screen ----
+// jsdom has no layout: the pill's right edge and the list's width (26rem, at most the screen minus 2rem) are stubbed, and
+// the list's edges are worked out from its inline position.
+const openMonitorAt = async (width, pillRight) => {
+  const screen = { width, pillRight };
+  const was = { inner: window.innerWidth, offset: Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetWidth') };
+  const listWidth = () => Math.min(416, screen.width - 32);
+  const rect = (left, right) => ({ x: left, y: 0, left, right, top: 0, bottom: 32, width: right - left, height: 32, toJSON() {} });
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return this.hasAttribute('data-monitor-popover') ? listWidth() : 0; } });
+  window.innerWidth = width;
+  const rows = m.monitorRows(kwants, { wren: 'Working on #launch' }, {}, new Set(), [turn('wren')]);
+  const { host, done } = await mount(h(m.WorkingMonitor, { rows, onOpen: noop, onStop: noop, now: () => T0 }));
+  const pill = host.querySelector('[data-monitor-pill]');
+  pill.getBoundingClientRect = () => rect(screen.pillRight - 110, screen.pillRight);
+  await act(() => pill.click());
+  const list = () => host.querySelector('[data-monitor-popover]');
+  return {
+    pill, list,
+    edges: () => {
+      const right = screen.pillRight - (parseFloat(list().style.right) || 0);
+      return { left: right - listWidth(), right };
+    },
+    layout: (w, right) => Object.assign(screen, { width: w, pillRight: right }),
+    resize: async (w, right) => {
+      Object.assign(screen, { width: w, pillRight: right });
+      window.innerWidth = w;
+      await act(() => window.dispatchEvent(new window.Event('resize')));
+    },
+    done: () => {
+      done();
+      window.innerWidth = was.inner;
+      if (was.offset) Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', was.offset);
+      else delete window.HTMLElement.prototype.offsetWidth;
+    },
+  };
+};
+const onScreen = ({ left, right }, width) => assert.ok(left >= 8 && right <= width - 8, `the list runs from ${left} to ${right} on a ${width} px screen`);
+
+test('Running now: on a 390 px phone the whole list is on screen, though + and search sit right of the pill', async () => {
+  const o = await openMonitorAt(390, 290);
+  try { onScreen(o.edges(), 390); } finally { o.done(); }
+});
+
+test('Running now: on a 320 px phone the whole list is on screen', async () => {
+  const o = await openMonitorAt(320, 220);
+  try { onScreen(o.edges(), 320); } finally { o.done(); }
+});
+
+test('Running now: with room to spare it stays lined up with the pill, with no inline position', async () => {
+  const o = await openMonitorAt(1280, 1100);
+  try {
+    assert.equal(o.list().getAttribute('style'), null);
+    assert.match(o.list().getAttribute('class'), /\babsolute right-0 top-full\b/);
+  } finally { o.done(); }
+});
+
+test('Running now: it follows the window while open (a turned phone, a narrowed window), and lets go when closed', async () => {
+  const live = new Set();
+  const { addEventListener: add, removeEventListener: remove } = window;
+  window.addEventListener = function (type, fn, ...rest) { if (type === 'resize') live.add(fn); return add.call(this, type, fn, ...rest); };
+  window.removeEventListener = function (type, fn, ...rest) { if (type === 'resize') live.delete(fn); return remove.call(this, type, fn, ...rest); };
+  const o = await openMonitorAt(1280, 1100);
+  try {
+    await o.resize(390, 290);
+    onScreen(o.edges(), 390);
+    await o.resize(1280, 1100);
+    assert.equal(o.list().style.right, '', 'back in line with the pill when there is room again');
+    assert.equal(live.size, 1);
+    await act(() => o.pill.click());
+    assert.equal(o.list(), null);
+    assert.equal(live.size, 0, 'closing removes the listener');
+  } finally {
+    o.done();
+    Object.assign(window, { addEventListener: add, removeEventListener: remove });
+  }
+});
+
+test('Running now: a phone that lays the page out after the resize event still gets the whole list on screen', async () => {
+  const watching = new Map();
+  const had = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(el) { watching.set(this, el); } unobserve() {} disconnect() { watching.delete(this); } };
+  const o = await openMonitorAt(600, 500);
+  try {
+    // The event comes first, with the old layout still in place; the new layout only shows in the list's own size.
+    await act(() => window.dispatchEvent(new window.Event('resize')));
+    o.layout(390, 290);
+    await act(() => { for (const [w, el] of watching) if (el === o.list()) w.cb([], w); });
+    onScreen(o.edges(), 390);
+    await act(() => o.pill.click());
+    assert.equal(watching.size, 0, 'closing stops watching');
+  } finally {
+    o.done();
+    if (had) globalThis.ResizeObserver = had;
+    else delete globalThis.ResizeObserver;
+  }
+});

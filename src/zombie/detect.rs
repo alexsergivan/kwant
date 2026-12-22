@@ -127,13 +127,46 @@ const PLEASANTRIES: &[&str] = &[
 
 /// Whether some sentence of `text` asks for something.
 fn asks(text: &str) -> bool {
-    sentences(text).iter().any(|s| has_any(s, REQUESTS) && !has_any(s, PLEASANTRIES))
+    sentences(text).iter().any(|s| is_request(s))
 }
 
 /// The first sentence of `text` that asks for something, or its first sentence.
 fn request_quote(text: &str) -> &str {
     let all = sentences(text);
-    all.iter().find(|s| has_any(s, REQUESTS) && !has_any(s, PLEASANTRIES)).copied().unwrap_or_else(|| quote_for(text, REQUESTS))
+    all.iter().find(|s| is_request(s)).copied().unwrap_or_else(|| quote_for(text, REQUESTS))
+}
+
+/// Whether one sentence asks for something. Links are not words: a `?` or a "please" inside
+/// `https://x/y?ref=1` or `href="https://…?a=b"` asks nothing, and neither does a `?` glued to
+/// the word after it (`?say=`), which is a query string, not the end of a question.
+fn is_request(sentence: &str) -> bool {
+    // A link's own text is dropped, but a `?` that ends it ("Is it https://x/a?") still asks
+    let words: Vec<&str> = sentence
+        .split_whitespace()
+        .map(|w| if !is_link(w) { w } else if w.trim_end_matches([')', ']', '"', '\'', '>']).ends_with('?') { "?" } else { "" })
+        .collect();
+    let text = words.join(" ");
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '?' && chars.peek().is_some_and(|n| is_query_char(*n)) {
+            plain.push(' ');
+        } else {
+            plain.push(ch);
+        }
+    }
+    has_any(&plain, REQUESTS) && !has_any(&plain, PLEASANTRIES)
+}
+
+/// A word that is (or holds) a web address.
+fn is_link(word: &str) -> bool {
+    let w = word.to_lowercase();
+    w.contains("http://") || w.contains("https://") || w.contains("www.")
+}
+
+/// A character that continues a query string after its `?`.
+fn is_query_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '=' | '&' | '_' | '%')
 }
 
 fn has_any(text: &str, phrases: &[&str]) -> bool {
@@ -160,6 +193,10 @@ fn sentences(text: &str) -> Vec<&str> {
             if ABBREVIATIONS.contains(&word.as_str()) || next.is_some_and(|n| !n.is_whitespace()) {
                 continue;
             }
+        }
+        // "page?ref=1": a query string, not the end of a question
+        if ch == '?' && text[i + 1..].chars().next().is_some_and(is_query_char) {
+            continue;
         }
         if matches!(ch, '.' | '!' | '?' | '\n') {
             let end = i + ch.len_utf8();
@@ -308,9 +345,13 @@ pub fn detect(c: &Conversation, rules: &Rules) -> Option<Candidate> {
             };
             return made(CaseKind::YouPromised, why, evidence(last, q).into_iter().collect(), deadline);
         }
+        // An issue or pull request nobody else ever wrote on: there is nobody to wait for. The
+        // opening post asks the world, not a person (an empty `counterpart` says the same)
+        let alone = matches!(c.kind, ConvKind::Issue | ConvKind::PullRequest) && !c.messages.iter().any(|m| !m.outbound && !m.auto);
         let expects_answer = match c.kind {
             // A message to a bot that never answered
             ConvKind::KwantThread => true,
+            _ if alone => false,
             _ => asks(&last.text) && !is_closer(&last.text),
         };
         if expects_answer {
@@ -714,6 +755,94 @@ mod tests {
         let cand = detect(&q, &rules()).unwrap();
         assert_eq!(cand.kind, CaseKind::UnansweredQuestion);
         assert_eq!(cand.evidence[0].quote, "Which budget should I use for the campaign?");
+    }
+
+    fn my_pull_request(n: u32, title: &str, messages: Vec<Msg>) -> Conversation {
+        let url = format!("https://github.com/o/r/pull/{n}");
+        let mut c = Conversation::new(SourceKind::Github, "gh", &url, ConvKind::PullRequest, title);
+        c.mine = true;
+        c.reference = Some(format!("o/r#{n}"));
+        c.messages = messages;
+        c.counterpart = c.messages.iter().rev().find(|m| !m.outbound && !m.auto).map(|m| format!("@{}", m.from));
+        c
+    }
+
+    /// The footer a Cursor agent puts under the pull requests it opens (kwant#1746, #1566).
+    const CURSOR_FOOTER: &str = r#"<div><a href="https://cursor.com/agents/bc-bc239851-4722-5f19-90b1-cfd8793befe3?cursor_ref=pr_footer&cursor_cta=open_in_web"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/assets/images/open-in-web-dark.png"><img alt="Open in Web" width="114" height="28" src="https://cursor.com/assets/images/open-in-web-dark.png"></picture></a>&nbsp;<a href="https://cursor.com/background-agent?bcId=bc-bc239851-4722-5f19-90b1-cfd8793befe3&cursor_ref=pr_footer&cursor_cta=open_in_cursor"><picture><img alt="Open in Cursor" width="131" height="28" src="https://cursor.com/assets/images/open-in-cursor-dark.png"></picture></a>&nbsp;</div>"#;
+
+    #[test]
+    fn my_own_pull_request_nobody_wrote_on_is_stale_not_awaiting_a_reply() {
+        // kwant#1746 and #1566, opened by a bot under the person's account: the body, then the footer
+        let body = format!(
+            "<!-- CURSOR_AGENT_PR_BODY_BEGIN -->\nAdds a new documentation page at `/docs/frameworks` explaining how coding teams work with Frameworks in Dev mode.\n\n## Page content\n\nThe page covers all five Frameworks.\n<!-- CURSOR_AGENT_PR_BODY_END -->\n\n{CURSOR_FOOTER}\n\n"
+        );
+        // kwant#1530: a `?say=` example, a link ending in `?ref=`, and "waiting for" about someone else
+        let santa = "Secret Santa landing for kwant.si.\n\n**What's in it**\n- `/santa` (`site-src/santa.html`): a hero with **Ask Santa**, linking to `https://santa.kwant.si/p/desk4santa`, and 3 examples that add `?say=`. Then \"Why it's different\", \"How it works\", an FAQ (6 questions) and a \"Made with kwant\" panel linking to `https://kwant.si/?ref=santa-page`.\n\n**Not verified**\n- The desk URL isn't live yet (the Santa box is still waiting for Lin's image).";
+        for (n, text, days_ago) in [(1746, body.as_str(), 14), (1566, body.as_str(), 17), (1530, santa, 19)] {
+            let c = my_pull_request(n, "Add Frameworks documentation page", vec![msg(true, days_ago, text)]);
+            let cand = detect(&c, &rules()).unwrap();
+            assert_eq!(cand.kind, CaseKind::StaleIssue, "#{n}: {}", cand.why);
+            assert_eq!(cand.why, format!("Your pull request has had no activity for {days_ago} days."));
+            assert!(cand.counterpart.is_none());
+            assert_verbatim(&c, &cand);
+        }
+    }
+
+    #[test]
+    fn a_question_mark_inside_a_link_asks_nothing() {
+        assert!(!asks(CURSOR_FOOTER));
+        assert!(!asks("3 examples that add `?say=`. Then the FAQ."));
+        assert!(!asks("The report: https://example.com/r?id=4&please=1"));
+        assert!(!asks("Open www.example.com/search?q=could+you"));
+        assert!(asks("Could you send it?"));
+        assert!(asks("Is it https://example.com/a? Could you check"));
+        // A question that ends with its link is still a question
+        assert!(asks("Is this the right page https://example.com/a?"));
+        assert!(asks("Is this a dupe of https://github.com/o/r/issues/12?"));
+        assert!(asks("Did you see [the doc](https://example.com/d?b=1)?"));
+        let c = email("Page", vec![msg(true, 30, "Is this the right page https://example.com/a?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::AwaitingReply);
+        let c = email("Page", vec![msg(true, 31, "Hi."), msg(false, 30, "Is this yours https://x.com/a?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::YouOweReply);
+        // An email with only a link that holds a `?` is a statement
+        let c = email("Report", vec![msg(true, 30, "Here is the report: https://example.com/r?id=4")]);
+        assert!(detect(&c, &rules()).is_none());
+        // ... and a real question next to such a link is still one, quoted whole
+        let c = email("Report", vec![msg(true, 30, "Here is the report: https://example.com/r?id=4. Could you send it?")]);
+        let cand = detect(&c, &rules()).unwrap();
+        assert_eq!(cand.kind, CaseKind::AwaitingReply);
+        assert_eq!(cand.evidence[0].quote, "Could you send it?");
+    }
+
+    #[test]
+    fn a_question_in_my_own_pull_request_nobody_answered_is_still_only_stale() {
+        // Nobody else ever wrote, so nobody was asked: a CI bot's comment does not change that
+        let mut ci = msg(false, 29, "All checks have passed.");
+        ci.auto = true;
+        ci.from = "github-actions[bot]".into();
+        let c = my_pull_request(7, "Fix login", vec![msg(true, 30, "Could you review this?"), ci]);
+        let cand = detect(&c, &rules()).unwrap();
+        assert_eq!(cand.kind, CaseKind::StaleIssue);
+        // The same for an issue
+        let mut i = my_pull_request(8, "Crash", vec![msg(true, 30, "Can anyone reproduce this? Please help.")]);
+        i.kind = ConvKind::Issue;
+        assert_eq!(detect(&i, &rules()).unwrap().kind, CaseKind::StaleIssue);
+    }
+
+    #[test]
+    fn a_reply_on_a_pull_request_someone_else_wrote_on_still_awaits_an_answer() {
+        // Someone commented on the person's pull request; the person asked back and nothing came
+        let c = my_pull_request(9, "Fix login", vec![msg(true, 40, "Fixes the login loop."), msg(false, 35, "This breaks SSO for me."), msg(true, 30, "Can you check?")]);
+        let cand = detect(&c, &rules()).unwrap();
+        assert_eq!(cand.kind, CaseKind::AwaitingReply);
+        assert!(cand.why.starts_with("You wrote to @them@example.org 30 days ago"), "{}", cand.why);
+        // The person's comment on someone else's pull request
+        let mut theirs = Conversation::new(SourceKind::Github, "gh", "https://github.com/o/r/pull/10", ConvKind::PullRequest, "Bump deps");
+        theirs.messages = vec![msg(false, 40, "Bumps serde."), msg(true, 30, "Could you rebase this on main?")];
+        assert_eq!(detect(&theirs, &rules()).unwrap().kind, CaseKind::AwaitingReply);
+        // An email still does
+        let c = email("Invoice", vec![msg(true, 30, "Hello, the invoice for March is missing. Could you send it?")]);
+        assert_eq!(detect(&c, &rules()).unwrap().kind, CaseKind::AwaitingReply);
     }
 
     #[test]

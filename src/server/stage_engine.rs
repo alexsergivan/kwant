@@ -1677,15 +1677,40 @@ async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) -
 
 /// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on
 /// to the plan?"), not one about a single action inside it ("Delete the old migrations?"): only
-/// the first kind's yes finishes the step.
+/// the first kind's yes finishes the step. A phrase followed by an action verb ("OK to delete the
+/// old migrations?", "Shall I proceed with deleting X?") asks about that action, so it doesn't count.
 fn asks_approval(question: &str) -> bool {
     let q = question.to_lowercase();
-    [
+    let phrases = [
         "approve", "approval", "sign off", "sign-off", "go ahead", "proceed", "move on", "carry on", "look good", "looks good",
-        "happy with", "ok to", "okay to", "good to go", "ready to", "start the", "go with",
-    ]
-    .iter()
-    .any(|w| q.contains(w))
+        "happy with", "ok to", "okay to", "good to go", "ready to", "go with",
+    ];
+    let mut found = false;
+    for w in phrases {
+        for (at, _) in q.match_indices(w) {
+            // the rest of the word first, so "proceeding with deleting X" reads like "proceed with …"
+            if names_an_action(q[at + w.len()..].trim_start_matches(char::is_alphanumeric)) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
+/// Whether the words right after an approval phrase are an action of their own ("… and delete X",
+/// "… with deleting X", "… to run the migrations"), skipping linking words first.
+fn names_an_action(rest: &str) -> bool {
+    const LINKS: [&str; 7] = ["and", "with", "to", "by", "then", "me", "us"];
+    // not "start": "Ready to start the build?" signs off the plan
+    const ACTIONS: [&str; 19] = [
+        "delet", "remov", "drop", "renam", "overwrit", "reset", "run", "restart", "stop", "kill", "wip", "eras", "purg",
+        "truncat", "install", "uninstall", "deploy", "push", "forc",
+    ];
+    rest.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .find(|word| !LINKS.contains(word))
+        .is_some_and(|word| ACTIONS.iter().any(|a| word.starts_with(a)))
 }
 
 /// An answer that agrees: the gate's approval words ([`approves`]) or a plain yes ("Yes, go with B").
@@ -3256,6 +3281,27 @@ mod tests {
         }
         for action in ["Delete the old migrations?", "Which colour for the header?", "Should I rename lib.rs?"] {
             assert!(!asks_approval(action), "{action}");
+        }
+    }
+
+    /// framework-approval-wrong-card (Rigel's replay, framework-runs-itself qa.md): a polite phrase
+    /// ("ok to", "go ahead", "proceed", "start the") on a card about one action inside the step is
+    /// no sign-off, so a plain yes to it doesn't finish a `never` step.
+    #[test]
+    fn a_yes_to_a_card_about_another_action_does_not_approve() {
+        for action in [
+            "OK to delete the old migrations?",
+            "Should I go ahead and delete X?",
+            "Shall I proceed with deleting X?",
+            "Should I start the dev server?",
+            "Ready to delete the old branch?",
+            "Proceeding with deleting the old branch, OK?",
+        ] {
+            assert!(!asks_approval(action), "{action}");
+        }
+        // Still a sign-off when the phrase is about the step's work, not an action verb
+        for asks in ["Can I go ahead with the build?", "Ready to move on?", "Shall I proceed to the review?", "Ready to start the build?"] {
+            assert!(asks_approval(asks), "{asks}");
         }
     }
 
