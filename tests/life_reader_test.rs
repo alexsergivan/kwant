@@ -3,12 +3,13 @@
 //! Cloud's AI gateway (`KWNT_HOSTED`); no real model is called.
 
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
     Json, Router,
 };
+use base64::Engine;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use kwnt::{
     broker::PermissionBroker,
@@ -50,6 +51,10 @@ enum Mode {
     Answer { text: String, state: &'static str },
     /// 402 kwant_ai_paused.
     Paused,
+    /// 402 kwant_ai_paused for every kwant at once: no `resets_at`.
+    FleetPause,
+    /// 402 with this code: this kwant's AI is off, or something it doesn't know yet.
+    Off(&'static str),
     /// 503 kwant_ai_unavailable.
     Unavailable,
 }
@@ -76,6 +81,8 @@ impl Gateway {
 }
 
 const PAUSED_SENTENCE: &str = "kwant's AI has reached this month's limit and pauses until Jan 1.";
+const FLEET_SENTENCE: &str = "kwant's AI is paused for everyone while we fix a problem. Your kwant, files and automations stay.";
+const OFF_SENTENCE: &str = "This kwant is suspended, so its AI is off.";
 
 async fn messages(State(gw): State<Gateway>, headers: HeaderMap, Json(body): Json<Value>) -> impl IntoResponse {
     let key = headers.get("x-api-key").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
@@ -97,6 +104,12 @@ async fn messages(State(gw): State<Gateway>, headers: HeaderMap, Json(body): Jso
             Json(json!({"type": "error", "error": {"type": "kwant_ai_paused", "message": PAUSED_SENTENCE, "resets_at": "2027-01-01T00:00:00Z"}})),
         )
             .into_response(),
+        Mode::FleetPause => (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({"type": "error", "error": {"type": "kwant_ai_paused", "reason": "fleet", "message": FLEET_SENTENCE}})),
+        )
+            .into_response(),
+        Mode::Off(code) => (StatusCode::PAYMENT_REQUIRED, Json(json!({"type": "error", "error": {"type": code, "message": OFF_SENTENCE}}))).into_response(),
         Mode::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             [("retry-after", "60".to_string())],
@@ -108,7 +121,7 @@ async fn messages(State(gw): State<Gateway>, headers: HeaderMap, Json(body): Jso
 
 async fn gateway() -> (Gateway, String) {
     let gw = Gateway { mode: Arc::new(Mutex::new(Mode::Answer { text: signals_answer(), state: "normal" })), seen: Arc::default() };
-    let app = Router::new().route("/v1/messages", post(messages)).with_state(gw.clone());
+    let app = Router::new().route("/v1/messages", post(messages)).layer(DefaultBodyLimit::disable()).with_state(gw.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -362,6 +375,53 @@ async fn paused_fails_without_retry() {
     assert_eq!(gw.calls(), 2);
 }
 
+/// What kwant stored about the AI's allowance.
+async fn stored_ai_state(e: &Env) -> String {
+    e.state.db.get_setting(reader::AI_STATE_SETTING).await.unwrap().unwrap_or_default()
+}
+
+/// A 402 that says this kwant's AI is off, or carries a code kwant doesn't know, is its own
+/// sentence and never "paused until the 1st": nothing is stored and nothing retries by itself.
+#[tokio::test]
+async fn an_ai_that_is_off_is_not_a_used_up_month() {
+    for code in ["kwant_ai_not_active", "kwant_ai_something_new"] {
+        let (e, gw) = hosted().await;
+        gw.set(Mode::Off(code));
+        let r = reader::server_reader(&e.state);
+        let err = r.read(&signals(BOOKING, Started::Background)).await.unwrap_err();
+        assert!(!matches!(err, ReadError::Paused { .. }), "{code}: {err:?}");
+        assert_eq!(err.line(), OFF_SENTENCE);
+        assert_eq!(err.retry_at(now()), None);
+        assert_eq!(gw.calls(), 1, "{code} was tried again");
+        assert_eq!(stored_ai_state(&e).await, "", "{code}");
+        // A letter says the same, after one call
+        let letters = kwnt::documents::reader::reader_for(&e.state).await.unwrap();
+        assert_eq!(letters.read("system", "Read this letter.", &[]).await.unwrap_err(), OFF_SENTENCE);
+        assert_eq!(gw.calls(), 2);
+        // Once it is on again, the next read goes through
+        gw.set(Mode::Answer { text: signals_answer(), state: "normal" });
+        r.read(&signals(BOOKING, Started::Person)).await.unwrap();
+    }
+}
+
+/// A pause for everyone has no `resets_at`: no day is shown, stored or waited for.
+#[tokio::test]
+async fn a_pause_for_everyone_promises_no_date() {
+    let (e, gw) = hosted().await;
+    gw.set(Mode::FleetPause);
+    let r = reader::server_reader(&e.state);
+    let err = r.read(&signals(BOOKING, Started::Background)).await.unwrap_err();
+    assert_eq!(err, ReadError::Paused { message: FLEET_SENTENCE.into(), resets_at: None });
+    assert_eq!(err.line(), FLEET_SENTENCE);
+    assert_eq!(err.retry_at(now()), Some(now() + Duration::hours(1)), "it can end any minute");
+    assert_eq!(gw.calls(), 1);
+    assert_eq!(stored_ai_state(&e).await, "");
+    // When it is over, the next read goes through
+    gw.set(Mode::Answer { text: signals_answer(), state: "normal" });
+    r.read(&signals(BOOKING, Started::Person)).await.unwrap();
+    assert_eq!(gw.calls(), 2);
+}
+
 #[tokio::test]
 async fn light_pauses_background_only() {
     let (e, gw) = hosted().await;
@@ -442,4 +502,85 @@ async fn hosted_letter_reader_uses_the_same_gateway() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].key, KAI_KEY);
     assert!(seen[0].body.get("tools").is_none());
+}
+
+// ---- Pictures for the hosted account ----
+
+/// The gateway's limit for a whole request.
+const GATEWAY_BODY: usize = 2 * 1024 * 1024;
+
+/// A photo of 4 to 5 MB: 1600 x 1200 pixels no codec can pack.
+fn photo() -> Page {
+    let mut n = 0x2545_F491_u32;
+    let picture = image::RgbImage::from_fn(1_600, 1_200, |_, _| {
+        n ^= n << 13;
+        n ^= n >> 17;
+        n ^= n << 5;
+        let [r, g, b, _] = n.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut bytes = Vec::new();
+    picture.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)).unwrap();
+    assert!(bytes.len() > 3_000_000, "the photo is only {} bytes", bytes.len());
+    Page { mime: "image/jpeg".into(), bytes }
+}
+
+/// The picture in a request: its type and its bytes.
+fn sent_picture(body: &Value) -> (String, Vec<u8>) {
+    let blocks = body["messages"][0]["content"].as_array().expect("content blocks");
+    let source = &blocks.iter().find(|b| b["type"] == "image").expect("a picture")["source"];
+    let data = base64::engine::general_purpose::STANDARD.decode(source["data"].as_str().unwrap()).unwrap();
+    (source["media_type"].as_str().unwrap().to_string(), data)
+}
+
+#[tokio::test]
+async fn a_large_photo_is_made_small_enough_for_kwant_ai() {
+    let (e, gw) = hosted().await;
+    gw.set(Mode::Answer { text: "ok".into(), state: "normal" });
+    let letters = kwnt::documents::reader::reader_for(&e.state).await.unwrap();
+    assert_eq!(letters.read("system", "Read this letter.", &[photo()]).await.unwrap(), "ok");
+    let body = gw.seen.lock().unwrap()[0].body.clone();
+    let size = body.to_string().len();
+    assert!(size < GATEWAY_BODY, "{size} bytes were sent");
+    let (mime, bytes) = sent_picture(&body);
+    assert_eq!(mime, "image/jpeg");
+    let picture = image::load_from_memory(&bytes).expect("a valid picture");
+    assert!(picture.width() >= 784 && picture.width() <= 1_568, "{} pixels wide", picture.width());
+    assert_eq!(picture.width() * 3, picture.height() * 4, "its shape changed");
+}
+
+/// Any other account gets the photo exactly as it is.
+#[tokio::test]
+async fn another_account_gets_the_photo_unchanged() {
+    let (gw, url) = gateway().await;
+    gw.set(Mode::Answer { text: "ok".into(), state: "normal" });
+    let photo = photo();
+    let own = ApiReader::new(&url, "sk-own".into(), "claude-haiku-5-5");
+    own.call("system", "Read this letter.", std::slice::from_ref(&photo)).await.unwrap();
+    let body = gw.seen.lock().unwrap()[0].body.clone();
+    assert!(body.to_string().len() > GATEWAY_BODY);
+    assert_eq!(sent_picture(&body), (photo.mime.clone(), photo.bytes.clone()));
+}
+
+/// What can't be made smaller is one plain sentence and no call: a large PDF, and a tiny file
+/// whose header claims 60,000 x 60,000 pixels (nothing is allocated for them).
+#[tokio::test]
+async fn a_file_kwant_cannot_make_smaller_is_refused_in_plain_words() {
+    let (e, gw) = hosted().await;
+    let letters = kwnt::documents::reader::reader_for(&e.state).await.unwrap();
+    let mut huge = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    huge.extend(60_000_u32.to_be_bytes());
+    huge.extend(60_000_u32.to_be_bytes());
+    huge.extend([8, 2, 0, 0, 0]);
+    // The checksum of that header, then the start of the pixels: none
+    huge.extend(0x0FB0_E215_u32.to_be_bytes());
+    huge.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
+    let huge = Page { mime: "image/png".into(), bytes: huge };
+    let pdf = Page { mime: "application/pdf".into(), bytes: [b"%PDF-1.7\n".as_slice(), &[b' '; 2_000_000]].concat() };
+    for page in [huge, pdf] {
+        let mime = page.mime.clone();
+        let err = letters.read("system", "Read this letter.", &[page]).await.unwrap_err();
+        assert_eq!(err, "This file is too big for kwant AI, and kwant couldn't make it smaller", "{mime}");
+    }
+    assert_eq!(gw.calls(), 0, "a refused file was sent");
 }
