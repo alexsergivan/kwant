@@ -827,3 +827,44 @@ async fn composio_config_stripped_by_allowlist() {
     assert_eq!(n, 0, "nothing of another Composio account arrives");
     p.close().await;
 }
+
+// ---- G1i: the bots' grants stay where they were made (onboarding spec §4) ----
+
+/// A grant says which of the bots' Composio accounts Life made on this kwant: it is not carried
+/// (the bots' Composio doesn't move with Life), and deleting a half copy a move left removes any
+/// grant made in it since, so none outlives its space.
+#[tokio::test]
+async fn move_out_list_clears_life_composio_grants() {
+    assert!(!kwnt::db::space_move::MOVED_TABLES.contains(&"life_composio_grants"), "a grant is never moved");
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed_onboarding(&mac).await;
+    let p = pool(&mac).await;
+    sqlx::query(
+        "INSERT INTO life_composio_grants (id, space_id, source_id, toolkit, bots_account_id, created_by_life, granted_at) \
+         VALUES ('lgrt_mac', ?, 'src-gmail', 'gmail', 'ca_bots_gmail', 1, '2027-05-01T08:00:00+00:00')",
+    )
+    .bind(s.space.as_str())
+    .execute(&p)
+    .await
+    .expect("the grants table exists");
+    p.close().await;
+
+    let (bytes, _, new_space) = move_over(&mac, &server, &s).await;
+    assert!(!entries(&bytes).contains_key("rows/life_composio_grants.jsonl"), "the archive carries no grant");
+
+    // A grant in the half copy (made after the import), then the half copy is deleted
+    let p = pool(&server).await;
+    sqlx::query(
+        "INSERT INTO life_composio_grants (id, space_id, source_id, toolkit, bots_account_id, created_by_life, granted_at) \
+         VALUES ('lgrt_half', ?, 'src-gmail', 'gmail', NULL, 0, '2027-05-01T09:00:00+00:00')",
+    )
+    .bind(new_space.as_str())
+    .execute(&p)
+    .await
+    .unwrap();
+    let (st, b) = raw(&server, "DELETE", &format!("/api/spaces/{}/move", new_space.as_str()), "application/json", vec![]).await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM life_composio_grants").fetch_one(&p).await.unwrap();
+    assert_eq!(n, 0, "the half copy's grant went with it");
+    p.close().await;
+}
