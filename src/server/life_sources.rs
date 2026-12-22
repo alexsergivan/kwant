@@ -2,7 +2,9 @@
 //! link or password is a secret, and Tell confirms facts in the person's name.
 //!
 //! - `GET /api/life/sources`: `{sources: [{id, kind, label, enabled, last_sync_at, last_status, last_error, created_at,
-//!   seen: {events, trips, birthdays}, sends, meta}]}` (never the link, password, etag or config).
+//!   seen: {events, trips, birthdays}, sends, meta[, bots: {offered, on}]}]}` (never the link,
+//!   password, etag or config). `bots` is on Composio sources: whether "My bots may use it too"
+//!   is offered (never on kwant Cloud) and on.
 //! - `POST /api/life/sources`: [`NewSource`]; the link is checked with `public_only` before
 //!   anything is saved (422 `url_refused`).
 //! - `DELETE /api/life/sources/:id[?forget=true]`: the secret, Life's Composio account for a
@@ -10,6 +12,11 @@
 //!   `forget=true` ("Disconnect and forget what I learned", onboarding spec §5.6). 204, or 200
 //!   `{composio_left: ["gmail"], message}` when Composio couldn't be asked to remove the sign-in.
 //! - `POST /api/life/sources/:id/sync`: syncs now, `{status, signals, events, error}`.
+//! - `PUT /api/life/sources/:id/bots` `{on[, done]}`: "My bots may use it too" (onboarding spec
+//!   §7, [`crate::life::grant`]), on the bots' own Composio only. `{on, url, created_by_life,
+//!   message}`: `url` is the bots' sign-in link, confirmed with `{on: true, done: true}`. 409
+//!   `bots_need_composio` when the bots have no Composio of their own, 404 `not_offered` on kwant
+//!   Cloud, 502 when Composio can't be asked (the grant stays as it was).
 //! - `POST /api/life/tell` `{text}`: `{signals: [{signal_id, moment_id}]}`.
 //!
 //! `?space=` (or the body's `space_id`) picks the space; none is the default space. A locked
@@ -17,11 +24,12 @@
 
 use super::AppState;
 use crate::db::spaces::SpaceId;
-use crate::life::sources::{self, NewSource, SourceError, TellError};
+use crate::life::grant::{self, GrantError};
+use crate::life::sources::{self, Kind, NewSource, SourceError, TellError};
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post};
+use axum::routing::{delete, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -31,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/life/sources", post(add).get(list))
         .route("/api/life/sources/:id", delete(remove))
         .route("/api/life/sources/:id/sync", post(sync_now))
+        .route("/api/life/sources/:id/bots", put(bots))
         .route("/api/life/tell", post(tell))
 }
 
@@ -66,6 +75,10 @@ async fn list(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Respons
         Ok(s) => s,
         Err(r) => return r,
     };
+    let granted = match state.db.life_granted_sources(space.as_str()).await {
+        Ok(g) => g,
+        Err(e) => return source_err(e.into()),
+    };
     match state.db.life_sources(space.as_str()).await {
         Ok(rows) => {
             let mut out = Vec::with_capacity(rows.len());
@@ -78,6 +91,9 @@ async fn list(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Respons
                 v["seen"] = json!(seen);
                 v["sends"] = json!(sources::tile_sends(&row.kind));
                 v["meta"] = json!(sources::tile_meta(&row.kind));
+                if Kind::parse(&row.kind).is_some_and(|k| k.is_composio()) {
+                    v["bots"] = json!({"offered": grant::offered(&state, &row.kind), "on": granted.contains(&row.id)});
+                }
                 out.push(v);
             }
             Json(json!({"sources": out})).into_response()
@@ -143,6 +159,57 @@ async fn sync_now(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(i
     };
     let s = sources::sync(&state, &row).await;
     Json(json!({"status": s.status, "signals": s.signals, "events": s.events, "error": s.error})).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotsBody {
+    on: bool,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    space_id: Option<String>,
+}
+
+fn grant_err(e: GrantError) -> Response {
+    match e {
+        GrantError::NotOffered => err(StatusCode::NOT_FOUND, "not_offered", "Your bots use their own apps on kwant Cloud."),
+        GrantError::NotFound => source_err(SourceError::NotFound),
+        GrantError::NotComposio => err(StatusCode::BAD_REQUEST, "not_composio", "Only an app connected through Composio can be given to your bots."),
+        GrantError::BotsNeedComposio => err(StatusCode::CONFLICT, "bots_need_composio", grant::NEED_COMPOSIO),
+        GrantError::Clash(c) => err(StatusCode::UNPROCESSABLE_ENTITY, c.code(), c.message()),
+        GrantError::NoUser => err(
+            StatusCode::CONFLICT,
+            "switch",
+            "Your bots' Composio setup doesn't say which Composio user its apps belong to. Switch to the one-key setup in Plugins & MCPs.",
+        ),
+        GrantError::NotSignedIn => err(StatusCode::CONFLICT, "not_signed_in", "Finish signing in for your bots first, then try again."),
+        GrantError::Composio(c) => {
+            let status = if c.is_key() { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
+            err(status, c.action(), c.message())
+        }
+        GrantError::Db => err(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong on kwant's side. Try again."),
+    }
+}
+
+/// `PUT /api/life/sources/:id/bots`: see the module docs.
+async fn bots(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(id): Path<String>, Json(body): Json<BotsBody>) -> Response {
+    let space = match space_of(&state, body.space_id.as_deref(), raw.as_deref()).await {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let turned = if body.on {
+        if let Err(r) = super::spaces::ensure_active(&state, &space).await {
+            return r;
+        }
+        grant::turn_on(&state, &space, &id, body.done).await
+    } else {
+        grant::turn_off(&state, &space, &id).await
+    };
+    match turned {
+        Ok(t) => Json(json!({"on": t.on, "url": t.url, "created_by_life": t.created_by_life, "message": t.message})).into_response(),
+        Err(e) => grant_err(e),
+    }
 }
 
 #[derive(Debug, Deserialize)]

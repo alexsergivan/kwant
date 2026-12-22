@@ -1135,6 +1135,8 @@ mod tests {
         assert!(person_only(&post, "/api/life/sends/lsend_a/again"));
         assert!(person_only(&get, "/api/life/sends/lsend_a/mailto"));
         assert!(person_only(&get, "/api/life/sends/lsend_a/event.ics"));
+        // G1i: only the person gives their bots an app Life reads, or takes it back
+        assert!(person_only(&put, "/api/life/sources/lsrc_a/bots"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

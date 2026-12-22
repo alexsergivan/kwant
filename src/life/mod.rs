@@ -13,6 +13,7 @@ pub mod composio;
 pub mod deps;
 pub mod event_ics;
 pub mod geo;
+pub mod grant;
 pub mod ics;
 pub mod key_guard;
 pub mod moments;
