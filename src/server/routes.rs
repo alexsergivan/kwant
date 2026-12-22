@@ -2244,12 +2244,13 @@ fn targets_mentioned(targets: &[usize], scope: &TurnScope, id: &str) -> bool {
 /// Runs a moderated team discussion: the lead opens (or pauses to ask the user), teammates react to
 /// each other briefly or pass, @mentioned teammates join in, and the lead closes with one summary.
 /// `source`: who sent the message; the opening turn answers it, later rounds have no source.
-async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, user_prompt: &str, source: super::bot_status::TurnSource) {
+/// Returns whether anyone replied: not when it was stopped, or every turn failed, before that.
+async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, user_prompt: &str, source: super::bot_status::TurnSource) -> bool {
     use std::collections::{HashMap, VecDeque};
 
     let events = scope.state.event_sender.clone();
     let Some(lead) = planned.first().cloned() else {
-        return;
+        return false;
     };
     let responders: Vec<String> = planned.iter().skip(1).map(|k| k.name.clone()).collect();
     let mut queue: VecDeque<(Kwant, Option<String>)> = planned.iter().cloned().map(|k| (k, None)).collect();
@@ -2360,6 +2361,7 @@ async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, use
     }
 
     let _ = events.send(RuntimeEvent::DiscussionCompleted { total_turns: turn, context_id: Some(team.id.clone()) });
+    waiting_for_user || !contributors.is_empty()
 }
 
 /// Per-turn tweaks for turns that kwnt drives itself (team discussions).
@@ -5846,8 +5848,10 @@ async fn send_chat_routed(
 
                 tokio::spawn(async move {
                     let _job = job;
-                    run_discussion(&scope, &team_clone, planned, &prompt, super::bot_status::TurnSource::sender(from_person)).await;
-                    report_skipped(&scope, nobody).await;
+                    let source = super::bot_status::TurnSource::sender(from_person);
+                    if run_discussion(&scope, &team_clone, planned, &prompt, source).await {
+                        report_skipped(&scope, nobody).await;
+                    }
                 });
 
                 Ok(Json(json!({
