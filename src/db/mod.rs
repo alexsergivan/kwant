@@ -86,6 +86,7 @@ pub mod life_nudge;
 pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;
+pub mod life_composio;
 pub mod life_sources;
 pub mod life_today;
 pub mod memory_tidy;
@@ -1290,6 +1291,12 @@ impl Database {
             .bind(space.as_str())
             .fetch_all(&self.pool)
             .await?;
+        Ok(rows.into_iter().map(McpServer::from_row).collect())
+    }
+
+    /// G1e API shell: every MCP server row of every space.
+    pub async fn all_mcp_server_values(&self) -> Result<Vec<McpServer>, DbError> {
+        let rows = sqlx::query_as::<_, McpServerRow>("SELECT * FROM mcp_servers").fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(McpServer::from_row).collect())
     }
 

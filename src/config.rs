@@ -145,6 +145,14 @@ pub struct Config {
     /// The gateway key of this kwant, moved into the vault at start. Env only: `KWNT_AI_KEY`.
     #[serde(skip)]
     pub ai_key: Option<CloudToken>,
+
+    /// G1e API shell: kwant Life's own Composio key (not read yet).
+    #[serde(skip)]
+    pub life_composio_key: Option<CloudToken>,
+
+    /// G1e API shell: Life's Composio reads per space per month (not read yet).
+    #[serde(skip)]
+    pub life_composio_reads_per_month: Option<i64>,
 }
 
 /// Server limits for isolated Claude replies. Env overrides: `KWNT_AGENT_REQUEST_LIMIT`,
@@ -196,6 +204,8 @@ impl Default for Config {
             cloud_url: None,
             cloud_token: None,
             ai_key: None,
+            life_composio_key: None,
+            life_composio_reads_per_month: None,
         }
     }
 }

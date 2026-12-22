@@ -466,7 +466,7 @@ async fn b_the_preview_counts_like_the_archive_names_the_problems_and_records_no
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["problems"], json!([]), "{p}");
     assert_eq!(p["running"], json!([]));
-    assert_eq!(p["header"]["format"], "kwant.move/1");
+    assert_eq!(p["header"]["format"], "kwant.move/2");
     assert_eq!(p["header"]["source"]["name"], SPACE);
     assert_eq!(p["server"]["id"], json!(srv));
     assert_eq!(p["server"]["signed_in"], true);
