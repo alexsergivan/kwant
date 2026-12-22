@@ -4,3 +4,4 @@
 
 ### Fixed
 - Undoing a Life send no longer brings back a draft to an address you've since removed (#2610)
+- Undoing a Life send at the wrong moment no longer skips the card's later steps, such as its reminder (#2610)

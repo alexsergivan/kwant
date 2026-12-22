@@ -414,12 +414,25 @@ impl Database {
 
     /// The card was prepared again and this send step wrote no draft: its older draft ends, so
     /// nothing the card no longer shows can be approved. Returns whether the step has any
-    /// `life_sends` row; its result then says `nothing_to_send`, which the plain accept and
-    /// "Try again" read.
+    /// `life_sends` row; its result then says `nothing_to_send`, which the plain accept, Undo and
+    /// "Try again" read. The running step says so in this same transaction: an Undo that lands
+    /// before the runner saves the step's full result must not bring the old address back.
     pub async fn life_send_nothing(&self, space: &SpaceId, moment_id: &str, step_key: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
         end_draft_in(&mut tx, space.as_str(), moment_id, step_key, LINE_NOTHING, now).await?;
         let any = newest_in(&mut tx, space.as_str(), moment_id, step_key).await?.is_some();
+        if any {
+            sqlx::query(
+                "UPDATE life_steps SET result = '{\"nothing_to_send\":true}', updated_at = ? \
+                 WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'running'",
+            )
+            .bind(now)
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
         Ok(any)
     }

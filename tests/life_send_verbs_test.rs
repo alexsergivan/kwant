@@ -868,6 +868,22 @@ async fn undo_brings_no_draft_back_when_the_step_offers_none() {
     assert_eq!(executes(&s.fake), 0);
 }
 
+/// The same while the card is still being prepared: kwant has found there is nothing to send, and
+/// the Undo lands before the step's result is saved (G1o-server F2).
+#[tokio::test]
+async fn undo_brings_no_draft_back_while_nothing_to_send_is_being_saved() {
+    let s = on().await;
+    let (anna, draft) = held_but_no_longer_offered(&s).await;
+    let db = &s.env.state.db;
+    // Where the runner is between its two saves: the step runs, with no result yet
+    assert!(db.life_step_put(&home(), &anna, "wish", "ask", "running", None, None, Utc::now()).await.unwrap());
+    assert!(db.life_send_nothing(&home(), &anna, "wish", Utc::now()).await.unwrap(), "the step has a send");
+    let (st, v) = call(&s.env.app, "POST", &format!("/api/life/sends/{}/undo", draft.id), None).await;
+    assert_eq!((st, &v), (StatusCode::OK, &json!({"state": "cancelled", "draft_id": null})));
+    assert_eq!(send_states(&s).await, ["cancelled"], "no draft to the removed address");
+    assert_eq!(executes(&s.fake), 0);
+}
+
 /// The same when the worker finds the card changed.
 #[tokio::test]
 async fn changed_card_brings_no_draft_back_when_the_step_offers_none() {

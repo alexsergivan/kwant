@@ -117,7 +117,8 @@ pub enum AfterYes {
 pub enum Settled {
     /// `AfterYesFinished`: the Moment is `done`.
     Finished,
-    /// A send is live (`draft`, `held` or `sending`) or a step is `doing`: the Moment stays.
+    /// A send is live (`draft`, `held` or `sending`), a step is `doing`, or the steps after the
+    /// yes are still running (they finish the Moment themselves): the Moment stays.
     Waiting,
     /// The Moment couldn't finish (it isn't `doing` any more).
     Refused,
@@ -162,6 +163,36 @@ impl Drop for Lease {
 fn leases() -> &'static Mutex<HashSet<String>> {
     static L: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     L.get_or_init(Default::default)
+}
+
+/// The steps after a yes are running for this Moment. Between two of them no step is `doing`, so
+/// [`finish_if_settled`] can't tell from the rows that more are to come: it asks this instead.
+/// Not the [`Lease`], which `prepare` also takes: a finisher turned away by a `prepare` would have
+/// nobody to finish the card for it.
+struct AfterYesPass(String);
+
+impl AfterYesPass {
+    /// Only under the Moment's [`Lease`], so there is one at a time.
+    fn start(space: &SpaceId, id: &str) -> AfterYesPass {
+        let key = format!("{}/{id}", space.as_str());
+        after_yes_passes().lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
+        AfterYesPass(key)
+    }
+
+    fn running(space: &SpaceId, id: &str) -> bool {
+        after_yes_passes().lock().unwrap_or_else(|p| p.into_inner()).contains(&format!("{}/{id}", space.as_str()))
+    }
+}
+
+impl Drop for AfterYesPass {
+    fn drop(&mut self) {
+        after_yes_passes().lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+    }
+}
+
+fn after_yes_passes() -> &'static Mutex<HashSet<String>> {
+    static P: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    P.get_or_init(Default::default)
 }
 
 fn model_gate() -> &'static tokio::sync::Semaphore {
@@ -1086,6 +1117,23 @@ enum Outward {
 /// the Moment is `done`. Does nothing without a yes that still stands.
 pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<AfterYes, RunError> {
     let Some(_lease) = Lease::take(space, id) else { return Ok(AfterYes::Busy) };
+    let pass = AfterYesPass::start(space, id);
+    let out = after_yes_steps(db, deps, space, id, now).await?;
+    // Over before the card is settled: whoever `finish_if_settled` turned away during the steps
+    // (an Undo, the send worker) had written its change by then, so this look sees it
+    drop(pass);
+    if !matches!(out, AfterYes::Done { .. }) {
+        return Ok(out);
+    }
+    Ok(match finish_if_settled(db, space, id).await? {
+        Settled::Finished | Settled::Waiting => out,
+        Settled::Refused => AfterYes::Stopped,
+    })
+}
+
+/// The steps of one [`after_yes`] pass. `Done` means they all had their turn; the caller settles
+/// the Moment.
+async fn after_yes_steps(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<AfterYes, RunError> {
     let Some(m) = db.life_moment(space, id).await? else { return Ok(AfterYes::Missing) };
     let Some(p) = playbook_for(&m) else { return Ok(AfterYes::NotAccepted(m.state().unwrap_or(State::Gone))) };
     let state = m.state().unwrap_or(State::Gone);
@@ -1166,16 +1214,18 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
             failed += 1;
         }
     }
-    Ok(match finish_if_settled(db, space, id).await? {
-        Settled::Finished | Settled::Waiting => AfterYes::Done { done, failed, waiting },
-        Settled::Refused => AfterYes::Stopped,
-    })
+    Ok(AfterYes::Done { done, failed, waiting })
 }
 
 /// The Moment's `AfterYesFinished`, once nothing is left to wait for: no live `life_sends` row
 /// (`draft`, `held` or `sending`) and no step `doing`. `after_yes` ends with it, and the send
 /// worker, Undo and the sweeps call it after they move a send step on (§5.7.10).
 pub async fn finish_if_settled(db: &Database, space: &SpaceId, id: &str) -> Result<Settled, RunError> {
+    // Between two steps after the yes: the later ones still have to run, and that pass settles
+    // the Moment itself when they have
+    if AfterYesPass::running(space, id) {
+        return Ok(Settled::Waiting);
+    }
     if db.life_send_any_live(space, id).await? || db.life_steps(space, id).await?.iter().any(|s| s.state == "doing") {
         return Ok(Settled::Waiting);
     }
