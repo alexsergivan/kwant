@@ -224,18 +224,18 @@ impl Database {
 
     /// Sets `reply_to` on the messages in `messages` that reply to another one:
     /// `{id, sender_role, sender_id, excerpt}`, or `{id, missing: true}` once that one is deleted.
+    /// A "user" message the person didn't write (a bot's through the chat API, a connected agent's
+    /// or a customer's) also has `author`, its writer's label; its meta never goes in.
     pub async fn attach_replies(&self, messages: &mut [Message]) {
         let ids: Vec<&str> = messages.iter().filter_map(|m| m.reply_to_message_id.as_deref()).collect();
         if ids.is_empty() {
             return;
         }
         let ids = serde_json::to_string(&ids).unwrap_or_default();
-        let rows: Vec<(String, String, String, String)> = match sqlx::query_as(
-            "SELECT id, sender_role, sender_id, text FROM messages WHERE id IN (SELECT value FROM json_each(?))",
-        )
-        .bind(ids)
-        .fetch_all(&self.pool)
-        .await
+        let rows: Vec<Message> = match sqlx::query_as("SELECT * FROM messages WHERE id IN (SELECT value FROM json_each(?))")
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
         {
             Ok(rows) => rows,
             Err(e) => {
@@ -243,17 +243,22 @@ impl Database {
                 return;
             }
         };
-        let found: HashMap<String, (String, String, String)> =
-            rows.into_iter().map(|(id, role, sender, text)| (id, (role, sender, text))).collect();
+        let found: HashMap<&str, &Message> = rows.iter().map(|m| (m.id.as_str(), m)).collect();
         for m in messages.iter_mut() {
             let Some(target) = m.reply_to_message_id.as_deref() else { continue };
             m.reply_to = Some(match found.get(target) {
-                Some((role, sender, text)) => json!({
-                    "id": target,
-                    "sender_role": role,
-                    "sender_id": sender,
-                    "excerpt": plain_excerpt(text, EXCERPT_CHARS),
-                }),
+                Some(quoted) => {
+                    let mut reply_to = json!({
+                        "id": target,
+                        "sender_role": quoted.sender_role,
+                        "sender_id": quoted.sender_id,
+                        "excerpt": plain_excerpt(&quoted.text, EXCERPT_CHARS),
+                    });
+                    if let Some(writer) = crate::drivers::other_writer_label(quoted) {
+                        reply_to["author"] = json!(writer);
+                    }
+                    reply_to
+                }
                 None => json!({"id": target, "missing": true}),
             });
         }
@@ -329,7 +334,10 @@ fn reply_mark(reply_to: &Value) -> String {
     if reply_to["missing"] == true {
         return "(replying to a message that was deleted)".into();
     }
-    let who = author_label(reply_to["sender_role"].as_str().unwrap_or(""), reply_to["sender_id"].as_str().unwrap_or(""));
+    let who = match reply_to["author"].as_str() {
+        Some(writer) => writer.to_string(),
+        None => author_label(reply_to["sender_role"].as_str().unwrap_or(""), reply_to["sender_id"].as_str().unwrap_or("")),
+    };
     let excerpt = crate::drivers::neutralise_frame_markers(reply_to["excerpt"].as_str().unwrap_or(""));
     format!("(replying to {who}: \"{excerpt}\")")
 }

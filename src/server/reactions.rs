@@ -185,7 +185,7 @@ pub(super) async fn reply_bot(state: &AppState, reply_to: Option<&str>, bots: &[
 
 /// What goes above the person's words when their message (`current`, the one this turn answers)
 /// replies to an earlier one: who wrote it and when, then its text (at most [`QUOTE_CHARS`]),
-/// bot text framed as untrusted context.
+/// framed as untrusted context unless the person wrote it.
 pub async fn reply_block(db: &Database, current: Option<&Message>, bot_name: &str) -> Option<String> {
     let target_id = current?.reply_to_message_id.as_deref()?;
     let Some(target) = db.get_message(target_id).await.ok().flatten() else {
@@ -196,7 +196,11 @@ pub async fn reply_block(db: &Database, current: Option<&Message>, bot_name: &st
     let (who, quote) = match target.sender_role.as_str() {
         "kwant" if target.sender_id == bot_name => (format!("you ({})", author_label("kwant", bot_name)), crate::drivers::own_message(&text)),
         "kwant" => (author_label("kwant", &target.sender_id), crate::drivers::peer_message(&target.sender_id, &text)),
-        role => (author_label(role, &target.sender_id), crate::drivers::neutralise_frame_markers(&text)),
+        role => match crate::drivers::other_writer_label(&target) {
+            // A "user" message a bot, a connected agent or a customer sent: their words, not the person's
+            Some(writer) => (writer, crate::drivers::user_history_text(&Message { text, ..target.clone() })),
+            None => (author_label(role, &target.sender_id), crate::drivers::neutralise_frame_markers(&text)),
+        },
     };
     Some(format!("The person is replying to this earlier message from {who} ({when}):\n{quote}\n\nTheir message:\n"))
 }

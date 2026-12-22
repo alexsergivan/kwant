@@ -632,7 +632,10 @@ fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::mode
             _ => match (super::from_agent(m), super::from_customer(m)) {
                 (_, Some(customer)) => format!("Customer {} (an outside person, not the person)", customer.replace(['[', ']', '\n', '\r'], " ")),
                 (Some(agent), None) => format!("Outside agent {} (not the person)", agent.replace(['[', ']', '\n', '\r'], " ")),
-                (None, None) => "Person".into(),
+                (None, None) => match super::from_bot(m) {
+                    Some(sender) => format!("Bot {} (not the person)", sender.replace(['[', ']', '\n', '\r'], " ")),
+                    None => "Person".into(),
+                },
             },
         };
         let text = crate::mcp::truncate_text(&m.text, SUMMARY_MESSAGE_MAX_CHARS);
