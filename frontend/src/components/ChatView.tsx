@@ -56,7 +56,7 @@ import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
 import { DelegationMeta, parseDelegationMeta } from '../threads';
-import { QuestionMeta, foldedAnswerIds, foldedAnswerTexts, parseMetaObject, parseQuestionMeta } from '../questions';
+import { QuestionMeta, answerCardId, foldedAnswerIds, foldedAnswerTexts, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
 import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
@@ -2054,6 +2054,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
     return () => cancelAnimationFrame(f);
   }, [flashNext]);
+  // An answer given on a question card has no row of its own (14c), so a jump to it lands on that card.
+  const landingId = (id: string) => (renderQuestion ? answerCardId(messages, id) : id);
   useEffect(() => {
     if (!highlightMessageId) return;
     // 0.8.1 F6: an approval's card (a notification names it), not a message
@@ -2070,17 +2072,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     if (!messages.some((m) => m.id === highlightMessageId)) return;
+    const landing = landingId(highlightMessageId);
     const thread = groupDiscussionThreads(messages, { foldOpen: askOnly }).find(
-      (item) => item.kind === 'thread' && item.turns.some((t) => t.id === highlightMessageId),
+      (item) => item.kind === 'thread' && item.turns.some((t) => t.id === landing),
     );
     if (thread && thread.kind === 'thread' && !openThoughts[`thread:${thread.id}`]) {
       setOpenThoughts((prev) => ({ ...prev, [`thread:${thread.id}`]: true }));
       return;
     }
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(highlightMessageId)}"]`);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(landing)}"]`);
     if (!el) return;
     jumpTo(el, 'center');
-    restartFlash(highlightMessageId, highlightRing ? 'ask' : 'search');
+    restartFlash(landing, highlightRing ? 'ask' : 'search');
     onHighlightDone?.();
   }, [highlightMessageId, highlightRing, messages, openThoughts, onHighlightDone, pendingApprovals]);
   useEffect(() => {
@@ -2209,18 +2212,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   useEffect(() => {
     if (!quoteJump) return;
-    const thread = groupDiscussionThreads(messages, { foldOpen: askOnly }).find((item) => item.kind === 'thread' && item.turns.some((t) => t.id === quoteJump.id));
+    const landing = landingId(quoteJump.id);
+    const thread = groupDiscussionThreads(messages, { foldOpen: askOnly }).find((item) => item.kind === 'thread' && item.turns.some((t) => t.id === landing));
     if (thread && thread.kind === 'thread' && !openThoughts[`thread:${thread.id}`]) {
       setOpenThoughts((prev) => ({ ...prev, [`thread:${thread.id}`]: true }));
       return;
     }
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(quoteJump.id)}"]`);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(landing)}"]`);
     setQuoteJump(null);
     if (!el) return;
     jumpTo(el, 'center');
     if (el.tabIndex < 0 || el.hasAttribute('tabindex')) el.focus({ preventScroll: true });
     // 30q: same race-free restart as search and approvals, so a second click on a quote always rings again.
-    restartFlash(quoteJump.id, 'quote');
+    restartFlash(landing, 'quote');
   }, [quoteJump, messages, openThoughts]);
 
   // Thumbs on the bot's newest question are a yes or no; once one has answered it, they're feedback again.
