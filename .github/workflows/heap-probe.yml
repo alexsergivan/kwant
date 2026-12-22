@@ -1,0 +1,103 @@
+# THROWAWAY: "[probe, never merge] heap-growth-find". Never merged; it lives only on this draft PR.
+# fresh-machine's debug heap (anon, 30 s after start) rose 36.8 MB (a67e1c41) -> 38.0 (c0faff8bc) -> 38.7-39.1 (main).
+# Each matrix job builds one sha's debug kwnt exactly as fresh-machine does, reads memory 3 times plainly and once
+# under heaptrack (scripts/heap_probe.py from this PR's head), and the diff job compares the heaptrack files.
+name: heap-probe
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # fresh-machine builds with debug info off; line tables only so heaptrack can name callers (no allocation change)
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: probe ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Run 3 (pool-idle-timeout, #2347): main vs #2347's head
+          - name: main
+            sha: e3688f9162e13f50bb22124f42b818758963112c
+          - name: pool
+            sha: 71835ad141830cf0f1eeace256df19b881c09e95
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: probe
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          path: kwant
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - name: Frontend (the binary embeds frontend/dist)
+        working-directory: kwant/frontend
+        run: npm ci --no-audit --no-fund && npm run build
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: kwant
+          key: heap-probe-${{ matrix.name }}
+      - name: Build kwnt (debug, as fresh-machine)
+        working-directory: kwant
+        run: cargo build --locked --bin kwnt
+      - name: heaptrack
+        run: sudo apt-get update -q && sudo apt-get install -y -q heaptrack
+      - name: Probe
+        # a failed probe still saves the build cache (the cache's post step runs only on a green job)
+        continue-on-error: true
+        run: |
+          python3 probe/scripts/heap_probe.py kwant/target/debug/kwnt "$RUNNER_TEMP/heap"
+          f=$(ls "$RUNNER_TEMP"/heap/kwnt-idle*.zst "$RUNNER_TEMP"/heap/kwnt-idle*.gz 2>/dev/null | head -1)
+          heaptrack_print --print-leaks 1 --print-peaks 0 --print-temporary 0 --print-allocators 0 -n 40 -s 15 "$f" > "$RUNNER_TEMP/heap/leaks-merged.txt" || true
+          heaptrack_print --print-leaks 1 --print-peaks 0 --print-temporary 0 --print-allocators 0 --merge-backtraces 0 -n 80 -s 0 "$f" > "$RUNNER_TEMP/heap/leaks-flat.txt" || true
+          grep -E "total memory leaked|peak heap|calls to allocation" "$RUNNER_TEMP/heap/leaks-merged.txt" || true
+          head -c 30000 "$RUNNER_TEMP/heap/leaks-merged.txt" | tail -c 25000
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: heap-${{ matrix.name }}
+          path: ${{ runner.temp }}/heap
+          retention-days: 30
+
+  diff:
+    name: diff
+    needs: probe
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: heap
+      - name: heaptrack
+        run: sudo apt-get update -q && sudo apt-get install -y -q heaptrack
+      - name: Diff (pool - main)
+        run: |
+          set -x
+          ls -R heap | head -50
+          f() { ls heap/heap-$1/kwnt-idle*.zst heap/heap-$1/kwnt-idle*.gz 2>/dev/null | head -1; }
+          for pair in "pool main"; do
+            set -- $pair
+            heaptrack_print --print-leaks 1 --print-peaks 0 --print-temporary 0 --print-allocators 0 -n 40 -s 10 -d "$(f $2)" "$(f $1)" > "heap/diff-$1-vs-$2.txt" || true
+            heaptrack_print --print-leaks 1 --print-peaks 0 --print-temporary 0 --print-allocators 0 --merge-backtraces 0 -n 60 -s 0 -d "$(f $2)" "$(f $1)" > "heap/diff-flat-$1-vs-$2.txt" || true
+            echo "===== $1 vs $2 (flat) ====="; head -c 15000 "heap/diff-flat-$1-vs-$2.txt"
+          done
+          for n in main pool; do echo "== $n"; python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['anon_median_mb'], [ (r['split'], r['threads'], r['db_fds'], r['smaps_anon']) for r in d['plain']]); print(json.dumps(d['heaptrack']['schema']))" heap/heap-$n/reading.json || true; done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: heap-diff
+          path: heap/diff-*.txt
+          retention-days: 30
