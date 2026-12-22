@@ -1126,6 +1126,30 @@ mod tests {
         assert!(person_only(&get, "/api/life/about"));
         assert!(person_only(&put, "/api/life/about"));
         assert!(person_only(&del, "/api/life/about/home"));
+        // G1e: Life's own Composio key sheet and its sign-in links are the person's
+        assert!(person_only(&put, "/api/life/composio/key"));
+        assert!(person_only(&del, "/api/life/composio/key"));
+        assert!(person_only(&post, "/api/life/composio/gmail/link"));
+        assert!(person_only(&get, "/api/life/composio/gmail/status"));
+        // G1m: the send door is the person's alone, every path of it
+        assert!(person_only(&get, "/api/life/sends/lsend_a"));
+        assert!(person_only(&Method::PATCH, "/api/life/sends/lsend_a"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/approve"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/undo"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/again"));
+        assert!(person_only(&get, "/api/life/sends/lsend_a/mailto"));
+        assert!(person_only(&get, "/api/life/sends/lsend_a/event.ics"));
+        // Life onboarding G1a: "Get to know you" turns Life on and says what the person skipped
+        assert!(person_only(&get, "/api/life/onboarding"));
+        assert!(person_only(&put, "/api/life/onboarding"));
+        assert!(person_only(&put, "/api/life/onboarding/"));
+        assert!(person_only(&post, "/api/life/onboarding/first-read"));
+        // G1d: the People list and its .vcf import
+        assert!(person_only(&get, "/api/life/people"));
+        assert!(person_only(&post, "/api/life/people"));
+        assert!(person_only(&Method::PATCH, "/api/life/people/lpp_a"));
+        assert!(person_only(&del, "/api/life/people/lpp_a"));
+        assert!(person_only(&post, "/api/life/people/import"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
