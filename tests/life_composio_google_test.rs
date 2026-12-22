@@ -209,7 +209,7 @@ async fn gmail_goes_through_the_mail_gate() {
     answer_gmail(&k.fake);
     let row = source(&k, GMAIL, "composio_gmail").await;
 
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     // Four messages listed (a repeated id and a bad one are skipped), two bookings found
     assert_eq!(synced.events, 4, "{synced:?}");
@@ -239,7 +239,7 @@ async fn gmail_goes_through_the_mail_gate() {
     let row = reload(&k, GMAIL).await;
     let config: Value = serde_json::from_str(&row.config).unwrap();
     assert!(config["session_id"].as_str().is_some_and(|s| s.starts_with("sess_")), "{config}");
-    let again = sources::sync(&k.state, &row).await;
+    let again = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!((again.status, again.events, again.signals), ("ok", 0, 0), "{again:?}");
     assert_eq!(executes_of(&k.fake, google::GMAIL_MESSAGE).len(), fetched);
     assert_eq!(executes_of(&k.fake, google::GMAIL_LIST).len(), 2);
@@ -251,7 +251,7 @@ async fn gmail_sets_max_results() {
     let k = kwant().await;
     answer_gmail(&k.fake);
     let row = source(&k, GMAIL, "composio_gmail").await;
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
 
     let lists = executes_of(&k.fake, google::GMAIL_LIST);
     assert_eq!(lists.len(), 1);
@@ -273,7 +273,7 @@ async fn gmail_sets_max_results() {
     let many: Vec<Value> = (0..80).map(|i| json!({"messageId": format!("18d{i:013x}"), "threadId": format!("18e{i:013x}")})).collect();
     k.fake.lock().unwrap().answers.insert(google::GMAIL_LIST.into(), json!({"messages": many}));
     let row = source(&k, GMAIL, "composio_gmail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     assert_eq!(executes_of(&k.fake, google::GMAIL_MESSAGE).len(), 50);
 }
@@ -287,7 +287,7 @@ async fn calendar_events_become_ics_signals() {
     k.fake.lock().unwrap().answers.insert(google::CALENDAR_LIST.into(), calendar_answer(now));
     let row = source(&k, CALENDAR, "composio_calendar").await;
 
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     assert_eq!(synced.events, 4, "the event 400 days out is outside the window: {synced:?}");
     assert_eq!(synced.signals, 3, "the standup is no Life event: {synced:?}");
@@ -319,7 +319,7 @@ async fn calendar_events_become_ics_signals() {
     assert_eq!(tile["sends"], true);
     assert_eq!(tile["meta"], "Reads to learn · sends only when you tap Send · sign-in kept by Composio");
     // Syncing again re-reads (one billed read) and adds no signal twice
-    let again = sources::sync(&k.state, &reload(&k, CALENDAR).await).await;
+    let again = sources::sync(&k.state, &reload(&k, CALENDAR).await, &sources::SyncCtx::background()).await;
     assert_eq!((again.status, again.signals), ("ok", 3), "{again:?}");
     assert_eq!(signals(&k, CALENDAR).await.len(), 3);
 }
@@ -331,7 +331,7 @@ async fn reconnect_on_401() {
     save_key(&k, "ak_badLifeKey0123456789").await;
     for (id, kind) in [(GMAIL, "composio_gmail"), (CALENDAR, "composio_calendar")] {
         let row = source(&k, id, kind).await;
-        let synced = sources::sync(&k.state, &row).await;
+        let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
         assert_eq!(synced.status, "reconnect", "{kind}: {synced:?}");
         assert_eq!(synced.signals, 0);
         let row = reload(&k, id).await;
@@ -348,7 +348,7 @@ async fn reconnect_on_401() {
     let (url, fake) = life_fake::start().await;
     let k = kwant_at(&url, fake, None).await;
     let row = source(&k, GMAIL, "composio_gmail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(synced.status, "reconnect", "{synced:?}");
     assert!(hits(&k.fake).is_empty());
 }
@@ -413,7 +413,7 @@ async fn gmail_stores_thread_reply_addrs_only_for_signals() {
     let k = kwant().await;
     answer_gmail(&k.fake);
     let row = source(&k, GMAIL, "composio_gmail").await;
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
 
     let kept = threads(&k).await;
     let found = signals(&k, GMAIL).await;
@@ -455,7 +455,7 @@ async fn reply_to_other_domain_is_new_to_you() {
     let k = kwant().await;
     answer_gmail(&k.fake);
     let row = source(&k, GMAIL, "composio_gmail").await;
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     let db = &k.state.db;
     let sp = space();
     assert!(!db.life_addr_known(sp.as_str(), "stay@hotel-bled.example").await.unwrap(), "a Reply-To on another domain stays new to you");
@@ -479,7 +479,7 @@ async fn rebuilt_mail_keeps_header_order_or_is_uncertain() {
     let k = kwant().await;
     answer_one(&k.fake, forged);
     let row = source(&k, GMAIL, "composio_gmail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.signals), ("ok", 1), "{synced:?}");
     let found = signals(&k, GMAIL).await;
     assert_eq!(all_uncertain(&found[0].4), Some(true), "the topmost result failed: {:?}", found[0].4);
@@ -492,7 +492,7 @@ async fn rebuilt_mail_keeps_header_order_or_is_uncertain() {
     let k = kwant().await;
     answer_one(&k.fake, mapped);
     let row = source(&k, GMAIL, "composio_gmail").await;
-    let synced = sources::sync(&k.state, &row).await;
+    let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!((synced.status, synced.signals), ("ok", 1), "{synced:?}");
     let found = signals(&k, GMAIL).await;
     assert_eq!(all_uncertain(&found[0].4), Some(true), "no DMARC result: {:?}", found[0].4);
@@ -501,7 +501,7 @@ async fn rebuilt_mail_keeps_header_order_or_is_uncertain() {
     let k = kwant().await;
     answer_one(&k.fake, &fx["messages"][REBUILT]);
     let row = source(&k, GMAIL, "composio_gmail").await;
-    sources::sync(&k.state, &row).await;
+    sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
     assert_eq!(all_uncertain(&signals(&k, GMAIL).await[0].4), Some(false));
 
     // Nothing to rebuild from: no From
@@ -516,7 +516,7 @@ async fn both_synced(k: &Kwant) {
     k.fake.lock().unwrap().answers.insert(google::CALENDAR_LIST.into(), calendar_answer(Utc::now()));
     for (id, kind) in [(GMAIL, "composio_gmail"), (CALENDAR, "composio_calendar")] {
         let row = source(k, id, kind).await;
-        let synced = sources::sync(&k.state, &row).await;
+        let synced = sources::sync(&k.state, &row, &sources::SyncCtx::background()).await;
         assert_eq!(synced.status, "ok", "{kind}: {synced:?}");
     }
 }
@@ -560,7 +560,7 @@ async fn disconnect_and_forget_removes_what_it_learned() {
     assert_eq!(signals(&k, CALENDAR).await.len(), 3);
 
     // A sync that was still running when the source went writes nothing
-    let gone = sources::sync(&k.state, &gone_gmail()).await;
+    let gone = sources::sync(&k.state, &gone_gmail(), &sources::SyncCtx::background()).await;
     assert_eq!(gone.status, "gone", "{gone:?}");
     assert!(signals(&k, GMAIL).await.is_empty());
     assert!(threads(&k).await.is_empty());

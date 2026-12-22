@@ -42,6 +42,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/spaces/:id/life/data", delete(forget))
         .merge(super::today_routes::router())
         .merge(super::send_routes::router())
+        .merge(super::onboarding_routes::router())
+        .merge(super::people_routes::router())
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -75,7 +77,7 @@ async fn guard(state: &AppState, headers: &HeaderMap, id: &str) -> Result<SpaceI
     active_space(state, id).await
 }
 
-fn notify(state: &AppState, space: &SpaceId, on: bool) {
+pub(super) fn notify(state: &AppState, space: &SpaceId, on: bool) {
     let _ = state.event_sender.send(RuntimeEvent::Life { space_id: space.as_str().to_string(), on: Some(on), moment_id: None, state: None });
 }
 
