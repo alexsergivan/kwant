@@ -17,7 +17,9 @@ Reads the newest `## [Mac X.Y.Z]` heading in CHANGELOG.md and checks site-src/, 
 6. frontend/src/whatsnew/X.Y.Z.json exists and keeps the limits of the in-app "What's new" sheet: 1-6 highlights
    (title 60 characters or fewer, text 200 or fewer, image null or a .webp of 80 KB or less in
    frontend/public/whatsnew/X.Y.Z/, open null or an in-app place such as "settings/teams") and 0-15 fixes of 140
-   characters or fewer. frontend/src/whatsNewSheet.ts checks the same limits in the app.
+   characters or fewer. From 0.12.36 every highlight has an `icon` and every fix an `area`, both named in
+   frontend/src/whatsNewParts.json; `more` counts the fixes that didn't fit a full list of 15.
+   frontend/src/whatsNewSheet.ts checks the same limits in the app.
 7. site-src/media-versions.json names, for every home page clip and the reel, the CHANGELOG version it was last
    recorded on. A clip fails once it's on an older minor version than the newest release, or more than 3 patch
    releases behind it on the same minor (the reel and cuts of it, named "reel-…", are exempt: they're a standing
@@ -101,6 +103,8 @@ def media_files(name):
 WN_HIGHLIGHTS = (1, 6)
 WN_TITLE, WN_TEXT, WN_FIXES, WN_FIX = 60, 200, 15, 140
 WN_IMAGE_BYTES = 80 * 1024
+WN_PARTS = json.loads((ROOT / "frontend" / "src" / "whatsNewParts.json").read_text())
+WN_PARTS_FROM = (0, 12, 36)  # the first release whose highlights need an icon and whose fixes need an area
 WN_TOP = {"inbox", "inbox/loose-ends", "board", "parallel", "dev", "jar", "settings/app"}
 
 
@@ -126,6 +130,13 @@ def whatsnew_gaps(version, root=ROOT):
         return [f"{rel} must be a JSON object"]
     out = []
     say = lambda msg: out.append(f"{rel}: {msg}")
+    parts_needed = tuple(int(x) for x in version.split(".")) >= WN_PARTS_FROM
+
+    def name_gap(at, value, names):
+        if not isinstance(value, str) or value not in names:
+            say(f"{at} is missing, use one of: {', '.join(names)}" if value is None else
+                f"{at} {value!r} isn't one of: {', '.join(names)}")
+
     if e.get("version") != version:
         say(f"version is {e.get('version')!r}, should be {version!r}")
     if not isinstance(e.get("date"), str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", e["date"]):
@@ -168,17 +179,29 @@ def whatsnew_gaps(version, root=ROOT):
         place = h.get("open")
         if place is not None and (not isinstance(place, str) or place.strip("/").lower() not in places):
             say(f"{at}.open {place!r} isn't an in-app place (null, or one of: {', '.join(sorted(places))})")
+        if parts_needed or "icon" in h:
+            name_gap(f"{at}.icon", h.get("icon"), WN_PARTS["icons"])
     fixes = e.get("fixes")
     if not isinstance(fixes, list):
         say("fixes must be a list")
     else:
         if len(fixes) > WN_FIXES:
             say(f"{len(fixes)} fixes, max {WN_FIXES}")
+        if 0 < sum(isinstance(f, str) for f in fixes) < len(fixes):
+            say("fixes must be all plain text or all {text, area}")
         for i, f in enumerate(fixes):
-            if not isinstance(f, str) or not f.strip():
+            text = f.get("text") if isinstance(f, dict) else f
+            if not isinstance(text, str) or not text.strip():
                 say(f"fixes[{i}] is empty")
-            elif len(f) > WN_FIX:
-                say(f"fixes[{i}] is {len(f)} characters, max {WN_FIX}")
+            elif len(text) > WN_FIX:
+                say(f"fixes[{i}] is {len(text)} characters, max {WN_FIX}")
+            if parts_needed or isinstance(f, dict):
+                name_gap(f"fixes[{i}].area", f.get("area") if isinstance(f, dict) else None, WN_PARTS["areas"])
+        if "more" in e:
+            if type(e["more"]) is not int or e["more"] < 1:
+                say("more must be a whole number, 1 or higher")
+            elif len(fixes) < WN_FIXES:
+                say(f"more needs a full list: {len(fixes)} fixes, not {WN_FIXES}")
     return out
 
 
