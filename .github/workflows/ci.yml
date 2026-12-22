@@ -421,6 +421,13 @@ jobs:
       # so catch a root dependency that never made it into that lockfile here
       - name: Mac lockfile in sync
         run: cargo metadata --locked --format-version 1 --manifest-path apps/mac/Cargo.toml > /dev/null
+      # Homebrew tunes a source build to the computer's own processor, and curve25519-dalek 5.1.0 only compiles for one
+      # with AVX-512 IFMA when Cargo.toml asks x25519-dalek for "precomputed-tables". Checks that one dependency, with
+      # kwnt's own features. With --target the flags stay off build scripts, so nothing built for that processor runs.
+      - name: Key crypto compiles for recent processors
+        env:
+          RUSTFLAGS: -C target-cpu=icelake-server
+        run: cargo check -p x25519-dalek --locked --target x86_64-unknown-linux-gnu
 
   # Strict: GitHub sets CI=true, so a test whose precondition is missing (Chrome, ffmpeg, Xvfb, git)
   # fails instead of printing "skipped" and passing (tests/support/skip.rs). The Docker tests run in
