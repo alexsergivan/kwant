@@ -930,9 +930,9 @@ async fn undo_keeps_moment_doing_until_draft_ends() {
     assert_eq!(runner::finish_if_settled(db, &home(), "lmom_a").await.unwrap(), Settled::Waiting);
     assert_eq!(moment(&env, "lmom_a").await.state(), Some(State::Doing));
     assert_eq!(get(&env, &fresh).await["state"], "draft");
-    // The draft ends (the worker's expiry sweep: life_send_worker_test): the card can finish
+    // The draft expires (the worker's sweep: life_send_worker_test): the card waits for Try again
     sqlx::query("UPDATE life_sends SET state = 'expired' WHERE id = ?").bind(&fresh).execute(&pool).await.unwrap();
     sqlx::query("UPDATE life_steps SET state = 'failed' WHERE step_key = ?").bind(STEP).execute(&pool).await.unwrap();
-    assert_eq!(runner::finish_if_settled(db, &home(), "lmom_a").await.unwrap(), Settled::Finished);
-    assert_eq!(moment(&env, "lmom_a").await.state, "done");
+    assert_eq!(runner::finish_if_settled(db, &home(), "lmom_a").await.unwrap(), Settled::Waiting);
+    assert_eq!(moment(&env, "lmom_a").await.state, "doing");
 }

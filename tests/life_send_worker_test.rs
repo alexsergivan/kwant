@@ -425,7 +425,7 @@ async fn worker_expires_stale_held() {
     assert_eq!(result_of(&w.pool, &id).await.as_deref(), Some(LINE_STALE));
     assert_eq!(step_of(&w.env, "lmom_a", STEP).await, ("failed".into(), Some(LINE_STALE.to_string())));
     assert_eq!(count(&w.pool, "SELECT COUNT(*) FROM life_receipts").await, 0, "nothing went out");
-    assert_eq!(moment(&w.env, "lmom_a").await.state, "done", "the card settles");
+    assert_eq!(moment(&w.env, "lmom_a").await.state, "doing", "the card waits for Try again");
 }
 
 #[tokio::test]
@@ -775,7 +775,8 @@ async fn stopped_part_way_skips_send_steps_after_restart() {
 
 #[tokio::test]
 async fn undo_keeps_moment_doing_until_draft_ends() {
-    // (2) the draft expires through the sweep: the step fails with the line and the card finishes
+    // (2) the draft expires through the sweep: the step fails with the line and the card waits
+    // for Try again
     let w = on().await;
     card(&w.pool, "lmom_a").await;
     let id = draft(&w.env, "lmom_a").await;
@@ -788,7 +789,7 @@ async fn undo_keeps_moment_doing_until_draft_ends() {
     send_worker::sweep_drafts(&w.env.state, now + Duration::hours(25)).await;
     assert_eq!((send_state(&w.pool, &fresh).await, result_of(&w.pool, &fresh).await), ("expired".into(), Some(LINE_DRAFT_EXPIRED.into())));
     assert_eq!(step_of(&w.env, "lmom_a", STEP).await, ("failed".into(), Some(LINE_DRAFT_EXPIRED.to_string())));
-    assert_eq!(moment(&w.env, "lmom_a").await.state, "done");
+    assert_eq!(moment(&w.env, "lmom_a").await.state, "doing");
     // (3) Undo → approve → the worker's sent: done
     let w = on().await;
     card(&w.pool, "lmom_a").await;
