@@ -2,16 +2,17 @@
 //! "kwant AI", per space: the kwant AI gateway (`KWNT_AI_URL`) on the Anthropic Messages protocol,
 //! with the key the host wrote (`KWNT_AI_KEY`) kept in the vault. It is seeded, never set up: at
 //! start for every space, and again before a turn in a space that doesn't have it yet (a space
-//! made, restored or moved in later). Seeding is idempotent: one account per space, its server
-//! and key brought back to what they should be. Every bot's turns run on it ([`turn_pin`],
-//! [`keep_hosted`]); the API driver asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own
-//! sentences (`drivers::api`). A kwant run by its owner never gets any of this.
+//! made, restored or moved in later). Seeding is idempotent: one account per space, its server,
+//! key and switches (its own and the Custom API engine's) brought back to what they should be.
+//! Every bot's turns run on it ([`turn_pin`], [`only_hosted`], [`keep_hosted`]); the API driver
+//! asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own sentences (`drivers::api`). A kwant run by its owner never gets any of this.
 
 use super::AppState;
 use crate::db::custom_api::ProfileEndpoint;
-use crate::db::models::{LlmProfile, NewLlmProfile, ProfileKey};
+use crate::db::models::{LlmProfile, LlmProfilePatch, NewLlmProfile, ProfileKey};
 use crate::db::spaces::SpaceId;
 use crate::drivers::custom::{normalize_base, Protocol};
+use crate::drivers::engines::EngineId;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The seeded account's name.
@@ -36,6 +37,14 @@ pub fn turn_pin<'a>(state: &AppState, pin: &'a str) -> &'a str {
         crate::profiles::Engine::Custom.as_str()
     } else {
         pin
+    }
+}
+
+/// On a hosted kwant, the only account a plan is made from is "kwant AI": taken before the bot's own
+/// binding and the limit on attempts, so neither can leave it out. Elsewhere all of them.
+pub fn only_hosted(state: &AppState, profiles: &mut Vec<LlmProfile>) {
+    if state.config.hosted {
+        profiles.retain(|p| is_hosted_account(state, p));
     }
 }
 
@@ -64,8 +73,10 @@ pub async fn seed(state: &AppState) {
     }
 }
 
-/// Makes sure `space` has exactly one "kwant AI" account on the gateway, with the key. Returns
-/// it, or `None` on a kwant run by its owner or when it can't be made.
+/// Makes sure `space` has exactly one "kwant AI" account on the gateway, with the key, that a turn
+/// can run on: on, default and first, with the Custom API engine on. The person can't switch either
+/// on there. Runs before turns, so it writes only what differs. Returns the account, or `None` on a
+/// kwant run by its owner or when it can't be made.
 pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile> {
     if !state.config.hosted || !state.db.custom_api_ready().await {
         return None;
@@ -78,8 +89,11 @@ pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile>
             return None;
         }
     };
+    if let Err(e) = super::engine_routes::ensure_enabled(state, EngineId::CustomApi).await {
+        tracing::warn!(error = %e, "hosted: could not switch the Custom API engine on");
+    }
     let profile = match find(state, space).await {
-        Some(p) => p,
+        Some(p) => switched_on(state, p).await,
         None => {
             let new = NewLlmProfile {
                 engine: crate::profiles::Engine::Custom.as_str().into(),
@@ -131,6 +145,25 @@ pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile>
         }
     }
     Some(profile)
+}
+
+/// `profile` on, default and first, as a new "kwant AI" is made: one a kwant brought along may be off.
+async fn switched_on(state: &AppState, profile: LlmProfile) -> LlmProfile {
+    if profile.enabled && profile.is_default && profile.priority == 0 {
+        return profile;
+    }
+    let patch = LlmProfilePatch { name: None, priority: Some(0), enabled: Some(true), is_default: Some(true) };
+    match state.db.update_profile(&profile.id, &patch).await {
+        Ok(Some(p)) => {
+            tracing::info!(space = %p.space_id, "hosted: switched the kwant AI account on");
+            p
+        }
+        Ok(None) => profile,
+        Err(e) => {
+            tracing::warn!(error = %e, "hosted: could not switch the kwant AI account on");
+            profile
+        }
+    }
 }
 
 /// The space's "kwant AI" account, when it has one.
