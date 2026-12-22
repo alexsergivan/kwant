@@ -163,6 +163,7 @@ async fn a_loopback_calendar_link_is_refused_before_anything_is_saved() {
         let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": "ics", "url": url}))).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{url}: {v}");
         assert_eq!(v["error"], "url_refused", "{url}: {v}");
+        assert_eq!(v["code"], "url_refused", "the code itself, not the status's general one: {v}");
         assert!(!v["message"].as_str().unwrap_or("").contains("127.0.0.1:8799/x"), "the message never repeats the link: {v}");
         assert!(fetch::fetch(url, None).await.is_err(), "{url} is never fetched");
     }
@@ -187,6 +188,24 @@ async fn a_link_with_a_password_in_it_or_an_unknown_kind_is_refused() {
     let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": "telepathy"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["error"], "bad_kind");
+}
+
+/// Every error here says its own code in `code`; `error` still holds it too, and `message` is the
+/// line for the person. Without `code` the server would fill in the status's general one.
+#[tokio::test]
+async fn an_error_says_its_own_code() {
+    let e = env().await;
+    for (method, uri, body, status, code) in [
+        ("POST", "/api/life/sources", Some(json!({"kind": "ics", "url": "https://127.0.0.1/a.ics"})), StatusCode::UNPROCESSABLE_ENTITY, "url_refused"),
+        ("POST", "/api/life/sources", Some(json!({"kind": "telepathy"})), StatusCode::BAD_REQUEST, "bad_kind"),
+        ("POST", "/api/life/sources/lsrc_none/sync", None, StatusCode::NOT_FOUND, "not_found"),
+        ("POST", "/api/life/tell", Some(json!({"text": "  "})), StatusCode::BAD_REQUEST, "empty"),
+        ("POST", "/api/life/tell", Some(json!({"text": "a".repeat(sources::MAX_TELL_CHARS + 1)})), StatusCode::PAYLOAD_TOO_LARGE, "too_long"),
+    ] {
+        let (s, v) = call(&e.app, method, uri, body).await;
+        assert_eq!((s, &v["code"], &v["error"]), (status, &json!(code), &json!(code)), "{method} {uri}: {v}");
+        assert!(v["message"].as_str().is_some_and(|m| !m.is_empty() && m != code), "{method} {uri}: {v}");
+    }
 }
 
 // ---- 2. A DMARC fail makes facts uncertain ----
