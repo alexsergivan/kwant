@@ -587,6 +587,37 @@ mod tests {
         }
     }
 
+    /// bot-package-name-is-not-a-handoff: a package in a bot's reply names no teammate.
+    #[test]
+    fn a_package_name_in_a_reply_is_not_an_unknown_name() {
+        let names = ["Growth", "Security"];
+        assert_eq!(handoff_mentions("npm i @types/node @angular-devkit/core@17.1", &names), HandoffMentions::default());
+        // Next to a real hand-off and a real wrong name, which keep theirs
+        let m = handoff_mentions("@Growth, add @types/node and ask @nobody", &names);
+        assert_eq!((m.targets, m.unknown), (vec![0], vec!["nobody".to_string()]));
+    }
+
+    /// Guards, the same before and after bot-package-name-is-not-a-handoff: the slash changes
+    /// neither who gets work nor a wrong name's line.
+    #[test]
+    fn names_next_to_a_slash_hand_on_and_wrong_ones_are_said() {
+        let names = ["Growth", "Security"];
+        let read = |text: &str| {
+            let m = handoff_mentions(text, &names);
+            assert_eq!(m.in_code_block, Vec::<usize>::new(), "{text}");
+            (m.targets, m.unknown.join(" "))
+        };
+        assert_eq!(read("ask @nobody"), (vec![], "nobody".into()));
+        assert_eq!(read("@Growth/@Security, please"), (vec![0, 1], String::new()));
+        assert_eq!(read("@nobody/@Growth"), (vec![0], "nobody".into()));
+        assert_eq!(read("@Growth/notes"), (vec![0], String::new()));
+        assert_eq!(read("@everyone/x"), (vec![0, 1], String::new()));
+        assert_eq!(read("@all/x"), (vec![0, 1], String::new()));
+        assert_eq!(read("@types/node for @types"), (vec![], "types".into()), "named once as a teammate too");
+        assert_eq!(read("@types/node, and @types can you look?"), (vec![], "types".into()));
+        assert_eq!(read("`@types/node` and ```\nnpm i @types/node\n```"), (vec![], String::new()));
+    }
+
     #[test]
     fn test_parse_mentions_with_custom_lookup() {
         let input = "Hey @customteam and @special-kwant";
