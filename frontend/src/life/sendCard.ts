@@ -1,5 +1,5 @@
 // kwant Life G1o (onboarding spec §5.7.5): the draft a Prep card can send, as `GET /api/life/sends/:id` answers it,
-// the calls behind Send, Undo and Try again, and the words around them. Everything in a draft comes from outside, so
+// the calls behind Send, Undo and Back to draft, and the words around them. Everything in a draft comes from outside, so
 // it is read strictly here (a half-read draft is no draft, never one with an address missing) and drawn as plain text.
 import { PersonCancelledError, personFetch } from '../auth';
 import { SAFE_ID } from './prepCard';
@@ -212,16 +212,18 @@ export function whenText(e: SendEvent, now = new Date()): string {
   }
 }
 
+/** Nothing left, and nothing is lost. */
+export const kept = (v: SendView) => (v.event ? 'No invite went out. It’s all still here.' : 'Nothing went out. Your message is still here.');
+
 /** Why it didn't go out, in our words. The server's own line only picks which. */
 export function failedText(v: SendView): { head: string; why: string; reconnect: boolean; file: boolean } {
   const line = v.result ?? '';
   const invite = !!v.event;
   // Where the heading already says it didn't go out, the line under it doesn't say it again.
   const here = invite ? 'It’s all still here.' : 'Your message is still here.';
-  const kept = invite ? 'No invite went out. It’s all still here.' : 'Nothing went out. Your message is still here.';
-  if (/can.t write to your Google Calendar/i.test(line)) return { head: 'I can’t add to your Google Calendar yet', why: kept, reconnect: true, file: true };
-  if (/reconnect your Google account/i.test(line)) return { head: 'Your Google sign-in ran out', why: kept, reconnect: true, file: false };
-  if (/Google refused it/i.test(line)) return { head: 'Google wouldn’t take it', why: `${kept} Have a look at the addresses first.`, reconnect: false, file: false };
+  if (/can.t write to your Google Calendar/i.test(line)) return { head: 'I can’t add to your Google Calendar yet', why: kept(v), reconnect: true, file: true };
+  if (/reconnect your Google account/i.test(line)) return { head: SAY.reconnect, why: kept(v), reconnect: true, file: false };
+  if (/Google refused it/i.test(line)) return { head: 'Google wouldn’t take it', why: `${kept(v)} Have a look at the addresses first.`, reconnect: false, file: false };
   if (/waited too long/i.test(line)) return { head: 'It waited too long, so I didn’t send it', why: here, reconnect: false, file: false };
   return { head: 'That didn’t go out', why: here, reconnect: false, file: false };
 }
@@ -232,6 +234,10 @@ export const SAY = {
   changedCard: 'This card changed. Here’s how it looks now.',
   changedDraft: 'The draft changed. Have another look before you send it.',
   undone: 'It didn’t go out. It’s a draft again.',
+  /** The Send tap also started the card's other steps, and Undo doesn't take those back. */
+  undoneOthers: 'It didn’t go out. It’s a draft again. The other steps still go ahead.',
+  /** Said for a sign-in that ran out, and for Google turned off, removed or on another account: the server answers the same. */
+  reconnect: 'Reconnect Google to send this',
   tooLate: 'Too late to undo. I’m checking if it went out.',
   wentOut: 'It already went out.',
   undoLost: 'Undo didn’t get through. Tap it again.',

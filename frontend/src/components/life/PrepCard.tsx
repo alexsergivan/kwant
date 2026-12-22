@@ -178,7 +178,8 @@ const OneChip: React.FC<{ label: string; aria: string; onOpen: () => void }> = (
     onClick={onOpen}
     aria-haspopup="dialog"
     aria-label={aria}
-    className="kw-focus relative mt-1 inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-sunken px-2 text-meta text-ink2 hover:text-ink before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] sm:before:hidden"
+    data-compact
+    className="kw-focus relative mt-1 inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-sunken px-2 text-meta text-ink2 hover:text-ink before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] md:before:hidden"
   >
     <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
     <span className="min-w-0 truncate">{label}</span>
@@ -681,7 +682,8 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     <button
       type="button"
       aria-haspopup="dialog"
-      className="kw-focus relative rounded-sm font-medium text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden"
+      data-compact
+      className="kw-focus relative rounded-sm font-medium text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] md:before:hidden"
       onClick={() => setSheet('steps')}
     >
       See every step
@@ -727,6 +729,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
             </p>
           ) : null
         }
+        others={!!also}
         notNow={card.state === 'ready' ? <NotNowMenu card={card} disabled={busy} onPick={notNow} /> : null}
         actions={actions}
         keepFocus={keepFocus}

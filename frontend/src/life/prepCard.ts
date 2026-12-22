@@ -128,14 +128,14 @@ export const shownQuotes = (qs: PrepQuote[] | undefined): PrepQuote[] =>
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+const counted = (a: PrepCard['after_yes'] | undefined): string[] =>
+  a ? [a.calendar ? plural(a.calendar, 'calendar item', 'calendar items') : '', a.reminders ? plural(a.reminders, 'reminder', 'reminders') : '', a.pockets ? plural(a.pockets, 'note', 'notes') : ''].filter(Boolean) : [];
+const andList = (bits: string[]): string => (bits.length < 2 ? (bits[0] ?? '') : `${bits.slice(0, -1).join(', ')} and ${bits[bits.length - 1]}`);
+
 /** "After your yes: 6 calendar items and 3 reminders. Nothing is sent or bought." from after_yes counts (never computed anew). */
 export function afterYesText(a: PrepCard['after_yes'] | undefined): { what: string; safe: string } {
   const c = a ?? { calendar: 0, reminders: 0, pockets: 0, sends: 0, spends: 0 };
-  const bits: string[] = [];
-  if (c.calendar) bits.push(plural(c.calendar, 'calendar item', 'calendar items'));
-  if (c.reminders) bits.push(plural(c.reminders, 'reminder', 'reminders'));
-  if (c.pockets) bits.push(plural(c.pockets, 'note', 'notes'));
-  const what = bits.length === 0 ? 'nothing changes yet' : bits.length === 1 ? bits[0] : `${bits.slice(0, -1).join(', ')} and ${bits[bits.length - 1]}`;
+  const what = andList(counted(a)) || 'nothing changes yet';
   const safe =
     c.sends || c.spends
       ? `${[c.sends ? plural(c.sends, 'thing asks', 'things ask') : '', c.spends ? plural(c.spends, 'purchase asks', 'purchases ask') : ''].filter(Boolean).join(', ')} you first.`
@@ -143,12 +143,9 @@ export function afterYesText(a: PrepCard['after_yes'] | undefined): { what: stri
   return { what, safe };
 }
 
-/** Short lines after the yes ("6 calendar items, 3 reminders"). */
+/** Short lines after the yes ("6 calendar items and 3 reminders"). */
 export function acceptedCounts(a: PrepCard['after_yes'] | undefined): string {
-  const c = a ?? { calendar: 0, reminders: 0, pockets: 0, sends: 0, spends: 0 };
-  return [c.calendar && plural(c.calendar, 'calendar item', 'calendar items'), c.reminders && plural(c.reminders, 'reminder', 'reminders'), c.pockets && plural(c.pockets, 'note', 'notes')]
-    .filter(Boolean)
-    .join(', ');
+  return andList(counted(a));
 }
 
 /** What "Never" turns off, per kind (the Not now menu and the Why sheet). */

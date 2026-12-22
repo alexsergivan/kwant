@@ -168,7 +168,9 @@ test('left-out addresses are counted, never named, and only when there are any',
   server([fx({ dropped: 1 })]);
   assert.match(text((await mount(m.fx.sendCard())).$('[data-send-dropped]')), /^I left out 1 address\./);
   server([fx({ dropped: 3 })]);
-  assert.match(text((await mount(m.fx.sendCard())).$('[data-send-dropped]')), /^I left out 3 addresses\./);
+  assert.match(text((await mount(m.fx.sendCard())).$('[data-send-dropped]')), /^I left out 3 addresses\. Mail only goes to your people, the sender, or who you type\.$/);
+  server([{ ...clone(m.fx.INVITE_DRAFT), dropped: 1 }]);
+  assert.match(text((await mount(m.fx.sendCard({}, 'send_inv1'))).$('[data-send-dropped]')), /^I left out 1 address\. Invites only go to your people, the sender, or who you type\.$/);
 });
 
 test('what comes from outside is plain text: no HTML, no links, no Markdown', async () => {
@@ -210,7 +212,7 @@ test('Send posts the hash on screen with the card version, then counts down with
   assert.deepEqual(s.approves(), [{ method: 'POST', p: '/api/life/sends/send_mum1/approve', body: { hash: m.fx.EMAIL_DRAFT.hash }, version: '4' }]);
   assert.equal(state(), 'held');
   assert.match(text($('[data-send-countdown]')), /^Goes out in \d+ s$/);
-  assert.match(live(), /^Sending to mum@example\.com and 2 more\. \d+ seconds to undo\.$/);
+  assert.match(live(), /^Sending to 3 people\. \d+ seconds to undo\.$/);
   assert.equal(document.activeElement, button(el, 'Undo'), 'focus goes to Undo');
   assert.ok(!button(el, 'Send') && !button(el, 'Not now'));
   assert.ok(await until(() => state() === 'sent'), 'it ends sent');
@@ -317,7 +319,7 @@ test('opening, closing and reloading never approve anything; a reload inside the
 test('Undo inside the 10 seconds ends with no send, and the new draft needs a new tap', async () => {
   need();
   const s = server([fx()], { holdMs: 9000 });
-  const { el, state, live, $ } = await mount(m.fx.sendCard());
+  const { el, state, live, $ } = await mount(m.fx.sendCard({ after_yes: { calendar: 0, reminders: 0, pockets: 0, sends: 1, spends: 0 } }));
   await click(button(el, 'Send'));
   await click(button(el, 'Undo'));
   assert.ok(await until(() => state() === 'draft'));
@@ -329,6 +331,57 @@ test('Undo inside the 10 seconds ends with no send, and the new draft needs a ne
   assert.equal(s.approves().length, 1, 'the new draft waits');
   await click(button(el, 'Send'));
   assert.equal(s.approves()[1].p, '/api/life/sends/send_mum1_r1/approve');
+});
+
+test('Undo on a card with other steps says they still go ahead, and doesn’t offer them or Not now again', async () => {
+  need();
+  const words = 'It didn’t go out. It’s a draft again. The other steps still go ahead.';
+  const check = async (r, why) => {
+    assert.ok(await until(() => r.state() === 'draft' && r.$('[data-send-hint="note"]')), why);
+    await settle();
+    assert.equal(text(r.$('[data-send-hint="note"]')), words, why);
+    assert.equal(r.live(), words, why);
+    assert.ok(!r.$('[data-send-also]') && !button(r.el, 'Not now'), `${why}: the yes to the rest is given`);
+    assert.ok(button(r.el, 'Send'), why);
+  };
+  for (const read of ['accepted', 'fails', 'stale']) {
+    const s = server([fx()], { holdMs: 9000 });
+    s.card = read === 'fails' ? undefined : m.fx.sendCard({ state: read === 'accepted' ? 'accepted' : 'ready' });
+    const r = await mount(m.fx.sendCard());
+    assert.match(text(r.$('[data-send-also]')), /^Send also sets up 1 calendar item and 2 reminders\. See every step$/);
+    await click(button(r.el, 'Send'));
+    await click(button(r.el, 'Undo'));
+    await check(r, read);
+    assert.equal(s.calls.filter((c) => /\/moments\//.test(c.p)).length, 1, 'the card is read again once');
+  }
+  // After a reload inside the 10 seconds the card itself says the yes was given.
+  server([fx({ state: 'held', send_at: new Date(Date.now() + 9000).toISOString() })]);
+  const r = await mount(m.fx.sendCard({ state: 'accepted' }));
+  await click(button(r.el, 'Undo'));
+  await check(r, 'reload');
+});
+
+test('a card that changed after the tap waits for a new yes: Not now and its other steps are offered again', async () => {
+  need();
+  const s = server([fx()], { holdMs: 9000 });
+  s.card = m.fx.sendCard({ version: 5 });
+  const { el, $, state } = await mount(m.fx.sendCard());
+  await click(button(el, 'Send'));
+  await click(button(el, 'Undo'));
+  assert.ok(await until(() => state() === 'draft' && button(el, 'Not now')));
+  assert.ok($('[data-send-also]'));
+});
+
+test('a send that failed after the tap brings back the draft alone, not the steps that already started', async () => {
+  need();
+  const s = server([fx()], { holdMs: 20, onRead: (r) => void (r.state === 'held' && ends(r, 'failed', 'server words')) });
+  const { el, $, state } = await mount(m.fx.sendCard());
+  await click(button(el, 'Send'));
+  assert.ok(await until(() => state() === 'failed'));
+  await click(button(el, 'Back to draft'));
+  assert.ok(await until(() => state() === 'draft'));
+  assert.ok(!$('[data-send-also]') && !button(el, 'Not now'));
+  assert.equal(s.approves().length, 1, 'Back to draft never sends');
 });
 
 test('an Undo that comes too late says it went out only when the draft says sent', async () => {
@@ -370,35 +423,38 @@ test('an Undo that gets no answer stays there to tap again', async () => {
 
 // ── How it ends when it doesn't go out ──────────────────────────────────────────────────────────
 
-test('unknown says to check the Sent folder above Try again, and so does the draft after it', async () => {
+test('unknown says to check the Sent folder above Back to draft, and so does the draft after it', async () => {
   need();
   const s = server([fx({ state: 'unknown', result: "I couldn't tell if it went out. Check your Sent folder before trying again." })]);
   const { el, $, $$, state } = await mount(m.fx.sendCard({ state: 'doing' }));
   assert.equal(state(), 'unknown');
   assert.equal($$('[role="alert"]').length, 1);
-  assert.match(text($('[role="alert"]')), /Check your Sent folder before sending again\. ?Try again$/);
+  assert.match(text($('[role="alert"]')), /Check your Sent folder before sending again\. ?Back to draft$/);
   assert.ok(!button(el, 'Send'));
-  await click(button(el, 'Try again'));
+  assert.ok(!button(el, 'Try again'), 'it makes a draft, it doesn’t send');
+  await click(button(el, 'Back to draft'));
   await until(() => state() === 'draft');
   assert.match(text($('[data-send-hint="check-first"]')), /^Check your Sent folder before sending again\.$/);
   assert.ok($('[data-send-hint="check-first"]').compareDocumentPosition(button(el, 'Send')) & Node.DOCUMENT_POSITION_FOLLOWING);
-  assert.equal(s.approves().length, 0, 'Try again never sends');
+  assert.equal(s.approves().length, 0, 'Back to draft never sends');
 });
 
-test('failed is one alert in our words with Try again; expired is calm and brings the draft back', async () => {
+test('failed is one alert in our words with Back to draft; expired is calm and brings the draft back', async () => {
   need();
   server([fx({ state: 'failed', result: 'Not sent: Google refused it. Check the addresses and tap Try again.' })]);
   const r1 = await mount(m.fx.sendCard({ state: 'doing' }));
   assert.equal(r1.$$('[role="alert"]').length, 1);
   assert.match(text(r1.$('[role="alert"]')), /Google wouldn’t take it/);
   assert.ok(!/Google refused it/.test(text(r1.el)));
-  await click(button(r1.el, 'Try again'));
+  assert.ok(!button(r1.el, 'Try again'));
+  await click(button(r1.el, 'Back to draft'));
   assert.ok(await until(() => r1.state() === 'draft'));
   server([fx({ state: 'expired', result: 'Not sent: the draft expired.' })]);
   const r2 = await mount(m.fx.sendCard());
   assert.equal(r2.state(), 'expired');
   assert.ok(!r2.$('[role="alert"]') && !button(r2.el, 'Send'));
-  await click(button(r2.el, 'Try again'));
+  assert.ok(!button(r2.el, 'Try again'));
+  await click(button(r2.el, 'Bring it back'));
   assert.ok(await until(() => r2.state() === 'draft'));
 });
 
@@ -453,22 +509,32 @@ test('Google asking for a new sign-in says so; Reconnect shows only when it lead
   server([fx()], { onApprove: () => ({ status: 409, code: 'reconnect' }) });
   const r1 = await mount(m.fx.sendCard());
   await click(button(r1.el, 'Send'));
-  assert.match(text(r1.$('[data-problem="reconnect"]')), /Reconnect Google, then tap Send again/);
+  assert.equal(text(r1.$('[data-problem="reconnect"]')), 'Reconnect Google to send thisNothing went out. Your message is still here.');
+  assert.ok(!/ran out/.test(text(r1.el)), 'Google may be turned off or on another account');
   assert.ok(!button(r1.el, 'Reconnect') && button(r1.el, 'Send'));
   let asked = 0;
   const r2 = await mount(m.fx.sendCard(), { onReconnect: () => asked++ });
   await click(button(r2.el, 'Send'));
   await click(button(r2.el, 'Reconnect'));
   assert.equal(asked, 1);
+  server([clone(m.fx.INVITE_DRAFT)], { onApprove: () => ({ status: 409, code: 'reconnect' }) });
+  const r3 = await mount(m.fx.sendCard({}, 'send_inv1'));
+  await click(button(r3.el, 'Send'));
+  assert.equal(text(r3.$('[data-problem="reconnect"]')), 'Reconnect Google to send thisNo invite went out. It’s all still here.');
+  // The same words when the send itself ended that way, with the draft one tap away.
+  server([fx({ state: 'failed', result: 'Not sent: reconnect your Google account.' })]);
+  const r4 = await mount(m.fx.sendCard({ state: 'doing' }), { onReconnect: () => asked++ });
+  assert.match(text(r4.$('[role="alert"]')), /Reconnect Google to send this ?Nothing went out\. Your message is still here\. ?Reconnect$/);
+  assert.ok(button(r4.el, 'Back to draft') && !button(r4.el, 'Try again'));
 });
 
-test('a draft whose time is up at the tap (410) offers Try again', async () => {
+test('a draft whose time is up at the tap (410) offers to bring it back', async () => {
   need();
   const s = server([fx()], { onApprove: (r) => (r.id === 'send_mum1' ? { status: 410, code: 'expired' } : null) });
   const { el, state } = await mount(m.fx.sendCard());
   await click(button(el, 'Send'));
   assert.equal(state(), 'expired');
-  await click(button(el, 'Try again'));
+  await click(button(el, 'Bring it back'));
   assert.ok(await until(() => state() === 'draft'));
   assert.equal(s.approves().length, 1);
 });

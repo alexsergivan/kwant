@@ -3,11 +3,11 @@
 // approves on its own: only the Send button does, once, with the hash of the text on screen. Subject, body, names and
 // addresses come from outside, so they are plain text only: no links, no HTML, no Markdown.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlarmClock, CalendarPlus, Check, Eye, Mail, Pencil, RefreshCw, Send, TriangleAlert, UserPlus, UserX } from 'lucide-react';
+import { AlarmClock, CalendarPlus, Check, Eye, Mail, Pencil, RefreshCw, Send, TriangleAlert, Undo2, UserPlus, UserX } from 'lucide-react';
 import { useAfterRender } from '../../focusAfterRender';
 import { lifeApi } from '../../life/prepCard';
 import type { PrepCard } from '../../life/prepTypes';
-import { SAY, SendError, checkFirst, everyone, failedText, isNew, sendApi, whenText, whoText, type SendView } from '../../life/sendCard';
+import { SAY, SendError, checkFirst, everyone, failedText, isNew, kept, sendApi, whenText, whoText, type SendView } from '../../life/sendCard';
 import { BadMsg } from './onboarding/ui';
 import { reduceMotion } from './PrepSheets';
 
@@ -22,8 +22,10 @@ export interface SendBlockProps {
   head: (pill?: React.ReactNode) => React.ReactNode;
   /** The card's other lines, shown above the draft. */
   lines?: React.ReactNode;
-  /** What else the tap says yes to. */
+  /** What else the tap says yes to. Hidden once that yes was given: Undo takes back the message only. */
   alsoYes?: React.ReactNode;
+  /** The card has other steps too. */
+  others?: boolean;
   notNow?: React.ReactNode;
   /** The Prep card's button row: the first one is the main one. */
   actions: (first: React.ReactNode, rest: React.ReactNode[], wide?: boolean) => React.ReactNode;
@@ -117,7 +119,7 @@ const Content: React.FC<{ view: SendView }> = ({ view }) => {
       {view.dropped > 0 && (
         <p className="mt-3 flex items-start gap-2 text-meta text-ink2" data-send-dropped>
           <UserX size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
-          {`I left out ${view.dropped === 1 ? '1 address' : `${view.dropped} addresses`}. Mail only goes to your people, the sender, or who you type.`}
+          {`I left out ${view.dropped === 1 ? '1 address' : `${view.dropped} addresses`}. ${e ? 'Invites only go' : 'Mail only goes'} to your people, the sender, or who you type.`}
         </p>
       )}
     </div>
@@ -151,7 +153,7 @@ const noRepeat = (e: React.KeyboardEvent) => {
   if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
 };
 
-export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines, alsoYes, notNow, actions, keepFocus, onCard, onEdit, onReconnect, armMs = ARM_MS, pollMs = 1000 }) => {
+export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines, alsoYes, others = false, notNow, actions, keepFocus, onCard, onEdit, onReconnect, armMs = ARM_MS, pollMs = 1000 }) => {
   const [id, setId] = useState(sendId);
   const [view, setView] = useState<SendView | null>(null);
   const [load, setLoad] = useState<'loading' | 'ok' | 'failed'>('loading');
@@ -174,6 +176,10 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
   const gone = useRef(false);
   const shown = useRef<SendView | null>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
+  /** The card as it was at the Send tap: the server starts its other steps then, and Undo doesn't stop them. */
+  const tapped = useRef<{ version: number; others: boolean } | null>(null);
+  /** The card version whose yes was given. Its other steps and Not now aren't offered again, whatever a late read says. */
+  const [yesAt, setYesAt] = useState<number | null>(null);
   /** The draft on this card now: an answer about any other one is out of date. */
   const idNow = useRef(sendId);
   const afterRender = useAfterRender();
@@ -336,6 +342,11 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
     };
   }, [waiting, pausing, busy, recheck, until, id, pollMs, read]);
 
+  // The tap was taken, even when its answer got lost: from here on the card's yes is given.
+  useEffect(() => {
+    if (tapped.current && state && state !== 'draft' && state !== 'expired' && state !== 'cancelled') setYesAt(tapped.current.version);
+  }, [state]);
+
   // It went out: the card is read again, once, and moves to Done when the server says so.
   const before = useRef<string>('');
   const reloaded = useRef('');
@@ -379,6 +390,7 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
     if (!ready || !v || e.detail > 1) return;
     setStop(null);
     setRecheck(0);
+    tapped.current = { version: card.version, others };
     void once('send', async () => {
       try {
         const at = await sendApi.approve(v.id, v.hash, card.version);
@@ -428,9 +440,17 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       try {
         const next = await sendApi.undo(v.id);
         if (gone.current) return;
-        setLive(SAY.undone);
-        if (next) await follow(next, SAY.undone);
-        else await read(v.id);
+        // The yes this Undo leaves standing: from this tap, or from one before a reload. A card that changed since then
+        // waits for a new yes, so nothing of it goes ahead.
+        const yes = tapped.current ?? (card.state === 'ready' ? null : { version: card.version, others });
+        const stands = yes && !(card.state === 'ready' && card.version > yes.version) ? yes : null;
+        const say = stands?.others ? SAY.undoneOthers : SAY.undone;
+        if (stands) setYesAt(stands.version);
+        setLive(say);
+        if (next) {
+          await follow(next, say);
+          void reloadCard();
+        } else await read(v.id); // Reads as cancelled, which reads the card again too.
         keepFocus();
       } catch (err) {
         if (gone.current) return;
@@ -523,8 +543,10 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       </p>
     </div>
   );
+  // Undo worked: that is news, not a warning.
+  const undone = note === SAY.undone || note === SAY.undoneOthers;
   const noteLine = note ? (
-    <Hint icon={<Eye size={14} aria-hidden="true" />} warn data="note">
+    <Hint icon={undone ? <Undo2 size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />} warn={!undone} data="note">
       {note}
     </Hint>
   ) : null;
@@ -610,15 +632,15 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       <>
         <Content view={view} />
         {expired ? (
-          <Warn icon={<AlarmClock size={16} aria-hidden="true" />} head="This draft waited too long" why="It didn’t go out. I can bring it back for you to check." data="expired" action="Try again" onAction={again} busy={busy === 'again'} />
+          <Warn icon={<AlarmClock size={16} aria-hidden="true" />} head="This draft waited too long" why="It didn’t go out. I can bring it back for you to check." data="expired" action="Bring it back" onAction={again} busy={busy === 'again'} />
         ) : (
           <div className="mt-3">
             {state === 'unknown' ? (
-              <BadMsg head="I couldn’t tell if it went out" why={checkFirst(view)} action="Try again" onAction={again} data="unknown" />
+              <BadMsg head="I couldn’t tell if it went out" why={checkFirst(view)} action="Back to draft" onAction={again} data="unknown" />
             ) : reconnect ? (
               <BadMsg head={f.head} why={f.why} action="Reconnect" onAction={onReconnect} data="failed" />
             ) : (
-              <BadMsg head={f.head} why={f.why} action="Try again" onAction={again} data="failed" />
+              <BadMsg head={f.head} why={f.why} action="Back to draft" onAction={again} data="failed" />
             )}
           </div>
         )}
@@ -632,7 +654,7 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
             )}
             {reconnect && (
               <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={again}>
-                Try again
+                Back to draft
               </button>
             )}
           </div>
@@ -645,6 +667,8 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
   // A draft.
   const invite = !!view.event;
   const byHand = noRoute || noOne || stopped === 'cap';
+  // A newer version of the card that waits for a yes is a new question.
+  const yesGiven = yesAt !== null && card.version <= yesAt;
   const first = byHand ? (
     <button type="button" className="kw-button kw-button-primary w-full sm:w-auto" aria-disabled={busy === 'file' || undefined} onClick={invite ? saveFile : openMail}>
       {invite ? <CalendarPlus size={16} aria-hidden="true" /> : <Mail size={16} aria-hidden="true" />}
@@ -663,7 +687,7 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
         Edit
       </button>
     ) : null,
-    notNow ? <React.Fragment key="n">{notNow}</React.Fragment> : null,
+    notNow && !yesGiven ? <React.Fragment key="n">{notNow}</React.Fragment> : null,
   ].filter(Boolean) as React.ReactNode[];
 
   return wrap(
@@ -693,14 +717,14 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
         </Hint>
       )}
       {stopped === 'reconnect' ? (
-        <Warn icon={<RefreshCw size={16} aria-hidden="true" />} head="Your Google sign-in ran out" why="Nothing went out. Reconnect Google, then tap Send again." data="reconnect" action="Reconnect" onAction={onReconnect} />
+        <Warn icon={<RefreshCw size={16} aria-hidden="true" />} head={SAY.reconnect} why={kept(view)} data="reconnect" action="Reconnect" onAction={onReconnect} />
       ) : null}
       {view.check_sent_first ? (
         <Hint icon={<TriangleAlert size={14} aria-hidden="true" />} warn data="check-first">
           {checkFirst(view)}
         </Hint>
       ) : null}
-      {canSend ? alsoYes : null}
+      {canSend && !yesGiven ? alsoYes : null}
       {noteLine}
       {actions(first, rest, byHand)}
     </>,
@@ -708,7 +732,12 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
   );
 };
 
-const sendingText = (v: SendView) => (v.event ? (v.event.guests.length ? `Sending the invite to ${whoText(v)}` : 'Adding it to your calendar') : `Sending to ${whoText(v)}`);
+/** Every address stands right above, so several are a number here. */
+const sendingText = (v: SendView) => {
+  const all = everyone(v);
+  const who = all.length > 1 ? `${all.length} people` : (all[0] ?? '');
+  return v.event ? (all.length ? `Sending the invite to ${who}` : 'Adding it to your calendar') : `Sending to ${who}`;
+};
 const sentText = (v: SendView) => (v.event ? (v.event.guests.length ? `Invite sent to ${whoText(v)}.` : 'Added to your calendar.') : `Sent to ${whoText(v)}.`);
 
 /** The hold as a ring. Under reduced motion it stands still; the seconds next to it are words either way. */
