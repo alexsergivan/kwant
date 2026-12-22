@@ -2,7 +2,8 @@
 //! card, or a reply whose last line asks the person something), one reminder is scheduled
 //! `waiting_follow_up_hours` later (default 24, 0 = none). The person writing in that chat, or the
 //! question closing, cancels it. The scheduler sends it once: a short note in the same chat and a
-//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop.
+//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. A bot that
+//! asked both in a reply and with a card in one chat sends one reminder, the card's.
 //! `GET /api/waiting` (person-only) lists everything waiting on the person.
 
 use super::continuity::{notify, Notification};
@@ -292,6 +293,14 @@ pub async fn run_due(state: &AppState, now: DateTime<Utc>) -> usize {
     sent
 }
 
+/// Whether the bot of `w` has an open question card in the chat of `w`: a thread, a channel's main
+/// chat or a direct chat.
+async fn has_open_card(state: &AppState, w: &WaitingItem) -> bool {
+    let chat = w.thread_id.as_ref().or(w.channel_id.as_ref()).or(w.direct_kwant_id.as_ref());
+    let open = state.db.open_questions_of(&w.kwant_id, Utc::now()).await.unwrap_or_default();
+    open.iter().any(|q| q.thread_id.as_ref().or(q.channel_id.as_ref()).or(q.direct_kwant_id.as_ref()) == chat)
+}
+
 async fn remind(state: &AppState, w: &WaitingItem) -> bool {
     // Nobody is reminded about an archived channel: the item goes instead
     // (A failed read closes nothing and sends nothing: the next round reads again)
@@ -314,6 +323,13 @@ async fn remind(state: &AppState, w: &WaitingItem) -> bool {
             closed(state, &rows, REASON_ANSWERED);
             return false;
         }
+    }
+    // Its bot also has a question card open in this chat: the card is the one that is reminded of
+    if card.is_none() && w.kind.is_none() && !is_blocked_reply(w) && has_open_card(state, w).await {
+        if let Ok(Some(row)) = state.db.close_waiting_item(&w.id).await {
+            closed(state, std::slice::from_ref(&row), REASON_REPLACED);
+        }
+        return false;
     }
     let Ok(Some(kwant)) = state.db.get_kwant(&w.kwant_id).await else {
         return false;
