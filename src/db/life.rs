@@ -174,6 +174,11 @@ pub struct NewSignal {
     pub moment: MomentHint,
 }
 
+/// [red proof] G1h's "the source is gone" refusal, as a shell: nothing returns it yet.
+pub fn source_gone(_e: &DbError) -> bool {
+    false
+}
+
 /// What [`Database::life_ingest_signal`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ingested {
@@ -523,6 +528,11 @@ impl Database {
     /// nothing, a known strong key or kind key joins the Moment it already has, new facts make a
     /// new version, a cancel makes it gone, and otherwise a new Moment starts as noticed (unless
     /// the person said Never for its kind).
+    /// [red proof] G1h's guarded ingest, as an empty shell: no source check yet.
+    pub async fn life_ingest_from_source(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.life_ingest_signal(space, signal).await
+    }
+
     pub async fn life_ingest_signal(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
         let fields = serde_json::to_string(&signal.fields)?;
         let now = crate::clock::now();
