@@ -694,7 +694,7 @@ test('readPartlyLine says only part of the folder was read and what may be missi
 
 // map-tree-limit-says-why (Rigel F1 on #2562): "tree" means git couldn't list the linked repo's files at all, so none of it
 // was read. It gets its own sentence, not "Only part…", and no "after the next drawing" line under it.
-const TREE_LINE = "kwant couldn't list this folder's files with git, so none of it was read.";
+const TREE_LINE = 'kwant couldn’t list this folder’s files with git, so none of it was read.';
 const emptyLinked = (rp) => {
   const j = withReadPartly(rp);
   j.parts = j.parts.filter((p) => p.folder_id !== 'engine-core');

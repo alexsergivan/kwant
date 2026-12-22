@@ -400,7 +400,7 @@ export const readPartlyOf = (m: ProjectMap, folder: string): string[] | null =>
 const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stopped after a time limit', paths: 'it has more files than can be listed' };
 /** map-tree-limit-says-why: "tree" (#2562) means git couldn't list a linked repo's files at all, so none of it was read.
  *  It gets its own sentence instead of "Only part…" (the server's own line: draw.rs `read_partly_line`). */
-export const READ_NONE_LINE = "kwant couldn't list this folder's files with git, so none of it was read.";
+export const READ_NONE_LINE = 'kwant couldn’t list this folder’s files with git, so none of it was read.';
 /** True when the drawing read none of the folder (the "tree" limit): the "next drawing" line would not be true. */
 export const readNone = (limits: string[] | null): boolean => !!limits && limits.includes('tree');
 /** The muted line under a linked folder read only in part (map-tab-says-read-partly; Mira's words, design-check.md).
