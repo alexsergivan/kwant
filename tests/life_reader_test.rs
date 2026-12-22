@@ -604,7 +604,7 @@ async fn a_file_kwant_cannot_make_smaller_is_refused_in_plain_words() {
     for page in [huge, pdf] {
         let mime = page.mime.clone();
         let err = letters.read("system", "Read this letter.", &[page]).await.unwrap_err();
-        assert_eq!(err, "This file is too big for kwant AI, and kwant couldn't make it smaller", "{mime}");
+        assert_eq!(err, "This file is too big for kwant AI, but photos of the pages that matter should work", "{mime}");
     }
     assert_eq!(gw.calls(), 0, "a refused file was sent");
 }
