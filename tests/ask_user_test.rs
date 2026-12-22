@@ -425,6 +425,95 @@ async fn a_typed_reply_answers_the_open_question_in_a_team_chat() {
     assert!(invocations_with("TYPED_TEAM").is_empty(), "the team router started no turn");
 }
 
+/// `chars` characters that start with `head` and end in `last`, most of them more than one byte.
+fn long_text(head: &str, last: &str, chars: usize) -> String {
+    let fill = chars - head.chars().count() - last.chars().count() - 2;
+    let text = format!("{head} {} {last}", "Größe–".chars().cycle().take(fill).collect::<String>());
+    assert_eq!(text.chars().count(), chars);
+    text
+}
+
+/// What was typed, shortened for a failed assert: its length and its end.
+fn end_of(text: &str) -> String {
+    let n = text.chars().count();
+    format!("{n} chars ending {:?}", text.chars().skip(n.saturating_sub(60)).collect::<String>())
+}
+
+/// typed-answer-reaches-bot-whole: a long answer typed in the chat reaches the waiting turn to
+/// its last word. It used to be cut to 2,000 characters, and nobody was told.
+#[tokio::test]
+async fn a_long_typed_answer_reaches_the_waiting_bot_whole() {
+    let env = setup().await;
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:lt1", ask_marker("What should the spec say?", &["Short", "Long"])), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+
+    let long = long_text("TYPED_WHOLE", "LASTTYPEDWORD", 3000);
+    let v = send_direct(&env, &env.a, &long, json!({})).await;
+    assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &env.a, "answer lt1").await;
+    assert!(reply.text.contains(&format!("The user answered: {long}]")), "the bot got {}", end_of(&reply.text));
+    assert!(messages(&env, &env.a).await.iter().any(|m| m.sender_role == "user" && m.text == long), "the chat keeps it whole");
+}
+
+/// The same for a reply from Telegram (up to 4,096 characters there): the waiting turn and the
+/// chat message kwant saves for it both have the whole text.
+#[tokio::test]
+async fn a_long_telegram_answer_reaches_the_bot_and_the_chat_whole() {
+    let env = setup().await;
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:lt2", ask_marker("What should the brief say?", &["Short", "Long"])), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+
+    let long = long_text("TELEGRAM_WHOLE", "LASTTELEGRAMWORD", 3000);
+    let (_, live) = kwnt::server::questions::answer_via(&env.state, id, &long, Some("telegram")).await.expect("the question was open");
+    assert!(live, "the turn was waiting");
+    let reply = wait_reply(&env, &env.a, "answer lt2").await;
+    assert!(reply.text.contains(&format!("The user answered: {long}]")), "the bot got {}", end_of(&reply.text));
+    let msgs = messages(&env, &env.a).await;
+    let saved = msgs.iter().find(|m| m.meta.as_deref().is_some_and(|x| x.contains("question_answer"))).unwrap();
+    assert!(saved.text == long, "the chat has {}", end_of(&saved.text));
+}
+
+/// The same when the turn that asked is over: the new turn starts with the whole answer.
+#[tokio::test]
+async fn a_long_late_telegram_answer_starts_a_turn_with_all_of_it() {
+    let env = setup().await;
+    env.state.questions.set_wait(Duration::from_millis(300));
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:lt3", ask_marker("What should the plan say?", &["Short", "Long"])), json!({})).await;
+    wait_reply(&env, &env.a, "answer lt3").await;
+    let q = open_question(&env, &env.a).await;
+
+    let long = long_text("LATE_WHOLE REPLYTAG:lt4", "LASTLATEWORD", 3000);
+    let (_, live) = kwnt::server::questions::answer_via(&env.state, q["id"].as_str().unwrap(), &long, Some("telegram")).await.expect("the question was open");
+    assert!(!live, "no turn was waiting");
+    wait_reply(&env, &env.a, "answer lt4").await;
+    let prompt = invocations_with("Answer: LATE_WHOLE").pop().expect("the resumed turn");
+    assert!(prompt.contains(&format!("Answer: {long}\n")), "the new turn's prompt lacks the end of the answer");
+}
+
+/// What stays as it was: the question itself (and so its card) keeps at most 2,000 characters of
+/// a typed answer, the card refuses a longer one, and a long answer that lets no held push go
+/// comes back with no note for the caller to add.
+#[tokio::test]
+async fn a_long_answer_is_still_kept_short_on_the_question() {
+    let env = setup().await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "What should the notes say?", &["Short".into(), "Long".into()]).await.unwrap();
+
+    let over = long_text("CARD_LONG", "LASTCARDWORD", 2001);
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": over}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(question(&env, &q.id).await["question"]["status"], "open");
+
+    let long = long_text("KEPT_SHORT", "LASTKEPTWORD", 3000);
+    let told = kwnt::server::questions::answer_typed(&env.state, &q.id, &long, true).await;
+    assert_eq!(told, (false, None), "no turn was waiting, and there is no note");
+    let q = &question(&env, &q.id).await["question"];
+    assert_eq!(q["status"], "answered");
+    assert_eq!(q["answer"].as_str().unwrap(), long.chars().take(2000).collect::<String>());
+}
+
 /// A direct chat only answers its own bot's question: another bot's open question (in its own
 /// chat, or one it left in this chat) stays open, and the message is an ordinary new turn.
 #[tokio::test]

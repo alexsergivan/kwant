@@ -27,6 +27,38 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01234" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.34</p>
+      <h2>Smaller changes in 0.12.34</h2>
+    </div>
+    <div class="phone-grid">
+      <div class="row-copy">
+        <h3 id="fixes-01234">Smaller changes in 0.12.34</h3>
+        <p>When every browser page is in use, a job's live view now says so in one plain line: "The browser is full right now: every page is in use. Try again in a few minutes." Before, it showed the bots' own "kept retrying this step" text. If the tool directory's registry keeps sending empty pages, the background sync now stops after five in a row, instead of asking for up to 5,000 empty pages. A page with any entry still resets the count, so a normal sync reads every page as before. On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." is now plain text, the same as "None" without the full stop. Before, it got a red or green mark as if it were a real point. A cell that starts with None but says more, like "None of the plans include email.", keeps its mark. After a page loads, the app warms up some panels in the background. In a browser it no longer downloads the Move space dialog (which only the desktop app shows), and it fetches the Dev desk Map only when Dev mode may be on. Hovering or focusing the Map tab still fetches it, so nothing opens slower.</p>
+      </div>
+      <div class="phone">{{shot:phone-v01234-comparison-none-plain|On a phone, a comparison shown as cards: Cons says None. and N/A. as plain text, and only the real con, Too small for family tents, has a red minus.|300px}}</div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01233" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.33</p>
+      <h2>Smaller changes in 0.12.33</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-01233">Smaller changes in 0.12.33</h3>
+        <p>When you ask a bot to "commit the changes and open the PR", it now opens the pull request and shows you its link. Before, the word open made the server read the message as a request to land work, so the bot only pushed. Asking a bot to merge open PRs works as it did. A bot whose allowed sites list only `localhost` could not open its own app in the browser: the address it typed was swapped for its workspace's address before the site rules were checked, so no entry matched. Rules now also match the address the bot typed, so `localhost` works in the allowed list and the blocked list. Private addresses stay blocked as before. When a Dev repo is re-keyed, its copy keeps its old folder name, and the copy was then treated as missing. Redraw skipped refreshing it, and the map offered to add the repo again, which would have cloned a second copy. The copy is now found by its link and repo, so Redraw refreshes it and Add no longer shows for a repo that is already copied. On the Goals strip, "That goal was deleted.", "That goal was already deleted." and "is already being fixed" now show in a neutral grey instead of success green, because you didn't do any of them. Notices for things you did stay green. In the Inbox, the Needs you heading used to be amber even when nothing needed you. It is now muted grey at zero and amber at one or more. When an amber strip sits above the list, the heading stays amber.</p>
+      </div>
+      <div class="frame">{{shot:v01233-goal-deleted-notice|kwant's Mission board in the dark theme. The Goals strip reads '2 goals OK · checked just now' and, under it in quiet grey, 'That goal was deleted.' Below are the two goals left, Tent page is up and Tent page loads fast, each OK and checked just now.}}</div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01232" class="fgroup">
   <div class="wrap">
     <div class="section-head">
