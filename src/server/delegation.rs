@@ -1484,10 +1484,8 @@ async fn continue_lead(
     // 30i-b: a Stop on the chat from here on cancels this job; one before it cancelled only the
     // job that held the chat while the result was reported, so the person stopped the lead's
     // resume before it began. The results stay posted and the cards stay as they are.
-    if stop.is_some_and(CancellationToken::is_cancelled) {
-        stop_reviews(state, batch).await;
-        return tracing::info!(delegation = %d.id, "the chat was stopped while its hand-off reported: the lead isn't resumed");
-    }
+    // RED PROOF, never merge: the check for a Stop that landed while the hand-off reported is out
+    let _ = stop;
     // The lead hears these results now (a hand-off sent back and finished again): an earlier Stop
     // no longer holds the sweep back from their cards
     if let Some(stopped) = STOPPED_REVIEWS.get() {

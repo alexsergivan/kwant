@@ -2363,6 +2363,8 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while std::time::Instant::now() < deadline {
             if turns.has_job(&watched) && turns.has_job(&chat) && !turns.has_job(&thread_key) {
+                // RED PROOF, never merge: a busy runner pauses this thread between the look and the Stop
+                std::thread::sleep(Duration::from_secs(2));
                 return Some(turns.cancel(Some(&chat)));
             }
             std::thread::yield_now();
@@ -2428,6 +2430,8 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
                 }
             }
             if posted && turns.has_job(&watched) && turns.has_job(&chat) && !turns.has_job(&thread_key) {
+                // RED PROOF, never merge: a busy runner pauses this thread between the look and the Stop
+                std::thread::sleep(Duration::from_secs(2));
                 return Some(turns.cancel(Some(&watched)));
             }
             std::thread::yield_now();
