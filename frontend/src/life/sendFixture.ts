@@ -14,7 +14,7 @@ export const EMAIL_DRAFT = {
   body: 'Hi Mum,\n\nWe’d love to take you out for your birthday. Does Friday at 7 work?\n\nLove,\nAlex',
   event: null,
   id: 'send_mum1',
-  kind: 'email.send',
+  kind: 'email.new',
   state: 'draft',
   hash: HASH_A,
   recipients: [
@@ -49,7 +49,7 @@ export const INVITE_DRAFT = {
 
 export const OTHER_HASH = HASH_B;
 
-/** A Prep card whose send step carries its draft (`send_id`, which the server doesn't put on the line yet). */
+/** A Prep card whose send step carries its draft (`send_id`). */
 export const sendCard = (over: Partial<PrepCard> = {}, sendId = 'send_mum1'): PrepCard => ({
   moment_id: 'lmom_mum',
   version: 4,

@@ -6,7 +6,8 @@ import { SAFE_ID } from './prepCard';
 import type { PrepCard } from './prepTypes';
 
 export type SendState = 'draft' | 'held' | 'sending' | 'sent' | 'failed' | 'unknown' | 'expired' | 'cancelled';
-export type SendKind = 'email.send' | 'email.reply' | 'calendar.invite';
+/** life_sends.kind on the server. (`email.send` is the playbook's word for the step, never a draft's kind.) */
+export type SendKind = 'email.new' | 'email.reply' | 'calendar.invite';
 
 export interface SendEvent {
   title: string;
@@ -38,7 +39,7 @@ export interface SendView {
 }
 
 const STATES: readonly string[] = ['draft', 'held', 'sending', 'sent', 'failed', 'unknown', 'expired', 'cancelled'];
-const KINDS: readonly string[] = ['email.send', 'email.reply', 'calendar.invite'];
+const KINDS: readonly string[] = ['email.new', 'email.reply', 'calendar.invite'];
 
 const obj = (x: unknown): Record<string, unknown> | null => (x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
 const addrs = (x: unknown): string[] | null => (Array.isArray(x) && x.every((a) => typeof a === 'string' && a.trim() !== '') ? (x as string[]) : null);
@@ -236,6 +237,8 @@ export const SAY = {
   undone: 'It didn’t go out. It’s a draft again.',
   /** The Send tap also started the card's other steps, and Undo doesn't take those back. */
   undoneOthers: 'It didn’t go out. It’s a draft again. The other steps still go ahead.',
+  /** The step has nothing left to send, so the server made no new draft. */
+  undoneOnly: 'It didn’t go out.',
   /** Said for a sign-in that ran out, and for Google turned off, removed or on another account: the server answers the same. */
   reconnect: 'Reconnect Google to send this',
   tooLate: 'Too late to undo. I’m checking if it went out.',

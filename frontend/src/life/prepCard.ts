@@ -214,6 +214,26 @@ export interface CallOptions {
   keepalive?: boolean;
 }
 
+/**
+ * The server's card as the Prep card reads it: `changed` comes as words plus `changed_receipt_id`, a line's icon as
+ * `line_icon`, its plain words as `text`, and a chip with no space before it. A card already in our shape stays as it is.
+ */
+export function cardFrom(raw: object): PrepCard {
+  const c = raw as Omit<PrepCard, 'changed'> & { changed?: PrepCard['changed'] | string; changed_receipt_id?: string | null };
+  const changed = typeof c.changed === 'string' ? (c.changed.trim() ? { text: c.changed, receipt_id: c.changed_receipt_id ?? undefined } : null) : (c.changed ?? null);
+  const lines = (Array.isArray(c.lines) ? c.lines : []).map((line) => {
+    const l = line as PrepLine & { line_icon?: string; text?: string };
+    const spaced = (p: LinePart, i: number, all: LinePart[]): LinePart[] => {
+      const before = all[i - 1];
+      return p && typeof p === 'object' && 'pill' in p && i > 0 && !(typeof before === 'string' && /\s$/.test(before)) ? [' ', p] : [p];
+    };
+    // The plain words carry fact values too, so a line that leans on an unsourced fact gets no label from them.
+    const label = l.label ?? (lineBits(l) ? l.text || undefined : undefined);
+    return { ...l, icon: l.icon ?? l.line_icon, label, parts: Array.isArray(l.parts) ? l.parts.flatMap(spaced) : l.parts };
+  });
+  return { ...c, changed, lines };
+}
+
 async function call(method: string, url: string, body?: unknown, opts: CallOptions = {}): Promise<PrepCard | null> {
   // `body` undefined sends no body at all (POST /done takes none, spec §13.3).
   let res: Response;
@@ -231,7 +251,7 @@ async function call(method: string, url: string, body?: unknown, opts: CallOptio
     throw new LifeError(0, 'kwant didn’t answer. Nothing changed.');
   }
   const data = await res.json().catch(() => null);
-  if (res.ok) return data && typeof data === 'object' && 'moment_id' in data ? (data as PrepCard) : null;
+  if (res.ok) return data && typeof data === 'object' && 'moment_id' in data ? cardFrom(data) : null;
   const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
   if (res.status === 409) {
     const v = typeof d.current_version === 'number' ? d.current_version : null;

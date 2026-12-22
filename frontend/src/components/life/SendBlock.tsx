@@ -444,13 +444,17 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
         // waits for a new yes, so nothing of it goes ahead.
         const yes = tapped.current ?? (card.state === 'ready' ? null : { version: card.version, others });
         const stands = yes && !(card.state === 'ready' && card.version > yes.version) ? yes : null;
-        const say = stands?.others ? SAY.undoneOthers : SAY.undone;
+        const say = !next ? SAY.undoneOnly : stands?.others ? SAY.undoneOthers : SAY.undone;
         if (stands) setYesAt(stands.version);
         setLive(say);
         if (next) {
           await follow(next, say);
           void reloadCard();
-        } else await read(v.id); // Reads as cancelled, which reads the card again too.
+        } else {
+          // No new draft to show: this one is over, which reads the card again too.
+          show({ ...v, state: 'cancelled', send_at: null });
+          setNote(say);
+        }
         keepFocus();
       } catch (err) {
         if (gone.current) return;
@@ -544,7 +548,7 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
     </div>
   );
   // Undo worked: that is news, not a warning.
-  const undone = note === SAY.undone || note === SAY.undoneOthers;
+  const undone = note === SAY.undone || note === SAY.undoneOthers || note === SAY.undoneOnly;
   const noteLine = note ? (
     <Hint icon={undone ? <Undo2 size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />} warn={!undone} data="note">
       {note}
@@ -620,7 +624,9 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       'cancelled',
       <>
         {noteLine}
-        <Warn icon={<RefreshCw size={16} aria-hidden="true" />} head="There’s a newer draft of this" why="This one didn’t go out." data="replaced" action="Show it" onAction={again} busy={busy === 'again'} />
+        {note === SAY.undoneOnly ? null : (
+          <Warn icon={<RefreshCw size={16} aria-hidden="true" />} head="There’s a newer draft of this" why="This one didn’t go out." data="replaced" action="Show it" onAction={again} busy={busy === 'again'} />
+        )}
       </>,
     );
 
