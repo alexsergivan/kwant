@@ -11,6 +11,9 @@
 //! - Preparing a card again never leaves a draft the card doesn't show: a step that goes away,
 //!   or has nothing to send now, ends its draft, stops holding up the plain accept, and "Try
 //!   again" can't bring its old address or text back (QA round 1, B1 and F1).
+//! - The card says which send its line shows (`send_id`, the newest row), and Today keeps a card
+//!   whose send hasn't ended in `sending`. An Undo of a send the card no longer offers makes no
+//!   new draft (G1o's server half).
 //! - `run_outward` never calls the send door; a Send tap leaves the step waiting with no
 //!   Composio call at all (the fake in `tests/life_fake` counts every call).
 //!
@@ -24,7 +27,7 @@ use axum::http::StatusCode;
 use chrono::{Duration, Utc};
 use common::*;
 use kwnt::db::life_mail_threads::ReplyAddr;
-use kwnt::db::life_sends::LifeSendRow;
+use kwnt::db::life_sends::{Approve, Claim, LifeSendRow};
 use kwnt::db::spaces::SpaceId;
 use kwnt::life::deps::{Ask, Deps, GenItem, GenShape, LifeReader, NotYet, ReadError, ReadOutput, ReadRequest, Started};
 use kwnt::life::moments::Event;
@@ -637,4 +640,275 @@ async fn preparing_again_never_holds_or_sends() {
     assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("tap_send")), "{v}");
     assert_eq!(send_states(&s).await, ["cancelled", "cancelled", "cancelled", "draft"]);
     assert_eq!(executes(&s.fake), 0);
+}
+
+// ---- the card carries its draft, and Today keeps it until its send ends (G1o, server half) ----
+
+async fn get(s: &S, uri: &str) -> Value {
+    let (st, v) = call(&s.env.app, "GET", uri, None).await;
+    assert_eq!(st, StatusCode::OK, "{uri}: {v}");
+    v
+}
+
+async fn today(s: &S) -> Value {
+    get(s, "/api/life/today").await
+}
+
+async fn details(s: &S, moment: &str) -> Value {
+    get(s, &format!("/api/life/moments/{moment}")).await
+}
+
+/// The Moment ids of one of Today's lists, in its order. A list that isn't there fails here.
+fn ids(today: &Value, list: &str) -> Vec<String> {
+    let rows = today[list].as_array().unwrap_or_else(|| panic!("Today has no {list:?} list: {today}"));
+    rows.iter().map(|c| c["moment_id"].as_str().unwrap().to_string()).collect()
+}
+
+fn line(card: &Value, key: &str) -> Value {
+    let lines = card["lines"].as_array().unwrap_or_else(|| panic!("no lines: {card}"));
+    lines.iter().find(|l| l["step"] == key).cloned().unwrap_or_else(|| panic!("no line {key}: {card}"))
+}
+
+/// A person's prepared birthday card with a drafted wish: `(person id, Moment id, the draft)`.
+async fn drafted(s: &S, name: &str) -> (String, String, LifeSendRow) {
+    let (who, moment) = person(s, name, Some(&format!("{}@example.com", name.to_lowercase()))).await;
+    prepared(s, &moment).await;
+    let draft = newest(s, &moment, "wish").await.expect("a draft for the wish");
+    assert_eq!(draft.state, "draft");
+    (who, moment, draft)
+}
+
+/// The Send tap through the route, which also starts the steps after the yes.
+async fn tapped(s: &S, moment: &str, draft: &LifeSendRow) {
+    let (st, v) = approve(s, moment, &draft.id, &draft.hash).await;
+    assert_eq!((st, &v["state"]), (StatusCode::OK, &json!("held")), "{v}");
+}
+
+/// The send tap is held, the card changes and is prepared again with nothing to send, all before
+/// the steps after the yes reached the wish. The card is `ready` and its old send still `held`.
+async fn held_but_no_longer_offered(s: &S) -> (String, LifeSendRow) {
+    let (who, anna, draft) = drafted(s, "Anna").await;
+    let (now, db) = (Utc::now(), &s.env.state.db);
+    let out = db.life_send_approve(&home(), &draft.id, &draft.hash, version(s, &anna).await, now - Duration::hours(1), now).await.unwrap();
+    assert!(matches!(out, Approve::Held { .. }), "{out:?}");
+    db.life_apply(&home(), &anna, Event::FactChanged).await.unwrap().expect("a yes'd card takes a changed fact");
+    set_email(s, &who, None).await;
+    change(s, &anna).await;
+    prepared(s, &anna).await;
+    let wish = step(s, &anna, "wish").await;
+    let result: Value = serde_json::from_str(wish.result.as_deref().unwrap()).unwrap();
+    assert_eq!((wish.state.as_str(), &result["nothing_to_send"]), ("ready", &json!(true)), "{result}");
+    assert_eq!(send_states(s).await, ["held"]);
+    (anna, draft)
+}
+
+#[tokio::test]
+async fn ready_card_carries_its_draft() {
+    let s = on().await;
+    let (_, anna, draft) = drafted(&s, "Anna").await;
+    let v = today(&s).await;
+    assert_eq!(ids(&v, "ready"), [anna.as_str()]);
+    assert_eq!(line(&v["ready"][0], "wish")["send_id"], json!(draft.id), "{v}");
+    assert_eq!(line(&details(&s, &anna).await, "wish")["send_id"], json!(draft.id));
+    // That id is all the screen needs to read the draft
+    let id = line(&v["ready"][0], "wish")["send_id"].as_str().unwrap().to_string();
+    let shown = get(&s, &format!("/api/life/sends/{id}")).await;
+    assert_eq!((&shown["state"], &shown["hash"]), (&json!("draft"), &json!(draft.hash)), "{shown}");
+    // Only the send step's line has one
+    for l in v["ready"][0]["lines"].as_array().unwrap().iter().filter(|l| l["step"] != "wish") {
+        assert!(l.get("send_id").is_none(), "{l}");
+    }
+
+    // Prepared again: the new draft's id, though the older row is still there
+    change(&s, &anna).await;
+    prepared(&s, &anna).await;
+    let new = newest(&s, &anna, "wish").await.unwrap();
+    assert_ne!(new.id, draft.id);
+    assert_eq!(line(&details(&s, &anna).await, "wish")["send_id"], json!(new.id));
+}
+
+#[tokio::test]
+async fn approved_card_stays_in_today_as_sending() {
+    let s = on().await;
+    let (_, anna, draft) = drafted(&s, "Anna").await;
+    let v = today(&s).await;
+    assert_eq!((&v["hello"]["ready"], ids(&v, "ready"), ids(&v, "coming")), (&json!(1), vec![anna.clone()], vec![anna.clone()]), "{v}");
+    assert_eq!(ids(&v, "sending"), Vec::<String>::new(), "a draft that wasn't tapped isn't being sent");
+
+    tapped(&s, &anna, &draft).await;
+    let v = today(&s).await;
+    assert_eq!((&v["hello"]["ready"], ids(&v, "ready")), (&json!(0), vec![]), "{v}");
+    assert_eq!(ids(&v, "sending"), [anna.as_str()]);
+    let card = &v["sending"][0];
+    assert_eq!((&card["state"], &line(card, "wish")["send_id"]), (&json!("doing"), &json!(draft.id)), "{card}");
+    assert_eq!(ids(&v, "coming"), Vec::<String>::new(), "a card stands in one of the two, not both");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+#[tokio::test]
+async fn sending_shows_the_newest_change_first() {
+    let s = on().await;
+    let (_, anna, first) = drafted(&s, "Anna").await;
+    let (_, ben, second) = drafted(&s, "Ben").await;
+    tapped(&s, &anna, &first).await;
+    tapped(&s, &ben, &second).await;
+    assert_eq!(ids(&today(&s).await, "sending"), [ben.clone(), anna.clone()]);
+    sqlx::query("UPDATE life_moments SET updated_at = ? WHERE id = ?").bind(Utc::now() + Duration::minutes(1)).bind(&anna).execute(&s.pool).await.unwrap();
+    assert_eq!(ids(&today(&s).await, "sending"), [anna, ben]);
+}
+
+#[tokio::test]
+async fn undo_gives_the_card_its_new_draft() {
+    let s = on().await;
+    let (_, anna, draft) = drafted(&s, "Anna").await;
+    tapped(&s, &anna, &draft).await;
+    let (st, v) = call(&s.env.app, "POST", &format!("/api/life/sends/{}/undo", draft.id), None).await;
+    assert_eq!((st, &v["state"]), (StatusCode::OK, &json!("cancelled")), "{v}");
+    let new = v["draft_id"].as_str().expect("the new draft's id").to_string();
+    assert_ne!(new, draft.id);
+    let v = today(&s).await;
+    assert_eq!(ids(&v, "sending"), [anna.as_str()], "the new draft still waits for its tap: {v}");
+    assert_eq!(line(&v["sending"][0], "wish")["send_id"], json!(new), "{v}");
+    assert_eq!(get(&s, &format!("/api/life/sends/{new}")).await["state"], "draft");
+}
+
+#[tokio::test]
+async fn sent_card_leaves_both_lists() {
+    let s = on().await;
+    let (_, anna, draft) = drafted(&s, "Anna").await;
+    tapped(&s, &anna, &draft).await;
+    for state in ["sending", "sent"] {
+        assert_eq!(ids(&today(&s).await, "sending"), [anna.as_str()], "until it is sent");
+        sqlx::query("UPDATE life_sends SET state = ? WHERE id = ?").bind(state).bind(&draft.id).execute(&s.pool).await.unwrap();
+    }
+    let v = today(&s).await;
+    assert_eq!((ids(&v, "ready"), ids(&v, "sending")), (vec![], vec![]), "{v}");
+    assert_eq!(ids(&v, "coming"), [anna.as_str()], "back in Coming up, as before");
+    assert!(line(&details(&s, &anna).await, "wish").get("send_id").is_none(), "what went out has a receipt, not a Send");
+}
+
+/// `send_id` goes away with the offer to send. The rows are moved by hand, so the draft is still
+/// live under each card: only the card's own state hides it.
+#[tokio::test]
+async fn card_that_offers_no_send_has_no_send_id() {
+    let s = on().await;
+    let (_, anna, draft) = drafted(&s, "Anna").await;
+    assert_eq!(line(&details(&s, &anna).await, "wish")["send_id"], json!(draft.id));
+    for state in ["done", "gone", "never", "snoozed"] {
+        sqlx::query("UPDATE life_moments SET state = ? WHERE id = ?").bind(state).bind(&anna).execute(&s.pool).await.unwrap();
+        let card = details(&s, &anna).await;
+        assert_eq!(card["state"], state, "{card}");
+        assert!(line(&card, "wish").get("send_id").is_none(), "{state}: {card}");
+        assert_eq!(ids(&today(&s).await, "sending"), Vec::<String>::new(), "{state}");
+    }
+    assert_eq!(send_row(&s, &draft.id).await.state, "draft");
+
+    // Left out
+    let (_, ben, _) = drafted(&s, "Ben").await;
+    s.env.state.db.life_leave_out(&home(), &ben, &[("wish", "ask")], Utc::now()).await.unwrap();
+    assert!(line(&details(&s, &ben).await, "wish").get("send_id").is_none());
+    // Nothing to send any more, though an older row is there
+    let (cleo_id, cleo, _) = drafted(&s, "Cleo").await;
+    set_email(&s, &cleo_id, None).await;
+    change(&s, &cleo).await;
+    prepared(&s, &cleo).await;
+    assert!(newest(&s, &cleo, "wish").await.is_some());
+    assert!(line(&details(&s, &cleo).await, "wish").get("send_id").is_none());
+}
+
+#[tokio::test]
+async fn sending_stays_in_its_space_and_shows_no_address() {
+    let s = on().await;
+    let (st, v) = call(&s.env.app, "POST", "/api/spaces", Some(json!({"name": "Work"}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let work = v["id"].as_str().unwrap().to_string();
+    let (st, v) = call(&s.env.app, "PUT", &format!("/api/spaces/{work}/life"), Some(json!({"on": true}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    let (_, anna, draft) = drafted(&s, "Anna").await;
+    // A newer row for the same Moment and step, but another space's
+    sqlx::query(
+        "INSERT INTO life_sends (id, space_id, moment_id, step_key, kind, source_id, payload, hash, recipients, state, expires_at, created_at, updated_at) \
+         SELECT 'lsend_work', ?, moment_id, step_key, kind, source_id, payload, hash, recipients, 'cancelled', expires_at, ?, ? FROM life_sends WHERE id = ?",
+    )
+    .bind(&work)
+    .bind(Utc::now() + Duration::minutes(1))
+    .bind(Utc::now())
+    .bind(&draft.id)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let ready = today(&s).await["ready"][0].clone();
+    assert_eq!(line(&ready, "wish")["send_id"], json!(draft.id), "{ready}");
+    tapped(&s, &anna, &draft).await;
+    let v = today(&s).await;
+    assert_eq!(ids(&v, "sending"), [anna.as_str()]);
+    assert_eq!(line(&v["sending"][0], "wish")["send_id"], json!(draft.id), "{v}");
+    for card in [&ready, &v["sending"][0]] {
+        assert!(!card.to_string().contains("example.com"), "no address on the card: {card}");
+    }
+    let other = get(&s, &format!("/api/life/today?space={work}")).await;
+    for list in ["ready", "sending", "coming"] {
+        assert_eq!(ids(&other, list), Vec::<String>::new(), "{other}");
+    }
+}
+
+/// Undo of a send whose step has nothing to send now: it doesn't go out, and its old address and
+/// text don't come back as a draft (F7).
+#[tokio::test]
+async fn undo_brings_no_draft_back_when_the_step_offers_none() {
+    let s = on().await;
+    let (anna, draft) = held_but_no_longer_offered(&s).await;
+    let (st, v) = call(&s.env.app, "POST", &format!("/api/life/sends/{}/undo", draft.id), None).await;
+    assert_eq!((st, &v), (StatusCode::OK, &json!({"state": "cancelled", "draft_id": null})));
+    assert_eq!(send_states(&s).await, ["cancelled"]);
+    assert_eq!(s.env.state.db.life_moment(&home(), &anna).await.unwrap().unwrap().state, "ready", "the card still waits for its yes");
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!(st, StatusCode::OK, "nothing to send is a plain yes: {v}");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+/// The same when the worker finds the card changed.
+#[tokio::test]
+async fn changed_card_brings_no_draft_back_when_the_step_offers_none() {
+    let s = on().await;
+    let (_, draft) = held_but_no_longer_offered(&s).await;
+    let out = s.env.state.db.life_send_claim(HOME, &draft.id, Utc::now() + Duration::seconds(11)).await.unwrap();
+    assert!(matches!(out, Claim::Cancelled { .. }), "{out:?}");
+    assert_eq!(send_states(&s).await, ["cancelled"]);
+    assert_eq!(executes(&s.fake), 0);
+}
+
+/// The plain yes came before that Undo, so the card is already `doing` and waits for the send.
+/// With no draft left to tap, the Undo is what finishes it.
+#[tokio::test]
+async fn undo_with_no_draft_finishes_a_card_that_waited_for_it() {
+    let s = on().await;
+    let (anna, draft) = held_but_no_longer_offered(&s).await;
+    let (st, v) = accept(&s, &anna, &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["state"].as_str(), step(&s, &anna, "wish").await.state.as_str()), (Some("doing"), "doing"), "{v}");
+    let (st, v) = call(&s.env.app, "POST", &format!("/api/life/sends/{}/undo", draft.id), None).await;
+    assert_eq!((st, &v), (StatusCode::OK, &json!({"state": "cancelled", "draft_id": null})));
+    assert_eq!(send_states(&s).await, ["cancelled"]);
+    assert_eq!(s.env.state.db.life_moment(&home(), &anna).await.unwrap().unwrap().state, "done");
+    assert_eq!(executes(&s.fake), 0);
+}
+
+/// A wish with no email has no `life_sends` row: its line is exactly what it was before.
+#[tokio::test]
+async fn line_without_a_send_is_unchanged() {
+    let s = on().await;
+    let (_, ben) = person(&s, "Ben", None).await;
+    prepared(&s, &ben).await;
+    let card = details(&s, &ben).await;
+    assert_eq!(
+        line(&card, "wish"),
+        json!({
+            "step": "wish", "state": "ready", "mode": "ask", "draft": true, "text": "Birthday message",
+            "parts": ["Birthday message", {"pill": "asks you first", "tone": "ask"}], "facts": [], "line_icon": "mail",
+            "block": {"kind": "draft", "text": "Happy birthday! Have a lovely day.", "sent": false},
+        })
+    );
+    assert!(!card.to_string().contains("send_id"), "{card}");
 }
