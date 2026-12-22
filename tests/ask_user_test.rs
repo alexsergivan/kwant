@@ -38,6 +38,11 @@ async fn question(env: &Env, id: &str) -> Value {
     v
 }
 
+/// What a CLI invocation was asked to do now, without its instructions and the chat before it.
+fn request_of(invocation: &str) -> &str {
+    invocation.rsplit_once("### Current User Request:\n").map_or(invocation, |(_, r)| r)
+}
+
 #[tokio::test]
 async fn ask_pauses_the_turn_and_a_choice_resumes_it() {
     let env = setup().await;
@@ -408,7 +413,10 @@ async fn a_typed_reply_with_a_package_name_answers_the_open_question() {
         wait_reply(&env, kwant, &format!("answer {tag}")).await;
         assert_eq!(question(&env, id).await["question"]["answer"], text);
     }
-    assert!(invocations_with("TYPED_PACKAGE").is_empty(), "no second turn");
+    // The first answer is also a note on how the person decides, which every bot of the space reads
+    // in its instructions: a second turn is one with the text as its own request
+    let second: Vec<String> = invocations_with("TYPED_PACKAGE").into_iter().filter(|p| request_of(p).contains("TYPED_PACKAGE")).collect();
+    assert!(second.is_empty(), "no second turn: {second:?}");
 }
 
 /// The same in a team chat (`team_id` and the team's channel): the member's open question takes
