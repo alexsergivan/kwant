@@ -186,6 +186,8 @@ fn send_after_yes_is_exactly() {
         vec![
             (Kind::ComposioGmail, vec!["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD"]),
             (Kind::ComposioCalendar, vec!["GOOGLECALENDAR_CREATE_EVENT"]),
+            (Kind::ComposioOutlookMail, vec!["OUTLOOK_SEND_EMAIL"]),
+            (Kind::ComposioOutlookCalendar, vec!["OUTLOOK_CALENDAR_CREATE_EVENT"]),
         ],
         "a new write is a reviewed change of this test"
     );
@@ -198,6 +200,34 @@ fn send_after_yes_is_exactly() {
     }
     assert!(!lc::send_allowed(Kind::ComposioCalendar, "GMAIL_SEND_EMAIL"), "each send stays with its kind");
     assert!(!lc::send_allowed(Kind::ComposioGmail, "GMAIL_FETCH_EMAILS"));
+}
+
+/// Outlook's two apps share one sign-in, but each send stays with its own kind.
+#[test]
+fn outlook_sends_stay_with_their_kind() {
+    for (kind, slug) in [(Kind::ComposioOutlookMail, "OUTLOOK_SEND_EMAIL"), (Kind::ComposioOutlookCalendar, "OUTLOOK_CALENDAR_CREATE_EVENT")] {
+        for k in COMPOSIO_KINDS {
+            assert_eq!(lc::send_allowed(k, slug), k == kind, "{} {slug}", k.as_str());
+            assert!(!lc::allowed(k, slug), "{slug} is never a read");
+        }
+    }
+    for (kind, slugs) in lc::ALLOWED {
+        for s in *slugs {
+            assert!(!lc::send_allowed(*kind, s), "{s} is a read, never a send");
+        }
+    }
+}
+
+/// The card shows exactly who gets the mail (§5.7). Outlook's replies take no recipient (the mail
+/// answered decides), a draft is named only by its id, and a forward carries a mail the card never
+/// showed: none of them can be sent.
+#[test]
+fn outlook_sends_only_what_the_card_can_show() {
+    for slug in ["OUTLOOK_REPLY_EMAIL", "OUTLOOK_REPLY_ALL", "OUTLOOK_CREATE_DRAFT_REPLY", "OUTLOOK_SEND_DRAFT", "OUTLOOK_FORWARD_MESSAGE"] {
+        for k in COMPOSIO_KINDS {
+            assert!(!lc::send_allowed(k, slug) && !lc::allowed(k, slug), "{} {slug}", k.as_str());
+        }
+    }
 }
 
 #[tokio::test]

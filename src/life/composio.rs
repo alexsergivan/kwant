@@ -49,9 +49,13 @@ pub const ALLOWED: &[(Kind, &[&str])] = &[
 
 /// The only writes Life can make, each after the person taps Send on a card that shows exactly
 /// what goes out (§5.7.1). A new slug here is a reviewed change of `send_after_yes_is_exactly`.
+/// Outlook's reply is left out: it takes no recipient (the mail answered decides who gets it), so
+/// the card couldn't show who it goes to.
 pub const SEND_AFTER_YES: &[(Kind, &[&str])] = &[
     (Kind::ComposioGmail, &["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD"]),
     (Kind::ComposioCalendar, &["GOOGLECALENDAR_CREATE_EVENT"]),
+    (Kind::ComposioOutlookMail, &["OUTLOOK_SEND_EMAIL"]),
+    (Kind::ComposioOutlookCalendar, &["OUTLOOK_CALENDAR_CREATE_EVENT"]),
 ];
 
 fn listed(list: &'static [(Kind, &'static [&'static str])], kind: Kind) -> &'static [&'static str] {
