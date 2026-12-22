@@ -2317,9 +2317,10 @@ impl Driver for ApiDriver {
                 "this turn must run with no tools, but it was given MCP servers, so kwnt didn't run it".into(),
             ));
         }
-        // A read-only turn (a Dev mode brief, J7) runs only on claude or codex, which can be held
-        // to reading; never on an API account
-        if input.read_only {
+        // A read-only turn that may use tools (a Dev mode brief, J7) runs only on claude or codex,
+        // which can be held to reading; never on an API account. With no tools (the quiz judge) it
+        // has nothing to write with
+        if input.read_only && !input.no_tools {
             return Err(DriverError::Execution("this turn may only read, and kwnt doesn't run those on an API account".into()));
         }
         let target_model = input
@@ -3626,6 +3627,60 @@ mod tests {
             other => panic!("ran a no-tools turn with MCP servers: {:?}", other.map(|o| o.text)),
         }
         assert_eq!(seen.lock().unwrap().len(), 1, "no model call for the refused turn");
+    }
+
+    /// A read-only turn with no tools (the quiz judge) has nothing to write with, so it runs.
+    #[tokio::test]
+    async fn a_read_only_turn_with_no_tools_runs() {
+        let reply = json!({"content": [{"type": "text", "text": "yes"}], "usage": {"input_tokens": 5, "output_tokens": 1}});
+        let (url, seen) = mock(200, reply).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+        let mut input = turn("is it the same answer?", vec![]);
+        input.no_tools = true;
+        input.read_only = true;
+        let out = driver.stream_turn(input, tx).await.unwrap();
+        assert_eq!(out.text, "yes");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].1.get("tools").is_none(), "{}", seen[0].1);
+    }
+
+    /// A read-only turn that may use tools (a Dev mode brief, J7) is refused before any model call,
+    /// with MCP servers or without.
+    #[tokio::test]
+    async fn a_read_only_turn_that_may_use_tools_is_refused() {
+        let reply = json!({"content": [{"type": "text", "text": "The brief."}], "usage": {"input_tokens": 5, "output_tokens": 2}});
+        let (url, seen) = mock(200, reply).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut input = turn("write the brief", vec![]);
+        input.read_only = true;
+        let mut with_servers = input.clone();
+        with_servers.mcp = Some(crate::mcp::McpTurnContext {
+            servers: vec![],
+            approver: Arc::new(crate::mcp::FixedApprover(true)),
+            config_dir: tmp.path().to_path_buf(),
+            permission_url: None,
+            gateway: None,
+            max_tool_iterations: 4,
+            approvals: crate::mcp::Approvals::Ask,
+            records: Default::default(),
+            kwnt_only: false,
+            media: None,
+        });
+        for input in [input, with_servers] {
+            match driver.stream_turn(input, tx.clone()).await {
+                Err(DriverError::Execution(why)) => assert!(why.contains("only read"), "{why}"),
+                other => panic!("ran a read-only turn on an API account: {:?}", other.map(|o| o.text)),
+            }
+        }
+        assert!(seen.lock().unwrap().is_empty(), "a refused turn made a model call");
     }
 
     /// The point of caching: turn 2 starts with exactly the blocks turn 1 cached, and nothing that

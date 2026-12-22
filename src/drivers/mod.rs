@@ -91,8 +91,9 @@ pub struct TurnInput {
     pub no_tools: bool,
     /// The turn may read but never write or reach the network on its own (a Dev mode brief from a
     /// Jira ticket, J7). claude runs it only with `mcp` set, whose approver holds every call to
-    /// reading; codex runs it in its own read-only sandbox with the gateway; every other driver
-    /// refuses it. Never retried without it.
+    /// reading; codex runs it in its own read-only sandbox with the gateway; an API account runs it
+    /// only with `no_tools` set too (the quiz judge), when it has nothing to write with; every other
+    /// driver refuses it. Never retried without it.
     #[serde(default)]
     pub read_only: bool,
     /// #1880: the turn's chat waits for the person to approve the plan (its Framework change stops

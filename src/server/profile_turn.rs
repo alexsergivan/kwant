@@ -84,11 +84,12 @@ async fn plan_global_with(state: &AppState, engine: Option<Engine>, kwant_id: &s
         return GlobalPlan { attempts: vec![None], ..Default::default() };
     };
     let host_off = host_off(state, &space).await.contains(&engine);
-    let (Some((profiles, mut avail)), Ok(binding)) =
+    let (Some((mut profiles, mut avail)), Ok(binding)) =
         (accounts(state, &space).await, state.db.get_kwant_binding(kwant_id).await)
     else {
         return GlobalPlan { attempts: if host_off { Vec::new() } else { vec![None] }, ..Default::default() };
     };
+    super::hosted_ai::only_hosted(state, &mut profiles);
     let (bound, failover) = if every_account { (None, true) } else { binding.unwrap_or((None, true)) };
     let reports = state.engines.snapshot();
     // Another engine's own login (This machine) only counts when that CLI is ready here
