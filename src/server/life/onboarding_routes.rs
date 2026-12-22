@@ -57,7 +57,7 @@ async fn guard(state: &AppState, headers: &HeaderMap, query: Option<&str>) -> Re
 async fn answer(state: &AppState, space: &SpaceId, s: &OnboardingState) -> Result<Value, Response> {
     let settings = state.db.life_settings(space).await.map_err(internal)?;
     let sources = state.db.life_onboarding_sources(space).await.map_err(internal)?;
-    let quick = QuickConnect::for_install(state.config.hosted);
+    let quick = QuickConnect::of(&crate::life::composio::key(state).await);
     Ok(json!({
         "step": s.step.as_str(),
         "skipped": s.skipped.iter().map(|x| x.as_str()).collect::<Vec<_>>(),

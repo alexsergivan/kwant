@@ -7,6 +7,7 @@
 //! and the database writes it (with Life turned on in the same transaction when the person leaves
 //! hello, [`Applied::leaves_hello`]).
 
+use crate::life::composio::KeySource;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -325,9 +326,8 @@ pub const TILES: [TileDef; 8] = [
 /// The label a Todoist feed is added with (`POST /api/life/sources {kind:"ics", label:"Todoist"}`).
 pub const TODOIST_LABEL: &str = "Todoist";
 
-/// Whether quick connect can run, and if not why (`can_quick_connect` in the GET answer). G1a has
-/// no Life Composio key yet: self-hosted reads `needs_key`, hosted `cloud_off`. G1e replaces this
-/// with `life::composio::key` (spec §5.1).
+/// Whether quick connect can run, and if not why (`can_quick_connect` in the GET answer): what
+/// Life's Composio key says (`life::composio::key`, spec §5.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct QuickConnect {
     /// `vault`, `env` or `none`.
@@ -337,8 +337,12 @@ pub struct QuickConnect {
 }
 
 impl QuickConnect {
-    pub fn for_install(hosted: bool) -> QuickConnect {
-        QuickConnect { mode: "none", reason: Some(if hosted { "cloud_off" } else { "needs_key" }) }
+    pub fn of(key: &KeySource) -> QuickConnect {
+        match key {
+            KeySource::Vault(_) => QuickConnect { mode: "vault", reason: None },
+            KeySource::Cloud(_) => QuickConnect { mode: "env", reason: None },
+            KeySource::None { reason } => QuickConnect { mode: "none", reason: Some(reason) },
+        }
     }
 }
 
@@ -491,14 +495,14 @@ mod tests {
             SourceSeen { id: "src_t".into(), kind: "ics".into(), label: TODOIST_LABEL.into() },
             SourceSeen { id: "src_v".into(), kind: "vcard".into(), label: "Contacts".into() },
         ];
-        let got = tiles(&["todoist".into(), "mailbox".into()], &sources, QuickConnect::for_install(false));
+        let got = tiles(&["todoist".into(), "mailbox".into()], &sources, QuickConnect::of(&KeySource::None { reason: "needs_key" }));
         let state = |id: &str| got.iter().find(|t| t.id == id).map(|t| (t.state, t.source_id.clone()));
         assert_eq!(state("todoist"), Some(("connected", Some("src_t".into()))));
         assert_eq!(state("calendar_link"), Some(("not_connected", None)), "a Todoist feed is not the calendar link");
         assert_eq!(state("contacts_file"), Some(("connected", Some("src_v".into()))));
         assert_eq!(state("mailbox"), Some(("skipped", None)));
         assert_eq!(state("gmail"), Some(("needs_key", None)));
-        let cloud = tiles(&[], &[], QuickConnect::for_install(true));
+        let cloud = tiles(&[], &[], QuickConnect::of(&KeySource::None { reason: "cloud_off" }));
         assert!(cloud.iter().all(|t| t.route != Route::Quick), "cloud_off shows only no-account routes");
     }
 }

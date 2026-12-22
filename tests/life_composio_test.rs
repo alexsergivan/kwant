@@ -527,6 +527,34 @@ async fn hosted_key_route_404() {
     assert!(matches!(lc::key(&k.state).await, lc::KeySource::None { reason: "needs_key" }));
 }
 
+/// The onboarding answer (G1a) says what Life's key (G1e) says: quick connect opens once a key is
+/// saved and closes when it goes. The key itself is never in the answer.
+#[tokio::test]
+async fn onboarding_says_what_lifes_key_says() {
+    async fn quick(k: &Kwant) -> (Value, Option<Value>) {
+        let (s, v) = call(&k.app, "GET", "/api/life/onboarding", None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert!(!v.to_string().contains(LIFE_KEY) && !v.to_string().contains(ENV_KEY), "{v}");
+        let gmail = v["tiles"].as_array().unwrap().iter().find(|t| t["id"] == "gmail").map(|t| t["state"].clone());
+        (v["can_quick_connect"].clone(), gmail)
+    }
+    let none = |reason: &str| json!({"mode": "none", "reason": reason});
+    let open = |mode: &str| json!({"mode": mode, "reason": null});
+
+    let k = kwant(false, None).await;
+    assert_eq!(quick(&k).await, (none("needs_key"), Some(json!("needs_key"))));
+    let (s, v) = call(&k.app, "PUT", "/api/life/composio/key", Some(json!({"key": LIFE_KEY}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(quick(&k).await, (open("vault"), Some(json!("not_connected"))));
+    let (s, v) = call(&k.app, "DELETE", "/api/life/composio/key", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(quick(&k).await, (none("needs_key"), Some(json!("needs_key"))));
+
+    // Cloud: off, with its quick tiles hidden, until kwant's own Life project key is set
+    assert_eq!(quick(&kwant(true, None).await).await, (none("cloud_off"), None));
+    assert_eq!(quick(&kwant(true, Some(ENV_KEY)).await).await, (open("env"), Some(json!("not_connected"))));
+}
+
 /// A log writer for one test.
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
