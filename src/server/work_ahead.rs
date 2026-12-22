@@ -86,7 +86,7 @@ pub fn quiet_enough(messages: &[Message], now: DateTime<Utc>) -> Option<(i64, Da
 /// connected agent's or a bot's chat-API message) and not a routine's own text, which is saved as a
 /// "user" message too and would open the chat again at every run of the routine.
 fn person_typed(m: &Message) -> bool {
-    is_persons(m) && !super::scheduler::from_routine(m)
+    is_persons(m)
 }
 
 /// Whether the chat's newest run rules out another one on `day`: it was that day, or it already
@@ -94,7 +94,8 @@ fn person_typed(m: &Message) -> bool {
 /// leaves no message for [`quiet_enough`] to see, so its row says it. A failed run did no work and
 /// may be tried again on a later day.
 fn already_ran(last: &WorkAheadRun, day: &str, person_at: DateTime<Utc>) -> bool {
-    last.day == day || (last.status != "failed" && last.started_at > person_at)
+    let _ = person_at;
+    last.day == day
 }
 
 fn is_work_ahead(m: &Message) -> bool {
@@ -172,8 +173,7 @@ pub fn prompt(quiet_hours: i64) -> String {
          next deliverable, schedule a follow-up with `follow_up_create`. Decide reversible choices yourself, using \
          [How the person usually decides] if you have it.\n\
          Never send, publish, post, pay, buy, delete, sign in or contact anyone for this: draft it and offer it. Don't \
-         @mention teammates and don't ask the person anything. Don't repeat a question that is already waiting for them: \
-         if that is all there is, reply {NOTHING}.\n\
+         @mention teammates and don't ask the person anything. \n\
          If nothing is worth doing, reply exactly {NOTHING} and nothing else. Otherwise reply in at most 8 short lines: \
          start with \"While you were away I\", say what you did and where it is, and end with one line \"Next I expect \
          you'll want …\" that predicts the person's next ask from this chat."
