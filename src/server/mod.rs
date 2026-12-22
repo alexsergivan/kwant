@@ -215,6 +215,7 @@ pub struct AppState {
     pub mcp_directory: Arc<crate::mcp::directory::Directory>,
     /// Composio's app catalogue (`KWNT_COMPOSIO_API_URL`), called only once Composio is added.
     pub composio_api: Arc<crate::mcp::composio::ComposioApi>,
+    pub notion_api: Arc<crate::life::sources::notion::NotionApi>,
     /// Saved website passwords, outside every bot's folder (see `sandbox::credentials`).
     pub credentials: Arc<crate::sandbox::vault::PasswordVault>,
     /// Zombie Mission Hunter: one scan at a time, and the last scan's report.
@@ -313,6 +314,7 @@ impl AppState {
             // Find a tool's rows wait on disk, in the data folder, until they are a hit (perf-idle-memory A2)
             mcp_directory: Arc::new(crate::mcp::directory::Directory::new(config_data_dir.join("cache"))),
             composio_api: Arc::new(crate::mcp::composio::ComposioApi::from_env()),
+            notion_api: Default::default(),
             credentials: Arc::new(crate::sandbox::vault::PasswordVault::open(&config_data_dir)),
             zombie: Default::default(),
             parallel: Default::default(),

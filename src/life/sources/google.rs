@@ -31,6 +31,8 @@ use serde_json::{json, Map, Value};
 pub const CALENDAR_LIST: &str = "GOOGLECALENDAR_EVENTS_LIST";
 pub const GMAIL_LIST: &str = "GMAIL_FETCH_EMAILS";
 pub const GMAIL_MESSAGE: &str = "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID";
+pub const GMAIL_PEOPLE: &str = "GMAIL_GET_PEOPLE";
+pub const PEOPLE_PAGES: usize = 2;
 /// Most events read in one calendar sync (one page).
 pub const MAX_EVENTS: usize = 250;
 /// Most message ids one Gmail list call returns.

@@ -170,6 +170,23 @@ impl Database {
         .await?)
     }
 
+    /// Writes one key of a source's `config` (never a secret: a Composio source keeps its read
+    /// session id here) and leaves the others as they are now, so a sync and
+    /// the person can't overwrite each other. False: the source is gone.
+    pub async fn life_source_config_put(&self, space: &str, id: &str, key: &'static str, value: &serde_json::Value) -> Result<bool, DbError> {
+        let n = sqlx::query(
+            "UPDATE life_sources SET config = json_set(CASE WHEN json_valid(config) THEN config ELSE '{}' END, '$.' || ?, json(?)) WHERE space_id = ? AND id = ?",
+        )
+        .bind(key)
+        .bind(value.to_string())
+        .bind(space)
+        .bind(id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
+    }
+
     /// A source's `config` (never a secret: a Composio source keeps its read session id here).
     pub async fn life_source_set_config(&self, space: &str, id: &str, config: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE life_sources SET config = ? WHERE space_id = ? AND id = ?").bind(config).bind(space).bind(id).execute(&self.pool).await?;

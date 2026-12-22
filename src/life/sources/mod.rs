@@ -21,6 +21,7 @@
 pub mod fetch;
 pub mod google;
 pub mod mail;
+pub mod notion;
 
 use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
 use crate::db::life_sources::LifeSourceRow;
