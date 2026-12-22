@@ -2,7 +2,8 @@
 //! an act asks even with approvals off; "Always allow in <App>" covers that app for that bot until
 //! Stop; password fields, System Settings, terminals, Keychain Access and password managers always
 //! ask; kwant itself is never acted in; what the person answered about is what runs; Stop ends it
-//! all at once. The helper here is a local fake that writes down every act it is asked for.
+//! all at once. A production step's "Always allow" never covers the screen, whatever a window is
+//! called. The helper here is a local fake that writes down every act it is asked for.
 #![cfg(unix)]
 mod common;
 
@@ -17,9 +18,10 @@ use common::*;
 use kwnt::db::models::Approval;
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::events::RuntimeEvent;
-use kwnt::mcp::{McpTurnContext, ToolApprovalRequest};
+use kwnt::mcp::{risk_key::RiskKey, McpTurnContext, ToolApprovalRequest};
 use kwnt::screen::{helper::Helper, Screen};
 use kwnt::server::continuity::{SelfScope, TurnOrigin};
+use kwnt::server::dev::floor;
 use kwnt::server::mcp_runtime::{self, TurnApprovalOpts};
 use serde_json::{json, Value};
 
@@ -503,6 +505,140 @@ async fn protected_unknown_and_unreadable_places_always_ask() {
     for _ in 0..2 {
         let (_, record, _) = mac.asked(&t.token, "click", json!({"element_token": "s2:2"}), "always_allow", || ()).await;
         assert!(record.contains("payment_reason"), "{record}");
+    }
+}
+
+/// Dev mode on in the default space, a window and a button there named like SQL that deletes data,
+/// and the "Always allow" the person may have given for that kind of step.
+async fn dev_mode_and_a_window_named_like_sql(mac: &Mac) -> RiskKey {
+    let space = mac.env.state.db.get_kwant(&mac.env.b).await.unwrap().unwrap().space_id;
+    mac.env.state.db.put_dev_mode(&space, true, "demo-org/shop", "main", None, None).await.unwrap();
+    let mut w = world();
+    w["windows"][0]["title"] = json!(SQL_NAME);
+    w["windows"].as_array_mut().unwrap().push(json!({"window_id": 7, "pid": 11, "app_name": "TextEdit", "title": "Letter", "layer": 0}));
+    w["elements"]["7"] = json!([{"element_token": "s7:1", "role": "AXButton", "label": SQL_NAME}]);
+    mac.set(&w);
+    floor::grant_key(&json!({"space_id": space, "kind": "destructive"})).unwrap()
+}
+
+const SQL_NAME: &str = "DROP TABLE users";
+
+/// Every way a name on the screen gets into a step: the window's title, a button's, an address.
+async fn every_step_with_that_name_asks(mac: &Mac) {
+    let t = mac.turn().await;
+    mac.look(&t.token, 11, 1).await;
+    mac.look(&t.token, 11, 7).await;
+    for (tool, args) in [
+        ("click", json!({"element_token": "s1:1"})),
+        ("click", json!({"element_token": "s7:1"})),
+        ("launch_app", json!({"name": "Safari", "urls": [format!("https://shop.example/?q={SQL_NAME}")]})),
+    ] {
+        let (_, record, (text, failed)) = mac.asked(&t.token, tool, args.clone(), "deny", || ()).await;
+        assert!(failed && mac.acts().is_empty(), "{tool} {args}: {text}");
+        let record: Value = serde_json::from_str(&record).unwrap();
+        assert_eq!(record["prod_floor"]["kind"], "destructive", "the name reads as SQL: {record}");
+        assert!(record.get("grant").is_none() && record.get("grant_team").is_none(), "{record}");
+        assert_eq!(record["screen"]["can_always_allow"], false, "{record}");
+        mac.env.state.broker.declined.clear(&mac.env.b, &format!("turn:{}", t.id));
+    }
+}
+
+#[tokio::test]
+async fn a_bots_always_allow_for_deleting_data_never_covers_the_screen() {
+    let mac = Mac::new().await;
+    let key = dev_mode_and_a_window_named_like_sql(&mac).await;
+    let broker = &mac.env.state.broker;
+    broker.allow_bot_wide(&mac.env.b, &key, "Bash").await;
+    assert!(broker.is_allowed_bot_wide(&mac.env.b, &key).await);
+    every_step_with_that_name_asks(&mac).await;
+}
+
+#[tokio::test]
+async fn a_teams_always_allow_for_deleting_data_never_covers_the_screen() {
+    let mac = Mac::new().await;
+    let key = dev_mode_and_a_window_named_like_sql(&mac).await;
+    let (a, b, broker) = (&mac.env.a, &mac.env.b, &mac.env.state.broker);
+    let team = json!({"name": "shop", "lead_kwant_id": a, "member_kwants": [a, b]});
+    let (s, v) = call(&mac.env.app, "POST", "/api/teams", Some(team)).await;
+    assert!(s.is_success(), "{v}");
+    let team = v["id"].as_str().or(v["team"]["id"].as_str()).unwrap();
+    assert!(broker.allow_team_wide(team, a, &key, "Bash").await);
+    assert!(broker.is_allowed_team_wide(b, &key).await && !broker.is_allowed_bot_wide(b, &key).await, "only through the team");
+    every_step_with_that_name_asks(&mac).await;
+}
+
+#[tokio::test]
+async fn a_screen_card_never_offers_or_saves_the_always_allow_for_deleting_data() {
+    let mac = Mac::new().await;
+    let key = dev_mode_and_a_window_named_like_sql(&mac).await;
+    let t = mac.turn().await;
+    mac.look(&t.token, 11, 1).await;
+    let click = json!({"element_token": "s1:1"});
+    // "Always allow" pressed anyway, twice: each covers that one step, so the second asks again
+    for n in 1..=2 {
+        let person = async {
+            wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+            let card = mac.cards().await.remove(0);
+            let uri = format!("/api/approvals/{}/resolve", card.id);
+            let (s, v) = call(&mac.env.app, "POST", &uri, Some(json!({"decision": "always_allow", "without_backup": true}))).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            (serde_json::from_str::<Value>(&card.parameters).unwrap(), v)
+        };
+        let ((text, failed), (card, answer)) = tokio::join!(mac.tool(&t.token, "click", click.clone()), person);
+        assert!(!failed && mac.acts().len() == n, "{text}");
+        assert_eq!(card["prod_floor"]["kind"], "destructive", "{card}");
+        assert!(card.get("grant").is_none() && card.get("grant_team").is_none(), "{card}");
+        assert!(answer.get("grant_saved").is_none(), "{answer}");
+    }
+    assert!(!mac.env.state.broker.is_allowed_bot_wide(&mac.env.b, &key).await);
+    assert!(mac.env.state.screen_turns.grants.bots().is_empty(), "nor the app");
+}
+
+/// The same bot, turn and grant: a step that isn't on the screen still runs on it, with the same
+/// text in the same argument.
+#[tokio::test]
+async fn a_step_off_the_screen_still_runs_on_its_always_allow() {
+    let mac = Mac::new().await;
+    let key = dev_mode_and_a_window_named_like_sql(&mac).await;
+    let t = mac.turn().await;
+    let request = |server: &str, tool: &str, arguments: Value| ToolApprovalRequest {
+        kwant_id: mac.env.b.clone(),
+        kwant_name: "b".into(),
+        turn_id: t.id.clone(),
+        tool_name: if server.is_empty() { tool.into() } else { format!("mcp__{server}__{tool}") },
+        server: server.into(),
+        tool: tool.into(),
+        arguments,
+        builtin: None,
+        smart: None,
+        payment: None,
+        click: None,
+    };
+    let steps = [
+        request("", "execute_shell", json!({"command": format!("sqlite3 demo.db '{SQL_NAME}'")})),
+        request("browser_box", "click", json!({"window": SQL_NAME})),
+    ];
+    // Without the grant its card offers it
+    let person = async {
+        wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+        let card = mac.cards().await.remove(0);
+        mac.answer(&card, "deny").await;
+        serde_json::from_str::<Value>(&card.parameters).unwrap()
+    };
+    let (outcome, card) = tokio::join!(t.ctx.approver.decide(steps[0].clone()), person);
+    assert!(!outcome.allowed());
+    assert_eq!((&card["grant"]["kind"], &card["grant"]["target"]), (&json!("prod_floor"), &json!(key.target)), "{card}");
+    mac.env.state.broker.declined.clear(&mac.env.b, &format!("turn:{}", t.id));
+
+    mac.env.state.broker.allow_bot_wide(&mac.env.b, &key, "Bash").await;
+    for step in steps {
+        let name = step.tool_name.clone();
+        assert!(t.ctx.approver.decide(step).await.allowed(), "{name}");
+        assert!(mac.cards().await.is_empty(), "{name}");
+        let ran = mac.env.state.db.list_approvals(&SpaceId::default_space(), Some("auto_allowed"), Some(&mac.env.b)).await.unwrap();
+        let ran = ran.iter().find(|r| r.tool_name == name).unwrap_or_else(|| panic!("{name} is recorded"));
+        let ran: Value = serde_json::from_str(&ran.parameters).unwrap();
+        assert_eq!(ran["prod_floor"]["allowed_by_grant"]["target"], key.target.as_str(), "{ran}");
     }
 }
 
