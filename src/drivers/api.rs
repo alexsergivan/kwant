@@ -2308,9 +2308,10 @@ impl Driver for ApiDriver {
                 "this turn must run with no tools, but it was given MCP servers, so kwnt didn't run it".into(),
             ));
         }
-        // A read-only turn (a Dev mode brief, J7) runs only on claude or codex, which can be held
-        // to reading; never on an API account
-        if input.read_only {
+        // A read-only turn that may use tools (a Dev mode brief, J7) runs only on claude or codex,
+        // which can be held to reading; never on an API account. With no tools (the quiz judge) it
+        // has nothing to write with
+        if input.read_only && !input.no_tools {
             return Err(DriverError::Execution("this turn may only read, and kwnt doesn't run those on an API account".into()));
         }
         let target_model = input
