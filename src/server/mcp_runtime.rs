@@ -575,10 +575,12 @@ impl BrokerApprover {
             details["grant"] = key.details();
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
-        // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
+        // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once.
+        // Nor for an act on the screen: a window title or a button's name can hold text such as
+        // `DROP TABLE`, and a web page picks its own, so the page could choose this grant
         let floor_grant = floor
             .as_ref()
-            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
+            .filter(|_| payment.is_none() && tier.is_none() && !home && screen_act.is_none() && !strict && !every_call(&req.turn_id))
             .and_then(|(_, card)| super::dev::floor::grant_key(card));
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
