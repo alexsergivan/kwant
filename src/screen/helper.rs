@@ -261,7 +261,7 @@ impl Helper {
         if total.is_some_and(|t| t != got) {
             return Err(net("the screen helper download ended early"));
         }
-        let digest = format!("{:x}", hash.finalize());
+        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if digest != self.sha256 {
             return Err((HelperError::Checksum, format!("the screen helper download's sha256 is {digest}, not the pinned one")));
         }
