@@ -1,10 +1,12 @@
 //! The Today API (spec §5.1 to §5.4, slice S9). Every path is the person's alone (a bot's token
 //! gets 403) and 404 `life_off` while the space has Life off; Today itself says `{"on":false}`.
 //!
-//! - `GET   /api/life/today?space=` → `{on, now, tz, hello, live, ready, coming, done_quietly, budget}`
+//! - `GET   /api/life/today?space=` → `{on, now, tz, hello, live, ready, sending, coming, done_quietly, budget}`;
+//!   `sending` has the cards the person said yes to whose email or invite hasn't gone out yet
 //! - `GET   /api/life/moments/:id?space=` → the card, with `steps` ("See every step")
 //! - `POST  /api/life/moments/:id/accept` `{version, left_out: [step]}` → the card
 //! - `POST  /api/life/moments/:id/not-now` `{until: "tomorrow"|"next_week"|"never_kind"}` → the card
+//! - `POST  /api/life/moments/:id/done`, no body → the card, `done`: the person did it themselves
 //! - `PATCH /api/life/moments/:id/facts` `{key, value}` → the card
 //!
 //! An action on a card that has moved on is 409 `{code: "stale", current_version}`. Each one is
@@ -31,6 +33,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 const REFUSAL: &str = "only the person reads Today and answers its cards";
 /// "Not now" comes back at this hour of the person's day.
@@ -46,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/life/moments/:id", get(details))
         .route("/api/life/moments/:id/accept", post(accept))
         .route("/api/life/moments/:id/not-now", post(not_now))
+        .route("/api/life/moments/:id/done", post(done))
         .route("/api/life/moments/:id/facts", patch(facts))
 }
 
@@ -151,6 +155,13 @@ async fn read_today(state: &AppState, space: &SpaceId, now: DateTime<Utc>) -> Re
     let mut ready: Vec<_> = rows.iter().filter(|r| view::is_ready(&r.moment, now)).collect();
     ready.sort_by(|a, b| view::act_by(&a.moment).cmp(&view::act_by(&b.moment)).then_with(|| a.moment.id.cmp(&b.moment.id)));
     let waiting = ready.len();
+    // The tap on Send is the yes, so the card leaves `ready` with its Undo still running: it stays
+    // here until its send ends, and isn't in Coming up meanwhile
+    let mut sending: Vec<_> = rows.iter().filter(|r| view::sending(r, now)).collect();
+    sending.sort_by(|a, b| b.moment.updated_at.cmp(&a.moment.updated_at).then_with(|| a.moment.id.cmp(&b.moment.id)));
+    sending.truncate(view::MAX_ROWS);
+    let in_sending: HashSet<&str> = sending.iter().map(|r| r.moment.id.as_str()).collect();
+    let coming = rows.iter().filter(|r| !in_sending.contains(r.moment.id.as_str())).filter_map(|r| view::coming(r, &tz, now));
 
     let receipts = state.db.life_receipts_since(space, local_morning(&tz, now, 0, 0), 500).await?;
     Ok(json!({
@@ -164,7 +175,8 @@ async fn read_today(state: &AppState, space: &SpaceId, now: DateTime<Utc>) -> Re
         },
         "live": live.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "ready": ready.into_iter().take(view::MAX_ROWS).map(|r| view::card(r, &tz, false)).collect::<Vec<_>>(),
-        "coming": rows.iter().filter_map(|r| view::coming(r, &tz, now)).take(view::MAX_ROWS).collect::<Vec<_>>(),
+        "sending": sending.into_iter().map(|r| view::card(r, &tz, false)).collect::<Vec<_>>(),
+        "coming": coming.take(view::MAX_ROWS).collect::<Vec<_>>(),
         "done_quietly": receipts.iter().take(MAX_QUIET).map(view::quiet_row).collect::<Vec<_>>(),
         "budget": {"used": state.db.life_nudges_used(space, view::day(&tz, now)).await?, "max": settings.quiet_max},
     }))
@@ -284,6 +296,29 @@ async fn not_now(State(state): State<AppState>, headers: HeaderMap, Scope(space)
                 // Two presses at once: the other one did it
                 Ok(Some(m)) if m.state() == Some(settled) => {}
                 Ok(Some(m)) => return conflict("state", "This card can't wait any more: look at it again.", m.version),
+                Err(e) => return internal(e),
+            },
+            Err(e) => return internal(e),
+        }
+    }
+    card_answer(&state, &space, &id, false).await
+}
+
+/// "Done": the person took care of it themselves (spec §13.3). Nothing of the card goes out
+/// after it, and it isn't a "Not now".
+async fn done(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>) -> Response {
+    let m = match mine(&state, &headers, &space, &id).await {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    if m.state() != Some(Moment::Done) {
+        match state.db.life_apply(&space, &id, Event::PersonDone).await {
+            Ok(Ok(to)) => changed(&state, &space, &id, to.as_str()),
+            Ok(Err(_)) => match state.db.life_moment(&space, &id).await {
+                Ok(None) => return not_found(),
+                // Two presses at once: the other one did it
+                Ok(Some(m)) if m.state() == Some(Moment::Done) => {}
+                Ok(Some(m)) => return conflict("state", "This card can't be marked done right now: look at it again.", m.version),
                 Err(e) => return internal(e),
             },
             Err(e) => return internal(e),

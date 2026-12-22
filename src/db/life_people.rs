@@ -8,7 +8,7 @@ use super::life::new_id;
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 const TABLES: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS life_people ( \
@@ -85,6 +85,33 @@ pub enum PeopleRefused {
 
 const COLS: &str = "id, space_id, name, relation, birthday, email, origin, origin_source_id, origin_ref, created_at, updated_at";
 
+/// [`Database::life_person_of_moment`] inside a transaction.
+pub(super) async fn person_of_moment_in(conn: &mut SqliteConnection, space: &str, moment_id: &str) -> Result<Option<LifePerson>, sqlx::Error> {
+    let cols = COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", ");
+    sqlx::query_as::<_, LifePerson>(&format!(
+        "SELECT {cols} FROM life_signals s JOIN life_people p ON p.space_id = s.space_id \
+         AND substr(s.strong_key, 1, length('people:' || p.id || '#')) = 'people:' || p.id || '#' \
+         WHERE s.space_id = ? AND s.moment_id = ? ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1"
+    ))
+    .bind(space)
+    .bind(moment_id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// The email the person typed on a send draft and asked to keep. The caller checked it
+/// ([`crate::life::people::check_email`]).
+pub(super) async fn set_email_in(conn: &mut SqliteConnection, space: &str, id: &str, email: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE life_people SET email = ?, updated_at = ? WHERE space_id = ? AND id = ?")
+        .bind(email)
+        .bind(now)
+        .bind(space)
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 impl Database {
     pub(super) async fn migrate_life_people(&self) -> Result<(), DbError> {
         for stmt in TABLES {
@@ -112,16 +139,7 @@ impl Database {
     /// The person a birthday Moment is about: the one whose People birthday signal
     /// (`people:<id>#<year>`) made it, newest first (G1n: the wish's `to: person.email`).
     pub async fn life_person_of_moment(&self, space: &str, moment_id: &str) -> Result<Option<LifePerson>, DbError> {
-        let cols = COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", ");
-        Ok(sqlx::query_as::<_, LifePerson>(&format!(
-            "SELECT {cols} FROM life_signals s JOIN life_people p ON p.space_id = s.space_id \
-             AND substr(s.strong_key, 1, length('people:' || p.id || '#')) = 'people:' || p.id || '#' \
-             WHERE s.space_id = ? AND s.moment_id = ? ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1"
-        ))
-        .bind(space)
-        .bind(moment_id)
-        .fetch_optional(&self.pool)
-        .await?)
+        Ok(person_of_moment_in(&mut *self.pool.acquire().await?, space, moment_id).await?)
     }
 
     /// A person the person typed. The cap is checked in the same write lock as the insert.
