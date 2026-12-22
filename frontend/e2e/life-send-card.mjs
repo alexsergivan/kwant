@@ -1,5 +1,5 @@
 // kwant Life G1o in a real Chromium, on fixtures: the send block on the Prep card. Email and invite drafts, the daily
-// limit, no way to send from here, a sign-in that ran out, the 10 second countdown with Undo (and a reload inside it),
+// limit, no way to send from here, Google asking to reconnect, the 10 second countdown with Undo (and a reload inside it),
 // sent, failed, unknown, expired and a draft that doesn't load. Phone 390x844 and desktop 1280x800, dark and light, and
 // reduced motion. Every /api call is answered here like the send routes answer, so no server or Rust build is needed.
 // Fails on: a page error, sideways scrolling, an address or message that is cut, a tap target under 44 px on the phone,
@@ -80,6 +80,8 @@ async function serve(page, m) {
     const json = (status, data) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
     const no = (status, code) => json(status, { error: `server words for ${code}`, code });
     m.calls.push({ method: req.method(), p: u.pathname, body: req.postDataJSON?.() ?? null });
+    // After the Send tap the card's yes is given, as the server does it.
+    if (/^\/api\/life\/moments\/[^/]+$/.test(u.pathname)) return json(200, await page.evaluate((state) => window.fx.sendCard({ state }), m.yes ? 'accepted' : 'ready'));
     if (!verbId) return no(404, 'not_found');
     const [, id, verb = ''] = verbId;
     if (!m.rows.size) {
@@ -99,6 +101,7 @@ async function serve(page, m) {
       if (m.refuse) return no(m.refuse.status, m.refuse.code);
       if (row.state !== 'draft') return no(409, 'already');
       if (req.postDataJSON().hash !== row.hash) return no(409, 'changed');
+      m.yes = true;
       Object.assign(row, { state: 'held', send_at: new Date(Date.now() + 10_000).toISOString() });
       return json(200, { state: 'held', send_at: row.send_at });
     }
@@ -224,6 +227,10 @@ const email = scene('email', { over: { dropped: 1 } }, {}, async (cfg, page, m) 
   const want = await page.evaluate(() => [...window.fx.EMAIL_DRAFT.to, ...window.fx.EMAIL_DRAFT.cc]);
   expect(cfg, JSON.stringify(shown) === JSON.stringify(want), `email: addresses ${JSON.stringify(shown)}`);
   expect(cfg, (await page.getByText('New to you').count()) === 1, 'email: New to you is not on exactly one address');
+  expect(cfg, await page.locator('[data-send-also]').isVisible(), 'email: does not say what else Send sets up');
+  // On a touch phone the source chip stays a 24 px chip; its 44 px tap area is invisible.
+  const chip = await page.getByRole('button', { name: /Why am I seeing this/ }).boundingBox();
+  expect(cfg, chip.height <= 28, `email: the source chip is ${Math.round(chip.height)} px high`);
   await look(cfg, page, '1-email-draft');
 
   // By keyboard only: Tab to Send, Enter, and focus lands on Undo.
@@ -237,12 +244,16 @@ const email = scene('email', { over: { dropped: 1 } }, {}, async (cfg, page, m) 
   await look(cfg, page, '2-email-countdown');
 
   // A reload inside the 10 seconds shows the countdown and Undo again, and approves nothing.
-  await page.reload();
+  // The server's card is accepted by then.
+  await page.goto(page.url().replace(/&card=.*$/, `&card=${encodeURIComponent('{"state":"accepted"}')}`));
   expect(cfg, await seen(at(page, 'held')), 'email: a reload lost the countdown');
   expect(cfg, approves(m) === 1, `email: ${approves(m)} approves after a reload`);
   await page.getByRole('button', { name: 'Undo' }).click();
-  expect(cfg, await seen(page.locator('[data-send-hint="note"]', { hasText: 'It didn’t go out. It’s a draft again.' })), 'email: Undo does not say it is a draft again');
+  expect(cfg, await seen(page.locator('[data-send-hint="note"]', { hasText: 'It didn’t go out. It’s a draft again. The other steps still go ahead.' })), 'email: Undo does not say what stays');
   await seen(send(page));
+  expect(cfg, (await page.locator('[data-send-also]').count()) === 0, 'email: Send also sets up is still there after Undo');
+  expect(cfg, (await page.getByRole('button', { name: 'Not now' }).count()) === 0, 'email: Not now is still there after Undo');
+  expect(cfg, m.calls.some((c) => /\/moments\//.test(c.p)), 'email: the card is not read again after Undo');
   await look(cfg, page, '3-email-undone');
   expect(cfg, ![...m.rows.values()].some((r) => r.state === 'sent' || r.state === 'held'), 'email: something still goes out after Undo');
   expect(cfg, approves(m) === 1, 'email: Undo sent again');
@@ -261,7 +272,7 @@ const unknown = scene('unknown', { over: { state: 'unknown', result: 'server wor
   expect(cfg, await seen(at(page, 'unknown'), 6000), 'unknown: not shown');
   expect(cfg, (await page.locator('[role="alert"]').count()) === 1, 'unknown: not exactly one alert');
   await look(cfg, page, '9-unknown');
-  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.getByRole('button', { name: 'Back to draft' }).click();
   expect(cfg, await seen(page.locator('[data-send-hint="check-first"]')), 'unknown: the new draft does not say to check Sent');
   await seen(send(page));
   await look(cfg, page, '10-check-first');
@@ -277,9 +288,9 @@ const scenes = [
     still('7-no-route-email', { over: { route: 'none' } }, 'draft', { says: ['Open in my mail app'] }),
     still('8-no-route-invite', { which: 'invite', over: { route: 'none' } }, 'draft', { says: ['Add to my calendar'] }),
     unknown,
-    still('11-failed', { over: { state: 'failed', result: 'server words' } }, 'failed', { card: { state: 'accepted' }, says: ['That didn’t go out', 'Try again'] }),
-    still('12-expired', { over: { state: 'expired' } }, 'expired', { says: ['Try again'] }),
-    refused('13-reconnect', { refuse: { status: 409, code: 'reconnect' } }, 'Your Google sign-in ran out', { noSend: false }),
+    still('11-failed', { over: { state: 'failed', result: 'server words' } }, 'failed', { card: { state: 'accepted' }, says: ['That didn’t go out', 'Back to draft'] }),
+    still('12-expired', { over: { state: 'expired' } }, 'expired', { says: ['Bring it back'] }),
+    refused('13-reconnect', { refuse: { status: 409, code: 'reconnect' } }, 'Reconnect Google to send this', { noSend: false }),
     still('14-not-loaded', { down: true }, 'error', { says: ['Try again'] }),
   ],
 ];
