@@ -34,6 +34,8 @@ export interface QuestionMeta {
   why_you?: string | null;
   /** What the bot already tried; null on older cards. */
   checked?: string | null;
+  /** Not from the server's meta: the text of the answer message the chat folded into this card. `answer` keeps only its first ANSWER_MAX characters. */
+  saved_answer?: string;
   /** Where it was answered when not in kwant ("telegram"). */
   answered_via?: string | null;
 }
@@ -89,6 +91,20 @@ export function foldedAnswerIds(messages: ReadonlyArray<{ id: string; meta?: unk
   }
   return new Set(answers.filter(([, q]) => cards.has(q)).map(([id]) => id));
 }
+
+/** The saved text of each folded answer (`folded`: {@link foldedAnswerIds}) by question id, for its card to show. */
+export function foldedAnswerTexts(messages: ReadonlyArray<{ id: string; text: string; meta?: unknown }>, folded: ReadonlySet<string>): Map<string, string> {
+  const texts = new Map<string, string>();
+  for (const m of messages) {
+    const q = folded.has(m.id) ? parseMetaObject(m.meta)?.question_id : null;
+    if (typeof q === 'string') texts.set(q, m.text);
+  }
+  return texts;
+}
+
+/** The whole typed answer when the question kept only its beginning (an answer from Telegram or email can be longer), else null. */
+export const longerAnswer = (kept: string | null, saved: string | null | undefined): string | null =>
+  kept && saved && saved.length > kept.length && saved.startsWith(kept) ? saved : null;
 
 /** The closed card's line: "You picked <choice>" for a choice, "You answered:" before typed words. */
 export function answeredLine(answer: string | null | undefined, choices: readonly string[]): { lead: string; text: string | null } {
