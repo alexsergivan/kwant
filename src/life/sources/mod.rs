@@ -17,6 +17,8 @@
 //!   [`crate::db::life_sources::COMPOSIO_SYNC_EVERY_HOURS`] hours (each read is billed).
 //! - **Notion** (`composio_notion`, `notion_token`, slice G1g): the pages the person picked, through
 //!   Life's Composio or with a pasted token ([`notion`]), once a day.
+//! - **Outlook mail and calendar** (`composio_outlook_mail`, `composio_outlook_calendar`, slice
+//!   G1l): the same way and as often ([`outlook`]).
 //!
 //! Calendars and mailboxes sync every [`SYNC_EVERY_MINUTES`] while the space has Life on.
 
@@ -24,6 +26,7 @@ pub mod fetch;
 pub mod google;
 pub mod mail;
 pub mod notion;
+pub mod outlook;
 
 use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
 use crate::db::life_sources::LifeSourceRow;
@@ -134,6 +137,8 @@ impl Kind {
                 | Kind::Letters
                 | Kind::ComposioGmail
                 | Kind::ComposioCalendar
+                | Kind::ComposioOutlookMail
+                | Kind::ComposioOutlookCalendar
                 | Kind::ComposioNotion
                 | Kind::NotionToken
         )
@@ -152,7 +157,7 @@ pub enum SourceError {
     Vault,
     NotFound,
     Db,
-    /// Gmail or Google Calendar isn't signed in to Life's Composio user yet.
+    /// The app (Gmail, Google Calendar, Outlook) isn't signed in to Life's Composio user yet.
     NotConnected,
     /// No usable Life key (`needs_key`, `needs_project_key`, `cloud_off`).
     NeedsKey(&'static str),
@@ -418,7 +423,7 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             }
             (label_or("Your letters".into()), json!({}), None)
         }
-        Kind::ComposioGmail | Kind::ComposioCalendar => {
+        Kind::ComposioGmail | Kind::ComposioCalendar | Kind::ComposioOutlookMail | Kind::ComposioOutlookCalendar => {
             if existing.iter().any(|r| r.kind == kind.as_str()) {
                 return Err(SourceError::AlreadyAdded);
             }
@@ -451,8 +456,8 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             state.notion_api.check(&token).await.map_err(notion_err)?;
             (label_or("Notion".into()), json!({"pages": pages}), Some((notion::NOTION_HOST.to_string(), token)))
         }
-        // Refused above (`addable`): their slices bring the add path
-        Kind::ComposioOutlookMail | Kind::ComposioOutlookCalendar | Kind::People => return Err(SourceError::BadKind),
+        // Refused above (`addable`)
+        Kind::People => return Err(SourceError::BadKind),
     };
     if let Some((origin, secret)) = &secret {
         save_secret(state, &id, origin, secret).await?;
@@ -522,7 +527,7 @@ pub async fn change(state: &AppState, space: &SpaceId, id: &str, change: Change)
     state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)
 }
 
-/// A Gmail, Google Calendar or Notion source's `config` (§5.6) and its default label, once Life's
+/// A Gmail, Google Calendar, Outlook or Notion source's `config` (§5.6) and its default label, once Life's
 /// Composio user has an ACTIVE account for the app: `not_connected` otherwise, and no row.
 async fn composio_config(state: &AppState, space: &SpaceId, kind: Kind) -> Result<(serde_json::Value, &'static str), SourceError> {
     let toolkit = crate::life::composio::toolkit(kind).ok_or(SourceError::BadKind)?;
@@ -542,7 +547,12 @@ async fn composio_config(state: &AppState, space: &SpaceId, kind: Kind) -> Resul
     if kind != Kind::ComposioNotion {
         config["people"] = json!(false);
     }
-    Ok((config, app_name(toolkit)))
+    let name = match kind {
+        Kind::ComposioOutlookMail => "Outlook mail",
+        Kind::ComposioOutlookCalendar => "Outlook calendar",
+        _ => app_name(toolkit),
+    };
+    Ok((config, name))
 }
 
 /// What a removal left behind: the apps whose Composio sign-in kwant couldn't remove.
@@ -643,6 +653,8 @@ pub fn tile_meta(kind: &str) -> &'static str {
         "Reads to learn · sign-in kept by Composio"
     } else if kind == "notion_token" {
         "A Notion token can see every page you can. I only read the pages you pick."
+    } else if matches!(kind, "composio_outlook_mail" | "composio_outlook_calendar") {
+        "Reads only · sign-in kept by Composio"
     } else {
         "Reads only · stays in your kwant"
     }
@@ -1037,8 +1049,13 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synce
             }
             Err(e) => Err(saved(e, "kwant couldn't read your people.")),
         },
-        "composio_calendar" | "composio_gmail" => {
-            let read = if row.kind == "composio_gmail" { google::sync_gmail(state, &space, row, ctx).await } else { google::sync_calendar(state, &space, row).await };
+        "composio_calendar" | "composio_gmail" | "composio_outlook_mail" | "composio_outlook_calendar" => {
+            let read = match row.kind.as_str() {
+                "composio_gmail" => google::sync_gmail(state, &space, row, ctx).await,
+                "composio_outlook_mail" => outlook::sync_mail(state, &space, row).await,
+                "composio_outlook_calendar" => outlook::sync_calendar(state, &space, row).await,
+                _ => google::sync_calendar(state, &space, row).await,
+            };
             read.map(|r| (r.signals, r.events, r.waiting)).map_err(|e| match e {
                 google::GoogleFail::Gone => Stop::Gone,
                 other => Stop::Status(other.status(), other.message()),

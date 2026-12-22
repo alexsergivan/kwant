@@ -209,10 +209,10 @@ fn clean_header(v: &str) -> String {
 const REBUILT_HEADERS: &[&str] = &["From", "To", "Subject", "Date", "Message-ID", "Reply-To"];
 const AUTH_RESULTS: &str = "Authentication-Results";
 
-/// The payload's headers in order, and whether they came as a list of `{name, value}` whose
+/// A message's headers in order, and whether they came as a list of `{name, value}` whose
 /// every entry is one (only then can the `Authentication-Results` order be trusted).
-fn payload_headers(payload: &Value) -> (Vec<(String, String)>, bool) {
-    match &payload["headers"] {
+pub(super) fn header_list(headers: &Value) -> (Vec<(String, String)>, bool) {
+    match headers {
         Value::Array(list) => {
             let mut out = Vec::new();
             let mut ordered = true;
@@ -256,23 +256,19 @@ fn b64_lines(s: &str) -> String {
     enc.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("\r\n")
 }
 
-/// A minimal RFC 822 mail from a Gmail payload (§5.3): From, To, Subject, Date, Message-ID and
-/// Reply-To (first of each), and every `Authentication-Results` in the payload's order, but only
-/// when the headers came as a well-formed list; otherwise none, so DMARC is uncertain. The body
-/// is `multipart/alternative` with the payload's text and html, base64.
-pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
-    let payload = [&data["payload"], &data["response_data"]["payload"], &data["data"]["payload"]].into_iter().find(|p| p.is_object())?;
-    let (headers, ordered) = payload_headers(payload);
+/// Writes a rebuilt mail: the first of each header in `keep`, every `Authentication-Results` in
+/// order when `ordered` (else none), and `text` and `html` as base64 parts. `None` without a From.
+pub(super) fn write_rfc822(headers: &[(String, String)], ordered: bool, keep: &[&str], text: Option<String>, html: Option<String>) -> Option<Vec<u8>> {
     let mut out = String::new();
     let mut written: Vec<&str> = Vec::new();
-    for (name, value) in &headers {
+    for (name, value) in headers {
         if name.eq_ignore_ascii_case(AUTH_RESULTS) {
             if ordered {
                 out.push_str(&format!("{AUTH_RESULTS}: {}\r\n", clean_header(value)));
             }
             continue;
         }
-        let Some(canon) = REBUILT_HEADERS.iter().find(|h| h.eq_ignore_ascii_case(name)) else { continue };
+        let Some(canon) = keep.iter().find(|h| h.eq_ignore_ascii_case(name)) else { continue };
         if written.contains(canon) {
             continue;
         }
@@ -281,11 +277,6 @@ pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
     }
     if !written.contains(&"From") {
         return None;
-    }
-    let (mut text, mut html) = (None, None);
-    payload_bodies(payload, &mut text, &mut html, 0);
-    if text.is_none() && html.is_none() {
-        text = str_in(data, &["messageText"]).map(str::to_string);
     }
     out.push_str(&format!("MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"{REBUILT_BOUNDARY}\"\r\n\r\n"));
     for (mime, body) in [("text/plain", text), ("text/html", html)] {
@@ -297,6 +288,21 @@ pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
     }
     out.push_str(&format!("--{REBUILT_BOUNDARY}--\r\n"));
     Some(out.into_bytes())
+}
+
+/// A minimal RFC 822 mail from a Gmail payload (§5.3): From, To, Subject, Date, Message-ID and
+/// Reply-To (first of each), and every `Authentication-Results` in the payload's order, but only
+/// when the headers came as a well-formed list; otherwise none, so DMARC is uncertain. The body
+/// is `multipart/alternative` with the payload's text and html, base64.
+pub fn rebuild_rfc822(data: &Value) -> Option<Vec<u8>> {
+    let payload = [&data["payload"], &data["response_data"]["payload"], &data["data"]["payload"]].into_iter().find(|p| p.is_object())?;
+    let (headers, ordered) = header_list(&payload["headers"]);
+    let (mut text, mut html) = (None, None);
+    payload_bodies(payload, &mut text, &mut html, 0);
+    if text.is_none() && html.is_none() {
+        text = str_in(data, &["messageText"]).map(str::to_string);
+    }
+    write_rfc822(&headers, ordered, REBUILT_HEADERS, text, html)
 }
 
 /// The RFC 822 bytes of a `GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID` answer: `raw` when Composio gave
