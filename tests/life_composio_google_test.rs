@@ -16,11 +16,13 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
+        life::{AcceptOutcome, LifeFact, LifeMoment, MomentHint, NewSignal, SignalField},
         life_sources::{LifeSourceRow, COMPOSIO_SYNC_EVERY_HOURS},
         spaces::SpaceId,
         Database,
     },
     life::composio as lc,
+    life::moments::{Event, SignalKind, State},
     life::sources::{self, google},
     mcp::composio::ComposioApi,
     router::LayaRouter,
@@ -30,7 +32,7 @@ use kwnt::{
 };
 use life_fake::{hits, Shared};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tempfile::{tempdir, TempDir};
 
@@ -276,6 +278,70 @@ async fn gmail_sets_max_results() {
     let synced = sources::sync(&k.state, &row).await;
     assert_eq!(synced.status, "ok", "{synced:?}");
     assert_eq!(executes_of(&k.fake, google::GMAIL_MESSAGE).len(), 50);
+}
+
+/// Five bookings without the script (only the reader can read those), then `RAW`, which has it.
+fn five_wait_and_one_books(fake: &Shared) -> Vec<String> {
+    let fx = fixture("gmail_answers");
+    let mut words = fx["messages"][REBUILT].clone();
+    words["payload"]["parts"].as_array_mut().unwrap().truncate(1);
+    let ids: Vec<String> = (0..5).map(|i| format!("18c1a0000000c00{i}")).collect();
+    let mut f = fake.lock().unwrap();
+    let list: Vec<Value> = ids.iter().map(String::as_str).chain([RAW]).map(|id| json!({"messageId": id, "threadId": id})).collect();
+    f.answers.insert(google::GMAIL_LIST.into(), json!({"messages": list}));
+    for id in &ids {
+        f.answers.insert(format!("{}:{id}", google::GMAIL_MESSAGE), words.clone());
+    }
+    f.answers.insert(format!("{}:{RAW}", google::GMAIL_MESSAGE), fx["messages"][RAW].clone());
+    ids
+}
+
+#[tokio::test]
+async fn gmail_does_not_fetch_every_waiting_mail_again() {
+    // Every fetch is a billed read, and no reader here can read the five
+    let k = kwant().await;
+    let ids = five_wait_and_one_books(&k.fake);
+    source(&k, GMAIL, "composio_gmail").await;
+    let fetched = |from: usize| -> Vec<String> {
+        executes_of(&k.fake, google::GMAIL_MESSAGE)[from..].iter().map(|a| a["message_id"].as_str().unwrap().to_string()).collect()
+    };
+
+    // Each new mail is fetched once, so the booking behind the five is found at once
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    assert_eq!((synced.status, synced.events, synced.signals), ("waiting", 6, 1), "{synced:?}");
+
+    // Then one a sync asks whether the reader is back, a different one each time
+    for id in &ids[..2] {
+        let before = fetched(0).len();
+        let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+        assert_eq!((synced.status, synced.events), ("waiting", 1), "{synced:?}");
+        assert_eq!(fetched(before), std::slice::from_ref(id));
+    }
+
+    // A new mail still comes in while they wait
+    {
+        let mut f = k.fake.lock().unwrap();
+        f.answers.get_mut(google::GMAIL_LIST).unwrap()["messages"].as_array_mut().unwrap().push(json!({"messageId": REBUILT, "threadId": REBUILT}));
+        let booking = fixture("gmail_answers")["messages"][REBUILT].take();
+        f.answers.insert(format!("{}:{REBUILT}", google::GMAIL_MESSAGE), booking);
+    }
+    let before = fetched(0).len();
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    assert_eq!((synced.status, synced.signals), ("waiting", 1), "{synced:?}");
+    assert_eq!(fetched(before), [REBUILT.to_string(), ids[2].clone()]);
+
+    // Once they can be read, one sync reads all five and none is fetched again
+    {
+        let mut f = k.fake.lock().unwrap();
+        let readable = fixture("gmail_answers")["messages"][RAW].take();
+        for id in &ids {
+            f.answers.insert(format!("{}:{id}", google::GMAIL_MESSAGE), readable.clone());
+        }
+    }
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    assert_eq!((synced.status, synced.events), ("ok", 5), "{synced:?}");
+    let synced = sources::sync(&k.state, &reload(&k, GMAIL).await).await;
+    assert_eq!((synced.status, synced.events), ("ok", 0), "{synced:?}");
 }
 
 // ---- Calendar ----
@@ -564,6 +630,68 @@ async fn disconnect_and_forget_removes_what_it_learned() {
     assert_eq!(gone.status, "gone", "{gone:?}");
     assert!(signals(&k, GMAIL).await.is_empty());
     assert!(threads(&k).await.is_empty());
+}
+
+/// `source_id` says the same Lisbon stay's check-in is at `value`.
+async fn says(k: &Kwant, source_id: &str, value: &str) -> String {
+    let at = |d: i64| Utc::now() + Duration::days(d);
+    let signal = NewSignal {
+        source_id: source_id.into(),
+        source_ref: format!("{source_id}-stay"),
+        kind: SignalKind::Lodging,
+        strong_key: Some(format!("{source_id}-stay")),
+        fields: BTreeMap::from([("hotel.checkin".to_string(), SignalField { value: value.into(), quote: format!("{source_id} says {value}"), uncertain: false })]),
+        source_label: source_id.into(),
+        parsed_by: "jsonld".into(),
+        observed_at: Utc::now(),
+        moment: MomentHint { title: "Lisbon".into(), starts_at: at(30), ends_at: Some(at(33)), tz: "Europe/Lisbon".into(), subject: Some("Lisbon".into()), kind: None },
+    };
+    k.state.db.life_ingest_signal(&space(), signal).await.unwrap().moment_id.expect("a trip")
+}
+
+/// The trip and its only fact.
+async fn trip(k: &Kwant, id: &str) -> (LifeMoment, LifeFact) {
+    let mut facts = k.state.db.life_facts(&space(), id).await.unwrap();
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    (k.state.db.life_moment(&space(), id).await.unwrap().unwrap(), facts.remove(0))
+}
+
+#[tokio::test]
+async fn forget_takes_its_disagreement_out_of_a_fact() {
+    let k = kwant().await;
+    source(&k, GMAIL, "composio_gmail").await;
+    let id = says(&k, CALENDAR, "15:00").await;
+    assert_eq!(says(&k, GMAIL, "16:00").await, id, "one trip");
+    let (before, asked) = trip(&k, &id).await;
+    assert!(asked.uncertain && asked.conflict.as_deref().is_some_and(|c| c.contains("16:00")), "{asked:?}");
+
+    assert!(k.state.db.life_source_forget(space().as_str(), GMAIL).await.unwrap().source);
+
+    let (after, fact) = trip(&k, &id).await;
+    assert_eq!((fact.value.as_str(), fact.uncertain, fact.conflict.as_deref()), ("15:00", false, None), "{fact:?}");
+    assert_eq!(after.version, before.version, "the same value, so a yes to it holds");
+}
+
+#[tokio::test]
+async fn forget_leaves_the_other_sources_answer() {
+    let k = kwant().await;
+    source(&k, GMAIL, "composio_gmail").await;
+    let id = says(&k, GMAIL, "16:00").await;
+    assert_eq!(says(&k, CALENDAR, "15:00").await, id, "one trip");
+    let (db, sp) = (&k.state.db, space());
+    db.life_apply(&sp, &id, Event::LeadReached).await.unwrap().unwrap();
+    db.life_apply(&sp, &id, Event::StepsSettled).await.unwrap().unwrap();
+    let (m, asked) = trip(&k, &id).await;
+    assert_eq!(asked.value, "16:00", "{asked:?}");
+    assert_eq!(db.life_accept(&sp, &id, m.version).await.unwrap(), AcceptOutcome::Accepted);
+
+    assert!(db.life_source_forget(sp.as_str(), GMAIL).await.unwrap().source);
+
+    let (after, fact) = trip(&k, &id).await;
+    assert_eq!((fact.value.as_str(), fact.uncertain, fact.conflict.as_deref()), ("15:00", false, None), "{fact:?}");
+    assert_eq!(fact.quote, format!("{CALENDAR} says 15:00"));
+    // The yes was to the other time
+    assert_eq!((after.version, after.state(), after.accepted_by), (m.version + 1, Some(State::Ready), None));
 }
 
 /// The Gmail row as a sync that started before the removal still holds it.

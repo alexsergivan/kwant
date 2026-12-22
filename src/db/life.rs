@@ -271,11 +271,11 @@ pub(super) fn new_id(prefix: &str) -> String {
 
 /// A cancel signal, or a source item marked cancelled (ICS `STATUS:CANCELLED`).
 fn is_cancel(signal: &NewSignal) -> bool {
-    signal.kind == SignalKind::Cancel
-        || signal
-            .fields
-            .iter()
-            .any(|(k, f)| k.ends_with("status") && f.value.to_lowercase().contains("cancel"))
+    cancels(signal.kind.as_str(), &signal.fields)
+}
+
+pub(super) fn cancels(kind: &str, fields: &BTreeMap<String, SignalField>) -> bool {
+    kind == SignalKind::Cancel.as_str() || fields.iter().any(|(k, f)| k.ends_with("status") && f.value.to_lowercase().contains("cancel"))
 }
 
 /// The Moment's kind key (§1.4, §13.3).

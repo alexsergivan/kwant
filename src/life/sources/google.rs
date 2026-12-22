@@ -37,6 +37,8 @@ pub const MAX_EVENTS: usize = 250;
 pub const GMAIL_MAX_RESULTS: usize = 50;
 /// How far back the Gmail list looks.
 pub const GMAIL_NEWER_THAN_DAYS: i64 = 14;
+/// Mails the reader can't read before a Gmail sync stops trying the ones that wait.
+const MAX_UNREAD: usize = 3;
 /// The boundary of a rebuilt mail's body.
 pub const REBUILT_BOUNDARY: &str = "kwant-rebuilt";
 /// Gmail's server writes the Authentication-Results kwant trusts.
@@ -436,11 +438,23 @@ pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) 
     let trusted = super::default_trusted(GMAIL_IMAP_HOST);
     let reader = crate::life::reader::server_reader(state);
     let mut read = GoogleRead::default();
+    let waiting = state.db.life_mail_waiting(&row.id).await.map_err(saved)?;
+    let mut todo = Vec::new();
     for (id, list_thread) in gmail_ids(&listed.data, GMAIL_MAX_RESULTS.min(MAX_MAILS_PER_SYNC)) {
-        let seen_ref = format!("gmail:{id}");
-        if state.db.life_mail_seen(&row.id, &seen_ref).await.map_err(saved)? {
-            continue;
+        if !state.db.life_mail_seen(&row.id, &format!("gmail:{id}")).await.map_err(saved)? {
+            todo.push((waiting.iter().position(|w| *w == id), id, list_thread));
         }
+    }
+    // Every fetch is a billed read, so the mails that wait for the reader aren't all fetched again
+    // while it still says to wait. New ones (`None`) go first, in the list's order: one with its
+    // booking inside needs no reader. Then the waiting ones, the one tried longest ago first
+    todo.sort_by_key(|(waits, _, _)| *waits);
+    let mut unread = 0;
+    for (waits, id, list_thread) in todo {
+        if waits.is_some() && (unread >= MAX_UNREAD || read.waiting.as_ref().is_some_and(ReadError::holds_all)) {
+            break;
+        }
+        let seen_ref = format!("gmail:{id}");
         let ran = lc::run(&life, Kind::ComposioGmail, session.as_deref(), LifeCall { slug: GMAIL_MESSAGE, args: gmail_message_args(&id) })
             .await
             .map_err(GoogleFail::Composio)?;
@@ -465,7 +479,14 @@ pub async fn sync_gmail(state: &AppState, space: &SpaceId, row: &LifeSourceRow) 
         }
         match out.read_error {
             None => state.db.life_mail_mark_seen(space.as_str(), &row.id, &seen_ref, crate::clock::now()).await.map_err(saved)?,
-            Some(e) => read.waiting = Some(e),
+            Some(e) => {
+                state.db.life_mail_mark_waiting(space.as_str(), &row.id, &id, crate::clock::now()).await.map_err(saved)?;
+                unread += 1;
+                // What holds every mail is what the tile says, over one mail that failed
+                if !read.waiting.as_ref().is_some_and(ReadError::holds_all) {
+                    read.waiting = Some(e);
+                }
+            }
         }
     }
     Ok(read)
