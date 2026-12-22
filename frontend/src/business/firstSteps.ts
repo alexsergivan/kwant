@@ -60,8 +60,9 @@ What to make
 - Contact is a mailto: or tel: link, not a form that sends nowhere.
 
 How to deliver
-- If you can write files, work in a site/ folder inside your own folder and check every link and page there against your skill's budgets. Write each file with your file tool, one at a time, never through the shell: a long shell command stops until the person approves it.
-- Share each file with share_file under exactly its file name, index.html last. The person sees the site on their desk from those files.
+- If you can write files, work in a site/ folder inside your own folder. Write each file with your file tool, one at a time, never through the shell: a long shell command stops until the person approves it.
+- As soon as the pages are written, share each file with share_file under exactly its file name, index.html last. The person sees the site on their desk from those files.
+- Only then check every link and page against your skill's budgets, with any script of yours kept inside your folder. Share a file you correct again, under the same name.
 - Don't publish it, buy a domain or open an account. End with the list of placeholders to fill in and ask where it should go live.
 
 The business plan (also in Documents as "${doc}"):
