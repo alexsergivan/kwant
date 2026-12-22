@@ -323,11 +323,15 @@ pub(crate) fn provider_name(url: &str) -> String {
 const FAILED_AFTER_TOOLS: &str = "⚠️ The model request failed after running tools: ";
 
 /// The reply for a model call that failed and doesn't fail over: one that never reached its
-/// provider names it and says what to check; any other keeps the provider's own words.
+/// provider names it and says what to check; a model that can't call tools (Ollama's 400) says to
+/// pick another; any other keeps the provider's own words.
 fn failed_reply(e: &ApiError) -> String {
     match &e.unreachable {
         Some(provider) => format!(
             "⚠️ Couldn't reach {provider} from this computer. Check the internet connection (or proxy), then send again."
+        ),
+        None if e.status == Some(400) && e.message.to_lowercase().contains("does not support tools") => format!(
+            "⚠️ This model can't use tools, and the bot needs them to work. In the bot's settings, pick a model that supports tools, then send again. ({e})"
         ),
         None => format!("⚠️ The model request failed: {e}"),
     }
