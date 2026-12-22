@@ -183,13 +183,20 @@ pub(super) async fn reply_bot(state: &AppState, reply_to: Option<&str>, bots: &[
     bots.iter().find(|k| k.name == target.sender_id).map(|k| k.name.clone())
 }
 
-/// What goes above the person's words when their message (`current`, the one this turn answers)
-/// replies to an earlier one: who wrote it and when, then its text (at most [`QUOTE_CHARS`]),
-/// framed as untrusted context unless the person wrote it.
+/// What goes above a message's words when it (`current`, the one this turn answers) replies to an
+/// earlier one: who replies (the person, or the bot that sent `current` through the chat API), who
+/// wrote the earlier one and when, then its text (at most [`QUOTE_CHARS`]), framed as untrusted
+/// context unless the person wrote it.
 pub async fn reply_block(db: &Database, current: Option<&Message>, bot_name: &str) -> Option<String> {
-    let target_id = current?.reply_to_message_id.as_deref()?;
+    let current = current?;
+    let target_id = current.reply_to_message_id.as_deref()?;
+    let replier = match crate::drivers::other_writer_label(current) {
+        // It opens the sentence: "Bot Pip (not the person)"
+        Some(label) => format!("{}{}", label[..1].to_uppercase(), &label[1..]),
+        None => "The person".to_string(),
+    };
     let Some(target) = db.get_message(target_id).await.ok().flatten() else {
-        return Some("The person is replying to an earlier message that has since been deleted.\n\nTheir message:\n".into());
+        return Some(format!("{replier} is replying to an earlier message that has since been deleted.\n\nTheir message:\n"));
     };
     let when = target.created_at.map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| "earlier".into());
     let text = clip(target.text.trim(), QUOTE_CHARS);
@@ -202,7 +209,7 @@ pub async fn reply_block(db: &Database, current: Option<&Message>, bot_name: &st
             None => (author_label(role, &target.sender_id), crate::drivers::neutralise_frame_markers(&text)),
         },
     };
-    Some(format!("The person is replying to this earlier message from {who} ({when}):\n{quote}\n\nTheir message:\n"))
+    Some(format!("{replier} is replying to this earlier message from {who} ({when}):\n{quote}\n\nTheir message:\n"))
 }
 
 /// The note for `bot_name`'s turn in chat `context_id` about the 👍/👎 the person gave its
