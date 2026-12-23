@@ -859,7 +859,7 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
             row
         }
     };
-    let req = ReadRequest { space_id: space.as_str().to_string(), started: Started::Person, ask: Ask::Signals, text: text.to_string(), facts: BTreeMap::new() };
+    let req = ReadRequest { space_id: space.as_str().to_string(), started: Started::Person, ask: Ask::Signals, text: text.to_string(), facts: BTreeMap::new(), asked: Default::default() };
     let proposals = match reader.read(&req).await {
         Ok(ReadOutput::Signals(p)) => p,
         Ok(ReadOutput::Items(_)) => Vec::new(),

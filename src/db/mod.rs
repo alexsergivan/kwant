@@ -83,6 +83,7 @@ pub mod frameworks;
 pub mod bot_email;
 pub mod life;
 pub mod life_about;
+pub mod life_change;
 mod life_forget;
 pub mod life_nudge;
 pub mod life_onboarding;

@@ -503,6 +503,21 @@ pub fn sending(rows: &CardRows, now: DateTime<Utc>) -> bool {
         && playbook_for(m).is_some_and(|p| p.steps.iter().any(|s| rows.steps.iter().any(|r| r.step_key == s.key && send_of(s, r, rows).is_some())))
 }
 
+/// The text a failed step still has from before the person asked for a change.
+fn old_block(verb: &Verb, result: &Value, facts: &[Sourced<'_>]) -> Option<Value> {
+    if let Verb::GenList { .. } = verb {
+        let items = list_items(result, facts);
+        return (!items.is_empty()).then(|| json!({"kind": "steps", "items": items}));
+    }
+    let body = block_text(str_of(result, "text"), DRAFT_MAX);
+    match verb {
+        _ if body.is_empty() => None,
+        Verb::GenNote { .. } => Some(json!({"kind": "note", "text": body})),
+        Verb::DraftText { .. } | Verb::EmailSend { .. } => Some(json!({"kind": "draft", "text": body, "sent": false})),
+        _ => None,
+    }
+}
+
 fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], rows: &CardRows, tz: &str) -> Line {
     let m = &rows.moment;
     let (label, icon) = step_look(&step.key);
@@ -513,7 +528,12 @@ fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], rows: &CardRows, tz:
     let mut draft = false;
     let mut parts = vec![];
     match row.state.as_str() {
-        "failed" => parts.push(Part::Text(failed_text(row))),
+        "failed" => {
+            parts.push(Part::Text(failed_text(row)));
+            // A change that couldn't be written: what the card had is still there
+            block = old_block(&step.verb, &result, facts);
+            draft = block.is_some() && matches!(step.verb, Verb::DraftText { .. } | Verb::EmailSend { .. });
+        }
         "left_out" => parts.push(text(label)),
         "pending" => parts.extend([text(label), pill("later", "later")]),
         "running" => parts.extend([text(label), pill("working", "work")]),
@@ -671,7 +691,7 @@ fn why(rows: &CardRows, facts: &[Sourced<'_>], p: Option<&Playbook>, full: bool)
         return Why { source: q.source.clone(), quote: q.text.clone(), signal_id: Some(q.signal_id.clone()), rule, quotes, notes };
     }
     // No fact with a source: say where the Moment came from, without words it can't back
-    let mut made_by: Vec<&LifeSource> = rows.sources.values().filter(|s| s.moment_id.as_deref() == Some(m.id.as_str())).collect();
+    let mut made_by: Vec<&LifeSource> = rows.sources.values().filter(|s| s.moment_id.as_deref() == Some(m.id.as_str()) && s.source_label != crate::db::life_change::LABEL).collect();
     made_by.sort_by(|a, b| a.id.cmp(&b.id));
     let source = match made_by.first() {
         Some(s) => one_line(&s.source_label, PART_MAX),

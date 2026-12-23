@@ -1102,6 +1102,7 @@ mod tests {
         assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/done"));
+        assert!(person_only(&post, "/api/life/moments/lmom_a/change"));
         assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));
         assert!(person_only(&post, "/api/spaces/move/import"));
         assert!(person_only(&Method::GET, "/api/spaces/move/key"));

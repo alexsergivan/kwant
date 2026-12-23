@@ -9,6 +9,7 @@
 //! `playbook` holds the life-playbook/1 format and its checker. The tables and their guards live
 //! in [`crate::db::life`].
 
+pub mod change;
 pub mod composio;
 pub mod data;
 pub mod deps;

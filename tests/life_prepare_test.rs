@@ -633,6 +633,7 @@ async fn the_server_reads_looks_up_and_shares_with_its_real_helpers() {
         ask: Ask::Gen { shape: GenShape::List, template: "packing".into() },
         text: "Lisbon, five days".into(),
         facts: BTreeMap::new(),
+        asked: Default::default(),
     };
     let answer = deps.reader.read(&list).await;
     assert!(matches!(answer, Err(ReadError::SpendStop(_))), "{answer:?}");

@@ -109,6 +109,38 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// The rows of a receipt's reminders, in the caller's transaction.
+async fn reminders_in(
+    tx: &mut SqliteConnection,
+    space: &SpaceId,
+    moment_id: &str,
+    step_key: &str,
+    receipt_id: &str,
+    items: &[(String, DateTime<Utc>)],
+    now: DateTime<Utc>,
+) -> Result<Vec<String>, DbError> {
+    let mut ids = Vec::new();
+    for (at_key, fire_at) in items {
+        let id = new_id("lrem");
+        sqlx::query(
+            "INSERT INTO life_reminders (id, space_id, moment_id, step_key, receipt_id, at_key, fire_at, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(step_key)
+        .bind(receipt_id)
+        .bind(at_key)
+        .bind(fire_at)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 /// Sets a reminder whose time came after the yes set the others. Only when the person's yes stands
 /// and its reminder step ran (`done`, or `failed` because it had no time yet): a step left out or
 /// undone stays that way, and one that hasn't run yet finds the time itself. Once per yes and
@@ -216,6 +248,61 @@ async fn late_reminder_in(
         .bind(moment_id)
         .bind(r.step_key)
         .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// The yes a Moment had is over: its reminders that haven't fired go, their receipt says so, and a
+/// reminder step that ran is ready again, so the next yes sets them for the card as it is then. A
+/// step the person undid or left out stays that way. In the transaction that ends the yes: the
+/// nudge drops a reminder older than the yes that stands, so one that is kept would never fire.
+pub(super) async fn reminders_reopen_in(conn: &mut SqliteConnection, space: &SpaceId, moment_id: &str, now: DateTime<Utc>) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE life_steps SET state = 'ready', result = NULL, error = NULL, made_version = NULL, updated_at = ?1 \
+         WHERE space_id = ?2 AND moment_id = ?3 AND state = 'done' AND step_key IN \
+           (SELECT step_key FROM life_receipts WHERE space_id = ?2 AND moment_id = ?3 AND action = 'reminder.arm')",
+    )
+    .bind(now)
+    .bind(space.as_str())
+    .bind(moment_id)
+    .execute(&mut *conn)
+    .await?;
+    // A receipt whose reminders all went off has nothing left to undo
+    sqlx::query(
+        "UPDATE life_receipts SET undo = CASE WHEN EXISTS (SELECT 1 FROM life_reminders r WHERE r.space_id = life_receipts.space_id \
+           AND r.receipt_id = life_receipts.id AND r.fired_at IS NULL) THEN 'undone' ELSE 'not_undoable' END \
+         WHERE space_id = ? AND moment_id = ? AND action = 'reminder.arm' AND undo = 'undoable'",
+    )
+    .bind(space.as_str())
+    .bind(moment_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM life_reminders WHERE space_id = ? AND moment_id = ? AND fired_at IS NULL")
+        .bind(space.as_str())
+        .bind(moment_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The person asked for a change: a text that an earlier yes saved on the card is ready again, so
+/// it is written with their words like the others, and the next yes saves the new one. The text
+/// stays on the step until then. One they undid or left out stays that way.
+pub(super) async fn drafts_reopen_in(conn: &mut SqliteConnection, space: &SpaceId, moment_id: &str, now: DateTime<Utc>) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE life_steps SET state = 'ready', error = NULL, made_version = NULL, updated_at = ?1 \
+         WHERE space_id = ?2 AND moment_id = ?3 AND state = 'done' AND step_key IN \
+           (SELECT step_key FROM life_receipts WHERE space_id = ?2 AND moment_id = ?3 AND action = 'draft.text')",
+    )
+    .bind(now)
+    .bind(space.as_str())
+    .bind(moment_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE life_receipts SET undo = 'undone' WHERE space_id = ? AND moment_id = ? AND action = 'draft.text' AND undo = 'undoable'")
+        .bind(space.as_str())
+        .bind(moment_id)
+        .execute(&mut *conn)
         .await?;
     Ok(())
 }
@@ -464,27 +551,55 @@ impl Database {
         now: DateTime<Utc>,
     ) -> Result<Vec<String>, DbError> {
         let mut tx = self.pool.begin().await?;
-        let mut ids = Vec::new();
-        for (at_key, fire_at) in items {
-            let id = new_id("lrem");
-            sqlx::query(
-                "INSERT INTO life_reminders (id, space_id, moment_id, step_key, receipt_id, at_key, fire_at, created_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(space.as_str())
-            .bind(moment_id)
-            .bind(step_key)
-            .bind(receipt_id)
-            .bind(at_key)
-            .bind(fire_at)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            ids.push(id);
-        }
+        let ids = reminders_in(&mut tx, space, moment_id, step_key, receipt_id, items, now).await?;
         tx.commit().await?;
         Ok(ids)
+    }
+
+    /// The reminders of the person's yes and their receipt, in one transaction, and only while
+    /// that yes still stands for this version of the card: a change that lands right then leaves
+    /// neither. Returns whether it wrote.
+    pub async fn life_reminders_arm(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        version: i64,
+        step_key: &str,
+        items: &[(String, DateTime<Utc>)],
+        now: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let mut tx = self.begin_write().await?;
+        let stands: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM life_moments WHERE space_id = ? AND id = ? AND version = ? \
+             AND state IN ('accepted', 'doing') AND accepted_by = ?)",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(version)
+        .bind("person")
+        .fetch_one(&mut *tx)
+        .await?;
+        if !stands {
+            return Ok(false);
+        }
+        let detail = json!({"at": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}).to_string();
+        let receipt = new_id("lrcpt");
+        sqlx::query(
+            "INSERT INTO life_receipts (id, space_id, moment_id, step_key, action, summary, detail, undo, created_at) \
+             VALUES (?, ?, ?, ?, 'reminder.arm', ?, ?, 'undoable', ?)",
+        )
+        .bind(&receipt)
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(step_key)
+        .bind(reminders_line(items.len()))
+        .bind(detail)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        reminders_in(&mut tx, space, moment_id, step_key, &receipt, items, now).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn life_reminders(&self, space: &SpaceId, moment_id: &str) -> Result<Vec<LifeReminder>, DbError> {

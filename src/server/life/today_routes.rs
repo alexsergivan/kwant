@@ -9,6 +9,10 @@
 //! - `POST  /api/life/moments/:id/not-now` `{until: "tomorrow"|"next_week"|"never_kind"}` → the card
 //! - `POST  /api/life/moments/:id/done`, no body → the card, `done`: the person did it themselves
 //! - `PATCH /api/life/moments/:id/facts` `{key, value}` → the card
+//! - `POST  /api/life/moments/:id/change` `{text, version?}` → the card, `preparing`: the person
+//!   says in their own words what to change, and the card is prepared again with them. The answer
+//!   doesn't wait for that; the Life event says `ready`. 400 `empty`, 413 `too_long`; 409 `state`
+//!   on a closed card, one that isn't prepared yet, and one with a send on its way or gone out
 //!
 //! An action on a card that has moved on is 409 `{code: "stale", current_version}`. Each one is
 //! safe to press twice: the second press answers the same card and does nothing more. What the
@@ -21,9 +25,11 @@ use super::super::life_runner_routes::{deps, error, gate, internal};
 use super::super::spaces::Scope;
 use super::super::AppState;
 use crate::db::life::{AcceptOutcome, LifeMoment};
+use crate::db::life_change::Changed;
 use crate::db::life_today::FactPick;
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
+use crate::life::change::MAX_WORDS;
 use crate::life::moments::{Event, State as Moment};
 use crate::life::{runner, today as view};
 use axum::extract::{Path, State};
@@ -43,6 +49,10 @@ const MORNING: u32 = 9;
 const MAX_LEFT_OUT: usize = 20;
 const MAX_RAW_VALUE: usize = 2000;
 const MAX_QUIET: usize = 30;
+/// A change waits this long for a pass that is already running on its card; then it is the
+/// prepare loop's.
+const CHANGE_TRIES: usize = 90;
+const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -52,6 +62,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/life/moments/:id/not-now", post(not_now))
         .route("/api/life/moments/:id/done", post(done))
         .route("/api/life/moments/:id/facts", patch(facts))
+        .route("/api/life/moments/:id/change", post(change))
 }
 
 /// The person's time zone (Settings), or UTC.
@@ -359,4 +370,65 @@ async fn facts(State(state): State<AppState>, headers: HeaderMap, Scope(space): 
         Err(e) => return internal(e),
     }
     card_answer(&state, &space, &id, false).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeBody {
+    text: String,
+    /// The version on the screen. Without it the words count for the card as it is now.
+    #[serde(default)]
+    version: Option<i64>,
+}
+
+/// "Change": the person's words stay with the card, and it is prepared again with them. A yes
+/// given before no longer stands. Nothing goes out here, and the words never pick who gets it.
+async fn change(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Path(id): Path<String>, Json(body): Json<ChangeBody>) -> Response {
+    if let Err(r) = mine(&state, &headers, &space, &id).await {
+        return r;
+    }
+    let words = crate::mail::safety::clean_text(&body.text).trim().to_string();
+    if words.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "empty", "Say what to change.");
+    }
+    if words.chars().count() > MAX_WORDS {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "too_long", format!("Keep it under {MAX_WORDS} characters."));
+    }
+    let refuse = |message: &str| error(StatusCode::CONFLICT, "state", message);
+    match state.db.life_change_say(&space, &id, &words, body.version).await {
+        Ok(Changed::Taken { .. }) => {
+            changed(&state, &space, &id, Moment::Preparing.as_str());
+            prepare_again(&state, &space, &id);
+        }
+        Ok(Changed::Settled) => {}
+        Ok(Changed::Missing) => return not_found(),
+        Ok(Changed::Stale { current }) => return conflict("stale", "This card changed since you opened it. Look at it again.", current),
+        Ok(Changed::Closed(_)) => return refuse("This card is closed."),
+        Ok(Changed::NotReady(Moment::Snoozed)) => return refuse("You put this card away for later. You can change it when it's back."),
+        Ok(Changed::NotReady(_)) => return refuse("I haven't prepared this card yet. You can change it when it's ready."),
+        Ok(Changed::SendLive) => return refuse("A message from this card is going out, so I can't change the card. If you still see Undo, tap that first."),
+        Ok(Changed::Sent) => return refuse("I already sent a message from this card, so I can't change the card any more."),
+        Ok(Changed::SendUnknown) => return refuse("I couldn't tell if a message from this card went out, so I can't change the card any more."),
+        Err(e) => return internal(e),
+    }
+    card_answer(&state, &space, &id, false).await
+}
+
+/// Prepares a changed card after the answer went out. A pass already on this card goes first; one
+/// that is cut off is finished by the prepare loop.
+fn prepare_again(state: &AppState, space: &SpaceId, id: &str) {
+    let (state, space, id) = (state.clone(), space.clone(), id.to_string());
+    tokio::spawn(async move {
+        for _ in 0..CHANGE_TRIES {
+            match runner::prepare_changed(&state.db, &deps(&state), &space, &id, crate::clock::now()).await {
+                Ok(runner::Prepared::Busy) => tokio::time::sleep(CHANGE_WAIT).await,
+                Ok(runner::Prepared::Ready { .. }) => return changed(&state, &space, &id, Moment::Ready.as_str()),
+                Ok(_) => return,
+                Err(e) => {
+                    tracing::warn!("kwant Life: a changed card waits for the prepare loop: {e}");
+                    return;
+                }
+            }
+        }
+    });
 }

@@ -66,7 +66,7 @@ pub trait LifeData: Send + Sync {
 }
 
 /// The one no-tools model call behind `gen.*` and `draft.text` (S5).
-pub use crate::life::reader::{Ask, GenItem, GenShape, LifeReader, Proposal, ReadError, ReadOutput, ReadRequest, Started};
+pub use crate::life::reader::{Ask, Asked, GenItem, GenShape, LifeReader, Proposal, ReadError, ReadOutput, ReadRequest, Started};
 
 /// A pocket a `pocket.create` step made. The person shares the link themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]

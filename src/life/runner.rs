@@ -20,15 +20,17 @@
 //! after-yes steps of a yes whose steps never ran ([`resume_yes`]), and asks again for a drive
 //! time that couldn't be looked up ([`fill_drive`]).
 
-use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started, PASSING};
+use super::change;
+use super::deps::{Ask, Asked, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started, PASSING};
 use super::event_ics::{self, IcsEvent};
 use super::fact_names::facts_of;
 use super::moments::{Event, State};
 use super::playbook::{self, Cond, Kind, Mode, Op, Playbook, Step, Verb};
 use super::send;
 use crate::db::life::{LifeFact, LifeMoment};
+use crate::db::life_change::ChangeWords;
 use crate::db::life_sends::{Drafted, NewSend};
-use crate::db::life_runner::{reminders_line, LateLine, LateReminder, LifeStep};
+use crate::db::life_runner::{LateLine, LateReminder, LifeStep};
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Utc, Weekday};
@@ -38,6 +40,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// Every failed step's card line starts with this (spec §1.3: "I couldn't …", never a guess).
 pub const COULDNT: &str = "I couldn't";
+/// The rest of that line for an after-yes step whose card changed while it ran.
+const YES_ENDED: &str = "finish this: a detail changed after your yes. Check the card.";
 /// §7: the card's words when the space turned map and weather lookups off.
 pub const GEO_OFF: &str = "Maps lookups are off";
 /// §4: at most this many Life model calls in flight, server-wide.
@@ -310,6 +314,10 @@ struct Ctx<'a> {
     started: Started,
     /// The prepare loop's pass ([`prepare_due`]): it stops when Life is switched off.
     due: bool,
+    /// What the person asked to change on this card, oldest first ([`change::words`]).
+    words: Vec<String>,
+    /// The text of the step being written as the card has it now. Only with `words`.
+    old: Option<String>,
 }
 
 /// One pass over a Moment's steps.
@@ -340,7 +348,7 @@ impl Pass {
 
 impl<'a> Ctx<'a> {
     fn of(m: &'a LifeMoment, facts: Vec<LifeFact>, now: DateTime<Utc>, started: Started) -> Self {
-        Ctx { m, facts, results: HashMap::new(), now, started, due: false }
+        Ctx { m, facts, results: HashMap::new(), now, started, due: false, words: vec![], old: None }
     }
 }
 
@@ -613,6 +621,7 @@ async fn run_gen(deps: &Deps, space: &SpaceId, step: &Step, template: &str, ctx:
         ask: Ask::Gen { shape, template: template.to_string() },
         text: ctx.source_text(),
         facts,
+        asked: Asked { words: ctx.words.clone(), draft: ctx.old.clone() },
     };
     let answer = {
         let _permit = model_gate().acquire().await;
@@ -786,14 +795,54 @@ async fn send_source(db: &Database, space: &SpaceId, kind: &str, want: Option<&s
 /// and a draft written through the send door (`life_send_draft`), or the card line saying what
 /// is missing. Nothing here sends: the person's Send tap holds the draft, and only the send
 /// worker sends it. When this pass writes no draft ([`write_draft`] answers without a `send_id`),
-/// the draft of an earlier pass ends and the step says `nothing_to_send`.
+/// the draft of an earlier pass ends and the step says `nothing_to_send`. Only when the person
+/// asked for a change and it couldn't be written does the draft they had stay ([`draft_stands`]).
 async fn draft_send(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
     let mut out = write_draft(db, deps, space, step, ctx).await?;
     let drafted = out.result.as_ref().is_some_and(|r| r.get("send_id").is_some());
-    if !drafted && db.life_send_nothing(space, &ctx.m.id, &step.key, ctx.now).await? {
+    let keep = !drafted && !out.ok && !ctx.words.is_empty() && draft_stands(db, space, step, ctx.m).await?;
+    if !drafted && !keep && db.life_send_nothing(space, &ctx.m.id, &step.key, ctx.now).await? {
         out.result.get_or_insert_with(|| json!({}))["nothing_to_send"] = json!(true);
     }
     Ok(out)
+}
+
+/// Whether the draft the card already has may still go out as it is: a reply stays on its own
+/// thread, an email only while it is addressed to the person's email in People. An invite is made
+/// from the card's own day and place, never from an older one.
+async fn draft_stands(db: &Database, space: &SpaceId, step: &Step, m: &LifeMoment) -> Result<bool, RunError> {
+    let Verb::EmailSend { to, .. } = &step.verb else { return Ok(false) };
+    let Some(row) = db.life_send_newest(space, &m.id, &step.key).await?.filter(|r| r.state == "draft") else { return Ok(false) };
+    if to == "thread" {
+        return Ok(true);
+    }
+    let email = db.life_person_of_moment(space.as_str(), &m.id).await?.and_then(|p| p.email).map(|e| send::norm_addr(&e));
+    let payload: Option<send::Payload> = serde_json::from_str(&row.payload).ok();
+    Ok(match (email, payload) {
+        (Some(email), Some(p)) => p.to == [email],
+        _ => false,
+    })
+}
+
+/// The text of a step as the card shows it now, for a change that is about it.
+fn text_now(result: &Value) -> Option<String> {
+    let text = match result.get("items").and_then(Value::as_array) {
+        Some(items) => items.iter().filter_map(|i| i.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        None => result.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// A change that couldn't be written leaves what the card had, under the "I couldn't" line. A
+/// draft that ended meanwhile keeps its words, but not its Send.
+fn keep_old(before: &Value, out: Option<&Value>) -> Option<Value> {
+    let mut old = before.as_object().filter(|o| !o.is_empty())?.clone();
+    if out.and_then(|r| r.get("nothing_to_send")) == Some(&Value::Bool(true)) {
+        old.remove("send_id");
+        old.remove("to");
+        old.insert("nothing_to_send".into(), json!(true));
+    }
+    Some(Value::Object(old))
 }
 
 /// [`draft_send`]'s draft, by the step's verb:
@@ -1073,10 +1122,21 @@ fn fresh(verb: &Verb, result: &Value, geo_on: bool, now: DateTime<Utc>) -> bool 
 
 /// Runs the steps. `Ok(Err(why))`: the loop's pass had to stop ([`stopped`]), and what the last
 /// step brought was thrown away.
-async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, p: &Playbook, pass: &Pass) -> Result<Result<(usize, usize), Prepared>, RunError> {
+async fn run_steps(
+    db: &Database,
+    deps: &Deps,
+    space: &SpaceId,
+    m: &LifeMoment,
+    p: &Playbook,
+    pass: &Pass,
+    changes: &[ChangeWords],
+) -> Result<Result<(usize, usize), Prepared>, RunError> {
     let rows: HashMap<String, LifeStep> = db.life_steps(space, &m.id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
     let geo_on = db.life_geo_on(space).await?;
     let mut ctx = Ctx { due: pass.due, ..Ctx::of(m, facts_of(db, space, m).await?, pass.at(), pass.started) };
+    ctx.words = change::words(changes);
+    // The person asked for this version of the card, whichever pass gets to it
+    let asked_now = changes.iter().any(|c| c.version == m.version);
     let (mut ready, mut failed) = (0, 0);
     for step in &p.steps {
         ctx.now = pass.at();
@@ -1108,8 +1168,16 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
             continue;
         }
         let mode = mode_str(step.mode);
+        // What the card has now: a change is written from it, and it stays when that can't be done
+        let changing = !ctx.words.is_empty() && is_gen(&step.verb);
+        let had = row.and_then(|r| r.result.as_deref()).filter(|_| changing);
+        let before: Value = had.and_then(|r| serde_json::from_str(r).ok()).unwrap_or(Value::Null);
+        ctx.old = text_now(&before);
+        // The first try is the person's own; a later one on its own is a background read
+        let tried = is_gen(&step.verb) && db.life_step_retry(space, &m.id, &step.key).await?.is_some_and(|(version, ..)| version == m.version);
+        ctx.started = if asked_now && !tried { Started::Person } else { pass.started };
         // The out-of-date answer stays on the card until there is a newer one
-        if old.is_none() && !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, ctx.now).await? {
+        if old.is_none() && !db.life_step_put(space, &m.id, &step.key, mode, "running", had, None, ctx.now).await? {
             continue; // left out meanwhile
         }
         let out = match step.mode {
@@ -1122,11 +1190,14 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
             }
         }
         ctx.now = pass.at();
-        let (result, error, ok) = result_text(&out);
+        let (mut result, error, ok) = result_text(&out);
         if let Some(old) = old.filter(|_| !ok) {
             ctx.results.insert(step.key.clone(), old);
             ready += 1;
             continue;
+        }
+        if !ok && changing {
+            result = keep_old(&before, out.result.as_ref()).map(|v| v.to_string()).or(result);
         }
         if is_gen(&step.verb) {
             note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, ctx.now).await?;
@@ -1134,6 +1205,7 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
         if is_drive(&step.verb) {
             note_retry(db, space, m, step, lookup_retry(&out, ok), ctx.now).await?;
         }
+        // A later step only builds on what this pass made, never on an older text
         ctx.results.insert(step.key.clone(), out.result.clone().unwrap_or(Value::Null));
         let state = if ok { "ready" } else { "failed" };
         let made = ok.then_some(m.version);
@@ -1182,6 +1254,52 @@ pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &s
 ///   and only that one.
 pub async fn prepare_due(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Prepared, RunError> {
     prepare_pass(db, deps, space, id, &Pass::new(now, Started::Background, true)).await
+}
+
+/// The pass after the person typed under Change on a card: the prepare loop's, with the model
+/// calls as theirs. When it is cut off, the loop finishes it.
+pub async fn prepare_changed(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Prepared, RunError> {
+    prepare_pass(db, deps, space, id, &Pass::new(now, Started::Person, true)).await
+}
+
+/// Reads the day and the place in the words typed on this card since the last pass, and keeps
+/// them as the card's own confirmed details. Words that can't be read now stay, and the next pass
+/// tries again; the texts are written with them either way. `tried`: the words this pass has been
+/// through. `Some`: the pass has to stop.
+async fn read_changes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pass: &Pass, tried: &mut HashSet<String>) -> Result<Option<Prepared>, RunError> {
+    // One at a time from the database: more words may come in while the model reads
+    while let Some(c) = db.life_changes(space, id).await?.into_iter().find(|c| !c.read && !tried.contains(&c.signal_id)) {
+        tried.insert(c.signal_id.clone());
+        let Some(m) = db.life_moment(space, id).await? else { return Ok(Some(Prepared::Missing)) };
+        let found = match change::request(space.as_str(), &m, &c) {
+            None => vec![],
+            Some(req) => {
+                let answer = {
+                    let _permit = model_gate().acquire().await;
+                    deps.reader.read(&req).await
+                };
+                // Life switched off, or the card forgotten or put away while the model read
+                if let Some(why) = stopped(db, space, id).await? {
+                    return Ok(Some(why));
+                }
+                match answer {
+                    Ok(ReadOutput::Signals(found)) => found,
+                    Ok(ReadOutput::Items(_)) => vec![],
+                    // Asking again brings the same answer
+                    Err(ReadError::TooLong) => vec![],
+                    Err(e) => {
+                        tracing::info!("kwant Life: the words typed on a card wait to be read: {}", e.line());
+                        continue;
+                    }
+                }
+            }
+        };
+        // As it is after the call: the person may have picked a detail meanwhile
+        let Some(m) = db.life_moment(space, id).await? else { return Ok(Some(Prepared::Missing)) };
+        let details = change::details(&m, &facts_of(db, space, &m).await?, &found, pass.at());
+        db.life_change_read(space, id, &c, details.as_ref()).await?;
+    }
+    Ok(None)
 }
 
 /// The drive step of a prepared card that can be asked about again now: it failed, its next try has
@@ -1285,14 +1403,20 @@ async fn prepare_pass(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pas
         return Ok(Prepared::NotPreparing(state));
     }
     // A fact that changes mid-pass means one more pass, so the card never settles on old facts
+    let mut tried = HashSet::new();
     for _ in 0..2 {
+        if let Some(why) = read_changes(db, deps, space, id, pass, &mut tried).await? {
+            return Ok(why);
+        }
         let Some(m) = db.life_moment(space, id).await? else { return Ok(Prepared::Missing) };
         match m.state() {
             Some(State::Preparing) => {}
             Some(s) => return Ok(Prepared::NotPreparing(s)),
             None => return Ok(Prepared::Missing),
         }
-        let (ready, failed) = match run_steps(db, deps, space, &m, p, pass).await? {
+        // After the card: words newer than it move its version, and the pass runs again
+        let changes = db.life_changes(space, id).await?;
+        let (ready, failed) = match run_steps(db, deps, space, &m, p, pass, &changes).await? {
             Ok(counts) => counts,
             Err(why) => return Ok(why),
         };
@@ -1300,14 +1424,16 @@ async fn prepare_pass(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pas
         if after != Some(m.version) {
             continue;
         }
-        return Ok(match db.life_apply(space, id, Event::StepsSettled).await? {
-            Ok(_) => {
-                #[cfg(feature = "test-seams")]
-                hold::here(id, hold::At::Settled).await;
-                Prepared::Ready { ready, failed }
-            }
-            Err(_) => Prepared::NotPreparing(db.life_moment(space, id).await?.and_then(|m| m.state()).unwrap_or(State::Gone)),
-        });
+        // Only at this version: words typed in this very moment get their own pass
+        if db.life_settle_at(space, id, m.version).await? {
+            #[cfg(feature = "test-seams")]
+            hold::here(id, hold::At::Settled).await;
+            return Ok(Prepared::Ready { ready, failed });
+        }
+        match db.life_moment(space, id).await?.and_then(|m| m.state()).unwrap_or(State::Gone) {
+            State::Preparing => continue,
+            other => return Ok(Prepared::NotPreparing(other)),
+        }
     }
     Ok(Prepared::Busy)
 }
@@ -1365,12 +1491,20 @@ async fn run_outward(
             let items: Vec<(String, DateTime<Utc>)> =
                 at.iter().filter_map(|k| reminder_time(k, ctx, rows).filter(|t| *t > now).map(|t| (k.clone(), t))).collect();
             if items.is_empty() {
+                // What there was to set already went off, at the time the card still says: nothing is left to do
+                let set = db.life_reminders(space, &m.id).await?;
+                let times: Vec<_> = at.iter().filter_map(|k| reminder_time(k, ctx, rows).map(|t| (k, t))).collect();
+                let went_off =
+                    |(k, t): &(&String, DateTime<Utc>)| set.iter().any(|r| r.step_key == step.key && r.at_key == **k && r.fire_at == *t && r.fired_at.is_some());
+                if !times.is_empty() && times.iter().all(went_off) {
+                    return Ok(Outward::Ran(Outcome::ready(json!({"type": "reminders", "items": []}))));
+                }
                 return Ok(Outward::Ran(Outcome::couldnt("set the reminders: kwant couldn't work out a time that's still ahead.")));
             }
-            let summary = reminders_line(items.len());
-            let detail = json!({"at": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}).to_string();
-            let receipt = db.life_receipt_add(space, &m.id, &step.key, "reminder.arm", &summary, &detail, "undoable", now).await?;
-            db.life_reminders_add(space, &m.id, &step.key, &receipt, &items, now).await?;
+            // The card may have changed since the check before this step
+            if !db.life_reminders_arm(space, &m.id, m.version, &step.key, &items, now).await? {
+                return Ok(Outward::Ran(Outcome::couldnt(YES_ENDED)));
+            }
             Outcome::ready(json!({"type": "reminders", "items": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}))
         }
         Verb::PocketCreate { kit } => match deps.pockets.create(space, kit, &title, &m.id).await {
@@ -1553,7 +1687,7 @@ async fn yes_steps(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: D
             // The yes was cleared while this step ran (SQLite refuses `done`): its receipt stays,
             // so Undo still works, and nothing after it runs
             tracing::warn!("kwant Life: step {} of {id} finished after the yes was cleared: {e}", step.key);
-            let msg = format!("{COULDNT} finish this: a detail changed after your yes. Check the card.");
+            let msg = format!("{COULDNT} {YES_ENDED}");
             db.life_step_put(space, id, &step.key, "ask", "failed", result.as_deref(), Some(&msg), now).await?;
             return Ok(AfterYes::Stopped);
         }
