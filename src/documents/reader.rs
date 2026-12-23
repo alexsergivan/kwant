@@ -418,6 +418,22 @@ mod tests {
         assert_eq!(r.name(), format!("api:{DEFAULT_API_MODEL}"));
     }
 
+    /// With no model in the settings, letters are read by the model `sonnet` names in the picker,
+    /// so a new Sonnet reaches them with the alias. It has to see the pages.
+    #[test]
+    fn the_default_model_follows_the_sonnet_alias() {
+        use crate::drivers::{engines::EngineId, model_catalog::facts};
+        let sonnet = facts(Some(EngineId::Claude), "sonnet");
+        for unset in ["", "  ", "claude"] {
+            let b = ApiReader::new("https://api.example", "k".into(), unset).body("sys", "read it", &[]);
+            assert_eq!(b["model"].as_str(), sonnet.catalog_id, "{unset:?}");
+        }
+        assert_eq!(sonnet.abilities.vision, Some(true));
+        // A model the settings do name is used as it is
+        let b = ApiReader::new("https://api.example", "k".into(), "claude-opus-5-5").body("sys", "read it", &[]);
+        assert_eq!(b["model"], "claude-opus-5-5");
+    }
+
     #[test]
     fn the_cli_runs_toolless_and_takes_the_letter_on_stdin() {
         let r = CliReader::new("/bin/claude", "claude-opus-5-5");

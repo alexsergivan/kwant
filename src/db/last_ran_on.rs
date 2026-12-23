@@ -132,6 +132,12 @@ mod tests {
                 "picked_by": "pinned", "at": "2026-11-13T02:00:00Z"})
         );
         assert_eq!(last_ran_on(&ran_on, true, at)["picked_by"], "fallback");
+        // The model that really wrote the reply comes along; the pick stays the pick
+        let mut reported = ran_on.clone();
+        reported["reported_model"] = json!("claude-sonnet-5-5");
+        reported["reported_name"] = json!("Claude Sonnet 5.5");
+        let last = last_ran_on(&reported, false, at);
+        assert_eq!((&last["model"], &last["reported_model"], &last["reported_name"]), (&json!("sonnet"), &json!("claude-sonnet-5-5"), &json!("Claude Sonnet 5.5")));
         assert_eq!(last_ran_on(&json!({"engine": "grok", "picked_by": "laya"}), false, at)["tier"], Value::Null);
     }
 
