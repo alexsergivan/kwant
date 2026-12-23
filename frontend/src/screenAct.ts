@@ -16,13 +16,15 @@ export interface ScreenStep {
   action: string;
   target: string | null;
   window: string | null;
+  /** How it clicks; null for every other step. */
+  click: Click | null;
   /** What it types, presses or picks. Only while the card waits, and never for a secret. */
   text: string | null;
   /** The same text's length, on a finished card. */
   textLen: number | null;
   /** Its length when the field hides what is typed. */
   secretLen: number | null;
-  /** Files or addresses it opens. */
+  /** Files or addresses it opens, exactly as sent. */
   urls: string[];
   /** Why this always asks, as the server's word (`password_field`), and in the server's own sentence. */
   alwaysAsk: string | null;
@@ -30,6 +32,15 @@ export interface ScreenStep {
   canAlways: boolean;
   /** kwant took something in this step for a production change: a command that wipes data, or another kind. */
   production: 'data' | 'other' | null;
+}
+
+/** One kind of click, or the control's own action ("use"), which can be anything it offers. */
+interface Click {
+  verb: string;
+  /** The verb needs something after it ("use something"), also when the spot has no name. */
+  needs: string;
+  /** " 4 times", when no word says it. */
+  times: string;
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -41,23 +52,42 @@ const short = (v: string, max = 60) => {
   return all.length > max ? `${all.slice(0, max - 1).join('').trimEnd()}…` : v;
 };
 
+const BUTTONS: Record<string, string> = { left: 'click', right: 'right-click', middle: 'middle-click' };
+const TIMES: Record<number, string> = { 1: 'click', 2: 'double-click', 3: 'triple-click' };
+const USE: Click = { verb: 'use', needs: ' something', times: '' };
+
+/** The server calls every click "click"; which one it is stands in the call (`count`, `button`, `action`). What this can't read is never called a click. */
+function clickOf(tool: string, args: Record<string, unknown>): Click {
+  const said = (v: unknown, normal: string) => (v === undefined || v === null || v === '' ? normal : typeof v === 'string' ? v.trim().toLowerCase() : '?');
+  const own = said(args.action, 'press');
+  if (own === 'open') return { verb: 'open', needs: ' something', times: '' };
+  if (own === 'show_menu') return { verb: 'open the menu of', needs: ' something', times: '' };
+  const button = tool === 'right_click' ? 'right' : said(args.button, 'left');
+  const n = tool === 'double_click' ? 2 : (args.count ?? 1);
+  if (own !== 'press' || !Object.prototype.hasOwnProperty.call(BUTTONS, button) || typeof n !== 'number' || !Number.isInteger(n) || n < 1) return USE;
+  if (button === 'left' && TIMES[n]) return { verb: TIMES[n], needs: '', times: '' };
+  return { verb: BUTTONS[button], needs: '', times: n === 1 ? '' : ` ${n} times` };
+}
+
 export function screenStep(card: CardLike): ScreenStep | null {
   const s = obj(card.details?.screen);
   if (!s || (s.kind !== 'act' && s.kind !== 'look')) return null;
   const secretLen = count(s.secret_len);
   const floor = obj(card.details.prod_floor);
+  const tool = line(card.details.tool) ?? card.tool_name.split('__').pop() ?? '';
   return {
     kind: s.kind,
-    tool: line(card.details.tool) ?? card.tool_name.split('__').pop() ?? '',
+    tool,
     app: line(s.app),
     action: line(s.action) ?? '',
     target: line(s.target_label),
     window: line(s.window_title),
+    click: s.kind === 'act' && s.action === 'click' ? clickOf(tool, obj(card.details.arguments) ?? {}) : null,
     // A secret's length wins over any text beside it, so what is hidden never reaches the page
     text: secretLen === null && typeof s.text === 'string' ? s.text : null,
     textLen: count(s.text_len),
     secretLen,
-    urls: Array.isArray(s.urls) ? s.urls.flatMap((u) => line(u) ?? []) : [],
+    urls: Array.isArray(s.urls) ? s.urls.filter((u): u is string => typeof u === 'string' && u !== '') : [],
     alwaysAsk: line(s.always_ask),
     alwaysAskReason: line(s.always_ask_reason),
     canAlways: s.can_always_allow === true,
@@ -95,6 +125,45 @@ export function keyText(raw: string): string {
   return MODS.map(([m]) => (mods.has(m) ? m : '')).join('') + keys.join(' ');
 }
 
+// ------------------------------------------------------------------------------------------------- typed text
+
+/** Text as it is, or a mark for characters nobody would see. */
+export type Part = string | { tab: true } | { hidden: number };
+export const partText = (p: Part): string =>
+  typeof p === 'string' ? p : 'tab' in p ? '⇥' : p.hidden === 1 ? 'hidden character' : `${p.hidden} hidden characters`;
+
+/** Characters that draw nothing, or turn the text around them the other way (U+202E). */
+const HIDDEN = /^[\p{Default_Ignorable_Code_Point}\p{Cc}\u2028\u2029\ufff9-\ufffb]$/u;
+const PICTURE = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u;
+/** Part of the emoji before it: the joiner in a family, or the sign that asks for the coloured picture. */
+const inEmoji = (all: string[], i: number) =>
+  all[i] === '\u200d'
+    ? PICTURE.test(all[i - 1] ?? '') && PICTURE.test(all[i + 1] ?? '')
+    : all[i] === '\ufe0f' && /^\p{Emoji}$/u.test(all[i - 1] ?? '');
+
+/** What the card shows of text a bot sends: the same text, with what can't be seen marked. Only the picture of it changes. */
+export function shownText(raw: string, lineBreaks = true): Part[] {
+  const all = [...(lineBreaks ? raw.replace(/\r\n?/g, '\n') : raw)];
+  const out: Part[] = [];
+  all.forEach((c, i) => {
+    const last = out[out.length - 1];
+    if (c === '\t') out.push({ tab: true });
+    else if (HIDDEN.test(c) && !(c === '\n' && lineBreaks) && !inEmoji(all, i)) {
+      if (typeof last === 'object' && 'hidden' in last) last.hidden += 1;
+      else out.push({ hidden: 1 });
+    } else if (typeof last === 'string') out[out.length - 1] = last + c;
+    else out.push(c);
+  });
+  return out;
+}
+/** The same in one line of plain words, for a key or a menu's name. */
+const plainText = (raw: string) => shownText(raw, false).map((p) => (typeof p === 'string' ? p : `[${partText(p)}]`)).join('');
+
+/** Text that ends in a line break presses Return after it, and in a terminal that runs it. */
+const RETURNS = /(\r\n?|\n)$/;
+const onlyReturns = (t: string): number => (/^[\r\n]+$/.test(t) ? t.replace(/\r\n?/g, '\n').length : 0);
+const pressReturn = (n: number) => (n === 1 ? '' : ` ${n} times`);
+
 // ------------------------------------------------------------------------------------------------- the sentence
 
 /** A piece of the sentence; names are bold on the card. */
@@ -112,15 +181,20 @@ export function screenWords(s: ScreenStep): Words[] {
   const app = s.app ? name(s.app) : { t: 'an app' };
   const inApp = (...before: Words[]) => [...before, { t: ' in ' }, app];
   switch (s.action) {
-    case 'click':
-      return s.target ? inApp({ t: 'click ' }, name(s.target)) : inApp({ t: 'click' });
+    case 'click': {
+      const { verb, needs, times } = s.click ?? USE;
+      const after = times ? [{ t: times }] : [];
+      return s.target ? inApp({ t: `${verb} ` }, name(s.target), ...after) : inApp({ t: `${verb}${needs}${times}` });
+    }
     case 'type':
       if (clears(s)) return inApp({ t: 'clear a field' });
+      if (s.text !== null && onlyReturns(s.text)) return inApp({ t: 'press ' }, name('Return'), { t: pressReturn(onlyReturns(s.text)) });
+      if (s.text !== null && RETURNS.test(s.text)) return [...inApp({ t: 'type' }), { t: ' and press Return' }];
       return inApp({ t: s.text === null && s.secretLen === null && s.textLen !== null ? `type ${chars(s.textLen)}` : 'type' });
     case 'keys':
-      return s.text ? inApp({ t: 'press ' }, name(keyText(s.text))) : inApp({ t: 'press keys' });
+      return s.text ? inApp({ t: 'press ' }, name(plainText(keyText(s.text)))) : inApp({ t: 'press keys' });
     case 'menu':
-      return s.text ? inApp({ t: 'choose ' }, name(s.text)) : inApp({ t: 'choose a menu item' });
+      return s.text ? inApp({ t: 'choose ' }, name(plainText(s.text))) : inApp({ t: 'choose a menu item' });
     case 'open':
       return s.urls.length > 0 ? [{ t: `open ${s.urls.length === 1 ? 'a link or file' : 'links or files'} in ` }, app] : [{ t: 'open ' }, app];
     case 'drag':
@@ -149,19 +223,26 @@ export function answeredCard<C extends CardLike>(card: C): C {
 const lines = (t: string) => t.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').length;
 const inField = (s: ScreenStep) => (s.target ? ` in “${s.target}”` : '');
 
+const clickFact = ({ verb, times }: Click, target: string | null) =>
+  `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${target ? `“${target}”` : 'a spot that has no name'}${times}`;
+
 function actionFact(s: ScreenStep): string | null {
   switch (s.action) {
     case 'click':
-      return s.target ? `Click “${s.target}”` : 'Click a spot that has no name';
+      return clickFact(s.click ?? USE, s.target);
     case 'type':
       if (s.secretLen !== null) return `Type hidden text${inField(s)}`;
       if (clears(s)) return `Clear what’s there${inField(s)}`;
-      if (s.text !== null) return `Type ${lines(s.text)} ${lines(s.text) === 1 ? 'line' : 'lines'} of text${inField(s)}`;
+      if (s.text !== null) {
+        const only = onlyReturns(s.text);
+        if (only) return `Press Return${pressReturn(only)}${inField(s)}`;
+        return `Type ${lines(s.text)} ${lines(s.text) === 1 ? 'line' : 'lines'} of text${inField(s)}${RETURNS.test(s.text) ? ', then press Return' : ''}`;
+      }
       return `Type${s.textLen === null ? ' text' : ` ${chars(s.textLen)}`}${inField(s)}`;
     case 'keys':
-      return s.text ? `Press ${keyText(s.text)}` : 'Press keys';
+      return s.text ? `Press ${plainText(keyText(s.text))}` : 'Press keys';
     case 'menu':
-      return s.text ? `Choose ${s.text}` : 'Choose a menu item';
+      return s.text ? `Choose ${plainText(s.text)}` : 'Choose a menu item';
     case 'open':
       return s.urls.length > 0 ? 'Open what’s listed below' : 'Open the app';
     case 'drag':
@@ -200,10 +281,11 @@ export function screenFacts(s: ScreenStep, bot: string | null): Array<[string, s
 }
 
 /** The mono box: the text it types, or what it opens. Keys and menus are short and read in the facts. */
-export function screenBox(s: ScreenStep): { label: string; text: string } | null {
+export function screenBox(s: ScreenStep): { label: string; parts: Part[] } | null {
   if (s.kind !== 'act') return null;
-  if (s.action === 'type' && s.text) return { label: 'Text it types', text: s.text };
-  if (s.urls.length > 0) return { label: 'What it opens', text: s.urls.join('\n') };
+  if (s.action === 'type' && s.text && !onlyReturns(s.text)) return { label: 'Text it types', parts: shownText(s.text) };
+  // One a line, so a line break inside an address is marked instead of looking like a second one
+  if (s.urls.length > 0) return { label: 'What it opens', parts: s.urls.flatMap((u, i) => [...(i ? ['\n'] : []), ...shownText(u, false)]) };
   return null;
 }
 /** "Hidden: 12 characters", all a card ever says about a secret. */
@@ -254,7 +336,7 @@ export function screenAlways(s: ScreenStep, bot: string | null): ScreenAlways | 
   if (s.production) return null;
   if (s.kind === 'look') {
     return {
-      line: `Always allow: in this chat, ${who} won’t ask again before this kind of look. Take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`,
+      line: `Always allow: in this chat, ${who} won’t ask again before this kind of look, in any app. Take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`,
       button: 'Always allow in this chat',
       full: 'Always allow in this chat, this kind of look',
     };
