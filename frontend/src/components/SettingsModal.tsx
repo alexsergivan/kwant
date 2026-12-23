@@ -35,6 +35,7 @@ import { SignedInDevices } from './DeviceSignIn';
 import { signedInDevicesVisible } from '../deviceSignIn';
 import { ComputerModeControl, useComputerMode } from './ComputerModeSwitch';
 import { ClaudeIsolationRow } from './ClaudeIsolationRow';
+import { ScreenControlRow, useScreenControl, type ScreenBot } from './ScreenControlRow';
 import { LayaStatusRow } from './LayaStatus';
 import { useAppUpdate } from './AppUpdateBanner';
 import { VersionCard } from './VersionCard';
@@ -621,6 +622,9 @@ interface SettingsModalProps {
   page?: AppSettingsPage | null;
   /** kwant Cloud's kwant AI page: "Export" opens Settings › This space › Import & export. */
   onOpenExport?: () => void;
+  /** screen-control-s4a: this space's bots, to name the ones that may use the Mac's screen, and the page to change them. */
+  bots?: ScreenBot[];
+  onOpenBots?: () => void;
 }
 
 /** App settings: shared by every space (keys, Laya, limits, notifications, sounds). Accounts,
@@ -667,7 +671,7 @@ const DiscoverySetting: React.FC<{ value: DiscoverySettings; onChange: (v: Disco
   );
 };
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, tokensUsed = 0, embedded = false, onOpenApiKeys, focusRow = null, onOpenBotBudget, page, onOpenExport }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, tokensUsed = 0, embedded = false, onOpenApiKeys, focusRow = null, onOpenBotBudget, page, onOpenExport, bots, onOpenBots }) => {
   // kwant Cloud (H2): server, engine and key rows aren't rendered; Usage becomes kwant AI.
   const { hosted, accountUrl } = useHosted();
   // 36e pages: every page stays rendered (one form, one Save); the ones not open are hidden.
@@ -679,6 +683,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
   const pageTop = paged && !finding ? '' : 'pt-2 border-t border-zinc-800';
   const { authRequired, deviceLogin, signOut } = useAuth();
   const computer = useComputerMode(isOpen);
+  // The screen switch lives in the Computer card: it asks (and keeps its timers) only while that card shows.
+  const screen = useScreenControl(isOpen && !hosted && show('general') && !!computer.state.settings);
+  const screenLoaded = !!screen.view;
   const [sfxMuted, setSfxMuted] = useState(isSfxMuted);
   const [vibration, setVibration] = useState(hapticsEnabled);
   const [nudges, setNudges] = useState(nudgesEnabled);
@@ -848,16 +855,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
     if (!isOpen || !focusRow || !settings) return;
     // Focus on a frame, not after render (kept): an effect after the commit that renders the switch; the frame is cancelled on cleanup
     const raf = requestAnimationFrame(() => {
-      // The Claude switch shows only in VM mode; otherwise land on the Computer card it lives in.
+      // The Claude switch shows only in VM mode, the screen switch only once its state is in; otherwise land on the Computer card they live in.
       const el =
         document.querySelector<HTMLElement>(`[data-switch="${focusRow}"]`) ??
-        (focusRow === 'claude-isolation' ? document.querySelector<HTMLElement>('[data-computer-card]') : null);
+        (focusRow === 'claude-isolation' || focusRow === 'screen-control' ? document.querySelector<HTMLElement>('[data-computer-card]') : null);
       if (!el) return;
       el.scrollIntoView({ block: 'center', behavior: 'auto' });
       el.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(raf);
-  }, [isOpen, focusRow, settings, computer.state.settings]);
+  }, [isOpen, focusRow, settings, computer.state.settings, focusRow === 'screen-control' && screenLoaded]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1039,6 +1046,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               <p className="mt-1 text-meta text-zinc-500">Switches right away, no need to save.</p>
             </div>
             <ComputerModeControl api={computer} />
+            <ScreenControlRow api={screen} bots={bots} onOpenBots={onOpenBots} />
             <ClaudeIsolationRow api={computer} />
           </div>
         )}

@@ -100,7 +100,7 @@ test('approval card on a phone: header, one sentence, two key facts, details clo
   assert.match(b[1].attrs, /bg-ok-soft hover:bg-ok\/25 .*text-ok/);
   for (const x of b.slice(2)) assert.match(x.attrs, /min-h-\[44px\]/, x.label);
   // Allow once is the only child of its row; Deny and Always allow share the next one.
-  assert.match(html, /data-approval-actions[^>]*>\s*<button[^>]*data-approval-allow[\s\S]*?<\/button>\s*<div data-approval-deny-row="" class="flex flex-wrap gap-2">\s*<button[^>]*>[\s\S]*?>Deny<\/span><\/button>\s*<button[^>]*>[\s\S]*?>Always allow<\/span><\/button><\/div>/);
+  assert.match(html, /data-approval-actions[^>]*>\s*<button[^>]*data-approval-allow[\s\S]*?<\/button>\s*<div data-approval-deny-row="" class="flex flex-wrap gap-2(?: min-w-0 max-w-full)?">\s*<button[^>]*>[\s\S]*?>Deny<\/span><\/button>\s*<button[^>]*>[\s\S]*?>Always allow<\/span><\/button><\/div>/);
 });
 
 test('approval card on desktop: details open, the JSON wraps between words, never break-all', () => {
@@ -120,7 +120,7 @@ test('a payment card offers no Always allow on a phone either: its second row is
   const payment = pr({ details: { ...pr().details, payment_reason: 'stripe create payment is a money action' } });
   const html = m.card({ approval: payment, onResolve: noop, phone: true });
   assert.deepEqual(buttons(html).map((x) => x.label), ['Show details', 'Allow once', 'Deny', 'Say why']);
-  assert.match(html, /<div data-approval-deny-row="" class="flex flex-wrap gap-2">\s*<button[^>]*>(?:(?!<button)[\s\S])*?>Deny<\/span><\/button><\/div>/);
+  assert.match(html, /<div data-approval-deny-row="" class="flex flex-wrap gap-2(?: min-w-0 max-w-full)?">\s*<button[^>]*>(?:(?!<button)[\s\S])*?>Deny<\/span><\/button><\/div>/);
   assert.doesNotMatch(html, /Always/);
 });
 
@@ -243,7 +243,8 @@ test('ChatView puts the strip inside the composer section, right above the box, 
   // 29w: inside its slot, which only hides it while it repeats the approval card on screen.
   // desk-host-reply-composer: in a front desk guest's thread "Reply to Tom" takes the box's place, so the swap opens here.
   // away-p1b-move-ui: a moved space's turned-off composer takes it first.
-  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{(?:movedComposer \? \(\s*movedComposer\s*\) : )?deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?(\s*\{(?:removed \? \(\s*<Message\b[\s\S]*?problem="bot-removed"[\s\S]*?\/>\s*\) : )?sendFail && [^\n]*\(\s*<Message\b[\s\S]*?problem="chat-send"[\s\S]*?\/>\s*\)\})?(\s*\{newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room=[^\n]*\/>\})?$/, 'directly above the box, under the Needs-you strip');
+  // screen-control-s4b: "Mia is using your screen" with Stop may stand between the two, so Stop is always in reach.
+  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(?:\{screenStrip\}\s*)?(\{(?:movedComposer \? \(\s*movedComposer\s*\) : )?deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?(\s*\{(?:removed \? \(\s*<Message\b[\s\S]*?problem="bot-removed"[\s\S]*?\/>\s*\) : )?sendFail && [^\n]*\(\s*<Message\b[\s\S]*?problem="chat-send"[\s\S]*?\/>\s*\)\})?(\s*\{newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room=[^\n]*\/>\})?$/, 'directly above the box, under the Needs-you strip');
   // errors-once PX-01: a failed send's one line (mockup 03) sits right above the box too; #1814's "Ava was deleted" takes its place.
   // bot-remembers-minors c: only the "New" tag's empty room may part the strip and the box (it keeps the tag 4 px clear of both).
   assert.doesNotMatch(src, /\{!?phone && workingStrip\}/, 'no layout-specific place (Rigel: 390 sat outside the section)');
