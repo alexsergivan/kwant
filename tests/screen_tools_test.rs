@@ -25,6 +25,7 @@ use kwnt::server::continuity::{SelfScope, TurnOrigin};
 use kwnt::server::dev::floor;
 use kwnt::server::lost_turns::{self, Lost};
 use kwnt::server::mcp_runtime::{self, TurnApprovalOpts};
+use kwnt::server::routes::STALL_SETTING;
 use kwnt::server::work_ahead;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, oneshot};
@@ -920,13 +921,18 @@ impl Mac {
     /// work-ahead run: its public function runs the turn in its caller's own task, as Dev mode's
     /// "Fix it" does, so dropping it drops the turn.
     async fn running(&self, tag: &str, hang_ms: u64) -> Running {
+        self.running_on(tag, format!("HANGONCE:{tag}:{hang_ms}")).await
+    }
+
+    /// [`Self::running`] with the fake claude's own `markers`, `HANGONCE:<tag>:` among them.
+    async fn running_on(&self, tag: &str, markers: String) -> Running {
         let (state, bot) = (self.env.state.clone(), self.env.b.clone());
         let asked = NewMessage {
             channel_id: None,
             direct_kwant_id: Some(bot.clone()),
             sender_role: "user".into(),
             sender_id: "user".into(),
-            text: format!("Finish the letter. HANGONCE:{tag}:{hang_ms}"),
+            text: format!("Finish the letter. {markers}"),
             reasoning_content: None,
             tool_calls: None,
             tokens_used: 0,
@@ -969,6 +975,35 @@ impl Mac {
     fn helpers(&self) -> usize {
         let log = std::fs::read_to_string(self.dir.path().join("helpers.log")).unwrap_or_default();
         log.lines().filter(|pid| alive(pid)).count()
+    }
+
+    /// The bot's next turn clicks in TextEdit without a card.
+    async fn next_turn_clicks(&self) {
+        let next = self.turn().await;
+        self.look(&next.token, 11, 1).await;
+        let click = self.tool(&next.token, "click", json!({"element_token": "s1:1"}));
+        let (text, failed) = tokio::time::timeout(Duration::from_secs(20), click).await.expect("no card");
+        assert!(!failed && self.cards().await.is_empty(), "{text}");
+    }
+
+    /// The bot's next turn has to ask before it clicks in TextEdit.
+    async fn next_turn_asks(&self) {
+        let next = self.turn().await;
+        self.look(&next.token, 11, 1).await;
+        let (card, _, (text, failed)) = self.asked(&next.token, "click", json!({"element_token": "s1:1"}), "deny", || ()).await;
+        assert!(failed && card["app"] == "TextEdit", "{card} {text}");
+    }
+
+    /// Bot `b`'s status, as the page shows it.
+    async fn status(&self) -> Value {
+        let v = self.page("/api/bots/status").await;
+        v["bots"].as_array().unwrap().iter().find(|b| b["kwant_id"] == self.env.b.as_str()).cloned().unwrap_or_else(|| panic!("{v}"))
+    }
+
+    /// The Stop in the message box.
+    async fn message_box_stop(&self) {
+        let (s, v) = call(&self.env.app, "POST", "/api/chat/cancel", Some(json!({"kwant_id": self.env.b}))).await;
+        assert_eq!((s, &v["cancelled"]), (StatusCode::OK, &json!(1)), "{v}");
     }
 
     /// The screen is let go: no helper, nothing in the list, and the turn's token opens nothing.
@@ -1116,12 +1151,7 @@ async fn a_turn_that_reaches_its_end_tells_it_once_and_keeps_always_allow() {
     assert_eq!(mac.env.state.screen_turns.grants.bots(), vec![mac.env.b.clone()]);
     mac.let_go(&turn.token).await;
 
-    // The bot's next turn clicks there without a card
-    let next = mac.turn().await;
-    mac.look(&next.token, 11, 1).await;
-    let click = mac.tool(&next.token, "click", json!({"element_token": "s1:1"}));
-    let (text, failed) = tokio::time::timeout(Duration::from_secs(20), click).await.expect("no card");
-    assert!(!failed && mac.cards().await.is_empty(), "{text}");
+    mac.next_turn_clicks().await;
     assert_eq!(mac.acts().len(), 1);
 }
 
@@ -1131,7 +1161,13 @@ enum StoppedBy {
     MessageBox,
     /// kwant, after the turn was silent for too long.
     Silence,
+    /// kwant, after the engine sent nothing for the stall limit, twice: the first time it only
+    /// starts the engine again. Nothing cancels the run.
+    Stall,
 }
+
+/// Seconds an engine may stay silent in the stall tests: enough for the test's own calls.
+const STALL_SECS: &str = "10";
 
 /// A turn that used the screen on "Always allow in TextEdit" is stopped: the end names the app, and
 /// the bot's next turn asks again.
@@ -1141,35 +1177,39 @@ async fn a_stop_takes_always_allow(tag: &str, by: StoppedBy) {
     let mut events = state.event_sender.subscribe();
     let grants = &state.screen_turns.grants;
     assert!(grants.allow_in_app(&mac.env.a, &text_edit()));
-    let mut turn = mac.running(tag, 120_000).await;
+    let mut turn = if let StoppedBy::Stall = by {
+        state.db.set_setting(STALL_SETTING, STALL_SECS).await.unwrap();
+        // The engine hangs on the first marker, and on the second when it is started again
+        mac.running_on(tag, format!("SLEEPONCE:{tag}:120000 HANGONCE:{tag}:120000")).await
+    } else {
+        mac.running(tag, 120_000).await
+    };
     mac.look(&turn.token, 11, 1).await;
-    let click = json!({"element_token": "s1:1"});
-    let (_, _, (text, failed)) = mac.asked(&turn.token, "click", click.clone(), "always_allow", || ()).await;
+    let (_, _, (text, failed)) = mac.asked(&turn.token, "click", json!({"element_token": "s1:1"}), "always_allow", || ()).await;
     assert!(!failed && grants.bots().contains(bot), "{text}");
 
     match by {
-        StoppedBy::MessageBox => {
-            let (s, v) = call(&mac.env.app, "POST", "/api/chat/cancel", Some(json!({"kwant_id": bot}))).await;
-            assert_eq!((s, &v["cancelled"]), (StatusCode::OK, &json!(1)), "{v}");
-        }
+        StoppedBy::MessageBox => mac.message_box_stop().await,
         StoppedBy::Silence => {
             // As if two hours had passed: far more than the 6 minutes a turn may be silent
             let later = chrono::Utc::now() + chrono::Duration::hours(2);
             let swept = lost_turns::sweep(state, &mut HashSet::new(), later, Duration::from_secs(360)).await;
             assert_eq!(swept.iter().map(|(_, how)| *how).collect::<Vec<_>>(), vec![Lost::Silent]);
         }
+        StoppedBy::Stall => {}
     }
-    tokio::time::timeout(Duration::from_secs(30), &mut turn.task).await.expect("the turn winds down").unwrap();
+    tokio::time::timeout(Duration::from_secs(60), &mut turn.task).await.expect("the turn winds down").unwrap();
+    if let StoppedBy::Stall = by {
+        let status = mac.status().await;
+        assert_eq!((&status["reason_code"], &status["stuck"]["tries"]), (&json!("stalled_gave_up"), &json!(2)), "{status}");
+    }
     let (used, ended) = told(&mut events).await;
     assert!(used.is_some());
     assert_eq!(ended, vec![(used, "finished".to_string(), vec!["TextEdit".to_string()])]);
     assert_eq!(grants.bots(), vec![mac.env.a.clone()], "only the stopped bot's");
     mac.let_go(&turn.token).await;
 
-    let next = mac.turn().await;
-    mac.look(&next.token, 11, 1).await;
-    let (card, _, (text, failed)) = mac.asked(&next.token, "click", click, "deny", || ()).await;
-    assert!(failed && card["app"] == "TextEdit", "{card} {text}");
+    mac.next_turn_asks().await;
     assert_eq!(mac.acts().len(), 1, "only the click before the stop ran");
 }
 
@@ -1181,4 +1221,44 @@ async fn the_message_boxs_stop_takes_always_allow_and_the_next_turn_asks() {
 #[tokio::test]
 async fn a_silent_turn_kwant_stops_loses_always_allow_and_the_next_turn_asks() {
     a_stop_takes_always_allow("screenstopsilent", StoppedBy::Silence).await;
+}
+
+#[tokio::test]
+async fn an_engine_that_stalls_for_good_takes_always_allow_and_the_next_turn_asks() {
+    a_stop_takes_always_allow("screenstopstall", StoppedBy::Stall).await;
+}
+
+#[tokio::test]
+async fn a_stop_before_the_turn_used_the_screen_takes_always_allow_and_tells_no_end() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let grants = &mac.env.state.screen_turns.grants;
+    assert!(grants.allow_in_app(&mac.env.a, &text_edit()) && grants.allow_in_app(&mac.env.b, &text_edit()));
+    let mut turn = mac.running("screenstopunused", 120_000).await;
+    mac.message_box_stop().await;
+    tokio::time::timeout(Duration::from_secs(30), &mut turn.task).await.expect("the turn winds down").unwrap();
+    assert_eq!(told(&mut events).await, (None, vec![]), "no session ended");
+    assert_eq!(grants.bots(), vec![mac.env.a.clone()], "only the stopped bot's");
+    mac.next_turn_asks().await;
+    assert!(mac.acts().is_empty());
+}
+
+#[tokio::test]
+async fn an_engine_started_again_after_its_first_stall_keeps_always_allow() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let grants = &mac.env.state.screen_turns.grants;
+    assert!(grants.allow_in_app(&mac.env.b, &text_edit()));
+    mac.env.state.db.set_setting(STALL_SETTING, STALL_SECS).await.unwrap();
+    // It hangs far past the limit, once: started again, it answers and the turn ends by itself
+    let mut turn = mac.running("screenstallonce", 120_000).await;
+    mac.look(&turn.token, 11, 1).await;
+    tokio::time::timeout(Duration::from_secs(60), &mut turn.task).await.expect("started again, it answers").unwrap();
+    assert_ne!(mac.status().await["reason_code"], "stalled_gave_up");
+    let (used, ended) = told(&mut events).await;
+    assert!(used.is_some());
+    assert_eq!(ended, vec![(used, "finished".to_string(), vec![])]);
+    assert_eq!(grants.bots(), vec![mac.env.b.clone()]);
+    mac.next_turn_clicks().await;
+    assert_eq!(mac.acts().len(), 1);
 }
