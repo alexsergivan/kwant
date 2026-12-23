@@ -218,9 +218,8 @@ test('create → token shown once → Done forgets it; nothing lands in storage,
   const orig = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug };
   for (const k of Object.keys(orig)) console[k] = (...a) => logged.push(a.map(String).join(' '));
   try {
-    // One connection is there already: its row names its space only once the spaces have loaded, and a
-    // form opened before that has no space ticked, so it can't be sent.
-    let live = [conn({ name: 'Cursor' })];
+    // Empty on purpose: this is the first agent anyone connects.
+    let live = [];
     const send = async (url, init = {}) => {
       const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
       if (url === '/api/spaces') return reply(200, [{ id: 'spc_default', name: 'Work', archived_at: null }]);
@@ -242,11 +241,17 @@ test('create → token shown once → Done forgets it; nothing lands in storage,
     const $ = (sel) => dom.window.document.querySelector(sel);
     await act(async () => {
       root.render(m.React.createElement(m.CodingAgents, { send, origin: 'https://kwant.example' }));
-      await waitFor('the list with its space names, and the button that adds one', () => $('[data-agent-row="agc_1"]')?.textContent.includes('Work') && $('[data-agent-add]:not(:disabled)'));
+      await waitFor('the button that adds one', () => $('[data-agent-add]:not(:disabled)'));
     });
     await act(async () => {
       $('[data-agent-add]').click();
-      await waitFor('the form with its name field', () => $('[data-agent-new] input'));
+      await waitFor('the form with its space', () => $('[data-agent-new] input[type="checkbox"]'));
+      // A form opened before the spaces loaded has none ticked, and only the form shows that they are here.
+      // So open it afresh now. Don't tick the space here: that would hide a form that forgets to.
+      [...dom.window.document.querySelectorAll('[data-agent-new] button')].find((b) => b.textContent.trim() === 'Cancel').click();
+      await waitFor('the button again after Cancel', () => $('[data-agent-add]'));
+      $('[data-agent-add]').click();
+      await waitFor('the form again', () => $('[data-agent-new] input'));
     });
     const input = $('[data-agent-new] input');
     await act(async () => {
