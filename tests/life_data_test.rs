@@ -18,6 +18,7 @@ use kwnt::{
         data::{data_with, server_data},
         deps::{DataAnswer, DataAsk, Deps, LifeData, NotYet},
         geo::{Gates, Geo, GeoConfig, Providers},
+        prepare::{self, CardReady},
         runner::{self, Prepared},
     },
     router::LayaRouter,
@@ -153,7 +154,7 @@ async fn env() -> Env {
     let stub = Arc::new(Stub {
         seen: Mutex::default(),
         home: Mutex::new(HOME_EXACT),
-        temps: Mutex::new(vec![(noon_tomorrow(), 4.4)]),
+        temps: Mutex::new(all_day(4.4)),
         unchanged: Mutex::new(false),
         route_secs: Mutex::new(2400.0),
         parks: Mutex::new(json!([])),
@@ -188,6 +189,11 @@ fn space() -> SpaceId {
 
 fn noon_tomorrow() -> DateTime<Utc> {
     (Utc::now() + Duration::days(1)).date_naive().and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap()).and_utc()
+}
+
+/// A forecast that covers [`noon_tomorrow`]'s day, with one temperature.
+fn all_day(c: f64) -> Vec<(DateTime<Utc>, f64)> {
+    [-12, -6, 0, 6].map(|h| (noon_tomorrow() + Duration::hours(h), c)).to_vec()
 }
 
 fn weather(place: &str) -> DataAsk {
@@ -247,6 +253,38 @@ async fn the_weathers_day_is_the_persons_day() {
     assert_eq!(e.ask(weather(PLACE)).await.unwrap().value, json!({"high": 4.0, "low": 1.0}));
 }
 
+/// The high of a night and a morning is not the day's high (seen: "High -10°C" for a day in Seoul).
+#[tokio::test]
+async fn a_forecast_that_ends_partway_through_the_day_is_no_answer_yet() {
+    let e = env().await;
+    e.db.set_setting("timezone", "Asia/Seoul").await.unwrap();
+    // Midnight in Seoul is 15:00 UTC
+    let midnight = noon_tomorrow() + Duration::days(6) + Duration::hours(3);
+    let ask = || DataAsk::Weather { place: PLACE.into(), at: midnight + Duration::hours(8) };
+    let mut temps = vec![(midnight - Duration::hours(3), 9.0), (midnight + Duration::hours(3), -12.0), (midnight + Duration::hours(9), -10.0)];
+    let last = midnight + Duration::hours(18);
+    for more in [None, Some((last - Duration::minutes(1), 3.0))] {
+        temps.extend(more);
+        *e.stub.temps.lock().unwrap() = temps.clone();
+        e.db.life_geo_cache_expire("met:").await.unwrap();
+        assert_eq!(e.ask(ask()).await.unwrap_err(), "the forecast doesn't cover that day", "{temps:?}");
+    }
+    temps.push((last, -4.0));
+    *e.stub.temps.lock().unwrap() = temps;
+    e.db.life_geo_cache_expire("met:").await.unwrap();
+    assert_eq!(e.ask(ask()).await.unwrap().value, json!({"high": 3.0, "low": -12.0}));
+}
+
+/// Only a later day has to be covered to its end: today is taken as it is.
+#[tokio::test]
+async fn a_day_that_has_begun_needs_no_whole_forecast() {
+    let e = env().await;
+    let now = Utc::now();
+    *e.stub.temps.lock().unwrap() = vec![(now, 7.0)];
+    let a = e.ask(DataAsk::Weather { place: PLACE.into(), at: now }).await.unwrap();
+    assert_eq!(a.value, json!({"high": 7.0, "low": 7.0}));
+}
+
 #[tokio::test]
 async fn route_gives_the_drive_minutes_with_credit_and_time() {
     let e = env().await;
@@ -295,7 +333,7 @@ async fn nothing_nearby_is_an_answer_not_a_failure() {
 async fn an_old_forecast_is_asked_again_and_a_fresh_one_is_not() {
     let e = env().await;
     let first = e.ask(weather(PLACE)).await.unwrap();
-    *e.stub.temps.lock().unwrap() = vec![(noon_tomorrow(), 9.5)];
+    *e.stub.temps.lock().unwrap() = all_day(9.5);
     assert_eq!(e.ask(weather(PLACE)).await.unwrap(), first);
     assert_eq!(e.stub.hits("/met/").len(), 1, "a fresh forecast isn't asked again");
 
@@ -605,19 +643,26 @@ async fn raw(e: &Env) -> sqlx::SqlitePool {
 
 /// An appointment in 20 hours at [`PLACE`], prepared by the real runner with these lookups.
 async fn prepared(e: &Env) -> (String, Prepared) {
-    let start = Utc::now() + Duration::hours(20);
+    let now = Utc::now();
+    *e.stub.temps.lock().unwrap() = (0..48).map(|h| (now + Duration::hours(h), 5.0)).collect();
+    prepared_for(e, now + Duration::hours(20), "noticed").await
+}
+
+/// The same at `start`, from this state and with the forecast the stub has.
+async fn prepared_for(e: &Env, start: DateTime<Utc>, state: &str) -> (String, Prepared) {
     let now = Utc::now();
     let id = "lmom_test".to_string();
     let pool = raw(e).await;
     sqlx::query(
         "INSERT INTO life_moments (id, space_id, kind, dedupe_key, title, starts_at, tz, state, state_at, playbook, \
          playbook_version, created_at, updated_at) \
-         VALUES (?, ?, 'appointment', ?, 'Checkup with Zoe', ?, 'Europe/Berlin', 'noticed', ?, 'appointment', 1, ?, ?)",
+         VALUES (?, ?, 'appointment', ?, 'Checkup with Zoe', ?, 'Europe/Berlin', ?, ?, 'appointment', 1, ?, ?)",
     )
     .bind(&id)
     .bind(space().as_str())
     .bind(&id)
     .bind(start)
+    .bind(state)
     .bind(now)
     .bind(now)
     .bind(now)
@@ -639,10 +684,19 @@ async fn prepared(e: &Env) -> (String, Prepared) {
         .await
         .unwrap();
     }
-    *e.stub.temps.lock().unwrap() = (0..48).map(|h| (now + Duration::hours(h), 5.0)).collect();
-    let deps = Deps { data: e.data.clone(), reader: Arc::new(NotYet), pockets: Arc::new(NotYet) };
-    let done = runner::prepare(&e.db, &deps, &space(), &id, Utc::now()).await.unwrap();
+    let done = runner::prepare(&e.db, &deps(e), &space(), &id, Utc::now()).await.unwrap();
     (id, done)
+}
+
+fn deps(e: &Env) -> Deps {
+    Deps { data: e.data.clone(), reader: Arc::new(NotYet), pockets: Arc::new(NotYet) }
+}
+
+/// Nobody listens.
+struct Quiet;
+
+impl CardReady for Quiet {
+    fn ready(&self, _: &SpaceId, _: &str) {}
 }
 
 /// A step's state, result and error.
@@ -690,6 +744,30 @@ async fn a_card_is_ready_without_the_line_that_failed() {
     let (state, _, error) = step(&e, &id, "umbrella").await;
     assert_eq!((state.as_str(), error.as_str()), ("failed", "I couldn't get the weather: the weather service didn't answer."));
     assert_eq!(step(&e, &id, "leave").await.0, "ready");
+}
+
+/// Nine days ahead the forecast often ends in the morning of the day. The card says nothing until it
+/// covers the day, and then the right high.
+#[tokio::test]
+async fn a_card_waits_for_a_forecast_of_the_whole_day() {
+    let e = env().await;
+    e.db.set_life_settings(&space(), &LifeSettings { on: true, geo_on: true, ..Default::default() }, &[]).await.unwrap();
+    // Not tomorrow: late in the evening UTC, that day has already begun in Berlin
+    let noon = noon_tomorrow() + Duration::days(1);
+    let mut temps = vec![(noon - Duration::hours(9), -12.0), (noon - Duration::hours(3), -10.0)];
+    *e.stub.temps.lock().unwrap() = temps.clone();
+    let (id, done) = prepared_for(&e, noon - Duration::hours(3), "preparing").await;
+    assert!(matches!(done, Prepared::Ready { .. }), "{done:?}");
+    let steps = e.db.life_steps(&space(), &id).await.unwrap();
+    assert!(steps.iter().all(|s| s.step_key != "umbrella"), "no weather and no error: {steps:?}");
+    assert_eq!(e.stub.hits("/met/").len(), 1);
+
+    temps.extend([(noon + Duration::hours(3), 3.0), (noon + Duration::hours(9), -4.0)]);
+    *e.stub.temps.lock().unwrap() = temps;
+    e.db.life_geo_cache_expire("met:").await.unwrap();
+    prepare::pass(&e.db, &deps(&e), &Quiet, Utc::now() + Duration::minutes(2)).await.unwrap();
+    let (state, umbrella, _) = step(&e, &id, "umbrella").await;
+    assert_eq!((state.as_str(), &umbrella["value"]), ("ready", &json!({"high": 3.0, "low": -12.0})));
 }
 
 // ------------------------------------------------------------------ this server's own setup
