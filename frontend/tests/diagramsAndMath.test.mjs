@@ -318,6 +318,16 @@ test('svgImage refuses anything but one SVG with a usable viewBox', () => {
   assert.deepEqual([ok.width, ok.height], [10, 20]);
 });
 
+test('svgImage keeps the theme colours mermaid 13 puts on the root style and drops only its max-width', () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 196 394" width="100%" style="max-width:196px;--_l:var(--mermaid-lineColor,rgb(160, 150, 200));--_mb:var(--mermaid-mainBkg,rgb(27, 22, 54))"><path stroke="var(--_l)"/></svg>';
+  const out = decodeURIComponent(svgImage(svg).src.split(',').slice(1).join(','));
+  assert.match(out, /--_l:var\(--mermaid-lineColor,rgb\(160, 150, 200\)\)/, 'line colour kept (without it lines and text draw black)');
+  assert.match(out, /--_mb:var\(--mermaid-mainBkg,rgb\(27, 22, 54\)\)/, 'node fill kept');
+  assert.doesNotMatch(out, /max-width/, 'its max-width goes: the size comes from width and height');
+  const plain = decodeURIComponent(svgImage('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20" style="max-width: 10px;"/>').src.split(',').slice(1).join(','));
+  assert.doesNotMatch(plain, /style=/, 'a style with only max-width is removed, as before');
+});
+
 test('ui-perf: appAllGz leaves out assets/rich/, which appRichGz counts on its own', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rich-'));
   fs.mkdirSync(path.join(dir, 'rich'));

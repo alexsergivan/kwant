@@ -43,6 +43,10 @@ const PAGE_PAUSE: Duration = Duration::from_millis(150);
 /// kept entry is now ~200 bytes in memory (perf-idle-memory A2).
 const MAX_PAGES: usize = 5000;
 const MAX_ENTRIES: usize = 400_000;
+/// Pages in a row with no rows that end a sync: a registry that answers every page with a fresh
+/// cursor and nothing on it never reaches the entry cap or repeats a cursor, and would otherwise run
+/// to [`MAX_PAGES`] (5,000 x 150 ms, ~12.5 minutes).
+const MAX_EMPTY_PAGES: usize = 5;
 /// `updated_since` starts this much before the last sync began, so nothing falls in a gap.
 const OVERLAP: Duration = Duration::from_secs(600);
 
@@ -1140,7 +1144,8 @@ impl Directory {
         let items = pack(merge(base, walk.changes, limits.max_entries));
         let kept = items.len();
         self.set(Copy { items, rows, synced_from: Some(started) });
-        tracing::info!(listed = walk.listed, kept, full = since.is_none(), "MCP directory synced");
+        let stop = walk.stop.unwrap_or("last page");
+        tracing::info!(listed = walk.listed, kept, full = since.is_none(), stop, "MCP directory synced");
         Ok(kept)
     }
 
@@ -1206,18 +1211,22 @@ struct Limits {
 struct Walk {
     changes: Vec<Change>,
     listed: usize,
+    /// Why it ended early, `None` at the registry's own last page.
+    stop: Option<&'static str>,
 }
 
 /// Reads the registry page by page, appending every kept row to `rows`. Stops at the registry's
 /// last page or, for a registry that misbehaves, at the first of: `max_entries` changes read (Rigel's
-/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A), or
-/// `max_pages`. What was read is kept either way, as before; a stop is logged by name.
+/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A),
+/// [`MAX_EMPTY_PAGES`] pages in a row with no rows, or `max_pages`. What was read is kept either way,
+/// as before; a stop is logged by name.
 async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile, limits: Limits) -> Result<Walk, String> {
     let mut changes = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursors_seen = std::collections::HashSet::new();
     let mut listed = 0usize;
     let mut pages = 0usize;
+    let mut empty_in_a_row = 0usize;
     let stop = loop {
         if pages >= limits.max_pages {
             break "page cap";
@@ -1228,6 +1237,7 @@ async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile,
         let page = registry.page(cursor.as_deref(), since).await?;
         pages += 1;
         listed += page.items.len();
+        empty_in_a_row = if page.items.is_empty() { empty_in_a_row + 1 } else { 0 };
         for (name, entry) in page.items {
             match entry.and_then(DirEntry::new) {
                 Some(e) => changes.push(Change::Put(Item { row: rows.append(&e.row)?, key: e.key })),
@@ -1237,14 +1247,17 @@ async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile,
         if changes.len() >= limits.max_entries {
             break "entry cap";
         }
-        let Some(next) = page.next_cursor else { return Ok(Walk { changes, listed }) };
+        let Some(next) = page.next_cursor else { return Ok(Walk { changes, listed, stop: None }) };
         if !cursors_seen.insert(next.clone()) {
             break "cursor repeated";
+        }
+        if empty_in_a_row >= MAX_EMPTY_PAGES {
+            break "empty pages";
         }
         cursor = Some(next);
     };
     tracing::warn!(stop, pages, listed, changes = changes.len(), "MCP directory: the registry sync stopped early");
-    Ok(Walk { changes, listed })
+    Ok(Walk { changes, listed, stop: Some(stop) })
 }
 
 #[cfg(test)]
@@ -1915,5 +1928,54 @@ mod tests {
         let want: Vec<String> = (0..3).flat_map(|p| page_names(p, 4)).collect();
         assert_eq!((asked, kept), (3, 12));
         assert_eq!(names, want);
+    }
+
+    /// One walk straight through `walk_pages`, so a test can read why it stopped. Returns the walk and
+    /// how many pages were asked for.
+    async fn walk(
+        test: &str,
+        pages: impl Fn(Option<&str>) -> (Vec<String>, Option<String>) + Send + Sync + 'static,
+    ) -> (Walk, usize) {
+        let (registry, asked) = local_registry(pages).await;
+        let dir = rows_dir(test);
+        let d = Directory::new(dir.clone());
+        let rows = d.new_row_file().unwrap();
+        let walk = walk_pages(&registry, None, &rows, small(MAX_ENTRIES)).await.unwrap();
+        let asked = asked.lock().unwrap().len();
+        drop(rows);
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+        (walk, asked)
+    }
+
+    /// A registry that answers every page with a fresh cursor and no rows never reaches the entry
+    /// cap and never repeats a cursor: it used to run to the page cap (5,000 pages x 150 ms, ~12.5
+    /// minutes). Five empty pages in a row end it, with its own reason.
+    #[tokio::test]
+    async fn empty_pages_with_a_fresh_cursor_stop_after_five() {
+        let (walk, asked) = walk("empty-forever", |cursor| {
+            let n: usize = cursor.map_or(0, |c| c.parse().unwrap());
+            (Vec::new(), Some((n + 1).to_string()))
+        })
+        .await;
+        assert_eq!((asked, walk.stop), (5, Some("empty pages")), "five empty pages in a row, then stop");
+        assert_eq!((walk.listed, walk.changes.len()), (0, 0));
+    }
+
+    /// Four empty pages in a row are not a stop: the rows after them, and after a second gap of
+    /// four, are all read, to the registry's own last page.
+    #[tokio::test]
+    async fn four_empty_pages_then_rows_are_read_fully() {
+        let (walk, asked) = walk("empty-gaps", |cursor| {
+            let n: usize = cursor.map_or(0, |c| c.parse().unwrap());
+            let next = (n < 10).then(|| (n + 1).to_string());
+            match n {
+                0 | 5 | 10 => (page_names(n, 3), next),
+                _ => (Vec::new(), next),
+            }
+        })
+        .await;
+        assert_eq!((asked, walk.stop), (11, None), "pages 0-10, ended by the registry's last page");
+        assert_eq!((walk.listed, walk.changes.len()), (9, 9));
     }
 }

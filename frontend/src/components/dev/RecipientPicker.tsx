@@ -29,6 +29,7 @@ import {
   saveShown,
 } from '../../dev/recipients';
 import { useFocusAfterRender } from '../../focusAfterRender';
+import { leaveToIme } from '../../ime';
 
 const RING = 'outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 
@@ -264,6 +265,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
     if (b) onPick(b);
   };
   const onKey = (e: React.KeyboardEvent) => {
+    if (leaveToIme(e)) return;
     const n = shown.length;
     if (e.key === 'Escape') {
       e.preventDefault();

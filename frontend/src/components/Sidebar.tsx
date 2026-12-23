@@ -4,7 +4,7 @@ import { Archive, Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, User
 import { channelUnread, countText, useSidebarCounts } from '../sidebarCounts';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
-import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
+import { ModernAvatar, modelBadgeNames, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
@@ -700,7 +700,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const asked = chat?.needs ?? fromAtt.asked;
     const attLine = fromAtt.attLine;
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
-    const pinnedTip = pinnedCantRun(k, engines.engines);
+    const pinnedTip = pinnedCantRun(k, engines.engines, modelBadgeNames());
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
     const isLead = !!team && k.id === team.lead_kwant_id;
     const canRemove = !!team && !isLead && !!onUpdateTeamMembers;

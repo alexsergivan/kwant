@@ -1238,6 +1238,7 @@ fn execute_single_turn(
     routing: Option<serde_json::Value>,
     held: Option<String>,
     source: super::bot_status::TurnSource,
+    mut nobody: Vec<(String, String)>,
 ) {
     let scope = TurnScope {
         channel_id: payload.channel_id.clone(),
@@ -1302,6 +1303,10 @@ fn execute_single_turn(
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
         let answered = reply.is_some();
         if let Some(reply) = reply {
+            // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
+            let repeated = crate::router::handoff_mentions(&reply, &[]).unknown;
+            nobody.retain(|(name, _)| !repeated.iter().any(|r| r.eq_ignore_ascii_case(name)));
+            report_skipped(&scope, nobody).await;
             let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
             if let Some(gate) = gate {
                 gate.handed(handed);
@@ -2239,12 +2244,13 @@ fn targets_mentioned(targets: &[usize], scope: &TurnScope, id: &str) -> bool {
 /// Runs a moderated team discussion: the lead opens (or pauses to ask the user), teammates react to
 /// each other briefly or pass, @mentioned teammates join in, and the lead closes with one summary.
 /// `source`: who sent the message; the opening turn answers it, later rounds have no source.
-async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, user_prompt: &str, source: super::bot_status::TurnSource) {
+/// Returns whether anyone replied: not when it was stopped, or every turn failed, before that.
+async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, user_prompt: &str, source: super::bot_status::TurnSource) -> bool {
     use std::collections::{HashMap, VecDeque};
 
     let events = scope.state.event_sender.clone();
     let Some(lead) = planned.first().cloned() else {
-        return;
+        return false;
     };
     let responders: Vec<String> = planned.iter().skip(1).map(|k| k.name.clone()).collect();
     let mut queue: VecDeque<(Kwant, Option<String>)> = planned.iter().cloned().map(|k| (k, None)).collect();
@@ -2355,6 +2361,7 @@ async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, use
     }
 
     let _ = events.send(RuntimeEvent::DiscussionCompleted { total_turns: turn, context_id: Some(team.id.clone()) });
+    waiting_for_user || !contributors.is_empty()
 }
 
 /// Per-turn tweaks for turns that kwnt drives itself (team discussions).
@@ -5052,6 +5059,9 @@ async fn run_kwant_turn_inner(
                     }
                 } else {
                     let saved = scope.save(&asst_msg, meta).await;
+                    if let (Some(sent), true, None) = (output.ollama_sent, saved.is_some(), &opts.discussion) {
+                        super::ollama_window::check_after_reply(scope, target_kwant, *sent);
+                    }
                     if let (Some(m), false) = (&saved, decisions.is_empty()) {
                         super::decide::note_bot_decisions(state, target_kwant, m).await;
                     }
@@ -5385,7 +5395,7 @@ async fn send_chat_routed(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Parse @mentions from prompt with team/kwant lookup
-    let mentions = parse_mentions_with_lookup(&payload.prompt, |tag| {
+    let who = |tag: &str| {
         if all_teams.iter().any(|t| t.name.eq_ignore_ascii_case(tag)) {
             Some(true)
         } else if all_kwants.iter().any(|k| answers_to(&k.name, tag)) {
@@ -5393,7 +5403,16 @@ async fn send_chat_routed(
         } else {
             None
         }
-    });
+    };
+    let mut mentions = parse_mentions_with_lookup(&payload.prompt, who);
+    // An @name nobody here has (`npm i @types/node`, "ask @nobody") is plain text: somebody answers
+    mentions.retain(|m| who(m.name()).is_some());
+    // In a channel or team chat the answer has a line under it that says so. Telegram tells the person there
+    let nobody = if payload.channel_id.is_some() && payload.source.as_deref() != Some("telegram") {
+        unknown_mentions(crate::router::unknown_names(&payload.prompt, |n| who(n).is_some()), &payload.prompt, "")
+    } else {
+        Vec::new()
+    };
 
     let kwant_mention = mentions.iter().find_map(|m| {
         if let TagMention::Kwant(name) = m {
@@ -5766,6 +5785,7 @@ async fn send_chat_routed(
                     Some(routing),
                     held.as_ref().map(|_| saved_user_msg.id.clone()),
                     super::bot_status::TurnSource::sender(from_person),
+                    nobody,
                 );
 
                 let mut reply = json!({
@@ -5828,7 +5848,10 @@ async fn send_chat_routed(
 
                 tokio::spawn(async move {
                     let _job = job;
-                    run_discussion(&scope, &team_clone, planned, &prompt, super::bot_status::TurnSource::sender(from_person)).await;
+                    let source = super::bot_status::TurnSource::sender(from_person);
+                    if run_discussion(&scope, &team_clone, planned, &prompt, source).await {
+                        report_skipped(&scope, nobody).await;
+                    }
                 });
 
                 Ok(Json(json!({
@@ -6023,6 +6046,7 @@ async fn send_chat_routed(
             routing,
             held.as_ref().map(|_| saved_user_msg.id.clone()),
             super::bot_status::TurnSource::sender(from_person),
+            nobody,
         );
 
         let mut reply = json!({
@@ -6729,6 +6753,17 @@ pub async fn load_turn_limits(state: &AppState) {
     state.turns.limiter.set_limits(per_agent, global);
 }
 
+/// Writes one setting of [`save_settings`]. When it can't (a full disk, a read-only folder) the log
+/// gets the reason and the person a 500 that names `what`, in the screen's words. Settings before it
+/// in the same save stay saved, so the sentence never says that nothing was.
+async fn keep_setting(state: &AppState, key: &str, value: &str, what: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    state.db.set_setting(key, value).await.map_err(|e| {
+        tracing::warn!("saving the setting {key} failed: {e}");
+        let error = format!("Could not save {what}. Check free disk space, then save again.");
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error })))
+    })
+}
+
 pub async fn save_settings(
     State(state): State<AppState>,
     payload: Result<Json<SaveSettingsPayload>, axum::extract::rejection::JsonRejection>,
@@ -6883,66 +6918,65 @@ pub async fn save_settings(
         return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e }))));
     }
     // A new key or Ollama URL is checked right away, in the background
+    let typed = |key: Option<String>| key.filter(|k| !k.starts_with('•') && !k.is_empty());
     let mut engines_changed = false;
-    if let Some(key) = payload.anthropic_api_key {
-        if !key.starts_with('•') && !key.is_empty() {
-            let _ = state.db.set_setting("anthropic_api_key", &key).await;
-            engines_changed = true;
+    let mut kept = Ok(());
+    for (key, value, what) in [
+        ("anthropic_api_key", typed(payload.anthropic_api_key), "the Anthropic API key"),
+        ("xai_api_key", typed(payload.xai_api_key), "the xAI Grok API key"),
+        ("openai_api_key", typed(payload.openai_api_key), "the OpenAI API key"),
+        ("mistral_api_key", mistral_key.map(|k| k.0), "the Mistral API key"),
+        ("ollama_url", payload.ollama_url.filter(|u| !u.is_empty()), "the Ollama address"),
+    ] {
+        let Some(value) = value else { continue };
+        kept = keep_setting(&state, key, &value, what).await;
+        if kept.is_err() {
+            break;
         }
-    }
-    if let Some(key) = payload.xai_api_key {
-        if !key.starts_with('•') && !key.is_empty() {
-            let _ = state.db.set_setting("xai_api_key", &key).await;
-            engines_changed = true;
-        }
-    }
-    if let Some(key) = payload.openai_api_key {
-        if !key.starts_with('•') && !key.is_empty() {
-            let _ = state.db.set_setting("openai_api_key", &key).await;
-            engines_changed = true;
-        }
-    }
-    if let Some(key) = mistral_key {
-        let _ = state.db.set_setting("mistral_api_key", &key.0).await;
         engines_changed = true;
     }
-    if let Some(url) = payload.ollama_url {
-        if !url.is_empty() {
-            let _ = state.db.set_setting("ollama_url", &url).await;
-            engines_changed = true;
-        }
-    }
+    // Also when a later one failed: those before it are saved
     if engines_changed {
         let state = state.clone();
         tokio::spawn(async move {
             super::engine_routes::recheck_all(&state, &SpaceId::default_space()).await;
         });
     }
+    kept?;
     if let Some(minutes) = payload.captcha_timeout_minutes {
         let _ = state.db.set_setting(super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string()).await;
     }
     if payload.max_turns_per_agent.is_some() || payload.max_turns_global.is_some() {
         let (per_agent, global) = state.turns.limiter.limits();
         let per_agent = payload.max_turns_per_agent.unwrap_or(per_agent);
+        // Each runs once it is saved, so what runs is what the next start reads
+        keep_setting(&state, PER_AGENT_SETTING, &per_agent.to_string(), "the limit on replies at once per bot").await?;
+        state.turns.limiter.set_limits(per_agent, global);
         let global = payload.max_turns_global.unwrap_or(global);
-        let _ = state.db.set_setting(PER_AGENT_SETTING, &per_agent.to_string()).await;
-        let _ = state.db.set_setting(GLOBAL_SETTING, &global.to_string()).await;
+        keep_setting(&state, GLOBAL_SETTING, &global.to_string(), "the limit on replies at once in total").await?;
         state.turns.limiter.set_limits(per_agent, global);
     }
     if let Some(n) = payload.chain_token_budget {
-        let _ = state.db.set_setting(super::budget::SETTING, &n.to_string()).await;
+        keep_setting(&state, super::budget::SETTING, &n.to_string(), "the limit on hand-offs per request").await?;
     }
     if payload.daily_spend_stop_tokens.is_some() || payload.daily_spend_stop_usd.is_some() {
         let before = super::spend_stop::limits(&state).await;
-        if let Some(n) = payload.daily_spend_stop_tokens {
-            let _ = state.db.set_setting(super::spend_stop::SETTING_TOKENS, &n.to_string()).await;
+        let mut kept = Ok(());
+        for (key, value) in [
+            (super::spend_stop::SETTING_TOKENS, payload.daily_spend_stop_tokens.map(|n| n.to_string())),
+            (super::spend_stop::SETTING_USD, payload.daily_spend_stop_usd.map(|v| v.to_string())),
+        ] {
+            let Some(value) = value else { continue };
+            kept = keep_setting(&state, key, &value, "the daily spending stop").await;
+            if kept.is_err() {
+                break;
+            }
         }
-        if let Some(v) = payload.daily_spend_stop_usd {
-            let _ = state.db.set_setting(super::spend_stop::SETTING_USD, &v.to_string()).await;
-        }
+        // Compares what is stored, so a half that was saved before the other failed still counts
         if super::spend_stop::limits(&state).await != before {
             super::spend_stop::limits_changed(&state).await;
         }
+        kept?;
     }
     if let Some(m) = payload.delegation_follow_up_minutes {
         let _ = state.db.set_setting(super::delegation::FOLLOW_UP_SETTING, &m.to_string()).await;

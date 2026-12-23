@@ -20,7 +20,8 @@ const m = await loadBundled(`
   import { Facts } from './src/components/results/Facts';
   import { Cards } from './src/components/results/Cards';
   import { Findings } from './src/components/results/Findings';
-  import { Verification } from './src/components/results/Verification';
+  import * as V from './src/components/results/Verification';
+  const { Verification } = V;
   import { Files } from './src/components/results/Files';
   const noop = () => {};
   const props = (name) => ({ block: FIXTURES[name].results.blocks[0], messageId: 'm1', reply: null, ask: noop });
@@ -32,7 +33,29 @@ const m = await loadBundled(`
     verification: renderToStaticMarkup(React.createElement(Verification, props('verification'))),
     files: renderToStaticMarkup(React.createElement(Files, props('files'))),
   };
+  export const checkWords = (label, kind) => V.checkWords({ label, kind });
+  // The fixture's verification card with these [kind, label] checks in it.
+  export const verificationOf = (checks) => {
+    const p = props('verification');
+    const block = { ...p.block, checks: checks.map(([kind, label], i) => ({ id: 'k' + i, label, kind, status: 'passed', excerpt: null, checked_at: null })) };
+    return renderToStaticMarkup(React.createElement(Verification, { ...p, block }));
+  };
+  const metricsBlock = FIXTURES.metrics.results.blocks[0];
+  export const metricsWithLabel = (label) =>
+    renderToStaticMarkup(
+      React.createElement(Metrics, {
+        block: { ...metricsBlock, items: [{ ...metricsBlock.items[0], label }, ...metricsBlock.items.slice(1)] },
+        messageId: 'm1',
+        reply: null,
+        ask: noop,
+      }),
+    );
   export const verificationChecks = FIXTURES.verification.results.blocks[0].checks.map((c) => c.status);
+  // Copy data (Markdown, CSV) and Show as text for the fixture's card with these [kind, label] checks in it.
+  import { blockCsv, blockMarkdown } from './src/components/results/exporters';
+  const copyBlock = (checks) => ({ ...props('verification').block, checks: checks.map(([kind, label], i) => ({ id: 'k' + i, label, kind, status: 'passed', excerpt: null, checked_at: null })) });
+  export const verificationMarkdown = (checks) => blockMarkdown(copyBlock(checks));
+  export const verificationCsv = (checks) => blockCsv(copyBlock(checks));
 `);
 
 test('every renderer is a bare block tagged with its own type and block id, nothing more', () => {
@@ -53,6 +76,26 @@ test('metrics: two tiles per row on a phone, unit and note shown verbatim', () =
   assert.match(m.html.metrics, /EUR 18,400/);
   assert.doesNotMatch(m.html.metrics, />EUR</, 'a unit the value text already carries is not repeated');
   assert.match(m.html.metrics, /up 8% vs September/);
+});
+
+// The label is what says what the number means, and a phone has no hover tooltip: it wraps like the value and note.
+const metricLabelDiv = (html, label) => {
+  const at = html.indexOf(`>${label}</div>`);
+  assert.ok(at > 0, `label "${label}" is rendered as its own element`);
+  return html.slice(html.lastIndexOf('<div', at), at + 1);
+};
+
+test('metrics: a long label wraps instead of being cut off with an ellipsis', () => {
+  const label = 'Average order value across every shop, last 30 days, in EURO';
+  assert.equal(label.length, 60);
+  const div = metricLabelDiv(m.metricsWithLabel(label), label);
+  assert.doesNotMatch(div, /\btruncate\b/, 'the label is not truncated');
+  assert.match(div, /\[overflow-wrap:anywhere\]/, 'the label wraps, even a long unbroken word');
+});
+
+test('metrics: a short label shows the same text and keeps its title', () => {
+  const div = metricLabelDiv(m.html.metrics, 'Revenue');
+  assert.match(div, /title="Revenue"/);
 });
 
 test('facts: a definition list, label then value, blank values show an em dash', () => {
@@ -95,6 +138,81 @@ test('verification: each status chip is a plain kw-chip with the shared padding,
   for (const [, cls, word] of chips) {
     assert.doesNotMatch(cls, /\bpy-/, `the ${word} chip keeps .kw-chip's own vertical padding`);
   }
+});
+
+/** Each check's line on the card, as its spans' text: label, status, then the kind's words. */
+const checkLines = (html) => {
+  const host = document.createElement('div');
+  host.innerHTML = html;
+  return [...host.querySelectorAll('li')].map((li) => [...li.querySelectorAll('span')].map((s) => s.textContent));
+};
+
+test('verification-kind-in-words: a check says its kind in words, and its label drops the raw kind', () => {
+  const html = m.verificationOf([
+    ['file_sha256', 'file_sha256 dist/app.tar.gz'],
+    ['file_exists', 'file_exists out.txt'],
+    ['command', 'command cargo test'],
+    ['http', 'http https://docs.trailhead.shop'],
+    ['command', 'Certificate is valid'],
+  ]);
+  assert.deepEqual(checkLines(html), [
+    ['dist/app.tar.gz', 'Passed', 'File fingerprint'],
+    ['out.txt', 'Passed', 'File exists'],
+    ['cargo test', 'Passed', 'Command'],
+    ['https://docs.trailhead.shop', 'Passed', 'Web address'],
+    ['Certificate is valid', 'Passed', 'Command'],
+  ]);
+  assert.doesNotMatch(html, /file_sha256|file_exists/, 'no raw kind anywhere on the card');
+});
+
+test('verification-kind-in-words: a label that is only the kind shows the words once', () => {
+  const html = m.verificationOf([['peer_review', 'peer_review'], ['person', 'person']]);
+  assert.deepEqual(checkLines(html), [['Teammate review', 'Passed'], ['You verified', 'Passed']]);
+});
+
+test('verification-kind-in-words: a kind kwant has no words for shows its humanized form', () => {
+  const html = m.verificationOf([['disk_space', 'disk_space /srv/data'], ['disk_space', 'disk_space']]);
+  assert.deepEqual(checkLines(html), [['/srv/data', 'Passed', 'Disk space'], ['Disk space', 'Passed']]);
+});
+
+test('verification-kind-in-words: only the exact kind and a space comes off, once, from the front', () => {
+  assert.deepEqual(m.checkWords('commander.sh runs', 'command'), { label: 'commander.sh runs', kind: 'Command' });
+  assert.deepEqual(m.checkWords('Command cargo test', 'command'), { label: 'Command cargo test', kind: 'Command' });
+  assert.deepEqual(m.checkWords('http: old host redirects', 'http'), { label: 'http: old host redirects', kind: 'Web address' });
+  assert.deepEqual(m.checkWords('run command cargo test', 'command'), { label: 'run command cargo test', kind: 'Command' });
+  assert.deepEqual(m.checkWords('command command -v node', 'command'), { label: 'command -v node', kind: 'Command' });
+  assert.deepEqual(m.checkWords('file_exists out.txt', 'file_contains'), { label: 'file_exists out.txt', kind: 'File contains' });
+  assert.deepEqual(m.checkWords('Site loads', undefined), { label: 'Site loads', kind: null }, 'a check with no kind is just its label');
+});
+
+// The table rows of a Markdown copy, as [check, kind] (status is 'passed' in every case here).
+const mdChecks = (md) =>
+  md
+    .split('\n')
+    .filter((l) => l.startsWith('| ') && !l.startsWith('| check') && !l.startsWith('| ---'))
+    .map((l) => l.slice(2, -2).split(' | ').slice(0, 2));
+
+test('verification-copy-in-words: Markdown and CSV copy say the check in the same words as the card', () => {
+  const checks = [['file_exists', 'file_exists out.txt'], ['command', 'command cargo test']];
+  assert.deepEqual(mdChecks(m.verificationMarkdown(checks)), [
+    ['out.txt', 'File exists'],
+    ['cargo test', 'Command'],
+  ]);
+  const csv = m.verificationCsv(checks).split('\n');
+  assert.equal(csv[0], 'check,kind,status,excerpt,checked_at');
+  assert.equal(csv[1], 'out.txt,File exists,passed,,');
+  assert.equal(csv[2], 'cargo test,Command,passed,,');
+  assert.doesNotMatch(m.verificationMarkdown(checks) + m.verificationCsv(checks), /file_exists/, 'no raw kind in a copy');
+});
+
+test('verification-copy-in-words: a label that is only the kind reads the words once, kind empty', () => {
+  assert.deepEqual(mdChecks(m.verificationMarkdown([['peer_review', 'peer_review']])), [['Teammate review', '']]);
+  assert.equal(m.verificationCsv([['peer_review', 'peer_review']]).split('\n')[1], 'Teammate review,,passed,,');
+});
+
+test('verification-copy-in-words: a check with no kind keeps its label unchanged', () => {
+  assert.deepEqual(mdChecks(m.verificationMarkdown([[undefined, 'file_exists out.txt']])), [['file_exists out.txt', '']]);
+  assert.equal(m.verificationCsv([[undefined, 'Site loads']]).split('\n')[1], 'Site loads,,passed,,');
 });
 
 test('files: name, type and size are shown; a table and a text preview render, an image never guesses a url', () => {

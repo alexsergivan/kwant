@@ -683,7 +683,8 @@ impl JudgeModel for DriverJudgeModel {
     async fn reply(&self, prompt: String) -> Result<String, String> {
         use crate::profiles::no_tools;
         let state = &self.state;
-        let target = self.kwant.preferred_model.clone();
+        // A hosted kwant's judge runs on "kwant AI", like its bots' turns
+        let target = super::hosted_ai::turn_pin(state, &self.kwant.preferred_model).to_string();
         let own = crate::profiles::Engine::parse(&target).or_else(|| crate::profiles::Engine::from_model(&target));
         let key = super::routes::get_configured_key(&state.db, &target).await;
         let endpoint = super::routes::get_configured_endpoint(&state.db, &target).await;
