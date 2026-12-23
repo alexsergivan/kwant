@@ -271,6 +271,14 @@ test('kinds and maps: one switch saves one change and shows the server’s answe
   v.root.unmount();
 });
 
+test('maps and weather says what is shared: your start and destination, never event titles or notes', async () => {
+  const v = await mount(stubServer());
+  const text = v.q('[data-life-row="geo"]').textContent;
+  assert.ok(text.includes('Shares your start and destination with public map and weather services, never event titles or notes'), text);
+  assert.ok(!/never names|rounded/.test(text), 'the place goes out as written, and it can hold a name');
+  v.root.unmount();
+});
+
 test('a failed save keeps the old value and says so', async () => {
   const srv = stubServer();
   const v = await mount(srv);

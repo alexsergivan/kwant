@@ -314,7 +314,7 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
     ),
     alone: (
       <Group title="What kwant may do alone" name="alone" className={RIGHT}>
-        <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
+        <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Shares your start and destination with public map and weather services, never event titles or notes' : 'Off: cards show Maps links only'} id="geo">
           <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
         </Row>
         <Row icon={<Wallet size={16} />} title="Spend money" sub="kwant shows prices. You buy." id="spend">

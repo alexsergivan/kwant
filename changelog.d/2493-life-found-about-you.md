@@ -4,3 +4,6 @@
 - About you has "Add a person" and "Add an app", which open that Get to know you step again (#2493)
 - When nothing came up, Get to know you says why: still reading an app, an app it couldn't read, a sign-in that ran out (with Reconnect), or no app connected (#2493)
 - After you forget something, Undo is one key press away and waits for as long as you stay on it (#2493)
+
+### Fixed
+- Settings › Life now says what looking up maps and weather shares: your start and destination, never event titles or notes (#2493)
