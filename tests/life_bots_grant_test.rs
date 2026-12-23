@@ -35,7 +35,10 @@ const LIFE_USER: &str = "kwant-life-0a1b2c3d-spc_default";
 const BOTS_USER: &str = "kwant-spc_default";
 const GMAIL: &str = "lsrc_test_gmail";
 const LIFE_ACCOUNT: &str = "ca_life_gmail";
+/// The bots' account the person made themselves.
 const BOTS_ACCOUNT: &str = "ca_bots_gmail";
+/// The account Composio opens for a sign-in link of Life's (`tests/life_fake`).
+const OPEN_ACCOUNT: &str = "ca_new";
 
 struct Kwant {
     app: Router,
@@ -93,9 +96,14 @@ async fn add_bots_composio(k: &Kwant) {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
-/// The bots' user signs in to Gmail on the bots' project.
+/// The person connects Gmail for their bots themselves, on the bots' project.
 fn bots_signed_in(k: &Kwant) {
     k.fake.lock().unwrap().connected.insert((BOTS_USER.into(), "gmail".into()));
+}
+
+/// The person finishes the sign-in Life's link opened: that link's own account works now.
+fn link_finished(k: &Kwant) {
+    k.fake.lock().unwrap().more.push((BOTS_USER.into(), "gmail".into(), OPEN_ACCOUNT.into()));
 }
 
 async fn grant(k: &Kwant, body: Value) -> (StatusCode, Value) {
@@ -147,10 +155,10 @@ async fn life_made_grant(k: &Kwant) {
     let (s, v) = grant(k, json!({"on": true})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v["url"].as_str().is_some_and(|u| u.starts_with("https://")), "{v}");
-    bots_signed_in(k);
+    link_finished(k);
     let (s, v) = grant(k, json!({"on": true, "done": true})).await;
     assert_eq!((s, v["on"].as_bool()), (StatusCode::OK, Some(true)), "{v}");
-    assert_eq!(grants(k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)]);
+    assert_eq!(grants(k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)]);
 }
 
 async fn gmail_tile(k: &Kwant) -> Value {
@@ -209,10 +217,10 @@ async fn grant_never_uses_life_key() {
     life_untouched(&seen);
 
     // Signed in: done records the bots' account, still with the bots' key only
-    bots_signed_in(&k);
+    link_finished(&k);
     let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
     assert_eq!((s, v["on"].as_bool(), v["created_by_life"].as_bool()), (StatusCode::OK, Some(true), Some(true)), "{v}");
-    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)]);
+    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)]);
     let seen = hits(&k.fake);
     life_untouched(&seen);
     assert_eq!(gmail_tile(&k).await["bots"], json!({"offered": true, "on": true}));
@@ -231,7 +239,7 @@ async fn grant_off_removes_only_life_created_bots_account() {
     let (s, v) = grant(&k, json!({"on": false})).await;
     assert_eq!((s, v["on"].as_bool()), (StatusCode::OK, Some(false)), "{v}");
     let seen = hits(&k.fake);
-    assert_eq!(deletes(&seen), vec![format!("/api/v3.1/connected_accounts/{BOTS_ACCOUNT}")]);
+    assert_eq!(deletes(&seen), vec![format!("/api/v3.1/connected_accounts/{OPEN_ACCOUNT}")]);
     assert!(seen.iter().filter(|s| s.method == "DELETE").all(|s| s.key == BOTS_KEY));
     life_untouched(&seen);
     assert!(grants(&k).await.is_empty());
@@ -266,9 +274,9 @@ async fn grant_off_removes_only_life_created_bots_account() {
     let seen = hits(&k.fake);
     let mut gone = deletes(&seen);
     gone.sort();
-    assert_eq!(gone, vec![format!("/api/v3.1/connected_accounts/{BOTS_ACCOUNT}"), format!("/api/v3.1/connected_accounts/{LIFE_ACCOUNT}")]);
+    assert_eq!(gone, vec![format!("/api/v3.1/connected_accounts/{LIFE_ACCOUNT}"), format!("/api/v3.1/connected_accounts/{OPEN_ACCOUNT}")]);
     for s in seen.iter().filter(|s| s.method == "DELETE") {
-        let want = if s.path.ends_with(BOTS_ACCOUNT) { BOTS_KEY } else { LIFE_KEY };
+        let want = if s.path.ends_with(OPEN_ACCOUNT) { BOTS_KEY } else { LIFE_KEY };
         assert_eq!(s.key, want, "each account goes with its own project's key: {s:?}");
     }
     assert!(grants(&k).await.is_empty());
@@ -284,9 +292,9 @@ async fn grant_off_checks_account_owner_before_delete() {
         life_made_grant(&k).await;
         {
             let mut f = k.fake.lock().unwrap();
-            f.connected.remove(&(BOTS_USER.to_string(), "gmail".to_string()));
+            f.more.clear();
             if let Some((user, tk)) = owner {
-                f.owners.insert(BOTS_ACCOUNT.into(), (user.into(), tk.into()));
+                f.owners.insert(OPEN_ACCOUNT.into(), (user.into(), tk.into()));
             }
         }
         clear(&k.fake);
@@ -295,7 +303,7 @@ async fn grant_off_checks_account_owner_before_delete() {
         assert!(v["message"].as_str().unwrap().contains("couldn't match"), "{owner:?}: {v}");
         let seen = hits(&k.fake);
         assert!(
-            seen.iter().any(|s| s.method == "GET" && s.path == format!("/api/v3.1/connected_accounts/{BOTS_ACCOUNT}") && s.key == BOTS_KEY),
+            seen.iter().any(|s| s.method == "GET" && s.path == format!("/api/v3.1/connected_accounts/{OPEN_ACCOUNT}") && s.key == BOTS_KEY),
             "{owner:?}: kwant checked the account first: {seen:?}"
         );
         assert!(deletes(&seen).is_empty(), "{owner:?}: nothing on Composio is touched: {seen:?}");
@@ -312,8 +320,8 @@ async fn grant_off_checks_account_owner_before_delete() {
     let (s, v) = grant(&k, json!({"on": false})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let seen = hits(&k.fake);
-    let order: Vec<(&str, &str)> = seen.iter().filter(|s| s.path.ends_with(BOTS_ACCOUNT)).map(|s| (s.method.as_str(), s.path.as_str())).collect();
-    let path = format!("/api/v3.1/connected_accounts/{BOTS_ACCOUNT}");
+    let order: Vec<(&str, &str)> = seen.iter().filter(|s| s.path.ends_with(OPEN_ACCOUNT)).map(|s| (s.method.as_str(), s.path.as_str())).collect();
+    let path = format!("/api/v3.1/connected_accounts/{OPEN_ACCOUNT}");
     assert_eq!(order, vec![("GET", path.as_str()), ("DELETE", path.as_str())], "checked, then removed");
 }
 
@@ -394,10 +402,10 @@ async fn early_done_keeps_life_link_pending() {
         assert!(grants(&k).await.is_empty());
     }
 
-    bots_signed_in(&k);
+    link_finished(&k);
     let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
     assert_eq!((s, v["on"].as_bool(), v["created_by_life"].as_bool()), (StatusCode::OK, Some(true), Some(true)), "{v}");
-    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)]);
+    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)]);
 
     // Off takes back the account Life made: checked by id, then removed, with the bots' key
     clear(&k.fake);
@@ -405,7 +413,7 @@ async fn early_done_keeps_life_link_pending() {
     assert_eq!((s, v["on"].as_bool()), (StatusCode::OK, Some(false)), "{v}");
     assert!(v["message"].is_null(), "{v}");
     let seen = hits(&k.fake);
-    let path = format!("/api/v3.1/connected_accounts/{BOTS_ACCOUNT}");
+    let path = format!("/api/v3.1/connected_accounts/{OPEN_ACCOUNT}");
     let order: Vec<(&str, &str)> = seen.iter().filter(|s| s.path == path).map(|s| (s.method.as_str(), s.path.as_str())).collect();
     assert_eq!(order, vec![("GET", path.as_str()), ("DELETE", path.as_str())], "checked, then removed: {seen:?}");
     assert!(seen.iter().filter(|s| s.path == path).all(|s| s.key == BOTS_KEY), "{seen:?}");
@@ -476,13 +484,13 @@ async fn grant_error_paths() {
     k.fake.lock().unwrap().fail_delete = true;
     let got = grant(&k, json!({"on": false})).await;
     failed(&got, StatusCode::BAD_GATEWAY, "try_again", true);
-    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)], "the row stays");
+    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)], "the row stays");
     assert_eq!(gmail_tile(&k).await["bots"], json!({"offered": true, "on": true}));
     k.fake.lock().unwrap().fail_delete = false;
     clear(&k.fake);
     let (s, v) = grant(&k, json!({"on": false})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(deletes(&hits(&k.fake)), vec![format!("/api/v3.1/connected_accounts/{BOTS_ACCOUNT}")]);
+    assert_eq!(deletes(&hits(&k.fake)), vec![format!("/api/v3.1/connected_accounts/{OPEN_ACCOUNT}")]);
     assert!(grants(&k).await.is_empty());
 }
 
@@ -537,7 +545,7 @@ async fn grant_answer_says_on_waiting_or_off() {
     assert!(grants(&k).await.is_empty());
 
     // Signed in: on, and only now saved
-    bots_signed_in(&k);
+    link_finished(&k);
     let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
     assert_eq!((s, &v), (StatusCode::OK, &json!({"state": "on", "on": true, "url": null, "created_by_life": true, "message": null})));
     assert_eq!(gmail_tile(&k).await["bots"], json!({"offered": true, "on": true}));
@@ -564,9 +572,6 @@ async fn grant_done_with_no_link_waiting_fails_with_its_reason() {
 }
 
 // ---- "Forget my Life data" and what Life made for the bots (§8.3) ----
-
-/// The account Composio opens for a sign-in link (`tests/life_fake`).
-const OPEN_ACCOUNT: &str = "ca_new";
 
 async fn forget_all(k: &Kwant) -> Value {
     let (s, v) = call(&k.app, "DELETE", "/api/spaces/spc_default/life/data", None).await;
@@ -607,7 +612,7 @@ async fn forget_removes_the_bots_account_life_made() {
     life_made_grant(&k).await;
     clear(&k.fake);
     let v = forget_all(&k).await;
-    assert_eq!(removed(&k), [gone(BOTS_ACCOUNT, BOTS_KEY), gone(LIFE_ACCOUNT, LIFE_KEY)], "each with its own project's key");
+    assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY), gone(OPEN_ACCOUNT, BOTS_KEY)], "each with its own project's key");
     assert_eq!(v["forgot"]["composio_left"], json!([]), "{v}");
 }
 
@@ -645,10 +650,10 @@ async fn on_again_after_the_sign_in_is_still_lifes() {
     gmail_source(&k).await;
     add_bots_composio(&k).await;
     open_sign_in(&k, (BOTS_USER, "gmail")).await;
-    bots_signed_in(&k);
+    link_finished(&k);
     let (s, v) = grant(&k, json!({"on": true})).await;
     assert_eq!((s, v["on"].as_bool(), v["created_by_life"].as_bool()), (StatusCode::OK, Some(true), Some(true)), "{v}");
-    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)]);
+    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)]);
 }
 
 #[tokio::test]
@@ -657,14 +662,14 @@ async fn composio_failing_during_done_keeps_it_lifes() {
     gmail_source(&k).await;
     add_bots_composio(&k).await;
     open_sign_in(&k, (BOTS_USER, "gmail")).await;
-    bots_signed_in(&k);
+    link_finished(&k);
     // The first look finds the account; the second, for its id, fails
     k.fake.lock().unwrap().fail_list_after = Some(1);
     failed(&grant(&k, json!({"on": true, "done": true})).await, StatusCode::BAD_GATEWAY, "try_again", false);
     assert!(grants(&k).await.is_empty());
     let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
     assert_eq!((s, v["on"].as_bool(), v["created_by_life"].as_bool()), (StatusCode::OK, Some(true), Some(true)), "{v}");
-    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(BOTS_ACCOUNT.into()), 1)]);
+    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)]);
 }
 
 #[tokio::test]
@@ -710,4 +715,144 @@ async fn off_that_cannot_cancel_the_sign_in_can_be_tried_again() {
     let (s, v) = grant(&k, json!({"on": false})).await;
     assert_eq!((s, v["state"].as_str()), (StatusCode::OK, Some("off")), "{v}");
     assert_eq!(removed(&k), [gone(OPEN_ACCOUNT, BOTS_KEY)]);
+}
+
+// ---- Only the account Life's own link opened is Life's ----
+
+/// Life's link is open, the person connects Gmail for their bots themselves instead, and the tick
+/// is sent again (`done` or not): what is saved is theirs.
+async fn own_account_while_the_link_is_open(k: &Kwant, done: bool) {
+    gmail_source(k).await;
+    add_bots_composio(k).await;
+    open_sign_in(k, (BOTS_USER, "gmail")).await;
+    bots_signed_in(k);
+    let (s, v) = grant(k, json!({"on": true, "done": done})).await;
+    assert_eq!((s, v["on"].as_bool(), v["created_by_life"].as_bool()), (StatusCode::OK, Some(true), Some(false)), "done {done}: {v}");
+    assert_eq!(grants(k).await, vec![(GMAIL.into(), "gmail".into(), None, 0)], "done {done}");
+    clear(&k.fake);
+}
+
+#[tokio::test]
+async fn off_leaves_the_account_the_person_made_while_the_link_was_open() {
+    for done in [false, true] {
+        let k = kwant(false).await;
+        own_account_while_the_link_is_open(&k, done).await;
+        let (s, v) = grant(&k, json!({"on": false})).await;
+        assert_eq!((s, v["state"].as_str()), (StatusCode::OK, Some("off")), "done {done}: {v}");
+        assert!(v["message"].as_str().unwrap().contains("still have Gmail"), "done {done}: {v}");
+        assert_eq!(removed(&k), [gone(OPEN_ACCOUNT, BOTS_KEY)], "done {done}: only the sign-in Life opened is cancelled");
+        assert!(grants(&k).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn forget_leaves_the_account_the_person_made_while_the_link_was_open() {
+    for done in [false, true] {
+        let k = kwant(false).await;
+        own_account_while_the_link_is_open(&k, done).await;
+        let v = forget_all(&k).await;
+        assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY), gone(OPEN_ACCOUNT, BOTS_KEY)], "done {done}: the person's own stays");
+        assert_eq!(v["forgot"]["composio_left"], json!([]), "done {done}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn of_two_working_accounts_only_the_links_own_is_lifes() {
+    // Composio lists the person's own account first
+    for forget in [false, true] {
+        let k = kwant(false).await;
+        gmail_source(&k).await;
+        add_bots_composio(&k).await;
+        open_sign_in(&k, (BOTS_USER, "gmail")).await;
+        bots_signed_in(&k);
+        link_finished(&k);
+        let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
+        assert_eq!((s, v["created_by_life"].as_bool()), (StatusCode::OK, Some(true)), "{v}");
+        assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), Some(OPEN_ACCOUNT.into()), 1)]);
+        clear(&k.fake);
+        if forget {
+            let v = forget_all(&k).await;
+            assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY), gone(OPEN_ACCOUNT, BOTS_KEY)]);
+            assert_eq!(v["forgot"]["composio_left"], json!([]), "{v}");
+        } else {
+            let (s, v) = grant(&k, json!({"on": false})).await;
+            assert_eq!((s, v["state"].as_str()), (StatusCode::OK, Some("off")), "{v}");
+            assert_eq!(removed(&k), [gone(OPEN_ACCOUNT, BOTS_KEY)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_link_without_an_account_never_removes_one() {
+    // Nothing says which account the link made, so none is removed and the person is told
+    let k = kwant(false).await;
+    gmail_source(&k).await;
+    add_bots_composio(&k).await;
+    k.fake.lock().unwrap().link_without_account = true;
+    let (s, v) = grant(&k, json!({"on": true})).await;
+    assert_eq!((s, v["state"].as_str()), (StatusCode::OK, Some("waiting")), "{v}");
+    bots_signed_in(&k);
+    let (s, v) = grant(&k, json!({"on": true, "done": true})).await;
+    assert_eq!((s, v["on"].as_bool()), (StatusCode::OK, Some(true)), "{v}");
+    assert_eq!(grants(&k).await, vec![(GMAIL.into(), "gmail".into(), None, 1)]);
+    clear(&k.fake);
+    let v = forget_all(&k).await;
+    assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY)]);
+    assert_eq!(v["forgot"]["composio_left"], json!(["gmail"]), "{v}");
+}
+
+// ---- The bots' Composio connection is gone: kwant can't look, so it says so ----
+
+/// The person removes the bots' Composio connector in Plugins & MCPs.
+async fn remove_bots_composio(k: &Kwant) {
+    let servers = k.state.db.list_mcp_servers(&SpaceId::default_space()).await.unwrap();
+    assert_eq!(servers.len(), 1, "the test needs the bots' connector and nothing else");
+    let (s, v) = call(&k.app, "DELETE", &format!("/api/mcp/servers/{}", servers[0].id), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    clear(&k.fake);
+}
+
+#[tokio::test]
+async fn forget_names_the_app_when_the_bots_composio_is_gone() {
+    // Signed in, or the sign-in Life opened is still open
+    for finished in [true, false] {
+        let k = kwant(false).await;
+        gmail_source(&k).await;
+        add_bots_composio(&k).await;
+        if finished {
+            life_made_grant(&k).await;
+        } else {
+            open_sign_in(&k, (BOTS_USER, "gmail")).await;
+        }
+        remove_bots_composio(&k).await;
+        let v = forget_all(&k).await;
+        assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY)], "finished {finished}");
+        assert_eq!(v["forgot"]["composio_left"], json!(["gmail"]), "finished {finished}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn removing_a_source_names_the_app_when_the_bots_composio_is_gone() {
+    let k = kwant(false).await;
+    gmail_source(&k).await;
+    add_bots_composio(&k).await;
+    life_made_grant(&k).await;
+    remove_bots_composio(&k).await;
+    let (s, v) = call(&k.app, "DELETE", &format!("/api/life/sources/{GMAIL}"), None).await;
+    assert_eq!((s, &v["composio_left"]), (StatusCode::OK, &json!(["gmail"])), "{v}");
+    assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY)]);
+}
+
+#[tokio::test]
+async fn forget_names_nothing_when_the_bots_account_is_already_gone() {
+    // Composio, asked with the bots' key, doesn't know the account any more: really gone
+    let k = kwant(false).await;
+    gmail_source(&k).await;
+    add_bots_composio(&k).await;
+    life_made_grant(&k).await;
+    k.fake.lock().unwrap().more.clear();
+    clear(&k.fake);
+    let v = forget_all(&k).await;
+    assert_eq!(removed(&k), [gone(LIFE_ACCOUNT, LIFE_KEY)]);
+    assert_eq!(v["forgot"]["composio_left"], json!([]), "{v}");
 }

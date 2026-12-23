@@ -6,9 +6,10 @@
 //! - On: no bots' Composio → [`GrantError::BotsNeedComposio`]. The bots' user already has the app
 //!   → recorded as theirs (`created_by_life = 0`), nothing else. Else the bots' sign-in link; the
 //!   person signs in and confirms (`done`) → the bots' account is recorded as Life's
-//!   (`created_by_life = 1`), but only after a link Life handed out, so an account the bots had
-//!   is never taken for one Life made. That the link was handed out is forgotten only once the
-//!   row is saved, and any `on` in between counts, with `done` or without.
+//!   (`created_by_life = 1`), but only when it is the account a link Life handed out opened: one
+//!   the person made meanwhile, or the bots had, is theirs. That the link was handed out is
+//!   forgotten only once its account is saved, and any `on` in between counts, with `done` or
+//!   without.
 //! - Off: an account Life made is removed only after Composio says it is still the bots' user's,
 //!   for this app; any mismatch (or no such account) forgets the row and touches nothing on
 //!   Composio. An account the bots had before is never removed. An account Life made whose id it
@@ -130,16 +131,11 @@ fn clear_pending(state: &AppState, space: &SpaceId, source: &str) {
     pending().lock().unwrap_or_else(|e| e.into_inner()).remove(&pending_key(state, space, source));
 }
 
-/// Whether a link Life handed out can still be confirmed (it stays pending).
-fn is_pending(state: &AppState, space: &SpaceId, source: &str) -> bool {
+/// The bots' accounts of the links Life handed out that can still be confirmed (they stay
+/// pending), or `None` when no link is open. Empty when Composio named no account for them.
+fn pending_accounts(state: &AppState, space: &SpaceId, source: &str) -> Option<Vec<String>> {
     let p = pending().lock().unwrap_or_else(|e| e.into_inner());
-    p.get(&pending_key(state, space, source)).is_some_and(|open| open.at.elapsed() < PENDING_FOR)
-}
-
-/// The bots' accounts of the sign-ins Life opened that are still pending.
-fn pending_accounts(state: &AppState, space: &SpaceId, source: &str) -> Vec<String> {
-    let p = pending().lock().unwrap_or_else(|e| e.into_inner());
-    p.get(&pending_key(state, space, source)).filter(|open| open.at.elapsed() < PENDING_FOR).map(|open| open.accounts.clone()).unwrap_or_default()
+    p.get(&pending_key(state, space, source)).filter(|open| open.at.elapsed() < PENDING_FOR).map(|open| open.accounts.clone())
 }
 
 /// The grant is offered for this kwant and source kind.
@@ -186,25 +182,36 @@ pub async fn turn_on(state: &AppState, space: &SpaceId, source: &str, done: bool
     }
     let have = bots_have(state, &bots, toolkit).await?;
     if have {
-        // After Life's link: the account is the one Life made, whether or not this is a `done`.
-        // Else the bots had it already. Only looked at here: if Composio or the save fails below,
-        // the next try must still know Life made it
-        let made_by_life = is_pending(state, space, source);
-        let account = match (&bots.user, made_by_life) {
-            (Some(user), true) => state.composio_api.active_account_id(&bots.key, user, toolkit).await?,
-            _ => None,
+        // Only looked at here: if Composio or the save fails below, the next try must still know
+        // Life made it
+        let (made_by_life, account) = match (pending_accounts(state, space, source), &bots.user) {
+            // No link of Life's: the bots had it already
+            (None, _) => (false, None),
+            // Life's only if it is an account Life's link opened, whether or not this is a `done`.
+            // Any other one the person made themselves while the link was open
+            (Some(opened), Some(user)) if !opened.is_empty() => {
+                let working = state.composio_api.active_account_ids(&bots.key, user, toolkit).await?;
+                let lifes = opened.into_iter().find(|id| working.contains(id));
+                (lifes.is_some(), lifes)
+            }
+            // Composio named no account for the link (Composio Connect): Life's as far as kwant
+            // can tell, and with no id it is never removed, only named
+            (Some(_), _) => (true, None),
         };
         if !state.db.life_grant_set(space.as_str(), source, toolkit, account.as_deref(), made_by_life, Utc::now()).await? {
             return Err(GrantError::NotFound);
         }
-        clear_pending(state, space, source);
+        if made_by_life {
+            // Else Life's link may still be open: turning this off or Forget cancels it
+            clear_pending(state, space, source);
+        }
         // What is saved: a second answer at the same time may have recorded it as Life's
         let saved = state.db.life_grant(space.as_str(), source).await?.map_or(made_by_life, |g| g.created_by_life);
         return Ok(Turned { on: true, created_by_life: Some(saved), ..Turned::default() });
     }
     if done {
         // The link that is open still works, so no second one is made
-        return if is_pending(state, space, source) { Ok(Turned::waiting(toolkit, None)) } else { Err(GrantError::NotSignedIn) };
+        return if pending_accounts(state, space, source).is_some() { Ok(Turned::waiting(toolkit, None)) } else { Err(GrantError::NotSignedIn) };
     }
     let link = if bots.connect {
         SignInLink { url: state.composio_api.connect_add_link(&bots.key, toolkit).await?, account_id: None }
@@ -224,6 +231,9 @@ enum TakenBack {
     Removed,
     /// Not the account Life made (or gone): nothing on Composio was touched.
     Unmatched,
+    /// The bots' Composio it was made on isn't connected any more, so kwant can't look: it may
+    /// still be there.
+    CouldNotLook,
 }
 
 /// Removes the bots' account Life made, after Composio says it is still the bots' user's, for
@@ -231,11 +241,13 @@ enum TakenBack {
 async fn take_back(state: &AppState, space: &SpaceId, toolkit: &str, account: Option<&str>) -> Result<TakenBack, GrantError> {
     let bots = match bots(state, space).await {
         Ok(b) => b,
-        // The bots' Composio is gone: there is nothing kwant may remove with
-        Err(GrantError::BotsNeedComposio) => return Ok(TakenBack::Unmatched),
+        // The bots' Composio is gone: there is nothing kwant may look or remove with
+        Err(GrantError::BotsNeedComposio) => return Ok(TakenBack::CouldNotLook),
         Err(e) => return Err(e),
     };
-    let (Some(account), Some(user)) = (account, bots.user.as_deref()) else { return Ok(TakenBack::Unmatched) };
+    let Some(account) = account else { return Ok(TakenBack::Unmatched) };
+    // Changed to one that names no user (Composio Connect): not the one it was made on
+    let Some(user) = bots.user.as_deref() else { return Ok(TakenBack::CouldNotLook) };
     match state.composio_api.connected_account(&bots.key, account).await? {
         Some((owner, app)) if owner == user && app == toolkit => {
             state.composio_api.delete_connected_account_id(&bots.key, account).await?;
@@ -246,18 +258,21 @@ async fn take_back(state: &AppState, space: &SpaceId, toolkit: &str, account: Op
 }
 
 /// Cancels the sign-ins Life opened for the bots that aren't recorded yet: the accounts Composio
-/// opened for them go, checked like any other ([`take_back`]). On a failure they stay pending, so
-/// it can be tried again. Composio Connect gives no account to cancel by, so there the link stays.
-async fn cancel_pending(state: &AppState, space: &SpaceId, source: &str, toolkit: &str) -> Result<(), GrantError> {
-    let accounts = pending_accounts(state, space, source);
+/// opened for them go, checked like any other ([`take_back`]). Whether kwant could look at each;
+/// if not, or on a failure, they stay pending, so it can be tried again. Composio Connect gives no
+/// account to cancel by, so there the link stays.
+async fn cancel_pending(state: &AppState, space: &SpaceId, source: &str, toolkit: &str) -> Result<bool, GrantError> {
+    let accounts = pending_accounts(state, space, source).unwrap_or_default();
     if accounts.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     for account in &accounts {
-        take_back(state, space, toolkit, Some(account.as_str())).await?;
+        if let TakenBack::CouldNotLook = take_back(state, space, toolkit, Some(account.as_str())).await? {
+            return Ok(false);
+        }
     }
     clear_pending(state, space, source);
-    Ok(())
+    Ok(true)
 }
 
 /// Turns the grant off. A Composio or key failure keeps the row, so the person can try again.
@@ -269,6 +284,9 @@ pub async fn turn_off(state: &AppState, space: &SpaceId, source: &str) -> Result
         return Ok(Turned::default());
     };
     if !grant.created_by_life {
+        // The bots use another account than the one Life's link opened: that sign-in goes, theirs
+        // stays
+        cancel_pending(state, space, source, toolkit).await?;
         state.db.life_grant_delete(space.as_str(), source).await?;
         let message = format!("Your bots still have {} from before; remove it in Plugins & MCPs.", app_name(toolkit));
         return Ok(Turned { message: Some(message), ..Turned::default() });
@@ -281,7 +299,7 @@ pub async fn turn_off(state: &AppState, space: &SpaceId, source: &str) -> Result
     }
     let taken = take_back(state, space, &grant.toolkit, grant.bots_account_id.as_deref()).await?;
     state.db.life_grant_delete(space.as_str(), source).await?;
-    Ok(Turned { message: matches!(taken, TakenBack::Unmatched).then(|| UNMATCHED.to_string()), ..Turned::default() })
+    Ok(Turned { message: (!matches!(taken, TakenBack::Removed)).then(|| UNMATCHED.to_string()), ..Turned::default() })
 }
 
 /// Off for an account Life made without learning its id: it stays on the bots' Composio.
@@ -297,15 +315,19 @@ pub async fn source_removed(state: &AppState, space: &SpaceId, source: &str) -> 
         // Life made it but has no id to remove it by: it is left on the bots' Composio
         Ok(Some(g)) if g.created_by_life && g.bots_account_id.is_none() => return false,
         Ok(Some(g)) if g.created_by_life => g,
-        Ok(Some(_)) => return true,
-        Ok(None) => return pending_removed(state, space, source).await,
+        // The bots' own account stays; a sign-in Life opened may still be there beside it
+        Ok(_) => return pending_removed(state, space, source).await,
         Err(e) => {
             tracing::warn!("life grant: {e}");
             return false;
         }
     };
     match take_back(state, space, &grant.toolkit, grant.bots_account_id.as_deref()).await {
-        Ok(_) => true,
+        Ok(TakenBack::Removed | TakenBack::Unmatched) => true,
+        Ok(TakenBack::CouldNotLook) => {
+            tracing::warn!("life grant: the bots' {} account stays, their Composio isn't connected any more", grant.toolkit);
+            false
+        }
         Err(e) => {
             tracing::warn!("life grant: couldn't take back the bots' {} account ({})", grant.toolkit, grant_error_word(&e));
             false
@@ -313,7 +335,8 @@ pub async fn source_removed(state: &AppState, space: &SpaceId, source: &str) -> 
     }
 }
 
-/// [`source_removed`] for a source with no grant saved. Whether no sign-in is left open.
+/// [`source_removed`] for a source with no account of Life's saved. Whether no sign-in is left
+/// open.
 async fn pending_removed(state: &AppState, space: &SpaceId, source: &str) -> bool {
     let cancelled = match source_toolkit(state, space, source).await {
         Ok(toolkit) => cancel_pending(state, space, source, toolkit).await,
@@ -321,10 +344,13 @@ async fn pending_removed(state: &AppState, space: &SpaceId, source: &str) -> boo
         Err(GrantError::NotOffered | GrantError::NotFound | GrantError::NotComposio) => return true,
         Err(e) => Err(e),
     };
-    if let Err(e) = &cancelled {
-        tracing::warn!("life grant: couldn't cancel the bots' open sign-in ({})", grant_error_word(e));
+    match cancelled {
+        Ok(looked) => looked,
+        Err(e) => {
+            tracing::warn!("life grant: couldn't cancel the bots' open sign-in ({})", grant_error_word(&e));
+            false
+        }
     }
-    cancelled.is_ok()
 }
 
 fn grant_error_word(e: &GrantError) -> &'static str {

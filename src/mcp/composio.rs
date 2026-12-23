@@ -990,6 +990,12 @@ impl ComposioApi {
     /// The id of `user_id`'s first working (ACTIVE) connected account for the app `slug`, or
     /// `None` when it has none. kwant Life keeps it in the source's `config` (not a secret).
     pub async fn active_account_id(&self, api_key: &str, user_id: &str, slug: &str) -> Result<Option<String>, ComposioError> {
+        Ok(self.active_account_ids(api_key, user_id, slug).await?.into_iter().next())
+    }
+
+    /// The ids of `user_id`'s working (ACTIVE) connected accounts for the app `slug`, in Composio's
+    /// order (its first page).
+    pub async fn active_account_ids(&self, api_key: &str, user_id: &str, slug: &str) -> Result<Vec<String>, ComposioError> {
         let mut url = self.url(&["api", "v3.1", "connected_accounts"])?;
         url.query_pairs_mut()
             .append_pair("user_ids", user_id)
@@ -997,17 +1003,17 @@ impl ComposioApi {
             .append_pair("statuses", "ACTIVE")
             .append_pair("limit", &PAGE.to_string());
         let body = self.send(self.client().get(url), api_key).await?;
-        Ok(body["items"].as_array().and_then(|items| {
-            items
-                .iter()
-                .filter(|a| {
-                    a["status"] == "ACTIVE"
-                        && a["toolkit"]["slug"] == slug
-                        && a["is_disabled"] != json!(true)
-                        && a["user_id"].as_str().is_none_or(|u| u == user_id)
-                })
-                .find_map(|a| a["id"].as_str().filter(|id| valid_session_id(id)).map(str::to_string))
-        }))
+        let items = body["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+        Ok(items
+            .iter()
+            .filter(|a| {
+                a["status"] == "ACTIVE"
+                    && a["toolkit"]["slug"] == slug
+                    && a["is_disabled"] != json!(true)
+                    && a["user_id"].as_str().is_none_or(|u| u == user_id)
+            })
+            .filter_map(|a| a["id"].as_str().filter(|id| valid_session_id(id)).map(str::to_string))
+            .collect())
     }
 
     /// Whether `user_id` has a working (ACTIVE) connection to the app `slug` on Composio.
