@@ -104,6 +104,24 @@ impl Database {
         }))
     }
 
+    /// The mail thread of the newest signal that made `moment_id`, with that signal's source
+    /// (G1n: the reschedule reply's `to: thread`).
+    pub async fn life_mail_thread_of_moment(&self, space: &str, moment_id: &str) -> Result<Option<(LifeMailThread, Option<String>)>, DbError> {
+        type Row = (String, String, Option<String>, String, Option<String>);
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT t.signal_id, t.thread_id, t.message_id, t.reply_addrs, s.source_id FROM life_mail_threads t \
+             JOIN life_signals s ON s.id = t.signal_id AND s.space_id = t.space_id \
+             WHERE t.space_id = ? AND s.moment_id = ? ORDER BY s.observed_at DESC, s.created_at DESC, s.rowid DESC LIMIT 1",
+        )
+        .bind(space)
+        .bind(moment_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(signal_id, thread_id, message_id, addrs, source_id)| {
+            (LifeMailThread { signal_id, thread_id, message_id, reply_addrs: serde_json::from_str(&addrs).unwrap_or_default() }, source_id)
+        }))
+    }
+
     /// Whether `addr` is known to the space's mail threads: some message had it as its `From`,
     /// or as a `Reply-To` on the From's own domain. A cross-domain `Reply-To` never makes it
     /// known, so a card to it shows "new to you" (§5.7.4). (G1m adds `life_people.email`.)

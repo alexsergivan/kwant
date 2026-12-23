@@ -163,7 +163,7 @@ pub enum UndoSend {
 pub enum Again {
     /// A new draft (or the step's live row, which a new tap needs either way).
     Draft { id: String, state: String },
-    /// The Moment is done, gone or never: 409 `state`.
+    /// The Moment is done, gone or never, or the card doesn't offer this send: 409 `state`.
     State,
     /// The step's newest row went out: 409 `already_sent`.
     AlreadySent,
@@ -182,6 +182,13 @@ pub const LINE_GONE: &str = "Not sent: this card ended.";
 pub const LINE_NEVER: &str = "Not sent: you said never for this kind.";
 pub const LINE_DONE: &str = "Not sent: you said you did it yourself.";
 const LINE_UNDONE: &str = "Not sent: you undid it.";
+/// The card was prepared again and its send step went away, or has nothing to send now (G1n).
+pub const LINE_NOTHING: &str = "Not sent: there is nothing to send any more.";
+
+/// A `life_steps` row `t` that still offers its send: not left out, and its last prepare didn't
+/// say `nothing_to_send` ([`Database::life_send_nothing`]).
+const STEP_OFFERS_SEND: &str = "t.state <> 'left_out' \
+     AND COALESCE(CASE WHEN json_valid(t.result) THEN json_extract(t.result, '$.nothing_to_send') END, 0) = 0";
 
 async fn get_in(conn: &mut SqliteConnection, space: &str, id: &str) -> Result<Option<LifeSendRow>, sqlx::Error> {
     sqlx::query_as::<_, LifeSendRow>(&format!("SELECT {COLS} FROM life_sends WHERE id = ? AND space_id = ?"))
@@ -336,6 +343,30 @@ pub(crate) async fn cancel_live_in(conn: &mut SqliteConnection, space: &str, mom
     Ok(())
 }
 
+/// Ends the step's `draft` row with `line` (0 rows is fine). A `held` or `sending` row is the
+/// person's own Send tap, and is never touched here.
+pub(crate) async fn end_draft_in(
+    conn: &mut SqliteConnection,
+    space: &str,
+    moment_id: &str,
+    step_key: &str,
+    line: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE life_sends SET state = 'cancelled', result = ?, updated_at = ? \
+         WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'draft'",
+    )
+    .bind(line)
+    .bind(now)
+    .bind(space)
+    .bind(moment_id)
+    .bind(step_key)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// [`DbError::Conflict`]'s text when Forget waits for a send (409 `sending`).
 pub const SENDING: &str = "sending";
 
@@ -370,13 +401,29 @@ impl Database {
         Ok(newest_in(&mut conn, space.as_str(), moment_id, step_key).await?)
     }
 
-    /// The Moment's send steps that haven't gone out: steps whose newest row isn't `sent`.
+    /// The card was prepared again and this send step wrote no draft: its older draft ends, so
+    /// nothing the card no longer shows can be approved. Returns whether the step has any
+    /// `life_sends` row; its result then says `nothing_to_send`, which the plain accept and
+    /// "Try again" read.
+    pub async fn life_send_nothing(&self, space: &SpaceId, moment_id: &str, step_key: &str, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let mut tx = self.begin_write().await?;
+        end_draft_in(&mut tx, space.as_str(), moment_id, step_key, LINE_NOTHING, now).await?;
+        let any = newest_in(&mut tx, space.as_str(), moment_id, step_key).await?.is_some();
+        tx.commit().await?;
+        Ok(any)
+    }
+
+    /// The Moment's send steps that haven't gone out: steps whose newest row isn't `sent`. Only
+    /// steps the card still offers to send: one that was dropped, left out or has nothing to
+    /// send now has no Send to tap, so the plain accept never waits for it.
     pub async fn life_send_unsent_steps(&self, space: &SpaceId, moment_id: &str) -> Result<Vec<String>, DbError> {
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(&format!(
             "SELECT s.step_key FROM life_sends s WHERE s.space_id = ?1 AND s.moment_id = ?2 AND s.state <> 'sent' \
              AND s.rowid = (SELECT n.rowid FROM life_sends n WHERE n.space_id = ?1 AND n.moment_id = ?2 AND n.step_key = s.step_key \
-                            ORDER BY n.created_at DESC, n.rowid DESC LIMIT 1)",
-        )
+                            ORDER BY n.created_at DESC, n.rowid DESC LIMIT 1) \
+             AND EXISTS (SELECT 1 FROM life_steps t WHERE t.space_id = ?1 AND t.moment_id = ?2 AND t.step_key = s.step_key \
+                         AND {STEP_OFFERS_SEND})"
+        ))
         .bind(space.as_str())
         .bind(moment_id)
         .fetch_all(&self.pool)
@@ -575,7 +622,9 @@ impl Database {
 
     /// "Try again" from `failed`, `expired`, `unknown` or `cancelled`: a new draft with the same
     /// payload (a new tap is needed), and the step goes `failed → ready`. When the step already
-    /// has a live row, that row comes back instead and nothing is written.
+    /// has a live row, that row comes back instead and nothing is written. The payload is copied,
+    /// so a step the card doesn't offer to send (dropped, left out, being prepared, or with
+    /// nothing to send now) is refused: its old address or text must not come back.
     pub async fn life_send_again(&self, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Again, DbError> {
         let sp = space.as_str();
         let mut tx = self.begin_write().await?;
@@ -591,6 +640,18 @@ impl Database {
         let newest = newest_in(&mut tx, sp, &row.moment_id, &row.step_key).await?;
         if newest.as_ref().is_some_and(|n| n.state == "sent") || row.state == "sent" {
             return Ok(Again::AlreadySent);
+        }
+        let offered: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM life_steps t WHERE t.space_id = ? AND t.moment_id = ? AND t.step_key = ? \
+             AND t.state <> 'running' AND {STEP_OFFERS_SEND}"
+        ))
+        .bind(sp)
+        .bind(&row.moment_id)
+        .bind(&row.step_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if offered == 0 {
+            return Ok(Again::State);
         }
         if let Some(live) = newest.filter(LifeSendRow::live) {
             return Ok(Again::Draft { id: live.id, state: live.state });
