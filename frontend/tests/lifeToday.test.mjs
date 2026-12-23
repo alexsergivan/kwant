@@ -109,7 +109,7 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.match(s, /Data from MET Norway/);
   const go = [...strip.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Go');
   assert.ok(go && go.href.startsWith('https://www.google.com/maps/dir/'), 'Go hands off to Maps');
-  assert.ok([...strip.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Running late'));
+  assert.equal(strip.querySelectorAll('button').length, 0, 'Go is the only thing to press');
 
   // Section order and Ready's order.
   const heads = v.qa('h2').map((x) => x.textContent.trim());

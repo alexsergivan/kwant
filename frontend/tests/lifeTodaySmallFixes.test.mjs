@@ -202,7 +202,6 @@ test('3: a server without the route: no box, no examples, and no sentence that a
     gone(t.box());
     gone(t.q('form'));
     gone(t.btn('Dentist Thursday 15:30'));
-    gone(t.btn('Running late'), 'it only writes in the box');
     assert.doesNotMatch(t.text(), /\btell\b/i);
   }
 });
@@ -214,6 +213,18 @@ test('3: the route turns out to be missing on the way: the box goes, the words d
   await say(t, 'Dentist Thursday 15:30');
   gone(t.box());
   assert.equal(t.note(), 'I can’t take notes here yet. You wrote: “Dentist Thursday 15:30”');
+});
+
+test('3: the leave-now strip has Go and no Running late: a note without a day adds nothing', async () => {
+  for (const phone of [true, false]) {
+    serve({ today: day({ live: [clone(m.fx.LIFE_DENTIST_LIVE)] }) });
+    const t = await mount({ phone });
+    const strip = t.q('[data-live-strip]');
+    assert.ok(strip, 'the strip is there');
+    assert.ok(t.box(), 'so is the text box');
+    assert.deepEqual([...strip.querySelectorAll('a, button')].map(text), ['Go']);
+    assert.doesNotMatch(t.text(), /running late/i);
+  }
 });
 
 // ── 4 Settings › Life ───────────────────────────────────────────────────────────────────────────

@@ -379,7 +379,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings }: TodayP
             <>
               <Greeting today={today} phone={phone} ready={ready} />
               {live.map((l) => (
-                <LiveStrip key={l.moment_id} item={l} now={now} tz={today.tz} phone={phone} onRunningLate={tells ? () => fill(`I’m running late for ${l.title}`) : undefined} />
+                <LiveStrip key={l.moment_id} item={l} now={now} tz={today.tz} phone={phone} />
               ))}
               <div className={phone ? 'mt-6 space-y-8' : 'mt-8 grid grid-cols-[minmax(0,1fr)_380px] items-start gap-6'}>
                 <div className="space-y-8">
@@ -601,7 +601,7 @@ const safeHref = (u: string | undefined) => (u && /^https:\/\//i.test(u) ? u : u
 
 const FIND_LINK = 'kw-focus inline-flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-full bg-surface-raised px-3 font-semibold text-ink no-underline ring-1 ring-hairline';
 
-function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; now: string; tz: string; phone: boolean; /** Writes into the text box; missing without one. */ onRunningLate?: () => void }) {
+function LiveStrip({ item, now, tz, phone }: { item: LiveItem; now: string; tz: string; phone: boolean }) {
   const mins = minutesToLeave(now, tz, item.leave_by);
   const drive = driveText(item.drive_min);
   const park = parkingText(item.parking);
@@ -621,15 +621,6 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
         <Navigation size={16} aria-hidden />
         Go
       </a>
-      {onRunningLate ? (
-        <button
-          type="button"
-          onClick={onRunningLate}
-          className={`kw-focus inline-flex items-center justify-center rounded-2xl bg-surface-raised px-4 text-ui font-semibold text-ink ring-1 ring-hairline ${phone ? 'min-h-[44px] min-w-fit flex-1' : 'h-10'}`}
-        >
-          Running late
-        </button>
-      ) : null}
     </div>
   );
   return (
