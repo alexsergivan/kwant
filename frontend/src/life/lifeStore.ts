@@ -5,6 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { personFetch } from '../auth';
 import type { LifeEvent, LifeTodayResponse } from './types';
+import { todayFrom } from './today';
 import { lifeApi, lifeSettingsSource } from './settings';
 
 type Listener = () => void;
@@ -23,7 +24,7 @@ export const todaySource = {
   get: async (space: string): Promise<LifeTodayResponse> => {
     const res = await personFetch(`/api/life/today?space=${encodeURIComponent(space)}`);
     if (!res.ok) throw new Error(`life today ${res.status}`);
-    return (await res.json()) as LifeTodayResponse;
+    return todayFrom((await res.json()) as LifeTodayResponse);
   },
 };
 

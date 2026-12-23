@@ -4,12 +4,15 @@
 // Copy rules: drive times are estimates ("about 18 min by car"), Go hands off to Maps, and nothing says Life sends,
 // pays or books by itself.
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUp, CalendarPlus, Cake, Car, Check, ChevronDown, CircleCheck, CloudRain, MapPin, Menu, Navigation, Package, Plane, Receipt, SlidersHorizontal, Sparkles, SquareParking } from 'lucide-react';
 import { ModernAvatar } from '../ModernAvatar';
+import { SentCard } from './PrepCard';
 import { PrepCardSlot } from './PrepCardSlot';
+import { useFocusAfterRender } from '../../focusAfterRender';
 import { todaySource, useLifeEvents } from '../../life/lifeStore';
-import type { ComingItem, DoneQuietly, LifeToday, LiveItem } from '../../life/types';
+import { lifeApi } from '../../life/prepCard';
+import type { ComingItem, DoneQuietly, LifeToday, LiveItem, PrepCard } from '../../life/types';
 import {
   LIFE_EXAMPLES,
   LIFE_KINDS,
@@ -22,14 +25,19 @@ import {
   driveText,
   greeting,
   liveShown,
+  mergeCards,
   minutesToLeave,
   nextLine,
+  onToday,
   parkingText,
-  readyCards,
   readyLine,
   shortDate,
+  todayCards,
   todayMode,
+  waits,
   weatherText,
+  withSent,
+  type SentRow,
 } from '../../life/today';
 import { onboardingSource, showResume, showStart, type Onboarding } from '../../life/onboarding';
 import { GetToKnowYou } from './onboarding/GetToKnowYou';
@@ -65,7 +73,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const composer = useRef<HTMLInputElement>(null);
   // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
   const [ob, setOb] = useState<Onboarding | null>(null);
-  const [flow, setFlow] = useState(false);
+  const [flow, setFlow] = useState<null | 'all' | { from: string }>(null);
   // What step 6 asked for on its way out (a try chip into the box, or Settings › Life › About you).
   const afterFlow = useRef<(() => void) | null>(null);
   const [chipHidden, setChipHidden] = useState(() => resumeHidden(spaceId));
@@ -80,24 +88,149 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
     };
   }, [spaceId]);
 
+  // The cards on screen. They live here and not in `load`: a tap changes one at once, and new data never closes a card
+  // the person is in the middle of (`busy`), even when the server doesn't list it anymore (`listed`).
+  const [cards, setCards] = useState<PrepCard[]>([]);
+  const shown = useRef<PrepCard[]>([]);
+  const busy = useRef(new Set<string>());
+  const listed = useRef(new Set<string>());
+  /** What a card's own draft says about waiting: newer than Today's copy of the card while a send is under way. */
+  const asks = useRef(new Map<string, boolean>());
+  const needs = useCallback((c: PrepCard) => asks.current.get(c.moment_id) ?? waits(c), []);
+  /** What went out since Today was opened: one row each, where the card was. */
+  const [sent, setSent] = useState<SentRow[]>([]);
+  /** The number the person last heard or saw change by their own tap. */
+  const counted = useRef(0);
+  /** What a card said last. The number of cards takes the line back when new data changes it. */
+  const [said, setSaid] = useState<string | null>(null);
+  const put = useCallback((next: PrepCard[]) => {
+    shown.current = next;
+    setCards(next);
+  }, []);
+  // The same words twice in a row still have to be read out twice.
+  const announce = useCallback((text: string) => setSaid((was) => (was === text ? `${text}\u00a0` : text)), []);
+
   const fetchToday = useCallback(
     (quiet: boolean) => {
       const n = ++seq.current;
-      if (!quiet) setLoad({ kind: 'loading' });
+      if (!quiet) {
+        setLoad({ kind: 'loading' });
+        setSaid(null);
+        busy.current.clear();
+        setSent([]);
+        put([]);
+      }
       todaySource.get(spaceId).then(
         (r) => {
           if (n !== seq.current) return;
           // Life switched off while open: the app hides the tab; here just show nothing.
           if (r.on === false) setLoad({ kind: 'error' });
-          else setLoad({ kind: 'ok', today: r, at: Date.now() });
+          else {
+            const fresh = todayCards(r);
+            listed.current = new Set(fresh.map((c) => c.moment_id));
+            const next = mergeCards(shown.current, fresh, busy.current);
+            const count = next.filter(needs).length;
+            if (count !== counted.current && !busy.current.size) setSaid(null);
+            counted.current = count;
+            put(next);
+            setLoad({ kind: 'ok', today: r, at: Date.now() });
+          }
         },
         () => {
           if (n === seq.current && !quiet) setLoad({ kind: 'error' });
         },
       );
     },
-    [spaceId],
+    [spaceId, put, needs],
   );
+
+  // ── What a card tells Today ─────────────────────────────────────────────────────────────────
+  const leave = useCallback(
+    (id: string) => {
+      listed.current.delete(id);
+      const next = shown.current.filter((c) => c.moment_id !== id);
+      counted.current = next.filter(needs).length;
+      put(next);
+    },
+    [put, needs],
+  );
+  const onCard = useCallback(
+    (next: PrepCard) => {
+      const id = next.moment_id;
+      if (!onToday(next)) leave(id);
+      else if (shown.current.some((c) => c.moment_id === id)) {
+        listed.current.add(id);
+        const list = shown.current.map((c) => (c.moment_id === id ? next : c));
+        counted.current = list.filter(needs).length;
+        put(list);
+      }
+      // Coming up and Done quietly follow, and an answer from before this tap counts for nothing.
+      fetchToday(true);
+    },
+    [fetchToday, leave, put, needs],
+  );
+  const onGone = useCallback(
+    (card: PrepCard) => {
+      leave(card.moment_id);
+      fetchToday(true);
+    },
+    [fetchToday, leave],
+  );
+  const onStale = useCallback(
+    (card: PrepCard) => {
+      lifeApi.read(card.moment_id).then(
+        (next) => (next ? onCard(next) : fetchToday(true)),
+        () => fetchToday(true),
+      );
+    },
+    [fetchToday, onCard],
+  );
+  const onBusy = useCallback(
+    (id: string, on: boolean) => {
+      if (on) busy.current.add(id);
+      // It only stayed for the person: the server had let it go already.
+      else if (busy.current.delete(id) && !listed.current.has(id)) leave(id);
+    },
+    [leave],
+  );
+
+  const onNeedsYou = useCallback(
+    (id: string, on: boolean | null) => {
+      if ((asks.current.get(id) ?? null) === on) return;
+      if (on === null) asks.current.delete(id);
+      else asks.current.set(id, on);
+      counted.current = shown.current.filter(needs).length;
+      put([...shown.current]);
+    },
+    [put, needs],
+  );
+  const onSent = useCallback((card: PrepCard, text: string) => {
+    const cardsNow = shown.current;
+    setSent((was) => {
+      const rows = was.filter((r) => r.card.moment_id !== card.moment_id);
+      const ids = withSent(cardsNow, rows).map((x) => x.id);
+      const at = ids.indexOf(card.moment_id);
+      return at < 0 ? was : [...rows, { card, text, above: ids.slice(0, at), below: ids.slice(at + 1) }];
+    });
+  }, []);
+
+  // A card that leaves with the focus in it hands it to the card that takes its place, else to the page's heading.
+  const h1 = useRef<HTMLHeadingElement>(null);
+  const focusAfter = useFocusAfterRender();
+  const cardEl = (id: string) => document.querySelector<HTMLElement>(`[data-prep-card="${CSS.escape(id)}"] [data-life-card]`);
+  const touched = useRef<string | null>(null);
+  const order = useRef<string[]>([]);
+  useLayoutEffect(() => {
+    const was = order.current;
+    const ids = cards.map((c) => c.moment_id);
+    order.current = ids;
+    const id = touched.current;
+    if (!id || ids.includes(id)) return;
+    touched.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const after = was.slice(was.indexOf(id) + 1).find((x) => ids.includes(x)) ?? ids[ids.length - 1];
+    ((after && cardEl(after)) || h1.current)?.focus();
+  }, [cards]);
 
   useEffect(() => fetchToday(false), [fetchToday]);
   // The SSE hook: any `life` event in this space refreshes Today in place.
@@ -143,79 +276,48 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   void tick;
   const mode = today ? todayMode(today) : null;
   const live = today ? today.live.filter((l) => liveShown(l, now)) : [];
-  const ready = today ? readyCards(today) : [];
-  const status = load.kind === 'loading' ? 'Loading Today' : load.kind === 'error' ? 'Today didn’t load.' : `${readyLine(ready.length).bold}`;
+  const ready = cards.filter(needs).length;
+  const items = withSent(cards, sent);
+  const status = load.kind === 'loading' ? 'Loading Today' : load.kind === 'error' ? 'Today didn’t load.' : (said ?? readyLine(ready).bold);
 
   const pad = phone ? 'px-4' : 'px-8';
-  if (flow && ob) {
-    return (
-      <GetToKnowYou
-        spaceId={spaceId}
-        phone={phone}
-        start={ob}
-        defaultName={today?.hello.name ?? undefined}
-        onClose={(o) => {
-          setOb(o);
-          setFlow(false);
-          fetchToday(true);
-          if (afterFlow.current) {
-            const then = afterFlow.current;
-            afterFlow.current = null;
-            window.setTimeout(then, 0);
-          }
-        }}
-        renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel }) => (
-          <FoundStep
-            spaceId={spaceId}
-            phone={phone}
-            headingRef={headingRef}
-            tiles={shown.tiles}
-            setPrimaryLabel={setPrimaryLabel}
-            onSeeAll={
-              onOpenSettings
-                ? () => {
-                    openAboutYouNext();
-                    afterFlow.current = onOpenSettings;
-                    onDone();
-                  }
-                : undefined
-            }
-            onTry={(text) => {
-              afterFlow.current = () => fill(text);
-              onDone();
-            }}
-          />
-        )}
-      />
-    );
-  }
-  const startFlow = ob && ob.step !== 'done' ? () => setFlow(true) : undefined;
+  const startFlow = ob && ob.step !== 'done' ? () => setFlow('all') : undefined;
   const resume =
     ob && showResume(ob) && !chipHidden ? (
       <ResumeChip
         ob={ob}
-        onContinue={() => setFlow(true)}
+        onContinue={() => setFlow('all')}
         onHide={() => {
           hideResume(spaceId);
           setChipHidden(true);
         }}
       />
     ) : null;
-  return (
-    <div data-life-today className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+  const page = (
+    <div
+      data-life-today
+      className={`h-full min-h-0 flex-col bg-canvas text-ink ${flow && ob ? 'hidden' : 'flex'}`}
+      onFocusCapture={(e) => {
+        touched.current = (e.target as HTMLElement).closest<HTMLElement>('[data-prep-card]')?.dataset.prepCard ?? null;
+      }}
+    >
       {phone ? (
         <header className="flex h-14 shrink-0 items-center gap-1 border-b border-hairline px-1">
           <button type="button" aria-label="Menu" onClick={onOpenMenu} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <Menu size={20} aria-hidden />
           </button>
-          <h1 className="flex-1 pl-1 text-ui font-semibold">Today</h1>
+          <h1 ref={h1} tabIndex={-1} className="flex-1 pl-1 text-ui font-semibold outline-none">
+            Today
+          </h1>
           <button type="button" aria-label="Settings" onClick={onOpenSettings} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <SlidersHorizontal size={20} aria-hidden />
           </button>
         </header>
       ) : (
         <header className="flex h-16 shrink-0 items-center border-b border-hairline px-8">
-          <h1 className="flex-1 text-title font-semibold">Today</h1>
+          <h1 ref={h1} tabIndex={-1} className="flex-1 text-title font-semibold outline-none">
+            Today
+          </h1>
           {onOpenSettings ? (
             <button type="button" onClick={onOpenSettings} className="kw-focus inline-flex h-10 items-center gap-2 rounded-2xl px-3 text-ui text-ink2">
               <SlidersHorizontal size={18} aria-hidden />
@@ -234,27 +336,45 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
             showShells ? <Shells phone={phone} /> : null
           ) : load.kind === 'error' || !today ? (
             <ErrorCard onRetry={() => fetchToday(false)} />
-          ) : mode === 'empty' ? (
+          ) : mode === 'empty' && !items.length ? (
             <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} onStart={ob && showStart(ob) ? startFlow : undefined} resuming={!!resume} />
           ) : (
             <>
-              <Greeting today={today} phone={phone} ready={ready.length} />
+              <Greeting today={today} phone={phone} ready={ready} />
               {live.map((l) => (
                 <LiveStrip key={l.moment_id} item={l} now={now} tz={today.tz} phone={phone} onRunningLate={() => fill(`I’m running late for ${l.title}`)} />
               ))}
               <div className={phone ? 'mt-6 space-y-8' : 'mt-8 grid grid-cols-[minmax(0,1fr)_380px] items-start gap-6'}>
                 <div className="space-y-8">
-                  {ready.length ? (
+                  {cards.length ? (
                     <section aria-labelledby="life-ready">
-                      <SectionHead id="life-ready" title="Ready for you" count={ready.length} right="You just say yes" />
+                      <SectionHead id="life-ready" title="Ready for you" count={ready} right={ready ? 'You just say yes' : undefined} />
                       <div className="space-y-3">
-                        {ready.map((c) => (
-                          <PrepCardSlot key={c.moment_id} card={c} phone={phone} />
-                        ))}
+                        {items.map((x) =>
+                          x.sent ? (
+                            <SentCard key={x.id} card={x.card} text={x.sent} />
+                          ) : (
+                            <PrepCardSlot
+                              key={x.id}
+                              card={x.card}
+                              onChange={onCard}
+                              onGone={onGone}
+                              onStale={onStale}
+                              onAnnounce={announce}
+                              onBusy={onBusy}
+                              onNeedsYou={onNeedsYou}
+                              onSent={onSent}
+                              onReconnect={ob ? (from) => setFlow({ from }) : undefined}
+                            />
+                          ),
+                        )}
                       </div>
                     </section>
                   ) : (
-                    <CaughtUp today={today} />
+                    <div className="space-y-3">
+                      {items.map((x) => (x.sent ? <SentCard key={x.id} card={x.card} text={x.sent} /> : null))}
+                      <CaughtUp today={today} />
+                    </div>
                   )}
                 </div>
                 <div className="space-y-8">
@@ -295,6 +415,55 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
         </div>
       </form>
     </div>
+  );
+  // Today stays as it is under Get to know you: a card that counts down or holds typed words is still there afterwards.
+  return (
+    <>
+      {page}
+      {flow && ob ? (
+        <GetToKnowYou
+          spaceId={spaceId}
+          phone={phone}
+          start={ob}
+          defaultName={today?.hello.name ?? undefined}
+          only={flow === 'all' ? undefined : 'apps'}
+          onClose={(o) => {
+            const from = flow === 'all' ? null : flow.from;
+            setOb(o);
+            setFlow(null);
+            if (from) focusAfter(() => cardEl(from) ?? h1.current);
+            fetchToday(true);
+            if (afterFlow.current) {
+              const then = afterFlow.current;
+              afterFlow.current = null;
+              window.setTimeout(then, 0);
+            }
+          }}
+          renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel }) => (
+            <FoundStep
+              spaceId={spaceId}
+              phone={phone}
+              headingRef={headingRef}
+              tiles={shown.tiles}
+              setPrimaryLabel={setPrimaryLabel}
+              onSeeAll={
+                onOpenSettings
+                  ? () => {
+                      openAboutYouNext();
+                      afterFlow.current = onOpenSettings;
+                      onDone();
+                    }
+                  : undefined
+              }
+              onTry={(text) => {
+                afterFlow.current = () => fill(text);
+                onDone();
+              }}
+            />
+          )}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -347,10 +516,13 @@ function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; r
         <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-ui text-muted" data-date-line>
           <span className="whitespace-nowrap">{dateLine(today.now, today.tz)}</span>{' '}
           {/* The bar rides with the count, so on a phone it leads line 2 instead of dangling at the end of line 1. */}
-          <span className="whitespace-nowrap">
+          <span className="min-w-0 whitespace-nowrap">
             <span aria-hidden>|</span>{' '}
-            <strong className="font-semibold text-ink">{r.bold}</strong>
-            {r.rest}
+            {/* With large text the words wrap, or this line pushes the cards off the screen. */}
+            <span className="whitespace-normal">
+              <strong className="font-semibold text-ink">{r.bold}</strong>
+              {r.rest}
+            </span>
           </span>
         </p>
         {today.hello.brag && !caught ? (

@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 frontend/e2e/.life-onboarding/
 frontend/e2e/.life-send-card/
+frontend/e2e/.life-today-card/

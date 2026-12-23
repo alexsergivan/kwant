@@ -25,6 +25,8 @@ export interface GetToKnowYouProps {
   }) => React.ReactNode;
   /** The account's name, for "What should I call you?". */
   defaultName?: string;
+  /** Only this step, opened from somewhere else (Reconnect on a card): no steps, no Skip, one way back. */
+  only?: 'apps';
 }
 
 const PRIMARY: Record<ShownStep, string> = {
@@ -46,7 +48,7 @@ const NOTE: Partial<Record<ShownStep, string>> = {
   apps: 'Two apps are plenty to start. Add more later in Settings › Life.',
 };
 
-export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defaultName }: GetToKnowYouProps) {
+export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defaultName, only }: GetToKnowYouProps) {
   const [ob, setOb] = useState<Onboarding>(start);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -56,7 +58,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
   }, []);
   const h1 = useRef<HTMLHeadingElement>(null);
   const [foundLabel, setFoundLabel] = useState('Skip to Today');
-  const step: ShownStep = ob.step === 'done' ? 'found' : ob.step;
+  const step: ShownStep = only ?? (ob.step === 'done' ? 'found' : ob.step);
   const n = stepNumber(step);
 
   // The step's question is its heading: focus moves there, so a screen reader hears the new step first.
@@ -151,6 +153,23 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
         );
     }
   })();
+
+  if (only) {
+    const leave = () => onClose(ob);
+    return (
+      <div data-life-onboarding={step} data-ob-only className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+        <header className={`flex shrink-0 items-center border-b border-hairline ${phone ? 'h-14 px-1' : 'h-16 px-6'}`}>
+          <button type="button" onClick={leave} className="kw-button kw-button-quiet min-h-[44px]" data-ob-back>
+            <ChevronLeft size={20} aria-hidden="true" />
+            Back to Today
+          </button>
+        </header>
+        <main className={`min-h-0 flex-1 overflow-y-auto ${phone ? 'px-4 pb-6 pt-4' : 'px-10 py-8'}`}>
+          <div className={phone ? 'grid gap-5' : 'mx-auto grid max-w-[640px] gap-6'}>{body}</div>
+        </main>
+      </div>
+    );
+  }
 
   const quietLabel = QUIET[step]?.[phone ? 0 : 1];
   const note = NOTE[step];

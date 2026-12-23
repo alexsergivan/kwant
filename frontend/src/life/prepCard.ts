@@ -1,7 +1,7 @@
 // kwant Life F2: what the Prep card draws, worked out from a PrepCard (spec.md §5.1), and its actions (§5.2).
 // Pure helpers, so the card component stays layout only and the rules (no fact without a source) are testable.
 import { PersonCancelledError, personFetch } from '../auth';
-import type { LinePart, LifeKind, NotNowUntil, ParkedBody, PrepCard, PrepFact, PrepLine, PrepQuote } from './prepTypes';
+import type { LinePart, LifeKind, NotNowUntil, ParkedBody, PrepCard, PrepFact, PrepLine, PrepQuote, PrepState, PrepUncertain, StepState } from './prepTypes';
 
 /** A fact has a source only when its signal_id is a non-empty string (plan §9: zero facts without a source). */
 export const hasSource = (f: Pick<PrepFact, 'signal_id'> | Pick<PrepQuote, 'signal_id'> | null | undefined): boolean =>
@@ -214,15 +214,32 @@ export interface CallOptions {
   keepalive?: boolean;
 }
 
+/** The server's Moment states as the card's. One this app doesn't know has no buttons to offer, so it isn't on Today. */
+const STATES: Record<string, PrepState> = {
+  noticed: 'noticed',
+  preparing: 'preparing',
+  ready: 'ready',
+  needs_you: 'ready', // the card's `needs` says what's missing
+  accepted: 'accepted',
+  doing: 'doing',
+  done: 'done',
+  snoozed: 'snoozed',
+  never: 'never',
+};
+/** The server's step states (life_steps.state) as the card's own. */
+const STEPS: Record<string, StepState> = { pending: 'todo', running: 'now', doing: 'now', undone: 'todo' };
+
 /**
  * The server's card as the Prep card reads it: `changed` comes as words plus `changed_receipt_id`, a line's icon as
- * `line_icon`, its plain words as `text`, and a chip with no space before it. A card already in our shape stays as it is.
+ * `line_icon`, its plain words as `text`, a chip with no space before it, and states under the server's own names. A line
+ * the person left out isn't on the card anymore. A card already in our shape stays as it is.
  */
 export function cardFrom(raw: object): PrepCard {
-  const c = raw as Omit<PrepCard, 'changed'> & { changed?: PrepCard['changed'] | string; changed_receipt_id?: string | null };
+  const c = raw as Omit<PrepCard, 'changed' | 'state'> & { state?: string; changed?: PrepCard['changed'] | string; changed_receipt_id?: string | null };
   const changed = typeof c.changed === 'string' ? (c.changed.trim() ? { text: c.changed, receipt_id: c.changed_receipt_id ?? undefined } : null) : (c.changed ?? null);
-  const lines = (Array.isArray(c.lines) ? c.lines : []).map((line) => {
-    const l = line as PrepLine & { line_icon?: string; text?: string };
+  const list = (Array.isArray(c.lines) ? c.lines : []) as (Omit<PrepLine, 'state'> & { state: string; line_icon?: string; text?: string })[];
+  const lines = list.filter((l) => l.state !== 'left_out').map((line) => {
+    const l = { ...line, state: STEPS[line.state] ?? (line.state as StepState) };
     const spaced = (p: LinePart, i: number, all: LinePart[]): LinePart[] => {
       const before = all[i - 1];
       return p && typeof p === 'object' && 'pill' in p && i > 0 && !(typeof before === 'string' && /\s$/.test(before)) ? [' ', p] : [p];
@@ -231,7 +248,18 @@ export function cardFrom(raw: object): PrepCard {
     const label = l.label ?? (lineBits(l) ? l.text || undefined : undefined);
     return { ...l, icon: l.icon ?? l.line_icon, label, parts: Array.isArray(l.parts) ? l.parts.flatMap(spaced) : l.parts };
   });
-  return { ...c, changed, lines };
+  // An older server sends no state: Today lists only cards that wait.
+  return { ...c, state: c.state === undefined ? 'ready' : (STATES[c.state] ?? 'gone'), changed, lines };
+}
+
+/** The questions a card still waits on that are answered with a tap or a few words. */
+export const openQuestions = (card: PrepCard): PrepUncertain[] => (card.uncertain ?? []).filter((u) => u && Array.isArray(u.options) && u.options.length > 0);
+
+/** "Which one is right: 14:05 or 14:55?" The server's own question; without one, the same words from its options. */
+export function questionText(u: PrepUncertain): string {
+  if (u.question?.trim()) return u.question.trim();
+  const o = u.options;
+  return o.length === 1 ? `Is ${o[0]} right?` : `Which one is right: ${o.slice(0, -1).join(', ')} or ${o[o.length - 1]}?`;
 }
 
 async function call(method: string, url: string, body?: unknown, opts: CallOptions = {}): Promise<PrepCard | null> {
