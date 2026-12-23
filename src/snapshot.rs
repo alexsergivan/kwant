@@ -14,6 +14,9 @@
 //! A restore reads a file that may come from anywhere: every path must stay inside the folder,
 //! nothing is ever overwritten, links are made after all files (so no file is written through one),
 //! and a refusal removes what it wrote.
+//!
+//! With a passphrase the whole tar is locked ([`lock`]); a restore notices that by itself. The app's
+//! "Export everything" (`server::export_everything`) writes the same file through [`Source`].
 
 use crate::fsx::{self, UnixMode};
 use libsqlite3_sys as ffi;
@@ -31,6 +34,9 @@ use std::{
 };
 use tar::{Archive, Builder, EntryType, Header};
 
+mod lock;
+pub use lock::{ask_new, ask_to_open, Passphrase};
+
 /// The first entry of every snapshot.
 pub const MANIFEST: &str = "kwant-export.json";
 pub const FORMAT: &str = "kwant-snapshot";
@@ -43,6 +49,15 @@ const DB_LIVE: [&str; 3] = ["kwnt.db-wal", "kwnt.db-shm", "kwnt.db-journal"];
 const DB_RESTORING: &str = ".kwnt-restoring.db";
 /// Made by the filesystem at the top of a volume; only root can read it and it is never kwant's.
 const LOST_FOUND: &str = "lost+found";
+/// How the folder of a [`DbCopy`] starts.
+pub(crate) const COPY: &str = ".kwnt-snapshot-";
+/// A copy's folder this old was left behind by a kwant that was killed.
+const COPY_LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+/// Room that must be left once the database is copied into the data folder, so kwant itself can go
+/// on writing.
+pub const ROOM_TO_SPARE: u64 = 256 * 1024 * 1024;
+/// Why there is no copy when that room is missing ([`has_room`]).
+pub(crate) const NO_ROOM: &str = "Not enough free disk space to export: kwant needs room for a copy of its database.";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// How long a snapshot waits for a moment when the database isn't locked.
 const BACKUP_WAIT: Duration = Duration::from_secs(30);
@@ -73,38 +88,41 @@ struct Counts {
 
 // ---- snapshot ----
 
-/// `kwnt snapshot --out <file|->`. Returns the number of things in the database's schema, which
-/// the last line on stderr repeats.
-pub async fn snapshot(data_dir: &Path, out: &str) -> Result<i64, String> {
-    let dir = fs::canonicalize(data_dir).map_err(|e| format!("can't open {}: {e}", data_dir.display()))?;
-    if !dir.join(DB).is_file() {
-        return Err(format!("no kwant database at {}", dir.join(DB).display()));
-    }
+/// `kwnt snapshot --out <file|->`, locked when there is a passphrase. Returns the number of things
+/// in the database's schema, which the last line on stderr repeats.
+pub async fn snapshot(data_dir: &Path, out: &str, passphrase: Option<Passphrase>) -> Result<i64, String> {
+    let dir = open_dir(data_dir)?;
     if out == "-" && io::stdout().is_terminal() {
         return Err("a snapshot isn't text; send it to a file or another program, not the terminal".into());
     }
     let target = if out == "-" { None } else { Some(OutFile::new(&dir, Path::new(out))?) };
-    let near = match &target {
-        Some(t) => t.folder.clone(),
-        None => fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("can't use the temp folder: {e}"))?,
+    let mut source = match &target {
+        // The copy of the database isn't locked, and stays behind when this is killed. So it never
+        // goes where the locked file goes, which may be a USB stick
+        _ if passphrase.is_some() => {
+            if !has_room(&dir, crate::pocket::wall::free_bytes(&dir)) {
+                return Err(NO_ROOM.into());
+            }
+            Source::take_here(&dir).await?
+        }
+        Some(t) => Source::take(&dir, &t.folder).await?,
+        None => {
+            let temp = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("can't use the temp folder: {e}"))?;
+            Source::take(&dir, &temp).await?
+        }
     };
-    let copy = DbCopy::make(&dir.join(DB), &near).await?;
-    let mut skip: BTreeSet<PathBuf> = DB_LIVE.iter().map(|n| dir.join(n)).collect();
-    skip.insert(dir.join(DB));
-    skip.insert(dir.join(DB_RESTORING));
-    skip.insert(dir.join(LOST_FOUND));
-    skip.insert(copy.folder.clone());
-    let objects = copy.note.database.objects;
+    let objects = source.copy.note.database.objects;
+    let passphrase = passphrase.as_ref();
     match target {
-        None => write_tar(&dir, &skip, copy, Box::new(io::stdout().lock()))?,
+        None => source.write(passphrase, Box::new(io::stdout().lock()))?,
         Some(t) => {
-            skip.insert(t.path.clone());
-            skip.insert(t.partial.clone());
+            source.skip.insert(t.path.clone());
+            source.skip.insert(t.partial.clone());
             let file = t.create()?;
             let done = file
                 .try_clone()
                 .map_err(|e| format!("can't write {}: {e}", t.partial.display()))
-                .and_then(|f| write_tar(&dir, &skip, copy, Box::new(f)))
+                .and_then(|f| source.write(passphrase, Box::new(f)))
                 .and_then(|()| file.sync_all().map_err(|e| format!("can't write {}: {e}", t.partial.display())));
             // Closed first: Windows can't rename or remove an open file
             drop(file);
@@ -116,6 +134,101 @@ pub async fn snapshot(data_dir: &Path, out: &str) -> Result<i64, String> {
         }
     }
     Ok(objects)
+}
+
+fn open_dir(data_dir: &Path) -> Result<PathBuf, String> {
+    let dir = fs::canonicalize(data_dir).map_err(|e| format!("can't open {}: {e}", data_dir.display()))?;
+    if !dir.join(DB).is_file() {
+        return Err(format!("no kwant database at {}", dir.join(DB).display()));
+    }
+    Ok(dir)
+}
+
+/// A snapshot about to be written: the database as it was at one moment, and which files to leave
+/// out. The copy of the database goes away with this value.
+pub struct Source {
+    dir: PathBuf,
+    skip: BTreeSet<PathBuf>,
+    copy: DbCopy,
+}
+
+impl Source {
+    /// Copies the database into a folder of its own in `near`.
+    async fn take(dir: &Path, near: &Path) -> Result<Self, String> {
+        let copy = DbCopy::make(&dir.join(DB), near).await?;
+        let mut skip = left_out(dir);
+        skip.insert(copy.folder.clone());
+        Ok(Self { dir: dir.to_path_buf(), skip, copy })
+    }
+
+    /// For a running kwant's own export and every locked snapshot. The copy is made in the data
+    /// folder, which holds the same database already. The temp folder of a small server is often in
+    /// memory, which a whole database would fill.
+    pub async fn take_here(data_dir: &Path) -> Result<Self, String> {
+        let dir = open_dir(data_dir)?;
+        for old in copies_in(&dir) {
+            let age = fs::symlink_metadata(&old).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|a| a > COPY_LEFT_BEHIND) {
+                let _ = fs::remove_dir_all(&old);
+            }
+        }
+        Self::take(&dir, &dir).await
+    }
+
+    /// Writes the whole snapshot. After an error what reached `out` never reads as a whole one.
+    pub fn write(self, passphrase: Option<&Passphrase>, out: Box<dyn Write>) -> Result<(), String> {
+        let cant = |e: io::Error| format!("can't write the snapshot: {e}");
+        let out = match passphrase {
+            None => Out::Open(out),
+            Some(p) => Out::Locked(Box::new(lock::lock(out, p).map_err(cant)?)),
+        };
+        write_tar(&self.dir, &self.skip, self.copy, out)
+    }
+}
+
+/// What no snapshot takes from the folder as it is: the live database and copies of it.
+fn left_out(dir: &Path) -> BTreeSet<PathBuf> {
+    let mut skip: BTreeSet<PathBuf> = DB_LIVE.iter().map(|n| dir.join(n)).collect();
+    skip.extend([DB, DB_RESTORING, LOST_FOUND].map(|n| dir.join(n)));
+    skip.extend(copies_in(dir));
+    skip
+}
+
+/// Opens every file and folder a snapshot would read, and says which one can't be read. For an
+/// answer before the first byte of a download is sent.
+pub fn check_readable(data_dir: &Path) -> Result<(), Stopped> {
+    // Without a data folder the snapshot itself says what is wrong
+    let Ok(dir) = open_dir(data_dir) else { return Ok(()) };
+    let skip = left_out(&dir);
+    let mut walk = Walk { dir: &dir, skip: &skip, tar: None };
+    walk.folder(Path::new(""))
+}
+
+/// Whether the data folder's disk, with `free` bytes left, takes a copy of the database and still has
+/// [`ROOM_TO_SPARE`]. Yes when the free space isn't known.
+pub(crate) fn has_room(data_dir: &Path, free: Option<u64>) -> bool {
+    // What is still in the log ends up in the copy
+    let copy: u64 = [DB, DB_LIVE[0]].iter().filter_map(|n| fs::metadata(data_dir.join(n)).ok()).map(|m| m.len()).sum();
+    free.is_none_or(|free| free >= copy.saturating_add(ROOM_TO_SPARE))
+}
+
+/// For the start of a kwant, before it can export anything: removes every copy in the data folder,
+/// however new. They were left by a kwant or a `kwnt snapshot` that was stopped. One that a `kwnt
+/// snapshot` is making right now goes too: that one ends with an error, never with a bad file.
+pub(crate) fn remove_left_behind(data_dir: &Path) {
+    for old in copies_in(data_dir) {
+        match fs::remove_dir_all(&old) {
+            Ok(()) => tracing::info!(folder = %old.display(), "removed a database copy that a stopped export left"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(folder = %old.display(), error = %e, "a stopped export left this copy of the database, and it can't be removed"),
+        }
+    }
+}
+
+/// The folders of database copies in `dir`: one being written, or one a killed kwant left.
+fn copies_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(COPY)).map(|e| e.path()).collect()
 }
 
 /// Where `--out <file>` goes: written as `<file>.partial`, renamed once it is whole.
@@ -153,7 +266,8 @@ impl OutFile {
 
 fn is_snapshot(path: &Path) -> bool {
     let mut name = vec![0; MANIFEST.len()];
-    File::open(path).and_then(|mut f| f.read_exact(&mut name)).is_ok() && name == MANIFEST.as_bytes()
+    let open = File::open(path).and_then(|mut f| f.read_exact(&mut name)).is_ok() && name == MANIFEST.as_bytes();
+    open || lock::starts_locked(path)
 }
 
 fn create_new(path: &Path) -> io::Result<File> {
@@ -178,7 +292,7 @@ impl Drop for DbCopy {
 
 impl DbCopy {
     async fn make(live: &Path, near: &Path) -> Result<Self, String> {
-        let folder = near.join(format!(".kwnt-snapshot-{}", uuid::Uuid::new_v4()));
+        let folder = near.join(format!("{COPY}{}", uuid::Uuid::new_v4()));
         fs::DirBuilder::new().unix_mode(0o700).create(&folder).map_err(|e| format!("can't write in {}: {e}", near.display()))?;
         let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         // From here on the folder is removed whatever happens
@@ -297,10 +411,42 @@ async fn inspect_open(db: &mut SqliteConnection) -> Result<(String, i64, BTreeMa
     Ok((check, objects, tables))
 }
 
+/// Where the tar goes: as it is, or through the lock.
+enum Out {
+    Open(Box<dyn Write>),
+    Locked(Box<age::stream::StreamWriter<Box<dyn Write>>>),
+}
+
+impl Out {
+    /// Only a locked file that got here has its last piece, so only then does it open.
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Out::Open(mut out) => out.flush(),
+            Out::Locked(out) => out.finish()?.flush(),
+        }
+    }
+}
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Out::Open(out) => out.write(buf),
+            Out::Locked(out) => out.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Out::Open(out) => out.flush(),
+            Out::Locked(out) => out.flush(),
+        }
+    }
+}
+
 /// The tar's way out. Closed when something fails: `tar::Builder` writes the end of the archive
 /// when it is dropped, which would make a half-written snapshot look whole.
 struct Gate {
-    out: BufWriter<Box<dyn Write>>,
+    out: BufWriter<Out>,
     open: Rc<Cell<bool>>,
 }
 
@@ -317,7 +463,7 @@ impl Write for Gate {
     }
 }
 
-fn write_tar(dir: &Path, skip: &BTreeSet<PathBuf>, mut copy: DbCopy, out: Box<dyn Write>) -> Result<(), String> {
+fn write_tar(dir: &Path, skip: &BTreeSet<PathBuf>, mut copy: DbCopy, out: Out) -> Result<(), String> {
     let open = Rc::new(Cell::new(true));
     let mut tar = Builder::new(Gate { out: BufWriter::with_capacity(256 * 1024, out), open: open.clone() });
     if let Err(e) = write_entries(&mut tar, dir, skip, &mut copy) {
@@ -325,8 +471,9 @@ fn write_tar(dir: &Path, skip: &BTreeSet<PathBuf>, mut copy: DbCopy, out: Box<dy
         open.set(false);
         return Err(e);
     }
-    let mut gate = tar.into_inner().map_err(|e| e.to_string())?;
-    gate.flush().map_err(|e| e.to_string())
+    let gate = tar.into_inner().map_err(|e| e.to_string())?;
+    let done = gate.out.into_inner().map_err(|e| e.into_error()).and_then(Out::finish);
+    done.map_err(|e| format!("can't write the snapshot: {e}"))
 }
 
 fn write_entries(tar: &mut Builder<Gate>, dir: &Path, skip: &BTreeSet<PathBuf>, copy: &mut DbCopy) -> Result<(), String> {
@@ -336,7 +483,8 @@ fn write_entries(tar: &mut Builder<Gate>, dir: &Path, skip: &BTreeSet<PathBuf>, 
     add_file(tar, Path::new(MANIFEST), 0o600, now, note.len() as u64, &mut note.as_slice())?;
     let file = copy.file.as_mut().ok_or("the database copy is gone")?;
     add_file(tar, Path::new(DB), 0o600, now, copy.note.database.bytes, file)?;
-    add_folder(tar, dir, Path::new(""), skip)
+    let mut walk = Walk { dir, skip, tar: Some(tar) };
+    walk.folder(Path::new("")).map_err(|s| s.why)
 }
 
 fn header(kind: EntryType, mode: u32, modified: SystemTime, size: u64) -> Header {
@@ -381,57 +529,90 @@ impl Read for Exactly<'_> {
     }
 }
 
-/// `Ok(None)` for a file that went away while it was read, which is fine; any other error isn't.
-fn unless_gone<T>(r: io::Result<T>, name: &Path) -> Result<Option<T>, String> {
-    match r {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("can't read {}: {e}", name.display())),
+/// Where a [`Walk`] through the data folder stopped, and why.
+#[derive(Debug)]
+pub struct Stopped {
+    pub name: PathBuf,
+    pub why: String,
+}
+
+impl Stopped {
+    fn unreadable(name: &Path, e: &io::Error) -> Self {
+        Self { name: name.to_path_buf(), why: format!("can't read {}: {e}", name.display()) }
+    }
+
+    fn unwritten(name: &Path, e: &io::Error) -> Self {
+        Self { name: name.to_path_buf(), why: format!("{}: {e}", name.display()) }
     }
 }
 
-/// Adds what is in `dir/inside`, by name, then what is in its folders.
-fn add_folder(tar: &mut Builder<Gate>, dir: &Path, inside: &Path, skip: &BTreeSet<PathBuf>) -> Result<(), String> {
-    let shown = if inside.as_os_str().is_empty() { dir } else { inside };
-    let Some(entries) = unless_gone(fs::read_dir(dir.join(inside)), shown)? else { return Ok(()) };
-    let mut names: Vec<OsString> = Vec::new();
-    for e in entries {
-        if let Some(e) = unless_gone(e, shown)? {
-            names.push(e.file_name());
-        }
+/// `Ok(None)` for a file that went away while it was read, which is fine; any other error isn't.
+fn unless_gone<T>(r: io::Result<T>, name: &Path) -> Result<Option<T>, Stopped> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Stopped::unreadable(name, &e)),
     }
-    names.sort();
-    for n in names {
-        let (name, path) = (inside.join(&n), dir.join(inside).join(&n));
-        if skip.contains(&path) {
-            continue;
-        }
-        let Some(meta) = unless_gone(fs::symlink_metadata(&path), &name)? else { continue };
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        let kind = meta.file_type();
-        if kind.is_dir() {
-            tar.append_data(&mut header(EntryType::Directory, fsx::mode_of(&meta), modified, 0), &name, io::empty())
-                .map_err(|e| format!("{}: {e}", name.display()))?;
-            add_folder(tar, dir, &name, skip)?;
-        } else if kind.is_symlink() {
-            let Some(to) = unless_gone(fs::read_link(&path), &name)? else { continue };
-            tar.append_link(&mut header(EntryType::Symlink, 0o777, modified, 0), &name, &to)
-                .map_err(|e| format!("{}: {e}", name.display()))?;
-        } else if kind.is_file() {
-            let Some(mut file) = open_plain(&path, &name)? else { continue };
-            let meta = file.metadata().map_err(|e| format!("can't read {}: {e}", name.display()))?;
-            if meta.is_file() {
-                add_file(tar, &name, fsx::mode_of(&meta), modified, meta.len(), &mut file)?;
+}
+
+/// Goes through the data folder. Without a `tar` it only opens everything, so that the check before
+/// an export and the export itself always agree on what must be readable.
+struct Walk<'a> {
+    dir: &'a Path,
+    skip: &'a BTreeSet<PathBuf>,
+    tar: Option<&'a mut Builder<Gate>>,
+}
+
+impl Walk<'_> {
+    /// Adds what is in `dir/inside`, by name, then what is in its folders.
+    fn folder(&mut self, inside: &Path) -> Result<(), Stopped> {
+        let at = self.dir.join(inside);
+        let shown = if inside.as_os_str().is_empty() { self.dir } else { inside };
+        let Some(entries) = unless_gone(fs::read_dir(&at), shown)? else { return Ok(()) };
+        let mut names: Vec<OsString> = Vec::new();
+        for e in entries {
+            if let Some(e) = unless_gone(e, shown)? {
+                names.push(e.file_name());
             }
         }
-        // A socket, pipe or device holds nothing to keep (a browser leaves sockets behind)
+        names.sort();
+        for n in names {
+            let (name, path) = (inside.join(&n), at.join(&n));
+            if self.skip.contains(&path) {
+                continue;
+            }
+            let Some(meta) = unless_gone(fs::symlink_metadata(&path), &name)? else { continue };
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let kind = meta.file_type();
+            if kind.is_dir() {
+                if let Some(tar) = &mut self.tar {
+                    tar.append_data(&mut header(EntryType::Directory, fsx::mode_of(&meta), modified, 0), &name, io::empty())
+                        .map_err(|e| Stopped::unwritten(&name, &e))?;
+                }
+                self.folder(&name)?;
+            } else if kind.is_symlink() {
+                let Some(to) = unless_gone(fs::read_link(&path), &name)? else { continue };
+                if let Some(tar) = &mut self.tar {
+                    tar.append_link(&mut header(EntryType::Symlink, 0o777, modified, 0), &name, &to)
+                        .map_err(|e| Stopped::unwritten(&name, &e))?;
+                }
+            } else if kind.is_file() {
+                let Some(mut file) = open_plain(&path, &name)? else { continue };
+                let meta = file.metadata().map_err(|e| Stopped::unreadable(&name, &e))?;
+                if let (true, Some(tar)) = (meta.is_file(), &mut self.tar) {
+                    add_file(tar, &name, fsx::mode_of(&meta), modified, meta.len(), &mut file)
+                        .map_err(|why| Stopped { name: name.clone(), why })?;
+                }
+            }
+            // A socket, pipe or device holds nothing to keep (a browser leaves sockets behind)
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Opens a file that was a plain file a moment ago. One that a bot swapped for a link since is
 /// left out, not followed, and a pipe can't hold the snapshot up.
-fn open_plain(path: &Path, name: &Path) -> Result<Option<File>, String> {
+fn open_plain(path: &Path, name: &Path) -> Result<Option<File>, Stopped> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
@@ -458,7 +639,8 @@ pub struct Restored {
 }
 
 /// `kwnt restore <file>` into an empty or missing data folder. On an error the folder is as it was.
-pub async fn restore(data_dir: &Path, file: &Path) -> Result<Restored, String> {
+/// `ask` gets the passphrase, and runs only for a locked file.
+pub async fn restore(data_dir: &Path, file: &Path, ask: impl FnOnce() -> Result<Passphrase, String>) -> Result<Restored, String> {
     match fs::read_dir(data_dir) {
         Ok(entries) => {
             for e in entries {
@@ -471,12 +653,12 @@ pub async fn restore(data_dir: &Path, file: &Path) -> Result<Restored, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("can't use {}: {e}", data_dir.display())),
     }
-    let from = File::open(file).map_err(|e| format!("can't open {}: {e}", file.display()))?;
+    let mut from = File::open(file).map_err(|e| format!("can't open {}: {e}", file.display()))?;
     if from.metadata().is_ok_and(|m| m.is_dir()) {
         return Err(format!("{} is a folder, not a snapshot", file.display()));
     }
     let mut made = Made::new(data_dir);
-    let done = fill(&mut made, from).await;
+    let done = if lock::is_locked(&mut from)? { fill(&mut made, lock::open(from, ask)?).await } else { fill(&mut made, from).await };
     if done.is_err() {
         made.undo();
     }
@@ -566,7 +748,7 @@ fn cut_short(name: &Path) -> String {
 
 const NOT_ONE: &str = "this file isn't a kwant snapshot";
 
-async fn fill(made: &mut Made, from: File) -> Result<Restored, String> {
+async fn fill<R: Read + Seek>(made: &mut Made, from: R) -> Result<Restored, String> {
     let mut archive = Archive::new(BufReader::with_capacity(256 * 1024, from));
     let mut end = 0;
     let mut note: Option<Manifest> = None;
@@ -609,7 +791,11 @@ async fn fill(made: &mut Made, from: File) -> Result<Restored, String> {
             let is_db = name == Path::new(DB);
             let path = made.place(if is_db { Path::new(DB_RESTORING) } else { &name })?;
             let mut to = create_new(&path).map_err(|e| cant_write(&name, &e))?;
-            let wrote = io::copy(&mut entry, &mut to).map_err(|e| cant_write(&name, &e))?;
+            let wrote = io::copy(&mut entry, &mut to).map_err(|e| match e.kind() {
+                // How a changed piece of a locked file reads
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => cut_short(&name),
+                _ => cant_write(&name, &e),
+            })?;
             if wrote != size {
                 return Err(cut_short(&name));
             }
@@ -706,7 +892,7 @@ fn inside(path: &Path) -> Result<PathBuf, String> {
 
 /// Whether the archive's end mark (two empty blocks) is at `end`. A file that was cut off between
 /// two entries reads fine up to there.
-fn ends_at(mut file: BufReader<File>, end: u64) -> bool {
+fn ends_at<R: Read + Seek>(mut file: BufReader<R>, end: u64) -> bool {
     let mut mark = [1; 2 * BLOCK as usize];
     file.seek(SeekFrom::Start(end)).and_then(|_| file.read_exact(&mut mark)).is_ok() && mark.iter().all(|b| *b == 0)
 }
@@ -749,11 +935,8 @@ mod tests {
         assert_eq!(read("he", 0), b"");
     }
 
-    /// A snapshot that fails halfway must not read as a whole one.
-    #[test]
-    fn a_failed_snapshot_has_no_end_mark() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("t.tar");
+    /// A source whose database is gone, so writing it fails after the first entry.
+    fn broken(dir: &Path) -> Source {
         let note = Manifest {
             format: FORMAT.into(),
             format_version: FORMAT_VERSION,
@@ -762,14 +945,30 @@ mod tests {
             database: DatabaseNote { bytes: 0, objects: 1 },
             counts: Counts { tables: BTreeMap::new() },
         };
-        // Fails after the first entry: its database is gone
-        let copy = DbCopy { folder: tmp.path().join("copy"), file: None, note };
-        write_tar(tmp.path(), &BTreeSet::new(), copy, Box::new(File::create(&path).unwrap())).unwrap_err();
+        Source { dir: dir.to_path_buf(), skip: BTreeSet::new(), copy: DbCopy { folder: dir.join("copy"), file: None, note } }
+    }
+
+    /// A snapshot that fails halfway must not read as a whole one.
+    #[test]
+    fn a_failed_snapshot_has_no_end_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.tar");
+        broken(tmp.path()).write(None, Box::new(File::create(&path).unwrap())).unwrap_err();
         let size = fs::metadata(&path).unwrap().len();
         assert!(size > BLOCK && size.is_multiple_of(BLOCK), "the first entry was written: {size}");
         let mut tar = Vec::new();
         File::open(&path).unwrap().read_to_end(&mut tar).unwrap();
         assert!(tar[tar.len() - BLOCK as usize..].iter().any(|b| *b != 0), "and no end after it");
+    }
+
+    #[test]
+    fn a_failed_locked_snapshot_does_not_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.tar.age");
+        let passphrase = || Passphrase::new("a passphrase for a test");
+        broken(tmp.path()).write(passphrase().ok().as_ref(), Box::new(File::create(&path).unwrap())).unwrap_err();
+        assert!(lock::starts_locked(&path), "the lock was put on");
+        assert_eq!(lock::open(File::open(&path).unwrap(), passphrase).err().unwrap(), "this locked file is cut short or damaged");
     }
 
     #[test]

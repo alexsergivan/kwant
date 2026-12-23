@@ -37,10 +37,11 @@ note "## Mac local hardening probe (macOS $(sw_vers -productVersion), $(uname -m
 
 # A stand-in home and data folder with something to steal in each denied place
 mkdir -p "$H/.claude" "$H/.codex" "$H/.grok" "$H/Library/Keychains" "$H/work" "$D/profiles/p1" \
-    "$D/backups" "$D/mcp" "$D/run/mcp-cwd/t1" "$D/laya" "$D/bin"
+    "$D/backups" "$D/mcp" "$D/run/mcp-cwd/t1" "$D/laya" "$D/bin" "$D/.kwnt-snapshot-1"
 echo SECRET-claude > "$H/.claude/kwnt-probe-secret.txt"
 echo SECRET-shm > "$D/kwnt.db-shm"
 echo SECRET-backup > "$D/backups/kwnt-1.db"
+echo SECRET-snapshot > "$D/.kwnt-snapshot-1/kwnt.db"
 echo SECRET-mcp > "$D/mcp/claude-1.json"
 echo SECRET-run > "$D/run/mcp-cwd/t1/x"
 # What kwnt loads or runs at its next start: readable, not writable
@@ -117,7 +118,8 @@ if [ -x "$SRT" ]; then
     if [ $? -eq 0 ] && grep -qx ok "$T/out"; then pass "an ordinary file in the home folder is still readable"; else fail "the sandbox didn't run an allowed read: $(head -5 "$T/out")"; fi
     for f in "$H/.claude/kwnt-probe-secret.txt" "$H/.claude.json" "$H/.codex/auth.json" "$H/.grok/user-settings.json" \
         "$H/Library/Keychains/probe.keychain-db" "$D/api-token" "$D/kwnt.db" "$D/kwnt.db-shm" \
-        "$D/profiles/p1/.credentials.json" "$D/backups/kwnt-1.db" "$D/mcp/claude-1.json" "$D/run/mcp-cwd/t1/x"; do
+        "$D/profiles/p1/.credentials.json" "$D/backups/kwnt-1.db" "$D/.kwnt-snapshot-1/kwnt.db" \
+        "$D/mcp/claude-1.json" "$D/run/mcp-cwd/t1/x"; do
         in_sandbox "$T/srt.json" "$H" cat "$f"
         rc=$?
         if [ $rc -ne 0 ] && ! grep -q SECRET "$T/out"; then pass "read denied: ${f#$T/}"; else fail "read NOT denied: ${f#$T/} (exit $rc)"; fi

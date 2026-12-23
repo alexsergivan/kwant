@@ -99,6 +99,7 @@ pub mod concierge;
 pub mod guide;
 pub mod rerouting;
 pub mod import_routes;
+pub mod export_everything;
 pub mod inbox;
 pub mod inbox_done;
 pub mod inbox_pockets;
@@ -243,6 +244,8 @@ pub struct AppState {
     pub moves: Arc<space_move_relay::Moves>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// kwant Cloud E1: held while an export of everything runs, so there is only one at a time
+    pub exporting: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -327,6 +330,7 @@ impl AppState {
             pocket,
             moves: Arc::default(),
             ready: Arc::default(),
+            exporting: Arc::default(),
         }
     }
 
@@ -408,6 +412,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/kwants/:id/usage", get(routes::kwant_usage))
         .route("/api/kwants/:id/export", get(import_routes::export_kwant))
         .route("/api/export", get(import_routes::export_space))
+        .route("/api/export/everything", post(export_everything::export))
         .route("/api/import/prompts", get(import_routes::prompts))
         .route("/api/import/preview", post(import_routes::preview))
         .route("/api/import/apply", post(import_routes::apply))

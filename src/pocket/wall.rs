@@ -956,7 +956,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Bytes free for this user on the disk holding `path`.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `c` is a valid NUL-terminated path for the whole call; `s` is a plain out-struct.
@@ -970,7 +970,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free: u64 = 0;
@@ -982,11 +982,12 @@ fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn free_bytes(_: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(_: &Path) -> Option<u64> {
     None
 }
 
-fn disk_free(state: &AppState) -> Option<u64> {
+/// Bytes free on the disk with the data folder.
+pub(crate) fn disk_free(state: &AppState) -> Option<u64> {
     if let Some(fake) = state.pocket.fake_free_disk() {
         return Some(fake);
     }

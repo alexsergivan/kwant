@@ -1,6 +1,7 @@
 //! `kwnt snapshot`, `kwnt restore` and `KWNT_SCHEDULER=off`, through the real binary: a copy taken
 //! while kwant writes is whole, a restore never overwrites anything or writes outside its folder,
-//! and a kwant started with the scheduler off never acts for the person.
+//! and a kwant started with the scheduler off never acts for the person. A snapshot locked with a
+//! passphrase opens only with it, and one that was cut off or changed doesn't open at all.
 
 use kwnt::db::{
     continuity::{NewRoutine, RunningTurn},
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, SqliteConnection};
 use std::{
     collections::BTreeMap,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::{
@@ -22,6 +24,11 @@ use std::{
 };
 
 const MANIFEST: &str = "kwant-export.json";
+/// How a file locked with a passphrase starts.
+const LOCKED: &[u8] = b"age-encryption.org/v1\n-> scrypt ";
+/// Looked for in every log and error: it must never turn up.
+const PASSPHRASE: &str = "heron-marker-4711 über den See";
+const CUT_SHORT: &str = "this locked file is cut short or damaged";
 
 // ---- running kwnt ----
 
@@ -41,6 +48,33 @@ fn restore(data_dir: &Path, file: &Path) -> Output {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Runs `cmd` with `text` on stdin.
+fn with_stdin(mut cmd: Command, text: &str) -> Output {
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // It may end without reading all of it
+    let _ = child.stdin.take().unwrap().write_all(text.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn locked_snapshot(data_dir: &Path, out: &Path, passphrase_file: &Path) -> Output {
+    kwnt(data_dir).arg("snapshot").arg("--out").arg(out).arg("--passphrase-file").arg(passphrase_file).output().unwrap()
+}
+
+fn restore_locked(data_dir: &Path, file: &Path, passphrase: &str) -> Output {
+    let mut cmd = kwnt(data_dir);
+    cmd.arg("restore").arg(file).args(["--passphrase-file", "-"]);
+    with_stdin(cmd, passphrase)
+}
+
+/// Opened by the age library itself, as the normal `age` tool would.
+fn unlock(file: &[u8], passphrase: &str) -> Vec<u8> {
+    let key = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase));
+    let mut tar = Vec::new();
+    let mut from = age::Decryptor::new_buffered(file).unwrap().decrypt(std::iter::once(&key as &dyn age::Identity)).unwrap();
+    from.read_to_end(&mut tar).unwrap();
+    tar
 }
 
 /// The last line says the copy is good, and the exit code agrees.
@@ -463,9 +497,302 @@ async fn a_bad_file_is_refused_and_leaves_nothing() {
     }
 }
 
+#[tokio::test]
+async fn an_open_snapshot_from_an_earlier_kwant_still_restores() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = good_snapshot(tmp.path()).await;
+    let file = tmp.path().join("old.tar");
+    std::fs::write(&file, write_tar(&with_manifest(&good, |m| m["kwant_version"] = json!("0.12.15")))).unwrap();
+    let target = tmp.path().join("restored");
+    let out = restore(&target, &file);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("0.12.15"));
+    assert!(target.join("kwnt.db").is_file());
+}
+
+// ---- locked with a passphrase ----
+
+/// A data folder with one message and `workspace/notes.md`, its locked snapshot, and the file with
+/// the passphrase.
+async fn locked(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (dir, db) = data_dir(root).await;
+    db.insert_message(&message("hello".into())).await.unwrap();
+    drop(db);
+    std::fs::create_dir_all(dir.join("workspace")).unwrap();
+    std::fs::write(dir.join("workspace/notes.md"), "a note that must not show").unwrap();
+    let (file, passphrase) = (root.join("kwant.tar.age"), root.join("passphrase.txt"));
+    std::fs::write(&passphrase, format!("{PASSPHRASE}\r\n")).unwrap();
+    assert_snapshot_ok(&locked_snapshot(&dir, &file, &passphrase));
+    (dir, file, passphrase)
+}
+
+#[tokio::test]
+async fn a_locked_snapshot_opens_with_its_passphrase_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dir, file, passphrase) = locked(tmp.path()).await;
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(bytes.starts_with(LOCKED));
+    for plain in [MANIFEST.as_bytes(), b"a note that must not show", b"SQLite format 3"] {
+        assert!(!bytes.windows(plain.len()).any(|w| w == plain), "{:?} is readable", String::from_utf8_lossy(plain));
+    }
+    // 128 MB of memory to open it, which a server with 1 GB has
+    let header = String::from_utf8_lossy(&bytes[..200]).into_owned();
+    assert!(header.lines().nth(1).unwrap().ends_with(" 17"), "{header}");
+    let entries = read_tar(&unlock(&bytes, PASSPHRASE));
+    manifest(&entries);
+    assert!(entries.iter().any(|e| e.name == "workspace/notes.md" && e.body == b"a note that must not show"));
+
+    let target = tmp.path().join("restored");
+    for wrong in ["heron-marker-4712", "another one"] {
+        let out = restore_locked(&target, &file, wrong);
+        assert_refused(&out, "wrong passphrase: it doesn't open this file");
+        assert!(!stderr(&out).contains(wrong), "and it isn't repeated");
+        assert!(!target.exists(), "nothing was made");
+    }
+    let out = kwnt(&target).arg("restore").arg(&file).arg("--passphrase-file").arg(&passphrase).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read(target.join("workspace/notes.md")).unwrap(), b"a note that must not show");
+    assert_eq!(count(&mut open(&target.join("kwnt.db")).await, "messages").await, 1);
+    // From stdin, without a line ending
+    let again = tmp.path().join("again");
+    let out = restore_locked(&again, &file, PASSPHRASE);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// Cut off or changed anywhere, a locked file is refused and the folder stays as it was.
+#[tokio::test]
+async fn a_locked_file_that_was_cut_off_or_changed_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dir, file, _) = locked(tmp.path()).await;
+    let whole = std::fs::read(&file).unwrap();
+    let mac = whole.windows(5).position(|w| w == b"\n--- ").unwrap() + 5;
+    let header_end = mac + whole[mac..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    // After the header come 16 bytes, then pieces of 64 KiB with 16 bytes of seal each
+    let first = header_end + 16;
+    let piece = 64 * 1024 + 16;
+    assert!(whole.len() > first + 3 * piece, "a few pieces long: {}", whole.len());
+    let changed = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let cases = [
+        ("the last byte missing", whole[..whole.len() - 1].to_vec()),
+        ("cut in a piece", whole[..first + 2 * piece + 1000].to_vec()),
+        ("cut between two pieces", whole[..first + 2 * piece].to_vec()),
+        ("cut after the first piece", whole[..first + piece].to_vec()),
+        ("cut before the first piece", whole[..first].to_vec()),
+        ("cut in the header", whole[..60].to_vec()),
+        ("something added", [whole.as_slice(), b"x"].concat()),
+        ("the first piece changed", changed(first + 100)),
+        ("a piece in the middle changed", changed(first + piece + 5000)),
+        ("the last piece changed", changed(whole.len() - 1)),
+    ];
+    let case = tmp.path().join("case.tar.age");
+    for (name, bytes) in cases {
+        std::fs::write(&case, bytes).unwrap();
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let out = restore_locked(&empty, &case, PASSPHRASE);
+        println!("{name}: {}", stderr(&out).trim());
+        // A change in the middle is found while the files are read, which names the file
+        assert_refused(&out, if name.contains("middle") { "cut short" } else { CUT_SHORT });
+        assert!(contents(&empty).is_empty(), "{name}: an empty folder is still empty");
+        let missing = tmp.path().join("missing");
+        assert_refused(&restore_locked(&missing, &case, PASSPHRASE), "cut short");
+        assert!(!missing.exists(), "{name}: a folder that wasn't there still isn't");
+    }
+}
+
+/// Refused before kwnt asks for a passphrase or uses any memory for one.
+#[tokio::test]
+async fn a_file_locked_another_way_is_refused_with_its_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_dir, file, _) = locked(tmp.path()).await;
+    let whole = std::fs::read(&file).unwrap();
+    let at = whole.windows(4).position(|w| w == b" 17\n").unwrap();
+    let work = |n: &[u8; 2]| [&whole[..at + 1], n, &whole[at + 3..]].concat();
+    let zeros = "A".repeat(43);
+    let key = format!("age-encryption.org/v1\n-> X25519 {zeros}\n{zeros}\n--- {zeros}\n{}", "x".repeat(200));
+    let later = format!("age-encryption.org/v9\n-> scrypt {zeros}\n{zeros}\n--- {zeros}\n{}", "x".repeat(200));
+    let cases = [
+        ("asks for 512 MB", work(b"19"), "takes more memory than kwant allows (256 MB)"),
+        ("asks for a terabyte", work(b"30"), "takes more memory than kwant allows (256 MB)"),
+        ("locked with a key", key.into_bytes(), "locked with a key, not with a passphrase"),
+        ("a later age", later.into_bytes(), "a newer format than this kwant can open"),
+        ("a header without an end", [b"age-encryption.org/v1\n".as_slice(), &b"-> x\n".repeat(50_000)].concat(), CUT_SHORT),
+    ];
+    let case = tmp.path().join("case.age");
+    for (name, bytes, why) in cases {
+        std::fs::write(&case, bytes).unwrap();
+        let missing = tmp.path().join("missing");
+        let out = restore_locked(&missing, &case, PASSPHRASE);
+        println!("{name}: {}", stderr(&out).trim());
+        assert_refused(&out, why);
+        assert!(!missing.exists(), "{name}: nothing was made");
+    }
+}
+
+#[tokio::test]
+async fn a_passphrase_is_asked_for_and_never_taken_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, file, passphrase) = locked(tmp.path()).await;
+    let target = tmp.path().join("restored");
+    // Nobody is at a terminal here
+    let how = "pass --passphrase-file <file>, or --passphrase-file - to read it from stdin";
+    assert_refused(&restore(&target, &file), how);
+    let new = tmp.path().join("new.tar.age");
+    let refused = |out: &Output, why: &str| {
+        let err = stderr(out);
+        assert!(!out.status.success() && err.lines().any(|l| l.starts_with("kwnt snapshot: ") && l.contains(why)), "{why:?} in {err}");
+        assert!(!new.exists() && !tmp.path().join("new.tar.age.partial").exists(), "nothing was written");
+    };
+    refused(&kwnt(&dir).args(["snapshot", "--lock", "--out"]).arg(&new).output().unwrap(), how);
+    let long = "long ".repeat(300);
+    for (text, why) in [
+        ("", "at least 8 characters"),
+        ("seven77\n", "at least 8 characters"),
+        ("two lines\nof it", "on one line"),
+        (long.as_str(), "at most 1024 characters"),
+    ] {
+        std::fs::write(&passphrase, text).unwrap();
+        refused(&locked_snapshot(&dir, &new, &passphrase), why);
+    }
+    for args in [vec!["snapshot", "--out", "x", "--passphrase", PASSPHRASE], vec!["restore", "x", "--passphrase", PASSPHRASE]] {
+        let out = kwnt(&dir).args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "no such flag: {}", stderr(&out));
+    }
+
+    // From stdin, logging everything
+    let mut cmd = kwnt(&dir);
+    cmd.args(["snapshot", "--passphrase-file", "-", "--out"]).arg(&new).env("RUST_LOG", "trace");
+    let out = with_stdin(cmd, &format!("{PASSPHRASE}\n"));
+    assert_snapshot_ok(&out);
+    assert!(stderr(&out).lines().count() > 1, "logging was on");
+    assert!(!stderr(&out).contains("heron-marker"), "{}", stderr(&out));
+    manifest(&read_tar(&unlock(&std::fs::read(&new).unwrap(), PASSPHRASE)));
+    let mut cmd = kwnt(&target);
+    cmd.arg("restore").arg(&new).args(["--passphrase-file", "-"]).env("RUST_LOG", "trace");
+    let out = with_stdin(cmd, PASSPHRASE);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("heron-marker") && !String::from_utf8_lossy(&out.stdout).contains("heron-marker"));
+}
+
+#[tokio::test]
+async fn a_locked_snapshot_in_the_data_folder_never_holds_itself() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _, passphrase) = locked(tmp.path()).await;
+    let out = dir.join("kwant.tar.age");
+    // Twice: the second run finds the first one's file, which it replaces
+    for _ in 0..2 {
+        assert_snapshot_ok(&locked_snapshot(&dir, &out, &passphrase));
+        let names: Vec<String> = read_tar(&unlock(&std::fs::read(&out).unwrap(), PASSPHRASE)).into_iter().map(|e| e.name).collect();
+        assert!(!names.iter().any(|n| n.contains("kwant.tar")), "{names:?}");
+    }
+}
+
+/// The unlocked copy of the database never goes to the disk the locked file goes to, so stopping
+/// kwnt half way can't leave the saved keys there.
+#[tokio::test]
+async fn a_locked_snapshot_that_is_stopped_leaves_no_copy_next_to_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [dir, usb, temp] = ["data", "usb", "temp"].map(|n| tmp.path().join(n));
+    for d in [&dir, &usb, &temp] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let passphrase = tmp.path().join("passphrase.txt");
+    std::fs::write(&passphrase, PASSPHRASE).unwrap();
+    // Held by another program, so the copy is begun and can't get on until kwnt is stopped
+    let mut db = SqliteConnectOptions::new().filename(dir.join("kwnt.db")).create_if_missing(true).connect().await.unwrap();
+    for sql in ["CREATE TABLE notes (text TEXT)", "BEGIN EXCLUSIVE"] {
+        sqlx::query(sql).execute(&mut db).await.unwrap();
+    }
+    let copies = |d: &Path| -> Vec<PathBuf> {
+        let paths = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path());
+        paths.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".kwnt-snapshot-")).collect()
+    };
+    for out in [usb.join("kwant.tar.age"), PathBuf::from("-")] {
+        let mut cmd = kwnt(&dir);
+        cmd.arg("snapshot").arg("--passphrase-file").arg(&passphrase).arg("--out").arg(&out);
+        cmd.env("TMPDIR", &temp).env("TMP", &temp).env("TEMP", &temp);
+        let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        while [&dir, &usb, &temp].iter().all(|d| copies(d).is_empty()) {
+            let ended = child.try_wait().unwrap().is_some();
+            if ended || Instant::now() > end {
+                let _ = child.kill();
+                panic!("{}: no copy was begun: {}", out.display(), stderr(&child.wait_with_output().unwrap()));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!((copies(&usb), copies(&temp)), (vec![], vec![]), "{}", out.display());
+        let left = copies(&dir);
+        assert_eq!(left.len(), 1, "it was stopped during the copy, which is in the data folder");
+        std::fs::remove_dir_all(&left[0]).unwrap();
+    }
+}
+
+/// Some systems store an accented letter as one character, others as the letter and its accent.
+/// The copy goes into the data folder, whose disk a running kwant needs too.
+#[cfg(unix)]
+#[test]
+fn a_locked_snapshot_without_room_for_its_copy_says_so_and_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, passphrase) = (tmp.path().join("data"), tmp.path().join("passphrase"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&passphrase, PASSPHRASE).unwrap();
+    // Bigger than any disk these tests run on, and takes no room itself
+    std::fs::File::create(dir.join("kwnt.db")).unwrap().set_len(4 << 40).unwrap();
+    let names = |folder: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    for to in [tmp.path().join("kwant.tar.age"), PathBuf::from("-")] {
+        let out = locked_snapshot(&dir, &to, &passphrase);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        // Word for word what "Export everything" answers
+        let why = "kwnt snapshot: Not enough free disk space to export: kwant needs room for a copy of its database.";
+        assert_eq!(stderr(&out).trim_end().lines().last(), Some(why));
+        assert!(out.stdout.is_empty());
+        assert_eq!(names(&dir), ["kwnt.db"], "no copy was started");
+        assert_eq!(names(tmp.path()), ["data", "passphrase"], "no file, whole or partial");
+    }
+}
+
+#[tokio::test]
+async fn a_passphrase_with_accents_opens_however_it_was_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, db) = data_dir(tmp.path()).await;
+    drop(db);
+    let (file, passphrase) = (tmp.path().join("kwant.tar.age"), tmp.path().join("passphrase.txt"));
+    let (one, two) = ("\u{fc}ber den See", "u\u{308}ber den See");
+    for (locked_with, opened_with) in [(one, two), (two, one)] {
+        std::fs::write(&passphrase, locked_with).unwrap();
+        assert_snapshot_ok(&locked_snapshot(&dir, &file, &passphrase));
+        let target = tmp.path().join(format!("restored-{}", locked_with.len()));
+        let out = restore_locked(&target, &file, opened_with);
+        assert!(out.status.success(), "{locked_with:?}, then {opened_with:?}: {}", stderr(&out));
+        // The form in the file is the short one, which other age tools get from most keyboards
+        manifest(&read_tar(&unlock(&std::fs::read(&file).unwrap(), one)));
+    }
+    // Letters count, not the pieces they come in
+    let syllable = "\u{1112}\u{1161}\u{11ab}";
+    std::fs::write(&passphrase, syllable.repeat(1024)).unwrap();
+    assert_snapshot_ok(&locked_snapshot(&dir, &file, &passphrase));
+    for (text, why) in [("e\u{301}".repeat(4), "at least 8 characters"), (syllable.repeat(1025), "at most 1024 characters")] {
+        std::fs::write(&passphrase, text).unwrap();
+        let out = locked_snapshot(&dir, &file, &passphrase);
+        assert!(!out.status.success() && stderr(&out).contains(why), "{why:?} in {}", stderr(&out));
+    }
+}
+
 // ---- KWNT_SCHEDULER=off ----
 
 struct Server {
+    cmd: Command,
     child: Child,
     log: PathBuf,
     db: PathBuf,
@@ -482,6 +809,15 @@ impl Drop for Server {
 }
 
 impl Server {
+    /// Stopped the hard way, then started again the same way, with `between` in the middle.
+    async fn restart(&mut self, between: impl FnOnce()) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        between();
+        self.child = self.cmd.spawn().unwrap();
+        self.healthy().await;
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
@@ -512,6 +848,10 @@ fn free_port() -> u16 {
 
 /// A kwant with a routine that came due a minute ago and a reply a stop cut off.
 async fn serve(scheduler: Option<&str>) -> Server {
+    serve_with(scheduler, None).await
+}
+
+async fn serve_with(scheduler: Option<&str>, log_level: Option<&str>) -> Server {
     let tmp = tempfile::tempdir().unwrap();
     let (dir, db) = data_dir(tmp.path()).await;
     let bot = NewKwant {
@@ -568,7 +908,10 @@ async fn serve(scheduler: Option<&str>) -> Server {
     if let Some(v) = scheduler {
         cmd.env("KWNT_SCHEDULER", v);
     }
-    let mut server = Server { child: cmd.spawn().unwrap(), log, db: dir.join("kwnt.db"), port, routine, _tmp: tmp };
+    if let Some(v) = log_level {
+        cmd.env("RUST_LOG", v);
+    }
+    let mut server = Server { child: cmd.spawn().unwrap(), cmd, log, db: dir.join("kwnt.db"), port, routine, _tmp: tmp };
     server.healthy().await;
     server
 }
@@ -590,4 +933,55 @@ async fn with_the_scheduler_off_a_due_routine_never_runs() {
     }
     assert_eq!(quiet.did().await, (0, 0), "no run and nothing new in the chat\n{}", quiet.log());
     assert_eq!(quiet.log().matches("KWNT_SCHEDULER=off").count(), 1, "one clear line: {}", quiet.log());
+}
+
+// ---- "Export everything" ----
+
+/// Over a real connection, with everything logged: the file restores, and the passphrase is in no
+/// line of the log, whether the export went through or was refused.
+#[tokio::test]
+async fn an_export_from_a_running_kwant_restores_and_logs_no_passphrase() {
+    let server = serve_with(Some("off"), Some("trace")).await;
+    let dir = server.db.parent().unwrap().to_path_buf();
+    let token = std::fs::read_to_string(dir.join("api-token")).unwrap().trim().to_string();
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(120)).build().unwrap();
+    let ask = |body: Value| {
+        client.post(format!("http://127.0.0.1:{}/api/export/everything", server.port)).bearer_auth(&token).json(&body).send()
+    };
+    let refused = ask(json!({ "passphrase": PASSPHRASE, "no_passphrase": true })).await.unwrap();
+    assert_eq!(refused.status(), 400);
+    let refused = ask(json!({ "passphrase": [PASSPHRASE] })).await.unwrap();
+    assert_eq!(refused.status(), 400);
+    let answer = ask(json!({ "passphrase": PASSPHRASE })).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let file = server.log.with_file_name("kwant.tar.age");
+    std::fs::write(&file, answer.bytes().await.unwrap()).unwrap();
+
+    let target = server.log.with_file_name("restored");
+    let out = restore_locked(&target, &file, PASSPHRASE);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(target.join("api-token").is_file(), "with the keys");
+    let log = server.log();
+    assert!(log.contains("TRACE"), "everything was logged");
+    let line = log.lines().find(|l| l.contains("heron-marker"));
+    assert_eq!(line, None, "the passphrase is in the log");
+}
+
+/// Pulling the plug during an export leaves an open copy of the database. The next start removes
+/// it, however new it is: nothing else would until the next export a day later.
+#[tokio::test]
+async fn a_start_removes_the_copy_a_stopped_export_left() {
+    let mut server = serve(Some("off")).await;
+    let dir = server.db.parent().unwrap().to_path_buf();
+    let (left, other) = (dir.join(".kwnt-snapshot-left"), dir.join("workspace").join(".kwnt-snapshot-mine"));
+    server
+        .restart(|| {
+            for folder in [&left, &other] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::copy(dir.join("kwnt.db"), folder.join("kwnt.db")).unwrap();
+            }
+        })
+        .await;
+    assert!(!left.exists(), "the copy is still there\n{}", server.log());
+    assert!(other.join("kwnt.db").is_file(), "only kwant's own copies, right in the data folder");
 }

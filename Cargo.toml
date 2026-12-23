@@ -62,6 +62,11 @@ percent-encoding = "2"
 # brings (keep the version sqlx asks for), and the tar it writes
 libsqlite3-sys = { version = "0.30", default-features = false }
 tar = { version = "0.4", default-features = false }
+# why: a snapshot can be locked with a passphrase (src/snapshot/lock.rs) in the standard age format, so
+# the normal `age` tool opens it too. Without its default features: no old key types, no SSH, no plugins
+age = { version = "0.13", default-features = false }
+# why: asks for that passphrase in the terminal without showing it, on Mac, Linux and Windows
+rpassword = "7"
 flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # pa14b: small previews of wall photos for the best-30 pick (decode + resize + JPEG, pure Rust, in memory only)
@@ -113,3 +118,10 @@ serde_json = "1.0"
 tempfile = "3"
 # Tests (unit and integration) build kwnt with its test seams on
 kwnt = { path = ".", features = ["test-seams"] }
+
+# A passphrase is slow to check on purpose (src/snapshot/lock.rs); without optimization every test and
+# `cargo run` that uses one would wait many seconds for it
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
