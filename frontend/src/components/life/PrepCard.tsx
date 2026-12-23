@@ -138,7 +138,7 @@ export interface PrepCardProps {
   onStale?: (card: Card, currentVersion: number | null) => void;
   /** The person is in the middle of this card (typing, choosing, Undo still running, a send under way), or no longer. */
   onBusy?: (busy: boolean) => void;
-  /** With a draft on the card: whether it waits for the person, or null when only the card's own state says so. */
+  /** With a draft on the card, or folded with Undo: whether it waits for the person, or null when only the card's own state says so. */
   onNeedsYou?: (needs: boolean | null) => void;
   /** The draft went out while the person was here; `text` says to whom. */
   onSent?: (text: string) => void;
@@ -405,8 +405,9 @@ const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: stri
 /** What the card asks in words right now: a question, what's missing, or nothing. Typed words belong to one of these. */
 const askOf = (card: Card): string => openQuestions(card)[0]?.key ?? (card.needs ? 'needs' : '');
 
-/** Looks good and Not now are held for the Undo time, folded, before anything is sent (there is no un-accept or un-snooze route). */
-type Hold = { kind: 'accept'; out: string[]; at: number } | { kind: 'not_now'; until: NotNowUntil; at: number };
+/** Looks good and Not now are held for the Undo time, folded, before anything is sent (there is no un-accept or un-snooze route).
+ *  `version` is the card the person read at the tap: new data during the wait must not turn the yes into a yes for something else. */
+type Hold = { kind: 'accept'; version: number; out: string[]; at: number } | { kind: 'not_now'; until: NotNowUntil; at: number };
 
 export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, onBusy, onNeedsYou, onSent, undoMs = UNDO_MS, onEdit, onReconnect, sendArmMs, sendPollMs }) => {
   const phone = usePhoneLayout();
@@ -454,6 +455,13 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     onBusy?.(true);
     return () => onBusy?.(false);
   }, [busyNow, onBusy]);
+  // Folded, it waits for nobody: Today's number leaves it out until Undo or a refusal brings it back.
+  const holding = !!hold;
+  useEffect(() => {
+    if (!holding) return;
+    onNeedsYou?.(false);
+    return () => onNeedsYou?.(null);
+  }, [holding, onNeedsYou]);
 
   const announce = useCallback((t: string) => (onAnnounce ? onAnnounce(t) : setSay(t)), [onAnnounce]);
   /** Focus the card itself when focus would otherwise drop to the page (it was inside the card or on body). */
@@ -507,7 +515,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     afterRender(() => undoRef.current?.focus());
   };
   const accept = (out: Set<string>) =>
-    startHold({ kind: 'accept', out: [...out], at: Date.now() + undoMs }, `${KIND_WORD[card.kind]} accepted. Undo for ${secs} seconds.`);
+    startHold({ kind: 'accept', version: card.version, out: [...out], at: Date.now() + undoMs }, `${KIND_WORD[card.kind]} accepted. Undo for ${secs} seconds.`);
   const notNow = (until: NotNowUntil) =>
     startHold(
       { kind: 'not_now', until, at: Date.now() + undoMs },
@@ -531,7 +539,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
       setSending(true);
       setError('');
       const opts = keepalive ? { keepalive: true } : undefined;
-      const req = h.kind === 'accept' ? lifeApi.accept(card.moment_id, card.version, h.out, opts) : lifeApi.notNow(card.moment_id, h.until, opts);
+      const req = h.kind === 'accept' ? lifeApi.accept(card.moment_id, h.version, h.out, opts) : lifeApi.notNow(card.moment_id, h.until, opts);
       req
         .then((next) => {
           if (next) {

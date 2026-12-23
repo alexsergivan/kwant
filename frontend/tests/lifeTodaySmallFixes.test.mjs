@@ -321,6 +321,38 @@ test('7: Ready for you has no number, and "You just say yes" goes when a card as
   assert.equal(head(await mount()), 'Ready for you');
 });
 
+test('7: a yes keeps the version that was tapped, leaves "You just say yes" at once, and a refusal shows the server’s sentence', async () => {
+  const why = 'I’m still getting this one ready, so there’s nothing to say yes to yet.';
+  const s = serve({ today: day({ ready: [trip()] }) });
+  const today = g.fetch;
+  const asked = [];
+  g.fetch = window.fetch = async (url, init = {}) => {
+    const { pathname } = new URL(String(url), 'http://localhost/');
+    if (!pathname.startsWith('/api/life/moments/lmom_trip')) return today(url, init);
+    const card = s.today.ready[0];
+    const say = (status, data) => ({ ok: status < 300, status, json: async () => clone(data), clone() { return this; } });
+    if (!pathname.endsWith('/accept')) return say(200, card);
+    asked.push(JSON.parse(init.body).version);
+    return say(409, { error: why, code: 'state', current_version: card.version });
+  };
+  const t = await mount();
+  assert.equal(head(t), 'Ready for youYou just say yes');
+  await click(t.btn('Looks good'));
+  assert.equal(head(t), 'Ready for you', 'folded with Undo, it waits for nobody');
+  s.today = day({ ready: [trip({ version: 3, title: 'Your Lisbon trip moved to Friday' })] });
+  m.lifeStore.event({ space_id: 'spc_1', moment_id: null, state: null });
+  await settle(30);
+  assert.ok(t.text().includes('moved to Friday'), 'Today has the newer card during the wait');
+  assert.deepEqual(asked, [], 'still inside the Undo time');
+  window.dispatchEvent(new Event('pagehide'));
+  await settle(30);
+  assert.deepEqual(asked, [2], 'the yes is for the card that was read');
+  assert.ok(t.text().includes(why), 'the server’s own sentence');
+  assert.ok(!t.text().includes('This card changed while you looked'));
+  assert.ok(t.btn('Looks good'), 'the new card is open for an answer');
+  assert.equal(head(t), 'Ready for youYou just say yes', 'and waits for the person again');
+});
+
 // ── 8 Errors ────────────────────────────────────────────────────────────────────────────────────
 
 test('8: an error is the server’s sentence, with its code kept for the app', async () => {
