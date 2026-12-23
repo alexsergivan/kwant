@@ -6,10 +6,6 @@
 //! key and switches (its own and the Custom API engine's) brought back to what they should be.
 //! Every bot's turns run on it ([`turn_pin`], [`only_hosted`], [`keep_hosted`]); the API driver
 //! asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own sentences (`drivers::api`). A kwant run by its owner never gets any of this.
-//!
-//! The account stays with Cloud: a kwant that left it, started by its owner on the same data,
-//! drops it ([`remove_left_over`]), and a space moved away from Cloud never takes it along
-//! ([`leave_out_of_move`]).
 
 use super::AppState;
 use crate::db::custom_api::ProfileEndpoint;
