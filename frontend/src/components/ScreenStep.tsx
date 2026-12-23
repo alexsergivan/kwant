@@ -20,9 +20,9 @@ export const ScreenWords: React.FC<{ words: Words[] }> = ({ words }) => (
 export const ScreenFacts: React.FC<{ step: ScreenStep; bot: string | null }> = ({ step, bot }) => (
   <dl className="mt-2 space-y-1" data-approval-facts="">
     {screenFacts(step, bot).map(([k, v]) => (
-      <div key={k} className="flex gap-2 text-ui leading-5 min-w-0">
-        <dt className="shrink-0 w-[60px] text-muted">{k}</dt>
-        <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere] line-clamp-2" title={v}>
+      <div key={k} className="flex gap-2 text-ui leading-snug min-w-0">
+        <dt className="shrink-0 w-[4.25rem] text-muted">{k}</dt>
+        <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere]">
           {k === 'App' && <AppWindow size={14} className="inline mr-1.5 -mt-0.5 text-muted" aria-hidden="true" />}
           {v}
         </dd>
@@ -32,7 +32,7 @@ export const ScreenFacts: React.FC<{ step: ScreenStep; bot: string | null }> = (
 );
 
 /** Six lines of 18 px and the box's own padding; anything longer waits behind "Show all". */
-const CLOSED = 'max-h-[124px] overflow-hidden';
+const CLOSED = 'max-h-[7.75rem] overflow-hidden';
 const looksLong = (t: string) => t.length > 240 || t.split('\n').length > 6;
 
 /** What it types, whole and readable before the person says yes; a secret shows its length and nothing else. */
@@ -58,7 +58,7 @@ export const ScreenBox: React.FC<{ step: ScreenStep }> = ({ step }) => {
 
   if (secret) {
     return (
-      <p data-screen-secret="" className="mt-2 flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950/70 p-2 text-meta leading-[18px] text-zinc-300">
+      <p data-screen-secret="" className="mt-2 flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-950/70 p-2 text-meta leading-normal text-zinc-300">
         <Lock size={12} className="shrink-0" aria-hidden="true" />
         {secret}
       </p>
@@ -71,7 +71,7 @@ export const ScreenBox: React.FC<{ step: ScreenStep }> = ({ step }) => {
         ref={ref}
         id={id}
         aria-label={box.label}
-        className={`font-mono text-meta leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-md border border-zinc-800 bg-zinc-950/70 p-2 text-zinc-100 ${open ? '' : CLOSED}`}
+        className={`font-mono text-meta leading-normal whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-md border border-zinc-800 bg-zinc-950/70 p-2 text-zinc-100 ${open ? '' : CLOSED}`}
       >
         {text}
       </pre>

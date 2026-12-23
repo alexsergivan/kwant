@@ -28,6 +28,8 @@ export interface ScreenStep {
   alwaysAsk: string | null;
   alwaysAskReason: string | null;
   canAlways: boolean;
+  /** kwant took something in this step for a production change: a command that wipes data, or another kind. */
+  production: 'data' | 'other' | null;
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -43,6 +45,7 @@ export function screenStep(card: CardLike): ScreenStep | null {
   const s = obj(card.details?.screen);
   if (!s || (s.kind !== 'act' && s.kind !== 'look')) return null;
   const secretLen = count(s.secret_len);
+  const floor = obj(card.details.prod_floor);
   return {
     kind: s.kind,
     tool: line(card.details.tool) ?? card.tool_name.split('__').pop() ?? '',
@@ -58,6 +61,7 @@ export function screenStep(card: CardLike): ScreenStep | null {
     alwaysAsk: line(s.always_ask),
     alwaysAskReason: line(s.always_ask_reason),
     canAlways: s.can_always_allow === true,
+    production: floor && (floor.kind === 'destructive' ? 'data' : 'other'),
   };
 }
 
@@ -220,8 +224,16 @@ export const ALWAYS_ASKS_ANYWAY = 'This always asks. Always allow isn’t offere
 export const LINKS_ASK = 'Opening links or files always asks. Always allow isn’t offered for it.';
 export const APPROVALS_OFF_LINE = 'Clicks and typing on your screen ask you even with approvals off.';
 
+/** Never the server's `why` ("click runs DROP TABLE"): a click runs nothing, the text was only in a name. */
+const PRODUCTION_ASKS = {
+  data: 'A name in this step looks like a database command that can wipe data, so kwant asks every time.',
+  other: 'This step looks like it could change production, so kwant asks every time.',
+};
+
 /** Why there is no Always allow; null when there is one, or when another line on the card already says it. */
 export function screenAskLine(s: ScreenStep): string | null {
+  // About this very step, so it wins over what is true of the whole app
+  if (s.production) return PRODUCTION_ASKS[s.production];
   if (s.kind !== 'act' || s.canAlways) return null;
   if (s.alwaysAsk && Object.prototype.hasOwnProperty.call(ALWAYS_ASK, s.alwaysAsk)) return ALWAYS_ASK[s.alwaysAsk];
   // A reason newer than this app: the server's own sentence
@@ -235,12 +247,17 @@ export interface ScreenAlways {
   button: string;
   full: string;
 }
-/** The words of Always allow; null when this step doesn't offer it. A look follows the bot's own approvals. */
+/** The words of Always allow; null when this step doesn't offer it. A look's is for this chat and outlives Stop. */
 export function screenAlways(s: ScreenStep, bot: string | null): ScreenAlways | null {
   const who = bot ?? 'this bot';
   const Who = bot ?? 'This bot';
+  if (s.production) return null;
   if (s.kind === 'look') {
-    return { line: `Always allow: ${who} won’t ask again before this kind of look at your screen.`, button: `Always allow for ${who}`, full: `Always allow for ${who}, this kind of look` };
+    return {
+      line: `Always allow: in this chat, ${who} won’t ask again before this kind of look. Take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`,
+      button: 'Always allow in this chat',
+      full: 'Always allow in this chat, this kind of look',
+    };
   }
   if (!s.canAlways || !s.app) return null;
   return {
@@ -248,4 +265,13 @@ export function screenAlways(s: ScreenStep, bot: string | null): ScreenAlways | 
     button: `Always allow in ${s.app}`,
     full: `Always allow in ${s.app} (${Who}, this session)`,
   };
+}
+
+/** What a late Allow does, on the row of a step the bot carried on without: it starts again and finds the window first. */
+export function screenLateLine(s: ScreenStep, bot: string | null): string {
+  const who = bot ?? 'this bot';
+  if (s.kind === 'look' || s.action === 'open') return `If you allow it, ${who} does this step and carries on.`;
+  // What was typed isn't kept, so this one asks again
+  if (s.action === 'type' || s.action === 'keys') return `If you allow it, ${who} finds the window again, then asks you once more.`;
+  return `If you allow it, ${who} finds the window again and does this step if it’s still the same.`;
 }

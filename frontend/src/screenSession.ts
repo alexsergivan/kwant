@@ -51,6 +51,11 @@ const endSessions = (u: ScreenUse, ends: (s: ScreenSession) => boolean): ScreenU
   if (gone.length === 0) return u;
   return { ...u, sessions: u.sessions.filter((s) => !ends(s)), over: [...u.over, ...gone.map((s) => s.turnId)].slice(-OVER_KEPT) };
 };
+/** This turn is over, also when this page didn't hold it: an update that comes late must not show its strip. */
+const endTurn = (u: ScreenUse, turnId: string): ScreenUse => {
+  const v = endSessions(u, (s) => s.turnId === turnId);
+  return v.over.includes(turnId) ? v : { ...v, over: [...v.over, turnId].slice(-OVER_KEPT) };
+};
 
 const heardTurn = (u: ScreenUse, turnId: string | null): ScreenUse =>
   u.reading && turnId ? { ...u, reading: { ...u.reading, turns: [...u.reading.turns, turnId] } } : u;
@@ -83,12 +88,13 @@ export function applyScreenEvent(u: ScreenUse, type: unknown, data: unknown): Sc
     const botId = text(d.agent_id);
     if (!botId) return u;
     const turnId = text(d.turn_id);
-    if (d.reason === 'finished') return endSessions(turnId ? heardTurn(u, turnId) : heardBot(u, botId), (s) => s.botId === botId && (!turnId || s.turnId === turnId));
-    return stop(heardBot(u, botId), botId, false, names(d.cleared_grants));
+    if (d.reason === 'finished') return turnId ? endTurn(heardTurn(u, turnId), turnId) : endSessions(heardBot(u, botId), (s) => s.botId === botId);
+    const stopped = stop(heardBot(u, botId), botId, false, names(d.cleared_grants));
+    return turnId ? endTurn(stopped, turnId) : stopped;
   }
   if (type === 'turn_ended' || type === 'TurnEnded') {
     const turnId = text(d.turn_id);
-    return turnId ? endSessions(heardTurn(u, turnId), (s) => s.turnId === turnId) : u;
+    return turnId ? endTurn(heardTurn(u, turnId), turnId) : u;
   }
   if (type === 'turn_started' || type === 'TurnStarted') {
     const botId = text(d.kwant_id);

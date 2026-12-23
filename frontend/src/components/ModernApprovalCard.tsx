@@ -13,7 +13,7 @@ import { plainPath } from '../paths';
 import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 import { ScreenBox, ScreenFacts, ScreenWords } from './ScreenStep';
-import { APPROVALS_OFF_LINE, screenAlways, screenAskLine, screenStep, screenWords, wordsText } from '../screenAct';
+import { APPROVALS_OFF_LINE, screenAlways, screenAskLine, screenLateLine, screenStep, screenWords, wordsText } from '../screenAct';
 
 export interface PendingApproval {
   id: string;
@@ -459,7 +459,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
 }) => {
   // Dev mode's production floor has its own card: blast radius, backup row, and (0.12.14) Always allow for that bot,
   // space and kind when the server offers it.
-  const floor = parseProdFloor(approval.details);
+  // Never for a step on this Mac's screen: a click runs no command, so there is nothing to back up. Its own card says
+  // why it asks (screenAskLine).
+  const screen = screenStep(approval);
+  const floor = screen ? null : parseProdFloor(approval.details);
   if (floor) {
     const shellCmd = localShellView(approval) ?? builtinView(approval);
     const kwant = approval.details?.kwant_name;
@@ -520,7 +523,6 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const grantTeam = grant ? grantTeamOf(approval) : null;
   // screen-control-s4b: a step on this Mac's screen. A click or typing offers Always allow only when the server says so,
   // for that app until Stop; a look follows today's rules.
-  const screen = screenStep(approval);
   const always = screen && screenAlways(screen, botName);
   const askLine = screen && screenAskLine(screen);
   const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && (!screen || !!always);
@@ -587,12 +589,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
                 {command}
               </p>
             )}
-            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
-              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
+            <p className="mt-1 text-meta leading-normal text-zinc-400">
+              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} {screen ? screenLateLine(screen, botName) : 'Allow runs it now.'}
             </p>
           </div>
         </div>
-        <div className="mt-2.5 flex gap-2 sm:justify-end">
+        <div className="mt-2.5 flex flex-wrap gap-2 sm:justify-end">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
             <X size={14} aria-hidden="true" />
             <span className="whitespace-nowrap">Skip</span>
@@ -774,13 +776,13 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {askLine && (
-        <p role="note" data-screen-asks="" className="flex items-start gap-1.5 mt-2 text-meta leading-[18px] text-warn break-words">
+        <p role="note" data-screen-asks="" className="flex items-start gap-1.5 mt-2 text-meta leading-normal text-warn break-words">
           <Lock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 [overflow-wrap:anywhere]">{askLine}</span>
         </p>
       )}
       {screen?.kind === 'act' && approvalsOff && !askLine && (
-        <p data-screen-approvals-off="" className="mt-2 text-meta leading-[18px] text-zinc-400 break-words">
+        <p data-screen-approvals-off="" className="mt-2 text-meta leading-normal text-zinc-400 break-words">
           {APPROVALS_OFF_LINE}
         </p>
       )}
@@ -789,7 +791,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
 
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && always && (
-        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-3 sm:line-clamp-2" title={always.line} data-approval-always-line="">
+        <p className="mt-2 text-meta leading-normal text-zinc-400 break-words" data-approval-always-line="">
           {always.line}
         </p>
       )}
@@ -821,7 +823,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         {/* 29r: labels never break. On a phone the two share the row in equal halves while both labels fit and
             the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always this
             session"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line. */}
-        <div data-approval-deny-row="" className="flex flex-wrap gap-2">
+        <div data-approval-deny-row="" className="flex flex-wrap gap-2 min-w-0 max-w-full">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT}`}>
             <X size={14} aria-hidden="true" />
             <span className="whitespace-nowrap">Deny</span>

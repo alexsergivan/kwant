@@ -25,6 +25,7 @@ const m = await loadBundled(`
   export { ChatView } from './src/components/ChatView';
   export { rowTitle } from './src/components/InboxNew';
   export { approvalLine } from './src/approvals';
+  export { pushApproval } from './src/dev/prepush';
 `);
 // Apart, so without the module each test fails by its own name.
 const w = await loadBundled(`export * from './src/screenAct';`).catch(() => null);
@@ -94,6 +95,26 @@ test('a look says what it brings back and where that goes', () => {
   const { host } = show(card(LOOK, 'get_desktop_state'));
   assert.deepEqual(facts(host), [['Look', 'A screenshot of your whole screen'], ['Goes to', 'Mia’s model, to decide the next step']]);
   assert.ok(always(host), 'a look follows the bot’s own approvals');
+});
+
+test('Always allow on a look says it is for this chat, and where to take it back', () => {
+  const line = (h) => h.querySelector('[data-approval-always-line]').textContent;
+  const { host } = show(card(LOOK, 'get_desktop_state'));
+  assert.equal(always(host).textContent.trim(), 'Always allow in this chat');
+  assert.equal(always(host).getAttribute('aria-label'), 'Always allow in this chat, this kind of look');
+  assert.equal(line(host), 'Always allow: in this chat, Mia won’t ask again before this kind of look. Take it back in Mia’s settings.');
+  const nameless = show(card(LOOK, 'zoom', { kwant_name: undefined }));
+  assert.equal(line(nameless.host), 'Always allow: in this chat, this bot won’t ask again before this kind of look. Take it back in the bot’s settings.');
+});
+
+test('a long app, control or window name is there to read in full, not in a tooltip', () => {
+  const long = (what) => `${what} ${'with a very long name '.repeat(8)}end`;
+  const { host } = show(card({ app: long('App'), target_label: long('Button'), window_title: long('Window') }));
+  assert.deepEqual(facts(host), [['App', long('App')], ['Action', `Click “${long('Button')}”`], ['Window', long('Window')]]);
+  assert.ok(!host.querySelector('[data-approval-facts] [title], [data-approval-facts] [class*="line-clamp"], [data-approval-facts] .truncate'));
+  const line = host.querySelector('[data-approval-always-line]');
+  assert.ok(line.textContent.endsWith('until you press Stop or quit kwant.'));
+  assert.doesNotMatch(line.className, /line-clamp|truncate|leading-\[/);
 });
 
 test('typed text is in the box, whole, as plain text', () => {
@@ -173,6 +194,99 @@ test('no Always allow when can_always_allow is false, missing or not a boolean',
   }
 });
 
+// ---- a step kwant took for a production change: details.prod_floor beside details.screen (#2697)
+
+const WIPES = 'A name in this step looks like a database command that can wipe data, so kwant asks every time.';
+const CHANGES = 'This step looks like it could change production, so kwant asks every time.';
+const floor = (kind = 'destructive', over = {}) => ({
+  prod_floor: { kind, why: 'click runs DROP TABLE', blast: [['Tables', 'users']], needs_backup: false, space_id: 's1', space_name: 'Shop', backup: { state: 'none' }, ...over },
+});
+const DROP = { window_title: 'DROP TABLE users', can_always_allow: false };
+const screenCardOnly = (host, line) => {
+  assert.equal(asks(host), line);
+  assert.equal(host.querySelectorAll('[data-screen-asks]').length, 1);
+  assert.ok(host.querySelector('[data-approval-facts]'), 'the screen card');
+  assert.deepEqual(buttons(host), ['Allow once', 'Deny', 'Say why']);
+  assert.doesNotMatch(host.textContent, /empty command|blast|backup|runs DROP|even with approvals off|always allow/i);
+};
+for (const [what, screen, tool] of [
+  ['a click', DROP, 'click'],
+  ['typing', { ...DROP, action: 'type', text: 'eggs' }, 'type_text'],
+  ['a look', { ...LOOK, app: 'Notes' }, 'get_window_state'],
+]) {
+  test(`production: ${what} with a database command in a name keeps the screen card, and a plain Allow answers it`, async () => {
+    // An older server still asks for a backup, or offers the production step's own Always allow
+    for (const extra of [floor(), floor('destructive', { needs_backup: true }), { ...floor(), grant: { kind: 'prod_floor', target: 's1:destructive', label: 'Deleting data in Shop' } }]) {
+      const { host, sent } = show(card(screen, tool, extra), { approvalsOff: true });
+      screenCardOnly(host, WIPES);
+      m.flushSync(() => host.querySelector('[data-approval-allow]').click());
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(sent.map((a) => a.filter((x) => x !== undefined)), [['a1', 'allow_once']]);
+    }
+  });
+}
+test('production: any other reason, also one from a newer server, has its own line', () => {
+  for (const kind of ['push_main', 'deploy', 'deploy_migration', 'prod_key', 'something_new']) {
+    screenCardOnly(show(card(DROP, 'click', floor(kind))).host, CHANGES);
+  }
+});
+test('production: its line wins over Terminal, password and link lines, and over a stray Always allow', () => {
+  for (const screen of [
+    { always_ask: 'terminal', always_ask_reason: 'x', can_always_allow: false },
+    { always_ask: 'password_field', action: 'type', secret_len: 12, can_always_allow: false },
+    { action: 'open', urls: ['https://example.com/drop'], can_always_allow: false },
+    { can_always_allow: true },
+  ]) {
+    screenCardOnly(show(card(screen, 'click', floor())).host, WIPES);
+  }
+});
+test('production: a click on the screen is never taken for the bot’s push', () => {
+  const push = { status: 'retried', grant: { at: 1000 }, kwant_id: 'k1', override: null };
+  const at = { asked_at: new Date(1_000_000).toISOString(), kwant_id: 'k1' };
+  const real = { id: 'p1', tool_name: 'Bash', details: { prod_floor: { kind: 'push_main', why: 'it goes to main' } }, ...at };
+  assert.equal(m.pushApproval(push, [real])?.id, 'p1');
+  assert.equal(m.pushApproval(push, [{ ...card(DROP, 'click', floor()), ...at }]), null);
+});
+
+// ---- the bot carried on without the step, and the card can still be answered
+
+const FINDS = 'If you allow it, Mia finds the window again and does this step if it’s still the same.';
+for (const [what, line, steps] of [
+  ['typing and keys ask once more', 'If you allow it, Mia finds the window again, then asks you once more.', [{ action: 'type', text_len: 8 }, { action: 'type', text: 'eggs' }, { action: 'keys', text_len: 5 }]],
+  ['opening and looking carry on', 'If you allow it, Mia does this step and carries on.', [{ action: 'open' }, { action: 'open', urls: ['https://example.com/a'] }, LOOK, { ...LOOK, app: 'Safari' }]],
+  ['the rest finds the window first', FINDS, [{}, { action: 'menu', text: 'File' }, { action: 'drag' }, { action: 'scroll' }, { action: 'window' }, { action: 'pinch' }]],
+]) {
+  test(`a late answer: ${what}`, () => {
+    for (const screen of steps) {
+      const { host } = show({ ...card(screen), waiting: true, expires_at: '2099-01-01T10:00:00Z' });
+      const row = host.querySelector('[data-approval-waiting-row]');
+      assert.ok(row.textContent.includes(line), row.textContent);
+      assert.doesNotMatch(row.textContent, /Allow runs it now/);
+    }
+  });
+}
+test('a late answer: with no bot name, and with a database command in a name', () => {
+  const late = { waiting: true, expires_at: '2099-01-01T10:00:00Z' };
+  const nameless = show({ ...card({}, 'click', { kwant_name: undefined }), ...late });
+  assert.ok(nameless.host.textContent.includes('If you allow it, this bot finds the window again and does this step if it’s still the same.'));
+  const { host } = show({ ...card(DROP, 'click', floor()), ...late });
+  assert.ok(host.querySelector('[data-approval-waiting-row]').textContent.includes(FINDS));
+  assert.doesNotMatch(host.textContent, /backup|empty command|runs DROP/i);
+});
+
+test('at 200% text no line of the step sits on the next one, and Skip and Allow can wrap', () => {
+  const fixed = /leading-(\[|\d)/; // a line height in pixels does not grow with the text
+  const ok = (el, what) => assert.ok(el && !fixed.test(el.className), `${what}: ${el?.className}`);
+  const { host } = show(card(DROP, 'click', floor()));
+  ok(host.querySelector('[data-screen-asks]'), 'why it always asks');
+  ok(show(card({}), { approvalsOff: true }).host.querySelector('[data-screen-approvals-off]'), 'approvals off');
+  ok(show(card({ action: 'type', text: 'eggs' }, 'type_text')).host.querySelector('[data-screen-box] pre'), 'the text');
+  ok(show(card({ action: 'type', secret_len: 8 }, 'type_text')).host.querySelector('[data-screen-secret]'), 'a password');
+  const row = show({ ...card({}), waiting: true, expires_at: '2099-01-01T10:00:00Z' }).host.querySelector('[data-approval-waiting-row]');
+  ok([...row.querySelectorAll('p')].find((p) => /carried on without/.test(p.textContent)), 'the late answer');
+  assert.match(row.querySelector('[data-approval-allow]').parentElement.className, /flex-wrap/);
+});
+
 test('opening a link lists it and says why there is no Always allow', () => {
   const { host } = show(card({ app: 'Safari', action: 'open', urls: ['https://example.com/a'], target_label: null, can_always_allow: false }, 'launch_app'));
   assert.equal(host.querySelector('[data-screen-box] pre').textContent, 'https://example.com/a');
@@ -225,6 +339,20 @@ test('the Inbox row and the Needs-you line say the card’s sentence', () => {
 });
 
 // ---- what must stay as it was; these pass on the old code too
+
+test('guard: a command that deletes data keeps its production card and its backup, also when `screen` can’t be read', () => {
+  for (const screen of [undefined, 'yes', { kind: 'other' }]) {
+    const c = { id: 'a1', tool_name: 'kwnt_shell', details: { source: 'local_shell', kwant_name: 'Mia', arguments: { command: 'psql -c "DROP TABLE users"' }, screen, prod_floor: { kind: 'destructive', why: 'psql runs DROP TABLE', blast: [['Tables', 'users']], needs_backup: false, space_id: 's1', space_name: 'Shop', backup: { state: 'none' } } } };
+    const { host } = show(c);
+    assert.match(host.textContent, /DROP TABLE users/);
+    assert.match(host.textContent, /backup/i);
+    assert.ok(!host.querySelector('[data-screen-asks]'));
+  }
+});
+test('guard: the late answer to a command still says it runs now', () => {
+  const { host } = show({ id: 'a1', tool_name: 'kwnt_shell', details: { source: 'local_shell', kwant_name: 'Mia', arguments: { command: 'ls' } }, waiting: true, expires_at: '2099-01-01T10:00:00Z' });
+  assert.match(host.querySelector('[data-approval-waiting-row]').textContent, /Allow runs it now\./);
+});
 
 test('guard: a card without details.screen, or with one that can’t be read, is the card it was', () => {
   // React's own generated ids differ from card to card
