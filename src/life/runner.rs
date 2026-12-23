@@ -18,9 +18,10 @@
 //! The prepare loop ([`super::prepare`]) calls [`prepare_due`] for what comes due, and only for
 //! spaces with Life on; the accept and Send routes run [`after_yes`]. The loop also starts the
 //! after-yes steps of a yes whose steps never ran ([`resume_yes`]), and asks again for a drive
-//! time that couldn't be looked up ([`fill_drive`]).
+//! time that couldn't be looked up ([`fill_drive`]), and fills in the weather once the forecast
+//! reaches the day ([`fill_weather`]).
 
-use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started, PASSING};
+use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started, FORECAST_DAYS, NO_FORECAST, PASSING};
 use super::event_ics::{self, IcsEvent};
 use super::fact_names::facts_of;
 use super::moments::{Event, State};
@@ -397,8 +398,12 @@ impl Ctx<'_> {
     }
 }
 
-/// `when` and `if` (§3.3 rule 8). A step that isn't due has no row.
+/// `when` and `if` (§3.3 rule 8), and a weather step waits until the forecast reaches the day. A
+/// step that isn't due has no row.
 fn due(step: &Step, ctx: &Ctx) -> bool {
+    if is_weather(&step.verb) && !forecast_reaches(ctx.m, ctx.now) {
+        return false;
+    }
     if let Some(w) = step.when {
         if ctx.days_before() > i64::from(w.days_before_lte) {
             return false;
@@ -425,22 +430,26 @@ struct Outcome {
     ok: bool,
     result: Option<Value>,
     error: Option<String>,
-    /// Model and drive steps only: what a failure means for the next pass.
+    /// Model, drive and weather steps only: what a failure means for the next pass.
     retry: Retry,
 }
 
-/// When a failed `gen.*` or drive step may ask again (at the same Moment version).
+/// When a failed `gen.*`, drive or weather step may ask again (at the same Moment version).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Retry {
-    /// Neither a model nor a drive step, or it worked: no retry row.
+    /// None of those steps, or it worked: no retry row.
     Clear,
     /// Not again until a fact changes (a checked answer failed, too long, no reader, spend stop,
     /// a place the map doesn't know).
     Never,
     /// The reader said when.
     At(DateTime<Utc>),
-    /// The reader or the map was unreachable: the runner's 1 min, 10 min, 1 h ladder.
+    /// The reader, the map or the weather service was unreachable: the runner's 1 min, 10 min, 1 h
+    /// ladder.
     Ladder,
+    /// The forecast doesn't cover the whole day yet. Nothing went wrong, so the card says nothing;
+    /// asked again on the same ladder.
+    NotYet,
 }
 
 impl Outcome {
@@ -468,6 +477,14 @@ fn is_gen(verb: &Verb) -> bool {
 
 fn is_drive(verb: &Verb) -> bool {
     matches!(verb, Verb::DataRoute { .. })
+}
+
+fn is_weather(verb: &Verb) -> bool {
+    matches!(verb, Verb::DataWeather)
+}
+
+fn forecast_reaches(m: &LifeMoment, now: DateTime<Utc>) -> bool {
+    m.starts_at <= now + Duration::days(FORECAST_DAYS)
 }
 
 fn thing(verb: &Verb) -> &'static str {
@@ -500,20 +517,22 @@ async fn run_data(deps: &Deps, space: &SpaceId, ask: DataAsk, geo_on: bool, now:
     if !geo_on {
         return Outcome::couldnt(format!("get {}: {GEO_OFF}.", ask.what()));
     }
-    let drive = matches!(ask, DataAsk::Route { .. });
     let answer = match deps.data.fetch(space, &ask).await {
         Ok(a) => a,
         Err(e) => {
-            let retry = match drive {
-                true if PASSING.contains(&e.as_str()) => Retry::Ladder,
-                true => Retry::Never,
-                false => Retry::Clear,
+            let retry = match &ask {
+                DataAsk::Route { .. } if PASSING.contains(&e.as_str()) => Retry::Ladder,
+                DataAsk::Route { .. } => Retry::Never,
+                DataAsk::Weather { at, .. } if e == NO_FORECAST && *at > now => Retry::NotYet,
+                DataAsk::Weather { .. } => Retry::Ladder,
+                _ => Retry::Clear,
             };
             return Outcome::couldnt(format!("get {}: {}.", ask.what(), clip(&e, 160).trim_end_matches('.'))).retry(retry);
         }
     };
     if let Err(e) = check_data(&ask, &answer, now) {
-        return Outcome::couldnt(e).retry(if drive { Retry::Ladder } else { Retry::Clear });
+        let again = matches!(ask, DataAsk::Route { .. } | DataAsk::Weather { .. });
+        return Outcome::couldnt(e).retry(if again { Retry::Ladder } else { Retry::Clear });
     }
     let mut result = json!({"type": "data", "value": answer.value, "fetched_at": answer.fetched_at});
     if let Some(credit) = answer.credit.as_deref().map(|c| clip(c, 120)).filter(|c| !c.is_empty()) {
@@ -710,7 +729,7 @@ async fn run_auto(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx:
             let place = step.uses.iter().find_map(|u| ctx.fact(u));
             match place {
                 Some(place) => run_data(deps, space, DataAsk::Weather { place, at: m.starts_at }, geo_on, now, json!({})).await,
-                None => Outcome::couldnt("get the weather: kwant doesn't know the place yet."),
+                None => Outcome::couldnt("get the weather: kwant doesn't know the place yet.").retry(Retry::Never),
             }
         }
         Verb::DataRoute { to, arrive_before_min } => {
@@ -967,9 +986,10 @@ fn result_text(out: &Outcome) -> (Option<String>, Option<String>, bool) {
     }
 }
 
-/// A failed model or drive step that a background pass doesn't ask about again yet, at this
-/// Moment version. A pass the person started (Change) always tries once more: their action is
-/// the cap there, and the reader's daily limit and light mode are for background reads only.
+/// A failed model, drive or weather step that a background pass doesn't ask about again yet, at
+/// this Moment version. Weather the forecast doesn't reach yet waits without a row. A pass the
+/// person started (Change) always tries once more: their action is the cap there, and the reader's
+/// daily limit and light mode are for background reads only.
 async fn waiting_to_retry(
     db: &Database,
     space: &SpaceId,
@@ -979,8 +999,11 @@ async fn waiting_to_retry(
     now: DateTime<Utc>,
     started: Started,
 ) -> Result<bool, RunError> {
-    let asks_again = is_gen(&step.verb) || is_drive(&step.verb);
-    if started == Started::Person || !asks_again || row.is_none_or(|r| r.state != "failed") {
+    let failed = match row {
+        Some(r) => r.state == "failed" && (is_gen(&step.verb) || is_drive(&step.verb) || is_weather(&step.verb)),
+        None => is_weather(&step.verb),
+    };
+    if started == Started::Person || !failed {
         return Ok(false);
     }
     Ok(match db.life_step_retry(space, &m.id, &step.key).await? {
@@ -1010,7 +1033,7 @@ async fn retry_row(
         Retry::Clear => None,
         Retry::Never => Some((1, None)),
         Retry::At(at) => Some((1, Some(at))),
-        Retry::Ladder => {
+        Retry::Ladder | Retry::NotYet => {
             let before = match db.life_step_retry(space, &m.id, &step.key).await? {
                 Some((version, attempts, _)) if version == m.version => attempts,
                 _ => 0,
@@ -1020,7 +1043,7 @@ async fn retry_row(
     })
 }
 
-/// When the drive is asked about again after `out`; `ok` is [`result_text`]'s.
+/// When the drive or the weather is asked about again after `out`; `ok` is [`result_text`]'s.
 fn lookup_retry(out: &Outcome, ok: bool) -> Retry {
     match (ok, out.ok) {
         (true, _) => Retry::Clear,
@@ -1104,7 +1127,7 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
         if waiting_to_retry(db, space, m, step, row, ctx.now, pass.started).await? {
             // Its "I couldn't" line stays on the card; nothing is asked until the retry time
             ctx.results.insert(step.key.clone(), Value::Null);
-            failed += 1;
+            failed += usize::from(row.is_some());
             continue;
         }
         let mode = mode_str(step.mode);
@@ -1131,8 +1154,14 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
         if is_gen(&step.verb) {
             note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, ctx.now).await?;
         }
-        if is_drive(&step.verb) {
+        if is_drive(&step.verb) || is_weather(&step.verb) {
             note_retry(db, space, m, step, lookup_retry(&out, ok), ctx.now).await?;
+        }
+        if out.retry == Retry::NotYet {
+            // The card says nothing about it yet
+            ctx.results.insert(step.key.clone(), Value::Null);
+            db.life_step_drop(space, &m.id, &step.key, ctx.now).await?;
+            continue;
         }
         ctx.results.insert(step.key.clone(), out.result.clone().unwrap_or(Value::Null));
         let state = if ok { "ready" } else { "failed" };
@@ -1154,8 +1183,8 @@ pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now:
     prepare_started(db, deps, space, id, now, Started::Background).await
 }
 
-/// The soonest retry of a failed model step. A drive step's own retry isn't one: its line comes
-/// back without preparing the card again ([`fill_drive`]).
+/// The soonest retry of a failed model step. A drive or weather step's own retry isn't one:
+/// its line comes back without preparing the card again ([`fill_drive`], [`fill_weather`]).
 pub(super) async fn model_retry_at(db: &Database, space: &SpaceId, m: &LifeMoment) -> Result<Option<DateTime<Utc>>, DbError> {
     let Some(p) = playbook_for(m) else { return Ok(None) };
     let timed = db.life_step_retries_timed(space, &m.id, m.version).await?;
@@ -1243,6 +1272,62 @@ pub async fn fill_drive(db: &Database, deps: &Deps, space: &SpaceId, id: &str, n
         return Ok(None);
     }
     Ok(db.life_moment(space, id).await?.and_then(|m| m.state()))
+}
+
+/// The weather step of a prepared card that can be filled in now: the forecast reaches the day, and
+/// the step has no answer yet and isn't waiting for its next try. Also after the person's yes:
+/// their card keeps its lines until the trip starts.
+pub(super) async fn weather_waits(db: &Database, space: &SpaceId, m: &LifeMoment, now: DateTime<Utc>) -> Result<Option<&'static Step>, DbError> {
+    let prepared = matches!(m.state(), Some(State::Ready | State::Accepted | State::Doing | State::Done));
+    if !prepared || m.starts_at <= now || !forecast_reaches(m, now) {
+        return Ok(None);
+    }
+    let Some(step) = playbook_for(m).and_then(|p| p.steps.iter().find(|s| is_weather(&s.verb))) else { return Ok(None) };
+    if db.life_steps(space, &m.id).await?.iter().any(|r| r.step_key == step.key && r.state != "failed") || !db.life_geo_on(space).await? {
+        return Ok(None);
+    }
+    if let Some((version, _, retry_at)) = db.life_step_retry(space, &m.id, &step.key).await? {
+        if version == m.version && retry_at.is_none_or(|at| at > now) {
+            return Ok(None);
+        }
+    }
+    let ctx = Ctx::of(m, facts_of(db, space, m).await?, now, Started::Background);
+    Ok(due(step, &ctx).then_some(step))
+}
+
+/// Fills in the weather line of a card that was prepared before the forecast reached its day (or
+/// while the weather service didn't answer): one lookup, one step row. No model is asked, nothing
+/// is written again, and the card's state and version stay, so a yes given meanwhile counts. The
+/// after-yes steps never read the weather, so this doesn't take the pass's lease. What the lookup
+/// brings is thrown away when the line isn't wanted any more ([`Database::life_late_line`]).
+/// Returns the card's state when its line changed.
+pub async fn fill_weather(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Option<State>, RunError> {
+    let began = std::time::Instant::now();
+    if !db.life_space_on(space).await? {
+        return Ok(None);
+    }
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
+    let Some(step) = weather_waits(db, space, &m, now).await? else { return Ok(None) };
+    let before = db.life_steps(space, id).await?.into_iter().find(|r| r.step_key == step.key).and_then(|r| r.error);
+    let ctx = Ctx::of(&m, facts_of(db, space, &m).await?, now, Started::Background);
+    let out = run_auto(db, deps, space, step, &ctx, true).await?;
+    let (result, error, ok) = result_text(&out);
+    let now = later(now, began);
+    let shown = (out.retry != Retry::NotYet).then_some((if ok { "ready" } else { "failed" }, result.as_deref(), error.as_deref()));
+    let retry = retry_row(db, space, &m, step, lookup_retry(&out, ok), now).await?;
+    let line = LateLine { key: &step.key, mode: mode_str(step.mode), version: m.version, shown, retry };
+    let wrote = db.life_late_line(space, id, &line, None, now).await?;
+    // "Not yet" takes an older "I couldn't" line away, and is no news on a card without one
+    let same = if shown.is_none() { before.is_none() } else { !ok && error == before };
+    if !wrote || same {
+        return Ok(None);
+    }
+    Ok(db.life_moment(space, id).await?.and_then(|m| m.state()))
+}
+
+/// The weather step of this Moment's playbook, whether or not the card has a line for it yet.
+pub(crate) fn weather_key(m: &LifeMoment) -> Option<&'static str> {
+    playbook_for(m)?.steps.iter().find(|s| is_weather(&s.verb)).map(|s| s.key.as_str())
 }
 
 /// Whether the playbook's lead time is reached, so a `noticed` Moment may be prepared.

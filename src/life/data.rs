@@ -12,7 +12,7 @@
 //!   provider's name, a code or an address.
 
 use super::{
-    deps::{DataAnswer, DataAsk, LifeData, MAP_BUSY, MAP_SILENT, NO_HOME, NO_SETTINGS},
+    deps::{DataAnswer, DataAsk, LifeData, FORECAST_DAYS, MAP_BUSY, MAP_SILENT, NO_FORECAST, NO_HOME, NO_SETTINGS},
     geo::{credits, haversine_km, DriveAsk, Fetched, Forecast, Gates, Geo, GeoConfig, GeoError, Nearby, Place, Providers, Source, Spot},
     places::{self, may_look_up, Sure},
     runner::GEO_OFF,
@@ -38,7 +38,6 @@ const WHOLE_TOWN: &str = "that's a whole town, not an address";
 const FAR_AWAY: &str = "the only match is far from your home";
 const WEATHER_BUSY: &str = "the weather service is busy right now";
 const WEATHER_SILENT: &str = "the weather service didn't answer";
-const NO_FORECAST: &str = "the forecast doesn't cover that day";
 const NO_NEARBY: &str = "kwant can't look for nearby places here yet";
 const ONLY_DRIVES: &str = "kwant only works out drives for now";
 const TOO_FAR: &str = "it's too far to drive";
@@ -49,10 +48,10 @@ const FROM_CITY: &str = "From your city center";
 /// A place without a matching postcode this far from home is more likely another one of that name.
 const FAR_KM: f64 = 300.0;
 
-/// MET Norway looks about 9 days ahead; a later time isn't asked about.
-const FORECAST_DAYS: i64 = 10;
 /// The forecast covers a time when it has a temperature this close to it (its steps are 1 h, then 6 h).
 const FORECAST_NEAR_H: i64 = 3;
+/// Its widest step. A day is covered once a temperature lies in the last hours of it, this many.
+const FORECAST_STEP_H: i64 = 6;
 /// The same limit the leave-by check has.
 const DRIVE_MAX_MIN: u32 = 24 * 60;
 /// "A few places": the nearest ones.
@@ -162,7 +161,7 @@ impl ServerLifeData {
             GeoError::Limited { .. } => WEATHER_BUSY,
             _ => WEATHER_SILENT,
         })?;
-        let value = day_value(&forecast, at, &tz).ok_or(NO_FORECAST)?;
+        let value = day_value(&forecast, at, now, &tz).ok_or(NO_FORECAST)?;
         Ok(answer(value, forecast.fetched, name, credits(&[forecast.source, found.source])))
     }
 
@@ -224,7 +223,8 @@ impl ServerLifeData {
 }
 
 /// A map lookup's error in plain words. Not [`GeoError::line`]: that one promises another try, and
-/// only the drive is asked about again by itself ([`super::runner::fill_drive`]).
+/// only the drive and the weather are asked about again by themselves ([`super::runner::fill_drive`],
+/// [`super::runner::fill_weather`]).
 fn map_line(e: &GeoError) -> &'static str {
     match e {
         GeoError::Limited { .. } => MAP_BUSY,
@@ -253,9 +253,10 @@ fn wall_clock(tz: &str, at: DateTime<Utc>) -> NaiveDateTime {
 }
 
 /// The card says "High 4°C, low 1°C", so this is the highest and lowest temperature forecast for
-/// the person's day of `at`. `None` when the forecast doesn't reach `at`. The free forecast has no
-/// chance of rain, so none is given.
-fn day_value(forecast: &Forecast, at: DateTime<Utc>, tz: &str) -> Option<Value> {
+/// the person's day of `at`. `None` when the forecast doesn't reach `at`, or ends before a later day
+/// does: the highest of a night and a morning isn't that day's high. A day that has begun is taken
+/// as it is. The free forecast has no chance of rain, so none is given.
+fn day_value(forecast: &Forecast, at: DateTime<Utc>, now: DateTime<Utc>, tz: &str) -> Option<Value> {
     let day_of = |t: DateTime<Utc>| local_date(tz, t).ok().flatten().unwrap_or_else(|| t.date_naive());
     let near = Duration::hours(FORECAST_NEAR_H);
     let temps = || forecast.points.iter().filter_map(|p| p.temp_c.filter(|c| c.is_finite()).map(|c| (p.time, c)));
@@ -263,6 +264,9 @@ fn day_value(forecast: &Forecast, at: DateTime<Utc>, tz: &str) -> Option<Value> 
         return None;
     }
     let day = day_of(at);
+    if day > day_of(now) && !temps().any(|(t, _)| day_of(t + Duration::hours(FORECAST_STEP_H)) > day) {
+        return None;
+    }
     let today: Vec<f64> = temps().filter(|(t, _)| day_of(*t) == day).map(|(_, c)| c).collect();
     let high = today.iter().copied().reduce(f64::max)?;
     let low = today.iter().copied().reduce(f64::min)?;

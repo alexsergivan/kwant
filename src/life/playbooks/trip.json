@@ -7,7 +7,7 @@
   "steps": [
     { "key": "flights",  "mode": "auto", "do": "facts.show",    "uses": ["flight.*"] },
     { "key": "hotel",    "mode": "auto", "do": "facts.show",    "uses": ["hotel.*"] },
-    { "key": "weather",  "mode": "auto", "do": "data.weather",  "uses": ["dest.city"], "when": { "days_before_lte": 14 } },
+    { "key": "weather",  "mode": "auto", "do": "data.weather",  "uses": ["dest.city"] },
     { "key": "packing",  "mode": "auto", "do": "gen.list",      "template": "packing", "uses": ["weather", "nights"] },
     { "key": "leave",    "mode": "auto", "do": "data.route",    "to": "flight.out.departure_airport", "arrive_before_min": 120 },
     { "key": "passport", "mode": "auto", "do": "facts.check",   "fact": "me.passport_valid_until", "rule": "valid_6_months_after_end" },

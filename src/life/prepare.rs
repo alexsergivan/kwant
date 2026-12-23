@@ -14,6 +14,8 @@
 //!   step is tried again at its saved time, not before.
 //! - A drive time that couldn't be looked up is asked for again, and nothing else on the card
 //!   changes ([`fill_drive`]). Its reminder follows if the person already said yes.
+//! - A card that was ready before the forecast reached its day gets its weather line when it does,
+//!   and nothing else on it changes ([`fill_weather`]).
 //! - A space that moved to another server is prepared there, not here.
 
 use crate::db::life::LifeMoment;
@@ -21,7 +23,9 @@ use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use crate::life::deps::Deps;
 use crate::life::moments::State;
-use crate::life::runner::{drive_waits, fill_drive, lead_reached, model_retry_at, prepare_due, resume_yes, yes_waits, Prepared, RunError};
+use crate::life::runner::{
+    drive_waits, fill_drive, fill_weather, lead_reached, model_retry_at, prepare_due, resume_yes, weather_waits, yes_waits, Prepared, RunError,
+};
 use crate::life::today;
 use chrono::{DateTime, Duration, Utc};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +39,7 @@ const AT_ONCE: usize = 4;
 /// Who hears that a card became ready.
 pub trait CardReady: Send + Sync {
     fn ready(&self, space: &SpaceId, id: &str);
-    /// Something on a prepared card changed: its drive line, or the steps after the yes. The card
+    /// Something on a prepared card changed: its drive or weather line, or the steps after the yes. The card
     /// is in `state` now.
     fn filled(&self, space: &SpaceId, id: &str, _state: State) {
         self.ready(space, id);
@@ -47,8 +51,8 @@ enum Todo {
     Prepare,
     /// The steps of a yes that never ran.
     Yes,
-    /// Only the drive line of a card that is prepared.
-    Drive,
+    /// Only the drive line, the weather line or both, of a card that is prepared.
+    Lines,
 }
 
 /// What the loop has to do for this Moment now, if anything.
@@ -68,7 +72,8 @@ async fn is_due(db: &Database, space: &SpaceId, m: &LifeMoment, now: DateTime<Ut
     if yes_waits(db, space, m).await? {
         return Ok(Some(Todo::Yes));
     }
-    Ok(drive_waits(db, space, m, now).await?.map(|_| Todo::Drive))
+    let lines = drive_waits(db, space, m, now).await?.is_some() || weather_waits(db, space, m, now).await?.is_some();
+    Ok(lines.then_some(Todo::Lines))
 }
 
 async fn due_in(db: &Database, space: &SpaceId, now: DateTime<Utc>) -> Result<Vec<(LifeMoment, Todo)>, DbError> {
@@ -95,7 +100,7 @@ async fn one(
     let asked = std::time::Instant::now();
     let _place = places.acquire().await.ok()?;
     // It may have waited minutes for its place: a lookup must not look as if it came from the future
-    let now = now + Duration::from_std(asked.elapsed()).unwrap_or_else(|_| Duration::zero());
+    let at = || now + Duration::from_std(asked.elapsed()).unwrap_or_else(|_| Duration::zero());
     let filled = |did: Result<Option<State>, RunError>, what: &str| match did {
         Ok(Some(state)) => out.filled(&space, &id, state),
         Ok(None) => {}
@@ -104,15 +109,17 @@ async fn one(
     match todo {
         Todo::Prepare => {}
         Todo::Yes => {
-            filled(resume_yes(db, deps, &space, &id, now).await, "the steps after a yes could not be finished");
+            filled(resume_yes(db, deps, &space, &id, at()).await, "the steps after a yes could not be finished");
             return None;
         }
-        Todo::Drive => {
-            filled(fill_drive(db, deps, &space, &id, now).await, "a card's drive could not be looked up again");
+        // Each looks for itself whether it is due, so neither holds up or repeats the other
+        Todo::Lines => {
+            filled(fill_drive(db, deps, &space, &id, at()).await, "a card's drive could not be looked up again");
+            filled(fill_weather(db, deps, &space, &id, at()).await, "a card's weather could not be filled in");
             return None;
         }
     }
-    match prepare_due(db, deps, &space, &id, now).await {
+    match prepare_due(db, deps, &space, &id, at()).await {
         Ok(did) => {
             if matches!(did, Prepared::Ready { .. }) {
                 out.ready(&space, &id);
@@ -128,8 +135,8 @@ async fn one(
 }
 
 /// One look at every space with Life on: prepares what is due, the soonest first, and says what
-/// came of each. Steps a yes still waits for and drive lines that are due are done along the way.
-/// A space or a Moment that fails doesn't stop the others.
+/// came of each. Steps a yes still waits for, and drive and weather lines that are due, are done
+/// along the way. A space or a Moment that fails doesn't stop the others.
 pub async fn pass(db: &Database, deps: &Deps, out: &dyn CardReady, now: DateTime<Utc>) -> Result<Vec<(String, Prepared)>, DbError> {
     if !db.any_life_on() {
         return Ok(vec![]);

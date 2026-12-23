@@ -1,7 +1,7 @@
 //! The prep runner's rows (spec §4, S7): step results, receipts with their Undo, the reminders a
-//! `reminder.arm` step arms, and when a failed model or drive step may try again. `life_steps`
-//! and `life_receipts` are S1's tables ([`super::life`]); this slice adds `life_reminders` and
-//! `life_step_retries`, additive like every Life table, and `life_steps.made_version`:
+//! `reminder.arm` step arms, and when a failed model, drive or weather step may try again.
+//! `life_steps` and `life_receipts` are S1's tables ([`super::life`]); this slice adds
+//! `life_reminders` and `life_step_retries`, additive like every Life table, and `life_steps.made_version`:
 //! the Moment version a ready step was made for.
 //!
 //! The yes is still guarded by S1's triggers: an `ask` step can't reach `doing` or `done` unless
@@ -20,7 +20,7 @@ const TABLES: [&str; 2] = [
        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, \
        receipt_id TEXT NOT NULL, at_key TEXT NOT NULL, fire_at TIMESTAMP NOT NULL, fired_at TIMESTAMP, \
        created_at TIMESTAMP NOT NULL)",
-    // A `gen.*` or drive step that failed: when it may run again, at this Moment version. No
+    // A `gen.*`, drive or weather step that failed: when it may run again, at this Moment version. No
     // row = run when due. `retry_at` NULL = not again until a fact changes (the version moves).
     "CREATE TABLE IF NOT EXISTS life_step_retries ( \
        space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, version INTEGER NOT NULL, \
@@ -82,7 +82,8 @@ pub struct LateLine<'a> {
     pub mode: &'a str,
     /// The Moment version the lookup was made for.
     pub version: i64,
-    /// The step's state, result and "I couldn't" line. `None`: nothing to show yet, the row stays.
+    /// The step's state, result and "I couldn't" line. `None`: nothing to say yet, so an
+    /// older "I couldn't" line goes.
     pub shown: Option<(&'a str, Option<&'a str>, Option<&'a str>)>,
     /// Attempts and the next time. `None`: it worked, nothing to try again.
     pub retry: Option<(i64, Option<DateTime<Utc>>)>,
@@ -508,7 +509,7 @@ impl Database {
             .rows_affected())
     }
 
-    /// A failed `gen.*` or drive step's retry row: `(version, attempts, retry_at)`.
+    /// A failed `gen.*`, drive or weather step's retry row: `(version, attempts, retry_at)`.
     pub async fn life_step_retry(&self, space: &SpaceId, moment_id: &str, step_key: &str) -> Result<Option<(i64, i64, Option<DateTime<Utc>>)>, DbError> {
         Ok(sqlx::query_as("SELECT version, attempts, retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
             .bind(space.as_str())
@@ -600,6 +601,13 @@ impl Database {
             .bind((state == "ready").then_some(line.version))
             .execute(&mut *tx)
             .await?;
+        } else {
+            sqlx::query("DELETE FROM life_steps WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'failed'")
+                .bind(space.as_str())
+                .bind(moment_id)
+                .bind(line.key)
+                .execute(&mut *tx)
+                .await?;
         }
         sqlx::query("DELETE FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
             .bind(space.as_str())

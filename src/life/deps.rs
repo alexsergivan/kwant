@@ -26,6 +26,14 @@ pub const MAP_SILENT: &str = "the map service didn't answer";
 /// reason (an unknown place, too far) would be the same again until a fact changes.
 pub const PASSING: [&str; 4] = [NO_SETTINGS, NO_HOME, MAP_BUSY, MAP_SILENT];
 
+/// MET Norway's forecast reaches about this many days ahead. The one number for it: a weather step
+/// isn't due before its day is this near ([`crate::life::runner`]), and a later day is never asked
+/// about ([`crate::life::data`]).
+pub const FORECAST_DAYS: i64 = 9;
+/// [`LifeData::fetch`]'s reason when the forecast doesn't cover the whole day (yet), so the runner
+/// can tell it from a lookup that failed.
+pub const NO_FORECAST: &str = "the forecast doesn't cover that day";
+
 /// One public lookup a `data.*` step asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataAsk {

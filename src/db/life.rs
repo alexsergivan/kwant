@@ -886,7 +886,8 @@ impl Database {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            // And nothing left to look up: a failed line isn't asked about again
+            // And nothing left to look up: a failed line isn't asked about again, and weather the
+            // forecast didn't reach yet isn't asked about at all
             sqlx::query(
                 "INSERT INTO life_step_retries (space_id, moment_id, step_key, version, attempts, retry_at, updated_at) \
                  SELECT space_id, moment_id, step_key, ?, 1, NULL, ? FROM life_steps \
@@ -900,6 +901,21 @@ impl Database {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            if let Some(key) = crate::life::runner::weather_key(&m) {
+                sqlx::query(
+                    "INSERT INTO life_step_retries (space_id, moment_id, step_key, version, attempts, retry_at, updated_at) \
+                     VALUES (?, ?, ?, ?, 1, NULL, ?) \
+                     ON CONFLICT(space_id, moment_id, step_key) DO UPDATE SET version = excluded.version, retry_at = NULL, \
+                     updated_at = excluded.updated_at",
+                )
+                .bind(space.as_str())
+                .bind(id)
+                .bind(key)
+                .bind(m.version)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         let pref = match event {
             Event::NeverForKind => Some("never = 1"),
