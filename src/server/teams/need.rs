@@ -14,7 +14,7 @@ use crate::drivers::engines::{choose_model, known_models, EngineKind, Tier};
 use crate::drivers::TurnInput;
 use crate::profiles::{no_tools, FailClass, ProviderFailure};
 use crate::server::spaces::Scope;
-use crate::server::{profile_turn, AppState};
+use crate::server::{hosted_ai, profile_turn, AppState};
 use crate::teams::discover::{Part, Row};
 use crate::teams::need::{self, Draft, NeedError};
 use crate::teams::names;
@@ -146,6 +146,9 @@ enum Fail {
     NoAccount,
     /// The answer was unusable twice, the call failed, or it ran past [`DRAFT_SECS`].
     Failed,
+    /// "kwant AI" refused in the gateway's own sentence for the person (a month that is used up,
+    /// an outage). Never any other error's text: that can carry the gateway's address.
+    Said(String),
 }
 
 /// The suggest route's `{ "need": … }`: checks the words, drafts, answers the suggestion.
@@ -194,6 +197,7 @@ pub(super) async fn suggest(state: &AppState, space: &SpaceId, raw: &Value) -> R
         Err(Fail::Limited(name, until)) => limited(state, &name, until).await,
         Err(Fail::NoAccount) => no_account(),
         Err(Fail::Failed) => fail(StatusCode::BAD_GATEWAY, "draft_failed", "the AI couldn't draft a team this time; try again or put it another way"),
+        Err(Fail::Said(why)) => fail(StatusCode::BAD_GATEWAY, "draft_failed", why),
     }
 }
 
@@ -251,6 +255,10 @@ async fn draft(state: &AppState, words: &str, profiles: &[LlmProfile]) -> Result
                     tracing::warn!(account = %p.name, reason = %why, "a team draft failed");
                     return Err(Fail::Failed);
                 }
+                Call::Said(why) => {
+                    tracing::warn!(account = %p.name, "kwant AI refused a team draft");
+                    return Err(Fail::Said(why));
+                }
             }
         }
     }
@@ -287,6 +295,8 @@ enum Call {
     Text(String),
     Refused(ProviderFailure),
     Failed(String),
+    /// See [`Fail::Said`].
+    Said(String),
 }
 
 /// One no-tools model call on `p`, as a chat turn would pick its engine and model (the Balanced
@@ -365,6 +375,9 @@ async fn call(state: &AppState, p: &LlmProfile, prompt: String, dir: &std::path:
         Ok(Ok(o)) => match o.failure {
             Some(f) => Call::Refused(f),
             None if o.notice.is_some() => Call::Failed("the engine stopped with a notice".into()),
+            None if o.is_error && o.gateway_said => Call::Said(o.text),
+            // The detail is for the log only
+            None if o.is_error && hosted_ai::is_hosted_account(state, p) => Call::Failed(format!("kwant AI: {}", o.text)),
             None if o.is_error => Call::Failed("the engine reported an error".into()),
             None => Call::Text(o.text),
         },

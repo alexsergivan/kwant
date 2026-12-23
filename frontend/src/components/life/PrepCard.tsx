@@ -51,6 +51,7 @@ import { useAfterRender } from '../../focusAfterRender';
 import { KIND_DONE, KIND_HELPER, KIND_TONE, KIND_WORD, LifeError, acceptedCounts, afterYesText, asksArrival, cancelPage, lifeApi, lineBits, lineText, shownLines, shownQuotes, walkUrl, type LineBit } from '../../life/prepCard';
 import type { NotNowUntil, PrepCard as Card, PrepLine, PrepReceipt } from '../../life/prepTypes';
 import { NotNowMenu, QuoteBlock, StepsSheet, WhySheet, reduceMotion } from './PrepSheets';
+import { copyText } from '../../copyText';
 
 type Icon = LucideIcon;
 
@@ -331,7 +332,7 @@ const Helper: React.FC<{ card: Card; size?: number; working?: boolean }> = ({ ca
 
 const receiptIcon = (r: PrepReceipt): Icon => LINE_ICONS[r.icon ?? ''] ?? Check;
 
-const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: string) => void }> = ({ r, onSee, say }) => {
+const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: string) => void; fail: (e: Error) => void }> = ({ r, onSee, say, fail }) => {
   const a = r.action;
   if (!a) return null;
   const cls = 'kw-button kw-button-quiet kw-button-sm shrink-0 text-accent-ink';
@@ -346,10 +347,8 @@ const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: stri
     const share = async () => {
       try {
         if (a.label === 'Share' && navigator.share) await navigator.share({ text });
-        else {
-          await navigator.clipboard?.writeText(text);
-          say('Copied.');
-        }
+        else if (await copyText(text)) say('Copied.');
+        else fail(new Error('Couldn’t copy.'));
       } catch {
         /* closed the share sheet */
       }
@@ -441,6 +440,12 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     },
     [fail, onChange],
   );
+
+  /** A copy that worked also takes away an earlier "Couldn’t copy." */
+  const copied = (t: string) => {
+    setError('');
+    announce(t);
+  };
 
   const secs = Math.round(undoMs / 1000);
   const startHold = (h: Hold, text: string) => {
@@ -782,7 +787,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
                 <li key={r.receipt_id} className={`flex min-h-9 items-center gap-2.5 px-2 text-ui odd:bg-sunken ${r.undo === 'undone' ? 'text-muted line-through' : 'text-ink2'}`}>
                   <I size={16} aria-hidden="true" className="shrink-0 text-ok" />
                   <span className="min-w-0 flex-1 truncate">{r.summary}</span>
-                  {r.undo !== 'undone' && <ReceiptAction r={r} onSee={() => setSheet('steps')} say={announce} />}
+                  {r.undo !== 'undone' && <ReceiptAction r={r} onSee={() => setSheet('steps')} say={copied} fail={fail} />}
                 </li>
               );
             })}

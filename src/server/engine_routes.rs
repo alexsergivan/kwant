@@ -4,7 +4,7 @@
 use super::profile_turn::{self, with_accounts};
 use super::spaces::Scope;
 use super::AppState;
-use crate::db::spaces::SpaceId;
+use crate::db::{spaces::SpaceId, DbError};
 use crate::drivers::engines::{parse_disabled, EngineId, EngineReport, ProbeEnv, DISABLED_SETTING};
 use axum::{
     extract::{Path, State},
@@ -60,6 +60,32 @@ pub struct SetEnabled {
 /// Saving one switch at a time keeps two quick toggles from overwriting each other.
 static SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Switches `id` in memory and in Settings.
+async fn save_switch(state: &AppState, id: EngineId, enabled: bool) -> Result<(), DbError> {
+    let _one_at_a_time = SWITCH.lock().await;
+    load_disabled(state).await;
+    let off = state.engines.set_enabled(id, enabled);
+    let saved = serde_json::to_string(&off).unwrap_or_else(|_| "[]".into());
+    if let Err(e) = state.db.set_setting(DISABLED_SETTING, &saved).await {
+        // Not saved: undo, so memory and Settings agree
+        state.engines.set_enabled(id, !enabled);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Turns `id` on when Settings or memory has it off (Settings may not be loaded yet at start);
+/// writes nothing when it is on.
+pub async fn ensure_enabled(state: &AppState, id: EngineId) -> Result<(), DbError> {
+    let stored = state.db.get_setting(DISABLED_SETTING).await?;
+    if state.engines.is_enabled(id) && !parse_disabled(stored.as_deref()).contains(&id) {
+        return Ok(());
+    }
+    save_switch(state, id, true).await?;
+    tracing::info!(engine = id.as_str(), "engine switched on");
+    Ok(())
+}
+
 /// Turns an engine off (never checked, routed to or offered to Laya) or back on (checked at
 /// once). Answers with every engine, as `GET /api/engines` does.
 pub async fn set_enabled(
@@ -69,17 +95,7 @@ pub async fn set_enabled(
     Json(body): Json<SetEnabled>,
 ) -> Result<Json<EnginesResponse>, StatusCode> {
     let id = EngineId::parse(&id).ok_or(StatusCode::NOT_FOUND)?;
-    {
-        let _one_at_a_time = SWITCH.lock().await;
-        load_disabled(&state).await;
-        let off = state.engines.set_enabled(id, body.enabled);
-        let saved = serde_json::to_string(&off).unwrap_or_else(|_| "[]".into());
-        if state.db.set_setting(DISABLED_SETTING, &saved).await.is_err() {
-            // Not saved: undo, so memory and Settings agree
-            state.engines.set_enabled(id, !body.enabled);
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
-        }
-    }
+    save_switch(&state, id, body.enabled).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tracing::info!(engine = id.as_str(), enabled = body.enabled, "engine switched");
     if body.enabled {
         let env = probe_env(&state).await;

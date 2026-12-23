@@ -5,6 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { QrImage } from '../DeviceSignIn';
 import type { PocketJoinMode } from '../../smartResults';
+import { copyText } from '../../copyText';
 
 export const ROW = 'flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5';
 export const ICON = 'mt-[3px] shrink-0 sm:mt-0.5';
@@ -68,12 +69,7 @@ export const CopyLink: React.FC<{ url: string }> = ({ url }) => {
     return () => clearTimeout(t);
   }, [done]);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setDone('yes');
-    } catch {
-      setDone('failed');
-    }
+    setDone((await copyText(url)) ? 'yes' : 'failed');
   };
   return (
     <button type="button" onClick={copy} className={`${GHOST} shrink-0`} data-copy-link>

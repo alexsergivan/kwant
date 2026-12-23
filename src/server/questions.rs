@@ -96,6 +96,7 @@ fn card_meta(q: &Question) -> Value {
         "answer": q.answer,
         "why_you": q.why_you,
         "checked": q.checked,
+        "closed_reason": q.closed_reason,
     })
 }
 
@@ -143,12 +144,13 @@ async fn changed(state: &AppState, q: &Question) {
 
 /// Closes an open question and announces it; `None` if it wasn't open any more.
 async fn close(state: &AppState, id: &str, status: &str, answer: Option<&str>) -> Option<Question> {
-    close_via(state, id, status, answer, None).await
+    close_via(state, id, status, answer, None, None).await
 }
 
-/// [`close`], noting where it was answered (`answered_via`, e.g. "telegram") before it's announced.
-async fn close_via(state: &AppState, id: &str, status: &str, answer: Option<&str>, via: Option<&str>) -> Option<Question> {
-    if !state.db.close_question(id, status, answer).await.ok()? {
+/// [`close`], noting where it was answered (`answered_via`, e.g. "telegram") and why kwant closed
+/// it (`closed_reason`) before it's announced.
+async fn close_via(state: &AppState, id: &str, status: &str, answer: Option<&str>, via: Option<&str>, reason: Option<&str>) -> Option<Question> {
+    if !state.db.close_question_because(id, status, answer, reason).await.ok()? {
         return None;
     }
     if let Some(via) = via {
@@ -466,7 +468,7 @@ pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str
 pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Option<(Question, bool)> {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
-    let q = close_via(state, id, "answered", Some(&text), via).await?;
+    let q = close_via(state, id, "answered", Some(&text), via, None).await?;
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
     if let Some(via) = via {
         meta["source"] = json!(via);
@@ -596,11 +598,20 @@ pub async fn cancel_for_turn(state: &AppState, turn_id: &str) {
     }
 }
 
-/// A channel was archived: its open questions are cancelled, so none waits on the person.
-pub async fn cancel_in_channel(state: &AppState, channel_id: &str) {
-    for q in state.db.list_questions(Some("open"), Some(channel_id), None).await.unwrap_or_default() {
-        drop(state.questions.take(&q.id));
-        close(state, &q.id, "cancelled", None).await;
+/// A channel was archived: its open questions are cancelled with that reason, so none waits on the
+/// person and none reads as skipped after a restore. Returns their ids for [`stop_waiting`].
+pub async fn cancel_in_channel(state: &AppState, channel_id: &str) -> Vec<String> {
+    let open = state.db.list_questions(Some("open"), Some(channel_id), None).await.unwrap_or_default();
+    for q in &open {
+        close_via(state, &q.id, "cancelled", None, None, Some(super::waiting::REASON_CHANNEL_ARCHIVED)).await;
+    }
+    open.into_iter().map(|q| q.id).collect()
+}
+
+/// Ends the wait of any `ask_user` call still waiting on these closed questions.
+pub fn stop_waiting(state: &AppState, ids: &[String]) {
+    for id in ids {
+        drop(state.questions.take(id));
     }
 }
 

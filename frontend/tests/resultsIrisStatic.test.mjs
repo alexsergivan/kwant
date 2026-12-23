@@ -40,6 +40,16 @@ const m = await loadBundled(`
     const block = { ...p.block, checks: checks.map(([kind, label], i) => ({ id: 'k' + i, label, kind, status: 'passed', excerpt: null, checked_at: null })) };
     return renderToStaticMarkup(React.createElement(Verification, { ...p, block }));
   };
+  const metricsBlock = FIXTURES.metrics.results.blocks[0];
+  export const metricsWithLabel = (label) =>
+    renderToStaticMarkup(
+      React.createElement(Metrics, {
+        block: { ...metricsBlock, items: [{ ...metricsBlock.items[0], label }, ...metricsBlock.items.slice(1)] },
+        messageId: 'm1',
+        reply: null,
+        ask: noop,
+      }),
+    );
   export const verificationChecks = FIXTURES.verification.results.blocks[0].checks.map((c) => c.status);
   // Copy data (Markdown, CSV) and Show as text for the fixture's card with these [kind, label] checks in it.
   import { blockCsv, blockMarkdown } from './src/components/results/exporters';
@@ -66,6 +76,26 @@ test('metrics: two tiles per row on a phone, unit and note shown verbatim', () =
   assert.match(m.html.metrics, /EUR 18,400/);
   assert.doesNotMatch(m.html.metrics, />EUR</, 'a unit the value text already carries is not repeated');
   assert.match(m.html.metrics, /up 8% vs September/);
+});
+
+// The label is what says what the number means, and a phone has no hover tooltip: it wraps like the value and note.
+const metricLabelDiv = (html, label) => {
+  const at = html.indexOf(`>${label}</div>`);
+  assert.ok(at > 0, `label "${label}" is rendered as its own element`);
+  return html.slice(html.lastIndexOf('<div', at), at + 1);
+};
+
+test('metrics: a long label wraps instead of being cut off with an ellipsis', () => {
+  const label = 'Average order value across every shop, last 30 days, in EURO';
+  assert.equal(label.length, 60);
+  const div = metricLabelDiv(m.metricsWithLabel(label), label);
+  assert.doesNotMatch(div, /\btruncate\b/, 'the label is not truncated');
+  assert.match(div, /\[overflow-wrap:anywhere\]/, 'the label wraps, even a long unbroken word');
+});
+
+test('metrics: a short label shows the same text and keeps its title', () => {
+  const div = metricLabelDiv(m.html.metrics, 'Revenue');
+  assert.match(div, /title="Revenue"/);
 });
 
 test('facts: a definition list, label then value, blank values show an em dash', () => {

@@ -5,7 +5,7 @@
 import type { SmartBlock } from '../../smartResults';
 import { joinLine, recipeMarkdown } from '../../recipe';
 import { comparisonCsv, csvCell, plainText, previewNote, stepsMarkdown } from '../../smartResults';
-import { checkWords } from './Verification';
+import { checkWords, formatWhen } from './Verification';
 
 type Row = Record<string, unknown>;
 
@@ -70,16 +70,38 @@ function pocketRows(block: Extract<SmartBlock, { type: 'pocket' }>): Row[] {
   return rows;
 }
 
-const cell = (v: unknown) => (v == null ? '' : typeof v === 'string' ? plainText(v) : String(v));
+// Columns that hold data (a name, path, command or link), not the reply's prose: copied as the card shows them.
+const DATA_COLUMNS: Partial<Record<SmartBlock['type'], string[]>> = { verification: ['check', 'excerpt'], findings: ['refs'], cards: ['url'], files: ['name'] };
+const isData = (block: SmartBlock, row: Row, key: string) =>
+  DATA_COLUMNS[block.type]?.includes(key) || (block.type === 'pocket' && key === 'value' && row.what === 'Join link');
+
+// Prose loses its Markdown marks. Data keeps its characters, on one line: a spreadsheet starts a new row at a pasted line
+// break, and csvCell only guards the start of a cell, so a later line with a leading "=" would become a formula.
+const cell = (v: unknown, data = false) => (v == null ? '' : typeof v === 'string' ? (data ? v.trim().replace(/[\t\r\n]+/g, ' ') : plainText(v)) : String(v));
 
 export function blockCsv(block: SmartBlock): string {
   if (block.type === 'comparison') return comparisonCsv(block);
   const rows = blockRows(block);
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
-  return [keys, ...rows.map((r) => keys.map((k) => cell(r[k])))].map((r) => r.map(csvCell).join(',')).join('\n');
+  return [keys, ...rows.map((r) => keys.map((k) => cell(r[k], isData(block, r, k))))].map((r) => r.map(csvCell).join(',')).join('\n');
 }
 
 const mdCell = (v: unknown) => cell(v).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+
+// A data value whose marks are escaped, so it reads back as written. Left alone: "_" between letters or digits, which is
+// never a mark. A link goes in <...>, since an escape inside a bare one would become part of its address ("|" can't be
+// escaped there, so it is percent-encoded); "www." is escaped so it isn't taken for a bare link either.
+const MD_MARKS = /^https?:\/\/[^\s<>]+$|https?:\/\/[^\s<>|'"`]*[^\s<>|'"`.,;:!?)]|www(?=\.)|[a-z\d]_+(?=[a-z\d])|[\\`*_~[<$|]|&(?=#?\w+;)/gi;
+const mdMark = (m: string) => {
+  if (m.length === 1) return `\\${m}`;
+  if (m.endsWith('_') && !m.includes(':')) return m;
+  return /^www$/i.test(m) ? `${m}\\` : `<${m.replace(/\|/g, '%7C')}>`;
+};
+const mdData = (v: unknown) => cell(v, true).replace(MD_MARKS, mdMark);
+
+// A check's time reads as on the card here; CSV and JSON keep the ISO time.
+const mdValue = (block: SmartBlock, row: Row, key: string) =>
+  isData(block, row, key) ? mdData(row[key]) : mdCell(key === 'checked_at' ? formatWhen(row[key] as string | null) : row[key]);
 
 export function blockMarkdown(block: SmartBlock, done?: Set<string>): string {
   if (block.type === 'steps') return stepsMarkdown(block, done);
@@ -90,7 +112,7 @@ export function blockMarkdown(block: SmartBlock, done?: Set<string>): string {
   const table = [
     `| ${keys.map(mdCell).join(' | ')} |`,
     `| ${keys.map(() => '---').join(' | ')} |`,
-    ...rows.map((r) => `| ${keys.map((k) => mdCell(r[k])).join(' | ')} |`),
+    ...rows.map((r) => `| ${keys.map((k) => mdValue(block, r, k)).join(' | ')} |`),
   ].join('\n');
   const head = block.title ? `**${plainText(block.title)}**\n\n` : '';
   const tail = block.type === 'verification' || block.type === 'chart' ? (block.summary ? `\n\n${block.summary}` : '') : '';
