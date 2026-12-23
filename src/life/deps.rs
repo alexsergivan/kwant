@@ -20,6 +20,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Shell for `tests/life_prepare_test.rs`: nothing here looks a drive up again.
+pub const MAP_SILENT: &str = "the map service didn't answer";
+
 /// One public lookup a `data.*` step asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataAsk {
