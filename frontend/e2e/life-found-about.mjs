@@ -4,8 +4,9 @@
 // G1d's people, spec §8.3's composio_left), so no server or Rust build is needed. Fails on: a page error, sideways
 // scrolling or a tap target under 44 px on the phone, a heading that doesn't take focus, a button with no name, moving
 // art under reduced motion, a hex in a style, or any expectation below (forget sends nothing until Undo runs out,
-// Cancel sends nothing, the line that names what stays at Composio).
+// Cancel sends nothing, the line that names what stays at Composio), and at 200% text on the phone: anything cut off.
 // Usage (from frontend/): PW_CORE=<playwright-core/index.mjs> CHROMIUM=<chrome> node e2e/life-found-about.mjs <out dir>
+// ONLY=<part of a look's name> and PART=<scenario> narrow a run; AT_ONCE (default 3) scenarios run side by side.
 // Builds its own page from src/ with Vite: Today, and Settings › Life when Today asks for Settings (or ?view=settings).
 import fs from 'node:fs';
 import http from 'node:http';
@@ -82,10 +83,19 @@ const MOMENTS = [
   card('m2', 'birthday_theirs', 'Anna’s birthday, Dec 23', 'A wish and a gift idea, ready the day before', 'from your people'),
   card('m3', 'appointment', 'Dentist, Thursday 15:30', 'Leave at 15:05 by bus', 'from your calendar'),
 ];
+const src = (i, status, line = '') => ({ ...SOURCES[i], status, line, signals: 0 });
+const NONE = { state: 'empty', moments: [], about: [], people: { count: 0, next_birthday: null }, line: null };
 const READS = {
   done: { state: 'done', sources: SOURCES, moments: MOMENTS, about: [], people: { count: 2, next_birthday: { name: 'Anna', date: '12-23' } }, line: null },
   partial: { state: 'partial', sources: [SOURCES[0], { ...SOURCES[1], status: 'timeout' }], moments: MOMENTS.slice(2), about: [], people: { count: 2, next_birthday: null }, line: null },
-  empty: { state: 'empty', sources: [SOURCES[0]], moments: [], about: [], people: { count: 0, next_birthday: null }, line: null },
+  empty: { ...NONE, sources: [src(0, 'ok')] },
+  slow: { ...NONE, sources: [src(0, 'ok'), src(1, 'timeout')] },
+  waiting: { ...NONE, sources: [src(1, 'waiting', 'Google let kwant read only part of it.')] },
+  reconnect: { ...NONE, sources: [src(0, 'ok'), src(1, 'reconnect')] },
+  failed: { ...NONE, sources: [src(1, 'error', "kwant couldn't read this one yet.")] },
+  several: { ...NONE, sources: [src(0, 'error'), src(1, 'reconnect')] },
+  far: { ...NONE, state: 'done', sources: [src(0, 'ok'), src(1, 'ok')] },
+  noapps: { ...NONE, sources: [] },
 };
 const ABOUT = [
   { key: 'name', value: 'Oleks', statement: 'Call me Oleks', source: 'you told me' },
@@ -180,6 +190,11 @@ async function serve(page, m) {
       return json(200, { facts: m.about });
     }
     if (p === '/api/life/people' && method === 'GET') return json(200, { people: m.people });
+    if (p === '/api/life/people' && method === 'POST') {
+      const person = { id: `p${m.people.length + 10}`, origin: 'typed', ...body };
+      m.people.push(person);
+      return json(200, person);
+    }
     const pp = /^\/api\/life\/people\/([^/]+)$/.exec(p);
     if (pp && method === 'PATCH') {
       const person = m.people.find((x) => x.id === pp[1]);
@@ -244,12 +259,13 @@ async function open(cfg, m, view = '') {
   page.setDefaultTimeout(8000);
   page.log = [];
   page.on('pageerror', (e) => page.log.push(`pageerror: ${e.message}`));
+  if (cfg.big) await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }));
   await serve(page, m);
   await page.goto(`${origin}/?theme=${cfg.theme}${view ? `&view=${view}` : ''}`);
   return { ctx, page };
 }
 
-const AREAS = '[data-life-onboarding], [data-about-you], [data-life-tabs], [data-undo-toast]';
+const AREAS = '[data-life-onboarding], [data-about-you], [data-life-tabs], [data-undo-toast], [data-calendar-help]';
 async function look(cfg, page, name, { full = false } = {}) {
   await page.mouse.move(1, 1);
   await page.waitForTimeout(cfg.reduced ? 50 : 700);
@@ -263,7 +279,16 @@ async function look(cfg, page, name, { full = false } = {}) {
       const name = (e) => (e.getAttribute('aria-label') || [...(e.labels || [])].map((l) => l.textContent).join(' ') || e.textContent || '').trim();
       const inside = areas.split(', ');
       const controls = [...document.querySelectorAll(inside.flatMap((a) => [`${a} button`, `${a} input:not([type=checkbox])`, `${a} select`]).join(', '))].filter(vis);
+      // Cut off: words wider or taller than their own box, or past the edge of the screen.
+      const cut = [...document.querySelectorAll(inside.flatMap((a) => ['button', 'h1', 'h2', 'h3', 'p', 'li', 'label', 'b', 'small', '[data-source-chip]'].map((t) => `${a} ${t}`)).join(', '))]
+        .filter((e) => vis(e) && !e.closest('.sr-only, .truncate'))
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          return r.right > innerWidth + 1 || r.left < -1 || (getComputedStyle(e).display !== 'inline' && (e.scrollWidth > e.clientWidth + 1 || (e.tagName === 'BUTTON' && e.scrollHeight > e.clientHeight + 1)));
+        });
       return {
+        spill: [...document.querySelectorAll('[data-life-tabs]')].some((e) => e.scrollWidth > e.clientWidth + 1),
+        cut: phone ? cut.map((e) => `${e.tagName.toLowerCase()} "${(e.textContent || '').trim().slice(0, 40)}"`) : [],
         sideways: document.documentElement.scrollWidth > innerWidth + 1 || [...document.querySelectorAll('[data-settings-page]')].some((e) => e.scrollWidth > e.clientWidth + 1),
         small: phone ? controls.map((e) => [name(e).slice(0, 30), Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < 44) : [],
         unnamed: controls.filter((e) => !name(e)).map((e) => e.outerHTML.slice(0, 80)),
@@ -275,6 +300,8 @@ async function look(cfg, page, name, { full = false } = {}) {
     { phone: cfg.width < 800, areas: AREAS },
   );
   if (f.sideways) fail(cfg, `${name}: scrolls sideways`);
+  if (f.spill) fail(cfg, `${name}: a tab sticks out of the tab bar`);
+  if (f.cut.length) fail(cfg, `${name}: cut off ${JSON.stringify(f.cut.slice(0, 4))}`);
   if (f.small.length) fail(cfg, `${name}: small targets ${JSON.stringify(f.small)}`);
   if (f.unnamed.length) fail(cfg, `${name}: buttons with no name ${JSON.stringify(f.unnamed)}`);
   if (cfg.reduced && f.moving.length) fail(cfg, `${name}: moving under reduced motion ${JSON.stringify(f.moving.slice(0, 4))}`);
@@ -300,6 +327,7 @@ async function toStep6(cfg, page) {
   await chip.getByRole('button', { name: 'Continue' }).click();
   return true;
 }
+const isFocused = (loc) => loc.evaluate((e) => e === document.activeElement).catch(() => false);
 const sent = (m, method, re) => m.calls.filter((c) => c.method === method && re.test(c.p));
 
 /** Reading, then found: the chips, the done ring, forget + Undo, Cancel, and "See all in About you". */
@@ -326,6 +354,7 @@ async function found(cfg) {
     await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).click();
     expect(cfg, await seen(page.locator('[data-undo-toast]'), 2000), 'no Undo toast after forget');
     expect(cfg, (await page.locator('[data-about-list="found"] [data-about-row="travel"]').count()) === 0, 'the forgotten row is still on screen');
+    expect(cfg, await isFocused(page.locator('[data-undo]')), 'focus did not go to Undo after Forget');
     // The toast sits above the step footer, so Open Today stays visible and clickable.
     const toastBox = await page.locator('[data-undo-toast]').boundingBox();
     const primaryBox = await primary(page).boundingBox();
@@ -349,6 +378,7 @@ async function found(cfg) {
     expect(cfg, (await tab.getAttribute('aria-selected')) === 'true', 'Settings did not open on About you');
     expect(cfg, m.step === 'done', `See all left the flow at ${m.step}`);
     expect(cfg, await seen(page.locator('[data-about-row="travel"]'), 4000), 'About you shows no rows');
+    expect(cfg, await isFocused(page.locator('[data-about-heading]')), 'See all did not put focus on the About you heading');
     await look(cfg, page, '10-about-you', { full: true });
   } finally {
     await ctx.close();
@@ -364,7 +394,7 @@ async function partial(cfg) {
     await headingIs(cfg, page, 'Here’s what I found', '06-partial');
     const w = page.locator('[data-partial="src_gmail"]');
     expect(cfg, (await w.count()) === 1 && (await w.getAttribute('role')) === 'status', 'no calm warn line for Gmail');
-    expect(cfg, /Gmail didn’t answer yet/.test(await w.textContent()), `warn says ${await w.textContent()}`);
+    expect(cfg, /Still reading Gmail\s*What I find shows up in Today\./.test(await w.textContent()), `warn says ${await w.textContent()}`);
     expect(cfg, await page.getByText('1 thing coming up. I’ll start getting it ready.').isVisible(), 'no "1 thing coming up" line');
     await primary(page).click();
     expect(cfg, await seen(page.locator('[data-life-today]'), 4000), 'Open Today did not go back to Today');
@@ -381,6 +411,7 @@ async function empty(cfg) {
   try {
     if (!(await toStep6(cfg, page))) return;
     await headingIs(cfg, page, 'Nothing coming up yet', '06-empty');
+    expect(cfg, await page.getByText('I found nothing in your calendar to get ready for in the next 3 months. I’ll keep watching.').isVisible(), 'the empty state does not say what was read');
     expect(cfg, (await page.locator('.ring-done').count()) === 0, 'the empty state has the done ring');
     expect(cfg, (await page.locator('[data-know-empty]').count()) === 1, 'no "Nothing yet" line for an empty About');
     await page.getByRole('button', { name: 'I fly to Lisbon May 3' }).click();
@@ -455,14 +486,18 @@ async function about(cfg) {
     const tall = await page.locator('[data-source-chip]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().height > 32).length);
     expect(cfg, tall === 0, `${tall} source chips wrap onto two lines`);
 
-    // Forget a person: nothing sent before 6 s, the DELETE after.
+    // Forget a person: focus goes to Undo and holds the 6 s; carrying on elsewhere lets them run, then the DELETE goes.
     await page.getByRole('button', { name: 'Forget Ben' }).click();
-    expect(cfg, await seen(page.locator('[data-undo-toast]'), 2000), 'no Undo toast after forgetting Ben');
-    await page.waitForTimeout(2000);
-    expect(cfg, sent(m, 'DELETE', /^\/api\/life\/people\//).length === 0, 'forgetting Ben was sent before Undo ran out');
-    await page.waitForTimeout(4600);
-    expect(cfg, sent(m, 'DELETE', /^\/api\/life\/people\/p2$/).length === 1, 'forgetting Ben was not sent after 6 s');
-    expect(cfg, (await page.locator('[data-undo-toast]').count()) === 0, 'the toast stayed after 6 s');
+    const toast = page.locator('[data-undo-toast]');
+    expect(cfg, await seen(toast, 2000), 'no Undo toast after forgetting Ben');
+    expect(cfg, await isFocused(page.locator('[data-undo]')), 'focus did not go to Undo after Forget Ben');
+    await page.waitForTimeout(6600);
+    expect(cfg, (await toast.count()) === 1, 'the toast left while Undo had focus');
+    expect(cfg, sent(m, 'DELETE', /^\/api\/life\/people\//).length === 0, 'forgetting Ben was sent while Undo had focus');
+    await page.locator('[data-about-heading]').click();
+    expect(cfg, await gone(toast, 7500), 'the toast stayed more than 6 s after carrying on');
+    // The toast leaves a moment before the request reaches the fixture.
+    expect(cfg, (await until(async () => sent(m, 'DELETE', /^\/api\/life\/people\/p2$/).length, (n) => n === 1, 2000)) === 1, 'forgetting Ben was not sent after 6 s');
 
     // Disconnect Gmail and forget: the line names what stays at Composio.
     await page.getByRole('button', { name: 'Disconnect Gmail and forget what I learned' }).click();
@@ -487,6 +522,147 @@ async function about(cfg) {
     expect(cfg, await seen(page.locator('[data-about-group="you"] [data-about-empty]'), 3000), 'You does not say nothing yet after Forget all');
     expect(cfg, (await page.locator('[data-forget-all]').count()) === 0, 'Forget all is still offered on a clear page');
     await look(cfg, page, '10f-about-you-cleared');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** Nothing found, honestly (Mira 4): the heading and line follow each app's own status; the buttons go to Your apps. */
+const HONEST = [
+  ['slow', 'Still reading', 'I found nothing in your calendar to get ready for in the next 3 months. I’m still reading Gmail; what I find shows up in Today.'],
+  ['waiting', 'Still reading', 'Google let kwant read only part of it.'],
+  ['failed', 'I couldn’t read Gmail', 'Nothing is lost. I’ll try again in the background.'],
+  ['several', 'I couldn’t read everything', 'I couldn’t read Google Calendar'],
+  ['far', 'Nothing in the next two months', 'What comes later shows up in Today when it’s time.'],
+  ['reconnect', 'I couldn’t read Gmail', 'Until then I can’t see your bookings there.', '[data-reconnect]'],
+  ['noapps', 'I haven’t read anything yet', 'Connect an app and I’ll look for what’s coming up.', '[data-connect-app]'],
+];
+async function honest(cfg) {
+  const m = model({ about: [] });
+  const { ctx, page } = await open(cfg, m);
+  try {
+    for (const [read, title, line, button] of HONEST) {
+      Object.assign(m, { step: 'found', read, connected: read === 'noapps' ? {} : model().connected });
+      await page.reload();
+      if (!(await toStep6(cfg, page))) return;
+      await headingIs(cfg, page, title, `06-${read}`);
+      expect(cfg, await page.getByText(line).isVisible(), `${read}: no "${line}"`);
+      expect(cfg, (await page.getByText('Nothing coming up yet').count()) === 0, `${read}: says nothing is coming up`);
+      if (!button) continue;
+      await page.locator(button).click();
+      expect(cfg, await seen(page.locator('[data-life-onboarding] h1', { hasText: 'Where does your life live?' }), 4000), `${read}: ${button} did not go to Your apps`);
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** Add a person and Add an app (Mira 8): the step opens over Settings, Done and Escape close it, the lists are fresh and
+ *  focus is back on the button. */
+async function again(cfg) {
+  const m = model({ step: 'done', done_at: '2026-12-14T13:40:00Z' });
+  const { ctx, page } = await open(cfg, m, 'settings');
+  try {
+    await page.locator('[data-life-tab="about"]').click();
+    const addPerson = page.locator('[data-about-group="people"]').getByRole('button', { name: 'Add a person' });
+    const addApp = page.locator('[data-about-group="apps"]').getByRole('button', { name: 'Add an app' });
+    if (!expect(cfg, await seen(addPerson), 'no "Add a person" in Your people')) return;
+    await addPerson.click();
+    const dialog = page.locator('[role="dialog"][data-about-again]');
+    await headingIs(cfg, page, 'Who matters most?', '11-add-person');
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.keyboard.type('Zoe');
+    await dialog.getByLabel('Day').selectOption('3');
+    await dialog.getByLabel('Month').selectOption('1');
+    await dialog.getByRole('button', { name: 'Friend' }).click();
+    await dialog.getByRole('button', { name: 'Add Zoe' }).press('Enter');
+    expect(cfg, await seen(dialog.getByRole('button', { name: 'Zoe, Jan 3' })), 'Zoe was not added');
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    expect(cfg, await gone(dialog), 'Done did not close Add a person');
+    expect(cfg, await seen(page.getByRole('button', { name: 'Forget Zoe' })), 'Zoe is not in Your people after Done');
+    expect(cfg, await isFocused(addPerson), 'focus is not back on Add a person');
+
+    // Someone forgotten a moment ago is really gone in the step, not listed again.
+    await page.getByRole('button', { name: 'Forget Ben' }).click();
+    await addPerson.click();
+    expect(cfg, await seen(dialog), 'Add a person did not open after a forget');
+    expect(cfg, sent(m, 'DELETE', /^\/api\/life\/people\/p2$/).length === 1, 'the forget was not sent before the step opened');
+    expect(cfg, (await dialog.getByRole('button', { name: /^Ben,/ }).count()) === 0, 'the step lists someone just forgotten');
+    await page.keyboard.press('Escape');
+    expect(cfg, await gone(dialog), 'Escape did not close Add a person');
+    expect(cfg, await isFocused(addPerson), 'focus is not back on Add a person after Escape');
+
+    await addApp.click();
+    await headingIs(cfg, page, 'Where does your life live?', '11-add-app');
+    // The calendar help opens over the step, and Escape closes only the help.
+    await dialog.locator('[data-ob-tile="calendar_link"]').getByRole('button', { name: /Add link/ }).click();
+    await dialog.getByRole('button', { name: 'Where do I find my calendar link?' }).click();
+    const help = page.locator('[data-calendar-help]');
+    expect(cfg, await seen(help), 'the calendar help did not open');
+    expect(cfg, await help.locator('[data-sheet-title]').evaluate((e) => { const r = e.getBoundingClientRect(); return !!document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('[data-calendar-help]'); }), 'the calendar help is behind the step');
+    await look(cfg, page, '11b-add-app-help');
+    await page.keyboard.press('Escape');
+    expect(cfg, (await gone(help)) && (await dialog.count()) === 1, 'Escape in the help closed the step too');
+    m.connected.calendar_link = 'src_link';
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+    expect(cfg, await gone(dialog), 'Done did not close Add an app');
+    expect(cfg, await seen(page.locator('[data-about-group="apps"]').getByText('Calendar link', { exact: true })), 'the new app is not in From your apps after Done');
+    expect(cfg, await isFocused(addApp), 'focus is not back on Add an app');
+    expect(cfg, !m.calls.some((c) => c.p === '/api/life/onboarding' && c.method !== 'GET'), 'adding later moved the flow');
+    await look(cfg, page, '11c-added');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** 200% text on the phone (Mira 12): step 6, every part of About you and the toast. `look` fails on anything cut off. */
+async function bigText(cfg) {
+  const m = model();
+  const { ctx, page } = await open(cfg, m);
+  const end = (sel) => page.locator(sel).evaluate((e) => (e.scrollTop = e.scrollHeight));
+  try {
+    for (const read of ['done', 'reconnect', 'noapps']) {
+      Object.assign(m, { step: 'found', read, connected: read === 'noapps' ? {} : model().connected });
+      await page.reload();
+      if (!(await toStep6(cfg, page))) return;
+      expect(cfg, await seen(page.locator('[data-found]:not([data-found="reading"])'), 6000), `${read}: nothing came back`);
+      await look(cfg, page, `20-${read}`);
+      await end('[data-life-onboarding] main');
+      await look(cfg, page, `20-${read}-end`);
+    }
+    await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).click();
+    await look(cfg, page, '20-found-undo');
+    await page.locator('[data-undo]').click();
+    await page.locator('[data-see-all]').click();
+    expect(cfg, await seen(page.locator('[data-about-row="name"]'), 6000), 'About you shows no rows');
+    m.connected = model().connected;
+    await page.goto(`${origin}/?theme=${cfg.theme}&view=settings`);
+    await page.locator('[data-life-tab="about"]').click();
+    await seen(page.locator('[data-about-contacts] button'));
+    await look(cfg, page, '21-about');
+    const gap = await page.evaluate(() => {
+      const chip = document.querySelector('[data-about-contacts] [data-source-chip]')?.getBoundingClientRect();
+      const show = document.querySelector('[data-contacts-show]')?.getBoundingClientRect();
+      return chip && show ? show.top - chip.bottom : null;
+    });
+    expect(cfg, gap !== null && gap >= 0, `"Show" is not on its own line under the chip (${gap})`);
+    for (const [sel, name] of [['[data-about-contacts]', '21b-about-contacts'], ['[data-about-group="apps"]', '21c-about-apps'], ['[data-about-group="start-over"]', '21d-about-start-over']]) {
+      await page.locator(sel).evaluate((e) => e.scrollIntoView({ block: 'start' }));
+      if (name === '21b-about-contacts') await page.locator('[data-about-contacts] button').first().click();
+      if (name === '21c-about-apps') await page.getByRole('button', { name: 'Disconnect Gmail and forget what I learned' }).click();
+      if (name === '21d-about-start-over') await page.locator('[data-forget-all]').click();
+      await look(cfg, page, name);
+    }
+    await page.getByRole('button', { name: 'Forget Ben' }).click();
+    await look(cfg, page, '21e-about-undo');
+    await page.locator('[data-undo]').click();
+    for (const step of ['people', 'apps']) {
+      await page.locator(`[data-about-add="${step}"]`).click();
+      await seen(page.locator('[data-about-again] h1'));
+      await look(cfg, page, `22-add-${step}`);
+      await page.keyboard.press('Escape');
+      await gone(page.locator('[data-about-again]'));
+    }
   } finally {
     await ctx.close();
   }
@@ -517,18 +693,23 @@ const configs = [
   { name: 'desktop-dark', width: 1280, theme: 'dark' },
   { name: 'desktop-light', width: 1280, theme: 'light' },
   { name: 'phone-dark-reduced', width: 390, theme: 'dark', reduced: true },
+  { name: 'phone-light-big', width: 390, theme: 'light', big: true },
+  { name: 'phone-dark-big', width: 390, theme: 'dark', big: true },
 ];
 const only = process.env.ONLY;
-for (const cfg of configs) {
-  if (only && !cfg.name.includes(only)) continue;
-  for (const [name, fn] of Object.entries({ found, partial, empty, error, about, aboutError })) {
+const parts = (cfg) => (cfg.big ? { bigText } : { found, partial, empty, error, honest, about, again, aboutError });
+const jobs = configs.filter((c) => !only || c.name.includes(only)).flatMap((cfg) => Object.entries(parts(cfg)).filter(([name]) => !process.env.PART || name === process.env.PART).map(([name, run]) => ({ cfg, name, run })));
+// Each scenario has its own page and fixtures, so a few run side by side.
+const next = async () => {
+  for (let j = jobs.shift(); j; j = jobs.shift()) {
     try {
-      await fn(cfg);
+      await j.run(j.cfg);
     } catch (e) {
-      fail(cfg, `${name} threw: ${e.message.split('\n')[0]}`);
+      fail(j.cfg, `${j.name} threw: ${e.message.split('\n')[0]}`);
     }
   }
-}
+};
+await Promise.all(Array.from({ length: Math.max(1, Number(process.env.AT_ONCE) || 3) }, next));
 await browser.close();
 server.close();
 fs.rmSync(root, { recursive: true, force: true });

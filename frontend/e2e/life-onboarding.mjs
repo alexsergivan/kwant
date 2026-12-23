@@ -3,7 +3,8 @@
 // reduced motion. Every /api call is answered here (a small model of G1a's onboarding route and the spec's G1b–G1f
 // shapes), so no server or Rust build is needed. Fails on: a page error, sideways scrolling or a tap target under
 // 44 px on the phone, a step whose heading doesn't take focus, a button with no name, moving art under reduced motion,
-// or any expectation below.
+// text or a button cut off at 200% text on the phone, or any expectation below.
+// ONLY=<part of a look's name> runs those looks; PART=<scenario> runs only that one (walk, botsBox, …); AT_ONCE=3 runs that many side by side (one by one when unset).
 // Usage (from frontend/): PW_CORE=<playwright-core/index.mjs> CHROMIUM=<chrome> node e2e/life-onboarding.mjs <out dir>
 // Builds its own page from src/ with Vite (the app's CSS in main.tsx's order around <TodayPage>).
 import fs from 'node:fs';
@@ -17,7 +18,8 @@ const out = path.resolve(process.argv[2] || 'life-onboarding-shots');
 fs.mkdirSync(out, { recursive: true });
 
 // ── Build the page ──────────────────────────────────────────────────────────────────────────────
-const root = path.join(front, 'e2e', '.life-onboarding');
+// Its own folder per run, so two runs on one machine don't wipe each other's page.
+const root = path.join(front, 'e2e', `.life-onboarding-${process.pid}`);
 const dist = path.join(root, 'dist');
 fs.rmSync(root, { recursive: true, force: true });
 fs.mkdirSync(root, { recursive: true });
@@ -28,9 +30,14 @@ fs.writeFileSync(
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { TodayPage } from '../../src/components/life/TodayPage';
+// Optional, so this same check still builds, and fails on what is missing, where the step on its own doesn't exist.
+const { StepAgain = () => null } = Object.values(import.meta.glob('../../src/components/life/onboarding/StepAgain.tsx', { eager: true }))[0] ?? {};
 const phone = innerWidth < 800;
+const again = new URLSearchParams(location.search).get('again') as 'people' | 'apps' | null;
 createRoot(document.getElementById('root')!).render(
-  <div style={{ height: '100dvh' }}><TodayPage spaceId="sp1" phone={phone} /></div>,
+  <div style={{ height: '100dvh' }}>
+    {again ? <StepAgain spaceId="sp1" phone={phone} step={again} onClose={() => { document.title = 'closed'; }} /> : <TodayPage spaceId="sp1" phone={phone} />}
+  </div>,
 );
 `,
 );
@@ -82,6 +89,10 @@ function model(o = {}) {
     people: [{ id: 'p1', name: 'Anna', relation: 'Partner', birthday: '12-23' }],
     settings: { on: true, quiet_max: 3, quiet_from: '22:00', quiet_to: '07:00', geo_on: true, prep_bot: null, kinds: {}, my_birthday: null, hosted: false, forward_address: null },
     statusCalls: 0,
+    /** "My bots may use it too" by source id, and how the next change is answered: need, ok, signin, fail. */
+    bots: {},
+    botsMode: 'need',
+    botsSignedIn: false,
     calls: [],
     ...o,
   };
@@ -149,6 +160,12 @@ async function serve(page, m) {
       return json(200, {});
     }
     if (p === '/api/life/people' && method === 'GET') return json(200, { people: m.people });
+    if (p === '/api/life/people/import') {
+      const cards = String(body).split('BEGIN:VCARD').slice(1);
+      const found = cards.map((c) => ({ name: /FN:(.*)/.exec(c)?.[1].trim(), birthday: /BDAY:\d{4}-?(\d\d)-?(\d\d)/.exec(c)?.slice(1, 3).join('-') })).filter((c) => c.birthday);
+      for (const c of found) m.people.push({ id: `v${m.people.length + 1}`, relation: null, ...c });
+      return json(200, { imported: found.length, skipped: 0, people: m.people.length });
+    }
     if (p === '/api/life/people' && method === 'POST') {
       const person = { id: `p${m.people.length + 1}`, ...body };
       m.people.push(person);
@@ -159,7 +176,12 @@ async function serve(page, m) {
       return route.fulfill({ status: 204 });
     }
     if (p === '/api/life/composio/key') {
-      if (String(body.key).includes('bots')) return json(422, { error: 'same project', code: 'same_as_bots' });
+      // As G1c: the code sits in `error` and `code`, the sentence in `message`.
+      const no = (status, code) => json(status, { error: code, code, message: `server says ${code}` });
+      if (!String(body.key).startsWith('ak_')) return no(422, 'needs_project_key');
+      if (body.key.includes('bots')) return no(422, 'same_as_bots');
+      if (body.key.includes('refused')) return no(409, 'key_refused');
+      if (body.key.includes('down')) return no(409, 'unreachable');
       m.reason = null;
       return json(200, {});
     }
@@ -167,6 +189,10 @@ async function serve(page, m) {
     if (tk && tk[2] === 'link') return json(200, { url: `${origin}/fake-composio-sign-in?app=${tk[1]}` });
     if (tk && tk[2] === 'status') return json(200, { connected: ++m.statusCalls >= 2 });
     if (tk && tk[2] === 'pages') return json(200, { pages: [{ id: 'n1', title: 'Trips' }, { id: 'n2', title: 'Wishlist' }, { id: 'n3', title: 'Family' }] });
+    if (p === '/api/life/sources' && method === 'GET') {
+      if (m.sourcesDown) return json(500, { error: 'internal' });
+      return json(200, { sources: Object.entries(m.connected).map(([tile, id]) => ({ id, ...(TILES.find((t) => t.id === tile).kept === 'composio' ? { bots: { offered: true, on: !!m.bots[id] } } : {}) })) });
+    }
     if (p === '/api/life/sources' && method === 'POST') {
       const tile = body.kind === 'ics' ? (body.label === 'Todoist' ? 'todoist' : 'calendar_link') : TILES.find((t) => t.kind === body.kind)?.id;
       if (body.kind === 'ics' && !/^https:\/\//.test(body.url)) return json(422, { error: 'That link didn’t open.' });
@@ -175,7 +201,21 @@ async function serve(page, m) {
       return json(200, { id });
     }
     const src = /^\/api\/life\/sources\/([^/]+)(\/bots)?$/.exec(p);
-    if (src && src[2]) return json(409, { error: 'bots need composio', code: 'bots_need_composio' });
+    if (src && src[2]) {
+      // As #2574: `on: true` is the only yes; `waiting` carries the bots' own sign-in; a refusal says what is saved now.
+      const id = src[1];
+      const no = (status, code) => json(status, { state: 'failed', on: !!m.bots[id], code, error: code, message: `server says ${code}` });
+      if (m.botsDelay) await new Promise((r) => setTimeout(r, m.botsDelay));
+      if (m.botsMode === 'fail') return no(502, 'try_again');
+      if (!body.on) {
+        m.bots[id] = false;
+        return json(200, { state: 'off', on: false, url: null, message: null });
+      }
+      if (m.botsMode === 'need') return no(409, 'bots_need_composio');
+      if (m.botsMode === 'signin' && !m.botsSignedIn) return json(200, { state: 'waiting', on: false, url: body.done ? null : 'https://composio.test/fake-composio-sign-in?for=bots', message: 'Finish signing in to Gmail for your bots. It’s off until then.' });
+      m.bots[id] = true;
+      return json(200, { state: 'on', on: true, url: null, message: null });
+    }
     if (src && method === 'DELETE') {
       for (const [k, v] of Object.entries(m.connected)) if (v === src[1]) delete m.connected[k];
       return route.fulfill({ status: 204 });
@@ -187,7 +227,7 @@ async function serve(page, m) {
     }
     return json(404, { error: 'not in this fixture' });
   });
-  await page.route('**/fake-composio-sign-in**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>Composio</title><p>Signed in</p>' }));
+  await page.context().route('**/fake-composio-sign-in**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>Composio</title><p>Signed in</p>' }));
 }
 
 // ── Checks ──────────────────────────────────────────────────────────────────────────────────────
@@ -209,6 +249,12 @@ const expect = (cfg, ok, msg) => {
   return ok;
 };
 
+/** Closes a sign-in tab once its page has loaded: closing it mid-load can leave Chromium unable to close the context. */
+const shut = async (tab) => {
+  await tab?.waitForLoadState('load', { timeout: 4000 }).catch(() => {});
+  await tab?.close();
+};
+
 async function open(cfg, m) {
   const mobile = cfg.width < 800;
   const ctx = await browser.newContext({
@@ -225,6 +271,8 @@ async function open(cfg, m) {
   const page = await ctx.newPage();
   page.log = [];
   page.on('pageerror', (e) => page.log.push(`pageerror: ${e.message}`));
+  // Large text: every size in the app is in rem, so the root size is what a phone's text setting changes.
+  if (cfg.big) await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }));
   await serve(page, m);
   await page.goto(`${origin}/?theme=${cfg.theme}`);
   return { ctx, page };
@@ -242,7 +290,20 @@ async function look(cfg, page, name) {
     };
     const name = (e) => (e.getAttribute('aria-label') || [...(e.labels || [])].map((l) => l.textContent).join(' ') || e.getAttribute('aria-labelledby') && document.getElementById(e.getAttribute('aria-labelledby'))?.textContent || e.textContent || '').trim();
     const controls = [...document.querySelectorAll('[data-life-onboarding] button, [data-life-onboarding] input:not([type=checkbox]), [data-life-onboarding] select, [data-life-sheet] button, [data-ob-start] button, [data-ob-resume] button')].filter(vis);
+    // Cut off: words wider than their own box, or anything past the edge of the screen. "truncate" is meant to end in ….
+    const cut = [...document.querySelectorAll(':is([data-life-onboarding], [data-life-sheet], [data-ob-start], [data-ob-resume]) :is(button, h1, h2, h3, p, li, label, b, small, article, input)')]
+      .filter((e) => vis(e) && !e.closest('.sr-only, .truncate'))
+      .filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.right > innerWidth + 1 || r.left < -1 || (e.tagName !== 'INPUT' && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline');
+      });
+    const panes = [...document.querySelectorAll('[data-life-onboarding] main, [data-life-sheet] .overflow-y-auto')];
+    // The phone's top row: "n of 6" must not run under Skip.
+    const row = [...document.querySelectorAll('[data-life-onboarding] > header > *, [data-life-onboarding] > header > div > span')].filter((e) => e.children.length === 0 || e.tagName === 'BUTTON').map((e) => e.getBoundingClientRect()).sort((a, b) => a.left - b.left);
     return {
+      cut: phone ? cut.map((e) => `${e.tagName.toLowerCase()} "${(e.textContent || '').trim().slice(0, 40)}"`) : [],
+      pane: panes.some((p) => p.scrollWidth > p.clientWidth + 1),
+      header: row.some((r, i) => i > 0 && r.left < row[i - 1].right - 1),
       sideways: document.documentElement.scrollWidth > innerWidth + 1,
       small: phone ? controls.map((e) => [name(e).slice(0, 30), Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < 44) : [],
       unnamed: controls.filter((e) => !name(e)).map((e) => e.outerHTML.slice(0, 80)),
@@ -255,6 +316,9 @@ async function look(cfg, page, name) {
     };
   }, cfg.width < 800);
   if (f.sideways) fail(cfg, `${name}: scrolls sideways`);
+  if (f.pane) fail(cfg, `${name}: the step or its sheet scrolls sideways`);
+  if (f.header) fail(cfg, `${name}: the top row overlaps`);
+  if (f.cut.length) fail(cfg, `${name}: cut off ${JSON.stringify(f.cut.slice(0, 4))}`);
   if (f.small.length) fail(cfg, `${name}: small targets ${JSON.stringify(f.small)}`);
   if (f.unnamed.length) fail(cfg, `${name}: buttons with no name ${JSON.stringify(f.unnamed)}`);
   if (cfg.reduced && f.moving.length) fail(cfg, `${name}: moving under reduced motion ${JSON.stringify(f.moving.slice(0, 4))}`);
@@ -282,13 +346,16 @@ async function walk(cfg) {
     const start = page.locator('[data-ob-start]');
     if (!expect(cfg, await start.waitFor({ timeout: 6000 }).then(() => true, () => false), 'empty Today shows no "Let’s get to know each other" start card')) return;
     expect(cfg, (await page.getByRole('button', { name: 'Connect a calendar' }).count()) === 0, 'Connect a calendar still shows beside the start card');
-    expect(cfg, await page.getByText('Or tell me one thing that’s coming up.').isVisible(), 'no try-chip line under the start card');
+    expect(cfg, await page.getByText('Or tell me one thing that’s coming up.').isVisible(), 'no line to the text box under the start card');
+    expect(cfg, (await page.getByRole('button', { name: /^(I fly|We fly|Dentist|Dinner|Rent|My )/ }).count()) === 0, 'the examples show under the start card as well');
     await look(cfg, page, '00-today-start');
     await start.getByRole('button', { name: 'Start' }).click();
 
     // 1 Hello
     await stepIs(cfg, page, 'Hi, I’m kwant', '01-hello');
     expect(cfg, (await primary(page).textContent()).includes('Let’s go'), 'Hello primary is not "Let’s go"');
+    expect(cfg, await page.getByText('I’ll learn a little about you, then start getting things ready before you need them.', { exact: true }).isVisible(), 'Hello does not say Mira’s line');
+    expect(cfg, (await page.locator('[data-life-onboarding]').getByText(/two minutes|about 2 minutes/i).count()) === 0, 'the flow says how long it takes a second time');
     await primary(page).click();
 
     // 2 You: name prefilled, home asks "Use Ljubljana everywhere?", focus is one pick, work hours are not sent unless confirmed.
@@ -335,6 +402,8 @@ async function walk(cfg) {
     expect(cfg, (await gmail.getAttribute('data-ob-view')) === 'needs_key', 'Gmail tile is not in its needs-a-key state');
     expect(cfg, (await page.locator('[data-ob-tile="contacts_file"]').count()) === 0 || (await page.locator('[data-life-onboarding] [data-ob-tile="contacts_file"]').count()) === 0, 'contacts tile shows on Apps');
     expect(cfg, await page.getByText('Or paste a Notion token.').isVisible(), 'no Notion token line under Notion');
+    expect(cfg, (await page.getByText(/Quick connect needs a free Composio key first/).count()) === 1, 'the key line is not said exactly once above the tiles');
+    expect(cfg, (await page.getByText(/when you tap Send|until you tap Send/i).count()) === 1, '"until you tap Send" is not said exactly once on Apps');
     for (const t of await page.locator('[data-ob-tile] li').allTextContents()) if (/I only read|never send/i.test(t)) fail(cfg, `banned words on a tile: ${t}`);
     // Calendar link: the calendar page is refused with its reason, a webcal link connects.
     await page.locator('[data-ob-tile="calendar_link"]').getByRole('button', { name: /Add link/ }).click();
@@ -365,14 +434,24 @@ async function walk(cfg) {
     const sheet = page.locator('[data-life-sheet="life-key"]');
     expect(cfg, await sheet.waitFor({ timeout: 3000 }).then(() => true, () => false), 'Connect without a key does not open the key sheet');
     await look(cfg, page, '04c-apps-key-sheet');
+    expect(cfg, (await sheet.locator('a[href*="composio"], [data-key-link]').count()) === 1, 'the key sheet does not link to the key page exactly once');
+    expect(cfg, (await sheet.getByText('Kept in your kwant’s vault. Your app sign-ins stay on Composio.').count()) === 1, 'the key sheet does not say the vault line exactly once');
     const keyBox = sheet.getByLabel('Your Composio API key');
-    await keyBox.fill('ak_bots_project');
-    let popup = page.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
-    await sheet.getByRole('button', { name: 'Save key and connect Gmail' }).click();
-    await (await popup)?.close();
-    // The refusal comes after the key check answers; the popup opens before it, so wait for the line (CI is slower).
-    const refused = sheet.getByText('That key is your bots’ project. Life uses its own Composio project, so your bots can’t reach these apps.');
-    expect(cfg, await refused.waitFor({ timeout: 3000 }).then(() => true, () => false), 'the bots’ project key is not refused with Ada’s line');
+    let popup;
+    for (const [key, shot, says] of [
+      ['sk_a_typo', '04c2-apps-key-typo', 'That doesn’t look like a Composio key. It starts with ak_. Copy it again from Settings, then API keys.'],
+      ['ak_refused', '04c3-apps-key-refused', 'Composio didn’t accept that key. Copy it again from Settings, then API keys.'],
+      ['ak_down', null, 'I couldn’t reach Composio to check the key.'],
+      ['ak_bots_project', null, 'That key is your bots’ project. Life uses its own Composio project, so your bots can’t reach these apps.'],
+    ]) {
+      await keyBox.fill(key);
+      popup = page.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
+      await sheet.getByRole('button', { name: 'Save key and connect Gmail' }).click();
+      await shut(await popup);
+      // The refusal comes after the key check answers; the popup opens before it, so wait for the line (CI is slower).
+      expect(cfg, await sheet.getByText(says).waitFor({ timeout: 8000 }).then(() => true, () => false), `the key ${key} is not answered with "${says}"`);
+      if (shot) await look(cfg, page, shot);
+    }
     await keyBox.fill('ak_life_project');
     popup = page.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
     await sheet.getByRole('button', { name: 'Save key and connect Gmail' }).click();
@@ -383,7 +462,7 @@ async function walk(cfg) {
     if (tab) {
       await tab.waitForLoadState().catch(() => undefined);
       expect(cfg, tab.url().includes('/fake-composio-sign-in?app=gmail'), `the tab went to ${tab.url()}`);
-      await tab.close();
+      await shut(tab);
     }
     expect(cfg, await page.locator('[data-ob-tile="gmail"][data-ob-view="connected"]').waitFor({ timeout: 8000 }).then(() => true, () => false), 'Gmail did not turn Connected after the sign-in');
     await page.locator('[data-ob-tile="gmail"]').getByText('My bots may use it too').click();
@@ -398,8 +477,14 @@ async function walk(cfg) {
     // Skip for now: the tiles not connected say Skipped from now on.
     await page.locator('[data-life-onboarding] [data-ob-quiet]').first().click();
 
-    // 5 Nudges: saved values, one change, "I prepare, you tap Send" is locked.
+    // 5 Nudges: this browser gave no permission, so it opens on Only in Today; Telegram brings the rows back.
     await stepIs(cfg, page, 'How should I nudge you?', '05-nudges');
+    expect(cfg, await page.getByText('Pings are off. “Leave now” shows only in Today.', { exact: true }).isVisible(), 'Only in Today does not say Mira’s line');
+    for (const t of ['Nudges a day', '“Leave now” always comes through', 'Quiet hours']) expect(cfg, (await page.getByText(t, { exact: true }).count()) === 0, `Only in Today still shows "${t}"`);
+    await page.getByRole('button', { name: 'Telegram' }).click();
+    for (const t of ['Nudges a day', '“Leave now” always comes through', 'Quiet hours']) expect(cfg, await page.getByText(t, { exact: true }).isVisible(), `Telegram does not show "${t}"`);
+    expect(cfg, await page.evaluate(() => document.querySelector('#ob-where').compareDocumentPosition(document.querySelector('[aria-label="Nudges a day"]')) === Node.DOCUMENT_POSITION_FOLLOWING), '"Where should nudges go?" is not first');
+    await look(cfg, page, '05b-nudges-telegram');
     const nudge = await page.evaluate((phone) => {
       const segs = [...document.querySelectorAll('[aria-labelledby="ob-where"] button')];
       const skip = document.querySelector('[data-ob-quiet]');
@@ -412,7 +497,7 @@ async function walk(cfg) {
     expect(cfg, nudge.clipped.length === 0 && nudge.inside, `Where should nudges go? segments don't fit: ${JSON.stringify(nudge)}`);
     expect(cfg, /rgba\(0, 0, 0, 0\)|transparent|none/.test(nudge.skipBg), `Skip is filled at rest on Nudges: ${nudge.skipBg}`);
     expect(cfg, m.skipped.includes('apps') && m.skipped_tiles.includes('google_calendar') && m.skipped_tiles.includes('notion') && !m.skipped_tiles.includes('gmail'), `Skip for now kept ${JSON.stringify({ skipped: m.skipped, tiles: m.skipped_tiles })}`);
-    expect(cfg, await page.getByText('I prepare, you tap Send').isVisible(), 'no "I prepare, you tap Send"');
+    expect(cfg, (await page.getByText(/tap Send/).count()) === 0, 'Nudges says "tap Send" again');
     await page.getByRole('button', { name: 'More nudges' }).click();
     await primary(page).click();
     await page.waitForTimeout(300);
@@ -423,6 +508,8 @@ async function walk(cfg) {
     await primary(page).click();
     expect(cfg, await page.locator('[data-life-today]').waitFor({ timeout: 3000 }).then(() => true, () => false), 'Skip to Today did not go back to Today');
     expect(cfg, m.step === 'done', `ended at ${m.step}`);
+    const at = await until(() => page.evaluate(() => `${document.activeElement?.tagName} ${document.activeElement?.textContent}`), (v) => v === 'H1 Today');
+    expect(cfg, at === 'H1 Today', `after the flow focus is on "${at}", not the Today heading`);
     expect(cfg, (await page.locator('[data-ob-resume], [data-ob-start]').count()) === 0, 'start card or resume chip still shows after done');
   } finally {
     await ctx.close();
@@ -504,32 +591,215 @@ async function hours(cfg) {
   }
 }
 
+/** Opens the flow at the model's step through the resume chip. */
+async function goOn(page, title) {
+  const chip = page.locator('[data-ob-resume]');
+  await chip.waitFor({ timeout: 8000 });
+  await chip.getByRole('button', { name: 'Continue' }).click();
+  await page.locator('[data-life-onboarding] h1', { hasText: title }).waitFor({ timeout: 6000 });
+}
+const LEFT = { started_at: '2026-12-14T13:00:00Z', later_at: '2026-12-14T13:05:00Z' };
+/** A day `n` days from today, on the browser's clock (Europe/Berlin). */
+const day = (n) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', month: '2-digit', day: '2-digit' }).format(Date.now() + n * 864e5);
+const dayText = (n) => new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', month: 'short', day: 'numeric' }).format(Date.now() + n * 864e5);
+const vcf = (list) => ({ name: 'contacts.vcf', mimeType: 'text/vcard', buffer: Buffer.from(list.map(([n, b]) => `BEGIN:VCARD\nVERSION:3.0\nFN:${n}\n${b ? `BDAY:1990-${b}\n` : ''}END:VCARD\n`).join('')) });
+
+/** D1 and Mira 10: four birthdays say four, next up counts from today; a file with none says so without the green. */
+async function contacts(cfg) {
+  const m = model({ step: 'people', ...LEFT, people: [] });
+  const { ctx, page } = await open(cfg, m);
+  try {
+    await goOn(page, 'Who matters most?');
+    const tile = page.locator('[data-ob-tile="contacts_file"]');
+    await tile.locator('input[type=file]').setInputFiles(vcf([['Nobody Known', null]]));
+    expect(cfg, await tile.getByText('No birthdays in that file.').waitFor({ timeout: 4000 }).then(() => true, () => false), 'a file with no birthdays does not say so');
+    expect(cfg, (await tile.getByText('Added', { exact: true }).count()) === 0, 'a file with no birthdays still says Added');
+    await page.reload();
+    await goOn(page, 'Who matters most?');
+    await tile.locator('input[type=file]').setInputFiles(vcf([['Yesterday Yan', day(-1)], ['Soon Sue', day(5)], ['Later Lee', day(40)], ['Far Fay', day(200)]]));
+    const says = `Found 4 birthdays. Next up: Soon Sue, ${dayText(5)}.`;
+    expect(cfg, await tile.getByText(says).waitFor({ timeout: 4000 }).then(() => true, () => false), `after 4 birthdays the tile says "${await tile.locator('[role=status]').textContent().catch(() => '')}", not "${says}"`);
+    await tile.scrollIntoViewIfNeeded();
+    await look(cfg, page, '03d-people-contacts');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** Mira 6: Only in Today is saved, and still picked when the step opens again. */
+async function pingsOff(cfg) {
+  const m = model({ step: 'nudge', ...LEFT });
+  m.settings.quiet_max = 5;
+  const { ctx, page } = await open(cfg, m);
+  const pressed = (name) => page.getByRole('button', { name }).getAttribute('aria-pressed');
+  try {
+    await goOn(page, 'How should I nudge you?');
+    await page.getByRole('button', { name: 'Telegram' }).click();
+    expect(cfg, (await page.locator('[aria-label="Nudges a day"] b').textContent()) === '5', 'the saved 5 nudges a day do not show');
+    await page.getByRole('button', { name: 'Only in Today' }).click();
+    await primary(page).click();
+    await page.locator('[data-life-onboarding] h1', { hasText: 'Having a look' }).waitFor({ timeout: 4000 });
+    expect(cfg, m.settings.quiet_max === 0, `Only in Today saved quiet_max ${m.settings.quiet_max}, not 0`);
+    m.step = 'nudge';
+    await page.reload();
+    await goOn(page, 'How should I nudge you?');
+    expect(cfg, (await until(() => pressed('Only in Today'), (v) => v === 'true')) === 'true', 'Only in Today is not picked after opening the step again');
+    await page.getByRole('button', { name: 'Telegram' }).click();
+    expect(cfg, (await page.locator('[aria-label="Nudges a day"] b').textContent()) === '5', 'turning pings on again lost the 5 nudges a day');
+    await primary(page).click();
+    await page.locator('[data-life-onboarding] h1', { hasText: 'Having a look' }).waitFor({ timeout: 4000 });
+    m.step = 'nudge';
+    await page.reload();
+    await goOn(page, 'How should I nudge you?');
+    expect(cfg, m.settings.quiet_max === 5 && (await until(() => pressed('Telegram'), (v) => v === 'true')) === 'true', 'Telegram is not kept after opening the step again');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** Mira 7: the bots box shows only what the server confirmed. */
+async function botsBox(cfg) {
+  const m = model({ step: 'apps', ...LEFT, reason: null, connected: { gmail: 'src_gmail', google_calendar: 'src_cal' }, bots: { src_cal: true }, botsMode: 'fail', botsDelay: 500 });
+  const { ctx, page } = await open(cfg, m);
+  try {
+    await goOn(page, 'Where does your life live?');
+    const box = (tile) => page.locator(`[data-ob-tile="${tile}"] input[type=checkbox]`);
+    const line = (tile) => page.locator(`[data-ob-tile="${tile}"] [data-ob-bots]`);
+    expect(cfg, await until(() => box('google_calendar').isChecked(), (v) => v), 'a grant the server has does not show as on');
+    expect(cfg, !(await box('gmail').isChecked()), 'Gmail shows on without a grant');
+    // Fails: off the whole way, then Mira's sentence.
+    const tick = async (tile) => {
+      await page.locator(`[data-ob-tile="${tile}"]`).getByText('My bots may use it too').click();
+    };
+    await tick('gmail');
+    await page.waitForTimeout(150);
+    expect(cfg, !(await box('gmail').isChecked()), 'the box is on before the server answered');
+    expect(cfg, await line('gmail').getByText('That didn’t save. Your bots can’t use it yet.', { exact: true }).waitFor({ timeout: 4000 }).then(() => true, () => false), 'a failed change does not say Mira’s line');
+    expect(cfg, !(await box('gmail').isChecked()), 'the box is not back to off after a failure');
+    await line('gmail').scrollIntoViewIfNeeded();
+    await look(cfg, page, '04g-apps-bots-failed');
+    // Turning off fails: it stays on, because the bots still have it.
+    await tick('google_calendar');
+    expect(cfg, await line('google_calendar').getByText('That didn’t save. Your bots can still use it.').waitFor({ timeout: 4000 }).then(() => true, () => false), 'a failed turn-off does not say the bots still have it');
+    expect(cfg, await box('google_calendar').isChecked(), 'a failed turn-off shows as off');
+    // A second sign-in: off while it waits; Cancel stops it; then on once the server says so.
+    m.botsMode = 'signin';
+    let popup = page.waitForEvent('popup', { timeout: 4000 }).catch(() => null);
+    await tick('gmail');
+    const tab = await popup;
+    expect(cfg, !!tab && tab.url().includes('for=bots'), `the bots' sign-in opened ${tab?.url()}`);
+    await shut(tab);
+    expect(cfg, await line('gmail').getByText('Finish signing in to Gmail for your bots. It’s off until then.').waitFor({ timeout: 4000 }).then(() => true, () => false), 'waiting for the bots’ sign-in is not said');
+    expect(cfg, !(await box('gmail').isChecked()), 'the box is on while the sign-in waits');
+    await line('gmail').scrollIntoViewIfNeeded();
+    await look(cfg, page, '04h-apps-bots-waiting');
+    await line('gmail').getByRole('button', { name: 'Cancel' }).click();
+    expect(cfg, (await until(() => line('gmail').getAttribute('data-ob-bots'), (v) => v === 'off')) === 'off', 'Cancel does not stop waiting');
+    expect(cfg, await box('gmail').evaluate((e) => e === document.activeElement), 'after Cancel focus is not on the box');
+    popup = page.waitForEvent('popup', { timeout: 4000 }).catch(() => null);
+    await tick('gmail');
+    await shut(await popup);
+    m.botsSignedIn = true;
+    expect(cfg, await until(() => box('gmail').isChecked(), (v) => v, 9000), 'the box does not turn on after the sign-in is finished');
+    await look(cfg, page, '04i-apps-bots-on');
+    // The list can't be read: it says so instead of showing off.
+    m.sourcesDown = true;
+    await page.reload();
+    await goOn(page, 'Where does your life live?');
+    const gmail = page.locator('[data-ob-tile="gmail"]');
+    expect(cfg, await gmail.getByText('I couldn’t check if your bots use it.').waitFor({ timeout: 4000 }).then(() => true, () => false), 'an unread grant is not said');
+    m.sourcesDown = false;
+    await gmail.getByRole('button', { name: 'Try again' }).click();
+    expect(cfg, await until(async () => (await box('gmail').count()) === 1 && box('gmail').isChecked(), (v) => v), 'Try again does not bring the saved grant');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** Mira 8: the people and apps steps opened again on their own, without moving the flow. */
+async function again(cfg) {
+  const m = model({ step: 'done', done_at: '2026-12-14T13:40:00Z', reason: null });
+  const { ctx, page } = await open(cfg, m);
+  try {
+    for (const [step, title] of [['people', 'Who matters most?'], ['apps', 'Where does your life live?']]) {
+      await page.goto(`${origin}/?theme=${cfg.theme}&again=${step}`);
+      await stepIs(cfg, page, title, `09-again-${step}`);
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
+      expect(cfg, (await page.title()) === 'closed', `Done does not close ${step}`);
+    }
+    expect(cfg, !m.calls.some((c) => c.p === '/api/life/onboarding' && c.method !== 'GET'), 'opening a step again moved the flow');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** Mira 12: every step and the key sheet at 200% text, top and bottom. `look` fails on anything cut off. */
+async function bigText(cfg) {
+  const m = model({ step: 'hello' });
+  const { ctx, page } = await open(cfg, m);
+  const both = async (name) => {
+    await look(cfg, page, name);
+    const moved = await page.evaluate(() => {
+      const p = [...document.querySelectorAll('[data-life-sheet] .overflow-y-auto, [data-life-onboarding] main')].pop();
+      const box = document.querySelector('[data-life-sheet] .overflow-y-auto') ?? p;
+      if (!box || box.scrollHeight <= box.clientHeight + 1) return false;
+      box.scrollTop = box.scrollHeight;
+      return true;
+    });
+    if (moved) await look(cfg, page, `${name}-end`);
+  };
+  try {
+    const start = page.locator('[data-ob-start]');
+    await start.waitFor({ timeout: 8000 });
+    await look(cfg, page, '00-today-start');
+    await start.getByRole('button', { name: 'Start' }).click();
+    await page.locator('[data-life-onboarding] h1', { hasText: 'Hi, I’m kwant' }).waitFor({ timeout: 4000 });
+    await both('01-hello');
+    Object.assign(m, LEFT);
+    for (const [step, title, name] of [['you', 'Nice to meet you', '02-you'], ['people', 'Who matters most?', '03-people'], ['apps', 'Where does your life live?', '04-apps'], ['nudge', 'How should I nudge you?', '05-nudges']]) {
+      m.step = step;
+      if (step === 'apps') m.connected = { google_calendar: 'src_cal' };
+      await page.reload();
+      await goOn(page, title);
+      await both(name);
+      if (step === 'apps') {
+        await page.getByRole('button', { name: /Connect: Gmail/ }).click();
+        await page.locator('[data-life-sheet="life-key"]').waitFor({ timeout: 3000 });
+        await both('04c-apps-key-sheet');
+        await page.keyboard.press('Escape');
+      }
+      if (step === 'nudge') {
+        await page.getByRole('button', { name: 'Telegram' }).click();
+        await both('05b-nudges-telegram');
+      }
+    }
+  } finally {
+    await ctx.close();
+  }
+}
+
 const configs = [
   { name: 'phone-dark', width: 390, theme: 'dark' },
   { name: 'phone-light', width: 390, theme: 'light' },
   { name: 'desktop-dark', width: 1280, theme: 'dark' },
   { name: 'desktop-light', width: 1280, theme: 'light' },
   { name: 'phone-dark-reduced', width: 390, theme: 'dark', reduced: true },
+  { name: 'phone-light-big', width: 390, theme: 'light', big: true },
+  { name: 'phone-dark-big', width: 390, theme: 'dark', big: true },
 ];
 const only = process.env.ONLY;
-for (const cfg of configs) {
-  if (only && !cfg.name.includes(only)) continue;
-  try {
-    await walk(cfg);
-  } catch (e) {
-    fail(cfg, `walk threw: ${e.message.split('\n')[0]}`);
+const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, pingsOff, botsBox, again });
+const jobs = configs.filter((c) => !only || c.name.includes(only)).flatMap((cfg) => Object.entries(parts(cfg)).filter(([name]) => !process.env.PART || name === process.env.PART).map(([name, run]) => ({ cfg, name, run })));
+const next = async () => {
+  for (let j = jobs.shift(); j; j = jobs.shift()) {
+    try {
+      await j.run(j.cfg);
+    } catch (e) {
+      fail(j.cfg, `${j.name} threw: ${e.message.split('\n')[0]}`);
+    }
   }
-  try {
-    await resume(cfg);
-  } catch (e) {
-    fail(cfg, `resume threw: ${e.message.split('\n')[0]}`);
-  }
-  try {
-    await hours(cfg);
-  } catch (e) {
-    fail(cfg, `hours threw: ${e.message.split('\n')[0]}`);
-  }
-}
+};
+await Promise.all(Array.from({ length: Math.max(1, Number(process.env.AT_ONCE) || 1) }, next));
 await browser.close();
 server.close();
 fs.rmSync(root, { recursive: true, force: true });
