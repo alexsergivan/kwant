@@ -164,6 +164,70 @@ fn leases() -> &'static Mutex<HashSet<String>> {
     L.get_or_init(Default::default)
 }
 
+/// Tests only: holds a prepare pass at a named point, so a test can say yes exactly there. Never
+/// in a release build: the feature is on only for the test builds.
+#[cfg(feature = "test-seams")]
+pub mod hold {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tokio::sync::Semaphore;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum At {
+        /// The pass has the Moment's lease and hasn't looked at the card yet.
+        Taken,
+        /// The card is ready again, and the pass still has the lease.
+        Settled,
+    }
+
+    struct Gate {
+        reached: Semaphore,
+        go: Semaphore,
+    }
+
+    /// One hold, for the next pass that gets there. Dropping it lets the pass go on.
+    pub struct Held(Arc<Gate>);
+
+    type Gates = Mutex<HashMap<(String, At), Arc<Gate>>>;
+
+    fn gates() -> &'static Gates {
+        static G: OnceLock<Gates> = OnceLock::new();
+        G.get_or_init(Default::default)
+    }
+
+    /// Holds the next pass over Moment `id` at `at`.
+    pub fn next(id: &str, at: At) -> Held {
+        let gate = Arc::new(Gate { reached: Semaphore::new(0), go: Semaphore::new(0) });
+        gates().lock().unwrap_or_else(|p| p.into_inner()).insert((id.to_string(), at), gate.clone());
+        Held(gate)
+    }
+
+    impl Held {
+        /// Returns once a pass is held here.
+        pub async fn reached(&self) {
+            if let Ok(permit) = self.0.reached.acquire().await {
+                permit.forget();
+            }
+        }
+
+        pub fn go(self) {}
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.go.add_permits(1);
+        }
+    }
+
+    pub(super) async fn here(id: &str, at: At) {
+        let gate = gates().lock().unwrap_or_else(|p| p.into_inner()).remove(&(id.to_string(), at));
+        if let Some(gate) = gate {
+            gate.reached.add_permits(1);
+            let _go = gate.go.acquire().await;
+        }
+    }
+}
+
 fn model_gate() -> &'static tokio::sync::Semaphore {
     static G: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     G.get_or_init(|| tokio::sync::Semaphore::new(MODEL_CALLS))
@@ -922,6 +986,8 @@ pub async fn next_retry(db: &Database, space: &SpaceId, id: &str) -> Result<Opti
 /// [`prepare`], started by the person (Tell, Change): model calls are `Started::Person`.
 pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>, started: Started) -> Result<Prepared, RunError> {
     let Some(_lease) = Lease::take(space, id) else { return Ok(Prepared::Busy) };
+    #[cfg(feature = "test-seams")]
+    hold::here(id, hold::At::Taken).await;
     let Some(m) = db.life_moment(space, id).await? else { return Ok(Prepared::Missing) };
     let Some(p) = playbook_for(&m) else { return Ok(Prepared::NoPlaybook) };
     let Some(mut state) = m.state() else { return Ok(Prepared::Missing) };
@@ -956,7 +1022,11 @@ pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &s
             continue;
         }
         return Ok(match db.life_apply(space, id, Event::StepsSettled).await? {
-            Ok(_) => Prepared::Ready { ready, failed },
+            Ok(_) => {
+                #[cfg(feature = "test-seams")]
+                hold::here(id, hold::At::Settled).await;
+                Prepared::Ready { ready, failed }
+            }
             Err(_) => Prepared::NotPreparing(db.life_moment(space, id).await?.and_then(|m| m.state()).unwrap_or(State::Gone)),
         });
     }

@@ -14,17 +14,19 @@
 //!   (R2). openrouteservice never gets a house number.
 //! - **Every answer is cached** in `life_geo_cache` (db/life_geo.rs) and every provider has its
 //!   limit, held per server by [`Gates`] (one per process, [`Gates::server`]).
+//! - **A failed lookup rests** for [`backoff`] before it is sent again; until then the same error
+//!   comes back without a request. "Too many requests", 403 and 503 rest the whole provider.
 //!
 //! The caller checks the space's `life_spaces.geo_on` switch before asking anything here (the
-//! runner, S7, and Today, S9). Errors are typed: the runner marks the step failed with "I couldn't
-//! …" and retries after [`backoff`].
+//! cards' lookups do it in [`crate::life::data`]). Errors are typed: the runner marks the step
+//! failed with "I couldn't …".
 
 use crate::db::{life_geo::GeoCacheRow, Database};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc, Weekday};
 use reqwest::{header, StatusCode};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, OnceLock},
     time::Duration as StdDuration,
 };
@@ -62,6 +64,8 @@ const GEOCODE_TTL_DAYS: i64 = 30;
 const NEARBY_TTL_DAYS: i64 = 7;
 const ROUTE_TTL_MIN: i64 = 30;
 const WEATHER_MIN_TTL_MIN: i64 = 60;
+/// An answer that can't be read is kept only this long, so it is asked again soon but not at once.
+const UNREADABLE_TTL_MIN: i64 = 10;
 
 const MET_PER_DAY: u32 = 200;
 const OVERPASS_PER_DAY: u32 = 50;
@@ -311,6 +315,57 @@ impl DayCap {
     }
 }
 
+/// A failed lookup, and when it may be sent again.
+struct Miss {
+    attempts: u32,
+    until: DateTime<Utc>,
+    error: GeoError,
+}
+
+/// The lookups that are resting after a failure, by cache key, and the providers that said "too
+/// many requests", by name. In memory only: a restart asks again.
+#[derive(Default)]
+struct Misses(Mutex<HashMap<String, Miss>>);
+
+impl Misses {
+    /// More than this many at once and the list starts over.
+    const MAX: usize = 1000;
+
+    /// The error to answer with instead of asking, while the provider or this lookup rests.
+    fn check(&self, provider: &str, key: &str, now: DateTime<Utc>) -> Result<(), GeoError> {
+        let misses = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for k in [provider, key] {
+            if let Some(m) = misses.get(k).filter(|m| m.until > now) {
+                return Err(m.error.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn note(&self, provider: &str, key: &str, error: Option<&GeoError>, now: DateTime<Utc>) {
+        let mut misses = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(error) = error else {
+            misses.remove(provider);
+            misses.remove(key);
+            return;
+        };
+        misses.retain(|_, m| m.until + Duration::days(1) > now);
+        if misses.len() >= Self::MAX {
+            misses.clear();
+        }
+        // 403 and 503 turn this server away, not this one lookup
+        let turned_away = match error {
+            GeoError::Limited { .. } => true,
+            GeoError::Unavailable { why, .. } => why == "HTTP 403" || why == "HTTP 503",
+            GeoError::NotAllowed(_) => false,
+        };
+        let who = if turned_away { provider } else { key };
+        let attempts = misses.get(who).map_or(0, |m| m.attempts);
+        let until = now + Duration::from_std(backoff(attempts)).unwrap_or_else(|_| Duration::hours(1));
+        misses.insert(who.to_string(), Miss { attempts: attempts + 1, until, error: error.clone() });
+    }
+}
+
 /// Our limits per provider (spec §7): Nominatim and OSRM 1 a second, Overpass 1 every 10 s and 50
 /// a day, MET 200 a day. One set per server: [`Gates::server`].
 pub struct Gates {
@@ -319,6 +374,7 @@ pub struct Gates {
     overpass: Spacing,
     overpass_day: DayCap,
     met_day: DayCap,
+    misses: Misses,
 }
 
 impl Default for Gates {
@@ -329,6 +385,7 @@ impl Default for Gates {
             overpass: Spacing::new(StdDuration::from_secs(10)),
             overpass_day: DayCap::new(OVERPASS_PER_DAY),
             met_day: DayCap::new(MET_PER_DAY),
+            misses: Misses::default(),
         }
     }
 }
@@ -418,11 +475,47 @@ pub fn credits(used: &[Source]) -> Vec<&'static str> {
     out
 }
 
-/// A geocoded address.
+/// When an answer was fetched, and until when it may be shown without asking again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fetched {
+    pub at: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+}
+
+impl Fetched {
+    fn of(row: &GeoCacheRow) -> Self {
+        Self { at: row.fetched_at, until: row.expires_at }
+    }
+
+    /// Worked out here, not looked up: as good as a route.
+    fn here() -> Self {
+        let at = crate::clock::now();
+        Self { at, until: at + Duration::minutes(ROUTE_TTL_MIN) }
+    }
+}
+
+/// The map's best match for an address. It may be somewhere else entirely:
+/// [`super::places::judge`] says whether it is the place that was asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub point: Point,
     pub source: Source,
+    pub found: Found,
+}
+
+/// What the map says it matched. Blank fields when the answer doesn't tell.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    /// "Name, 5, Street, Quarter, Town, 12345, Country".
+    pub label: String,
+    /// `label` starts with the name of a building, a shop, a park …, before its street.
+    pub named: bool,
+    /// A whole town, quarter, region or postcode area, not one spot in it.
+    pub area: bool,
+    pub airport: bool,
+    pub station: bool,
+    /// How well-known it is, 0 to 1.
+    pub weight: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +532,7 @@ pub struct ForecastPoint {
 pub struct Forecast {
     pub points: Vec<ForecastPoint>,
     pub source: Source,
+    pub fetched: Fetched,
 }
 
 /// What to look for around a point (`data.nearby`, spec §13.3).
@@ -483,19 +577,28 @@ impl NearbyPlace {
         ((self.distance_m / 80.0).ceil() as u32).max(1)
     }
 
-    /// The card line, built only from the element's tags and a fixed list of words: never a car
-    /// park, a price or an opening time the map doesn't hold.
-    pub fn line(&self) -> String {
-        let tag = |k: &str| self.tags.get(k).map(String::as_str);
-        let label = self.name.clone().unwrap_or_else(|| {
-            match tag("amenity") {
+    /// Its name on the map, or what it is when it has none.
+    pub fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            match self.tags.get("amenity").map(String::as_str) {
                 Some("post_office") => "Post office",
                 Some("parcel_locker") => "Parcel locker",
                 _ => "Car park",
             }
             .to_string()
-        });
-        let mut parts = vec![label, format!("about {} min walk", self.walk_min())];
+        })
+    }
+
+    /// The map doesn't say it is closed to the public.
+    fn open_to_all(&self) -> bool {
+        !matches!(self.tags.get("access").map(String::as_str), Some("private" | "no" | "permit" | "residents"))
+    }
+
+    /// The card line, built only from the element's tags and a fixed list of words: never a car
+    /// park, a price or an opening time the map doesn't hold.
+    pub fn line(&self) -> String {
+        let tag = |k: &str| self.tags.get(k).map(String::as_str);
+        let mut parts = vec![self.label(), format!("about {} min walk", self.walk_min())];
         if tag("amenity") == Some("parking") {
             if matches!(tag("parking"), Some("multi-storey" | "underground")) {
                 parts.push("covered".into());
@@ -564,6 +667,8 @@ pub struct NearbyResult {
     pub places: Vec<NearbyPlace>,
     pub find: Links,
     pub source: Option<Source>,
+    /// `None` when nothing was looked up.
+    pub fetched: Option<Fetched>,
 }
 
 impl NearbyResult {
@@ -597,6 +702,7 @@ pub struct Drive {
     pub estimate: bool,
     pub source: Option<Source>,
     pub line: String,
+    pub fetched: Fetched,
 }
 
 /// Great-circle distance in km.
@@ -648,17 +754,23 @@ pub fn estimate_minutes(km: f64, local: NaiveDateTime) -> u32 {
 }
 
 /// Drops the house number from the street part of an address ("Kastanienallee 9, 10435 Berlin"
-/// → "Kastanienallee, 10435 Berlin"): openrouteservice and the home address get street level only.
+/// → "Kastanienallee, 10435 Berlin"), and one that ends a later part ("Berlin, Kastanienallee 9"):
+/// openrouteservice and the home address get street level only.
 pub fn street_level(address: &str) -> String {
     let mut parts: Vec<String> = address.split(',').map(|s| s.trim().to_string()).collect();
     if let Some(first) = parts.first_mut() {
         *first = first.split_whitespace().filter(|w| !is_house_number(w)).collect::<Vec<_>>().join(" ");
     }
+    for part in parts.iter_mut().skip(1) {
+        if let Some((street, _)) = part.rsplit_once(' ').filter(|(_, last)| is_house_number(last)) {
+            *part = street.trim_end().to_string();
+        }
+    }
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// "9", "12a", "12-14", "3/1": up to 4 digits, an optional letter, an optional range.
-fn is_house_number(word: &str) -> bool {
+pub(super) fn is_house_number(word: &str) -> bool {
     let w = word.trim_matches(|c: char| c == '.' || c == ';');
     let one = |s: &str| {
         let digits = s.chars().take_while(char::is_ascii_digit).count();
@@ -715,12 +827,12 @@ impl Geo {
                 None => {
                     let url = format!("{}/pelias/v1/search", self.providers.ors);
                     let req = self.client.get(url).query(&[("text", text.as_str()), ("size", "1")]).header(header::AUTHORIZATION, key);
-                    let (_, _, body) = self.send("openrouteservice", req).await?;
-                    self.store(&cache_key, "ors", &body, Duration::days(GEOCODE_TTL_DAYS), None).await;
-                    body
+                    let (_, _, body) = self.send("openrouteservice", &cache_key, req).await?;
+                    let ttl = keep_for(is_list(&body, "/features"), GEOCODE_TTL_DAYS);
+                    self.store(&cache_key, "ors", body, ttl).await.body
                 }
             };
-            return Ok(parse_ors_geocode(&body).map(|point| Place { point, source: Source::Ors }));
+            return Ok(parse_ors_geocode(&body).map(|(point, found)| Place { point, source: Source::Ors, found }));
         }
         let (url, token) = match (&self.cfg.proxy_url, &self.providers.nominatim) {
             (Some(proxy), _) => (format!("{}/search", proxy.trim_end_matches('/')), self.cfg.proxy_token.clone()),
@@ -736,17 +848,18 @@ impl Geo {
         let body = match self.fresh(&cache_key).await {
             Some(row) => row.body,
             None => {
+                self.may_ask("nominatim", &cache_key)?;
                 self.gates.nominatim.wait("nominatim").await?;
                 let mut req = self.client.get(url).query(&[("format", "jsonv2"), ("limit", "1"), ("q", q.as_str())]);
                 if let Some(t) = token {
                     req = req.bearer_auth(t);
                 }
-                let (_, _, body) = self.send("nominatim", req).await?;
-                self.store(&cache_key, "nominatim", &body, Duration::days(GEOCODE_TTL_DAYS), None).await;
-                body
+                let (_, _, body) = self.send("nominatim", &cache_key, req).await?;
+                let ttl = keep_for(is_list(&body, ""), GEOCODE_TTL_DAYS);
+                self.store(&cache_key, "nominatim", body, ttl).await.body
             }
         };
-        Ok(parse_nominatim(&body).map(|point| Place { point, source: Source::Nominatim }))
+        Ok(parse_nominatim(&body).map(|(point, found)| Place { point, source: Source::Nominatim, found }))
     }
 
     /// MET Norway's forecast at `at` (3 decimals), revalidated with `If-Modified-Since` once it
@@ -757,22 +870,24 @@ impl Geo {
         let cached = self.db.life_geo_cache_get(&key).await.ok().flatten();
         let now = crate::clock::now();
         if let Some(row) = cached.as_ref().filter(|r| r.fresh_at(now)) {
-            return Ok(forecast(&row.body));
+            return Ok(forecast(row));
         }
+        self.may_ask("MET Norway", &key)?;
         self.gates.met_day.take("MET Norway")?;
         let url = format!("{}/weatherapi/locationforecast/2.0/compact", self.providers.met);
         let mut req = self.client.get(url).query(&[("lat", lat.as_str()), ("lon", lon.as_str())]);
         if let Some(lm) = cached.as_ref().and_then(|r| r.last_modified.clone()) {
             req = req.header(header::IF_MODIFIED_SINCE, lm);
         }
-        let (status, headers, body) = self.send("MET Norway", req).await?;
+        let (status, headers, body) = self.send("MET Norway", &key, req).await?;
         let expires = met_expiry(&headers, now);
         if status == StatusCode::NOT_MODIFIED {
-            if let Some(row) = cached {
+            if let Some(mut row) = cached {
+                row.expires_at = expires;
                 if let Err(e) = self.db.life_geo_cache_touch(&key, expires).await {
                     tracing::warn!("life geo cache: {e}");
                 }
-                return Ok(forecast(&row.body));
+                return Ok(forecast(&row));
             }
             return Err(GeoError::Unavailable { provider: "MET Norway", why: "304 with nothing cached".into() });
         }
@@ -781,7 +896,7 @@ impl Geo {
         if let Err(e) = self.db.life_geo_cache_put(&key, &row).await {
             tracing::warn!("life geo cache: {e}");
         }
-        Ok(forecast(&row.body))
+        Ok(forecast(&row))
     }
 
     /// Car parks or parcel drop-offs around `center`. Around home the search is sent at 2 decimals,
@@ -792,7 +907,7 @@ impl Geo {
         let sent_radius = if spot == Spot::Home { radius + home_widen_m(center.lat) } else { radius };
         let (lat, lon) = latlon(center, d);
         let find = find_links(what, center);
-        let (source, raw) = if let Some(key) = self.cfg.key() {
+        let (source, raw, fetched) = if let Some(key) = self.cfg.key() {
             let buffer = sent_radius.min(ORS_MAX_BUFFER_M);
             let ids = match what {
                 Nearby::Parking => ORS_PARKING,
@@ -800,8 +915,8 @@ impl Geo {
             };
             let ids = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
             let cache_key = format!("ors-pois:{}:{buffer}:{lat},{lon}", what.slug());
-            let body = match self.fresh(&cache_key).await {
-                Some(row) => row.body,
+            let row = match self.fresh(&cache_key).await {
+                Some(row) => row,
                 None => {
                     let json = format!(
                         r#"{{"request":"pois","geometry":{{"geojson":{{"type":"Point","coordinates":[{lon},{lat}]}},"buffer":{buffer}}},"filters":{{"category_ids":[{ids}]}},"limit":{NEARBY_FETCH_CAP}}}"#
@@ -812,12 +927,12 @@ impl Geo {
                         .header(header::AUTHORIZATION, key)
                         .header(header::CONTENT_TYPE, "application/json")
                         .body(json);
-                    let (_, _, body) = self.send("openrouteservice", req).await?;
-                    self.store(&cache_key, "ors", &body, Duration::days(NEARBY_TTL_DAYS), None).await;
-                    body
+                    let (_, _, body) = self.send("openrouteservice", &cache_key, req).await?;
+                    let ttl = keep_for(is_list(&body, "/features"), NEARBY_TTL_DAYS);
+                    self.store(&cache_key, "ors", body, ttl).await
                 }
             };
-            (Source::Ors, parse_ors_pois(&body))
+            (Source::Ors, parse_ors_pois(&row.body), Fetched::of(&row))
         } else if let Some(base) = &self.providers.overpass {
             let around = format!("around:{sent_radius},{lat},{lon}");
             let query = match what {
@@ -827,20 +942,21 @@ impl Geo {
                 ),
             };
             let cache_key = format!("overpass:{}:{sent_radius}:{lat},{lon}", what.slug());
-            let body = match self.fresh(&cache_key).await {
-                Some(row) => row.body,
+            let row = match self.fresh(&cache_key).await {
+                Some(row) => row,
                 None => {
+                    self.may_ask("Overpass", &cache_key)?;
                     self.gates.overpass_day.take("Overpass")?;
                     self.gates.overpass.wait("Overpass").await?;
                     let req = self.client.get(format!("{base}/api/interpreter")).query(&[("data", query.as_str())]);
-                    let (_, _, body) = self.send("Overpass", req).await?;
-                    self.store(&cache_key, "overpass", &body, Duration::days(NEARBY_TTL_DAYS), None).await;
-                    body
+                    let (_, _, body) = self.send("Overpass", &cache_key, req).await?;
+                    let ttl = keep_for(is_list(&body, "/elements"), NEARBY_TTL_DAYS);
+                    self.store(&cache_key, "overpass", body, ttl).await
                 }
             };
-            (Source::Overpass, parse_overpass(&body))
+            (Source::Overpass, parse_overpass(&row.body), Fetched::of(&row))
         } else {
-            return Ok(NearbyResult { what, looked_up: false, places: Vec::new(), find, source: None });
+            return Ok(NearbyResult { what, looked_up: false, places: Vec::new(), find, source: None, fetched: None });
         };
         let raw = raw.ok_or_else(|| GeoError::Unavailable {
             provider: if source == Source::Ors { "openrouteservice" } else { "Overpass" },
@@ -852,11 +968,11 @@ impl Geo {
                 p.distance_m = haversine_km(center, p.point) * 1000.0;
                 p
             })
-            .filter(|p| p.distance_m <= f64::from(radius))
+            .filter(|p| p.distance_m <= f64::from(radius) && p.open_to_all())
             .collect();
         places.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
         places.truncate(NEARBY_SHOWN);
-        Ok(NearbyResult { what, looked_up: true, places, find, source: Some(source) })
+        Ok(NearbyResult { what, looked_up: true, places, find, source: Some(source), fetched: Some(fetched) })
     }
 
     /// Drive minutes, with the time-of-day factor. The person's usual time wins; then their own
@@ -864,7 +980,7 @@ impl Geo {
     /// straight-line estimate, which sends nothing.
     pub async fn drive(&self, ask: DriveAsk) -> Result<Drive, GeoError> {
         if let Some(n) = ask.usual_min.filter(|n| (1..=600).contains(n)) {
-            return Ok(Drive { minutes: n, estimate: false, source: Some(Source::Person), line: format!("About {n} min (your usual time)") });
+            return Ok(Drive { minutes: n, estimate: false, source: Some(Source::Person), line: format!("About {n} min (your usual time)"), fetched: Fetched::here() });
         }
         let factor = time_factor(ask.leave_local);
         let (start, start_d, leg_min) = if ask.from_home {
@@ -877,8 +993,8 @@ impl Geo {
         let (tlat, tlon) = latlon(ask.to, 3);
         let routed = if let Some(key) = self.cfg.key() {
             let cache_key = format!("ors-route:{slon},{slat};{tlon},{tlat}");
-            let body = match self.fresh(&cache_key).await {
-                Some(row) => row.body,
+            let row = match self.fresh(&cache_key).await {
+                Some(row) => row,
                 None => {
                     let json = format!(r#"{{"coordinates":[[{slon},{slat}],[{tlon},{tlat}]]}}"#);
                     let req = self
@@ -887,46 +1003,45 @@ impl Geo {
                         .header(header::AUTHORIZATION, key)
                         .header(header::CONTENT_TYPE, "application/json")
                         .body(json);
-                    let (_, _, body) = self.send("openrouteservice", req).await?;
-                    self.store(&cache_key, "ors", &body, Duration::minutes(ROUTE_TTL_MIN), None).await;
-                    body
+                    let (_, _, body) = self.send("openrouteservice", &cache_key, req).await?;
+                    self.store(&cache_key, "ors", body, Duration::minutes(ROUTE_TTL_MIN)).await
                 }
             };
-            let secs = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["routes"][0]["summary"]["duration"].as_f64());
-            Some((secs, Source::Ors))
+            let secs = serde_json::from_str::<Value>(&row.body).ok().and_then(|v| v["routes"][0]["summary"]["duration"].as_f64());
+            Some((secs, Source::Ors, Fetched::of(&row)))
         } else if let Some(base) = &self.providers.osrm {
             let coords = format!("{slon},{slat};{tlon},{tlat}");
             let cache_key = format!("osrm:{coords}");
-            let body = match self.fresh(&cache_key).await {
-                Some(row) => row.body,
+            let row = match self.fresh(&cache_key).await {
+                Some(row) => row,
                 None => {
+                    self.may_ask("OSRM", &cache_key)?;
                     self.gates.osrm.wait("OSRM").await?;
                     let req = self.client.get(format!("{base}/route/v1/driving/{coords}")).query(&[("overview", "false")]);
-                    let (_, _, body) = self.send("OSRM", req).await?;
-                    self.store(&cache_key, "osrm", &body, Duration::minutes(ROUTE_TTL_MIN), None).await;
-                    body
+                    let (_, _, body) = self.send("OSRM", &cache_key, req).await?;
+                    self.store(&cache_key, "osrm", body, Duration::minutes(ROUTE_TTL_MIN)).await
                 }
             };
-            let secs = serde_json::from_str::<Value>(&body)
+            let secs = serde_json::from_str::<Value>(&row.body)
                 .ok()
                 .filter(|v| v["code"] == "Ok")
                 .and_then(|v| v["routes"][0]["duration"].as_f64());
-            Some((secs, Source::Osrm))
+            Some((secs, Source::Osrm, Fetched::of(&row)))
         } else {
             None
         };
         match routed {
-            Some((Some(secs), source)) if secs.is_finite() && secs >= 0.0 => {
+            Some((Some(secs), source, fetched)) if secs.is_finite() && secs >= 0.0 => {
                 let n = (((secs / 60.0 + leg_min) * factor - 1e-9).ceil().max(1.0)) as u32;
-                Ok(Drive { minutes: n, estimate: false, source: Some(source), line: format!("About {n} min by car") })
+                Ok(Drive { minutes: n, estimate: false, source: Some(source), line: format!("About {n} min by car"), fetched })
             }
-            Some((_, source)) => Err(GeoError::Unavailable {
+            Some((_, source, _)) => Err(GeoError::Unavailable {
                 provider: if source == Source::Ors { "openrouteservice" } else { "OSRM" },
                 why: "no route in the answer".into(),
             }),
             None => {
                 let n = estimate_minutes(haversine_km(ask.from, ask.to), ask.leave_local);
-                Ok(Drive { minutes: n, estimate: true, source: Some(Source::Estimate), line: format!("About {n} min (estimate, not a route)") })
+                Ok(Drive { minutes: n, estimate: true, source: Some(Source::Estimate), line: format!("About {n} min (estimate, not a route)"), fetched: Fetched::here() })
             }
         }
     }
@@ -936,16 +1051,30 @@ impl Geo {
         row.fresh_at(crate::clock::now()).then_some(row)
     }
 
-    async fn store(&self, key: &str, provider: &str, body: &str, ttl: Duration, last_modified: Option<String>) {
+    async fn store(&self, key: &str, provider: &str, body: String, ttl: Duration) -> GeoCacheRow {
         let now = crate::clock::now();
-        let row = GeoCacheRow { provider: provider.into(), body: body.into(), fetched_at: now, expires_at: now + ttl, last_modified, etag: None };
+        let row = GeoCacheRow { provider: provider.into(), body, fetched_at: now, expires_at: now + ttl, last_modified: None, etag: None };
         if let Err(e) = self.db.life_geo_cache_put(key, &row).await {
             tracing::warn!("life geo cache: {e}");
         }
+        row
+    }
+
+    /// Before a lookup takes a slot: the last error again while it, or its provider, rests.
+    fn may_ask(&self, provider: &str, key: &str) -> Result<(), GeoError> {
+        self.gates.misses.check(provider, key, crate::clock::now())
+    }
+
+    /// [`Self::send_once`] unless this lookup is resting, remembering how it went.
+    async fn send(&self, provider: &'static str, key: &str, req: reqwest::RequestBuilder) -> Result<(StatusCode, header::HeaderMap, String), GeoError> {
+        self.may_ask(provider, key)?;
+        let out = self.send_once(provider, req).await;
+        self.gates.misses.note(provider, key, out.as_ref().err(), crate::clock::now());
+        out
     }
 
     /// Sends `req`; a 2xx or a 304 comes back with its headers and at most [`MAX_BODY`] of body.
-    async fn send(&self, provider: &'static str, req: reqwest::RequestBuilder) -> Result<(StatusCode, header::HeaderMap, String), GeoError> {
+    async fn send_once(&self, provider: &'static str, req: reqwest::RequestBuilder) -> Result<(StatusCode, header::HeaderMap, String), GeoError> {
         let fail = |why: String| GeoError::Unavailable { provider, why };
         let mut resp = req.send().await.map_err(|e| fail(if e.is_timeout() { "timed out".into() } else { "no connection".into() }))?;
         let status = resp.status();
@@ -986,16 +1115,54 @@ fn num(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-fn parse_nominatim(body: &str) -> Option<Point> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let first = v.as_array()?.first()?;
-    point_of(num(&first["lat"]), num(&first["lon"]))
+/// Whether `body` has a list at `path`, so it is an answer (an empty one too) and not an error page.
+fn is_list(body: &str, path: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|v| v.pointer(path).is_some_and(Value::is_array))
 }
 
-fn parse_ors_geocode(body: &str) -> Option<Point> {
+fn keep_for(readable: bool, days: i64) -> Duration {
+    if readable {
+        Duration::days(days)
+    } else {
+        Duration::minutes(UNREADABLE_TTL_MIN)
+    }
+}
+
+fn parse_nominatim(body: &str) -> Option<(Point, Found)> {
     let v: Value = serde_json::from_str(body).ok()?;
-    let c = &v["features"][0]["geometry"]["coordinates"];
-    point_of(num(&c[1]), num(&c[0]))
+    let first = v.as_array()?.first()?;
+    let point = point_of(num(&first["lat"]), num(&first["lon"]))?;
+    let text = |key: &str| first[key].as_str().unwrap_or_default();
+    let (category, kind) = (text("category"), text("type"));
+    let found = Found {
+        label: text("display_name").to_string(),
+        named: !text("name").trim().is_empty() && !matches!(category, "highway" | "place" | "boundary"),
+        area: matches!(category, "place" | "boundary")
+            && matches!(
+                text("addresstype"),
+                "city" | "town" | "village" | "hamlet" | "municipality" | "borough" | "city_district" | "district" | "suburb" | "quarter"
+                    | "neighbourhood" | "county" | "state_district" | "state" | "province" | "region" | "country" | "island" | "archipelago" | "postcode"
+            ),
+        airport: category == "aeroway" && matches!(kind, "aerodrome" | "terminal"),
+        station: matches!(category, "railway" | "public_transport") && matches!(kind, "station" | "halt" | "stop"),
+        weight: num(&first["importance"]).unwrap_or(0.0),
+    };
+    Some((point, found))
+}
+
+fn parse_ors_geocode(body: &str) -> Option<(Point, Found)> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let first = &v["features"][0];
+    let c = &first["geometry"]["coordinates"];
+    let point = point_of(num(&c[1]), num(&c[0]))?;
+    let text = |key: &str| first["properties"][key].as_str().unwrap_or_default();
+    let area = matches!(
+        text("layer"),
+        "locality" | "localadmin" | "borough" | "neighbourhood" | "county" | "macrocounty" | "region" | "macroregion" | "country" | "postalcode"
+    );
+    // It has no measure of how well-known a place is. An unknown street falls back to its town.
+    let weight = if area && text("match_type") == "exact" { 0.5 } else { 0.0 };
+    Some((point, Found { label: text("label").to_string(), area, weight, ..Found::default() }))
 }
 
 fn tags_of(v: &Value) -> BTreeMap<String, String> {
@@ -1051,8 +1218,8 @@ fn parse_ors_pois(body: &str) -> Option<Vec<NearbyPlace>> {
 }
 
 /// MET's compact forecast, at most 300 points. An unreadable body is an empty forecast.
-fn forecast(body: &str) -> Forecast {
-    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+fn forecast(row: &GeoCacheRow) -> Forecast {
+    let v: Value = serde_json::from_str(&row.body).unwrap_or(Value::Null);
     let points = v["properties"]["timeseries"]
         .as_array()
         .map(|ts| {
@@ -1072,7 +1239,7 @@ fn forecast(body: &str) -> Forecast {
                 .collect()
         })
         .unwrap_or_default();
-    Forecast { points, source: Source::Met }
+    Forecast { points, source: Source::Met, fetched: Fetched::of(row) }
 }
 
 #[cfg(test)]
@@ -1085,6 +1252,8 @@ mod tests {
         assert_eq!(street_level("12a Main Street, Springfield"), "Main Street, Springfield");
         assert_eq!(street_level("Torstraße 12-14"), "Torstraße");
         assert_eq!(street_level("Berlin"), "Berlin");
+        assert_eq!(street_level("Musterstadt, Musterstrasse 5"), "Musterstadt, Musterstrasse");
+        assert_eq!(street_level("Musterstrasse 5, 12345 Musterstadt, Deutschland"), "Musterstrasse, 12345 Musterstadt, Deutschland");
     }
 
     #[test]
@@ -1099,6 +1268,46 @@ mod tests {
         assert_eq!(backoff(0).as_secs(), 60);
         assert_eq!(backoff(1).as_secs(), 600);
         assert_eq!(backoff(7).as_secs(), 3600);
+    }
+
+    #[test]
+    fn a_failed_lookup_rests_longer_each_time_and_a_good_answer_clears_it() {
+        let misses = Misses::default();
+        let t0 = DateTime::<Utc>::UNIX_EPOCH;
+        let down = GeoError::Unavailable { provider: "OSRM", why: "timed out".into() };
+        misses.note("OSRM", "osrm:a", Some(&down), t0);
+        assert_eq!(misses.check("OSRM", "osrm:a", t0 + Duration::seconds(59)), Err(down.clone()));
+        assert_eq!(misses.check("OSRM", "osrm:b", t0), Ok(()), "another lookup isn't held back");
+        let t1 = t0 + Duration::seconds(61);
+        assert_eq!(misses.check("OSRM", "osrm:a", t1), Ok(()));
+        misses.note("OSRM", "osrm:a", Some(&down), t1);
+        assert!(misses.check("OSRM", "osrm:a", t1 + Duration::minutes(9)).is_err(), "10 min the second time");
+        let t2 = t1 + Duration::minutes(11);
+        misses.note("OSRM", "osrm:a", None, t2);
+        misses.note("OSRM", "osrm:a", Some(&down), t2);
+        assert_eq!(misses.check("OSRM", "osrm:a", t2 + Duration::seconds(61)), Ok(()), "back to 1 min after a good answer");
+    }
+
+    #[test]
+    fn too_many_requests_rests_the_whole_provider() {
+        let misses = Misses::default();
+        let t0 = DateTime::<Utc>::UNIX_EPOCH;
+        let busy = GeoError::Limited { provider: "nominatim" };
+        misses.note("nominatim", "nominatim:a", Some(&busy), t0);
+        assert_eq!(misses.check("nominatim", "nominatim:b", t0), Err(busy));
+        assert_eq!(misses.check("OSRM", "osrm:a", t0), Ok(()));
+        assert_eq!(misses.check("nominatim", "nominatim:b", t0 + Duration::seconds(61)), Ok(()));
+    }
+
+    #[test]
+    fn a_service_that_turns_us_away_rests_for_every_lookup() {
+        let t0 = DateTime::<Utc>::UNIX_EPOCH;
+        for (why, all) in [("HTTP 403", true), ("HTTP 503", true), ("HTTP 500", false), ("timed out", false)] {
+            let misses = Misses::default();
+            let error = GeoError::Unavailable { provider: "OSRM", why: why.into() };
+            misses.note("OSRM", "osrm:a", Some(&error), t0);
+            assert_eq!(misses.check("OSRM", "osrm:b", t0).is_err(), all, "{why}");
+        }
     }
 
     /// Pins Nominatim's 1 s spacing on the gate itself, not on arrival times at a stub (those jitter, so the live

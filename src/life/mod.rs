@@ -10,6 +10,7 @@
 //! in [`crate::db::life`].
 
 pub mod composio;
+pub mod data;
 pub mod deps;
 pub mod event_ics;
 pub mod first_read;
@@ -19,9 +20,11 @@ pub mod ics;
 pub mod key_guard;
 pub mod moments;
 pub mod people;
+pub mod places;
 pub mod nudge;
 pub mod onboarding;
 pub mod playbook;
+pub mod prepare;
 pub mod runner;
 pub mod reader;
 pub mod send;
@@ -34,8 +37,8 @@ pub mod vcard;
 /// with the source's id as its user name. "Forget my Life data" removes them by that name.
 pub const VAULT_OWNER: &str = "kwnt-life";
 
-/// The life loop (spec §5.4): nudges and leave-by, a 60-second tick that returns at once while no
-/// space has Life on. Registered in `spawn_background` next to the documents reminders.
+/// The life loop (spec §5.4): nudges and leave-by, a 60-second tick that only removes old map
+/// answers while no space has Life on. Registered in `spawn_background` next to the documents reminders.
 pub fn spawn(state: crate::server::AppState, shutdown: tokio_util::sync::CancellationToken) {
     nudge::spawn(state, shutdown)
 }
