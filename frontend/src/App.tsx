@@ -119,6 +119,7 @@ import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
 import { showToast, type ToastTone } from './toastStore';
 import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
+import { BOT_SCREEN_UNSAVED, BOT_TOOLS_UNSAVED, saveBotScreen } from './screenControl';
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
@@ -3910,6 +3911,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const handleUpdateAgent = async (kwant: Kwant, agentData: AgentFormData): Promise<string | void> => {
     try {
       const { mcp_server_ids, ...kwantData } = agentData;
+      const { screen_enabled } = kwantData;
+      delete kwantData.screen_enabled; // it has its own route below
       const res = await fetch(`/api/kwants/${kwant.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -3932,7 +3935,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         setMessages((prev) => rename(prev));
       }
       const mcpError = await saveKwantMcpServers(updated.id, mcp_server_ids);
-      if (mcpError) return mcpError;
+      // Its own route, and tried even when the tool servers failed: the dialog stays open and says what isn't saved.
+      const screenSaved = await saveBotScreen(updated.id, screen_enabled);
+      if (mcpError) return screenSaved ? mcpError : BOT_TOOLS_UNSAVED;
+      if (!screenSaved) return BOT_SCREEN_UNSAVED;
       playSfx('click');
     } catch (err) {
       console.error('Failed updating bot:', err);
@@ -6533,6 +6539,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             setSettingsFocusRow('memory-tidy');
             openAppSettings(appSettingsPageForRow('memory-tidy'));
           }}
+          onOpenScreenSetting={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+            setSettingsFocusRow('screen-control');
+            openAppSettings(appSettingsPageForRow('screen-control'));
+          }}
           onShowOnce={
             editingKwant
               ? () => {
@@ -6656,6 +6668,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 onOpenBotBudget={raiseBudget}
                 page={page}
                 onOpenExport={() => openSpaceSettings('import')}
+                bots={kwants}
+                onOpenBots={() => openSpaceSettings('bots')}
               />
             </Suspense>
           )}

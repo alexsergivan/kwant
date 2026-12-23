@@ -61,6 +61,7 @@ const ROW_PAGES: Record<string, AppSettingsPage> = {
   'memory-tidy': 'bots',
   'spend-stop': 'usage',
   'claude-isolation': 'general',
+  'screen-control': 'general',
 };
 export function appSettingsPageForRow(row: string | null | undefined): AppSettingsPage {
   return (row && ROW_PAGES[row]) || 'general';
