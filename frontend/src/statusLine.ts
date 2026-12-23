@@ -1,6 +1,7 @@
 // <StatusLine> (new look D, tokens.json > statusLine): one plain line per bot, the coloured word first, then the detail
 // in muted ink. This file is the pure part: the five kinds, their words, and the sidebar row's mapping from the lines
 // the row already has (busyLines, the attention ranks, the done line). No new numbers, no new facts: only words move.
+import { isLimitLine, isQuietLine } from './h4Status';
 
 // BR-03: `resting` is a bot whose run waits for its browser to answer again (kwant brings it back; nothing to do).
 export type StatusKind = 'working' | 'waiting' | 'standing' | 'done' | 'stuck' | 'resting';
@@ -54,8 +55,16 @@ export function busyStatus(line: string): StatusLineValue {
  *  question, an approval, a review that needs the person) still wins, because the bot really waits on them. Phone
  *  Chats rows keep their line: their section heading says why. */
 export function listRowAttention<A extends { rank: number }>(att: A | undefined, liveLine: string | undefined): A | undefined {
-  if (!att || att.rank === 1 || !liveLine) return att;
-  return busyStatus(liveLine).kind === 'working' ? undefined : att;
+  return att && liveLineHides(liveLine, att.rank) ? undefined : att;
+}
+
+/** Whether a bot's live line hides its attention rank; the sidebar row and the chat header (App's headAttention) both ask
+ *  here. A bot parked on a usage limit has no turn running, so nothing is hidden. A bot whose model went silent may still
+ *  be thinking: only its failure (rank 2) shows. Any other working line hides ranks 2 and up. */
+export function liveLineHides(liveLine: string | undefined, rank: number): boolean {
+  if (!liveLine || rank === 1 || isLimitLine(liveLine)) return false;
+  if (isQuietLine(liveLine)) return rank !== 2;
+  return busyStatus(liveLine).kind === 'working';
 }
 
 export interface RowStatusInput {
@@ -122,8 +131,8 @@ export function attentionRowInput<A extends { rank: number; line?: string; revie
 }
 
 /** A bot's status from its attention row alone (ranks 1–4), in the sidebar row's words; none for ranks 5 and up. A working
- *  bot's line is Working for ranks 2–4, as listRowAttention has it for the row. `stopped`: the rank-2 run stopped on the
- *  browser outage (amber "Stopped"). */
+ *  bot's line is Working for ranks 2–4, as listRowAttention has it for the row. `working`: what liveLineHides says.
+ *  `stopped`: the rank-2 run stopped on the browser outage (amber "Stopped"). */
 export function attentionStatus<A extends { rank: number; line?: string; review?: unknown; needs?: { line: string } }>(
   att: A | undefined,
   opts: { working?: boolean; stopped?: boolean } = {},

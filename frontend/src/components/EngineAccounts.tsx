@@ -27,6 +27,7 @@ import {
   customModelText,
   safeExternalUrl,
 } from '../profiles';
+import { copyText } from '../copyText';
 
 const input =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
@@ -1168,13 +1169,10 @@ const LoginPanel: React.FC<{
                 <button
                   type="button"
                   onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(login.user_code ?? '');
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1500);
-                    } catch {
-                      // clipboard blocked (http): the code is selectable
-                    }
+                    // Couldn't copy: the code is selectable
+                    if (!(await copyText(login.user_code ?? ''))) return;
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1500);
                   }}
                   className="inline-flex items-center gap-0.5 text-meta text-zinc-400 hover:text-zinc-100"
                 >

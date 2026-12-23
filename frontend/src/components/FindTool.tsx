@@ -60,6 +60,7 @@ import {
 } from '../appSearch';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { leaveToIme } from '../ime';
 
 export { presetPublisher };
 
@@ -770,7 +771,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (leaveToIme(e)) return;
     const atEnd = e.currentTarget.selectionStart === e.currentTarget.value.length && e.currentTarget.selectionEnd === e.currentTarget.value.length;
     const owner = active && (active.t === 'app' || active.t === 'other') ? active.row : null;
     switch (e.key) {

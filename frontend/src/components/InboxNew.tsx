@@ -2,7 +2,7 @@
 // that the queue is the page and an item opens as a full page. The queue keeps H5's order and adds
 // To review between Failed or stuck and Finished. Questions, approvals and finished work behave as they
 // did on the old page; review items and the Low-risk card open in the item pane.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -52,6 +52,7 @@ import {
   loadInbox,
   loadOlder,
   refreshInbox,
+  retryBatch,
   showMoreOlder,
   toggleOlder,
   leaveInbox, nextAfter,
@@ -715,13 +716,29 @@ const ProgressBar: React.FC<{ rows: BatchRow[] }> = ({ rows }) => {
   );
 };
 
-const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: boolean; wide: boolean; onPick: () => void }> = ({ items, selected, focusable, wide, onPick }) => {
+const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: boolean; wide: boolean; onPick: () => void; hadFocus: React.MutableRefObject<boolean> }> = ({ items, selected, focusable, wide, onPick, hadFocus }) => {
   const { batch, busy } = useInbox();
+  const card = useRef<HTMLLIElement>(null);
+  // Tells the page when the card leaves with the focus in it. Chrome drops the focus as soon as the pressed button is
+  // disabled, so the last place that had it counts while nothing else has taken it.
+  useLayoutEffect(() => {
+    const el = card.current;
+    let last = false;
+    const onFocus = (e: FocusEvent) => {
+      last = !!el?.contains(e.target as Node);
+    };
+    document.addEventListener('focusin', onFocus);
+    return () => {
+      document.removeEventListener('focusin', onFocus);
+      const at = document.activeElement;
+      if (last && (!at || at === document.body || el?.contains(at))) hadFocus.current = true;
+    };
+  }, [hadFocus]);
   const running = !!batch?.running;
   const n = running ? batch!.rows.length : items.length;
   const people = running ? batch!.rows : items;
   return (
-    <li role="presentation" className={rowCard(selected)} data-batch-card>
+    <li ref={card} role="presentation" className={rowCard(selected)} data-batch-card>
       <div
         role="option"
         id="inbox-opt-batch"
@@ -823,7 +840,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
             head={summary.head}
             why={summary.why}
             details={summary.details}
-            action={{ label: summary.retry === 1 ? 'Try again' : `Try all ${summary.retry} again`, busy: busy !== null, busyLabel: 'Approving…', onClick: () => void approveAll() }}
+            action={{ label: summary.retry === 1 ? 'Try again' : `Try all ${summary.retry} again`, busy: busy !== null, busyLabel: 'Approving…', onClick: () => void retryBatch() }}
           />
         ) : (
         <section className="rounded-xl border border-ok/25 bg-ok/5 p-3 space-y-2">
@@ -1101,6 +1118,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const data = useMemo(() => withoutDeskItems(inbox), [inbox]);
   const listRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const cardHadFocus = useRef(false);
   const onCountsRef = useRef(onCounts);
   onCountsRef.current = onCounts;
 
@@ -1132,6 +1151,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const sections = data ? sectionItems(data) : null;
   const bItems = batchItems(data);
   const showBatch = !!data?.batch && (bItems.length >= 2 || !!st.batch?.running);
+  // The batch card left with the focus in it: the pane beside it takes it (or the status line), not the top of the page.
+  useLayoutEffect(() => {
+    if (cardHadFocus.current && !showBatch) (paneRef.current ?? statusRef.current)?.focus({ preventScroll: true });
+    cardHadFocus.current = false;
+  });
   const folded = new Set([...Object.values(sections?.runFor ?? {}), ...Object.values(sections?.handoffFor ?? {})].map((r) => r.id));
   const selectable = data ? [...data.items.filter((i) => opensInPane(i) && !folded.has(i.id)).map((i) => i.id), ...(showBatch ? ['batch'] : [])] : [];
   const selItem =
@@ -1345,7 +1369,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   );
 
   const status = (
-    <div role="status" aria-live="polite" data-inbox-status>
+    <div ref={statusRef} tabIndex={-1} role="status" aria-live="polite" className="outline-none" data-inbox-status>
       {notice && (
         <p
           className={`px-3 py-2 rounded-lg border text-meta ${
@@ -1452,6 +1476,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                           focusable={firstFocusable === 'batch'}
                           wide={wide}
                           onPick={() => select('batch')}
+                          hadFocus={cardHadFocus}
                         />
                       )}
                     </ul>
@@ -1539,7 +1564,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
           {header}
           {queue}
         </div>
-        <div ref={paneRef} role="region" aria-label={paneLabel} className={`flex-1 min-w-0 overflow-y-auto px-6 pt-4 ${error ? 'opacity-60' : ''}`} data-item-pane>
+        <div ref={paneRef} tabIndex={-1} role="region" aria-label={paneLabel} className={`flex-1 min-w-0 overflow-y-auto px-6 pt-4 outline-none ${error ? 'opacity-60' : ''}`} data-item-pane>
           <div className="max-w-[640px] min-h-full flex flex-col pb-4">
             {crumbBar}
             <div className="flex-1">{paneBody}</div>

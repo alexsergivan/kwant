@@ -326,3 +326,159 @@ async fn a_bot_with_spaces_in_its_name_is_reached_by_its_handle() {
     ok(&app, "PUT", &format!("/api/kwants/{otto}"), Some(bot("Otto Two"))).await;
     assert_eq!(sent_to(&app, &state, &cid, "@OttoTwo please take this").await, "Otto Two");
 }
+
+/// Sends `body` as the person, expects 200, and returns the response once a turn has ended.
+async fn answered(app: &Router, state: &AppState, mut body: Value) -> Value {
+    body["sender_id"] = json!("user");
+    let mut events = state.event_sender.subscribe();
+    let sent = ok(app, "POST", "/api/chat/send", Some(body)).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(events.recv().await.map(|e| e.unscoped().clone()), Ok(RuntimeEvent::TurnEnded { .. })) {}
+    })
+    .await
+    .expect("the turn ended");
+    sent
+}
+
+async fn new_bot(app: &Router, name: &str) -> String {
+    ok(app, "POST", "/api/kwants", Some(bot(name))).await["id"].as_str().unwrap().to_string()
+}
+
+async fn new_channel(app: &Router, name: &str, lead: &str, members: &[&str]) -> String {
+    let c = ok(app, "POST", "/api/channels", Some(json!({"name": name, "lead_kwant_id": lead, "member_kwants": members}))).await;
+    c["id"].as_str().unwrap().to_string()
+}
+
+/// The text the person's message was saved with.
+async fn saved_text(state: &AppState, sent: &Value) -> String {
+    state.db.get_message(sent["user_message_id"].as_str().unwrap()).await.unwrap().expect("saved").text
+}
+
+/// The chat's "Not sent to …" lines, oldest first.
+async fn not_sent_lines(state: &AppState, chat: &str) -> Vec<String> {
+    let all = state.db.list_messages(chat, 100).await.unwrap();
+    all.into_iter().filter(|m| m.meta.as_deref().unwrap_or_default().contains("handoff_refused")).map(|m| m.text).collect()
+}
+
+const NOBODY_LINE: &str = "Not sent to nobody: no teammate has that name here";
+
+/// unknown-at-name-still-sends: in a one-to-one chat an @name nobody has is plain text. The chat's
+/// own bot answers, the message is saved as typed, and no line is added.
+#[tokio::test]
+async fn an_unknown_at_name_in_a_direct_chat_still_reaches_its_bot() {
+    let (app, state, _tmp) = setup().await;
+    let bob = new_bot(&app, "Bob").await;
+    for text in ["npm i @types/node", "see @media (max-width: 9px)", "ask @nobody please"] {
+        let sent = answered(&app, &state, json!({"kwant_id": bob, "prompt": text})).await;
+        assert_eq!(sent["kwant"], "Bob", "{text}: {sent}");
+        assert_eq!(saved_text(&state, &sent).await, text);
+    }
+    assert_eq!(not_sent_lines(&state, &bob).await, Vec::<String>::new());
+}
+
+/// An unknown name before a real bot's no longer hides it: the message goes to the real one.
+#[tokio::test]
+async fn an_unknown_at_name_doesnt_hide_the_real_bot_named_after_it() {
+    let (app, state, _tmp) = setup().await;
+    let (_ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    for text in ["@nobody, @Ann please look", "npm i @types/node, @Ann"] {
+        let sent = answered(&app, &state, json!({"kwant_id": bob, "prompt": text})).await;
+        assert_eq!(sent["kwant"], "Ann", "{text}: {sent}");
+    }
+}
+
+/// In a channel the message goes where it would go without the unknown name, with one line under
+/// the answer that says so.
+#[tokio::test]
+async fn an_unknown_at_name_in_a_channel_is_answered_and_said_once() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    // Two fresh channels: who spoke last in one doesn't sway the other
+    let plain = new_channel(&app, "plain", &bob, &[&ann, &bob]).await;
+    let named = new_channel(&app, "named", &bob, &[&ann, &bob]).await;
+    let without = answered(&app, &state, json!({"channel_id": plain, "prompt": "ask please"})).await;
+    let with = answered(&app, &state, json!({"channel_id": named, "prompt": "ask @nobody please"})).await;
+    assert_eq!(with["kwant"], without["kwant"], "{with}");
+    assert_eq!(saved_text(&state, &with).await, "ask @nobody please");
+
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = not_sent_lines(&state, &named).await;
+        if !lines.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(lines, [NOBODY_LINE]);
+    let roles: Vec<String> = state.db.list_messages(&named, 100).await.unwrap().into_iter().map(|m| m.sender_role).collect();
+    assert!(roles.ends_with(&["kwant".to_string(), "system".to_string()]), "the line comes under the answer: {roles:?}");
+    assert_eq!(not_sent_lines(&state, &plain).await, Vec::<String>::new());
+}
+
+/// A package name in a channel is answered with no line.
+#[tokio::test]
+async fn a_package_name_in_a_channel_gets_no_line() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    let desk = new_channel(&app, "desk", &bob, &[&ann, &bob]).await;
+    answered(&app, &state, json!({"channel_id": desk, "prompt": "npm i @types/node"})).await;
+    // No fixed sleep: the line of a later message shows the earlier answer had time for its own
+    answered(&app, &state, json!({"channel_id": desk, "prompt": "ask @nobody please"})).await;
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = not_sent_lines(&state, &desk).await;
+        if lines.iter().any(|l| l.contains("nobody")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(lines, [NOBODY_LINE]);
+}
+
+/// An unknown name that looks like a team's (`@no-squad`) doesn't take a team chat's message away
+/// from the team.
+#[tokio::test]
+async fn an_unknown_team_like_name_in_a_team_chat_still_goes_to_the_team() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    ok(&app, "POST", "/api/teams", Some(json!({"name": "core", "lead_kwant_id": ann, "member_kwants": [ann, bob]}))).await;
+    let chat = state.db.team_channel(&SpaceId::default_space(), "core").await.unwrap().expect("the team's chat");
+    let sent = answered(&app, &state, json!({"channel_id": chat, "prompt": "ask @no-squad please"})).await;
+    assert_eq!(sent["team"], "core", "{sent}");
+}
+
+/// Guards, the same before and after unknown-at-name-still-sends: names that are somebody's still
+/// choose who answers, and links, emails and package names with a hyphen never did.
+#[tokio::test]
+async fn real_names_links_and_emails_go_where_they_always_went() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    new_bot(&app, "Mary-Jane").await;
+    ok(&app, "POST", "/api/teams", Some(json!({"name": "core", "lead_kwant_id": ann, "member_kwants": [ann, bob]}))).await;
+    for (text, who) in [
+        ("@Ann please look", "Ann"),
+        ("read @Ann/notes", "Ann"),
+        ("@MaryJane please look", "Mary-Jane"),
+        ("@Mary-Jane please look", "Mary-Jane"),
+        ("see https://www.tiktok.com/@munichspots/video/7301", "Bob"),
+        ("mail nobody@example.com", "Bob"),
+        ("npm i @angular-devkit/core", "Bob"),
+    ] {
+        let sent = answered(&app, &state, json!({"kwant_id": bob, "prompt": text})).await;
+        assert_eq!(sent["kwant"], who, "{text}: {sent}");
+    }
+    let desk = new_channel(&app, "desk", &bob, &[&ann, &bob]).await;
+    let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": "@core please look"})).await;
+    assert_eq!(sent["team"], "core", "{sent}");
+}
+
+/// Guard: a deleted bot's chat is still a 404 that saves nothing, unknown name or not.
+#[tokio::test]
+async fn a_deleted_bots_chat_is_still_gone_with_an_unknown_at_name() {
+    let (app, state, _tmp) = setup().await;
+    let bob = new_bot(&app, "Bob").await;
+    ok(&app, "DELETE", &format!("/api/kwants/{bob}"), None).await;
+    let (s, v) = call(&app, "POST", "/api/chat/send", Some(json!({"kwant_id": bob, "prompt": "ask @nobody please", "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert!(state.db.list_messages(&bob, 10).await.unwrap().is_empty());
+}

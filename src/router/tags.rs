@@ -134,8 +134,16 @@ pub fn parse_mentions_with_lookup(
     text: &str,
     lookup: impl Fn(&str) -> Option<bool>,
 ) -> Vec<TagMention> {
-    let mut mentions = Vec::new();
     let chars: Vec<char> = text.chars().collect();
+    let classify = |token: String| {
+        if lookup(&token).unwrap_or_else(|| is_team_mention(&token)) { TagMention::Team(token) } else { TagMention::Kwant(token) }
+    };
+    mention_spans(&chars).into_iter().map(|(start, end)| classify(chars[start..end].iter().collect())).collect()
+}
+
+/// Where each @mention's name is in `chars`, without its `@`: (start, end).
+fn mention_spans(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
     let len = chars.len();
     let mut i = 0;
 
@@ -144,7 +152,7 @@ pub fn parse_mentions_with_lookup(
             let is_boundary = i == 0
                 || (!chars[i - 1].is_ascii_alphanumeric() && chars[i - 1] != '_' && chars[i - 1] != '-');
 
-            if is_boundary && !in_link(&chars, i) {
+            if is_boundary && !in_link(chars, i) {
                 i += 1;
                 let start = i;
                 while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '-') {
@@ -162,18 +170,7 @@ pub fn parse_mentions_with_lookup(
                     continue;
                 }
                 if i > start {
-                    let token: String = chars[start..i].iter().collect();
-                    if let Some(is_team) = lookup(&token) {
-                        if is_team {
-                            mentions.push(TagMention::Team(token));
-                        } else {
-                            mentions.push(TagMention::Kwant(token));
-                        }
-                    } else if is_team_mention(&token) {
-                        mentions.push(TagMention::Team(token));
-                    } else {
-                        mentions.push(TagMention::Kwant(token));
-                    }
+                    spans.push((start, i));
                     continue;
                 }
             }
@@ -181,7 +178,13 @@ pub fn parse_mentions_with_lookup(
         i += 1;
     }
 
-    mentions
+    spans
+}
+
+/// Whether a name that ends at `end` is a package's scope: right before `/` and a letter or digit
+/// (`@types/node`). `@Growth/@Security` is two names.
+fn is_package(chars: &[char], end: usize) -> bool {
+    chars.get(end) == Some(&'/') && chars.get(end + 1).is_some_and(|c| c.is_alphanumeric())
 }
 
 /// Whether the `@` at `at` is part of a link, where it names an account on that site, not a
@@ -249,7 +252,8 @@ pub struct HandoffMentions {
     /// Teammates mentioned only inside code: a ``` or ~~~ block, or inline code that is more
     /// than the name.
     pub in_code_block: Vec<usize>,
-    /// `@Name`s in prose that match no teammate, as written, once each.
+    /// `@Name`s in prose that match no teammate, as written, once each. Not a package's
+    /// (`@types/node`).
     pub unknown: Vec<String>,
 }
 
@@ -307,8 +311,10 @@ pub fn handoff_mentions(text: &str, names: &[&str]) -> HandoffMentions {
     }
 
     let mut out = HandoffMentions::default();
-    for mention in parse_mentions_with_lookup(&prose, |_| Some(false)) {
-        let tag = mention.name();
+    let prose: Vec<char> = prose.chars().collect();
+    for (start, end) in mention_spans(&prose) {
+        let tag: String = prose[start..end].iter().collect();
+        let tag = tag.as_str();
         if tag.eq_ignore_ascii_case("everyone") || tag.eq_ignore_ascii_case("all") {
             for i in 0..names.len() {
                 if !out.targets.contains(&i) {
@@ -319,7 +325,8 @@ pub fn handoff_mentions(text: &str, names: &[&str]) -> HandoffMentions {
             if !out.targets.contains(&i) {
                 out.targets.push(i);
             }
-        } else if !NOT_A_BOT.iter().any(|w| w.eq_ignore_ascii_case(tag))
+        } else if !is_package(&prose, end)
+            && !NOT_A_BOT.iter().any(|w| w.eq_ignore_ascii_case(tag))
             && !out.unknown.iter().any(|u| u.eq_ignore_ascii_case(tag))
         {
             out.unknown.push(tag.to_string());
@@ -333,6 +340,13 @@ pub fn handoff_mentions(text: &str, names: &[&str]) -> HandoffMentions {
         }
     }
     out
+}
+
+/// The `@Name`s in the person's own message that nobody here has (`known` says who does), as
+/// written, once each, to tell them. Read like a reply's ([`handoff_mentions`]): not inside code, not
+/// `@you`, `@everyone` or a package (`@types/node`).
+pub fn unknown_names(text: &str, known: impl Fn(&str) -> bool) -> Vec<String> {
+    handoff_mentions(text, &[]).unknown.into_iter().filter(|n| !known(n)).collect()
 }
 
 /// Words right before an @mention that make it a credit ("as @Writer found", "thanks to @SEO").
@@ -544,6 +558,58 @@ mod tests {
         assert_eq!(mentions[0].name(), "lead-architect");
         assert!(mentions[1].is_team());
         assert_eq!(mentions[1].name(), "qa-team");
+    }
+
+    /// unknown-at-name-still-sends: which names of the person's message are said to be nobody's.
+    #[test]
+    fn unknown_names_are_said_but_packages_code_and_real_names_are_not() {
+        let known = |n: &str| ["growth", "security", "core-team"].iter().any(|k| k.eq_ignore_ascii_case(n));
+        let said = |text: &str| unknown_names(text, known);
+        assert_eq!(said("ask @nobody please, @Nobody"), ["nobody"]);
+        assert_eq!(said("see @media (max-width: 9px)"), ["media"]);
+        assert_eq!(said("@no-team and @nobody"), ["no-team", "nobody"]);
+        assert_eq!(said("@nobody/@Growth"), ["nobody"], "a slash before another @ joins two names");
+        assert_eq!(said("@types/node for @types"), ["types"], "named once as a person too");
+        for quiet in [
+            "npm i @types/node @angular-devkit/core@17.1",
+            "@Growth/@Security, @core-team and @growth/notes",
+            "`ask @nobody` and ```\n@media print {}\n```",
+            "hi @everyone, @all, @here and @you",
+            "mail ann@example.com, see @acme.io",
+        ] {
+            assert_eq!(said(quiet), Vec::<String>::new(), "{quiet}");
+        }
+    }
+
+    /// bot-package-name-is-not-a-handoff: a package in a bot's reply names no teammate.
+    #[test]
+    fn a_package_name_in_a_reply_is_not_an_unknown_name() {
+        let names = ["Growth", "Security"];
+        assert_eq!(handoff_mentions("npm i @types/node @angular-devkit/core@17.1", &names), HandoffMentions::default());
+        // Next to a real hand-off and a real wrong name, which keep theirs
+        let m = handoff_mentions("@Growth, add @types/node and ask @nobody", &names);
+        assert_eq!((m.targets, m.unknown), (vec![0], vec!["nobody".to_string()]));
+    }
+
+    /// Guards, the same before and after bot-package-name-is-not-a-handoff: the slash changes
+    /// neither who gets work nor a wrong name's line.
+    #[test]
+    fn names_next_to_a_slash_hand_on_and_wrong_ones_are_said() {
+        let names = ["Growth", "Security"];
+        let read = |text: &str| {
+            let m = handoff_mentions(text, &names);
+            assert_eq!(m.in_code_block, Vec::<usize>::new(), "{text}");
+            (m.targets, m.unknown.join(" "))
+        };
+        assert_eq!(read("ask @nobody"), (vec![], "nobody".into()));
+        assert_eq!(read("@Growth/@Security, please"), (vec![0, 1], String::new()));
+        assert_eq!(read("@nobody/@Growth"), (vec![0], "nobody".into()));
+        assert_eq!(read("@Growth/notes"), (vec![0], String::new()));
+        assert_eq!(read("@everyone/x"), (vec![0, 1], String::new()));
+        assert_eq!(read("@all/x"), (vec![0, 1], String::new()));
+        assert_eq!(read("@types/node for @types"), (vec![], "types".into()), "named once as a teammate too");
+        assert_eq!(read("@types/node, and @types can you look?"), (vec![], "types".into()));
+        assert_eq!(read("`@types/node` and ```\nnpm i @types/node\n```"), (vec![], String::new()));
     }
 
     #[test]
