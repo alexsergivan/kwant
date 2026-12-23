@@ -247,7 +247,8 @@ PATCH  /api/tasks/:id      {title?, acceptance?, priority?, owner_kwant_id?, bud
                             `suggested_kwant_id`; the task's `owner_kwant_id` stays empty until that bot claims it)
 POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `person` check)
                                  {verdict_id?}: 404 not_found; 409 superseded {message, paths: [], rechecking: false,
-                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's); or 409
+                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's), also
+                                 when a re-check's verdict lands during this request; or 409
                                  stale {paths, message, rechecking} when the files that verdict judged changed
                                  since. The task isn't verified and no overturn is recorded. `rechecking: true`:
                                  kwant released any pending verifier hold, added a re-check hold, took a fresh
@@ -262,7 +263,8 @@ POST   /api/tasks/:id/retry                    -> Task  (failed -> ready)
 POST   /api/tasks/:id/cancel                   -> Task
 POST   /api/tasks/:id/checks  {kind, spec, required?}  -> Check   (approved, runs if the task is in review)
 POST   /api/tasks/:id/checks/run               -> {checks: [Check], task: Task, rechecking}  (rechecking as for
-                                 verify: the latest verdict's work changed since, so kwant re-checks it)
+                                 verify: the latest verdict's work changed since, so kwant re-checks it;
+                                 false when a newer verdict landed during this request)
 POST   /api/checks/:id/approve                 -> Check   (needs_approval -> runs)
 POST   /api/checks/:id/wait-more               -> Check   (person only; a waiting or timed-out check of a
                                                      task in review waits 24 h more; 409 otherwise)

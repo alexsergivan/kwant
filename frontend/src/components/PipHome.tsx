@@ -10,6 +10,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import type { ChatMessage } from './ChatView';
 import { useEscapeLayer } from '../escape';
 import { useShellBand } from '../shellBand';
+import { useHosted } from '../hosted';
 import { Message } from './Message';
 import { notSentTo, type PlainError } from '../plainWords';
 import {
@@ -507,7 +508,8 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   };
   const recent = (msgs ?? []).filter((m) => m.sender_role !== 'system' && m.text?.trim()).slice(-12);
   const thinking = mood === 'thinking' || mood === 'working';
-  const chips = questionsFor(screen);
+  const { hosted } = useHosted();
+  const chips = questionsFor(screen, hosted);
   const fieldRef = useRef<HTMLInputElement>(null);
   return (
     <>

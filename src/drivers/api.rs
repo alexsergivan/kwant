@@ -167,7 +167,7 @@ pub(crate) fn with_attribution(req: reqwest::RequestBuilder, url: &str) -> reqwe
 /// Anthropic Messages API version sent with every request.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// What the bare "claude" routing id runs on the Anthropic API.
-pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 /// Said under a reply the provider stopped at the turn's output limit (harness-audit-1, H4): the
 /// thinking counts toward that limit on Claude models whose thinking is always on, so a reply
