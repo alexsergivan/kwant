@@ -218,7 +218,7 @@ async fn a_moved_link_or_mailbox_entered_again_is_the_same_source() {
     }
     assert_eq!(e.state.db.life_sources(space.as_str()).await.unwrap().len(), 2);
     let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": "ics", "url": link}))).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("already_added")), "{v}");
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("already_added")), "{v}");
 }
 
 #[tokio::test]

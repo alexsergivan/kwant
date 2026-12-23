@@ -577,7 +577,7 @@ async fn a_removed_key_disconnects_the_tile_and_connecting_again_reuses_the_sour
     assert_eq!(tile(&k, "gmail").await, shows("needs_key"));
     // Without a key it can't be connected, and it keeps waiting
     let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_gmail"}))).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("needs_key")), "{v}");
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("needs_key")), "{v}");
     save_life_key(&k, "ck_ConnectKeyNotForLife01234").await;
     assert_eq!(tile(&k, "gmail").await, shows("needs_project_key"));
 
@@ -598,7 +598,7 @@ async fn a_removed_key_disconnects_the_tile_and_connecting_again_reuses_the_sour
     assert_eq!((&config["account_id"], &config["people"], &config["session_id"]), (&json!("ca_gmail"), &json!(true), &Value::Null), "{config}");
     // Connected and fine: a second one is still refused
     let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_gmail"}))).await;
-    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("already_added")), "{v}");
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("already_added")), "{v}");
 }
 
 /// A password store that can't be read is not a missing key: nobody is told to paste one, no call
@@ -623,7 +623,8 @@ async fn an_unreadable_store_says_error_and_never_needs_key() {
         ("POST", "/api/life/sources", Some(json!({"kind": "composio_calendar"}))),
     ] {
         let (s, v) = call(&k.app, method, uri, body).await;
-        assert_eq!((s, v["code"].as_str().or(v["error"].as_str())), (StatusCode::INTERNAL_SERVER_ERROR, Some("vault")), "{uri}: {v}");
+        // `code` is the field the app reads
+        assert_eq!((s, v["code"].as_str()), (StatusCode::INTERNAL_SERVER_ERROR, Some("vault")), "{uri}: {v}");
     }
     // A sync now: an error that passes, not a lost sign-in
     let row = k.state.db.life_source(DEF, &id).await.unwrap().unwrap();
