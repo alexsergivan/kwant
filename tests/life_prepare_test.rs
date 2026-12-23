@@ -480,9 +480,11 @@ async fn time_to_leave(env: &Env, pool: &SqlitePool, now: DateTime<Utc>) {
     .execute(pool)
     .await
     .unwrap();
+    // Armed by that yes, never before it: the nudge drops a reminder older than the yes that stands
+    let yes: DateTime<Utc> = sqlx::query_scalar("SELECT accepted_at FROM life_moments WHERE id = ?").bind(id).fetch_one(pool).await.unwrap();
     env.state
         .db
-        .life_reminders_add(&SpaceId::default_space(), id, "remind", "lrcpt_test", &[("leave".to_string(), leave_at)], leave_at - Duration::hours(1))
+        .life_reminders_add(&SpaceId::default_space(), id, "remind", "lrcpt_test", &[("leave".to_string(), leave_at)], yes)
         .await
         .unwrap();
     sqlx::query("UPDATE life_moments SET state = 'done' WHERE id = ?").bind(id).execute(pool).await.unwrap();
