@@ -297,7 +297,9 @@ fn step_look(key: &str) -> (&'static str, &'static str) {
         "bring" => ("What to bring", "notebook"),
         "ooo" => ("Out-of-office reply", "mail"),
         "reschedule" => ("Message to reschedule", "mail"),
-        "message" => ("Birthday message", "mail"),
+        // `message` is the auto draft cards made before G1n's `wish`
+        "message" | "wish" => ("Birthday message", "mail"),
+        "invite" => ("Invite to your calendar", "calendar"),
         "split" => ("Shared costs page", "link"),
         "share" => ("Wishlist page to share", "link"),
         "party" => ("Party page", "cake"),
@@ -561,6 +563,25 @@ fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], m: &LifeMoment, tz: 
                     }
                 }
                 Verb::PocketCreate { .. } => parts.extend(link(label, str_of(&result, "link"))),
+                // G1n: the Send card is the UI's (G1o); this line says where the send stands,
+                // and shows the written text as a draft that hasn't gone out
+                Verb::EmailSend { .. } | Verb::CalendarInvite { .. } => {
+                    let sent = result.get("sent").and_then(Value::as_bool) == Some(true);
+                    let body = block_text(str_of(&result, "text"), DRAFT_MAX);
+                    parts.push(text(label));
+                    if sent {
+                        parts.push(text("sent"));
+                    } else {
+                        parts.push(match (row.state.as_str(), str_of(&result, "state")) {
+                            ("doing", _) | (_, "held" | "sending") => pill("working", "work"),
+                            _ => pill("asks you first", "ask"),
+                        });
+                        if !body.is_empty() {
+                            draft = true;
+                            block = Some(json!({"kind": "draft", "text": body, "sent": false}));
+                        }
+                    }
+                }
             }
         }
     }
