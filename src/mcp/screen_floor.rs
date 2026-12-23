@@ -452,7 +452,7 @@ impl Grants {
         true
     }
 
-    /// Stop, or a turn cut off before its end: forgets every "Always allow in <App>" of `bot`.
+    /// Stop, or a turn cut off or stopped before its end: forgets every "Always allow in <App>" of `bot`.
     /// Returns the apps' names, for the "is cleared" line.
     pub fn clear(&self, bot: &str) -> Vec<String> {
         self.map().remove(bot).map(|apps| apps.into_values().collect()).unwrap_or_default()

@@ -7,6 +7,7 @@
 #![cfg(unix)]
 mod common;
 
+use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -22,6 +23,7 @@ use kwnt::mcp::{risk_key::RiskKey, screen_floor::Target, McpTurnContext, ToolApp
 use kwnt::screen::{helper::Helper, Screen};
 use kwnt::server::continuity::{SelfScope, TurnOrigin};
 use kwnt::server::dev::floor;
+use kwnt::server::lost_turns::{self, Lost};
 use kwnt::server::mcp_runtime::{self, TurnApprovalOpts};
 use kwnt::server::work_ahead;
 use serde_json::{json, Value};
@@ -1229,4 +1231,70 @@ async fn a_turn_that_reaches_its_end_tells_it_once_and_keeps_always_allow() {
     assert_eq!(ended, vec![(used, "finished".to_string(), vec![])]);
     assert_eq!(mac.env.state.screen_turns.grants.bots(), vec![mac.env.b.clone()]);
     mac.let_go(&turn.token).await;
+
+    // The bot's next turn clicks there without a card
+    let next = mac.turn().await;
+    mac.look(&next.token, 11, 1).await;
+    let click = mac.tool(&next.token, "click", json!({"element_token": "s1:1"}));
+    let (text, failed) = tokio::time::timeout(Duration::from_secs(20), click).await.expect("no card");
+    assert!(!failed && mac.cards().await.is_empty(), "{text}");
+    assert_eq!(mac.acts().len(), 1);
+}
+
+/// Who stops a running turn, other than the screen's own Stop.
+enum StoppedBy {
+    /// The Stop in the message box.
+    MessageBox,
+    /// kwant, after the turn was silent for too long.
+    Silence,
+}
+
+/// A turn that used the screen on "Always allow in TextEdit" is stopped: the end names the app, and
+/// the bot's next turn asks again.
+async fn a_stop_takes_always_allow(tag: &str, by: StoppedBy) {
+    let mac = Mac::new().await;
+    let (state, bot) = (&mac.env.state, &mac.env.b);
+    let mut events = state.event_sender.subscribe();
+    let grants = &state.screen_turns.grants;
+    assert!(grants.allow_in_app(&mac.env.a, &text_edit()));
+    let mut turn = mac.running(tag, 120_000).await;
+    mac.look(&turn.token, 11, 1).await;
+    let click = json!({"element_token": "s1:1"});
+    let (_, _, (text, failed)) = mac.asked(&turn.token, "click", click.clone(), "always_allow", || ()).await;
+    assert!(!failed && grants.bots().contains(bot), "{text}");
+
+    match by {
+        StoppedBy::MessageBox => {
+            let (s, v) = call(&mac.env.app, "POST", "/api/chat/cancel", Some(json!({"kwant_id": bot}))).await;
+            assert_eq!((s, &v["cancelled"]), (StatusCode::OK, &json!(1)), "{v}");
+        }
+        StoppedBy::Silence => {
+            // As if two hours had passed: far more than the 6 minutes a turn may be silent
+            let later = chrono::Utc::now() + chrono::Duration::hours(2);
+            let swept = lost_turns::sweep(state, &mut HashSet::new(), later, Duration::from_secs(360)).await;
+            assert_eq!(swept.iter().map(|(_, how)| *how).collect::<Vec<_>>(), vec![Lost::Silent]);
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(30), &mut turn.task).await.expect("the turn winds down").unwrap();
+    let (used, ended) = told(&mut events).await;
+    assert!(used.is_some());
+    assert_eq!(ended, vec![(used, "finished".to_string(), vec!["TextEdit".to_string()])]);
+    assert_eq!(grants.bots(), vec![mac.env.a.clone()], "only the stopped bot's");
+    mac.let_go(&turn.token).await;
+
+    let next = mac.turn().await;
+    mac.look(&next.token, 11, 1).await;
+    let (card, _, (text, failed)) = mac.asked(&next.token, "click", click, "deny", || ()).await;
+    assert!(failed && card["app"] == "TextEdit", "{card} {text}");
+    assert_eq!(mac.acts().len(), 1, "only the click before the stop ran");
+}
+
+#[tokio::test]
+async fn the_message_boxs_stop_takes_always_allow_and_the_next_turn_asks() {
+    a_stop_takes_always_allow("screenstopbox", StoppedBy::MessageBox).await;
+}
+
+#[tokio::test]
+async fn a_silent_turn_kwant_stops_loses_always_allow_and_the_next_turn_asks() {
+    a_stop_takes_always_allow("screenstopsilent", StoppedBy::Silence).await;
 }
