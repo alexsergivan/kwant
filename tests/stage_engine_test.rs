@@ -1596,7 +1596,8 @@ const MERGING: &str = "[Merging]\nThe person has said to merge without asking.";
 /// Its last line in a team whose instructions say "Never merge" (`MERGE_ANY_TURN_OVER_TEAM`).
 const MERGING_OVER_TEAM: &str = "This holds whatever the team's instructions say about merging.";
 
-/// Makes the team's folder a git repository, as far as kwant looks (`in_git_repo`).
+/// Makes the team's folder a git repository, as far as kwant looks (`in_git_repo`). It is the
+/// space's shared folder, so from here on every team of the test works in a repository.
 fn make_repo(env: &Env, team: &str) {
     std::fs::create_dir_all(team_folder(env, team).join(".git")).unwrap();
 }
@@ -1655,6 +1656,14 @@ async fn an_ordinary_turn_says_to_merge_with_always_allow() {
 #[tokio::test]
 async fn an_ordinary_turn_says_nothing_about_merging_without_the_grant_a_repo_or_tools() {
     let env = setup().await;
+    // Before any `make_repo`: teams with no folder of their own share the space's, so a repository
+    // made for one is every team's
+    let (_, channel, plain) = team(&env, "mn-plain", &[("MnC", "Writer"), ("MnD", "Editor")]).await;
+    assert!(!kwnt::router::delivery::in_git_repo(&team_folder(&env, "mn-plain")), "the test's own folder is in a git repository");
+    allow_merging(&env, &plain[0]).await;
+    let p = asked(&env, &channel, "MnC", "fix the login button").await;
+    assert!(!p.contains("[Merging]"), "not a git repository: {p}");
+
     let (_, channel, ids) = team(&env, "mn-repo", &[("MnA", "Writer"), ("MnB", "Editor")]).await;
     make_repo(&env, "mn-repo");
     let p = asked(&env, &channel, "MnA", "fix the login button").await;
@@ -1664,23 +1673,18 @@ async fn an_ordinary_turn_says_nothing_about_merging_without_the_grant_a_repo_or
     let p = asked(&env, &channel, "MnB", "fix the login button").await;
     assert!(!p.contains("[Merging]"), "another space's grant: {p}");
 
-    let (_, channel, ids) = team(&env, "mn-plain", &[("MnC", "Writer"), ("MnD", "Editor")]).await;
-    allow_merging(&env, &ids[0]).await;
-    let p = asked(&env, &channel, "MnC", "fix the login button").await;
-    assert!(!p.contains("[Merging]"), "not a git repository: {p}");
-
-    // The same bot in its direct chat, now in a repository: the person's turn says it, a turn with
+    // The first bot in its direct chat, now in a repository: the person's turn says it, a turn with
     // no tools there doesn't
     std::fs::create_dir_all(env.data.join(".git")).unwrap();
     let before = prompts_of("MnC").len();
-    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"kwant_id": ids[0], "prompt": "fix the login button", "sender_id": "user"}))).await;
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"kwant_id": plain[0], "prompt": "fix the login button", "sender_id": "user"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     wait_for("the direct chat's turn", || async { prompts_of("MnC").len() > before }).await;
-    wait_for("the direct chat to end", || async { !env.state.turns.has_job(&ids[0]) }).await;
+    wait_for("the direct chat to end", || async { !env.state.turns.has_job(&plain[0]) }).await;
     assert_eq!(merge_blocks(&prompts_of("MnC")[before]), 1, "a direct chat: {}", prompts_of("MnC")[before]);
 
     let before = prompts_of("MnC").len();
-    kwnt::server::parked::no_tools_turn_for_tests(&env.state, &ids[0], "sum up this text").await.unwrap();
+    kwnt::server::parked::no_tools_turn_for_tests(&env.state, &plain[0], "sum up this text").await.unwrap();
     let after = prompts_of("MnC");
     assert!(after.len() > before, "the no-tools turn ran");
     assert!(after[before..].iter().all(|p| !p.contains("[Merging]")), "no tools: {after:?}");
