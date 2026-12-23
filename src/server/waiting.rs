@@ -2,7 +2,9 @@
 //! card, or a reply whose last line asks the person something), one reminder is scheduled
 //! `waiting_follow_up_hours` later (default 24, 0 = none). The person writing in that chat, or the
 //! question closing, cancels it. The scheduler sends it once: a short note in the same chat and a
-//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. A bot that
+//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. What a bot
+//! asks in a later reply replaces what the person was already reminded of, if it is a different
+//! question; the same question again changes nothing. A bot that
 //! asked both in a reply and with a card in one chat sends one reminder, the card's.
 //! `GET /api/waiting` (person-only) lists everything waiting on the person.
 
@@ -114,7 +116,8 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
         question: question.chars().take(crate::db::questions::MAX_QUESTION_CHARS).collect(),
         due_at,
     };
-    if let Ok(Some(w)) = state.db.add_waiting(&item).await {
+    if let Ok(Some((w, replaced))) = state.db.add_ask(&item).await {
+        closed(state, &replaced, REASON_REPLACED);
         opened(state, &w);
         state.scheduler_wake.notify_one();
     }
