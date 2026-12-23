@@ -18,6 +18,7 @@ import {
   MORE_TILES,
   guessImapHost,
   keyProblem,
+  keyRefused,
   linkStepsText,
   lettermark,
   mailboxSource,
@@ -58,6 +59,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
   const [picker, setPicker] = useState<Picker | null>(null);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const afterRender = useAfterRender();
   const polls = useRef<Record<string, number>>({});
   const tabs = useRef<Record<string, Window | null>>({});
 
@@ -125,6 +127,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
       await onboardingSource.addSource(spaceId, { kind: t.kind });
       await landed(t);
     } catch (e) {
+      if (keyRefused(e, ob)) return setView(t.id, 'key_refused');
       setView(t.id, 'error');
       say(t.id, e instanceof LifeApiError && e.reason === 'not_connected' ? 'Nothing was saved. This happens when the sign-in tab is closed early.' : e instanceof Error ? e.message : '');
     }
@@ -139,7 +142,13 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
           await signedIn(t);
           return;
         }
-      } catch {
+      } catch (e) {
+        if (keyRefused(e, ob)) {
+          stopPoll(t.id);
+          setView(t.id, 'key_refused');
+          play(phone ? 'think' : 'happy');
+          return;
+        }
         /* keep waiting; a blip isn't a failed sign-in */
       }
       if (Date.now() - started > POLL_FOR_MS) {
@@ -178,11 +187,23 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
       poll(t, Date.now());
     } catch (e) {
       w?.close();
+      play(phone ? 'think' : 'happy');
+      if (keyRefused(e, ob)) {
+        // Signing in again can't help: only a new key does, so the key sheet opens at once.
+        setView(t.id, 'key_refused');
+        setKeyFor((k) => k ?? t);
+        return;
+      }
       setView(t.id, 'error');
       say(t.id, e instanceof Error ? e.message : '');
-      play(phone ? 'think' : 'happy');
     }
   };
+  /** The button that opened a refused key's sheet is gone by the time it closes, so focus goes to the tile's button now. */
+  const focusTile = (t: Tile) =>
+    afterRender(() => {
+      const tile = document.querySelector(`[data-ob-tile="${t.id}"]`);
+      (tile?.querySelector<HTMLElement>('.kw-msg-act') ?? tile?.querySelector<HTMLElement>('button'))?.focus();
+    });
   const cancel = (t: Tile) => {
     stopPoll(t.id);
     setView(t.id, null);
@@ -281,12 +302,20 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
           phone={phone}
           tile={keyFor}
           projectKey={ob.can_quick_connect.reason === 'needs_project_key'}
-          onClose={() => setKeyFor(null)}
+          refused={view[keyFor.id] === 'key_refused'}
+          onClose={() => {
+            setKeyFor(null);
+            if (view[keyFor.id] === 'key_refused') focusTile(keyFor);
+          }}
           onSaved={async (tab) => {
             const t = keyFor;
+            const refused = view[t.id] === 'key_refused';
             setKeyFor(null);
+            // One key for every app: the others that were refused can connect now too.
+            setViewMap((m) => Object.fromEntries(Object.entries(m).filter(([id, v]) => id === t.id || v !== 'key_refused')));
             await refresh();
             void connect(t, tab);
+            if (refused) focusTile(t);
           }}
           onLink={() => {
             setKeyFor(null);
@@ -369,7 +398,7 @@ function AppTile(p: TileProps) {
   const connected = view === 'connected' || view === 'reconnect_to_send';
   const title = t.id === 'calendar_link' ? 'Any calendar, by its link' : t.name;
   const btn = `kw-button ${phone ? '' : 'kw-button-sm'}`;
-  const ring = connected && view === 'connected' ? 'ring-ok/45' : view === 'error' ? 'ring-bad/45' : 'ring-hairline-strong';
+  const ring = connected && view === 'connected' ? 'ring-ok/45' : view === 'error' || view === 'key_refused' ? 'ring-bad/45' : 'ring-hairline-strong';
   const primaryLabel = t.route === 'link' ? 'Add link' : t.route === 'imap' ? 'Add mailbox' : t.route === 'token' ? 'Add token' : 'Connect';
   const open = () => {
     if (t.route === 'quick') p.onConnect();
@@ -383,7 +412,7 @@ function AppTile(p: TileProps) {
         Cancel
       </button>
     );
-    if (connected || view === 'link_open' || view === 'imap_open' || view === 'disconnect' || view === 'error') return null;
+    if (connected || view === 'link_open' || view === 'imap_open' || view === 'disconnect' || view === 'error' || view === 'key_refused') return null;
     return (
       <button type="button" className={`${btn} kw-button-quiet kw-button-edge`} onClick={view === 'needs_key' || view === 'needs_project_key' ? p.onKey : open} aria-label={`${primaryLabel}: ${title}`}>
         {primaryLabel}
@@ -454,6 +483,9 @@ function AppTile(p: TileProps) {
 
       {view === 'error' ? (
         <BadMsg head={`${signInBy(t)} stopped the sign-in`} why={p.why || 'Nothing was saved. This happens when the sign-in tab is closed early.'} action="Connect again" onAction={p.onConnect} data="sign_in" />
+      ) : null}
+      {view === 'key_refused' ? (
+        <BadMsg head="Composio didn’t accept your key" why={`Paste a new one to connect ${t.name}.`} action="Paste a new key" onAction={p.onKey} data="key_refused" />
       ) : null}
       {view === 'reconnect_to_send' ? (
         <div className="kw-msg kw-msg--warn" data-problem="reconnect_to_send">
@@ -828,6 +860,7 @@ function KeySheet({
   phone,
   tile,
   projectKey,
+  refused,
   onClose,
   onSaved,
   onLink,
@@ -837,6 +870,8 @@ function KeySheet({
   phone: boolean;
   tile: Tile;
   projectKey: boolean;
+  /** Composio turned down the key saved before: this one replaces it. */
+  refused: boolean;
   onClose: () => void;
   onSaved: (tab: Window | null) => void;
   onLink: () => void;
@@ -859,10 +894,14 @@ function KeySheet({
     }
   };
   return (
-    <Sheet phone={phone} title="Quick connect needs a free key" onClose={onClose} data="life-key">
+    <Sheet phone={phone} title={refused ? 'Paste a new Composio key' : 'Quick connect needs a free key'} onClose={onClose} data="life-key">
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
         {/* In the part that scrolls, so large text leaves room for the key field (Mira 12). */}
-        <p className="text-meta text-muted">Composio keeps the Google and Notion sign-ins, so kwant never holds your password. Free, about a minute.</p>
+        <p className="text-meta text-muted">
+          {refused
+            ? `Composio didn’t accept the key you saved. The new one takes its place, and I’ll carry on with ${tile.name}.`
+            : 'Composio keeps the Google and Notion sign-ins, so kwant never holds your password. Free, about a minute.'}
+        </p>
         {projectKey ? (
           <Told icon={<KeyRound size={14} aria-hidden="true" />}>
             Life uses its own Composio project, so your bots can’t reach these apps. Make a new project at composio.dev for Life (it’s free), then paste its key here.
@@ -870,8 +909,8 @@ function KeySheet({
         ) : null}
         <ol className="grid gap-3">
           {[
-            ['Open Composio and sign up', 'Free plan, no card.', KEY_URL],
-            ['Copy your API key', 'Settings, then API keys.', null],
+            refused ? ['Open Composio and sign in', null, KEY_URL] : ['Open Composio and sign up', 'Free plan, no card.', KEY_URL],
+            ['Copy your API key', refused ? 'Settings, then API keys. If it’s gone, make a new one.' : 'Settings, then API keys.', null],
             ['Paste it here', null, null],
           ].map(([head, sub, url], i) => (
             <li key={head} className="flex items-start gap-3">
@@ -907,7 +946,7 @@ function KeySheet({
           helper="Kept in your kwant’s vault. Your app sign-ins stay on Composio."
         />
         <div className="grid gap-2 rounded-[var(--kw-r-md)] bg-sunken p-3 ring-1 ring-inset ring-hairline">
-          <p className="text-ui font-semibold text-ink">Rather not make an account?</p>
+          <p className="text-ui font-semibold text-ink">{refused ? 'Rather not use Composio?' : 'Rather not make an account?'}</p>
           <p className="text-meta text-ink2">Add your calendar by its private link, and your email by IMAP. Both stay in your kwant.</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className="kw-button kw-button-quiet kw-button-edge kw-button-sm" onClick={onLink}>

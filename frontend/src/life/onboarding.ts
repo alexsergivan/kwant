@@ -345,6 +345,13 @@ export function keyProblem(e: unknown): { s: 'refused' | 'down'; text: string } 
   return down;
 }
 
+/**
+ * Composio turned down the saved key during a sign-in, and the person can replace it here. Not on kwant Cloud
+ * (`env`): the key is kwant's own there, so the tile says the server's sentence and trying again is right.
+ */
+export const keyRefused = (e: unknown, ob: Pick<Onboarding, 'can_quick_connect'>): boolean =>
+  e instanceof LifeApiError && e.reason === 'key_refused' && ob.can_quick_connect.mode !== 'env';
+
 /** Where nudges go. `today` means no pings: everything waits in Today. */
 export type NudgeWhere = 'phone' | 'telegram' | 'today';
 export const PINGS_OFF = 'Daily nudges are off, and everything is in Today. If something can’t wait, like “Leave now”, I can still ping a phone or Telegram you’ve set up.';
@@ -559,7 +566,7 @@ export function birthdayText(b: string | null | undefined): string | null {
 }
 
 /** What the Apps step shows for a tile: the server's state, or what this screen is doing with it. */
-export type TileView = TileState | 'connecting' | 'link_open' | 'imap_open' | 'disconnect';
+export type TileView = TileState | 'connecting' | 'key_refused' | 'link_open' | 'imap_open' | 'disconnect';
 
 /** The quick tiles whose sign-in is a Google screen (the error says "Google stopped the sign-in"). */
 export const signInBy = (t: Pick<Tile, 'kind'>): string => (/gmail|calendar/.test(t.kind) ? 'Google' : /notion/.test(t.kind) ? 'Notion' : 'The app');
