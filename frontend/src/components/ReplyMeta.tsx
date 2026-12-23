@@ -121,9 +121,11 @@ export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, m
         {why.wrongBot}
       </>,
     ]);
-  // On kwant Cloud a reply ran on "kwant AI": no engine, model or account of ours (hosted.ts aiNameHere).
+  // On kwant Cloud a reply ran on "kwant AI": no engine, model or account of ours (hosted.ts aiNameHere). A reply that
+  // came along from an own kwant ran on that person's account, so it keeps its words.
   const here = aiNameHere(useHosted().hosted);
-  const ran = here && (ranOn || model || account) ? here : ranOnWords(ranOn, account, model);
+  const ours = !!here && (account ? account.toLowerCase() === here.toLowerCase() : !!(ranOn || model));
+  const ran = ours ? here : ranOnWords(ranOn, account, model);
   // 30l: "· medium effort" stays one unit when Ran on wraps on a phone; the space before it is still a break point.
   if (ran)
     facts.push([

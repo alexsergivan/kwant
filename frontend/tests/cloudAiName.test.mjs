@@ -8,11 +8,15 @@ import { loadBundled } from './bundle.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/s/spc_default', pretendToBeVisual: true });
 const g = globalThis;
-for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'FocusEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'localStorage', 'sessionStorage']) {
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'FocusEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'localStorage', 'sessionStorage', 'CustomEvent', 'MutationObserver']) {
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 g.window.matchMedia = g.window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+g.matchMedia = g.window.matchMedia;
+g.ResizeObserver = g.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+g.window.scrollTo = () => {};
+g.window.Element.prototype.scrollTo = g.window.Element.prototype.scrollIntoView = () => {};
 g.fetch = g.window.fetch = async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 const m = await loadBundled(`
@@ -24,6 +28,8 @@ const m = await loadBundled(`
   export { setBadgeBots } from './src/modelBadgeData';
   export { turnStarted, turnEnded, turnRunsOn, forgetLastRuns } from './src/kwantActivity';
   export { noteTurnStartedUsage, noteRunsOnUsage, noteTurnUsage, resetUsage } from './src/statusBar';
+  export { cliRunLineEffort, effortWords, isCliRunLine } from './src/reasoningEcho';
+  export { ChatView } from './src/components/ChatView';
   export { ModernAvatar } from './src/components/ModernAvatar';
   export { ReplyMeta } from './src/components/ReplyMeta';
   export { Sidebar } from './src/components/Sidebar';
@@ -190,6 +196,54 @@ test('Cloud: a saved engine that is signed out here changes neither the hover no
   assert.equal(m.engineTip('claude/sonnet', engines), 'Runs on kwant AI');
   as(false);
   assert.match(m.pinnedCantRun(bot, engines), /signed out$/, 'own kwant: said as before');
+});
+
+test('Cloud: the run line under a reply\'s steps ("Model: kwant-ai/…") is not shown; its effort goes after "Ran on"', () => {
+  for (const model of MODELS) {
+    const line = `Model: ${model} [Effort: low]`;
+    as(true);
+    assert.equal(m.isCliRunLine(line), true, model);
+    assert.equal(m.effortWords(line), 'low effort', model);
+    assert.equal(m.isCliRunLine(`Model: ${model} (Unauthenticated)`), true, model);
+    assert.equal(m.effortWords(`Model: ${model} (Unauthenticated)`), null, 'no effort is invented');
+    assert.equal(m.isCliRunLine(`${line}\nI compared both plans.`), false, 'real reasoning still shows');
+    as(false);
+    assert.equal(m.isCliRunLine(line), false, 'own kwant: as before');
+    assert.equal(m.effortWords(line), null, 'own kwant: as before');
+  }
+});
+
+/** A chat with one reply, as the Cloud server saves it, its Details open. */
+const chatDetails = async (model) => {
+  const meta = JSON.stringify({ ran_on: { ...ran(model), engine_name: 'Custom API', effort: 'low', account: 'kwant AI' } });
+  const msg = { id: 'm1', sender_role: 'kwant', sender_name: 'Sandy', kwant_id: BOT, text: 'Here is a plan.', created_at: '2026-12-23T10:00:00Z', tokens_used: 1240, tool_calls: null, reasoning_content: `Model: ${model} [Effort: low]`, meta };
+  const host = await mount(h(m.ChatView, {
+    title: 'Sandy', messages: [msg], streamingText: '', streamingThinking: '', isStreaming: false, pendingApprovals: [], onSendMessage: async () => true, onResolveApproval: noop,
+    kwants: [{ id: BOT, name: 'Sandy', status: 'idle' }], teams: [], onContinueFrom: noop, home: { kind: 'bot', bot: { id: BOT, name: 'Sandy' } }, contextKey: 'c1',
+  }));
+  m.flushSync(() => [...host.querySelectorAll('button')].find((b) => /^Details/.test(b.textContent.trim())).click());
+  await settle();
+  return host;
+};
+const ranOnIn = (host) => [...host.querySelectorAll('[data-reply-details] dt')].find((dt) => dt.textContent === 'Ran on').nextElementSibling.textContent;
+
+test('Cloud: a real chat\'s open Details never name our model, also when the chat was drawn before the app knew', async () => {
+  for (const model of MODELS) {
+    as(false);
+    const host = await chatDetails(model);
+    assert.match(words(host), INTERNAL, 'own kwant: as before');
+    assert.ok(host.querySelector('[data-reasoning-toggle]'), 'own kwant: the run line is still there');
+    m.flushSync(() => as(true));
+    await settle();
+    assert.equal(ranOnIn(host), 'kwant AI · low effort');
+    assert.equal(host.querySelector('[data-reasoning-toggle]'), null);
+    assert.doesNotMatch(words(host), INTERNAL);
+  }
+});
+
+test('Cloud: a reply that came along from an own kwant keeps what it really ran on', async () => {
+  as(true);
+  assert.equal((await details({ ranOn: 'Claude · Opus 5.5', model: 'Claude Opus 5.5', account: 'Work account' })).ranOn, 'Claude Opus 5.5, on your Work account');
 });
 
 test('Cloud: a reply that saved nothing about its model gets no "Ran on"', async () => {
