@@ -3847,8 +3847,9 @@ async fn run_kwant_turn_inner(
             }
         }
 
-        // The message the person replies to, quoted above their words; and what they said with
-        // 👍/👎 about this bot's messages since its last reply here
+        // A bot's chat-API message in its frame; the message this one replies to, quoted above its
+        // words; and what the person said with 👍/👎 about this bot's messages since its last reply here
+        final_prompt = crate::drivers::frame_bots_words(final_prompt, current_message.as_ref());
         if let Some(block) = super::reactions::reply_block(&db, current_message.as_ref(), &target_kwant.name).await {
             final_prompt = format!("{block}{final_prompt}");
         }

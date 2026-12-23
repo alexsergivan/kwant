@@ -5,7 +5,8 @@
 //! made, restored or moved in later). Seeding is idempotent: one account per space, its server,
 //! key and switches (its own and the Custom API engine's) brought back to what they should be.
 //! Every bot's turns run on it ([`turn_pin`], [`only_hosted`], [`keep_hosted`]); the API driver
-//! asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own sentences (`drivers::api`). A kwant run by its owner never gets any of this.
+//! asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own sentences, or one plain line when
+//! it doesn't answer, never its address (`drivers::api`). A kwant run by its owner never gets any of this.
 
 use super::AppState;
 use crate::db::custom_api::ProfileEndpoint;

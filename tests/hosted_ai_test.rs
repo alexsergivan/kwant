@@ -13,6 +13,10 @@
 //! suggest-team-uses-hosted-ai: "Suggest a team from your words" picks its account outside a turn.
 //! There, too, "kwant AI" is made when the space has none yet and is the only account asked.
 //!
+//! cloud-chat-hides-the-address: a gateway that can't be reached, or answers with something that
+//! isn't one of its sentences, reads as one plain sentence in the chat, before and after a tool
+//! ran. Its address and the raw error stay out; a kwant you run yourself still names its server.
+//!
 //! The gateway is a stub server inside the test: no real provider, no keys, no spend.
 
 use axum::{
@@ -28,14 +32,16 @@ use kwnt::{
     config::Config,
     db::{
         custom_api::ProfileEndpoint,
-        models::{LlmProfile, NewLlmProfile, ProfileKey},
+        models::{Kwant as Bot, LlmProfile, McpServer, NewLlmProfile, ProfileKey},
         spaces::{NewSpace, SpaceId},
         Database,
     },
     drivers::{
+        custom::{chat_url, Protocol},
         engines::{EngineId, DISABLED_SETTING},
-        RuntimeEvent,
+        ApiDriver, Driver, RuntimeEvent, TurnInput, TurnOutput,
     },
+    mcp::{FixedApprover, McpTurnContext},
     profiles::ProfileStatus,
     quizmaster::judge::JudgeModel,
     router::LayaRouter,
@@ -63,6 +69,11 @@ const PROXY_PAGE: &str = "<html><head><title>502 Bad Gateway</title></head><body
 /// What the wizard says when a draft failed for a reason that isn't the person's to know.
 const NO_DRAFT: &str = "the AI couldn't draft a team this time; try again or put it another way";
 
+/// What the chat says when "kwant AI" failed without a sentence of its own.
+const NOT_ANSWERING: &str = "kwant AI isn't answering right now. Try again in a few minutes.";
+/// How a reply starts when a call failed after the turn had run tools.
+const AFTER_TOOLS: &str = "⚠️ The model request failed after running tools: ";
+
 /// What the stub gateway answers.
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
@@ -82,6 +93,8 @@ enum Answer {
 struct Gateway {
     seen: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
     answer: Arc<Mutex<Answer>>,
+    /// The next call asks for a tool instead; the one after it gets `answer`.
+    tool_first: Arc<Mutex<bool>>,
 }
 
 impl Gateway {
@@ -141,15 +154,28 @@ fn reply_with(body: &Value, text: String) -> Response {
     resp
 }
 
+/// A reply that asks for the echo server's tool (see [`fails_after_a_tool`]).
+fn tool_use() -> Response {
+    Json(json!({
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "mcp__echo__echo", "input": {"text": "hello"}}],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 6, "output_tokens": 4},
+    }))
+    .into_response()
+}
+
 /// The stub gateway; its base URL (what `KWNT_AI_URL` holds) and its handle.
 async fn gateway() -> (String, Gateway) {
-    let gw = Gateway { seen: Arc::default(), answer: Arc::new(Mutex::new(Answer::Reply)) };
+    let gw = Gateway { seen: Arc::default(), answer: Arc::new(Mutex::new(Answer::Reply)), tool_first: Arc::default() };
     let app = Router::new()
         .route("/v1/models", get(|| async { Json(json!({"data": [{"id": EVERYDAY}, {"id": HARD}]})) }))
         .route(
             "/v1/messages",
             post(|State(gw): State<Gateway>, headers: HeaderMap, Json(body): Json<Value>| async move {
                 gw.seen.lock().unwrap().push((headers, body.clone()));
+                if std::mem::take(&mut *gw.tool_first.lock().unwrap()) {
+                    return tool_use();
+                }
                 let answer = *gw.answer.lock().unwrap();
                 match answer {
                     Answer::Reply => reply(&body),
@@ -866,4 +892,166 @@ async fn a_self_run_kwant_suggests_a_team_on_its_own_accounts_in_order() {
     assert_eq!(second.calls()[0].1["model"], OWN_MODEL);
     assert!(unchecked.calls().is_empty(), "an account that was never checked was asked");
     assert!(kwant.kwant_ai(DEFAULT).await.is_empty(), "a self-run kwant got the hosted account");
+}
+
+/// A port nothing listens on, held until it is dropped so nothing else takes it: calls are refused.
+fn closed_port() -> (tokio::net::TcpSocket, String) {
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = held.local_addr().unwrap().to_string();
+    (held, addr)
+}
+
+/// A gateway that can't be reached: the chat says so in one plain sentence, without its address.
+#[tokio::test]
+async fn an_unreachable_gateway_stays_out_of_the_chat() {
+    let tmp = TempDir::new().unwrap();
+    let (_held, addr) = closed_port();
+    let kwant = start(config(tmp.path(), true, &format!("http://{addr}/v1"), Some(KEY)).await).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.turn(&quill, "hi").await;
+    let (text, _) = kwant.reply(&quill).await;
+    assert!(!text.contains(&addr), "the gateway's address reached the chat: {text}");
+    assert_eq!(text.trim(), NOT_ANSWERING);
+}
+
+/// A proxy's error page in front of the gateway: the same sentence, none of the page.
+#[tokio::test]
+async fn a_proxys_error_page_stays_out_of_the_chat() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    gw.answer(Answer::BadGateway);
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await.0.trim(), NOT_ANSWERING);
+    assert_eq!(gw.calls().len(), 3, "a 502 is tried again twice before the sentence");
+}
+
+/// On a kwant run by its owner the address is what helps them: the chat still names it.
+#[tokio::test]
+async fn a_self_run_kwant_still_names_the_server_that_is_down() {
+    let tmp = TempDir::new().unwrap();
+    let (_held, addr) = closed_port();
+    let url = format!("http://{addr}/v1");
+    let kwant = start(config(tmp.path(), false, &url, Some(KEY)).await).await;
+    let own = json!({
+        "engine": "custom", "kind": "custom_api", "name": "My gateway",
+        "protocol": "anthropic-messages", "base_url": url, "model": OWN_MODEL,
+    });
+    let (s, acct) = call(&kwant.app, "POST", "/api/profiles", Some(own)).await;
+    assert_eq!(s, StatusCode::CREATED, "{acct}");
+    let quill = kwant.bot(DEFAULT, "Quill", "custom").await;
+    kwant.turn(&quill, "hi").await;
+    let (text, _) = kwant.reply(&quill).await;
+    assert!(text.contains(&format!("Nothing is answering at {url}.")), "{text}");
+}
+
+/// A turn of the Custom API driver whose first call runs a tool and whose next one gets `then`.
+async fn fails_after_a_tool(hosted: bool, then: Answer) -> TurnOutput {
+    let (base, gw) = gateway().await;
+    gw.answer(then);
+    *gw.tool_first.lock().unwrap() = true;
+    let echo = McpServer {
+        id: "s1".into(),
+        name: "echo".into(),
+        transport: "stdio".into(),
+        command: Some(env!("CARGO_BIN_EXE_kwnt").into()),
+        args: vec!["mcp-echo-server".into()],
+        url: None,
+        env: Default::default(),
+        headers: Default::default(),
+        enabled: true,
+        timeout_secs: 10,
+        created_at: None,
+    };
+    let mcp = McpTurnContext {
+        servers: vec![echo],
+        approver: Arc::new(FixedApprover(true)),
+        config_dir: std::env::temp_dir(),
+        permission_url: None,
+        gateway: None,
+        max_tool_iterations: 8,
+        approvals: kwnt::mcp::Approvals::Ask,
+        records: Default::default(),
+        kwnt_only: false,
+        media: None,
+    };
+    let input = TurnInput {
+        linked_dirs: Vec::new(),
+        fresh_eyes: false,
+        expects: String::new(),
+        continuity: String::new(),
+        skills: String::new(),
+        person: Default::default(),
+        store: None,
+        browser_api_url: None,
+        thread_id: "t1".into(),
+        kwant: Bot {
+            prompt_mode: Default::default(),
+            memory_mode: Default::default(),
+            browser_mode: Default::default(),
+            space_id: DEFAULT.into(),
+            id: "k1".into(),
+            name: "Quill".into(),
+            title: "Tester".into(),
+            persona_prompt: "p".into(),
+            soul: String::new(),
+            avatar_sprite: "s".into(),
+            driver_type: "api".into(),
+            preferred_model: "custom".into(),
+            temperature: 0.2,
+            max_tokens: 256,
+            level: 1,
+            turns_completed: 0,
+            created_at: None,
+        },
+        prompt: "use the tool".into(),
+        history: vec![],
+        model_override: None,
+        model: Some(OWN_MODEL.into()),
+        effort_level: None,
+        team_context: None,
+        workspace_dir: None,
+        sandbox_id: None,
+        teammates: vec![],
+        mcp: Some(mcp.clone()),
+        no_tools: false,
+        read_only: false,
+        delivery: None,
+        plan_lock: None,
+    };
+    let driver = ApiDriver::for_custom(Some(KEY.into()), chat_url(&base, Protocol::AnthropicMessages), base).hosted_ai(hosted);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let out = driver.stream_turn(input, tx).await.unwrap();
+    drain.await.unwrap();
+    let ran = mcp.take_records();
+    assert_eq!((ran.len(), ran[0]["status"].as_str()), (1, Some("ok")), "the tool didn't run: {ran:?}");
+    out
+}
+
+/// The gateway goes down after a tool ran: the same plain sentence, and the turn is still an
+/// error, so a hand-off fails instead of taking it for a result.
+#[tokio::test]
+async fn a_gateway_that_goes_down_after_a_tool_stays_out_of_the_chat() {
+    let out = fails_after_a_tool(true, Answer::BadGateway).await;
+    assert_eq!(out.text, format!("{AFTER_TOOLS}{NOT_ANSWERING}"));
+    assert!(out.is_error, "the turn passed for a reply");
+}
+
+/// A month that is used up after a tool ran still says so in the gateway's own words.
+#[tokio::test]
+async fn a_pause_after_a_tool_keeps_the_gateways_sentence() {
+    let out = fails_after_a_tool(true, Answer::Paused).await;
+    assert_eq!(out.text, format!("{AFTER_TOOLS}{PAUSED}"));
+    assert!(out.is_error, "the turn passed for a reply");
+}
+
+/// On a kwant run by its owner a failure after a tool keeps the server's own answer.
+#[tokio::test]
+async fn a_self_run_failure_after_a_tool_keeps_the_raw_error() {
+    let out = fails_after_a_tool(false, Answer::BadGateway).await;
+    assert!(out.text.starts_with(&format!("{AFTER_TOOLS}API returned 502: ")), "{}", out.text);
+    assert!(out.is_error, "the turn passed for a reply");
 }

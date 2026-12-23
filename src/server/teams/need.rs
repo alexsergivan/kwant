@@ -376,7 +376,7 @@ async fn call(state: &AppState, p: &LlmProfile, prompt: String, dir: &std::path:
             Some(f) => Call::Refused(f),
             None if o.notice.is_some() => Call::Failed("the engine stopped with a notice".into()),
             None if o.is_error && o.gateway_said => Call::Said(o.text),
-            // The detail is for the log only
+            // For the log only; the driver logged the error itself
             None if o.is_error && hosted_ai::is_hosted_account(state, p) => Call::Failed(format!("kwant AI: {}", o.text)),
             None if o.is_error => Call::Failed("the engine reported an error".into()),
             None => Call::Text(o.text),

@@ -14,7 +14,7 @@ import { GuestItem, Link, wishFrom, WishGuestView } from './view';
 
 export type WishEnv = Env & {
   store?: Store | null;
-  random: (b: Uint8Array) => Uint8Array;
+  random: (b: Uint8Array<ArrayBuffer>) => Uint8Array;
   tg?: Tg;
 };
 

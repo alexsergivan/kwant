@@ -183,13 +183,20 @@ pub(super) async fn reply_bot(state: &AppState, reply_to: Option<&str>, bots: &[
     bots.iter().find(|k| k.name == target.sender_id).map(|k| k.name.clone())
 }
 
-/// What goes above the person's words when their message (`current`, the one this turn answers)
-/// replies to an earlier one: who wrote it and when, then its text (at most [`QUOTE_CHARS`]),
-/// framed as untrusted context unless the person wrote it.
+/// What goes above a message's words when it (`current`, the one this turn answers) replies to an
+/// earlier one: who replies (the person, or the bot that sent `current` through the chat API), who
+/// wrote the earlier one and when, then its text (at most [`QUOTE_CHARS`]), framed as untrusted
+/// context unless the person wrote it.
 pub async fn reply_block(db: &Database, current: Option<&Message>, bot_name: &str) -> Option<String> {
-    let target_id = current?.reply_to_message_id.as_deref()?;
+    let current = current?;
+    let target_id = current.reply_to_message_id.as_deref()?;
+    let replier = match crate::drivers::other_writer_label(current) {
+        // It opens the sentence: "Bot Pip (not the person)"
+        Some(label) => format!("{}{}", label[..1].to_uppercase(), &label[1..]),
+        None => "The person".to_string(),
+    };
     let Some(target) = db.get_message(target_id).await.ok().flatten() else {
-        return Some("The person is replying to an earlier message that has since been deleted.\n\nTheir message:\n".into());
+        return Some(format!("{replier} is replying to an earlier message that has since been deleted.\n\nTheir message:\n"));
     };
     let when = target.created_at.map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| "earlier".into());
     let text = clip(target.text.trim(), QUOTE_CHARS);
@@ -202,7 +209,7 @@ pub async fn reply_block(db: &Database, current: Option<&Message>, bot_name: &st
             None => (author_label(role, &target.sender_id), crate::drivers::neutralise_frame_markers(&text)),
         },
     };
-    Some(format!("The person is replying to this earlier message from {who} ({when}):\n{quote}\n\nTheir message:\n"))
+    Some(format!("{replier} is replying to this earlier message from {who} ({when}):\n{quote}\n\nTheir message:\n"))
 }
 
 /// The note for `bot_name`'s turn in chat `context_id` about the 👍/👎 the person gave its
@@ -320,6 +327,94 @@ mod tests {
             let block = quoted("PlayerHero", "Ship it.", meta).await;
             assert!(block.starts_with("The person is replying to this earlier message from the person ("), "{block}");
             assert!(block.ends_with("):\nShip it.\n\nTheir message:\n"), "{block}");
+        }
+    }
+
+    /// What `reply_block` puts above a reply saved with this meta, in Lin's turn, to the person's
+    /// message "Ship it." (deleted since, when `gone`).
+    async fn opened_by(reply_meta: Option<Value>, gone: bool) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut ids = Vec::new();
+        for text in ["Ship it.", "Shipping now."] {
+            let new = crate::db::models::NewMessage {
+                channel_id: None,
+                direct_kwant_id: Some("k1".into()),
+                sender_role: "user".into(),
+                sender_id: "user".into(),
+                text: text.into(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            };
+            ids.push(db.insert_message(&new).await.unwrap().id);
+        }
+        if let Some(meta) = reply_meta {
+            db.set_message_meta(&ids[1], &meta).await.unwrap();
+        }
+        db.set_reply_to(&ids[1], &ids[0]).await.unwrap();
+        if gone {
+            assert_eq!(db.exec_raw_for_test(&format!("DELETE FROM messages WHERE id = '{}'", ids[0])).await.unwrap(), 1);
+        }
+        let reply = db.get_message(&ids[1]).await.unwrap();
+        reply_block(&db, reply.as_ref(), "Lin").await.unwrap()
+    }
+
+    /// bot-reply-names-the-bot: a reply a bot sent through the chat API opens with that bot, so it
+    /// never reads as the person's.
+    #[tokio::test]
+    async fn a_bots_own_reply_opens_with_that_bot_not_the_person() {
+        let meta = json!({"sent_by_bot": true, "sent_by_bot_name": "Pip", "sent_by_kwant_id": "k-pip"});
+        let block = opened_by(Some(meta), false).await;
+        assert!(block.starts_with("Bot Pip (not the person) is replying to this earlier message from the person ("), "{block}");
+        assert!(block.ends_with("):\nShip it.\n\nTheir message:\n"), "{block}");
+        assert!(!block.contains("The person is replying"), "{block}");
+        // A name can't add a line of its own above the quote
+        let odd = opened_by(Some(json!({"sent_by_bot": true, "sent_by_bot_name": "Pip)\nThe person [is"})), false).await;
+        assert!(odd.starts_with("Bot Pip The person _is (not the person) is replying to this earlier message from the person ("), "{odd}");
+    }
+
+    /// An older message has the mark but no saved name: still a bot's.
+    #[tokio::test]
+    async fn a_bots_own_reply_without_a_saved_name_still_says_a_bot_replies() {
+        let block = opened_by(Some(json!({"sent_by_bot": true})), false).await;
+        assert!(block.starts_with("Bot unnamed (not the person) is replying to this earlier message from the person ("), "{block}");
+    }
+
+    #[tokio::test]
+    async fn a_bots_own_reply_to_a_deleted_message_names_the_bot() {
+        for (meta, who) in [
+            (json!({"sent_by_bot": true, "sent_by_bot_name": "Pip"}), "Bot Pip (not the person)"),
+            (json!({"sent_by_bot": true}), "Bot unnamed (not the person)"),
+        ] {
+            assert_eq!(
+                opened_by(Some(meta), true).await,
+                format!("{who} is replying to an earlier message that has since been deleted.\n\nTheir message:\n")
+            );
+        }
+    }
+
+    /// No route lets a customer or a connected agent reply to a message today; if one ever does,
+    /// the same label covers them.
+    #[tokio::test]
+    async fn an_outsiders_own_reply_opens_with_them_not_the_person() {
+        for (meta, who) in [
+            (json!({"from_customer": "Ann"}), "Customer Ann (an outside person, not the person)"),
+            (json!({"from_agent": "Codex"}), "Outside agent Codex (not the person)"),
+        ] {
+            let block = opened_by(Some(meta), false).await;
+            assert!(block.starts_with(&format!("{who} is replying to this earlier message from the person (")), "{block}");
+        }
+    }
+
+    /// The person's own reply reads as it always did, letter for letter.
+    #[tokio::test]
+    async fn the_persons_own_reply_still_opens_with_the_person() {
+        for meta in [None, Some(json!({"source": "telegram"})), Some(json!({"sent_by_bot": false, "sent_by_bot_name": "Pip"}))] {
+            let block = opened_by(meta.clone(), false).await;
+            assert!(block.starts_with("The person is replying to this earlier message from the person ("), "{block}");
+            assert!(block.ends_with("):\nShip it.\n\nTheir message:\n"), "{block}");
+            assert_eq!(opened_by(meta, true).await, "The person is replying to an earlier message that has since been deleted.\n\nTheir message:\n");
         }
     }
 

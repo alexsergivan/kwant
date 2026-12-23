@@ -376,6 +376,19 @@ fn gateway_sentence(e: &ApiError) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// What a hosted turn says when kwant AI failed without a sentence of its own: the person can't
+/// see or fix its server, so neither the address nor the raw error is theirs to read.
+const NOT_ANSWERING: &str = "kwant AI isn't answering right now. Try again in a few minutes.";
+
+/// A failed hosted call in words for the person: the gateway's own sentence, else
+/// [`NOT_ANSWERING`], with the error itself (never the key) kept in the log.
+fn hosted_words(e: &ApiError) -> &str {
+    gateway_sentence(e).unwrap_or_else(|| {
+        tracing::warn!(status = ?e.status, error = ?e.message, "kwant AI didn't answer");
+        NOT_ANSWERING
+    })
+}
+
 /// The gateway alias a hosted turn asks for (spec §7.2 step 3, §8.1): [`HARD`] for a code
 /// change (a turn whose plan is a change in a git repository, what a Dev mode bot does) and for
 /// a turn that plans its teammates' work (its plan hands parts to other bots, or its effort was
@@ -1900,7 +1913,8 @@ pub struct ApiDriver {
     /// doesn't answer is named in the error.
     custom_base: Option<String>,
     /// A hosted kwant's "kwant AI" account (`server::hosted_ai`): it asks the gateway for
-    /// [`hosted_alias`], keeps the cost the gateway reports, and shows the gateway's sentence.
+    /// [`hosted_alias`], keeps the cost the gateway reports, and shows the gateway's sentence
+    /// or [`NOT_ANSWERING`], never its address.
     hosted_ai: bool,
 }
 
@@ -2255,7 +2269,7 @@ impl ApiDriver {
                 Ok(v) => v,
                 Err(e) if round == 0 => return Err(e),
                 Err(e) => {
-                    let why = gateway_sentence(&e).filter(|_| request.hosted).map_or_else(|| e.to_string(), str::to_string);
+                    let why = if request.hosted { hosted_words(&e).to_string() } else { e.to_string() };
                     return Ok((format!("{FAILED_AFTER_TOOLS}{why}"), tokens, false))
                 }
             };
@@ -2604,6 +2618,7 @@ impl Driver for ApiDriver {
                                 detail: e.message.clone(),
                             }));
                         }
+                        _ if self.hosted_ai => (hosted_words(&e).to_string(), 0, false, true),
                         _ => {
                             tracing::warn!(status = ?e.status, "model API call failed");
                             (failed_reply(&e), 0, false, true)

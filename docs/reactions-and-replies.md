@@ -136,6 +136,8 @@ How the quote is framed depends on who wrote it:
 - the person: their text with frame markers neutralised;
 - a deleted message: "The person is replying to an earlier message that has since been deleted."
 
+When a bot sent the reply through the chat API, both openings name it instead: "Bot Pip (not the person) is replying to …". Its words after "Their message:" are in the `peer_message` frame, as is a bot's chat API message that replies to nothing.
+
 In later turns' history, the person's message reads `(replying to Ada: "Plan Deploy at 9:00 with the runbook") why 9?`. A reply to a message a bot sent through the chat API reads `(replying to bot Pip (not the person): "…")`.
 
 **Rooms and team chats:** a reply to a bot's message goes to that bot, as if it were @mentioned. If the text @mentions a bot or a team, the mention wins. Team-chat routing is skipped for such a reply, so the bot replied to answers.
