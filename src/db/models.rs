@@ -334,8 +334,9 @@ pub struct Message {
     #[serde(default)]
     #[sqlx(skip)]
     pub reaction: Option<String>,
-    /// `{id, sender_role, sender_id, excerpt}` of the message this one replies to,
-    /// `{id, missing: true}` once that one is deleted, or `null`.
+    /// `{id, sender_role, sender_id, excerpt}` of the message this one replies to (and `author`
+    /// when it's a "user" message the person didn't write), `{id, missing: true}` once that one is
+    /// deleted, or `null`.
     #[serde(default)]
     #[sqlx(skip)]
     pub reply_to: Option<serde_json::Value>,

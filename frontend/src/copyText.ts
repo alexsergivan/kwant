@@ -34,10 +34,16 @@ function copyBySelecting(text: string): boolean {
     return false;
   } finally {
     area.remove();
-    if (picked && ranges.length) {
+    const pick = () => {
+      if (!picked || !ranges.length) return;
       picked.removeAllRanges();
       ranges.forEach((r) => picked.addRange(r));
-    }
+    };
+    // Focus first: in Firefox, and in WebKit after Enter, moving it clears what is selected on the page.
+    // A text field keeps its own cursor and selection, which come back with the focus, so there it goes last.
+    const inField = had?.tagName === 'INPUT' || had?.tagName === 'TEXTAREA';
+    if (inField) pick();
     had?.focus?.({ preventScroll: true });
+    if (!inField) pick();
   }
 }

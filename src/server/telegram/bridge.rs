@@ -307,7 +307,7 @@ fn drop_at(text: &str, names: &[String]) -> String {
     if names.is_empty() {
         return text.to_string();
     }
-    let token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let token = crate::router::tags::is_name_char;
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -1176,6 +1176,14 @@ mod tests {
         assert_eq!(drop_at("hi @nobodyhere, @Drafter too", &n), "hi nobodyhere, @Drafter too");
         assert_eq!(drop_at("@Nobodyhere2 and me@Nobodyhere", &n), "@Nobodyhere2 and me@Nobodyhere");
         assert_eq!(drop_at("@Drafter", &[]), "@Drafter");
+    }
+
+    /// accented-name-reaches-its-bot: the names come from the mention parser, which reads accents.
+    #[test]
+    fn an_unknown_name_with_accents_loses_its_at_sign() {
+        let n = vec!["Renée".to_string()];
+        assert_eq!(drop_at("@Renée are you there", &n), "Renée are you there");
+        assert_eq!(drop_at("@Renéeé and é@Renée", &n), "@Renéeé and é@Renée");
     }
 
     #[test]
