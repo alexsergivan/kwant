@@ -58,6 +58,9 @@ def call(name, a):
         return {"windows": [x for x in w["windows"] if x["pid"] == a.get("pid", x["pid"])]}
     if name == "get_window_state":
         return {"window_id": a["window_id"], "elements": w["elements"].get(str(a["window_id"]), []), "truncated": w.get("truncated", False)}
+    # kwant asks this by itself the first time a page reads /api/screen: a look, not an act
+    if name == "check_permissions":
+        return {}
     with open(os.path.join(here, "acts.log"), "a") as f:
         f.write(json.dumps({"tool": name, "args": a}) + "\n")
     time.sleep(w.get("slow", 0))
