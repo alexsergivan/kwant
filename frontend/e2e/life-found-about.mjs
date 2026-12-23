@@ -410,7 +410,7 @@ async function empty(cfg) {
   const { ctx, page } = await open(cfg, m);
   try {
     if (!(await toStep6(cfg, page))) return;
-    await headingIs(cfg, page, 'Nothing coming up yet', '06-empty');
+    await headingIs(cfg, page, 'Nothing to get ready yet', '06-empty');
     expect(cfg, await page.getByText('I found nothing in your calendar to get ready for in the next 3 months. I’ll keep watching.').isVisible(), 'the empty state does not say what was read');
     expect(cfg, (await page.locator('.ring-done').count()) === 0, 'the empty state has the done ring');
     expect(cfg, (await page.locator('[data-know-empty]').count()) === 1, 'no "Nothing yet" line for an empty About');
@@ -547,7 +547,7 @@ async function honest(cfg) {
       if (!(await toStep6(cfg, page))) return;
       await headingIs(cfg, page, title, `06-${read}`);
       expect(cfg, await page.getByText(line).isVisible(), `${read}: no "${line}"`);
-      expect(cfg, (await page.getByText('Nothing coming up yet').count()) === 0, `${read}: says nothing is coming up`);
+      expect(cfg, (await page.getByText('Nothing to get ready yet').count()) === 0, `${read}: says nothing is coming up`);
       if (!button) continue;
       await page.locator(button).click();
       expect(cfg, await seen(page.locator('[data-life-onboarding] h1', { hasText: 'Where does your life live?' }), 4000), `${read}: ${button} did not go to Your apps`);

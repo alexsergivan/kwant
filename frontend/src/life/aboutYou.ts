@@ -72,7 +72,7 @@ export const READING_HEAD = 'Having a look';
 export const READING_SUB = 'Reading what you connected. Only you see what I find.';
 export const READING_TIME = 'Usually under 20 seconds. You can leave; I’ll finish in the background.';
 export const FOUND_HEAD = 'Here’s what I found';
-export const EMPTY_HEAD = 'Nothing coming up yet';
+export const EMPTY_HEAD = 'Nothing to get ready yet';
 export const FAR_HEAD = 'Nothing in the next two months';
 export const FAR_SUB = 'What comes later shows up in Today when it’s time.';
 export const STILL_HEAD = 'Still reading';
@@ -157,7 +157,7 @@ export function birthdayNear(mmdd: string | undefined, now: Date): boolean {
 }
 
 /**
- * Step 6's heading, line and rows (Mira 4). "Nothing coming up yet" is said only when every source was read fully and
+ * Step 6's heading, line and rows (Mira 4). "Nothing to get ready yet" is said only when every source was read fully and
  * nothing was found. The words come from each source's `status`; the overall `state` only tells how far ahead is clear.
  * The server doesn't say how many events a calendar holds, only that none needs getting ready, so the calendar line says
  * that and never "your calendar is clear".
