@@ -119,13 +119,16 @@ const BUILTIN: Record<string, string> = {
 };
 
 /** screen-control-looks-in-settings: kwant's own looks at this Mac's screen, by their whole name (the server's
- * SCREEN_SERVER_NAME), so another server's `zoom` keeps its own. Words: Mira's screen-control-s4b/design-check.md, point 6. */
+ * SCREEN_SERVER_NAME), so another server's `zoom` keeps its own. Words: Mira's screen-control-s4b/design-check.md, point 6, and Ada's for the last three. */
 const SCREEN_LOOKS: Record<string, string> = {
   mcp__kwnt_screen__get_desktop_state: 'take a screenshot of your whole screen',
   mcp__kwnt_screen__get_window_state: 'look at one window, with a screenshot',
   mcp__kwnt_screen__zoom: 'take a closer screenshot of part of a window',
   mcp__kwnt_screen__list_apps: 'see the names of the apps on this Mac',
   mcp__kwnt_screen__list_windows: 'see the names of your open windows',
+  mcp__kwnt_screen__get_screen_size: 'see the size of your screen',
+  mcp__kwnt_screen__check_permissions: 'check if kwant may see and use your screen',
+  mcp__kwnt_screen__verify_state: 'check in one window if a step worked',
 };
 
 /** The tool as the card names it: "Open a pull request on GitHub", "Run a command". */
@@ -162,6 +165,9 @@ export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'convers
       return 'in a conversation that’s gone';
   }
 }
+
+/** The same place at the start of a sentence: "In your chat, …". After words like "with a screenshot" it would sound like part of them. */
+export const grantWhereFirst = (g: Parameters<typeof grantWhere>[0]): string => cap(grantWhere(g));
 
 /** Team grants in a bot's list, one entry per team in list order: what Take back all ends beyond this bot. */
 export function teamGrantCounts(rows: Pick<AlwaysAllowed, 'scope' | 'team_name'>[]): { team: string; n: number }[] {

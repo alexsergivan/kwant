@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ShieldCheck, ShieldOff, Undo2 } from 'lucide-react';
-import { AlwaysAllowed, alwaysAllowedApi, andList, grantName, grantNameInline, grantRowParts, grantText, grantWhere, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
+import { AlwaysAllowed, alwaysAllowedApi, andList, grantName, grantNameInline, grantRowParts, grantText, grantWhere, grantWhereFirst, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 import { relativeTime } from '../away';
 import {
@@ -342,7 +342,7 @@ export const AlwaysAllowedList: React.FC<{
             ? `Taken back. Every bot in ${one.team_name} asks again before ${grantText(grantRowParts(one))}.`
             : one.scope === 'bot'
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
-            : `Taken back. ${kwantName} asks again before it can ${grantNameInline(one)} ${grantWhere(one)}.`
+            : `Taken back. ${grantWhereFirst(one)}, ${kwantName} asks again before it can ${grantNameInline(one)}.`
           : teams.length
           ? `All ${n} taken back, also for every bot in ${andList(teams.map((t) => t.team))}. ${kwantName} asks again before using any of them.`
           : `All ${n} taken back. ${kwantName} asks again before using any of them.`,
@@ -452,7 +452,7 @@ export const AlwaysAllowedList: React.FC<{
                 type="button"
                 onClick={() => takeBack(g)}
                 disabled={!!busy}
-                aria-label={`Take back: ${tool} ${where}`}
+                aria-label={g.scope === 'bot' || g.scope === 'team' ? `Take back: ${tool} ${where}` : `Take back ${where}: ${tool}`}
                 className={takeBackCls}
                 data-take-back
               >
