@@ -18,6 +18,7 @@
 use super::super::spaces::active_space;
 use super::super::AppState;
 use crate::db::life_switch::{Forgot, LifeSettings, QUIET_MAX_LIMIT};
+use crate::db::DbError;
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::life::moments::MomentKind;
@@ -40,6 +41,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/spaces/:id/life", get(get_settings).put(put_settings))
         .route("/api/spaces/:id/life/data", delete(forget))
         .merge(super::today_routes::router())
+        .merge(super::about::router())
+        .merge(super::send_routes::router())
+        .merge(super::onboarding_routes::router())
+        .merge(super::people_routes::router())
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -49,6 +54,11 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 fn internal(e: impl std::fmt::Display) -> Response {
     tracing::warn!("life api: {e}");
     error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "kwant could not read or save its Life settings")
+}
+
+/// 409 `sending`: a send the person approved is held or going out (onboarding spec §1.2).
+fn sending() -> Response {
+    error(StatusCode::CONFLICT, "sending", "A message is going out. Undo it or wait a few seconds, then try again.")
 }
 
 fn vault_error(e: StoreError) -> Response {
@@ -68,7 +78,7 @@ async fn guard(state: &AppState, headers: &HeaderMap, id: &str) -> Result<SpaceI
     active_space(state, id).await
 }
 
-fn notify(state: &AppState, space: &SpaceId, on: bool) {
+pub(super) fn notify(state: &AppState, space: &SpaceId, on: bool) {
     let _ = state.event_sender.send(RuntimeEvent::Life { space_id: space.as_str().to_string(), on: Some(on), moment_id: None, state: None });
 }
 
@@ -250,6 +260,12 @@ pub async fn forget(State(state): State<AppState>, headers: HeaderMap, Path(id):
         Ok(ids) => ids,
         Err(e) => return internal(e),
     };
+    // A send the person approved is held or going out: they Undo it first (§5.7)
+    match state.db.life_sends_in_flight(space.as_str(), None).await {
+        Ok(false) => {}
+        Ok(true) => return sending(),
+        Err(e) => return internal(e),
+    }
     // Secrets first: a locked vault stops here, before any row is gone
     let secrets = match forget_secrets(state.credentials.as_ref(), &sources).await {
         Ok(n) => n,
@@ -257,6 +273,7 @@ pub async fn forget(State(state): State<AppState>, headers: HeaderMap, Path(id):
     };
     let forgot = match state.db.life_forget(&space).await {
         Ok(f) => Forgot { secrets, ..f },
+        Err(DbError::Conflict(c)) if c == crate::db::life_sends::SENDING => return sending(),
         Err(e) => return internal(e),
     };
     tracing::info!(space = %space, moments = forgot.moments, sources = forgot.sources, "kwant Life data forgotten");

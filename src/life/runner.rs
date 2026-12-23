@@ -22,7 +22,9 @@ use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, 
 use super::event_ics::{self, IcsEvent};
 use super::moments::{Event, State};
 use super::playbook::{self, Cond, Kind, Mode, Op, Playbook, Step, Verb};
+use super::send;
 use crate::db::life::{LifeFact, LifeMoment};
+use crate::db::life_sends::{Drafted, NewSend};
 use crate::db::life_runner::LifeStep;
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
@@ -105,7 +107,20 @@ pub enum AfterYes {
     Missing,
     /// The yes stopped standing part way (a fact changed): nothing more ran.
     Stopped,
-    Done { done: usize, failed: usize },
+    /// `waiting`: send steps left `doing` while their send is held or going out (§5.7.10);
+    /// the worker moves them on, and the Moment stays `doing` until then.
+    Done { done: usize, failed: usize, waiting: usize },
+}
+
+/// What [`finish_if_settled`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// `AfterYesFinished`: the Moment is `done`.
+    Finished,
+    /// A send is live (`draft`, `held` or `sending`) or a step is `doing`: the Moment stays.
+    Waiting,
+    /// The Moment couldn't finish (it isn't `doing` any more).
+    Refused,
 }
 
 /// What one Undo did.
@@ -215,6 +230,9 @@ impl Ctx<'_> {
                     .find(|f| f.key == "people" && !f.uncertain)
                     .map(|f| f.value.split(',').filter(|p| !p.trim().is_empty()).count().to_string())
             }),
+            // A People or contacts birthday stores its person as `person` (G1d); the playbooks
+            // name it `person.name`
+            "person.name" => stored().or_else(|| known_fact(&self.facts, "person").map(String::from)),
             _ => stored(),
         }
     }
@@ -308,7 +326,7 @@ pub fn unavailable_wait(attempts: i64) -> Duration {
 }
 
 fn is_gen(verb: &Verb) -> bool {
-    matches!(verb, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. })
+    matches!(verb, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. } | Verb::EmailSend { .. })
 }
 
 fn thing(verb: &Verb) -> &'static str {
@@ -573,21 +591,213 @@ async fn run_auto(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx:
         },
         Verb::GenList { template } | Verb::GenNote { template } | Verb::DraftText { template } => run_gen(deps, space, step, template, ctx).await,
         // The checker makes these ask; never run outward work while preparing
-        Verb::CalendarAdd | Verb::ReminderArm { .. } | Verb::PocketCreate { .. } => {
+        Verb::CalendarAdd | Verb::ReminderArm { .. } | Verb::PocketCreate { .. } | Verb::EmailSend { .. } | Verb::CalendarInvite { .. } => {
             Outcome::couldnt(format!("prepare \"{}\": it reaches outside kwant, so it waits for your yes.", step.key))
         }
     })
 }
 
-/// An `ask` step before the yes: prepared as far as it goes without touching anything.
-async fn preview_ask(deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Outcome {
-    match &step.verb {
+/// An `ask` step before the yes: prepared as far as it goes without touching anything. A send
+/// step writes its draft through the send door ([`draft_send`]); nothing goes out.
+async fn preview_ask(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
+    if step.verb.sends() {
+        return draft_send(db, deps, space, step, ctx).await;
+    }
+    Ok(match &step.verb {
         Verb::DraftText { template } => run_gen(deps, space, step, template, ctx).await,
         Verb::CalendarAdd => Outcome::ready(json!({"type": "after_yes", "text": format!("Adds \"{}\" to your calendar.", clip(&ctx.m.title, 120))})),
         Verb::ReminderArm { at } => Outcome::ready(json!({"type": "after_yes", "text": format!("Reminds you: {}.", at.join(", ").replace('_', " "))})),
         Verb::PocketCreate { kit } => Outcome::ready(json!({"type": "after_yes", "text": format!("Makes a {kit} link for you to share yourself.")})),
         _ => Outcome::couldnt(format!("prepare \"{}\".", step.key)),
+    })
+}
+
+/// One address a send draft goes to, as `life_sends.recipients` stores it.
+fn recipient(addr: &str, origin: &str, new_to_you: bool) -> Value {
+    json!({"addr": send::norm_addr(addr), "origin": origin, "new_to_you": new_to_you})
+}
+
+/// The space's enabled source of `kind` that can send, with the connected account it records:
+/// `want` first when it is one, else the first one (`None` for a reply: it stays on its thread's
+/// own account).
+async fn send_source(db: &Database, space: &SpaceId, kind: &str, want: Option<&str>, any: bool) -> Result<Option<(String, Option<String>)>, RunError> {
+    let sources = db.life_sources(space.as_str()).await?;
+    let ok = |s: &&crate::db::life_sources::LifeSourceRow| s.enabled && s.kind == kind;
+    let pick = match want {
+        Some(id) => sources.iter().filter(ok).find(|s| s.id == id).or_else(|| if any { sources.iter().find(ok) } else { None }),
+        None => sources.iter().find(ok),
+    };
+    Ok(pick.map(|s| {
+        let account = serde_json::from_str::<Value>(&s.config).ok().and_then(|c| c.get("account_id").and_then(Value::as_str).map(String::from));
+        (s.id.clone(), account)
+    }))
+}
+
+/// A send step while the card is prepared (onboarding spec §5.7, G1n): the text, the address
+/// and a draft written through the send door (`life_send_draft`), or the card line saying what
+/// is missing. Nothing here sends: the person's Send tap holds the draft, and only the send
+/// worker sends it. When this pass writes no draft ([`write_draft`] answers without a `send_id`),
+/// the draft of an earlier pass ends and the step says `nothing_to_send`.
+async fn draft_send(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
+    let mut out = write_draft(db, deps, space, step, ctx).await?;
+    let drafted = out.result.as_ref().is_some_and(|r| r.get("send_id").is_some());
+    if !drafted && db.life_send_nothing(space, &ctx.m.id, &step.key, ctx.now).await? {
+        out.result.get_or_insert_with(|| json!({}))["nothing_to_send"] = json!(true);
     }
+    Ok(out)
+}
+
+/// [`draft_send`]'s draft, by the step's verb:
+/// - `email.send` to `person.email`: the person's own typed email in People, never a guess. With
+///   none, the text stays on the card with an offer to add the email, and no draft.
+/// - `email.send` to `thread`: a reply on the mail thread that made the moment, to its Reply-To
+///   (else its From), through that thread's own Gmail account.
+/// - `calendar.invite`: the moment as an event, with the People named by its `guests` fact who
+///   have an email. With none, it can't be prepared and says so.
+async fn write_draft(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
+    let m = ctx.m;
+    // Gone out, or going out now: never written again (and no model call)
+    if let Some(row) = db.life_send_newest(space, &m.id, &step.key).await? {
+        if matches!(row.state.as_str(), "sent" | "sending") {
+            return Ok(Outcome::ready(json!({"type": "send", "send_id": row.id, "kind": row.kind, "state": row.state, "sent": row.state == "sent"})));
+        }
+    }
+    let title = clip(&m.title, 120);
+    let (payload, recipients, mut shown) = match &step.verb {
+        Verb::EmailSend { to, template } => {
+            let gen = run_gen(deps, space, step, template, ctx).await;
+            let Some(text) = gen.result.as_ref().and_then(|r| r.get("text")).and_then(Value::as_str).map(String::from) else {
+                return Ok(gen);
+            };
+            let mut shown = gen.result.clone().unwrap_or_else(|| json!({}));
+            let mut p = send::Payload {
+                v: 1,
+                kind: send::SendKind::EmailNew.as_str().into(),
+                source_id: None,
+                account_id: None,
+                to: vec![],
+                cc: vec![],
+                subject: String::new(),
+                body: text,
+                thread_id: None,
+                in_reply_to: None,
+                event: None,
+            };
+            let mut recipients = Vec::new();
+            if to == "thread" {
+                let Some((thread, source)) = db.life_mail_thread_of_moment(space.as_str(), &m.id).await? else {
+                    shown["missing"] = json!("thread");
+                    return Ok(Outcome::ready(shown));
+                };
+                let reply: Vec<_> = thread.reply_addrs.iter().filter(|a| a.via == "reply_to" && send::addr_ok(&send::norm_addr(&a.addr))).collect();
+                let from: Vec<_> = thread.reply_addrs.iter().filter(|a| a.via == "from" && send::addr_ok(&send::norm_addr(&a.addr))).collect();
+                let pick = if reply.is_empty() { from } else { reply };
+                if pick.is_empty() {
+                    shown["missing"] = json!("thread");
+                    return Ok(Outcome::ready(shown));
+                }
+                for a in pick {
+                    let addr = send::norm_addr(&a.addr);
+                    let new_to_you = a.new_to_you || !db.life_addr_known(space.as_str(), &addr).await?;
+                    recipients.push(recipient(&addr, "thread", new_to_you));
+                    p.to.push(addr);
+                }
+                let src = match source.as_deref() {
+                    Some(id) => send_source(db, space, "composio_gmail", Some(id), false).await?,
+                    None => None,
+                };
+                (p.source_id, p.account_id) = src.map_or((None, None), |(id, acc)| (Some(id), acc));
+                p.kind = send::SendKind::EmailReply.as_str().into();
+                p.subject = if title.to_lowercase().starts_with("re:") { title.clone() } else { format!("Re: {title}") };
+                p.thread_id = Some(thread.thread_id);
+                p.in_reply_to = thread.message_id;
+            } else {
+                let Some(person) = db.life_person_of_moment(space.as_str(), &m.id).await? else {
+                    shown["missing"] = json!("person");
+                    return Ok(Outcome::ready(shown));
+                };
+                let email = person.email.as_deref().map(send::norm_addr).filter(|e| send::addr_ok(e));
+                let Some(email) = email else {
+                    shown["offer"] = json!({"add_email": {"person_id": person.id, "name": person.name}});
+                    return Ok(Outcome::ready(shown));
+                };
+                recipients.push(recipient(&email, "people", false));
+                p.to.push(email);
+                (p.source_id, p.account_id) = send_source(db, space, "composio_gmail", None, true).await?.map_or((None, None), |(id, acc)| (Some(id), acc));
+                p.subject = if template == "card_message" { "Happy birthday!".into() } else { title.clone() };
+            }
+            shown["to"] = json!(p.to);
+            shown["subject"] = json!(p.subject);
+            (p, recipients, shown)
+        }
+        Verb::CalendarInvite { guests } => {
+            let names: Vec<String> = guests
+                .as_deref()
+                .and_then(|g| ctx.fact(g))
+                .map(|v| v.split(',').map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect())
+                .unwrap_or_default();
+            let people = db.life_people(space.as_str()).await?;
+            let mut recipients = Vec::new();
+            let mut emails = Vec::new();
+            for p in people.iter().filter(|p| names.contains(&p.name.trim().to_lowercase())) {
+                if let Some(e) = p.email.as_deref().map(send::norm_addr).filter(|e| send::addr_ok(e)) {
+                    if !emails.contains(&e) && emails.len() < send::MAX_GUESTS {
+                        recipients.push(recipient(&e, "people", false));
+                        emails.push(e);
+                    }
+                }
+            }
+            if emails.is_empty() {
+                return Ok(Outcome::couldnt("make the invite: nobody on it has an email in People yet."));
+            }
+            let end = m.ends_at.filter(|e| *e > m.starts_at).unwrap_or(m.starts_at + Duration::hours(1));
+            let event = send::EventPart {
+                title: title.clone(),
+                start: m.starts_at.to_rfc3339(),
+                end: end.to_rfc3339(),
+                tz: m.tz.clone(),
+                place: ctx.fact("place.address").map(|a| clip(&a, 300)),
+                guests: emails.clone(),
+            };
+            let (source_id, account_id) = send_source(db, space, "composio_calendar", None, true).await?.map_or((None, None), |(id, acc)| (Some(id), acc));
+            let p = send::Payload {
+                v: 1,
+                kind: send::SendKind::CalendarInvite.as_str().into(),
+                source_id,
+                account_id,
+                to: vec![],
+                cc: vec![],
+                subject: title.clone(),
+                body: String::new(),
+                thread_id: None,
+                in_reply_to: None,
+                event: Some(event),
+            };
+            let shown = json!({"type": "after_yes", "text": format!("Invites {} to \"{title}\" once you tap Send.", plural(emails.len() as u32, "guest"))});
+            (p, recipients, shown)
+        }
+        _ => return Ok(Outcome::couldnt(format!("prepare \"{}\".", step.key))),
+    };
+    let canonical = match send::canonical(&payload) {
+        Ok(c) => c,
+        Err(e) => return Ok(Outcome::couldnt(format!("write what goes out: {}", e.message()))),
+    };
+    let recipients = Value::Array(recipients).to_string();
+    let new = NewSend { moment_id: &m.id, step_key: &step.key, payload: &canonical, recipients: &recipients, dropped: 0 };
+    let (id, state) = match db.life_send_draft(space, &new, ctx.now).await? {
+        Drafted::Made(id) => (id, "draft"),
+        Drafted::Sending(id) => (id, "sending"),
+        Drafted::AlreadySent => match db.life_send_newest(space, &m.id, &step.key).await? {
+            Some(row) => (row.id, "sent"),
+            None => return Ok(Outcome::couldnt("write what goes out: it changed meanwhile.")),
+        },
+    };
+    shown["type"] = json!("send");
+    shown["send_id"] = json!(id);
+    shown["kind"] = json!(payload.kind);
+    shown["state"] = json!(state);
+    shown["sent"] = json!(state == "sent");
+    Ok(Outcome::ready(shown))
 }
 
 fn mode_str(mode: Mode) -> &'static str {
@@ -662,7 +872,7 @@ async fn run_steps(
             }
         }
         if !due(step, &ctx) {
-            db.life_step_drop(space, &m.id, &step.key).await?;
+            db.life_step_drop(space, &m.id, &step.key, now).await?;
             continue;
         }
         if waiting_to_retry(db, space, m, step, rows.get(&step.key), now, started).await? {
@@ -677,7 +887,7 @@ async fn run_steps(
         }
         let out = match step.mode {
             Mode::Auto => run_auto(db, deps, space, step, &ctx, geo_on).await?,
-            Mode::Ask => preview_ask(deps, space, step, &ctx).await,
+            Mode::Ask => preview_ask(db, deps, space, step, &ctx).await?,
         };
         let (result, error, ok) = result_text(&out);
         if is_gen(&step.verb) {
@@ -790,10 +1000,10 @@ async fn run_outward(
     row: &LifeStep,
     rows: &HashMap<String, LifeStep>,
     ctx: &Ctx<'_>,
-) -> Result<Outcome, RunError> {
+) -> Result<Outward, RunError> {
     let now = ctx.now;
     let title = clip(&m.title, 120);
-    Ok(match &step.verb {
+    Ok(Outward::Ran(match &step.verb {
         Verb::CalendarAdd => {
             // No Composio calendar yet (S4b): the person adds the file to their own calendar
             let href = format!("/api/life/moments/{}/event.ics", m.id);
@@ -806,7 +1016,7 @@ async fn run_outward(
             let items: Vec<(String, DateTime<Utc>)> =
                 at.iter().filter_map(|k| reminder_time(k, ctx, rows).filter(|t| *t > now).map(|t| (k.clone(), t))).collect();
             if items.is_empty() {
-                return Ok(Outcome::couldnt("set the reminders: kwant couldn't work out a time that's still ahead."));
+                return Ok(Outward::Ran(Outcome::couldnt("set the reminders: kwant couldn't work out a time that's still ahead.")));
             }
             let summary = if items.len() == 1 { "1 reminder set".to_string() } else { format!("{} reminders set", items.len()) };
             let detail = json!({"at": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}).to_string();
@@ -836,8 +1046,40 @@ async fn run_outward(
                 None => Outcome::couldnt("save the draft: there was no draft to save."),
             }
         }
+        // A send step goes out only by the person's Send tap and the send worker (§5.7.10): this
+        // arm reads where its draft stands, and never sends
+        Verb::EmailSend { .. } | Verb::CalendarInvite { .. } => match db.life_send_newest(space, &m.id, &step.key).await? {
+            Some(send) => match send.state.as_str() {
+                "held" | "sending" => return Ok(Outward::Waiting),
+                "sent" => Outcome::ready(json!({"type": "send", "send_id": send.id, "kind": send.kind, "state": "sent", "sent": true})),
+                "draft" | "cancelled" => return Ok(Outward::Ready),
+                _ => Outcome::couldnt("send it: it didn't go out. Check the card."),
+            },
+            None => {
+                // No address, so no draft: the written text is saved on the card, never sent
+                let draft = row.result.as_deref().and_then(|r| serde_json::from_str::<Value>(r).ok());
+                match draft.as_ref().and_then(|d| d.get("text")).and_then(Value::as_str) {
+                    Some(text) if matches!(step.verb, Verb::EmailSend { .. }) => {
+                        let detail = json!({"text": text}).to_string();
+                        db.life_receipt_add(space, &m.id, &step.key, "draft.text", "Draft saved on the card (not sent)", &detail, "undoable", now).await?;
+                        Outcome::ready(json!({"type": "draft", "text": text, "sent": false}))
+                    }
+                    _ => Outcome::couldnt("send it: there was nothing to send."),
+                }
+            }
+        },
         _ => Outcome::couldnt(format!("do \"{}\": it isn't an after-yes step.", step.key)),
-    })
+    }))
+}
+
+/// What [`run_outward`] did with one kept step.
+enum Outward {
+    /// It ran: `done` or `failed`.
+    Ran(Outcome),
+    /// A send held or going out: the step stays `doing` for the send worker.
+    Waiting,
+    /// A send draft that waits for its Send tap: the step goes back to `ready`, not counted.
+    Ready,
 }
 
 /// After the person's yes: the `ask` steps they kept, in playbook order, one receipt each; then
@@ -858,9 +1100,21 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
     }
     let rows: HashMap<String, LifeStep> = db.life_steps(space, id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
     let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
-    let (mut done, mut failed) = (0, 0);
+    let (mut done, mut failed, mut waiting) = (0, 0, 0);
     for step in p.ask_steps() {
         let Some(row) = rows.get(&step.key) else { continue };
+        // A step with `life_sends` rows is a send step: its rows say where it is, and only the
+        // send worker sends (keyed on the rows, not the verb, so this lands before G1n's verbs)
+        if let Some(send) = db.life_send_newest(space, id, &step.key).await? {
+            match send_step(db, space, id, row, &send, version, now).await? {
+                SendStep::Waiting => waiting += 1,
+                SendStep::Done => done += 1,
+                SendStep::Failed => failed += 1,
+                SendStep::Skip => {}
+                SendStep::Stopped => return Ok(AfterYes::Stopped),
+            }
+            continue;
+        }
         if row.state == "doing" {
             // An earlier pass stopped part way: never run it twice (a second calendar item or
             // reminder), say so instead
@@ -885,7 +1139,17 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
                 return Ok(AfterYes::Stopped);
             }
         }
-        let out = run_outward(db, deps, space, &m, step, row, &rows, &ctx).await?;
+        let out = match run_outward(db, deps, space, &m, step, row, &rows, &ctx).await? {
+            Outward::Ran(out) => out,
+            Outward::Waiting => {
+                waiting += 1;
+                continue;
+            }
+            Outward::Ready => {
+                db.life_step_put(space, id, &step.key, "ask", "ready", row.result.as_deref(), None, now).await?;
+                continue;
+            }
+        };
         let (result, error, ok) = result_text(&out);
         let state = if ok { "done" } else { "failed" };
         if let Err(e) = db.life_step_put(space, id, &step.key, "ask", state, result.as_deref(), error.as_deref(), now).await {
@@ -902,11 +1166,124 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
             failed += 1;
         }
     }
-    Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {
-        Ok(_) => AfterYes::Done { done, failed },
-        Err(_) => AfterYes::Stopped,
+    Ok(match finish_if_settled(db, space, id).await? {
+        Settled::Finished | Settled::Waiting => AfterYes::Done { done, failed, waiting },
+        Settled::Refused => AfterYes::Stopped,
     })
 }
+
+/// The Moment's `AfterYesFinished`, once nothing is left to wait for: no live `life_sends` row
+/// (`draft`, `held` or `sending`), no step `doing`, and no send the card still offers that ended
+/// without going out (`failed`, `unknown` or `expired`): that one waits for "Try again" (rev 7).
+/// `after_yes` ends with it, and the send worker, Undo and the sweeps call it after they move a
+/// send step on (§5.7.10).
+///
+/// A card kept open by such a send still ends: with Done, with Never for this kind, or when the
+/// Moment is over ([`crate::life::send_worker::sweep_drafts`]).
+pub async fn finish_if_settled(db: &Database, space: &SpaceId, id: &str) -> Result<Settled, RunError> {
+    if db.life_send_any_live(space, id).await?
+        || db.life_send_any_not_out(space, id).await?
+        || db.life_steps(space, id).await?.iter().any(|s| s.state == "doing")
+    {
+        return Ok(Settled::Waiting);
+    }
+    Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {
+        Ok(_) => Settled::Finished,
+        Err(_) => Settled::Refused,
+    })
+}
+
+/// The boot sweep's S4 rule for one `doing` send step with no live row (§5.7.10): moved on from
+/// its newest row as the send arm does (`sent` → `done`, or `failed` with the "went out" line
+/// when the yes no longer stands, Q18; `failed`/`unknown`/`expired` → `failed`;
+/// `draft`/`cancelled` → `ready`), then [`finish_if_settled`]. Run after the sweep's `COMMIT`.
+pub async fn settle_send_step(db: &Database, space: &SpaceId, id: &str, step_key: &str, now: DateTime<Utc>) -> Result<Settled, RunError> {
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(Settled::Refused) };
+    let row = db.life_steps(space, id).await?.into_iter().find(|s| s.step_key == step_key);
+    let send = db.life_send_newest(space, id, step_key).await?;
+    if let (Some(row), Some(send)) = (row, send) {
+        if !matches!(send.state.as_str(), "held" | "sending") {
+            send_step(db, space, id, &row, &send, m.version, now).await?;
+        }
+    }
+    finish_if_settled(db, space, id).await
+}
+
+/// Where one send step stands after a pass of [`after_yes`].
+enum SendStep {
+    /// Held or going out: left `doing` for the worker.
+    Waiting,
+    Done,
+    Failed,
+    /// Nothing to do or count (a draft waits for its tap, the step is already settled).
+    Skip,
+    Stopped,
+}
+
+/// One send step in [`after_yes`], read from its newest `life_sends` row. Nothing here sends.
+/// - `held`/`sending`: the step goes (or stays) `doing` and waits for the worker; a second pass
+///   during the hold never turns it into "stopped part way".
+/// - `sent`: the step is `done` (F1c: a `failed` step too, after a Change), or `failed` with
+///   the "went out" line when the yes no longer stands (Q18).
+/// - `failed`/`unknown`/`expired`: a `doing` or open step is `failed`.
+/// - `draft`/`cancelled`: a `doing` step goes back to `ready` (Undo won, or a crash); it waits
+///   for a new tap and isn't counted.
+async fn send_step(
+    db: &Database,
+    space: &SpaceId,
+    id: &str,
+    row: &LifeStep,
+    send: &crate::db::life_sends::LifeSendRow,
+    version: i64,
+    now: DateTime<Utc>,
+) -> Result<SendStep, RunError> {
+    let key = row.step_key.as_str();
+    let open = matches!(row.state.as_str(), "ready" | "pending" | "doing");
+    let stands = |m: Option<LifeMoment>| m.is_some_and(|m| yes_stands(&m, version));
+    Ok(match send.state.as_str() {
+        "held" | "sending" if row.state == "doing" => SendStep::Waiting,
+        "held" | "sending" if open => {
+            if !stands(db.life_moment(space, id).await?) {
+                return Ok(SendStep::Stopped);
+            }
+            match db.life_step_put(space, id, key, "ask", "doing", row.result.as_deref(), None, now).await {
+                Ok(true) => SendStep::Waiting,
+                Ok(false) => SendStep::Skip,
+                Err(e) => {
+                    tracing::warn!("kwant Life: step {key} of {id} refused: {e}");
+                    SendStep::Stopped
+                }
+            }
+        }
+        "sent" if open || row.state == "failed" => {
+            let result = row.result.as_deref();
+            if stands(db.life_moment(space, id).await?) && db.life_step_put(space, id, key, "ask", "done", result, None, now).await.is_ok() {
+                SendStep::Done
+            } else if row.state == "failed" {
+                // F1c: the yes was cleared meanwhile; it stays failed
+                return Ok(SendStep::Stopped);
+            } else {
+                db.life_step_put(space, id, key, "ask", "failed", result, Some(WENT_OUT_CHANGED), now).await?;
+                SendStep::Failed
+            }
+        }
+        "failed" | "unknown" | "expired" if open => {
+            let line = send.result.as_deref().unwrap_or(NOT_SENT);
+            db.life_step_put(space, id, key, "ask", "failed", None, Some(line), now).await?;
+            SendStep::Failed
+        }
+        "draft" | "cancelled" if row.state == "doing" => {
+            db.life_step_put(space, id, key, "ask", "ready", row.result.as_deref(), None, now).await?;
+            SendStep::Skip
+        }
+        _ => SendStep::Skip,
+    })
+}
+
+/// A send went out, but the yes no longer stands (Q18): the receipt stays, and the next yes
+/// puts the step `done`.
+const WENT_OUT_CHANGED: &str = crate::db::life_sends::LINE_WENT_OUT_CHANGED;
+const NOT_SENT: &str = "Not sent. Check the card and try again.";
 
 fn plural(n: u32, one: &str) -> String {
     if n == 1 {

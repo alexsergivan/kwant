@@ -14,8 +14,9 @@
     { "key": "travel",   "mode": "auto", "do": "gen.note",      "template": "travel_note", "uses": ["dest.country"] },
     { "key": "ooo",      "mode": "ask",  "do": "draft.text",    "template": "out_of_office", "uses": ["start", "end"] },
     { "key": "split",    "mode": "ask",  "do": "pocket.create", "kit": "split", "if": "people_count >= 2" },
+    { "key": "invite",   "mode": "ask",  "do": "calendar.invite", "guests": "people", "if": "people_count >= 2" },
     { "key": "calendar", "mode": "ask",  "do": "calendar.add" },
     { "key": "remind",   "mode": "ask",  "do": "reminder.arm",  "at": ["checkin_opens", "leave"] }
   ],
-  "card": { "icon": "✈️", "lines": ["flights", "hotel", "leave", "weather", "packing", "passport", "travel", "ooo", "split"] }
+  "card": { "icon": "✈️", "lines": ["flights", "hotel", "leave", "weather", "packing", "passport", "travel", "ooo", "split", "invite"] }
 }

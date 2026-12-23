@@ -1,0 +1,181 @@
+{
+ "source": "Answer shape from Google's public People API reference (otherContacts.list, Person) and the public schema of Composio's GMAIL_GET_PEOPLE; written 2026-12-22 without a dev key",
+ "note": "Synthetic people; no personal data. NOT a recorded answer: Google documents names, emailAddresses, phoneNumbers and metadata for otherContacts, not birthdays (Radar Q1), so the birthdays here are what a working answer would look like",
+ "first": {
+  "other_contacts": {
+   "otherContacts": [
+    {
+     "resourceName": "otherContacts/c1",
+     "etag": "%Eg",
+     "metadata": {
+      "sources": [
+       {
+        "type": "OTHER_CONTACT",
+        "id": "1"
+       }
+      ]
+     },
+     "names": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "displayName": "Mara Zeleni",
+       "givenName": "Mara"
+      }
+     ],
+     "birthdays": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "date": {
+        "year": 1984,
+        "month": 3,
+        "day": 9
+       }
+      }
+     ],
+     "emailAddresses": [
+      {
+       "value": "mara@mail.example"
+      }
+     ],
+     "phoneNumbers": [
+      {
+       "value": "+386 40 000 001"
+      }
+     ]
+    },
+    {
+     "resourceName": "otherContacts/c2",
+     "etag": "%Eg",
+     "metadata": {
+      "sources": [
+       {
+        "type": "OTHER_CONTACT",
+        "id": "2"
+       }
+      ]
+     },
+     "names": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "displayName": "No Birthday",
+       "givenName": "No"
+      }
+     ],
+     "emailAddresses": [
+      {
+       "value": "nobody@mail.example"
+      }
+     ]
+    },
+    {
+     "resourceName": "otherContacts/c3",
+     "etag": "%Eg",
+     "metadata": {
+      "sources": [
+       {
+        "type": "OTHER_CONTACT",
+        "id": "3"
+       }
+      ]
+     },
+     "birthdays": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "date": {
+        "month": 5,
+        "day": 5
+       }
+      }
+     ]
+    },
+    {
+     "resourceName": "otherContacts/c4",
+     "etag": "%Eg",
+     "metadata": {
+      "sources": [
+       {
+        "type": "OTHER_CONTACT",
+        "id": "4"
+       }
+      ]
+     },
+     "names": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "displayName": "Bad Date",
+       "givenName": "Bad"
+      }
+     ],
+     "birthdays": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "date": {
+        "month": 13,
+        "day": 40
+       }
+      }
+     ]
+    }
+   ],
+   "nextPageToken": "page-2",
+   "totalSize": 5
+  }
+ },
+ "second": {
+  "other_contacts": {
+   "otherContacts": [
+    {
+     "resourceName": "otherContacts/c5",
+     "etag": "%Eg",
+     "metadata": {
+      "sources": [
+       {
+        "type": "OTHER_CONTACT",
+        "id": "5"
+       }
+      ]
+     },
+     "names": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "displayName": "Tine Sever",
+       "givenName": "Tine"
+      }
+     ],
+     "birthdays": [
+      {
+       "metadata": {
+        "primary": true
+       },
+       "date": {
+        "month": 11,
+        "day": 30
+       }
+      }
+     ],
+     "emailAddresses": [
+      {
+       "value": "tine@mail.example"
+      }
+     ]
+    }
+   ],
+   "nextPageToken": "page-3",
+   "totalSize": 5
+  }
+ }
+}

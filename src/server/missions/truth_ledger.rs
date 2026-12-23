@@ -424,7 +424,7 @@ pub async fn scan_bot(state: &AppState, kwant: &Kwant) -> Vec<Dispute> {
     let mut facts = state.db.bot_memory_facts(&kwant.id).await.unwrap_or_default();
     let own: HashSet<String> = facts.iter().map(|f| f.id.clone()).collect();
     let teams = state.db.teams_of_kwant(&kwant.id).await.unwrap_or_default();
-    facts.extend(state.db.shared_facts(&kwant.space_id, &teams, false).await.unwrap_or_default());
+    facts.extend(state.db.shared_facts(&kwant.space_id, &teams, false, false).await.unwrap_or_default());
     let known = known_pairs(state, &facts).await;
     let only: HashSet<&str> = own.iter().map(String::as_str).collect();
     let pairs: Vec<(String, String, &str)> =
@@ -608,7 +608,7 @@ pub async fn team_prompt(state: &AppState, kwant: &Kwant) -> String {
 /// 2 KB, oldest first. Empty when there are none.
 async fn team_block(state: &AppState, kwant: &Kwant) -> String {
     let teams = state.db.teams_of_kwant(&kwant.id).await.unwrap_or_default();
-    let facts = state.db.shared_facts(&kwant.space_id, &teams, true).await.unwrap_or_default();
+    let facts = state.db.shared_facts(&kwant.space_id, &teams, true, true).await.unwrap_or_default();
     let mut lines = Vec::new();
     let mut used = 0;
     for f in facts.iter().rev() {
@@ -770,8 +770,13 @@ fn all_tools() -> Vec<Value> {
 /// Whether `kwant` may read `f` (already in its space): its own notes unless its notes are off
 /// (memory-off-per-bot, #2055), and its teams' and space's facts. A team or space fact still
 /// `proposed` stays with the bot that proposed it until the person confirms it, so no other bot
-/// quotes what the person hasn't seen yet.
+/// quotes what the person hasn't seen yet. An About-you fact (life-about, G1b) is never one: it
+/// reaches bots only through the `[About the person]` block, which outsider turns (a guest, a
+/// Telegram customer, a Santa maker) never get, so a fact tool can't hand it to one either.
 fn bot_may_see(kwant: &Kwant, teams: &[String], f: &Fact) -> bool {
+    if f.scope == "space" && crate::db::life_about::is_about_ref(f.source_ref.as_deref()) {
+        return false;
+    }
     let in_scope = match f.scope.as_str() {
         "bot" => return f.scope_id == kwant.id && !kwant.memory_mode.is_off(),
         "space" => true,
@@ -1062,6 +1067,17 @@ pub async fn needs_you(state: &AppState, task: &super::Task) -> Vec<Value> {
 
 // C2: person routes (all person only through the `/api/facts` prefix, `auth::person_only`)
 
+/// A ledger write's error: 409 `edit_in_about_you` when the fact is kwant Life's About you one
+/// (only About you changes it, onboarding spec §2.4), else 500.
+fn ledger_err(e: crate::db::DbError) -> Response {
+    match e {
+        crate::db::DbError::Conflict(c) if c == crate::db::life_about::EDIT_IN_ABOUT_YOU => {
+            conflict_body("Change it in About you".into(), Some(crate::db::life_about::EDIT_IN_ABOUT_YOU))
+        }
+        e => internal(e),
+    }
+}
+
 fn conflict_body(error: String, status: Option<&str>) -> Response {
     // The code is the state found (the UI reads it), or `conflict` when there is none
     (StatusCode::CONFLICT, Json(json!({ "error": error, "status": status, "code": status.unwrap_or("conflict") }))).into_response()
@@ -1165,7 +1181,7 @@ pub async fn promote(State(state): State<AppState>, RawQuery(q): RawQuery, heade
             }
             Some(_) => {}
         }
-        let new = state.db.promote_fact(&space, &id, body.scope.trim(), &scope_id).await.map_err(internal)?.ok_or_else(|| not_found("fact"))?;
+        let new = state.db.promote_fact(&space, &id, body.scope.trim(), &scope_id).await.map_err(ledger_err)?.ok_or_else(|| not_found("fact"))?;
         fact_changed(&state, &new);
         scan_shared(&state, &space).await;
         fact_json(&state, &space, &new.id).await.map_err(internal)?.ok_or_else(|| not_found("fact"))
@@ -1210,7 +1226,7 @@ pub async fn expire(State(state): State<AppState>, RawQuery(q): RawQuery, Path(i
             Ok(None) => not_found("fact"),
             Err(e) => internal(e),
         },
-        Err(e) => internal(e),
+        Err(e) => ledger_err(e),
     }
 }
 
@@ -1359,7 +1375,7 @@ async fn decide_dispute(state: AppState, q: Option<String>, headers: HeaderMap, 
             Some(w) => state.db.resolve_dispute(&space, &id, w.trim(), "person").await,
             None => state.db.dismiss_dispute(&space, &id).await,
         };
-        match res.map_err(internal)? {
+        match res.map_err(ledger_err)? {
             DisputeDecision::Done(d) => {
                 after_decision(&state, &d).await;
                 Ok(dispute_json(&state, &d).await)

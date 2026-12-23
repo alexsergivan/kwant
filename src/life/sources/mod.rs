@@ -12,10 +12,21 @@
 //! - **Tell** ([`tell`]): the person's own words, read by the reader; facts it can quote are
 //!   confirmed, a date it can't read stays uncertain.
 //!
+//! - **Gmail and Google Calendar** (`composio_gmail`, `composio_calendar`, slice G1f): read
+//!   through Life's own Composio project ([`google`]), every
+//!   [`crate::db::life_sources::COMPOSIO_SYNC_EVERY_HOURS`] hours (each read is billed).
+//! - **Notion** (`composio_notion`, `notion_token`, slice G1g): the pages the person picked, through
+//!   Life's Composio or with a pasted token ([`notion`]), once a day.
+//! - **Outlook mail and calendar** (`composio_outlook_mail`, `composio_outlook_calendar`, slice
+//!   G1l): the same way and as often ([`outlook`]).
+//!
 //! Calendars and mailboxes sync every [`SYNC_EVERY_MINUTES`] while the space has Life on.
 
 pub mod fetch;
+pub mod google;
 pub mod mail;
+pub mod notion;
+pub mod outlook;
 
 use crate::db::life::{Ingested, MomentHint, NewSignal, SignalField};
 use crate::db::life_sources::LifeSourceRow;
@@ -34,7 +45,7 @@ use zeroize::Zeroizing;
 
 /// The vault owner of every Life secret (spec §5.1 "Forget my Life data").
 pub const VAULT_OWNER: &str = "kwnt-life";
-pub const SYNC_EVERY_MINUTES: i64 = 30;
+pub const SYNC_EVERY_MINUTES: i64 = crate::db::life_sources::LINK_SYNC_EVERY_MINUTES;
 /// How often the loop looks for sources that are due.
 pub const TICK_SECS: u64 = 300;
 /// Most sources synced in one tick.
@@ -58,19 +69,38 @@ pub enum Kind {
     Vcard,
     Mailbox,
     Letters,
+    /// Life onboarding (onboarding spec §4): Gmail and Google Calendar read through Life's own
+    /// Composio project, Notion (picked pages), and wave 3's Outlook mail and calendar.
+    ComposioGmail,
+    ComposioCalendar,
+    ComposioNotion,
+    ComposioOutlookMail,
+    ComposioOutlookCalendar,
+    /// A pasted Notion internal-integration token, kept in the vault like a calendar link.
+    NotionToken,
+    /// The person's People list (names and birthdays they typed or imported).
+    People,
 }
 
 impl Kind {
-    /// The kinds the person adds by `POST /api/life/sources` (the Tell box's `chat` source is
-    /// made by its first use).
+    /// Every kind a person's source can be (the Tell box's `chat` source is made by its first
+    /// use, and `bot_email` is the bot email slice's). The `life_sources` CHECK lists each one.
+    pub const ALL: [Kind; 11] = [
+        Kind::Ics,
+        Kind::Vcard,
+        Kind::Mailbox,
+        Kind::Letters,
+        Kind::ComposioGmail,
+        Kind::ComposioCalendar,
+        Kind::ComposioNotion,
+        Kind::ComposioOutlookMail,
+        Kind::ComposioOutlookCalendar,
+        Kind::NotionToken,
+        Kind::People,
+    ];
+
     pub fn parse(s: &str) -> Option<Kind> {
-        match s {
-            "ics" => Some(Kind::Ics),
-            "vcard" => Some(Kind::Vcard),
-            "mailbox" => Some(Kind::Mailbox),
-            "letters" => Some(Kind::Letters),
-            _ => None,
-        }
+        Kind::ALL.into_iter().find(|k| k.as_str() == s)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -79,7 +109,39 @@ impl Kind {
             Kind::Vcard => "vcard",
             Kind::Mailbox => "mailbox",
             Kind::Letters => "letters",
+            Kind::ComposioGmail => "composio_gmail",
+            Kind::ComposioCalendar => "composio_calendar",
+            Kind::ComposioNotion => "composio_notion",
+            Kind::ComposioOutlookMail => "composio_outlook_mail",
+            Kind::ComposioOutlookCalendar => "composio_outlook_calendar",
+            Kind::NotionToken => "notion_token",
+            Kind::People => "people",
         }
+    }
+
+    /// Read through Composio: the sign-in is Composio's, so a move leaves it behind.
+    pub fn is_composio(self) -> bool {
+        self.as_str().starts_with("composio_")
+    }
+
+    /// Whether `POST /api/life/sources` adds this kind yet. Each new kind's own slice (the
+    /// Composio reads, the Notion token) turns it on with its add path; until then the route
+    /// answers `bad_kind`, as for any kind it doesn't know. People is never added there: the
+    /// first `POST /api/life/people` makes it (G1d).
+    pub fn addable(self) -> bool {
+        matches!(
+            self,
+            Kind::Ics
+                | Kind::Vcard
+                | Kind::Mailbox
+                | Kind::Letters
+                | Kind::ComposioGmail
+                | Kind::ComposioCalendar
+                | Kind::ComposioOutlookMail
+                | Kind::ComposioOutlookCalendar
+                | Kind::ComposioNotion
+                | Kind::NotionToken
+        )
     }
 }
 
@@ -95,6 +157,18 @@ pub enum SourceError {
     Vault,
     NotFound,
     Db,
+    /// The app (Gmail, Google Calendar, Outlook) isn't signed in to Life's Composio user yet.
+    NotConnected,
+    /// No usable Life key (`needs_key`, `needs_project_key`, `cloud_off`).
+    NeedsKey(&'static str),
+    /// Composio couldn't be asked.
+    Composio,
+    /// A send through it is held or going out (Disconnect and forget waits; the card offers Undo).
+    Sending,
+    /// Notion refused the pasted token.
+    NotionToken,
+    /// Notion couldn't be asked.
+    Notion,
 }
 
 impl SourceError {
@@ -109,6 +183,12 @@ impl SourceError {
             SourceError::Vault => "vault",
             SourceError::NotFound => "not_found",
             SourceError::Db => "internal",
+            SourceError::NotConnected => "not_connected",
+            SourceError::NeedsKey(reason) => reason,
+            SourceError::Composio => "composio_unreachable",
+            SourceError::Sending => "sending",
+            SourceError::NotionToken => "token_refused",
+            SourceError::Notion => "notion_unreachable",
         }
     }
 
@@ -122,12 +202,21 @@ impl SourceError {
             SourceError::Vault => "kwant couldn't use the password vault.".into(),
             SourceError::NotFound => "That Life source isn't there any more.".into(),
             SourceError::Db => "Something went wrong on kwant's side. Try again.".into(),
+            SourceError::NotConnected => "Sign in on composio.dev first, then add it again.".into(),
+            SourceError::NeedsKey(_) => "Life needs its Composio key first.".into(),
+            SourceError::Composio => "Composio couldn't be reached; try again in a minute.".into(),
+            SourceError::Sending => "A message is going out through it. Undo it or wait a few seconds, then try again.".into(),
+            SourceError::NotionToken => "Notion didn't accept the token. Copy it again from your integration.".into(),
+            SourceError::Notion => "Notion couldn't be reached; try again in a minute.".into(),
         }
     }
 }
 
 impl From<DbError> for SourceError {
     fn from(e: DbError) -> Self {
+        if matches!(&e, DbError::Conflict(c) if c == crate::db::life_sends::SENDING) {
+            return SourceError::Sending;
+        }
         tracing::warn!("life sources: {e}");
         SourceError::Db
     }
@@ -143,8 +232,8 @@ fn vault_err(e: StoreError) -> SourceError {
     }
 }
 
-/// `POST /api/life/sources`. `url` and `password` are secrets: they go to the vault only, and
-/// this type has no `Debug` so neither can reach a log.
+/// `POST /api/life/sources`. `url`, `password` and `token` are secrets: they go to the vault only, and
+/// this type has no `Debug` so none can reach a log.
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewSource {
@@ -162,6 +251,12 @@ pub struct NewSource {
     /// `mailbox`: the authentication servers whose DMARC verdict counts (`mx.google.com`).
     #[serde(default)]
     pub trusted_servers: Vec<String>,
+    /// `notion_token`: the pasted integration token.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// `composio_notion`, `notion_token`: the picked page ids.
+    #[serde(default)]
+    pub pages: Vec<String>,
 }
 
 /// A mailbox source's `config`.
@@ -273,7 +368,7 @@ pub async fn forget_secret(state: &AppState, source_id: &str) -> Result<(), Sour
 /// Adds a source the person chose. A link is checked with `public_only` before anything is
 /// saved; the secret goes to the vault first, and is taken back if the row can't be written.
 pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<LifeSourceRow, SourceError> {
-    let kind = Kind::parse(req.kind.trim()).ok_or(SourceError::BadKind)?;
+    let kind = Kind::parse(req.kind.trim()).filter(|k| k.addable()).ok_or(SourceError::BadKind)?;
     let existing = state.db.life_sources(space.as_str()).await?;
     if existing.len() >= MAX_SOURCES {
         return Err(SourceError::TooMany);
@@ -328,6 +423,41 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             }
             (label_or("Your letters".into()), json!({}), None)
         }
+        Kind::ComposioGmail | Kind::ComposioCalendar | Kind::ComposioOutlookMail | Kind::ComposioOutlookCalendar => {
+            if existing.iter().any(|r| r.kind == kind.as_str()) {
+                return Err(SourceError::AlreadyAdded);
+            }
+            let (config, name) = composio_config(state, space, kind).await?;
+            (label_or(name.into()), config, None)
+        }
+        Kind::ComposioNotion => {
+            if existing.iter().any(|r| r.kind == kind.as_str()) {
+                return Err(SourceError::AlreadyAdded);
+            }
+            let pages = notion::check_pages(&req.pages).map_err(SourceError::BadConfig)?;
+            if pages.is_empty() {
+                return Err(SourceError::BadConfig("Pick at least one Notion page.".into()));
+            }
+            let (mut config, name) = composio_config(state, space, kind).await?;
+            config["pages"] = json!(pages);
+            (label_or(name.into()), config, None)
+        }
+        Kind::NotionToken => {
+            if existing.iter().any(|r| r.kind == kind.as_str()) {
+                return Err(SourceError::AlreadyAdded);
+            }
+            // The picker needs the token, so the pages may come after it (`change`)
+            let pages = notion::check_pages(&req.pages).map_err(SourceError::BadConfig)?;
+            let token = Zeroizing::new(req.token.as_deref().unwrap_or_default().trim().to_string());
+            let looks_right = (token.starts_with("ntn_") || token.starts_with("secret_")) && token.len() <= 200 && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !looks_right {
+                return Err(SourceError::BadConfig("That isn't a Notion integration token (it starts with ntn_ or secret_).".into()));
+            }
+            state.notion_api.check(&token).await.map_err(notion_err)?;
+            (label_or("Notion".into()), json!({"pages": pages}), Some((notion::NOTION_HOST.to_string(), token)))
+        }
+        // Refused above (`addable`)
+        Kind::People => return Err(SourceError::BadKind),
     };
     if let Some((origin, secret)) = &secret {
         save_secret(state, &id, origin, secret).await?;
@@ -354,12 +484,186 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
     Ok(row)
 }
 
-/// Deletes a source: its secret first (a locked vault deletes nothing), then the row.
-pub async fn delete(state: &AppState, space: &SpaceId, id: &str) -> Result<(), SourceError> {
-    state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
+/// A Notion answer as the add and picker routes' error.
+pub fn notion_err(e: notion::NotionFail) -> SourceError {
+    match e {
+        notion::NotionFail::Token => SourceError::NotionToken,
+        _ => SourceError::Notion,
+    }
+}
+
+/// `PATCH /api/life/sources/:id`: the Notion pages Life reads, or whether Gmail also brings
+/// birthdays from Google contacts. Turning that off removes the contacts it brought.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    #[serde(default)]
+    pub pages: Option<Vec<String>>,
+    #[serde(default)]
+    pub people: Option<bool>,
+}
+
+pub async fn change(state: &AppState, space: &SpaceId, id: &str, change: Change) -> Result<LifeSourceRow, SourceError> {
+    let row = state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
+    let kind = Kind::parse(&row.kind);
+    match (change.pages, change.people) {
+        (Some(pages), None) if matches!(kind, Some(Kind::ComposioNotion | Kind::NotionToken)) => {
+            let pages = notion::check_pages(&pages).map_err(SourceError::BadConfig)?;
+            if pages.is_empty() {
+                return Err(SourceError::BadConfig("Pick at least one Notion page.".into()));
+            }
+            state.db.life_source_config_put(space.as_str(), id, "pages", &json!(pages)).await?;
+        }
+        (None, Some(on)) if kind == Some(Kind::ComposioGmail) => {
+            // Read them at the next sync, not a day after the last time it was on
+            state.db.life_source_config_put(space.as_str(), id, "people_synced_at", &serde_json::Value::Null).await?;
+            state.db.life_source_config_put(space.as_str(), id, "people", &json!(on)).await?;
+            if !on && state.db.life_people_drop_contacts(space.as_str(), id).await? > 0 {
+                crate::life::people::sync_now(state, space).await?;
+            }
+        }
+        _ => return Err(SourceError::BadConfig("That can't be changed on this source.".into())),
+    }
+    state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)
+}
+
+/// A Gmail, Google Calendar, Outlook or Notion source's `config` (§5.6) and its default label, once Life's
+/// Composio user has an ACTIVE account for the app: `not_connected` otherwise, and no row.
+async fn composio_config(state: &AppState, space: &SpaceId, kind: Kind) -> Result<(serde_json::Value, &'static str), SourceError> {
+    let toolkit = crate::life::composio::toolkit(kind).ok_or(SourceError::BadKind)?;
+    let key = crate::life::composio::key(state).await;
+    let Some(secret) = key.secret() else {
+        return Err(SourceError::NeedsKey(key.name()));
+    };
+    let install = crate::life::composio::install_id(&state.db).await?;
+    let user = crate::life::composio::life_user(&install, space.as_str());
+    let account = match state.composio_api.active_account_id(secret, &user, toolkit).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Err(SourceError::NotConnected),
+        Err(e) if e.is_key() => return Err(SourceError::NeedsKey("key_refused")),
+        Err(_) => return Err(SourceError::Composio),
+    };
+    let mut config = json!({"toolkit": toolkit, "user": user, "key_source": key.name(), "account_id": account});
+    if kind != Kind::ComposioNotion {
+        config["people"] = json!(false);
+    }
+    let name = match kind {
+        Kind::ComposioOutlookMail => "Outlook mail",
+        Kind::ComposioOutlookCalendar => "Outlook calendar",
+        _ => app_name(toolkit),
+    };
+    Ok((config, name))
+}
+
+/// What a removal left behind: the apps whose Composio sign-in kwant couldn't remove.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Removed {
+    pub composio_left: Vec<&'static str>,
+    pub forgot: Option<crate::db::life_sources::SourceForgot>,
+}
+
+impl Removed {
+    /// The sentence for the person when something was left, else `None`.
+    pub fn message(&self) -> Option<String> {
+        let names: Vec<&str> = self.composio_left.iter().map(|t| app_name(t)).collect();
+        (!names.is_empty()).then(|| format!("Remove kwant Life's {} at composio.dev too", names.join(" and ")))
+    }
+}
+
+pub(crate) fn app_name(toolkit: &str) -> &'static str {
+    match toolkit {
+        "gmail" => "Gmail",
+        "googlecalendar" => "Google Calendar",
+        "notion" => "Notion",
+        "outlook" => "Outlook",
+        _ => "app",
+    }
+}
+
+/// Deletes a source: its secret first (a locked vault deletes nothing), then for a Composio
+/// source Life's connected account for that app and the bots' account Life made for its grant
+/// (§8.3, G1i; when Composio can't be asked, the row is still deleted and the app is named in
+/// `composio_left`), then the row with its grant. With `forget`, what the
+/// source taught Life goes too ([`crate::db::Database::life_source_forget`], §5.6).
+pub async fn delete(state: &AppState, space: &SpaceId, id: &str, forget: bool) -> Result<Removed, SourceError> {
+    let row = state.db.life_source(space.as_str(), id).await?.ok_or(SourceError::NotFound)?;
+    // Before the secret goes: a send through it that's held or going out waits (§5.6)
+    if forget && state.db.life_sends_in_flight(space.as_str(), Some(id)).await? {
+        return Err(SourceError::Sending);
+    }
     forget_secret(state, id).await?;
-    state.db.life_source_delete(space.as_str(), id).await?;
-    Ok(())
+    let mut removed = Removed::default();
+    if let Some(kind) = Kind::parse(&row.kind).filter(|k| k.is_composio()) {
+        if let Some(toolkit) = crate::life::composio::toolkit(kind) {
+            if !remove_composio_account(state, space, &row, kind, toolkit).await {
+                removed.composio_left.push(toolkit);
+            }
+            // The bots' account Life made for it (G1i, §8.3); the grant row goes with the source
+            if !crate::life::grant::source_removed(state, space, id).await && !removed.composio_left.contains(&toolkit) {
+                removed.composio_left.push(toolkit);
+            }
+        }
+    }
+    if forget {
+        removed.forgot = Some(state.db.life_source_forget(space.as_str(), id).await?);
+    } else {
+        state.db.life_source_delete(space.as_str(), id).await?;
+    }
+    if row.kind == Kind::ComposioGmail.as_str() {
+        // The contacts it brought are gone: so are their birthdays
+        crate::life::people::sync_now(state, space).await?;
+    }
+    Ok(removed)
+}
+
+/// Removes Life's connected account for `toolkit` unless another source of this space still
+/// reads it (Outlook mail and calendar share one). Whether nothing is left on Composio.
+async fn remove_composio_account(state: &AppState, space: &SpaceId, row: &LifeSourceRow, kind: Kind, toolkit: &str) -> bool {
+    let others = state.db.life_sources(space.as_str()).await.unwrap_or_default();
+    if others.iter().any(|o| o.id != row.id && Kind::parse(&o.kind).is_some_and(|k| k != kind && crate::life::composio::toolkit(k) == Some(toolkit))) {
+        return true;
+    }
+    let key = crate::life::composio::key(state).await;
+    let Some(secret) = key.secret() else { return false };
+    let user = serde_json::from_str::<serde_json::Value>(&row.config)
+        .ok()
+        .and_then(|c| c["user"].as_str().map(str::to_string))
+        .filter(|u| u.starts_with("kwant-life-"));
+    let user = match user {
+        Some(u) => u,
+        None => match crate::life::composio::install_id(&state.db).await {
+            Ok(install) => crate::life::composio::life_user(&install, space.as_str()),
+            Err(_) => return false,
+        },
+    };
+    match state.composio_api.delete_connected_account(secret, &user, toolkit).await {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("life sources: couldn't remove Life's {toolkit} account on Composio ({})", if e.is_key() { "key refused" } else { "not reached" });
+            false
+        }
+    }
+}
+
+/// A source tile's last line (§5.6 `meta`).
+pub fn tile_meta(kind: &str) -> &'static str {
+    if tile_sends(kind) {
+        "Reads to learn · sends only when you tap Send · sign-in kept by Composio"
+    } else if kind == "composio_notion" {
+        "Reads to learn · sign-in kept by Composio"
+    } else if kind == "notion_token" {
+        "A Notion token can see every page you can. I only read the pages you pick."
+    } else if matches!(kind, "composio_outlook_mail" | "composio_outlook_calendar") {
+        "Reads only · sign-in kept by Composio"
+    } else {
+        "Reads only · stays in your kwant"
+    }
+}
+
+/// Whether Life may send through this source after the person's yes (§5.7): Gmail and Google
+/// Calendar quick connect only.
+pub fn tile_sends(kind: &str) -> bool {
+    matches!(kind, "composio_gmail" | "composio_calendar")
 }
 
 // ---- Calendar and contacts ----
@@ -405,51 +709,74 @@ pub fn ics_signal(e: &crate::life::ics::Event, source_id: &str, observed: DateTi
     })
 }
 
+/// One person's birthday, from a contacts file or the People list.
+pub struct Birthday<'a> {
+    /// Already clipped, never empty.
+    pub name: &'a str,
+    /// The person's stable key at the source (`<uid>`, `name:<name>`, `people:<id>`); the
+    /// signal's strong key is `<key>#<year>`.
+    pub key: &'a str,
+    pub bday: crate::life::vcard::Bday,
+    /// What the birthday fact quotes (the `BDAY` line, or what the person typed).
+    pub quote: String,
+    pub source_label: &'a str,
+    pub parsed_by: &'a str,
+}
+
+/// The birthday as a signal when its next date (on or after `today`) falls inside the window.
+pub fn birthday_signal(b: Birthday<'_>, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Option<NewSignal> {
+    let next = b.bday.next_on_or_after(today)?;
+    if (next - today).num_days() > WINDOW_AHEAD_DAYS {
+        return None;
+    }
+    let starts_at = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n))?;
+    let key = format!("{}#{}", b.key, next.year());
+    let name = b.name.to_string();
+    let mut fields = BTreeMap::new();
+    fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
+    fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), b.quote, false));
+    Some(NewSignal {
+        source_id: source_id.into(),
+        source_ref: key.clone(),
+        kind: SignalKind::Birthday,
+        strong_key: Some(key),
+        fields,
+        source_label: b.source_label.into(),
+        parsed_by: b.parsed_by.into(),
+        observed_at: observed,
+        moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
+    })
+}
+
 /// The birthdays in a contacts file that fall inside the window, as signals.
 pub fn vcard_signals(text: &str, source_id: &str, today: NaiveDate, tz: &str, observed: DateTime<Utc>) -> Vec<NewSignal> {
     let mut out = Vec::new();
     for c in crate::life::vcard::parse(text).cards {
         let (Some(name), Some(bday), Some(line)) = (c.name.as_deref().map(|n| clip(n, 120)).filter(|n| !n.is_empty()), c.bday, c.bday_line.clone()) else { continue };
-        let Some(next) = bday.next_on_or_after(today) else { continue };
-        if (next - today).num_days() > WINDOW_AHEAD_DAYS {
-            continue;
-        }
-        let Some(starts_at) = next.and_hms_opt(0, 0, 0).map(|n| Utc.from_utc_datetime(&n)) else { continue };
         let key = c.uid.clone().unwrap_or_else(|| format!("name:{}", crate::life::moments::normalize(&name)));
-        let key = format!("{key}#{}", next.year());
-        let mut fields = BTreeMap::new();
-        fields.insert("person".to_string(), field(name.clone(), name.clone(), false));
-        fields.insert("birthday".to_string(), field(next.format("%Y-%m-%d").to_string(), line, false));
-        out.push(NewSignal {
-            source_id: source_id.into(),
-            source_ref: key.clone(),
-            kind: SignalKind::Birthday,
-            strong_key: Some(key),
-            fields,
-            source_label: "your contacts".into(),
-            parsed_by: "vcard".into(),
-            observed_at: observed,
-            moment: MomentHint { title: format!("{name}'s birthday"), starts_at, ends_at: None, tz: tz.to_string(), subject: Some(name), kind: None },
-        });
+        let b = Birthday { name: &name, key: &key, bday, quote: line, source_label: "your contacts", parsed_by: "vcard" };
+        out.extend(birthday_signal(b, source_id, today, tz, observed));
     }
     out
 }
 
-/// Reads a fetched calendar or contacts file into signals. How many it stored.
-pub async fn ingest_feed(state: &AppState, space: &SpaceId, row: &LifeSourceRow, text: &str) -> Result<usize, DbError> {
+/// Reads a fetched calendar or contacts file into signals: how many it stored, and how many
+/// calendar events the window had (0 for contacts). A source deleted mid-way stops it with
+/// [`DbError::Gone`] ([`crate::db::life::source_gone`]).
+pub async fn ingest_feed(state: &AppState, space: &SpaceId, row: &LifeSourceRow, text: &str) -> Result<(usize, usize), DbError> {
     let now = crate::clock::now();
     let tz = person_tz(state).await;
-    let signals = if row.kind == "vcard" {
-        vcard_signals(text, &row.id, now.date_naive(), &tz, now)
+    let (signals, events) = if row.kind == "vcard" {
+        (vcard_signals(text, &row.id, now.date_naive(), &tz, now), 0)
     } else {
         let feed = crate::life::ics::parse(text, now - Duration::days(WINDOW_BACK_DAYS), now + Duration::days(WINDOW_AHEAD_DAYS), &tz);
-        feed.events.iter().filter_map(|e| ics_signal(e, &row.id, now)).collect()
+        (feed.events.iter().filter_map(|e| ics_signal(e, &row.id, now)).collect::<Vec<_>>(), feed.events.len())
     };
     let n = signals.len();
     for s in signals {
-        state.db.life_ingest_signal(space, s).await?;
+        state.db.life_ingest_signal_from_source(space, s).await?;
     }
-    Ok(n)
+    Ok((n, events))
 }
 
 // ---- Letters ----
@@ -479,7 +806,7 @@ pub async fn ingest_letters(state: &AppState, space: &SpaceId, row: &LifeSourceR
             observed_at: now,
             moment: MomentHint { title, starts_at, ends_at: None, tz: tz.clone(), subject: None, kind: None },
         };
-        state.db.life_ingest_signal(space, signal).await?;
+        state.db.life_ingest_signal_from_source(space, signal).await?;
         n += 1;
     }
     Ok(n)
@@ -560,7 +887,7 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
             observed_at: now,
             moment,
         };
-        let ingested = state.db.life_ingest_signal(space, signal).await?;
+        let ingested = state.db.life_ingest_from_source(space, signal).await?;
         state.db.life_confirm_person_facts(space.as_str(), &ingested.signal_id).await?;
         out.push(ingested);
     }
@@ -569,15 +896,108 @@ pub async fn tell(state: &AppState, space: &SpaceId, text: &str, reader: &dyn Li
 
 // ---- Sync ----
 
+/// Who started a sync and what it may use (onboarding spec §6). The tick and "Sync now" are
+/// [`SyncCtx::background`]; the first read passes [`Started::Person`] with its own capped reader
+/// and its Composio call budget.
+#[derive(Clone)]
+pub struct SyncCtx {
+    pub started: Started,
+    /// The reader a model read goes through; `None` is the server's own ([`crate::life::reader::server_reader`]).
+    pub reader: Option<std::sync::Arc<dyn LifeReader>>,
+    /// The Composio calls this sync may still make, on top of the monthly budget (§5.8); `None`:
+    /// only the monthly budget. Every Composio read claims one with [`CallBudget::claim`] before
+    /// its request.
+    pub calls: Option<std::sync::Arc<CallBudget>>,
+}
+
+impl SyncCtx {
+    pub fn background() -> Self {
+        SyncCtx { started: Started::Background, reader: None, calls: None }
+    }
+
+    /// The reader for this sync.
+    pub fn reader(&self, state: &AppState) -> std::sync::Arc<dyn LifeReader> {
+        self.reader.clone().unwrap_or_else(|| crate::life::reader::server_reader(state))
+    }
+
+    /// Claims one Composio call before it is made. False: none is left, so make no request and
+    /// leave the rest for the next sync.
+    pub fn claim_call(&self) -> bool {
+        self.calls.as_ref().is_none_or(|c| c.claim())
+    }
+}
+
+/// A count of calls that only goes down: [`CallBudget::claim`] takes one while any is left, so
+/// sources syncing in parallel can't pass it together.
+#[derive(Debug)]
+pub struct CallBudget {
+    cap: u32,
+    used: std::sync::atomic::AtomicU32,
+}
+
+impl CallBudget {
+    pub fn new(cap: u32) -> Self {
+        CallBudget { cap, used: std::sync::atomic::AtomicU32::new(0) }
+    }
+
+    pub fn claim(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let mut used = self.used.load(Ordering::SeqCst);
+        while used < self.cap {
+            match self.used.compare_exchange(used, used + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(now) => used = now,
+            }
+        }
+        false
+    }
+
+    /// Calls claimed so far.
+    pub fn used(&self) -> u32 {
+        self.used.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// What one sync did, for the source's status line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Synced {
+    /// `ok`, `waiting` (a read waits: daily limit, light, a deferred first-read read), `error`, or
+    /// `gone` (the source was deleted or forgotten mid-sync: nothing more was written).
     pub status: &'static str,
     pub signals: usize,
+    /// Items this pass read: calendar events in the window (a link or Google Calendar), mails
+    /// fetched (Gmail), pages (Notion); other kinds 0. The first read's line uses it.
+    pub events: usize,
     pub error: Option<String>,
 }
 
-async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<(usize, Option<ReadError>), String> {
+/// How a sync went before it is recorded: signals, items read ([`Synced::events`]), a read that waits.
+type Pass = (usize, usize, Option<ReadError>);
+
+/// Why a sync stopped: a status and a sentence for the person, or the source is gone (nothing is
+/// recorded).
+enum Stop {
+    Status(&'static str, String),
+    Gone,
+}
+
+impl From<String> for Stop {
+    fn from(line: String) -> Self {
+        Stop::Status("error", line)
+    }
+}
+
+/// A failed save: [`Stop::Gone`] when the source went away mid-sync (either guard's error,
+/// [`crate::db::life::source_gone`]), else an `error` with `line`.
+fn saved(e: DbError, line: &str) -> Stop {
+    if crate::db::life::source_gone(&e) {
+        Stop::Gone
+    } else {
+        Stop::Status("error", line.to_string())
+    }
+}
+
+async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow, ctx: &SyncCtx) -> Result<Pass, Stop> {
     let cfg: MailboxConfig = serde_json::from_str(&row.config).map_err(|_| "The mailbox settings are unreadable. Add the mailbox again.".to_string())?;
     let password = secret_of(state, &row.id)
         .await
@@ -586,45 +1006,70 @@ async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) ->
     let now = crate::clock::now();
     let since = row.last_sync_at.map(|t| t - Duration::days(1)).unwrap_or_else(|| now - Duration::days(MAILBOX_LOOKBACK_DAYS));
     let mails = crate::zombie::imap::ImapSource::new(&row.id, cfg.imap.clone(), password, &[]).read_all(since).await?;
-    let reader = crate::life::reader::server_reader(state);
+    let reader = ctx.reader(state);
     let (mut n, mut waiting) = (0, None);
     for m in mails.iter().filter(|m| !m.in_sent).take(MAX_MAILS_PER_SYNC) {
-        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, reader.as_ref(), Started::Background)
+        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, reader.as_ref(), ctx.started)
             .await
-            .map_err(|_| "kwant couldn't save what it found.".to_string())?;
+            .map_err(|e| saved(e, "kwant couldn't save what it found."))?;
         n += out.ingested.len();
         if let Some(e) = out.read_error {
             waiting = Some(e);
         }
     }
-    Ok((n, waiting))
+    Ok((n, 0, waiting))
 }
 
-/// Syncs one source now and records how it went. Never logs the link or the text.
-pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
+/// Syncs one source now and records how it went. Never logs the link or the text. A source
+/// removed while it synced gets status `gone` and nothing is recorded (§6). `ctx` says who
+/// started it ([`SyncCtx::background`] for the tick and "Sync now"; the first read passes
+/// [`Started::Person`]).
+pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synced {
     let space = SpaceId::new(row.space_id.clone());
     let mut etag = row.etag.clone();
-    let result: Result<(usize, Option<ReadError>), String> = match row.kind.as_str() {
+    let result: Result<Pass, Stop> = match row.kind.as_str() {
         "ics" | "vcard" => match secret_of(state, &row.id).await {
-            Err(e) => Err(e.message()),
-            Ok(None) => Err("The link is gone from the password vault. Add it again.".into()),
+            Err(e) => Err(Stop::Status("error", e.message())),
+            Ok(None) => Err(Stop::Status("error", "The link is gone from the password vault. Add it again.".into())),
             Ok(Some(url)) => match fetch::fetch(&url, row.etag.as_deref()).await {
-                Err(e) => Err(e),
-                Ok(fetch::Fetched::NotModified) => Ok((0, None)),
+                Err(e) => Err(Stop::Status("error", e)),
+                Ok(fetch::Fetched::NotModified) => Ok((0, 0, None)),
                 Ok(fetch::Fetched::Body { text, etag: new_etag }) => {
                     etag = new_etag;
-                    ingest_feed(state, &space, row, &text).await.map(|n| (n, None)).map_err(|_| "kwant couldn't save what it found.".to_string())
+                    ingest_feed(state, &space, row, &text).await.map(|(n, events)| (n, events, None)).map_err(|e| saved(e, "kwant couldn't save what it found."))
                 }
             },
         },
-        "mailbox" => sync_mailbox(state, &space, row).await,
-        "letters" => ingest_letters(state, &space, row).await.map(|n| (n, None)).map_err(|_| "kwant couldn't read your letters.".to_string()),
-        _ => Ok((0, None)),
+        "mailbox" => sync_mailbox(state, &space, row, ctx).await,
+        "letters" => ingest_letters(state, &space, row).await.map(|n| (n, 0, None)).map_err(|e| saved(e, "kwant couldn't read your letters.")),
+        "people" => match crate::life::people::sync_people(state, &space, row).await {
+            Ok((n, new_etag)) => {
+                etag = new_etag;
+                Ok((n, 0, None))
+            }
+            Err(e) => Err(saved(e, "kwant couldn't read your people.")),
+        },
+        "composio_calendar" | "composio_gmail" | "composio_outlook_mail" | "composio_outlook_calendar" => {
+            let read = match row.kind.as_str() {
+                "composio_gmail" => google::sync_gmail(state, &space, row, ctx).await,
+                "composio_outlook_mail" => outlook::sync_mail(state, &space, row, ctx).await,
+                "composio_outlook_calendar" => outlook::sync_calendar(state, &space, row, ctx).await,
+                _ => google::sync_calendar(state, &space, row, ctx).await,
+            };
+            read.map(|r| (r.signals, r.events, r.waiting)).map_err(|e| match e {
+                google::GoogleFail::Gone => Stop::Gone,
+                other => Stop::Status(other.status(), other.message()),
+            })
+        }
+        "composio_notion" | "notion_token" => notion::sync_notion(state, &space, row, ctx).await,
+        _ => Ok((0, 0, None)),
     };
     let synced = match result {
-        Ok((signals, None)) => Synced { status: "ok", signals, error: None },
-        Ok((signals, Some(e))) => Synced { status: "waiting", signals, error: Some(e.line()) },
-        Err(e) => Synced { status: "error", signals: 0, error: Some(e) },
+        Ok((signals, events, None)) => Synced { status: "ok", signals, events, error: None },
+        Ok((signals, events, Some(e))) => Synced { status: "waiting", signals, events, error: Some(e.line()) },
+        Err(Stop::Status(status, e)) => Synced { status, signals: 0, events: 0, error: Some(e) },
+        // Deleted or forgotten mid-sync: there is no row left to record anything on
+        Err(Stop::Gone) => return Synced { status: "gone", signals: 0, events: 0, error: None },
     };
     if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
         tracing::warn!("life sources: couldn't record a sync: {e}");
@@ -634,16 +1079,16 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow) -> Synced {
 
 /// Syncs the sources that are due. Returns at once when no space has Life on.
 pub async fn tick(state: &AppState) {
-    let before = crate::clock::now() - Duration::minutes(SYNC_EVERY_MINUTES);
-    let due = match state.db.life_sources_due(before, MAX_SYNCS_PER_TICK).await {
+    let due = match state.db.life_sources_due(crate::clock::now(), MAX_SYNCS_PER_TICK).await {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!("life sources: {e}");
             return;
         }
     };
+    let ctx = SyncCtx::background();
     for row in &due {
-        sync(state, row).await;
+        sync(state, row, &ctx).await;
     }
 }
 

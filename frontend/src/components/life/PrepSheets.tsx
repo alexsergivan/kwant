@@ -12,7 +12,7 @@ import type { NotNowUntil, PrepCard, PrepQuote, PrepStepRow } from '../../life/p
 
 export const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-const Sheet: React.FC<{ phone: boolean; title: string; sub?: string; onClose: () => void; data: string; children: React.ReactNode; footer?: React.ReactNode }> = ({
+export const Sheet: React.FC<{ phone: boolean; title: string; sub?: string; onClose: () => void; data: string; children: React.ReactNode; footer?: React.ReactNode }> = ({
   phone,
   title,
   sub,

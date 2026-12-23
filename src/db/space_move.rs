@@ -15,6 +15,12 @@
 //! facts, steps and receipts, and per-kind preferences. Sources arrive off, asking to be
 //! reconnected (their secrets stay in the vault and are named in `left_behind.keys`), receipts
 //! arrive not undoable, and `parked` Moments (a precise place, short-lived) never leave.
+//!
+//! Life onboarding G1c (onboarding spec §4) is `kwant.move/2`: every source moves, the new kinds
+//! too. A Composio source arrives with only the config keys [`COMPOSIO_MOVE_KEYS`] names (its
+//! connected account is this kwant's Composio project's, so the person reconnects there), and a
+//! `people` source arrives on (no secret, no account). An older kwant answers `too_old` to a v2
+//! archive instead of failing on the new kinds; this kwant still takes v1 archives.
 
 use super::spaces::SpaceId;
 use super::{Database, DbError};
@@ -25,16 +31,19 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Column, Row, TypeInfo, ValueRef};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const MOVE_FORMAT: &str = "kwant.move/1";
+pub const MOVE_FORMAT: &str = "kwant.move/2";
 pub const MOVE_FORMAT_PREFIX: &str = "kwant.move/";
-pub const MOVE_FORMAT_VERSION: u32 = 1;
+pub const MOVE_FORMAT_VERSION: u32 = 2;
+/// The oldest archive format an import still takes. A v1 archive has no source of a new kind and
+/// none of the onboarding tables; a table an archive doesn't carry imports as empty.
+pub const MOVE_FORMAT_OLDEST: u32 = 1;
 
 /// One row as the archive carries it: column name to value. INTEGER is a JSON integer, REAL a
 /// number, TEXT a string, NULL null and BLOB `{"$blob": "<base64>"}`.
 pub type RowMap = Map<String, Value>;
 
 /// The tables a move carries, in the order an import writes them (each after what it points to).
-pub const MOVED_TABLES: [&str; 17] = [
+pub const MOVED_TABLES: [&str; 19] = [
     "kwants",
     "kwant_scope",
     "kwant_memories",
@@ -52,6 +61,10 @@ pub const MOVED_TABLES: [&str; 17] = [
     "life_steps",
     "life_receipts",
     "life_kind_prefs",
+    // kwant Life About you (onboarding G1b). Its ledger mirror doesn't move: the import rebuilds it
+    "life_about",
+    // G1d: after life_sources, which an imported person's origin_source_id names
+    "life_people",
 ];
 
 const BOTS: &str = "SELECT id FROM kwants WHERE space_id = ?1";
@@ -61,8 +74,33 @@ const LIFE_MOMENTS: &str = "SELECT id FROM life_moments WHERE space_id = ?1 AND 
 const LIFE_SIGNALS: &str = "SELECT id FROM life_signals WHERE space_id = ?1 \
     AND source_id IN (SELECT id FROM life_sources WHERE space_id = ?1) \
     AND (moment_id IS NULL OR moment_id NOT IN (SELECT id FROM life_moments WHERE space_id = ?1 AND kind = 'parked'))";
-/// Life source kinds whose secret (a calendar or contacts link, a mailbox password) is in the vault.
-const LIFE_SECRET_KINDS: [(&str, &str); 3] = [("ics", "Life calendar link"), ("vcard", "Life contacts link"), ("mailbox", "Life mailbox password")];
+/// Life source kinds whose secret (a calendar or contacts link, a mailbox password, a Notion
+/// token) is in the vault.
+const LIFE_SECRET_KINDS: [(&str, &str); 4] = [
+    ("ics", "Life calendar link"),
+    ("vcard", "Life contacts link"),
+    ("mailbox", "Life mailbox password"),
+    ("notion_token", "Life Notion token"),
+];
+/// Life source kinds read through Life's Composio project: the sign-in stays with this kwant's
+/// project, so the summary lists them to reconnect after the move, like the secrets above.
+const LIFE_RECONNECT_KINDS: [(&str, &str); 5] = [
+    ("composio_gmail", "Life Gmail sign-in"),
+    ("composio_calendar", "Life Google Calendar sign-in"),
+    ("composio_notion", "Life Notion sign-in"),
+    ("composio_outlook_mail", "Life Outlook mail sign-in"),
+    ("composio_outlook_calendar", "Life Outlook calendar sign-in"),
+];
+/// The only `config` keys a Composio source keeps on a move (onboarding spec §4 and §5.6).
+/// Everything else stays behind: the connected account, the Composio user, session ids,
+/// `can_write`, and any key a later slice adds until it is listed here on purpose.
+pub const COMPOSIO_MOVE_KEYS: [(&str, &[&str]); 5] = [
+    ("composio_gmail", &["toolkit", "key_source", "people"]),
+    ("composio_calendar", &["toolkit", "key_source"]),
+    ("composio_notion", &["toolkit", "key_source", "pages"]),
+    ("composio_outlook_mail", &["toolkit", "key_source"]),
+    ("composio_outlook_calendar", &["toolkit", "key_source"]),
+];
 
 /// Which rows of `table` belong to the space `?1`.
 fn owned_where(table: &str) -> Option<String> {
@@ -74,7 +112,7 @@ fn owned_where(table: &str) -> Option<String> {
             "channel_id IN (SELECT id FROM channels WHERE space_id = ?1) OR direct_kwant_id IN ({BOTS}) \
              OR thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))"
         ),
-        "life_spaces" | "life_sources" | "life_kind_prefs" => "space_id = ?1".to_string(),
+        "life_spaces" | "life_sources" | "life_kind_prefs" | "life_about" | "life_people" => "space_id = ?1".to_string(),
         "life_moments" => format!("id IN ({LIFE_MOMENTS})"),
         "life_signals" => format!("id IN ({LIFE_SIGNALS})"),
         // Only rows whose Moment (and fact's signal) the archive carries, so it always hangs together
@@ -475,6 +513,14 @@ impl Database {
             let mut list = Vec::with_capacity(rows.len());
             for r in &rows {
                 let mut m = row_json(r)?;
+                // A Composio source's account never leaves either (the import strips it again)
+                if table == "life_sources" {
+                    let kind = m.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+                    if kind.starts_with("composio_") {
+                        let kept = composio_config_kept(&kind, m.get("config"));
+                        m.insert("config".into(), Value::String(kept));
+                    }
+                }
                 removed += scrub_row(&mut m);
                 list.push(m);
             }
@@ -556,7 +602,7 @@ impl Database {
             let rows: Vec<(String, String)> =
                 sqlx::query_as("SELECT kind, label FROM life_sources WHERE space_id = ? ORDER BY label, id").bind(s).fetch_all(&self.pool).await?;
             for (kind, label) in rows {
-                if let Some((_, what)) = LIFE_SECRET_KINDS.iter().find(|(k, _)| *k == kind) {
+                if let Some((_, what)) = LIFE_SECRET_KINDS.iter().chain(LIFE_RECONNECT_KINDS.iter()).find(|(k, _)| *k == kind) {
                     left.keys.push(KeyName { kind: (*what).into(), name: label });
                 }
             }
@@ -769,6 +815,12 @@ impl Database {
                 })?;
             }
         }
+        // About you's ledger mirror: one new space fact per carried row, in this transaction
+        if rows.get("life_about").is_some_and(|r| !r.is_empty()) {
+            Database::life_about_rebuild_in(&mut tx, plan.space.as_str()).await.map_err(DbError::from)?;
+        }
+        // §13e S7: a mid-send Moment's `life_sends` rows stayed behind, so it arrives `ready`
+        super::life_sends::arrive_ready_mid_send_in(&mut tx, plan.space.as_str(), &send_keys, chrono::Utc::now()).await?;
         let mut refused = None;
         if let Some(keys) = keys {
             sqlx::query("SAVEPOINT move_keys").execute(&mut *tx).await?;
@@ -829,10 +881,31 @@ impl Database {
                 });
             }
         }
-        // Life rows (S16), each before what it points at
+        // Life rows (S16), each before what it points at. The onboarding tables (G1c, onboarding
+        // spec §4) come first and only once their slice made them, so each is checked by name
+        // and for a `space_id` to delete by
         let mut life: Vec<String> = Vec::new();
-        for table in ["life_mail_seen", "life_reads", "life_nudges", "life_receipts", "life_steps", "life_facts", "life_signals", "life_moments", "life_sources", "life_kind_prefs", "life_spaces"] {
-            if self.table_exists(table).await? {
+        for table in [
+            "life_sends",
+            "life_mail_threads",
+            "life_composio_calls",
+            "life_composio_grants",
+            "life_people",
+            "life_about",
+            "life_onboarding",
+            "life_mail_seen",
+            "life_reads",
+            "life_nudges",
+            "life_receipts",
+            "life_steps",
+            "life_facts",
+            "life_signals",
+            "life_moments",
+            "life_sources",
+            "life_kind_prefs",
+            "life_spaces",
+        ] {
+            if self.table_exists(table).await? && self.columns_of(table).await?.iter().any(|c| c == "space_id") {
                 life.push(format!("DELETE FROM {table} WHERE space_id = ?1"));
             }
         }
@@ -857,6 +930,8 @@ impl Database {
                 sqlx::query(sql).bind(k).execute(&mut *tx).await?;
             }
         }
+        // About you's mirror facts (onboarding G1b), with their history, evidence and disputes
+        super::life_about::purge_in(&mut tx, s, None).await?;
         for sql in &owned {
             sqlx::query(sql).bind(s).execute(&mut *tx).await?;
         }
@@ -1168,14 +1243,35 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
             ("context_message_id", Optional),
             ("suggestion_id", Clear),
         ],
-        "life_spaces" => &[("prep_bot", Optional)],
+        // `location` is this install's setting: Life wrote nothing there on the new one
+        "life_spaces" => &[("prep_bot", Optional), ("wrote_location", Clear)],
+        // The mirror fact stays behind (`knowledge_facts` isn't moved); the import makes a new one
+        "life_about" => &[("fact_id", Clear)],
         "life_signals" => &[("source_id", Required), ("moment_id", Optional)],
         "life_moments" => &[("mission_id", Clear), ("prep_bot", Optional)],
         "life_facts" => &[("moment_id", Required), ("signal_id", Required)],
         "life_steps" => &[("moment_id", Required), ("task_id", Clear)],
         "life_receipts" => &[("moment_id", Required)],
+        // An imported person's source (Gmail's contacts, a .vcf upload's people source); a
+        // source the archive doesn't carry leaves it NULL
+        "life_people" => &[("origin_source_id", Optional)],
         _ => &[],
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's send step keys: no built-in playbook has a send verb before G1n.
+    static TEST_SEND_KEYS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The playbook's send step keys for the S7 pass.
+fn send_keys(playbook: &str, kind: &str) -> Vec<String> {
+    #[cfg(test)]
+    if let Some(keys) = TEST_SEND_KEYS.with(|k| k.borrow().clone()) {
+        return keys;
+    }
+    crate::life::playbook::send_step_keys(playbook, kind)
 }
 
 /// `row` with its id, space and references moved to the plan's ids.
@@ -1187,6 +1283,33 @@ const YES_BY: &str = "person";
 
 /// SQLite's extended code for a trigger's `RAISE(ABORT, …)`.
 const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
+
+/// A Composio source's `config` as it arrives: a new object with only the keys
+/// [`COMPOSIO_MOVE_KEYS`] lists for its kind (none for a kind it doesn't list), whatever else
+/// the archive's config held.
+fn composio_config_kept(kind: &str, config: Option<&Value>) -> String {
+    let keep: &[&str] = COMPOSIO_MOVE_KEYS.iter().find(|(k, _)| *k == kind).map(|(_, keys)| *keys).unwrap_or_default();
+    let old = match config {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok(),
+        Some(v @ Value::Object(_)) => Some(v.clone()),
+        _ => None,
+    };
+    let mut kept = Map::new();
+    if let Some(Value::Object(old)) = old {
+        for key in keep {
+            if let Some(v) = old.get(*key) {
+                kept.insert((*key).to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(kept).to_string()
+}
+
+/// `people:<old person id>#<year>` with the person's new id; `None` for any other key.
+fn people_key_moved(key: &str, plan: &IdPlan) -> Option<String> {
+    let (id, year) = key.strip_prefix("people:")?.split_once('#')?;
+    Some(format!("people:{}#{year}", plan.ids.get(id)?))
+}
 
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
     let mut out = row.clone();
@@ -1216,10 +1339,21 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
         out.insert((*col).to_string(), mapped);
     }
     match table {
-        // Its secret stayed in the vault of the kwant it came from: off until the person reconnects it
+        // People has no secret and no account: it arrives on, as it was
+        "life_sources" if out.get("kind").and_then(Value::as_str) == Some("people") => {
+            out.insert("enabled".into(), Value::from(1));
+            out.insert("last_status".into(), Value::Null);
+        }
+        // Its secret stayed in the vault of the kwant it came from (or its sign-in with this
+        // kwant's Composio project): off until the person reconnects it. A Composio source keeps
+        // only the config keys its kind lists
         "life_sources" => {
             out.insert("enabled".into(), Value::from(0));
             out.insert("last_status".into(), Value::String("reconnect".into()));
+            let kind = out.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+            if kind.starts_with("composio_") {
+                out.insert("config".into(), Value::String(composio_config_kept(&kind, out.get("config"))));
+            }
         }
         // What a receipt would undo (a pocket, a calendar grant) didn't move ("made on your other kwant")
         "life_receipts" if out.get("undo").and_then(Value::as_str) == Some("undoable") => {
@@ -1254,6 +1388,15 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
             }
             _ => {}
         },
+        // A People birthday's key names its person (`people:<id>#<year>`): it follows the
+        // person's new id, so the next sync here finds the same Moment (G1d)
+        "life_signals" if out.get("parsed_by").and_then(Value::as_str) == Some("person") => {
+            for col in ["strong_key", "source_ref"] {
+                if let Some(moved) = out.get(col).and_then(Value::as_str).and_then(|k| people_key_moved(k, plan)) {
+                    out.insert(col.into(), Value::String(moved));
+                }
+            }
+        }
         _ => {}
     }
     if matches!(table, "teams" | "channels") {
@@ -1305,6 +1448,46 @@ mod tests {
         assert_eq!(out["last_status"], "reconnect");
         assert_ne!(out["id"], "src-1");
         assert_eq!(out["space_id"], plan.space.as_str());
+    }
+
+    #[test]
+    fn people_rows_and_their_birthday_keys_follow_the_new_ids() {
+        let mut rows = rows_of("life_sources", vec![serde_json::json!({"id": "src-p", "space_id": "old", "kind": "people"})]);
+        rows.insert(
+            "life_people".into(),
+            vec![
+                serde_json::json!({"id": "lpp_1", "space_id": "old", "origin": "contacts", "origin_source_id": "src-p"}),
+                serde_json::json!({"id": "lpp_2", "space_id": "old", "origin": "person", "origin_source_id": null}),
+                serde_json::json!({"id": "lpp_3", "space_id": "old", "origin": "contacts", "origin_source_id": "src-gone"}),
+            ]
+            .into_iter()
+            .map(|v| v.as_object().cloned().unwrap())
+            .collect(),
+        );
+        let plan = plan_ids(&rows).unwrap();
+        let new_src = plan.ids["src-p"].clone();
+        let got: Vec<Value> = rows["life_people"].iter().map(|r| remap_row("life_people", r, &plan).unwrap()["origin_source_id"].clone()).collect();
+        assert_eq!(got, vec![Value::String(new_src), Value::Null, Value::Null], "remapped, kept NULL, a source not carried goes NULL");
+
+        let sig = |parsed_by: &str, key: &str| {
+            serde_json::json!({"id": "lsig_1", "space_id": "old", "source_id": "src-p", "parsed_by": parsed_by, "strong_key": key, "source_ref": key})
+                .as_object()
+                .cloned()
+                .unwrap()
+        };
+        let mut with_sig = rows.clone();
+        with_sig.insert("life_signals".into(), vec![sig("person", "people:lpp_1#2027")]);
+        let plan = plan_ids(&with_sig).unwrap();
+        let out = remap_row("life_signals", &with_sig["life_signals"][0], &plan).unwrap();
+        let want = format!("people:{}#2027", plan.ids["lpp_1"]);
+        assert_eq!((out["strong_key"].as_str(), out["source_ref"].as_str()), (Some(want.as_str()), Some(want.as_str())));
+        // A contacts file's key, or a person nobody carried, stays as it was
+        for (by, key) in [("vcard", "people:lpp_1#2027"), ("person", "people:lpp_9#2027"), ("person", "ana-1#2027")] {
+            let mut r = with_sig.clone();
+            r.insert("life_signals".into(), vec![sig(by, key)]);
+            let plan = plan_ids(&r).unwrap();
+            assert_eq!(remap_row("life_signals", &r["life_signals"][0], &plan).unwrap()["strong_key"], key, "{by} {key}");
+        }
     }
 
     #[test]
@@ -1382,13 +1565,15 @@ mod tests {
     fn life_tables_move_in_fk_order_and_nudges_dont() {
         let at = |t: &str| MOVED_TABLES.iter().position(|x| *x == t).unwrap();
         assert!(at("routines") < at("life_spaces"));
-        for (child, parent) in [("life_signals", "life_sources"), ("life_facts", "life_moments"), ("life_facts", "life_signals"), ("life_steps", "life_moments"), ("life_receipts", "life_moments")] {
+        for (child, parent) in [("life_signals", "life_sources"), ("life_facts", "life_moments"), ("life_facts", "life_signals"), ("life_steps", "life_moments"), ("life_receipts", "life_moments"), ("life_people", "life_sources")] {
             assert!(at(parent) < at(child), "{child} after {parent}");
         }
         assert!(!MOVED_TABLES.contains(&"life_nudges"));
         assert!(!MOVED_TABLES.contains(&"life_reads"));
         assert!(!MOVED_TABLES.contains(&"life_mail_seen"));
         assert!(!MOVED_TABLES.contains(&"life_geo_cache"));
+        // G1i: a bots grant is this install's (the bots' Composio doesn't move with Life)
+        assert!(!MOVED_TABLES.contains(&"life_composio_grants"));
         for t in MOVED_TABLES {
             assert!(owned_where(t).is_some(), "{t} has an owned_where arm");
         }
@@ -1485,5 +1670,69 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(hooks, vec![("Hooked".to_string(), None), ("Plain".to_string(), None)]);
+    }
+
+    /// §13e S7: a Moment that left mid-send arrives `ready` without its yes, its send step
+    /// `failed` with the moved line; a sent or left-out send step keeps the Moment's yes.
+    #[tokio::test]
+    async fn move_out_mid_send_arrives_ready() {
+        use super::super::life_sends::LINE_MOVED;
+        // G1n's trip has one send step (`invite`); this test keys its own send step (`ooo`)
+        assert_eq!(crate::life::playbook::send_step_keys("trip", "trip"), vec!["invite".to_string()]);
+        TEST_SEND_KEYS.with(|k| *k.borrow_mut() = Some(vec!["ooo".into()]));
+        let at = "2026-12-21T05:00:00Z";
+        let moment = |id: &str, state: &str| {
+            serde_json::json!({"id": id, "space_id": "old", "kind": "trip", "dedupe_key": id, "title": "Lisbon",
+                "starts_at": at, "tz": "UTC", "state": state, "state_at": at, "playbook": "trip", "playbook_version": 1,
+                "version": 3, "accepted_at": at, "accepted_by": YES_BY, "changed": 0, "created_at": at, "updated_at": at})
+        };
+        let step = |id: &str, m: &str, state: &str| {
+            serde_json::json!({"id": id, "space_id": "old", "moment_id": m, "step_key": "ooo", "mode": "ask", "state": state, "updated_at": at})
+        };
+        let mut rows = rows_of("life_moments", vec![moment("m-send", "doing"), moment("m-sent", "doing"), moment("m-out", "accepted")]);
+        rows.extend(rows_of("life_steps", vec![step("s-send", "m-send", "doing"), step("s-sent", "m-sent", "done"), step("s-out", "m-out", "left_out")]));
+        let plan = plan_ids(&rows).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let moved = NewMovedSpace {
+            name: "Moved".into(),
+            icon: "box".into(),
+            color: None,
+            approvals: super::super::approval_modes::NEW_SPACE.into(),
+            approvals_chosen: false,
+            source_space_id: "old".into(),
+            source_version: env!("CARGO_PKG_VERSION").into(),
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            counts: Counts::default(),
+        };
+        db.import_moved_space(&moved, &rows, &plan).await.unwrap();
+        TEST_SEND_KEYS.with(|k| *k.borrow_mut() = None);
+        let of = |old: &str| plan.ids[old].clone();
+        let m = |id: String| {
+            let db = &db;
+            async move {
+                sqlx::query_as::<_, (String, Option<String>, Option<String>)>("SELECT state, accepted_by, accepted_at FROM life_moments WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let st = |id: String| {
+            let db = &db;
+            async move {
+                sqlx::query_as::<_, (String, Option<String>)>("SELECT state, error FROM life_steps WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(m(of("m-send")).await, ("ready".into(), None, None), "a mid-send Moment arrives ready, without the yes");
+        assert_eq!(st(of("s-send")).await, ("failed".into(), Some(LINE_MOVED.into())));
+        assert_eq!(m(of("m-sent")).await.0, "accepted", "a sent step keeps the yes");
+        assert_eq!(st(of("s-sent")).await, ("done".into(), None));
+        assert_eq!(m(of("m-out")).await.0, "accepted", "a left-out send step keeps the yes");
+        assert_eq!(st(of("s-out")).await.0, "left_out");
     }
 }

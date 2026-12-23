@@ -48,6 +48,8 @@ export interface PrepLine {
   mode: 'auto' | 'ask';
   /** Title for the preparing/doing step list ("Packing list"); defaults to the line's text. */
   label?: string;
+  /** G1o: the newest draft this step wrote (`/api/life/sends/:id`), also while the card is accepted or doing. */
+  send_id?: string | null;
 }
 
 export interface PrepQuote {

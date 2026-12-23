@@ -97,6 +97,15 @@ jobs:
           # in WebKit when it installs here; frame-policy.mjs itself skips WebKit gracefully if it doesn't.
           npx --prefix "$RUNNER_TEMP/pw" playwright-core install webkit --with-deps || echo "webkit did not install; frame-policy.mjs will run Chromium only and note it"
           node guest/e2e/frame-policy.mjs "$RUNNER_TEMP/guest-shots"
+          # G1j: kwant Life "Get to know you" on fixtures (no server): every step, app tile states, the key sheet and the
+          # resume chip at 390 and 1280, dark and light, reduced motion; keyboard, focus, names, 44 px targets.
+          node e2e/life-onboarding.mjs "$RUNNER_TEMP/guest-shots/life-onboarding"
+          # G1k: step 6 "What I found" (reading, found, partial, empty, error) and Settings › Life › About you on
+          # fixtures: forget + Undo sends nothing for 6 s, Cancel sends nothing, the composio.dev line, Forget all.
+          node e2e/life-found-about.mjs "$RUNNER_TEMP/guest-shots/life-found-about"
+          # G1o: the send block on the Prep card on fixtures: every address in full, one tap on Send, the 10 s countdown
+          # with Undo (and a reload inside it), sent, the daily limit, no route, failed, unknown, expired.
+          node e2e/life-send-card.mjs "$RUNNER_TEMP/guest-shots/life-send-card"
       - name: Guest page shots
         if: always() && needs.changes.outputs.screen_tests != 'false'
         uses: actions/upload-artifact@v7

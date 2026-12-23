@@ -15,7 +15,7 @@ use super::playbook::{AfterYes as Counts, Mode, Playbook, Step, Verb};
 use super::runner::playbook_for;
 use crate::db::life::{LifeFact, LifeMoment};
 use crate::db::life_runner::{LifeReceipt, LifeStep};
-use crate::db::life_today::{conflict_of, CardRows, LifeSource};
+use crate::db::life_today::{conflict_of, CardRows, CardSend, LifeSource};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -205,6 +205,9 @@ pub struct Line {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block: Option<Value>,
+    /// The send this line offers or is waiting for ([`send_of`]): `GET /api/life/sends/:id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -297,7 +300,9 @@ fn step_look(key: &str) -> (&'static str, &'static str) {
         "bring" => ("What to bring", "notebook"),
         "ooo" => ("Out-of-office reply", "mail"),
         "reschedule" => ("Message to reschedule", "mail"),
-        "message" => ("Birthday message", "mail"),
+        // `message` is the auto draft cards made before G1n's `wish`
+        "message" | "wish" => ("Birthday message", "mail"),
+        "invite" => ("Invite to your calendar", "calendar"),
         "split" => ("Shared costs page", "link"),
         "share" => ("Wishlist page to share", "link"),
         "party" => ("Party page", "cake"),
@@ -474,7 +479,28 @@ fn failed_text(s: &LifeStep) -> String {
     }
 }
 
-fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], m: &LifeMoment, tz: &str) -> Line {
+/// The newest send of a step, while the card offers it or waits for it to end: only on a `ready`,
+/// `accepted` or `doing` card, for a step that is kept and has something to send (the same rule
+/// as `STEP_OFFERS_SEND`). One that went out has its receipt instead (onboarding spec §5.7.9).
+fn send_of<'a>(step: &Step, row: &LifeStep, rows: &'a CardRows) -> Option<&'a CardSend> {
+    let open = matches!(rows.moment.state()?, State::Ready | State::Accepted | State::Doing);
+    if !open || !step.verb.sends() || row.state == "left_out" || stored(row).get("nothing_to_send") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    rows.sends.get(&step.key).filter(|s| s.state != "sent")
+}
+
+/// Whether Today keeps this card in `sending`: the person said yes, and its send hasn't gone out
+/// (held, on its way, failed, or a new draft after an Undo).
+pub fn sending(rows: &CardRows, now: DateTime<Utc>) -> bool {
+    let m = &rows.moment;
+    matches!(m.state(), Some(State::Accepted | State::Doing))
+        && !over(m, now)
+        && playbook_for(m).is_some_and(|p| p.steps.iter().any(|s| rows.steps.iter().any(|r| r.step_key == s.key && send_of(s, r, rows).is_some())))
+}
+
+fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], rows: &CardRows, tz: &str) -> Line {
+    let m = &rows.moment;
     let (label, icon) = step_look(&step.key);
     let result = stored(row);
     let text = |s: &str| Part::Text(one_line(s, PART_MAX));
@@ -561,6 +587,25 @@ fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], m: &LifeMoment, tz: 
                     }
                 }
                 Verb::PocketCreate { .. } => parts.extend(link(label, str_of(&result, "link"))),
+                // G1n: the Send card is the UI's (G1o); this line says where the send stands,
+                // and shows the written text as a draft that hasn't gone out
+                Verb::EmailSend { .. } | Verb::CalendarInvite { .. } => {
+                    let sent = result.get("sent").and_then(Value::as_bool) == Some(true);
+                    let body = block_text(str_of(&result, "text"), DRAFT_MAX);
+                    parts.push(text(label));
+                    if sent {
+                        parts.push(text("sent"));
+                    } else {
+                        parts.push(match (row.state.as_str(), str_of(&result, "state")) {
+                            ("doing", _) | (_, "held" | "sending") => pill("working", "work"),
+                            _ => pill("asks you first", "ask"),
+                        });
+                        if !body.is_empty() {
+                            draft = true;
+                            block = Some(json!({"kind": "draft", "text": body, "sent": false}));
+                        }
+                    }
+                }
             }
         }
     }
@@ -580,6 +625,7 @@ fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], m: &LifeMoment, tz: 
         line_icon: line_icon(icon),
         note: (!note.is_empty() && matches!(step.verb, Verb::DataWeather | Verb::DataRoute { .. } | Verb::DataNearby { .. })).then_some(note),
         block,
+        send_id: send_of(step, row, rows).map(|s| s.id.clone()),
     }
 }
 
@@ -760,7 +806,7 @@ pub fn card(rows: &CardRows, tz: &str, full: bool) -> PrepCard {
         title: one_line(&m.title, PART_MAX),
         state: if needs.is_some() { "needs_you" } else { state.as_str() },
         why: why(rows, &facts, p, full),
-        lines: steps.iter().map(|(s, r)| line(s, r, &facts, m, tz)).collect(),
+        lines: steps.iter().map(|(s, r)| line(s, r, &facts, rows, tz)).collect(),
         uncertain,
         changed: m.changed.then(|| "A detail changed after your yes. Check it again.".to_string()),
         changed_receipt_id: m.changed.then(|| rows.receipts.iter().rev().find(|r| r.undo == "undoable").map(|r| r.id.clone())).flatten(),

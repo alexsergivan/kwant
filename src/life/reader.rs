@@ -128,6 +128,9 @@ pub enum ReadError {
     /// Nothing can read here (self-hosted without Claude, or kwant AI not set up).
     NoReader(String),
     Failed(String),
+    /// The first read used its model reads (onboarding spec §6): nothing was claimed or sent,
+    /// and the background sync reads this later.
+    Deferred,
 }
 
 impl ReadError {
@@ -142,7 +145,13 @@ impl ReadError {
             ReadError::Unavailable => "kwant's AI is busy right now, so I'll try again soon.".into(),
             ReadError::SpendStop(m) | ReadError::NoReader(m) => m.clone(),
             ReadError::Failed(m) => format!("I couldn't read this: {m}."),
+            ReadError::Deferred => DEFERRED_LINE.into(),
         }
+    }
+
+    /// Whether every other text has to wait too, not just this one.
+    pub fn holds_all(&self) -> bool {
+        !matches!(self, ReadError::TooLong | ReadError::Failed(_))
     }
 
     /// When the runner may try again. `DailyLimit` is the next UTC midnight: the cap counts local
@@ -154,10 +163,14 @@ impl ReadError {
             ReadError::Paused { resets_at, .. } => Some(resets_at.unwrap_or_else(|| first_of_next_month(now))),
             ReadError::DailyLimit => Some(Utc.from_utc_datetime(&(now.date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0)?)),
             ReadError::SpendStop(_) => Some(now + chrono::Duration::hours(1)),
+            ReadError::Deferred => Some(now + chrono::Duration::minutes(crate::life::sources::SYNC_EVERY_MINUTES)),
             ReadError::TooLong | ReadError::NoReader(_) | ReadError::Failed(_) => None,
         }
     }
 }
+
+/// The line for a [`ReadError::Deferred`] read.
+pub const DEFERRED_LINE: &str = "I'll read the rest in the background; it'll show up in Today.";
 
 /// The line when a self-hosted server has no Claude to read with.
 pub const NO_READER: &str = "I couldn't read this: reading needs Claude or kwant Cloud.";

@@ -246,8 +246,12 @@ async fn prepare_runs_every_due_step_in_the_server_and_drops_invented_quotes() {
     let f = fakes();
     let id = trip(&pool, "Lisbon", 30, true).await;
     let out = runner::prepare(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
-    assert!(matches!(out, Prepared::Ready { failed: 0, .. }), "{out:?}");
+    // The one failed step is the invite (G1n): Anna and Ben have no email in People
+    assert!(matches!(out, Prepared::Ready { failed: 1, .. }), "{out:?}");
     assert_eq!(state(&db, &id).await, State::Ready);
+    let invite = step(&db, &id, "invite").await.unwrap();
+    assert_eq!((invite.state.as_str(), invite.result.as_deref()), ("failed", None));
+    assert!(invite.error.as_deref().unwrap().starts_with("I couldn't make the invite"), "{:?}", invite.error);
 
     // `when: days_before_lte 14` 30 days out: no row at all (not left out, not failed)
     assert!(step(&db, &id, "weather").await.is_none());
@@ -373,7 +377,7 @@ async fn after_the_yes_each_kept_step_runs_once_with_a_receipt() {
     accept(&db, &id).await;
 
     let out = runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
-    assert_eq!(out, AfterYes::Done { done: 3, failed: 0 });
+    assert_eq!(out, AfterYes::Done { done: 3, failed: 0, waiting: 0 });
     assert_eq!(state(&db, &id).await, State::Done);
     assert!(f.pockets.created.lock().unwrap().is_empty(), "a left out step ran");
     assert_eq!(step(&db, &id, "split").await.unwrap().state, "left_out");
@@ -418,7 +422,7 @@ async fn undo_all_reverses_newest_first_and_a_second_run_does_nothing() {
     let id = trip(&pool, "Lisbon", 30, true).await;
     runner::prepare(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap();
     accept(&db, &id).await;
-    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 4, failed: 0 });
+    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 4, failed: 0, waiting: 0 });
     assert_eq!(*f.pockets.created.lock().unwrap(), ["split"]);
     assert_eq!(db.life_reminders(&space(), &id).await.unwrap().len(), 2);
 
@@ -513,11 +517,15 @@ async fn a_birthday_reminds_on_the_order_by_day_and_its_calendar_item_is_all_day
     assert!(matches!(out, Prepared::Ready { failed: 0, .. }), "{out:?}");
     let order_by = result(&step(&db, &id, "order_by").await.unwrap());
     let day = chrono::NaiveDate::parse_from_str(order_by["date"].as_str().unwrap(), "%Y-%m-%d").unwrap();
-    // An auto draft is written, never sent
-    assert_eq!(result(&step(&db, &id, "message").await.unwrap())["sent"], false);
+    // The wish is written, never sent: nobody in People, so no address and no draft to send (G1n)
+    assert_eq!(result(&step(&db, &id, "wish").await.unwrap())["sent"], false);
+    assert!(db.life_send_newest(&space(), &id, "wish").await.unwrap().is_none());
 
     accept(&db, &id).await;
-    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 2, failed: 0 });
+    // The wish's text is saved on the card (not sent), then the reminder and the calendar item
+    assert_eq!(runner::after_yes(&db, &f.deps, &space(), &id, Utc::now()).await.unwrap(), AfterYes::Done { done: 3, failed: 0, waiting: 0 });
+    let wish = db.life_receipts(&space(), &id).await.unwrap().into_iter().find(|r| r.step_key == "wish").unwrap();
+    assert_eq!((wish.action.as_str(), wish.summary.as_str()), ("draft.text", "Draft saved on the card (not sent)"));
     let reminders = db.life_reminders(&space(), &id).await.unwrap();
     assert_eq!(reminders.len(), 1);
     let nine = kwnt::routines::local_instant("Europe/Berlin", day, NaiveTime::from_hms_opt(9, 0, 0).unwrap()).unwrap().unwrap();

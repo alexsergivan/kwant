@@ -27,6 +27,14 @@ pub struct LifeSource {
     pub moment_id: Option<String>,
 }
 
+/// The newest `life_sends` row of one step, as far as a card needs it: never the payload or an
+/// address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardSend {
+    pub id: String,
+    pub state: String,
+}
+
 /// One Moment with everything its card shows.
 #[derive(Debug, Clone)]
 pub struct CardRows {
@@ -37,6 +45,8 @@ pub struct CardRows {
     pub receipts: Vec<LifeReceipt>,
     /// This space's signals that the facts (and their conflicts) name, or that made this Moment.
     pub sources: HashMap<String, LifeSource>,
+    /// By step key: the newest send of each step that has one.
+    pub sends: HashMap<String, CardSend>,
 }
 
 /// What the person's pick for a fact did.
@@ -129,6 +139,14 @@ impl Database {
         .bind(&ids)
         .fetch_all(&self.pool)
         .await?;
+        let sends: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT moment_id, step_key, id, state FROM life_sends WHERE space_id = ? AND moment_id IN (SELECT value FROM json_each(?)) \
+             ORDER BY created_at, rowid",
+        )
+        .bind(space.as_str())
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await?;
         let conflicts: Vec<String> = facts.iter().filter_map(conflict_of).map(|(_, _, s)| s).collect();
         let named = json_list(facts.iter().map(|f| f.signal_id.as_str()).chain(conflicts.iter().map(String::as_str)));
         let sources: Vec<LifeSource> = sqlx::query_as(
@@ -143,7 +161,7 @@ impl Database {
 
         let mut out: Vec<CardRows> = moments
             .into_iter()
-            .map(|moment| CardRows { moment, facts: vec![], steps: vec![], receipts: vec![], sources: HashMap::new() })
+            .map(|moment| CardRows { moment, facts: vec![], steps: vec![], receipts: vec![], sources: HashMap::new(), sends: HashMap::new() })
             .collect();
         let at: HashMap<String, usize> = out.iter().enumerate().map(|(i, c)| (c.moment.id.clone(), i)).collect();
         let by_id: HashMap<&str, &LifeSource> = sources.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -169,6 +187,12 @@ impl Database {
         for r in receipts {
             if let Some(&i) = at.get(&r.moment_id) {
                 out[i].receipts.push(r);
+            }
+        }
+        // Oldest first, so the newest row of a step is the one that stays
+        for (moment, step, id, state) in sends {
+            if let Some(&i) = at.get(&moment) {
+                out[i].sends.insert(step, CardSend { id, state });
             }
         }
         Ok(out)

@@ -1697,6 +1697,8 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::bot_email::spawn(state.clone(), shutdown.clone());
     // kwant Life S4: calendar, contacts, mailbox and letters sources of spaces with Life on
     crate::life::sources::spawn(state.clone(), shutdown.clone());
+    // kwant Life G1m: the send worker; its boot sweep runs before its first tick
+    crate::life::send_worker::spawn(state.clone(), shutdown.clone());
     super::telegram::customers::spawn(state.clone(), shutdown.clone());
     // Find a tool's registry copy syncs from the first search, not from startup (perf-idle-memory)
     state.mcp_directory.arm(state.mcp_registry.clone(), shutdown.clone());
