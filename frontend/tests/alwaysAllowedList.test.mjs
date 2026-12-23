@@ -109,7 +109,7 @@ test('three grants: one row each, newest first, with Take back each and Take bac
   ]);
   assert.equal(host.querySelectorAll('[data-take-back]').length, 3);
   assert.ok(btn(host, 'Take back all'));
-  assert.equal(host.querySelector('[data-take-back]').getAttribute('aria-label'), 'Take back: Open a pull request on GitHub in Weekly report');
+  assert.equal(host.querySelector('[data-take-back]').getAttribute('aria-label'), 'Take back in Weekly report: Open a pull request on GitHub');
 });
 
 test('one grant: no Take back all', async () => {
@@ -127,7 +127,7 @@ test('Take back sends that one grant and shows what is left; focus stays in the 
   assert.deepEqual(calls, [{ url: '/api/kwants/k1/always-allowed', method: 'DELETE', body: { conversation: 'ch1', tool_name: 'mcp__notes__write_note' } }]);
   assert.equal(rows(host).length, 2);
   assert.ok(!rows(host).some((r) => r.startsWith('Use write note')), 'the taken-back row is gone');
-  assert.match(host.querySelector('[data-always-allowed-done]').textContent, /Taken back\. Dev asks again before it can use write note \(notes\) in #general\./);
+  assert.match(host.querySelector('[data-always-allowed-done]').textContent, /Taken back\. In #general, Dev asks again before it can use write note \(notes\)\./);
   assert.equal(document.activeElement, host.querySelectorAll('[data-take-back]')[1], 'focus moves to the next row');
 });
 
@@ -205,14 +205,17 @@ for (const [tool, words] of [
   ['zoom', 'Take a closer screenshot of part of a window'],
   ['list_apps', 'See the names of the apps on this Mac'],
   ['list_windows', 'See the names of your open windows'],
+  ['get_screen_size', 'See the size of your screen'],
+  ['check_permissions', 'Check if kwant may see and use your screen'],
+  ['verify_state', 'Check in one window if a step worked'],
 ]) {
   test(`a saved look, ${tool}: the row, its Take back and the confirmation say the same words`, async () => {
     const name = `mcp__kwnt_screen__${tool}`;
     assert.deepEqual(await taken(name), {
       row: words,
-      button: `Take back: ${words} in your chat`,
+      button: `Take back in your chat: ${words}`,
       sent: { conversation: 'k1', tool_name: name },
-      done: `Taken back. Dev asks again before it can ${words[0].toLowerCase()}${words.slice(1)} in your chat.`,
+      done: `Taken back. In your chat, Dev asks again before it can ${words[0].toLowerCase()}${words.slice(1)}.`,
     });
   });
 }
@@ -227,10 +230,9 @@ test('guard: a tool of the same name from another server keeps its own name', ()
 
 test('guard: a screen tool without words of its own keeps today’s text', () => {
   // The server's name goes once #2236 counts kwnt_screen as kwant's own
-  assert.match(m.grantTool('mcp__kwnt_screen__get_screen_size'), /^Use get screen size( \(kwnt_screen\))?$/);
   assert.match(m.grantTool('mcp__kwnt_screen__a_newer_look'), /^Use a newer look( \(kwnt_screen\))?$/);
 });
 
 test('the confirmation keeps the capitals of a name, as its row does', async () => {
-  assert.equal((await taken('mcp__github__create_pull_request')).done, 'Taken back. Dev asks again before it can open a pull request on GitHub in your chat.');
+  assert.equal((await taken('mcp__github__create_pull_request')).done, 'Taken back. In your chat, Dev asks again before it can open a pull request on GitHub.');
 });
