@@ -24,6 +24,19 @@ class LlmsFullText(unittest.TestCase):
         self.assertGreaterEqual(len(links), 26)
         self.assertTrue(any("What is kwant?" in line and "/faq#" in line for line in links))
 
+    def test_wikidata_is_in_same_as_and_llms(self):
+        wikidata = "https://www.wikidata.org/wiki/Q142910925"
+        self.assertIn(wikidata, build_site.SAME_AS)
+        self.assertIn(build_site.GITHUB, build_site.SAME_AS)
+        self.assertIn(build_site.X_ACCOUNT, build_site.SAME_AS)
+        self.assertIn(wikidata, build_site.LLMS_INTRO)
+        llms = (build_site.OUT / "llms.txt").read_text()
+        full = (build_site.OUT / "llms-full.txt").read_text()
+        home = (build_site.OUT / "index.html").read_text()
+        self.assertIn(wikidata, llms)
+        self.assertIn(wikidata, full)
+        self.assertGreaterEqual(home.count(wikidata), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

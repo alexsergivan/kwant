@@ -1394,7 +1394,8 @@ def og_image(path, image=None):
 ORG_ID, SITE_ID, APP_ID = f"{SITE_URL}/#org", f"{SITE_URL}/#website", f"{SITE_URL}/#app"
 LICENSES = [f"{GITHUB}/blob/main/LICENSE"]
 X_ACCOUNT = "https://x.com/kwantbot"
-SAME_AS = [GITHUB, X_ACCOUNT]
+WIKIDATA = "https://www.wikidata.org/wiki/Q142910925"
+SAME_AS = [GITHUB, X_ACCOUNT, WIKIDATA]
 APP_KEYWORDS = (
     "open-source AI agents, self-hosted AI agent team, Grok Bot alternative, "
     "Claude Duet alternative, OpenAI Dots alternative, kwnt"
@@ -1984,6 +1985,7 @@ Key facts:
 
 - License: AGPL-3.0, with commercial licenses available (contact@kwant.si).
 - Source: https://github.com/alexsergivan/kwant
+- Wikidata: https://www.wikidata.org/wiki/Q142910925
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage

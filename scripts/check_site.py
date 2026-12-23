@@ -332,6 +332,13 @@ def check_faq_llms(errors, sitemap_urls):
     if ("https://x.com/kwantbot" not in home or '"featureList"' not in home or '"installUrl"' not in home
             or '"keywords"' not in home):
         errors.append("index.html: SoftwareApplication JSON-LD is missing keywords, featureList, installUrl or the X account")
+    wikidata = "https://www.wikidata.org/wiki/Q142910925"
+    if wikidata not in home:
+        errors.append("index.html: JSON-LD sameAs is missing the Wikidata item")
+    if wikidata not in llms:
+        errors.append("llms.txt: missing the Wikidata item")
+    if wikidata not in text:
+        errors.append("llms-full.txt: missing the Wikidata item")
 
 
 def check_frameworks(errors):
