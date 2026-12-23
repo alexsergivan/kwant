@@ -1431,13 +1431,21 @@ mod tests {
         assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt-6-sol", "gpt-5.5", "o4-mini"]);
         assert!(m[0].default);
 
-        let anthropic = serde_json::json!({"data":[
-            {"id":"claude-fable-5-1","display_name":"Claude Fable 5.1","created_at":"2026-09-01T00:00:00Z"},
-            {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-08-01T00:00:00Z"}]});
-        let m = parse_api_models(EngineId::AnthropicApi, &anthropic);
-        assert_eq!(m[0].label, "Claude Fable 5.1");
-        assert!(m.iter().find(|x| x.id == super::super::api::DEFAULT_CLAUDE_MODEL).unwrap().default);
-        assert_eq!(m.iter().filter(|x| x.default).count(), 1);
+        let mut anthropic = serde_json::json!({"data":[
+            {"id":"claude-fable-6","display_name":"Claude Fable 6","created_at":"2026-12-22T00:00:00Z"},
+            {"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","created_at":"2026-12-21T00:00:00Z"},
+            {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-08-01T00:00:00Z"},
+            {"id":"claude-opus-5","display_name":"Claude Opus 5","created_at":"2026-06-01T00:00:00Z"}]});
+        let defaults = |v: &Value| {
+            let m = parse_api_models(EngineId::AnthropicApi, v);
+            assert_eq!(m[0].label, "Claude Fable 6");
+            m.into_iter().filter(|x| x.default).map(|x| x.id).collect::<Vec<_>>()
+        };
+        assert_eq!(defaults(&anthropic), ["claude-opus-5-6"]);
+        assert_eq!(super::super::api::DEFAULT_CLAUDE_MODEL, "claude-opus-5-6");
+        // An organization that hasn't allowed 5.6 doesn't list it: its newest Opus, not the newest model
+        anthropic["data"].as_array_mut().unwrap().remove(1);
+        assert_eq!(defaults(&anthropic), ["claude-opus-5-5"]);
 
         let xai = serde_json::json!({"data":[{"id":"grok-4.6","created":2},{"id":"grok-imagine-image","created":3}]});
         assert_eq!(parse_api_models(EngineId::XaiApi, &xai).len(), 1);

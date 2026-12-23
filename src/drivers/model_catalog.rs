@@ -1152,7 +1152,7 @@ mod tests {
     fn listed_provider_models_get_a_row_or_an_explicit_unknown() {
         let body = |ids: &[&str]| serde_json::json!({ "data": ids.iter().map(|i| serde_json::json!({ "id": i })).collect::<Vec<_>>() });
         let cases: [(EngineId, &[&str]); 3] = [
-            (EngineId::AnthropicApi, &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-next-9"]),
+            (EngineId::AnthropicApi, &["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-next-9"]),
             (EngineId::OpenaiApi, &["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-5.5", "o3", "gpt-7-mini"]),
             (EngineId::XaiApi, &["grok-4.7", "grok-4.7-latest", "grok-4.20-0309-non-reasoning", "grok-5-preview"]),
         ];
@@ -1195,11 +1195,30 @@ mod tests {
 
     #[test]
     fn claude_code_aliases_resolve_only_on_claude() {
-        assert_eq!(facts(Some(EngineId::Claude), "opus").catalog_id, Some("claude-opus-5-5"));
+        assert_eq!(facts(Some(EngineId::Claude), "opus").catalog_id, Some("claude-opus-5-6"));
+        assert_eq!(facts(Some(EngineId::Claude), "opus").name, Some("Claude Opus 5.6"));
         assert_eq!(facts(Some(EngineId::Claude), "fable").catalog_id, Some("claude-fable-5-2"));
-        assert_eq!(facts(Some(EngineId::Claude), "sonnet[1m]").catalog_id, Some("claude-sonnet-5-5"));
+        assert_eq!(facts(Some(EngineId::Claude), "sonnet[1m]").catalog_id, Some("claude-sonnet-5-6"));
         assert!(!facts(Some(EngineId::OpenaiApi), "opus").known);
         assert!(!facts(Some(EngineId::AnthropicApi), "haiku").known);
+    }
+
+    /// Prices and sizes from the two pages each row names, read Dec 23 2026.
+    #[test]
+    fn opus_and_sonnet_5_6_have_their_published_facts() {
+        for (id, name, [pin, pout, read, write]) in [
+            ("claude-opus-5-6", "Claude Opus 5.6", [4.0, 20.0, 0.2, 5.0]),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6", [2.0, 10.0, 0.1, 2.5]),
+        ] {
+            let f = facts(Some(EngineId::AnthropicApi), id);
+            assert_eq!((f.name, f.context_window, f.max_output), (Some(name), Some(1_000_000), Some(128_000)), "{id}");
+            let p = &f.prices;
+            assert!(close(p.price_in, pin) && close(p.price_out, pout), "{id}: {p:?}");
+            assert!(close(p.price_cache_read, read) && close(p.price_cache_write, write), "{id}: {p:?}");
+            let older = facts(Some(EngineId::AnthropicApi), &id.replace("5-6", "5-5"));
+            assert_eq!(f.abilities, older.abilities, "{id}: the abilities of its 5.5");
+            assert_eq!((f.checked_on, f.sources), (Some("2026-12-23"), older.sources), "{id}");
+        }
     }
 
     #[test]
@@ -1325,7 +1344,7 @@ mod tests {
 
     #[test]
     fn speed_groups_one_model_under_one_key() {
-        assert_eq!(speed_key("opus"), "claude-opus-5-5");
+        assert_eq!(speed_key("opus"), "claude-opus-5-6");
         assert_eq!(speed_key("claude-opus-5-5"), "claude-opus-5-5");
         assert_eq!(speed_key("claude-haiku-4-5-20251001"), "claude-haiku-4-5");
         assert_eq!(speed_key(" llama3.2 "), "llama3.2");
