@@ -82,7 +82,8 @@ pub struct LateLine<'a> {
     pub mode: &'a str,
     /// The Moment version the lookup was made for.
     pub version: i64,
-    /// The step's state, result and "I couldn't" line. `None`: nothing to show yet, the row stays.
+    /// The step's state, result and "I couldn't" line. `None`: nothing to say yet, so an
+    /// older "I couldn't" line goes.
     pub shown: Option<(&'a str, Option<&'a str>, Option<&'a str>)>,
     /// Attempts and the next time. `None`: it worked, nothing to try again.
     pub retry: Option<(i64, Option<DateTime<Utc>>)>,
@@ -600,6 +601,13 @@ impl Database {
             .bind((state == "ready").then_some(line.version))
             .execute(&mut *tx)
             .await?;
+        } else {
+            sqlx::query("DELETE FROM life_steps WHERE space_id = ? AND moment_id = ? AND step_key = ? AND state = 'failed'")
+                .bind(space.as_str())
+                .bind(moment_id)
+                .bind(line.key)
+                .execute(&mut *tx)
+                .await?;
         }
         sqlx::query("DELETE FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
             .bind(space.as_str())

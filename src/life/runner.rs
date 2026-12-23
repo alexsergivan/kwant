@@ -447,8 +447,8 @@ enum Retry {
     /// The reader, the map or the weather service was unreachable: the runner's 1 min, 10 min, 1 h
     /// ladder.
     Ladder,
-    /// The forecast ends just before the day. Nothing went wrong, so the card says nothing; asked
-    /// again on the same ladder.
+    /// The forecast doesn't cover the whole day yet. Nothing went wrong, so the card says nothing;
+    /// asked again on the same ladder.
     NotYet,
 }
 
@@ -1317,7 +1317,9 @@ pub async fn fill_weather(db: &Database, deps: &Deps, space: &SpaceId, id: &str,
     let retry = retry_row(db, space, &m, step, lookup_retry(&out, ok), now).await?;
     let line = LateLine { key: &step.key, mode: mode_str(step.mode), version: m.version, shown, retry };
     let wrote = db.life_late_line(space, id, &line, None, now).await?;
-    if !wrote || shown.is_none() || (!ok && error == before) {
+    // "Not yet" takes an older "I couldn't" line away, and is no news on a card without one
+    let same = if shown.is_none() { before.is_none() } else { !ok && error == before };
+    if !wrote || same {
         return Ok(None);
     }
     Ok(db.life_moment(space, id).await?.and_then(|m| m.state()))

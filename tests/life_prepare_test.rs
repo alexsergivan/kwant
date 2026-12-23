@@ -888,6 +888,46 @@ async fn weather_that_does_not_answer_says_so_and_is_asked_again_after_the_wait(
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_step_retries WHERE step_key = 'weather'").await, 0);
 }
 
+/// An old "I couldn't get the weather" doesn't stay while the forecast is only not there yet.
+#[tokio::test]
+async fn a_forecast_that_is_not_there_yet_takes_the_old_error_away() {
+    for yes in [false, true] {
+        let (env, pool) = on().await;
+        let model = Model::plain();
+        let weather = Weather::new(Box::new(|i| {
+            Box::pin(async move {
+                match i {
+                    1 => Err("the weather service didn't answer".to_string()),
+                    2 | 3 => Err("the forecast doesn't cover that day".to_string()),
+                    _ => Ok(21.0),
+                }
+            })
+        }));
+        let now = ready_trip(&env, &pool, &model, &weather).await;
+        if yes {
+            say_yes(&env, &pool).await;
+        }
+        let before = all_but_weather(&pool).await;
+        let nine = now + Duration::days(21);
+        assert_eq!(look_up(&env, &model, &weather, nine).await, [TRIP]);
+        assert_eq!(weather_row(&pool, TRIP).await.as_deref(), Some("failed"));
+
+        // An open Today hears that the line went, once
+        assert_eq!(look_up(&env, &model, &weather, nine + Duration::minutes(2)).await, [TRIP]);
+        assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (2, None));
+        let card = details(&env, TRIP).await;
+        assert!(!card.to_string().contains("get the weather"), "{card}");
+        assert!(look_up(&env, &model, &weather, nine + Duration::minutes(14)).await.is_empty());
+        assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (3, None));
+
+        // It is still waited for
+        assert_eq!(look_up(&env, &model, &weather, nine + Duration::minutes(80)).await, [TRIP]);
+        assert_the_weather_is_there(&env).await;
+        assert_eq!((weather.lookups(), model.calls()), (4, 3));
+        assert_eq!(all_but_weather(&pool).await, before, "nothing else on the card changed");
+    }
+}
+
 #[tokio::test]
 async fn a_card_prepared_while_the_weather_was_silent_gets_it_later() {
     let (env, pool) = on().await;

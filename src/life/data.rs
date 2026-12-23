@@ -50,6 +50,8 @@ const FAR_KM: f64 = 300.0;
 
 /// The forecast covers a time when it has a temperature this close to it (its steps are 1 h, then 6 h).
 const FORECAST_NEAR_H: i64 = 3;
+/// Its widest step. A day is covered once a temperature lies in the last hours of it, this many.
+const FORECAST_STEP_H: i64 = 6;
 /// The same limit the leave-by check has.
 const DRIVE_MAX_MIN: u32 = 24 * 60;
 /// "A few places": the nearest ones.
@@ -159,7 +161,7 @@ impl ServerLifeData {
             GeoError::Limited { .. } => WEATHER_BUSY,
             _ => WEATHER_SILENT,
         })?;
-        let value = day_value(&forecast, at, &tz).ok_or(NO_FORECAST)?;
+        let value = day_value(&forecast, at, now, &tz).ok_or(NO_FORECAST)?;
         Ok(answer(value, forecast.fetched, name, credits(&[forecast.source, found.source])))
     }
 
@@ -251,9 +253,10 @@ fn wall_clock(tz: &str, at: DateTime<Utc>) -> NaiveDateTime {
 }
 
 /// The card says "High 4°C, low 1°C", so this is the highest and lowest temperature forecast for
-/// the person's day of `at`. `None` when the forecast doesn't reach `at`. The free forecast has no
-/// chance of rain, so none is given.
-fn day_value(forecast: &Forecast, at: DateTime<Utc>, tz: &str) -> Option<Value> {
+/// the person's day of `at`. `None` when the forecast doesn't reach `at`, or ends before a later day
+/// does: the highest of a night and a morning isn't that day's high. A day that has begun is taken
+/// as it is. The free forecast has no chance of rain, so none is given.
+fn day_value(forecast: &Forecast, at: DateTime<Utc>, now: DateTime<Utc>, tz: &str) -> Option<Value> {
     let day_of = |t: DateTime<Utc>| local_date(tz, t).ok().flatten().unwrap_or_else(|| t.date_naive());
     let near = Duration::hours(FORECAST_NEAR_H);
     let temps = || forecast.points.iter().filter_map(|p| p.temp_c.filter(|c| c.is_finite()).map(|c| (p.time, c)));
@@ -261,6 +264,9 @@ fn day_value(forecast: &Forecast, at: DateTime<Utc>, tz: &str) -> Option<Value> 
         return None;
     }
     let day = day_of(at);
+    if day > day_of(now) && !temps().any(|(t, _)| day_of(t + Duration::hours(FORECAST_STEP_H)) > day) {
+        return None;
+    }
     let today: Vec<f64> = temps().filter(|(t, _)| day_of(*t) == day).map(|(_, c)| c).collect();
     let high = today.iter().copied().reduce(f64::max)?;
     let low = today.iter().copied().reduce(f64::min)?;
