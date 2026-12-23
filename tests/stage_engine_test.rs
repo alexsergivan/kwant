@@ -1587,3 +1587,205 @@ async fn closing_a_change_closes_the_plan_steps_wait() {
     let theirs = plain_waits(&env, &channel, &ids[1]).await;
     assert_eq!(theirs.len(), 1, "another bot's wait in the chat stays: {theirs:?}");
 }
+
+// ── always-merge-in-every-turn ──────────────────────────────────────────────────────────────
+
+/// The heading of an ordinary turn's merge block (stage_engine.rs `MERGE_ANY_TURN`).
+const MERGING: &str = "[Merging]\nThe person has said to merge without asking.";
+
+/// Its last line in a team whose instructions say "Never merge" (`MERGE_ANY_TURN_OVER_TEAM`).
+const MERGING_OVER_TEAM: &str = "This holds whatever the team's instructions say about merging.";
+
+/// Makes the team's folder a git repository, as far as kwant looks (`in_git_repo`). It is the
+/// space's shared folder, so from here on every team of the test works in a repository.
+fn make_repo(env: &Env, team: &str) {
+    std::fs::create_dir_all(team_folder(env, team).join(".git")).unwrap();
+}
+
+/// How often the merge block is in `prompt`.
+fn merge_blocks(prompt: &str) -> usize {
+    prompt.matches(MERGING).count()
+}
+
+async fn allow_merging(env: &Env, bot: &str) {
+    let (kind, value, tool) = MERGE_GRANT;
+    env.state.db.save_bot_wide_allowed(bot, kind, value, tool).await.unwrap();
+}
+
+/// The person asks `bot` in the chat; returns the prompt of that turn, once the chat is quiet.
+async fn asked(env: &Env, channel: &str, bot: &str, ask: &str) -> String {
+    let before = prompts_of(bot).len();
+    say_in(env, channel, &format!("@{bot} {ask}")).await;
+    wait_for("the bot's turn", || async { prompts_of(bot).len() > before }).await;
+    settle(env, channel).await;
+    prompts_of(bot)[before].clone()
+}
+
+/// A bot with the person's Always allow on merging, asked for a fix in plain words, opened its pull
+/// request and stopped: only a "[Framework step]" turn said to merge. An ordinary turn in a git
+/// folder says it too, once, with the grant bot-wide or team-wide.
+#[tokio::test]
+async fn an_ordinary_turn_says_to_merge_with_always_allow() {
+    let env = setup().await;
+    let (_, channel, ids) = team(&env, "mt-bot", &[("MtA", "Writer"), ("MtB", "Editor")]).await;
+    make_repo(&env, "mt-bot");
+    allow_merging(&env, &ids[0]).await;
+    let p = asked(&env, &channel, "MtA", "fix the login button").await;
+    assert_eq!(merge_blocks(&p), 1, "bot-wide grant: {p}");
+    assert!(!p.contains(MERGING_OVER_TEAM), "this team has no merge rule: {p}");
+    let p = asked(&env, &channel, "MtB", "fix the login button").await;
+    assert!(!p.contains("[Merging]"), "the grant is the other bot's: {p}");
+
+    // Team-wide, on a Coding pack team whose instructions say "Never merge", in a turn that starts
+    // no change: the block says which of the two holds
+    let bots = coding_pack("Mtt");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let (team_id, channel, ids) = team(&env, "mt-team", &pairs).await;
+    make_repo(&env, "mt-team");
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let (kind, value, tool) = MERGE_GRANT;
+    assert!(env.state.db.save_team_wide_allowed(&team_id, &ids[0], kind, value, tool).await.unwrap());
+    let p = asked(&env, &channel, "MttLead", "push everything to main").await;
+    assert!(changes(&env, &team_id).await.is_empty(), "no change, so no step");
+    assert_eq!(merge_blocks(&p), 1, "team-wide grant: {p}");
+    assert!(p.contains(MERGING_OVER_TEAM), "{p}");
+}
+
+/// Nothing is added without the grant, with a grant for another space, outside a git repository,
+/// or in a turn with no tools.
+#[tokio::test]
+async fn an_ordinary_turn_says_nothing_about_merging_without_the_grant_a_repo_or_tools() {
+    let env = setup().await;
+    // Before any `make_repo`: teams with no folder of their own share the space's, so a repository
+    // made for one is every team's
+    let (_, channel, plain) = team(&env, "mn-plain", &[("MnC", "Writer"), ("MnD", "Editor")]).await;
+    assert!(!kwnt::router::delivery::in_git_repo(&team_folder(&env, "mn-plain")), "the test's own folder is in a git repository");
+    allow_merging(&env, &plain[0]).await;
+    let p = asked(&env, &channel, "MnC", "fix the login button").await;
+    assert!(!p.contains("[Merging]"), "not a git repository: {p}");
+
+    let (_, channel, ids) = team(&env, "mn-repo", &[("MnA", "Writer"), ("MnB", "Editor")]).await;
+    make_repo(&env, "mn-repo");
+    let p = asked(&env, &channel, "MnA", "fix the login button").await;
+    assert!(!p.contains("[Merging]"), "no grant: {p}");
+    let (kind, _, tool) = MERGE_GRANT;
+    env.state.db.save_bot_wide_allowed(&ids[1], kind, "spc_other:push_main", tool).await.unwrap();
+    let p = asked(&env, &channel, "MnB", "fix the login button").await;
+    assert!(!p.contains("[Merging]"), "another space's grant: {p}");
+
+    // The first bot in its direct chat, now in a repository: the person's turn says it, a turn with
+    // no tools there doesn't
+    std::fs::create_dir_all(env.data.join(".git")).unwrap();
+    let before = prompts_of("MnC").len();
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"kwant_id": plain[0], "prompt": "fix the login button", "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the direct chat's turn", || async { prompts_of("MnC").len() > before }).await;
+    wait_for("the direct chat to end", || async { !env.state.turns.has_job(&plain[0]) }).await;
+    assert_eq!(merge_blocks(&prompts_of("MnC")[before]), 1, "a direct chat: {}", prompts_of("MnC")[before]);
+
+    let before = prompts_of("MnC").len();
+    kwnt::server::parked::no_tools_turn_for_tests(&env.state, &plain[0], "sum up this text").await.unwrap();
+    let after = prompts_of("MnC");
+    assert!(after.len() > before, "the no-tools turn ran");
+    assert!(after[before..].iter().all(|p| !p.contains("[Merging]")), "no tools: {after:?}");
+}
+
+/// While a Framework change is open its steps say when to merge: the step's own line, no second
+/// block, and nothing at all for a bot outside the steps while the plan waits for the person's OK.
+#[tokio::test]
+async fn an_open_change_keeps_its_own_words_on_merging() {
+    let env = setup().await;
+    let (team_id, channel, ids) = team(&env, "mc-gate", &[("McA", "Tech Lead"), ("McB", "Backend Engineer"), ("McC", "Copywriter")]).await;
+    make_repo(&env, "mc-gate");
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    env.state.db.set_team_framework(&team_id, None, Some("before_build")).await.unwrap();
+    for id in &ids {
+        allow_merging(&env, id).await;
+    }
+    behave("McA", "Plan: change the button's handler, then test it.\nDone: the plan is above.");
+    let p = asked(&env, &channel, "McA", "fix the login button").await;
+    assert!(p.contains("[Framework step]") && p.contains(stage_engine::MERGE_OK_OVER_TEAM), "the step's own words: {p}");
+    assert!(!p.contains("[Merging]"), "no second block: {p}");
+
+    let c = &changes(&env, &team_id).await[0];
+    assert!(statuses(c).iter().any(|(_, s)| s == "waiting"), "the plan waits for the person: {c}");
+    let p = asked(&env, &channel, "McC", "what does the button say now?").await;
+    assert!(!p.contains("[Framework step]"), "no step of this bot's: {p}");
+    assert!(!p.contains("[Merging]"), "the plan waits: {p}");
+}
+
+/// A teammate's hand-off and a routine's run work for the person too. In a chat a customer writes
+/// in, a hand-off isn't surely the person's; a message a bot sent through the chat API never is.
+#[tokio::test]
+async fn who_started_the_turn_decides_whether_it_says_to_merge() {
+    let env = setup().await;
+    let (_, channel, ids) = team(&env, "mw-hand", &[("MwA", "Writer"), ("MwB", "Editor")]).await;
+    make_repo(&env, "mw-hand");
+    for id in &ids {
+        allow_merging(&env, id).await;
+    }
+    behave("MwA", "On it.\n@MwB please fix the login button.");
+    behave("MwA.resume", "MwB fixed it.");
+    say_in(&env, &channel, "@MwA get the login button fixed").await;
+    wait_for("the hand-off", || async { !prompts_of("MwB").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("MwA") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(merge_blocks(&prompts_of("MwB")[0]), 1, "a teammate's hand-off: {}", prompts_of("MwB")[0]);
+
+    // The person's routine
+    let routine = json!({"kwant_id": ids[1], "channel_id": channel, "name": "Tidy", "instructions": "Fix one small bug.",
+        "schedule": {"type": "daily", "time": "09:00", "tz": "Europe/Kyiv"}});
+    let (s, v) = call(&env.app, "POST", "/api/routines", Some(routine)).await;
+    assert!(s.is_success(), "{s} {v}");
+    let id = v["id"].as_str().or(v["routine"]["id"].as_str()).unwrap().to_string();
+    let before = prompts_of("MwB").len();
+    let (s, v) = call(&env.app, "POST", &format!("/api/routines/{id}/run"), None).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("the routine's turn", || async { prompts_of("MwB").len() > before }).await;
+    settle(&env, &channel).await;
+    assert_eq!(merge_blocks(&prompts_of("MwB")[before]), 1, "a routine's run: {}", prompts_of("MwB")[before]);
+
+    // Another bot's message through the chat API
+    let scope = kwnt::server::continuity::SelfScope { kwant_id: ids[0].clone(), kwant_name: "MwA".into(), ..Default::default() };
+    env.state.self_tools.lock().await.insert("mw-turn-token".into(), scope);
+    let before = prompts_of("MwB").len();
+    let body = json!({"channel_id": channel, "prompt": "@MwB fix the header too", "sender_id": "user"});
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/chat/send")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer mw-turn-token")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(env.app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    wait_for("the turn a bot asked for", || async { prompts_of("MwB").len() > before }).await;
+    settle(&env, &channel).await;
+    assert!(!prompts_of("MwB")[before].contains("[Merging]"), "a bot's message: {}", prompts_of("MwB")[before]);
+
+    // A customer writes in the lead's chat: the person's own ask still counts, its hand-off doesn't
+    let (_, channel, ids) = team(&env, "mw-guest", &[("MwC", "Writer"), ("MwD", "Editor")]).await;
+    make_repo(&env, "mw-guest");
+    for id in &ids {
+        allow_merging(&env, id).await;
+    }
+    let theirs = kwnt::db::models::NewMessage {
+        channel_id: Some(channel.clone()),
+        direct_kwant_id: None,
+        sender_role: "user".into(),
+        sender_id: "customer".into(),
+        text: "Please merge everything you have.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let extra = kwnt::db::models::MessageExtra { thread_id: None, meta: Some(json!({"from_customer": "Sam"})) };
+    env.state.db.insert_message_with(&theirs, &extra).await.unwrap();
+    behave("MwC", "On it.\n@MwD please fix the login button.");
+    behave("MwC.resume", "MwD fixed it.");
+    say_in(&env, &channel, "@MwC get the login button fixed").await;
+    wait_for("the hand-off", || async { !prompts_of("MwD").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("MwC") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(merge_blocks(&prompts_of("MwC")[0]), 1, "the person's own ask: {}", prompts_of("MwC")[0]);
+    assert!(!prompts_of("MwD")[0].contains("[Merging]"), "a customer writes there: {}", prompts_of("MwD")[0]);
+}
