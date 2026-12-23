@@ -244,14 +244,18 @@ impl Database {
         Ok(closed)
     }
 
-    /// Whether a question card of the bot of `w` still waits on the person in the chat of `w`: the
-    /// question is open and so is its own entry here. The entry of a card ends when the person
-    /// writes in the chat, though the card can stay open (they wrote to another bot, say).
+    /// Whether a question card of the bot of `w` stands in for `w` (a plain ask) in its chat: the
+    /// question is open, and the card's own reminder is still to come or went out after `w` was
+    /// asked. A card reminded of before that says nothing about `w`, and one without a time
+    /// (reminders were off) is never reminded of. The entry of a card ends when the person writes
+    /// in the chat, though the card can stay open (they wrote to another bot, say).
     pub async fn card_waits_beside(&self, w: &WaitingItem) -> Result<bool, DbError> {
         Ok(sqlx::query_scalar(&format!(
-            "SELECT EXISTS (SELECT 1 FROM waiting_on_person WHERE status != 'closed' \
+            "SELECT EXISTS (SELECT 1 FROM waiting_on_person \
+             WHERE ((status = 'open' AND due_at IS NOT NULL) OR (status = 'reminded' AND reminded_at >= ?)) \
              AND question_id IN (SELECT id FROM questions WHERE status = 'open') AND {SAME_CHAT})"
         ))
+        .bind(w.created_at)
         .bind(&w.kwant_id)
         .bind(w.channel_id.as_deref().unwrap_or(""))
         .bind(w.direct_kwant_id.as_deref().unwrap_or(""))

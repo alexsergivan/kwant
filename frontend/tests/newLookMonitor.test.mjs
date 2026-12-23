@@ -24,7 +24,8 @@ dom.window.Element.prototype.scrollIntoView = dom.window.Element.prototype.scrol
 const m = await loadBundled(`
   export { WorkingMonitor, STOP_RETRY_MS } from './src/components/WorkingMonitor';
   export { monitorRows, monitorPillLabel } from './src/monitor';
-  export { workingIds } from './src/chatsTab';
+  export { workingIds, directIds } from './src/chatsTab';
+  export { h4LimitLine, h4QuietLine } from './src/h4Status';
   export { Sidebar } from './src/components/Sidebar';
   export { ChatView } from './src/components/ChatView';
   export { NewMenu } from './src/components/NewMenu';
@@ -70,6 +71,40 @@ test('rows: the sidebar busy set (workingIds), minus who needs you; the running 
   assert.equal(rows[1].line, 'Working on #launch');
   assert.deepEqual(m.monitorRows(kwants, {}, {}, new Set(), []), []);
   assert.equal(m.monitorPillLabel(3), '3 working');
+});
+
+// working-pill-skips-parked-bots: a bot parked on a usage limit has no turn running (its row says "Standing by"), so
+// the pill and the popover leave it out. The limit lines are the app's own (h4LimitLine).
+const parkedOn = (kwant_id, back_at) => ({ kwant_id, status: 'queued', reason_code: 'usage_limit', back_at, held: [] });
+const backLine = m.h4LimitLine(parkedOn('pike', '2026-12-04T14:42:00Z'), T0);
+const noTimeLine = m.h4LimitLine(parkedOn('moss'), T0);
+
+test('parked on a usage limit: only the running bot is listed, and the pill says "1 working"', () => {
+  assert.match(backLine, /^Back .+ · usage limit$/);
+  assert.equal(noTimeLine, 'Waits for the usage limit');
+  const busy = { wren: 'Working on #launch', pike: backLine, moss: noTimeLine };
+  const rows = m.monitorRows(kwants, busy, {}, new Set(), [turn('wren')]);
+  assert.deepEqual(rows.map((r) => r.kwant.name), ['Wren']);
+  const text = m.renderToStaticMarkup(h(m.WorkingMonitor, { rows, onOpen: noop, onStop: noop, now: () => T0 })).replace(/<[^>]+>/g, '');
+  assert.match(text, /^1 working · View/);
+});
+
+test('only parked bots: no rows, so no pill; on the phone they are under Direct chats, not gone', () => {
+  const busy = { pike: backLine, moss: noTimeLine };
+  const rows = m.monitorRows(kwants, busy, {}, new Set(), []);
+  assert.deepEqual(rows, []);
+  assert.equal(m.renderToStaticMarkup(h(m.WorkingMonitor, { rows, onOpen: noop, onStop: noop, now: () => T0 })), '');
+  const working = m.workingIds(kwants, busy, new Set());
+  assert.deepEqual(m.directIds(kwants, new Set(working.map((k) => k.id))).map((k) => k.name), ['Fern', 'Moss', 'Pike', 'Wren']);
+});
+
+test('still counted: a silent bot, a queued one, and work whose chat is named like a limit', () => {
+  const silent = m.h4QuietLine({ kwant_id: 'wren', status: 'quiet', reason_code: 'model_silent', since: '2026-12-04T08:55:00Z', waits_on: { kind: 'model', label: 'Claude' }, held: [] });
+  assert.match(silent, /^No word from Claude/);
+  const busy = { wren: silent, pike: 'Waiting to work on #launch', moss: 'Working on Back to school · usage limit' };
+  const rows = m.monitorRows(kwants, busy, {}, new Set(), [turn('wren'), turn('pike', { state: 'queued' }), turn('moss')]);
+  assert.deepEqual(rows.map((r) => r.kwant.name), ['Moss', 'Pike', 'Wren']);
+  assert.equal(m.monitorPillLabel(rows.length), '3 working');
 });
 
 // ---- the pill ----
