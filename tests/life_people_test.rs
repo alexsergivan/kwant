@@ -295,6 +295,24 @@ async fn vcf_import_says_how_many_the_full_list_left_out() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(counts(&v), (json!(200), json!(8), json!(5)), "5 of the 8 are left out for the cap");
 
+    let env = setup().await;
+    let (s, v) = import_vcf(&env, IMPORT, &vcf_of(4, 3)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(counts(&v), (json!(4), json!(3), json!(0)), "room for everyone with a birthday");
+
+    let env = setup().await;
+    let (s, v) = import_vcf(&env, IMPORT, &vcf_of(250, 0)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(counts(&v), (json!(200), json!(50), json!(50)), "250 birthdays on an empty list");
+
+    // 198 on the list, then 5 new people
+    let env = setup().await;
+    let (s, v) = import_vcf(&env, IMPORT, &vcf_of(198, 0)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = import_vcf(&env, IMPORT, &vcf_of(5, 0).replace("UID:b", "UID:new")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(counts(&v), (json!(2), json!(3), json!(3)), "2 fit, 3 don't");
+
     // Two people already on the list: the file goes past 200, and the list fills up before the file's 200 are in
     let env = setup().await;
     for name in ["Mom", "Dad"] {
@@ -307,6 +325,27 @@ async fn vcf_import_says_how_many_the_full_list_left_out() {
         assert_eq!(counts(&v), (json!(198), json!(11), json!(7)), "{round}: 7 over the cap, 3 with no birthday, 1 duplicate");
     }
     assert_eq!(people_rows(&env, "spc_default").await.len(), 200);
+}
+
+/// Someone already listed isn't "left out", even past the 200th person of a bigger file.
+#[tokio::test]
+async fn vcf_import_updates_a_listed_person_past_the_files_200th() {
+    let env = setup().await;
+    let small = vcf_of(1, 0).replace("b0", "b202");
+    let (s, v) = import_vcf(&env, IMPORT, &small).await;
+    assert_eq!((s, &v["imported"]), (StatusCode::OK, &json!(1)), "{v}");
+
+    // The 203rd of 205, with another birthday now
+    let big = vcf_of(205, 0).replace("FN:Person b202\r\nBDAY:--0412", "FN:Person b202\r\nBDAY:--0506");
+    assert!(big.contains("BDAY:--0506"), "the birthday changed in the file");
+    let (s, v) = import_vcf(&env, IMPORT, &big).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((&v["imported"], &v["skipped"], &v["over_cap"]), (&json!(200), &json!(5), &json!(5)), "199 new and the one listed; 5 new over the cap");
+    let rows = people_rows(&env, "spc_default").await;
+    assert_eq!(rows.len(), 200);
+    let listed: Vec<_> = rows.iter().filter(|r| r.8.as_deref() == Some("b202")).collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].4.as_deref(), Some("05-06"), "their new birthday is saved");
 }
 
 #[tokio::test]

@@ -8,6 +8,7 @@ import { KeyField, type KeyPhase } from '../../FindTool';
 import { Sheet } from '../PrepSheets';
 import { CalendarHelpSheet } from '../CalendarHelpSheet';
 import { CALENDAR_WHY, LifeApiError, checkCalendarLink } from '../../../life/settings';
+import { copyText } from '../../../copyText';
 import { canWebShare } from '../../../pocketShare';
 import {
   APP_GROUPS,
@@ -682,12 +683,13 @@ function SendSteps({ app }: { app: 'google' | 'todoist' }) {
         setSaid(null);
         return;
       }
-      await navigator.clipboard.writeText(url ? `${text}\n${url}` : text);
-      setSaid('Copied. Paste them into a note or a message to yourself.');
+      // Nothing is awaited before this: at a plain http address a copy only works while the click runs.
+      const copied = await copyText(url ? `${text}\n${url}` : text);
+      setSaid(copied ? 'Copied. Paste them into a note or a message to yourself.' : 'I couldn’t copy them. Open this page on a computer instead.');
     } catch (e) {
       // Closing the share sheet is not an error.
       if (e instanceof DOMException && e.name === 'AbortError') return;
-      setSaid(share ? 'That didn’t open. Try again in a moment.' : 'I couldn’t copy them. Open this page on a computer instead.');
+      setSaid('That didn’t open. Try again in a moment.');
     }
   };
   return (
