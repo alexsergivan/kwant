@@ -174,8 +174,9 @@ async fn an_export_taken_while_kwant_writes_restores_whole() {
         assert_eq!(header(&answer, "content-type"), "application/octet-stream");
         assert_eq!(header(&answer, "cache-control"), "no-store");
         let name = header(&answer, "content-disposition").to_string();
-        let day = name.strip_prefix("attachment; filename=\"kwant-").and_then(|n| n.strip_suffix(".tar.age\""));
-        assert!(day.is_some_and(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()), "{name}");
+        let time = name.strip_prefix("attachment; filename=\"kwant-").and_then(|n| n.strip_suffix(".tar.age\""));
+        // 2026-12-23-091512, so two exports on one day have two names
+        assert!(time.is_some_and(|t| t.len() == 17 && chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d-%H%M%S").is_ok()), "{name}");
         let (_, file) = read(answer).await;
         idle(&e).await;
         if written.load(Ordering::SeqCst) > before + 1 {
@@ -232,11 +233,49 @@ async fn without_a_passphrase_only_when_the_person_says_so() {
         (json!({ "passphrase": 12345678 }), "bad_body", shape),
         (json!({ "no_passphrase": "true" }), "bad_body", shape),
         (json!({ "no_passphrase": true, "pasphrase": PASSPHRASE }), "bad_body", shape),
+        (json!({ "no_passphrase": true, "end_mark": "true" }), "bad_body", shape),
+        (json!({ "no_passphrase": true, "end_mark": 1 }), "bad_body", shape),
+        (json!({ "end_mark": true }), "passphrase_missing", neither),
         (json!([]), "bad_body", shape),
     ] {
         assert_says(&body.to_string(), export(&e, body.clone()).await, StatusCode::BAD_REQUEST, code, sentence).await;
     }
     idle(&e).await;
+}
+
+/// A page can't always see that a download broke off, so it asks for a last line that says how long
+/// the file is. Without that line it is the file every other caller gets.
+#[tokio::test]
+async fn the_end_mark_follows_a_whole_file_when_it_is_asked_for() {
+    const MARK: &[u8] = b"\nkwant-export-complete:";
+    let e = env(Require::Auto).await;
+    for (i, (body, passphrase)) in [(json!({ "passphrase": PASSPHRASE }), Some(PASSPHRASE)), (json!({ "no_passphrase": true }), None)].into_iter().enumerate() {
+        for no in [None, Some(Value::Null), Some(json!(false))] {
+            let mut plain = body.clone();
+            if let Some(no) = no {
+                plain["end_mark"] = no;
+            }
+            let (status, file) = read(export(&e, plain.clone()).await).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(file.len() > BIG && !file.windows(MARK.len()).any(|w| w == MARK), "{plain}");
+            idle(&e).await;
+        }
+
+        let mut marked = body;
+        marked["end_mark"] = json!(true);
+        let (status, got) = read(export(&e, marked).await).await;
+        assert_eq!(status, StatusCode::OK);
+        idle(&e).await;
+        let at = got.windows(MARK.len()).rposition(|w| w == MARK).expect("no end mark");
+        let (file, mark) = got.split_at(at);
+        assert!(file.len() > BIG);
+        assert_eq!(std::str::from_utf8(mark).unwrap(), format!("\nkwant-export-complete:{}\n", file.len()));
+        let path = e.tmp.path().join(format!("marked-{i}"));
+        std::fs::write(&path, file).unwrap();
+        let target = e.tmp.path().join(format!("restored-{i}"));
+        assert_ok(&restore(&target, &path, passphrase));
+        assert_eq!(std::fs::metadata(target.join("workspace/big.bin")).unwrap().len(), BIG as u64);
+    }
 }
 
 /// Everybody who isn't the person signed in, from this computer.

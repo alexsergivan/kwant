@@ -5,8 +5,10 @@
 //! so it always takes the person's own sign-in, on this computer too.
 //!
 //! Every file is opened once and the database is copied before the answer starts, so what can go
-//! wrong early has a status of its own. After that a failure breaks the download off: a browser
-//! then keeps no file, and `kwnt restore` refuses what another program kept.
+//! wrong early has a status of its own. After that a failure breaks the download off, and `kwnt
+//! restore` refuses what was kept of it. Not every browser tells a page about the break: WebKit on
+//! Linux takes a connection closed between two pieces for a normal end. So a page asks for
+//! `"end_mark": true` and saves the file only when [`end_mark`] follows it.
 
 use super::space_move::ChanWriter;
 use super::{auth, mcp_suggest, AppState};
@@ -19,7 +21,13 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
-use std::{io, path::Path};
+use std::{
+    cell::Cell,
+    io::{self, Write},
+    panic::{catch_unwind, AssertUnwindSafe},
+    path::Path,
+    rc::Rc,
+};
 use zeroize::Zeroizing;
 
 const ONLY_YOU: &str = "Only you can export your whole kwant.";
@@ -38,10 +46,17 @@ fn unreadable(name: &Path) -> String {
     format!("kwant can't read {name:?}, so nothing was exported. Let kwant read it or move it out of kwant's data folder, then try again.")
 }
 
-/// How the file is to be locked; `None` is an open file. Read by hand: the usual answer to a bad
-/// body repeats what was sent, and that could be the passphrase.
+struct Wanted {
+    /// How the file is to be locked; `None` is an open file.
+    passphrase: Option<Passphrase>,
+    /// Whether [`end_mark`] follows the file.
+    end_mark: bool,
+}
+
+/// Read by hand: the usual answer to a bad body repeats what was sent, and that could be the
+/// passphrase.
 #[allow(clippy::result_large_err)]
-fn wanted(body: &[u8]) -> Result<Option<Passphrase>, Response> {
+fn wanted(body: &[u8]) -> Result<Wanted, Response> {
     let bad = |code: &str, message: &str| error(StatusCode::BAD_REQUEST, code, message);
     let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
         return Err(bad("bad_body", BAD_BODY));
@@ -51,22 +66,27 @@ fn wanted(body: &[u8]) -> Result<Option<Passphrase>, Response> {
         Some(Value::String(p)) => Some(Zeroizing::new(p)),
         Some(_) => return Err(bad("bad_body", BAD_BODY)),
     };
-    let open = match fields.remove("no_passphrase") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => b,
-        Some(_) => return Err(bad("bad_body", BAD_BODY)),
+    let mut flag = |name: &str| match fields.remove(name) {
+        None | Some(Value::Null) => Some(false),
+        Some(Value::Bool(b)) => Some(b),
+        Some(_) => None,
+    };
+    let (Some(open), Some(end_mark)) = (flag("no_passphrase"), flag("end_mark")) else {
+        return Err(bad("bad_body", BAD_BODY));
     };
     if !fields.is_empty() {
         return Err(bad("bad_body", BAD_BODY));
     }
-    match (passphrase, open) {
-        (None, false) => Err(bad("passphrase_missing", NEITHER)),
-        (Some(_), true) => Err(bad("passphrase_both", BOTH)),
-        (None, true) => Ok(None),
-        (Some(p), false) => Passphrase::new(&p)
-            .map(Some)
-            .map_err(|why| bad("passphrase_bad", &why)),
-    }
+    let passphrase = match (passphrase, open) {
+        (None, false) => return Err(bad("passphrase_missing", NEITHER)),
+        (Some(_), true) => return Err(bad("passphrase_both", BOTH)),
+        (None, true) => None,
+        (Some(p), false) => Some(Passphrase::new(&p).map_err(|why| bad("passphrase_bad", &why))?),
+    };
+    Ok(Wanted {
+        passphrase,
+        end_mark,
+    })
 }
 
 /// `POST /api/export/everything`
@@ -77,8 +97,11 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap, body: Byt
     if let Err(r) = auth::require_signed_in(&state, &headers) {
         return r;
     }
-    let passphrase = match wanted(&body) {
-        Ok(p) => p,
+    let Wanted {
+        passphrase,
+        end_mark,
+    } = match wanted(&body) {
+        Ok(w) => w,
         Err(r) => return r,
     };
     let Ok(turn) = state.exporting.clone().try_lock_owned() else {
@@ -120,11 +143,13 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap, body: Byt
     } else {
         ("", "application/x-tar")
     };
+    // With the time: a browser renames a second file of the same name, and the command the app shows
+    // would then open the older one
     let name = format!(
         "kwant-{}.tar{ending}",
-        chrono::Local::now().format("%Y-%m-%d")
+        chrono::Local::now().format("%Y-%m-%d-%H%M%S")
     );
-    let mut answer = download(move |out| {
+    let mut answer = download(end_mark, move |out| {
         let done = source.write(passphrase.as_ref(), Box::new(out));
         drop(turn);
         done
@@ -139,13 +164,53 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap, body: Byt
     answer
 }
 
-/// A body that `write` fills on a thread of its own. When it fails the body ends in an error, so
-/// the connection breaks off instead of ending like a whole file. When nobody reads the body any
-/// more, `write` gets an error at its next piece.
-fn download(write: impl FnOnce(ChanWriter) -> Result<(), String> + Send + 'static) -> Body {
+/// What follows a whole file of `bytes` bytes when the page asked for it. The page takes it off
+/// again; without it, or with another number, the file isn't whole.
+fn end_mark(bytes: u64) -> String {
+    format!("\nkwant-export-complete:{bytes}\n")
+}
+
+/// Counts the bytes of the file on their way out.
+struct Counted {
+    out: ChanWriter,
+    bytes: Rc<Cell<u64>>,
+}
+
+impl Write for Counted {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.bytes.set(self.bytes.get() + n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// A body that `write` fills on a thread of its own, with [`end_mark`] after it if `mark` says so.
+/// When `write` fails or panics the body ends in an error and has no mark, so the connection breaks
+/// off instead of ending like a whole file. When nobody reads the body any more, `write` gets an
+/// error at its next piece.
+fn download(
+    mark: bool,
+    write: impl FnOnce(Counted) -> Result<(), String> + Send + 'static,
+) -> Body {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(4);
     tokio::task::spawn_blocking(move || {
-        let Err(e) = write(ChanWriter::new(tx.clone())) else {
+        let bytes = Rc::new(Cell::new(0));
+        let out = Counted {
+            out: ChanWriter::new(tx.clone()),
+            bytes: bytes.clone(),
+        };
+        // A panic would only drop the sender, and the body would end like a whole one
+        let done = catch_unwind(AssertUnwindSafe(|| write(out)))
+            .unwrap_or_else(|_| Err("it panicked".into()));
+        let Err(e) = done else {
+            if mark {
+                // Fails only when nobody reads any more
+                let _ = tx.blocking_send(Ok(end_mark(bytes.get()).into()));
+            }
             return;
         };
         if tx.is_closed() {
@@ -162,24 +227,51 @@ fn download(write: impl FnOnce(ChanWriter) -> Result<(), String> + Send + 'stati
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use std::io::Write;
+    use futures::StreamExt;
+
+    /// What arrives of a body, and whether it ended without an error.
+    async fn arrives(body: Body) -> (Vec<u8>, bool) {
+        let (mut got, mut pieces) = (Vec::new(), body.into_data_stream());
+        while let Some(piece) = pieces.next().await {
+            match piece {
+                Ok(p) => got.extend_from_slice(&p),
+                Err(_) => return (got, false),
+            }
+        }
+        (got, true)
+    }
 
     #[tokio::test]
-    async fn a_failure_halfway_breaks_the_download_off() {
-        let whole = download(|mut out| {
-            out.write_all(&[7; 100_000])
-                .and_then(|()| out.flush())
-                .map_err(|e| e.to_string())
-        });
-        assert_eq!(to_bytes(whole, usize::MAX).await.unwrap().len(), 100_000);
-        let broken = download(|mut out| {
-            out.write_all(&[7; 100_000]).unwrap();
-            Err("no more".into())
-        });
-        assert!(
-            to_bytes(broken, usize::MAX).await.is_err(),
-            "it must not end like a whole file"
-        );
+    async fn only_a_whole_file_ends_well_and_gets_the_mark_that_was_asked_for() {
+        // More than one piece, and not a round number of them
+        let file = vec![7; 200_001];
+        for mark in [false, true] {
+            let sent = file.clone();
+            let whole = download(mark, move |mut out| {
+                out.write_all(&sent)
+                    .and_then(|()| out.flush())
+                    .map_err(|e| e.to_string())
+            });
+            let mut expected = file.clone();
+            if mark {
+                expected.extend_from_slice(b"\nkwant-export-complete:200001\n");
+            }
+            assert!(arrives(whole).await == (expected, true), "mark: {mark}");
+
+            // All of the file is out, and only then something goes wrong
+            for panics in [false, true] {
+                let sent = file.clone();
+                let broken = download(mark, move |mut out| {
+                    out.write_all(&sent).and_then(|()| out.flush()).unwrap();
+                    assert!(!panics, "a panic on purpose");
+                    Err("no more".into())
+                });
+                assert!(
+                    arrives(broken).await == (file.clone(), false),
+                    "mark: {mark}, panics: {panics}: it must not end like a whole file"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -189,6 +281,8 @@ mod tests {
             r#"{"passphrase": ["marker-4711471147"]}"#,
             r#"{"marker-4711471147": true}"#,
             r#"{"passphrase": "marker-4711471147", "no_passphrase": true}"#,
+            r#"{"passphrase": "marker-4711471147", "end_mark": "true"}"#,
+            r#"{"passphrase": "marker-4711471147", "end_mark": 4711471147}"#,
             r#"{"passphrase": "marker\n4711471147"}"#,
             r#""marker-4711471147""#,
             r#"{"passphrase": "marker-4711471147"#,
