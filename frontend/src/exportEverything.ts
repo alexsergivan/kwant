@@ -3,7 +3,7 @@
 // The passphrase only ever goes into the request's body: never into an address, a log, an error or browser storage.
 // The server's answer can break off half way, so a file counts as whole only once all of it has arrived.
 import { downloadName } from './imports';
-import { PERSON_CANCELLED_TEXT, PersonCancelledError, personFetch } from './auth';
+import { PersonCancelledError, personFetch } from './auth';
 
 export const EXPORT_EVERYTHING_URL = '/api/export/everything';
 const FEWEST = 8;
@@ -21,6 +21,7 @@ export const PASSPHRASE_TEXT = {
 export const EXPORT_TEXT = {
   unreachable: 'Couldn’t reach kwant, so nothing was exported. Check your connection and try again.',
   failed: 'The export didn’t work, and nothing was saved. Try again in a moment.',
+  notYou: 'Nothing was exported. Only you can do this: confirm it’s you, then try again.',
   broken: 'The export stopped before it was done, and nothing was saved. Try again.',
 } as const;
 
@@ -69,7 +70,7 @@ async function run(passphrase: string | null, signal: AbortSignal, onProgress: E
       signal,
     });
   } catch (e) {
-    throw new ExportEverythingError(e instanceof PersonCancelledError ? PERSON_CANCELLED_TEXT : EXPORT_TEXT.unreachable);
+    throw new ExportEverythingError(e instanceof PersonCancelledError ? EXPORT_TEXT.notYou : EXPORT_TEXT.unreachable);
   }
   if (!res.ok) {
     const said = (await res.json().catch(() => null))?.error;
@@ -116,3 +117,6 @@ function save(blob: Blob, name: string): void {
 
 /** What opens the file on another computer. The name is one `FILE_NAME` let through, so it is safe in a shell. */
 export const restoreCommand = (name: string) => `KWNT_DATA_DIR=<empty folder> kwnt restore ${name}`;
+
+/** And what starts kwant on it: a plain start opens ~/.kwnt, which is empty there. */
+export const START_COMMAND = 'KWNT_DATA_DIR=<empty folder> kwnt serve';

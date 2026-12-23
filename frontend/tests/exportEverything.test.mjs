@@ -270,6 +270,7 @@ test('preparing, then the amount received, then saved only when all of it is her
   assert.match(says(), /Your file is saved/);
   assert.deepEqual(saved.map((s) => [s.name, s.blob.size]), [[LOCKED, 13_000_000]]);
   assert.match(status(), new RegExp(LOCKED.replaceAll('.', '\\.')));
+  assert.match(says(), /Then start it with the same folder, or it opens empty:\s*KWNT_DATA_DIR=<empty folder> kwnt serve/, 'a plain start would open an empty kwant');
   await press(button('Copy the command'));
   assert.deepEqual(copies, [`KWNT_DATA_DIR=<empty folder> kwnt restore ${LOCKED}`]);
   assert.ok(button('Copied'));
@@ -365,7 +366,7 @@ test('not signed in: it goes on after "Confirm it’s you", and says so when tha
   await exportWith(GOOD);
   g.window.dispatchEvent(new g.window.Event('kwnt:person-prompt-closed'));
   await settle();
-  assert.match(says(), /Only you can do this: confirm it’s you, then try again\./);
+  assert.match(says(), /Nothing was exported\. Only you can do this: confirm it’s you, then try again\./);
 
   await press(button('Export'));
   await press(button('Stop'));

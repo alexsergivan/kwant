@@ -432,7 +432,7 @@ export const TokenForm: React.FC<{
         </h2>
         {personOnly && (
           <p className="text-meta text-zinc-400 leading-relaxed">
-            Saved passwords, answers to approval cards and deleting bots or teams need you signed in from another computer, so a bot can’t do them for you. You need it once per browser.
+            Only you can see or do this, so a bot can’t do it for you. You sign in once per browser.
           </p>
         )}
       </div>

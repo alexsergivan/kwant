@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, Copy, Eye, EyeOff, Loader2, X } from 'lucide-react';
 import { copyText } from '../copyText';
 import { useEscapeLayer } from '../escape';
-import { ExportEverythingError, EXPORT_TEXT, PASSPHRASE_TEXT, exportEverything, passphraseProblem, restoreCommand, samePassphrase } from '../exportEverything';
+import { ExportEverythingError, EXPORT_TEXT, PASSPHRASE_TEXT, START_COMMAND, exportEverything, passphraseProblem, restoreCommand, samePassphrase } from '../exportEverything';
 import { sizeLine } from '../spaceMove';
 import { PixelGlyph } from './PasswordImportCard';
 
@@ -25,7 +25,7 @@ export const ExportEverythingRow: React.FC = () => {
               Export everything
             </h4>
             <p id="export-everything-hint" className="text-meta text-zinc-500">
-              All of it in one file, as a backup or for another computer.
+              Your spaces, chats, files and passwords in one file, as a backup or for another computer.
             </p>
           </div>
           <button
@@ -175,7 +175,7 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
   const notice = (
     <>
       {error && (
-        <p role="alert" data-export-error className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad">
+        <p role="alert" data-export-error className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad-soft px-2.5 py-1.5 text-meta text-bad">
           <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 select-text whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</span>
         </p>
@@ -198,8 +198,9 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
         data-export-everything={step.at}
         className="kw-dialog-panel max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-zinc-100 shadow-2xl focus:outline-none sm:p-5"
       >
-        <div className="flex items-start gap-3">
-          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${step.at === 'saved' ? 'bg-ok/10 text-ok' : 'bg-accent-tint text-accent-ink'}`}>
+        <div className="flex items-start gap-3 max-sm:min-h-[44px]">
+          {/* A new tile per step: in one it reuses, Chromium can paint the tick in the old icon's colour for a moment */}
+          <div key={step.at} className={`flex h-9 w-9 shrink-0 max-sm:mt-1 items-center justify-center rounded-lg ${step.at === 'saved' ? 'bg-ok/10 text-ok' : 'bg-accent-tint text-accent-ink'}`}>
             <PixelGlyph name={step.at === 'saved' ? 'check' : step.at === 'passphrase' ? 'key' : step.at === 'open' ? 'file' : 'tray'} size={20} />
           </div>
           <h2 ref={title} id={`${id}-title`} tabIndex={-1} className="min-w-0 flex-1 self-center text-title font-semibold focus:outline-none">
@@ -296,6 +297,8 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
   );
 };
 
+const COMMAND = 'm-0 whitespace-pre-wrap rounded-lg bg-sunken px-2.5 py-2 font-mono text-meta text-zinc-100 [overflow-wrap:anywhere]';
+
 const Saved: React.FC<{ name: string; locked: boolean; onClose: () => void }> = ({ name, locked, onClose }) => {
   const [copied, setCopied] = useState<boolean | null>(null);
   const command = restoreCommand(name);
@@ -303,22 +306,26 @@ const Saved: React.FC<{ name: string; locked: boolean; onClose: () => void }> = 
     <>
       <div className="space-y-1.5">
         <p role="status" className="text-ui text-zinc-200">
-          Look in your downloads for <span className="select-text font-medium [overflow-wrap:anywhere]">{name}</span>.
+          Look in your downloads for this file: <span className="block select-text font-medium [overflow-wrap:anywhere]">{name}</span>
         </p>
+        <p className="text-meta text-zinc-400">Not there? Export again.</p>
         <p className="text-meta text-zinc-400">{locked ? `Keep the passphrase safe. ${NO_ONE_ELSE}` : `Keep the file safe. ${ANYONE}`}</p>
       </div>
       <section aria-label="Open it on another computer" className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
         <h3 className="text-meta font-semibold text-zinc-200">Open it on another computer</h3>
         <p className="text-meta text-zinc-400">
-          Install kwant there. Then run this in the folder with the file, with a new folder’s name in place of {'<empty folder>'}
+          Install kwant there. On a Mac or Linux, open a terminal in the folder with the file and run this. Put the path of a new folder, like ~/restored, in place of{' '}
+          {'<empty folder>'}
           {locked ? '. It asks for the passphrase.' : '.'}
         </p>
-        <pre className="m-0 select-text whitespace-pre-wrap rounded-lg bg-sunken px-2.5 py-2 font-mono text-meta text-zinc-100 [overflow-wrap:anywhere]">{command}</pre>
+        <pre className={`${COMMAND} select-text`}>{command}</pre>
         <button type="button" onClick={() => void copyText(command).then(setCopied)} className="kw-button kw-button-quiet kw-button-edge kw-button-sm">
           {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           <span aria-live="polite">{copied === null ? 'Copy the command' : copied ? 'Copied' : 'Couldn’t copy'}</span>
         </button>
-        <p className="text-meta text-zinc-400">Run only one of the two, or your routines run twice.</p>
+        <p className="text-meta text-zinc-400">Then start it with the same folder, or it opens empty:</p>
+        <pre className={`${COMMAND} select-all`}>{START_COMMAND}</pre>
+        <p className="text-meta text-zinc-400">Run it on only one of the two computers, or your routines run twice.</p>
       </section>
       <div className="flex justify-end">
         <button type="button" onClick={onClose} className="kw-button kw-button-primary max-sm:w-full">

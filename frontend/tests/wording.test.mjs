@@ -105,7 +105,7 @@ const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
 const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 // Export everything (Ada's autonomy/export-everything-screen/brief.md, Dec 23): the two warnings name kwant as the program
 // that keeps the passwords, word for word as in the brief, and `kwnt restore` is the command that opens the file.
-const RULED_EXPORT = /^Without it nobody can open the file, and kwant doesn’t keep it\.$|^Anyone who has the file has every password saved in kwant\.$|<empty folder> kwnt restore $/g;
+const RULED_EXPORT = /^Without it nobody can open the file, and kwant doesn’t keep it\.$|^Anyone who has the file has every password saved in kwant\.$|<empty folder> kwnt (?:restore |serve)$/g;
 
 export function findBareWording() {
   const hits = [];
