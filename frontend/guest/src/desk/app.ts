@@ -3,7 +3,7 @@
 // Plain DOM, no framework; text goes in as text only. Every number shown comes from the server except the character
 // count of what the guest is typing. The page only ever holds this guest's own conversation.
 import { Api, Env, Fail, Live } from '../api';
-import { AVATARS, fmt, h, Kid } from '../dom';
+import { AVATARS, fmt, h, Kid, leaveToIme } from '../dom';
 import { madeStrip } from '../madewith';
 import { clock, day } from '../app';
 import { PinInput, Problem } from '../santa/pin';
@@ -991,7 +991,8 @@ export class DeskApp {
       update();
     });
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (leaveToIme(e)) return;
+      if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         void this.send();
       }

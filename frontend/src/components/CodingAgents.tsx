@@ -24,6 +24,7 @@ import {
   shortDate,
   spacesLine,
 } from '../agentConnections';
+import { copyText } from '../copyText';
 
 export interface ScopeSpace {
   id: string;
@@ -38,26 +39,23 @@ const btn =
 const quiet = `${btn} text-zinc-300 border border-zinc-800 hover:bg-zinc-800 hover:text-zinc-100`;
 const primary = `${btn} text-white bg-sky-600 hover:bg-sky-700`;
 
-/** A Copy button that says Copied for two seconds. Copies only on click; nothing is kept. */
+/** A Copy button that says Copied (or Couldn’t copy) for two seconds. Copies only on click; nothing is kept. */
 export const CopyButton: React.FC<{ text: string; label: string }> = ({ text, label }) => {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
+    const t = setTimeout(() => setCopied(null), 2000);
     return () => clearTimeout(t);
   }, [copied]);
   return (
     <button
       type="button"
-      aria-label={copied ? `${label} copied` : `Copy ${label}`}
-      onClick={() => {
-        navigator.clipboard?.writeText(text).catch(() => undefined);
-        setCopied(true);
-      }}
+      aria-label={copied === 'ok' ? `${label} copied` : copied === 'failed' ? `Couldn’t copy ${label}` : `Copy ${label}`}
+      onClick={async () => setCopied((await copyText(text)) ? 'ok' : 'failed')}
       className={`${quiet} shrink-0`}
     >
-      {copied ? <Check size={13} className="text-ok" aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-      {copied ? 'Copied' : 'Copy'}
+      {copied === 'ok' ? <Check size={13} className="text-ok" aria-hidden="true" /> : <Copy size={13} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />}
+      {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy'}
     </button>
   );
 };

@@ -2,7 +2,7 @@
 // other strips. Nothing open draws nothing. Dismiss and Mute are one tap with 6 s to undo; Stop asks first. Evidence
 // is shown as the server masked it: mask tokens become "hidden" pills, never the value.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
@@ -24,9 +24,18 @@ const b = await loadBundled(`
 `);
 const h = b.React.createElement;
 const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+// The clock in this file only moves when a test moves it: the undo wait and the slim line's fade are setTimeouts, and on
+// a slow machine a real 40 ms ran out before "nothing sent yet" was read. `settle()` lets React and promises finish
+// (real event loop turns, no time passes); `settle(ms)` also moves the clock by ms.
+mock.timers.enable({ apis: ['setTimeout'] });
+const turns = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
 const settle = async (ms = 0) => {
-  if (ms) await new Promise((r) => setTimeout(r, ms));
-  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  await turns();
+  if (!ms) return;
+  mock.timers.tick(ms);
+  await turns();
 };
 
 const finding = (over = {}) => ({
@@ -165,6 +174,7 @@ test('Dismiss: one tap, a slim line with Undo, sent only after the wait; Undo se
   assert.equal(slim.textContent.replace('Undo', ''), 'Dismissed. Juno, looks like a key.');
   assert.equal(document.activeElement, m.q('[data-watchdog-undo="14"]'), 'Undo gets focus');
   assert.equal(m.waits.at(-1), 3);
+  await settle(39); // 1 ms before the undo wait ends
   assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [], 'nothing sent yet');
   await click(m.q('[data-watchdog-undo="14"]'));
   assert.ok(m.q('[data-watchdog-row="14"]'), 'the row is back');
@@ -207,6 +217,7 @@ test('Mute for a day: one tap; then mutes this rule for this bot and clears its 
   const m = await mount({ api });
   await click(m.q('[data-watchdog-mute="13"]'));
   assert.equal(m.q('[data-watchdog-slim="13"]').textContent.replace('Undo', ''), 'Muted for a day: Vega, read orders, then sent.');
+  await settle(39); // 1 ms before the undo wait ends
   assert.deepEqual(api.calls.filter((c) => c[0] !== 'list'), [], 'nothing sent before Undo runs out');
   await settle(80);
   await settle(200);
@@ -387,6 +398,7 @@ test('QA F3: once the dismiss is sent, Undo is no longer offered and does nothin
   api.dismiss = (id) => (api.calls.push(['dismiss', id]), new Promise((r) => (release = () => r('ok'))));
   const m = await mount({ api });
   await click(m.q('[data-watchdog-dismiss="14"]'));
+  await settle(39); // 1 ms before the undo wait ends
   assert.equal(m.q('[data-watchdog-undo="14"]').getAttribute('aria-disabled'), null, 'Undo is live during the wait');
   await settle(80);
   assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [['dismiss', 14]], 'sent');
@@ -507,6 +519,7 @@ test('group: Dismiss sends all 3 after the wait with one Undo, and the card leav
   await settle(400);
   assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [], 'Undo sent nothing');
   await click(m.q('[data-watchdog-dismiss="21"]'));
+  await settle(299); // 1 ms before the undo wait ends
   assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [], 'nothing before the wait');
   await settle(400);
   await settle(200);

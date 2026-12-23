@@ -456,14 +456,26 @@ function shortPickLabel(value: string, engines: EngineInfo[] | null): string {
 }
 
 /**
+ * badge-tip-uses-chips-words: how the badge's tip names a model, in the Model chip's words ("Claude Haiku 5.5").
+ * modelPick.ts builds it (badgeNames) from the catalog and engine rows; without it the tip keeps the ran-on line's words.
+ */
+export interface BadgeNames {
+  /** What a turn ran (or runs) on: runModelName. */
+  run: (r: RunsOn) => string;
+  /** A bot's pick: modelChipLabel. */
+  pick: (bot: { preferred_model?: string | null; profile_id?: string | null }) => string;
+}
+
+/**
  * The badge for a bot: its pinned engine, or (auto) Laya's pick for the reply it's working on, else
  * the engine of its last reply. `liveTurn` is the running turn's `turn_runs_on`, null when resting.
  * null when there's nothing to show (no bot, or a pick this app can't read).
  */
 export function modelBadgeFor(
-  kwant: { preferred_model?: string | null; last_ran_on?: RunsOn | null } | null | undefined,
+  kwant: { preferred_model?: string | null; profile_id?: string | null; last_ran_on?: RunsOn | null } | null | undefined,
   liveTurn: RunsOn | null | undefined,
   engines: EngineInfo[] | null = null,
+  names: BadgeNames | null = null,
 ): ModelBadge | null {
   if (!kwant) return null;
   const pick = parsePick(kwant.preferred_model);
@@ -471,7 +483,7 @@ export function modelBadgeFor(
   if (liveTurn) {
     const family = familyOfRun(liveTurn);
     if (!family) return null;
-    const what = runsOnLabel(liveTurn, engines);
+    const what = names ? names.run(liveTurn) : runsOnLabel(liveTurn, engines);
     const label = liveTurn.picked_by === 'fallback'
       ? `Moved to ${what} for this reply`
       : auto
@@ -488,7 +500,7 @@ export function modelBadgeFor(
       resting: true,
       auto,
       cantRun: null,
-      label: `kwant picks the AI. Last reply: ${runsOnLabel(last, engines)}`,
+      label: `kwant picks the AI. Last reply: ${names ? names.run(last) : runsOnLabel(last, engines)}`,
       key: `${family}:${last.model ?? ''}:rest`,
     };
   }
@@ -501,7 +513,7 @@ export function modelBadgeFor(
     resting: false,
     auto,
     cantRun,
-    label: `Runs on ${shortPickLabel(kwant.preferred_model ?? '', engines)}${suffix}`,
+    label: `Runs on ${names ? names.pick(kwant) : shortPickLabel(kwant.preferred_model ?? '', engines)}${suffix}`,
     key: `${family}:${pick.model ?? ''}`,
   };
 }
@@ -512,11 +524,12 @@ export function modelBadgeFor(
  * The words are the badge's own tip, "Runs on Grok · signed out" (0.9.7 model-badge QA).
  */
 export function pinnedCantRun(
-  kwant: { preferred_model?: string | null; profile_failover?: boolean } | null | undefined,
+  kwant: { preferred_model?: string | null; profile_id?: string | null; profile_failover?: boolean } | null | undefined,
   engines: EngineInfo[] | null | undefined,
+  names: BadgeNames | null = null,
 ): string | null {
   if (!kwant || kwant.profile_failover !== false) return null;
-  const badge = modelBadgeFor({ preferred_model: kwant.preferred_model }, null, engines ?? null);
+  const badge = modelBadgeFor({ preferred_model: kwant.preferred_model, profile_id: kwant.profile_id }, null, engines ?? null, names);
   return badge && !badge.auto && badge.cantRun ? badge.label : null;
 }
 

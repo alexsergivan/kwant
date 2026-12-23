@@ -17,8 +17,8 @@ export function shortList(text: string): string[] | null {
 }
 
 const ROLE_TINT: Partial<Record<ColumnRole, string>> = { pros: 'text-ok', cons: 'text-bad' };
-// A pros or cons cell that only says "—", "n/a" or "None" gets no mark, the same as an empty cell.
-const PLACEHOLDER_CELL = /^(?:[-–—]+|n\/a|none)$/i;
+// A pros or cons cell that only says "—", "n/a" or "None", with or without a full stop, gets no mark, the same as an empty cell.
+const PLACEHOLDER_CELL = /^(?:[-–—]+|n\/a|none)\.?$/i;
 
 /** S2: the small holo Pick sticker (spec §1, tilt +3), the same in the table and on the phone card. Not interactive. */
 const PickSticker: React.FC<{ reason: string | null }> = ({ reason }) => (

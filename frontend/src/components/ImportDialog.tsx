@@ -41,6 +41,7 @@ import { inDesktopApp } from '../externalLinks';
 import { useMedia } from '../useMedia';
 import { PHONE_QUERY } from '../layout';
 import { FolderStep, FoundChooseRow, FoundStep, GithubSourceBlock, GithubStep, type LocalState, foundPrimaryLabel } from './ImportSources';
+import { copyText } from '../copyText';
 
 const btn =
   'flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
@@ -642,12 +643,11 @@ export const ImportDialog: React.FC<Props> = ({ spaceName, onClose, onChanged, l
 
   const copy = async () => {
     if (step.kind !== 'prompt') return;
-    try {
-      await navigator.clipboard.writeText(step.prompt.prompt);
+    if (await copyText(step.prompt.prompt)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // No clipboard (plain http): select the text so Ctrl+C works.
+    } else {
+      // Couldn't copy: select the text so Ctrl+C works.
       const pre = bodyRef.current?.querySelector('pre');
       if (pre) window.getSelection()?.selectAllChildren(pre);
     }

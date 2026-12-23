@@ -27,15 +27,51 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01235" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.35</p>
+      <h2>Typing in Japanese, Chinese and Korean, and long answers that arrive whole</h2>
+    </div>
+    <ul class="flist">
+      <li id="enter-waits-for-ime" class="span3"><h3>Type in Japanese, Chinese and Korean</h3><p>The Enter that confirms a word now only confirms it, so a half-typed message never goes out early, in your chats or in replies to guests.</p></li>
+      <li id="typed-answer-reaches-bot-whole" class="span3"><h3>Long answers arrive in full</h3><p>Answers you type in the chat or send from Telegram reach your bot whole. Past 2,000 characters, a question card shows the count and holds Send, so nothing is cut silently.</p></li>
+      <li id="draft-stays-in-its-chat" class="span3"><h3>Drafts stay in their own chat</h3><p>A half-typed message and its files now stay in the chat you wrote them in, ready when you come back to it.</p></li>
+      <li id="framework-approval-wrong-card" class="span3"><h3>Framework steps need the right yes</h3><p>On a Framework that never stops, saying yes to a different question, like deleting old migrations, no longer approves the step. Only its own card does.</p></li>
+      <li id="fixes-01235" class="span3"><h3>Smaller changes in 0.12.35</h3><p>Japanese, Chinese and Korean input: confirming a word no longer picks a search result or adds a half-typed tag. On a phone, the Running now list fits the screen, with every bot's face and name. Messages with an @name nobody has, like @types/node, now go through and get an answer. On Linux, bots on Claude or Codex now keep answering when a chat grows very long. Copy works in chats, result cards and Pip when you open kwant at a plain http address. Task checks read in plain words, like "File exists", on the card and when you copy them. Pages in a bot's browser open about a second faster when the browser is quiet. A long answer you send from Telegram or email now shows whole in the question card, folded with Show all. A very long email answer no longer stalls a bot: it gets the first part and a note that the rest was cut. If a hand-off's result can't be posted, the Inbox now says so and links to the hand-off. A bot's avatar tip names its model in full, like "Runs on Claude Haiku 5.5". In long chats on API-key models, a bot no longer mistakes its own guesses for your decisions. Moving a space to your server: Stop and Move show progress, and explain why when they fail. Moving a space to your server now names the bots it is still waiting for. When a linked repo can't be read, the project map and the Map tab now say so plainly. If an API key or usage limit can't be saved, for example when the disk is full, Settings now says so. Loose ends shows your own quiet pull requests and issues as having no activity, not as unanswered. You can add the next letter as soon as the last one shows as read. On a quiz's results card, Keep now clears an earlier delete error. An unopened quiz's From anywhere tab now explains that its link is made when you open the quiz. Saving a bot name over 40 characters now shows kwant's own clear message. A space's 60 daily minutes of video transcripts stay counted after a restart. Gathering reminders that start with the price no longer begin with a stray space. When a bot's Ollama model can't use tools, the reply now says so and tells you to pick a model that supports them in the bot's settings. Before, it showed only the raw error.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-01234" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.34</p>
+      <h2>Smaller changes in 0.12.34</h2>
+    </div>
+    <div class="phone-grid">
+      <div class="row-copy">
+        <h3 id="fixes-01234">Smaller changes in 0.12.34</h3>
+        <p>When every browser page is in use, a job's live view now says so in one plain line: "The browser is full right now: every page is in use. Try again in a few minutes." Before, it showed the bots' own "kept retrying this step" text. If the tool directory's registry keeps sending empty pages, the background sync now stops after five in a row, instead of asking for up to 5,000 empty pages. A page with any entry still resets the count, so a normal sync reads every page as before. On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." is now plain text, the same as "None" without the full stop. Before, it got a red or green mark as if it were a real point. A cell that starts with None but says more, like "None of the plans include email.", keeps its mark. After a page loads, the app warms up some panels in the background. In a browser it no longer downloads the Move space dialog (which only the desktop app shows), and it fetches the Dev desk Map only when Dev mode may be on. Hovering or focusing the Map tab still fetches it, so nothing opens slower.</p>
+      </div>
+      <div class="phone">{{shot:phone-v01234-comparison-none-plain|On a phone, a comparison shown as cards: Cons says None. and N/A. as plain text, and only the real con, Too small for family tents, has a red minus.|300px}}</div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01233" class="fgroup">
   <div class="wrap">
     <div class="section-head">
       <p class="kicker">New in 0.12.33</p>
       <h2>Smaller changes in 0.12.33</h2>
     </div>
-    <ul class="flist">
-      <li id="fixes-01233" class="span3"><h3>Smaller changes in 0.12.33</h3><p>When you ask a bot to "commit the changes and open the PR", it now opens the pull request and shows you its link. Before, the word open made the server read the message as a request to land work, so the bot only pushed. Asking a bot to merge open PRs works as it did. A bot whose allowed sites list only `localhost` could not open its own app in the browser: the address it typed was swapped for its workspace's address before the site rules were checked, so no entry matched. Rules now also match the address the bot typed, so `localhost` works in the allowed list and the blocked list. Private addresses stay blocked as before. When a Dev repo is re-keyed, its copy keeps its old folder name, and the copy was then treated as missing. Redraw skipped refreshing it, and the map offered to add the repo again, which would have cloned a second copy. The copy is now found by its link and repo, so Redraw refreshes it and Add no longer shows for a repo that is already copied. On the Goals strip, "That goal was deleted.", "That goal was already deleted." and "is already being fixed" now show in a neutral grey instead of success green, because you didn't do any of them. Notices for things you did stay green. In the Inbox, the Needs you heading used to be amber even when nothing needed you. It is now muted grey at zero and amber at one or more. When an amber strip sits above the list, the heading stays amber.</p></li>
-    </ul>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="fixes-01233">Smaller changes in 0.12.33</h3>
+        <p>When you ask a bot to "commit the changes and open the PR", it now opens the pull request and shows you its link. Before, the word open made the server read the message as a request to land work, so the bot only pushed. Asking a bot to merge open PRs works as it did. A bot whose allowed sites list only `localhost` could not open its own app in the browser: the address it typed was swapped for its workspace's address before the site rules were checked, so no entry matched. Rules now also match the address the bot typed, so `localhost` works in the allowed list and the blocked list. Private addresses stay blocked as before. When a Dev repo is re-keyed, its copy keeps its old folder name, and the copy was then treated as missing. Redraw skipped refreshing it, and the map offered to add the repo again, which would have cloned a second copy. The copy is now found by its link and repo, so Redraw refreshes it and Add no longer shows for a repo that is already copied. On the Goals strip, "That goal was deleted.", "That goal was already deleted." and "is already being fixed" now show in a neutral grey instead of success green, because you didn't do any of them. Notices for things you did stay green. In the Inbox, the Needs you heading used to be amber even when nothing needed you. It is now muted grey at zero and amber at one or more. When an amber strip sits above the list, the heading stays amber.</p>
+      </div>
+      <div class="frame">{{shot:v01233-goal-deleted-notice|kwant's Mission board in the dark theme. The Goals strip reads '2 goals OK · checked just now' and, under it in quiet grey, 'That goal was deleted.' Below are the two goals left, Tent page is up and Tent page loads fast, each OK and checked just now.}}</div>
+    </div>
   </div>
 </section>
 
@@ -1885,7 +1921,7 @@ card_art: team
         <h3 id="model-badge">Each bot's AI on its avatar</h3>
         <p>A small mark at the bottom left of a bot's avatar shows the AI it runs on: Anthropic, OpenAI, xAI, Ollama, a chip for a custom engine, or ✦ when Laya picks the model. While a bot works, the mark shows what it runs on right now and changes if the bot moves to another engine. A resting bot that Laya picks for shows its last reply's mark, faded, with a small ✦. A pinned bot whose engine is signed out, off or not set up is greyed, and the tooltip says why: <strong>Runs on Claude · Sonnet · signed out</strong>. Running out of usage doesn't grey it.</p>
       </div>
-      <div class="frame">{{shot:v097-model-badge|The Shop team chat in Trailhead Outfitters. Ann, Ben and Cody each answer with their avatar mark: Anthropic on Ann and Ben, OpenAI on Cody. Ben's reply chip reads "Claude · Sonnet · This machine". In the sidebar, the tooltip "Runs on Claude · Sonnet" is open next to Ben.}}</div>
+      <div class="frame">{{shot:v097-model-badge|The Shop team chat in Trailhead Outfitters. In the sidebar, each bot's avatar has a small AI mark: Anthropic on Ann and Ben, OpenAI on Cody. The tooltip "Runs on Claude · Sonnet" is open next to Ann.}}</div>
     </div>
     <div class="row">
       <div class="row-copy">

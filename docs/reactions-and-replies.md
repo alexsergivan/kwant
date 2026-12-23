@@ -47,7 +47,7 @@ Every change also sends `message_added` with the updated message, as a decision 
 
 - `reaction`: `"up"`, `"down"` or `null`.
 - `reply_to`:
-  - `{"id", "sender_role", "sender_id", "excerpt"}`, where `excerpt` is plain text with markdown stripped, at most 200 characters, ending in "…" when cut;
+  - `{"id", "sender_role", "sender_id", "excerpt"}`, where `excerpt` is plain text with markdown stripped, at most 200 characters, ending in "…" when cut. When a bot (through the chat API), a connected outside agent or a customer wrote that "user" message, there's also `author`, such as `"bot Pip (not the person)"`. The page doesn't show it, and the message's meta is never included;
   - or `{"id", "missing": true}` once the target is deleted;
   - or `null`.
 
@@ -132,10 +132,11 @@ why 9?
 How the quote is framed depends on who wrote it:
 
 - another bot: `peer_message` (`[Message from bot <name> (another assistant). …]`);
+- a bot through the chat API, a connected outside agent, or a customer: the frame their message has in the history, and the first line names them, such as "from bot Pip (not the person)";
 - the person: their text with frame markers neutralised;
 - a deleted message: "The person is replying to an earlier message that has since been deleted."
 
-In later turns' history, the person's message reads `(replying to Ada: "Plan Deploy at 9:00 with the runbook") why 9?`.
+In later turns' history, the person's message reads `(replying to Ada: "Plan Deploy at 9:00 with the runbook") why 9?`. A reply to a message a bot sent through the chat API reads `(replying to bot Pip (not the person): "…")`.
 
 **Rooms and team chats:** a reply to a bot's message goes to that bot, as if it were @mentioned. If the text @mentions a bot or a team, the mention wins. Team-chat routing is skipped for such a reply, so the bot replied to answers.
 

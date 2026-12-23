@@ -34,7 +34,11 @@ import { markNewSeen } from '../whatsNew';
 import { lazyPreload } from '../lazyPreload';
 
 // The Map tab's UI loads with the tab, not in the app's first load (ui-perf budget, #1595).
-const MapPanel = lazyPreload('devMap', () => import('./dev/MapTab').then((m) => ({ default: m.MapPanel })));
+// The Map tab needs Dev mode: the idle warm-up skips it once the open space is known to have Dev mode off (unknown still
+// warms it), and the tab itself warms it on hover or focus.
+const MapPanel = lazyPreload('devMap', () => import('./dev/MapTab').then((m) => ({ default: m.MapPanel })), {
+  idle: () => devStore.get(devStore.current())?.on !== false,
+});
 
 /** Fix it "Send to…" (#609): the card's recipients. Module-level, so each card fetches once. */
 const RECIPIENTS = (cardId: string): Promise<DevRecipients> =>
@@ -670,6 +674,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                   onKeyDown={(e) => onTabKey(e, i)}
                   onClick={() => setTab(t.key)}
                   data-dev-tab={t.key}
+                  data-preload={t.key === 'map' ? 'devMap' : undefined}
                   className={`kw-dv-tab ${focusRing}`}
                 >
                   {t.label}

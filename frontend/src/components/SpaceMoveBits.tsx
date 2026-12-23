@@ -19,7 +19,8 @@ import { inDesktopApp } from '../externalLinks';
 import type { Kwant } from './Sidebar';
 import { lazyPreload } from '../lazyPreload';
 
-const MoveSpaceDialog = lazyPreload('moveSpace', () => import('./MoveSpaceDialog'));
+// Only the desktop app draws the dialog, so the idle warm-up leaves its chunk alone in a browser.
+const MoveSpaceDialog = lazyPreload('moveSpace', () => import('./MoveSpaceDialog'), { idle: () => inDesktopApp() });
 
 /** The kit's pixel `server` icon (mockup-kit, 9×9), in currentColor so the caller's ink tints it. */
 const SERVER_ROWS = ['#########', '#.......#', '#.##..#.#', '#########', '#.......#', '#.##..#.#', '#########', '....#....', '..#####..'];

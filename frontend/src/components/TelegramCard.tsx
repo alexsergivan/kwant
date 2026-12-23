@@ -27,6 +27,7 @@ import {
   tokenErrorText,
 } from '../telegram';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { copyText } from '../copyText';
 
 export type TelegramApi = typeof telegramApi;
 
@@ -262,12 +263,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   const copy = async () => {
     const l = link && safeLink(link.link);
     if (!l) return;
-    try {
-      await navigator.clipboard.writeText(l);
-      setToast(COPY.copied);
-    } catch {
-      setToast('Couldn’t copy. Use Open in Telegram instead.');
-    }
+    setToast((await copyText(l)) ? COPY.copied : 'Couldn’t copy. Use Open in Telegram instead.');
   };
 
   const toggleKind = async (k: KindKey) => {
