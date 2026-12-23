@@ -435,6 +435,40 @@ async fn a_package_name_in_a_channel_gets_no_line() {
     assert_eq!(lines, [NOBODY_LINE]);
 }
 
+/// accented-name-reaches-its-bot: "@José" was read as "@Jos", so José wasn't asked and the chat said
+/// "Not sent to Jos". A wrong name with accents is said whole.
+#[tokio::test]
+async fn a_bot_named_with_its_accents_in_a_channel_answers_and_gets_no_line() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob, jose) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await, new_bot(&app, "José").await);
+    let desk = new_channel(&app, "desk", &bob, &[&ann, &bob, &jose]).await;
+    let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": "@José can you look?"})).await;
+    assert_eq!(sent["kwant"], "José", "{sent}");
+    // No fixed sleep: the line of a later message shows the earlier answer had time for its own
+    answered(&app, &state, json!({"channel_id": desk, "prompt": "ask @Renée please"})).await;
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = not_sent_lines(&state, &desk).await;
+        if lines.iter().any(|l| l.contains("Ren")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(lines, ["Not sent to Renée: no teammate has that name here"]);
+}
+
+/// Guard, the same before and after: Japanese needs no space around a name.
+#[tokio::test]
+async fn a_name_between_japanese_words_still_reaches_its_bot() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    for (name, text) in [("after", "@Annさんお願いします"), ("before", "お願い@Ann")] {
+        let desk = new_channel(&app, name, &bob, &[&ann, &bob]).await;
+        let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": text})).await;
+        assert_eq!(sent["kwant"], "Ann", "{text}: {sent}");
+    }
+}
+
 /// An unknown name that looks like a team's (`@no-squad`) doesn't take a team chat's message away
 /// from the team.
 #[tokio::test]

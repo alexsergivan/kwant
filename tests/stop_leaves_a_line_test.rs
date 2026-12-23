@@ -279,3 +279,51 @@ async fn a_silent_turn_the_sweep_stops_leaves_only_its_turn_lost_line() {
     stop(&env, Some(json!({"kwant_id": a}))).await;
     stopped_line(&env, &a, &a).await;
 }
+
+/// accented-name-reaches-its-bot (Rigel's F2 on #2623): "Not sent to nobody" belongs under a reply. A
+/// team discussion wrote it even when the person stopped it before anyone had replied.
+#[tokio::test]
+async fn a_discussion_stopped_before_any_reply_does_not_say_a_wrong_name() {
+    let env = setup().await;
+    let mut bots = Vec::new();
+    for name in ["Ann", "Bob", "Cody"] {
+        let bot = json!({"name": name, "title": format!("{name} the engineer"), "persona_prompt": "Test persona",
+            "avatar_sprite": "s", "driver_type": "cli", "preferred_model": "claude"});
+        let (s, v) = call(&env.app, "POST", "/api/kwants", Some(bot)).await;
+        assert!(s.is_success(), "{s} {v}");
+        bots.push(v["id"].as_str().unwrap().to_string());
+    }
+    let team = json!({"name": "infra", "lead_kwant_id": bots[0], "member_kwants": bots});
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(team)).await;
+    assert!(s.is_success(), "{s} {v}");
+    let space = kwnt::db::spaces::SpaceId::default_space();
+    let chat = env.state.db.team_channel(&space, "infra").await.unwrap().expect("the team's chat");
+    let question = "How should we design the zero-downtime database migration architecture? Weigh the tradeoff, @nobody.";
+    let (env, chat) = (&env, &chat);
+    let discuss = |marker: &'static str| async move {
+        let body = json!({"channel_id": chat, "prompt": format!("{question}{marker}"), "sender_id": "user"});
+        let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+        assert!(s.is_success(), "{s} {v}");
+        assert!(v["discussion"].is_object(), "the team discusses it: {v}");
+        v["user_message_id"].as_str().unwrap().to_string()
+    };
+    // The discussion's job ends after its line, if any, is saved
+    let ended = |id: String| async move { wait_for("the discussion to end", || async { !env.state.turns.has_job(&id) }).await };
+    let lines = || async { messages(env, chat).await.into_iter().filter(|m| m.text.starts_with("Not sent to")).map(|m| m.text).collect::<Vec<_>>() };
+
+    // With replies, the line is there
+    let id = discuss("").await;
+    ended(id).await;
+    let line = "Not sent to nobody: no teammate has that name here";
+    assert_eq!(lines().await, [line]);
+
+    // Stopped while the opening turn hangs: no second one
+    let id = discuss(" HANGONCE:slnobody:30000").await;
+    wait_for("the opening turn", || async { !invocations_with("HANGONCE:slnobody").is_empty() }).await;
+    let replies = || async { messages(env, chat).await.iter().filter(|m| m.sender_role == "kwant" && m.text != STOPPED).count() };
+    let before = replies().await;
+    stop(env, Some(json!({"channel_id": chat}))).await;
+    ended(id).await;
+    assert_eq!(replies().await, before, "nobody replied");
+    assert_eq!(lines().await, [line], "nothing is said under a discussion nobody replied in");
+}

@@ -1,4 +1,4 @@
-"""Tests for scripts/ci_changes.py and the job conditions that read it (ci-queue-relief)."""
+"""Tests for scripts/ci_changes.py and the job conditions that read it (ci-queue-relief, backend-prs-skip-screen-tests)."""
 import io
 import os
 import pathlib
@@ -34,6 +34,12 @@ def jobs(name):
     return out
 
 
+def frontend_steps():
+    """{step name: its text} for the named steps of ci.yml's frontend job."""
+    job = (WF / "ci.yml").read_text().split("\n  frontend:\n", 1)[1].split("\n  ui-perf:\n", 1)[0]
+    return {part.split("\n", 1)[0]: part for part in re.split(r"^      - (?:name: )?", job, flags=re.M)[1:]}
+
+
 class RedProof(unittest.TestCase):
     def test_red_proof_branch_names(self):
         for ref in ("pixel-errors-once-pixel-red", "lin-octal-escapes-red-proof", "kit-guard-redproof"):
@@ -66,14 +72,158 @@ class DocsOnly(unittest.TestCase):
 
 class Outputs(unittest.TestCase):
     def test_ordinary_pr_is_full(self):
-        self.assertEqual(run("lin-x", ["src/main.rs"]), {"red_proof": "false", "docs_only": "false", "full": "true"})
+        self.assertEqual(run("lin-x", ["src/main.rs"]), {"red_proof": "false", "docs_only": "false", "full": "true", "screen_tests": "false"})
 
     def test_red_proof(self):
-        self.assertEqual(run("lin-x-red", ["src/main.rs"]), {"red_proof": "true", "docs_only": "false", "full": "false"})
+        self.assertEqual(run("lin-x-red", ["src/main.rs"]), {"red_proof": "true", "docs_only": "false", "full": "false", "screen_tests": "false"})
 
     def test_site_only(self):
         self.assertEqual(run("kit-site-clips", ["site/index.html"]),
-                         {"red_proof": "false", "docs_only": "true", "full": "false"})
+                         {"red_proof": "false", "docs_only": "true", "full": "false", "screen_tests": "false"})
+
+
+class ScreenTests(unittest.TestCase):
+    """screen_tests=false only when every changed path is known not to reach the screen tests."""
+
+    def screen_tests(self, head_ref, *paths):
+        return run(head_ref, paths)["screen_tests"]
+
+    def test_backend_only(self):
+        self.assertEqual(self.screen_tests("lin-x", "src/life/mod.rs", "tests/delegation_test.rs", "Cargo.lock",
+                                           "changelog.d/1-x.md", "packs/coding/pack.json", "docker/kwnt.Dockerfile"), "false")
+
+    def test_frontend(self):
+        for p in ("frontend/src/App.tsx", "frontend/tests/pwa.test.mjs", "frontend/package-lock.json", "frontend/README.md"):
+            self.assertEqual(self.screen_tests("pixel-x", "src/main.rs", p), "true", p)
+
+    def test_an_outside_file_the_tests_read(self):
+        for p in ("src/pocket/made/versions.rs", "src/teams/presets.json", "tests/fixtures/tool_words.json",
+                  "site/docs/phone.html", "apps/mac/loading/places.html", "CHANGELOG.md"):
+            self.assertEqual(self.screen_tests("lin-x", "src/main.rs", p), "true", p)
+
+    def test_ci_itself(self):
+        for p in (".github/workflows/ci.yml", ".github/workflows/mac.yml", "scripts/ci_changes.py"):
+            self.assertEqual(self.screen_tests("lin-x", p), "true", p)
+
+    def test_red_proofs_follow_the_paths(self):
+        self.assertEqual(self.screen_tests("lin-x-red", "tests/delegation_test.rs"), "false")
+        self.assertEqual(self.screen_tests("pixel-x-red", "frontend/tests/pwa.test.mjs"), "true")
+
+    def test_release_and_batch_branches_run_everything(self):
+        for ref in ("release-0.12.35", "rel01235-batch-1", "rel01236-batch-12"):
+            self.assertEqual(self.screen_tests(ref, "src/main.rs"), "true", ref)
+        self.assertEqual(self.screen_tests("lin-release-gate", "src/main.rs"), "false")
+
+    def test_cannot_tell_runs_everything(self):
+        self.assertEqual(self.screen_tests("lin-x"), "true")
+        self.assertEqual(self.screen_tests("", "src/main.rs"), "true")
+        for p in ("package.json", ".browserslistrc", "newfolder/x.rs", "\"src/odd\\tname.rs\""):
+            self.assertEqual(self.screen_tests("lin-x", "src/main.rs", p), "true", p)
+
+
+FRONTEND = ROOT / "frontend"
+# Reads site/ to serve it, and CI doesn't run it (test_the_skipped_script_is_not_run_in_ci)
+NOT_IN_CI = FRONTEND / "guest/e2e/tg-apps.mjs"
+QUOTED = re.compile(r"""(['"`])((?:(?!\1)[^\\\n])+)\1""")
+JOINED = re.compile(r"""\b(?:join|resolve)\(([^\n]*?)((?:,\s*['"][^'"\n]*['"])+)\s*\)""")
+
+
+def outside(target):
+    """`target` as a repo path when it exists outside frontend/, else None. The repo root itself is ""."""
+    path = pathlib.Path(os.path.normpath(target))
+    if path != ROOT and ROOT not in path.parents or path == FRONTEND or FRONTEND in path.parents or not path.exists():
+        return None
+    rel = "" if path == ROOT else path.relative_to(ROOT).as_posix()
+    return rel + "/" if rel and path.is_dir() else rel
+
+
+def outside_reads(file, text):
+    """The repo paths outside frontend/ that one frontend file names, as {path}.
+
+    Seen: a quoted '../' path or import, from the file's folder or (as an existing file) from frontend/, where npm test runs;
+    join(x, '..', 'a', 'b'); and a template such as `../../${p}`, which counts every quoted repo path in that file, or the
+    folder before the ${ when there is none. Not seen: a path put together in another way. The run on main is for that.
+    """
+    found = set()
+    quoted = [m[2] for m in QUOTED.finditer(text)]
+    for lit in quoted:
+        if not lit.startswith(("../", "./../")) and lit != "..":
+            continue
+        fixed = lit.split("${", 1)[0]
+        if fixed != lit:
+            fixed = fixed.rpartition("/")[0]
+        path = outside(file.parent / fixed)
+        if path == "" and fixed != lit:
+            named = {outside(ROOT / q) for q in quoted if "/" in q and not q.startswith((".", "/"))} - {None, ""}
+            found |= named or {""}
+        elif path is not None:
+            found.add(path)
+        elif fixed == lit and (FRONTEND / lit).is_file():
+            found.add(outside(FRONTEND / lit))
+    for m in JOINED.finditer(text):
+        parts = re.findall(r"""['"]([^'"\n]*)['"]""", m[2])
+        if ".." in parts:
+            base = file.parent if "import.meta" in m[1] else FRONTEND
+            path = outside(base.joinpath(*parts))
+            if path is not None:
+                found.add(path)
+    return found - {None}
+
+
+def frontend_reads():
+    """{repo path outside frontend/: the frontend files that name it}"""
+    reads = {}
+    for folder, dirs, names in os.walk(FRONTEND):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", "dist")]
+        for name in names:
+            file = pathlib.Path(folder) / name
+            if file.suffix in (".mjs", ".js", ".ts", ".mts", ".tsx", ".css", ".html", ".json") and file != NOT_IN_CI:
+                for path in outside_reads(file, file.read_text(encoding="utf-8")):
+                    reads.setdefault(path, set()).add(file.relative_to(ROOT).as_posix())
+    return reads
+
+
+class ScreenReads(unittest.TestCase):
+    """SCREEN_READS can't go stale: every path in frontend/ that leaves it is on the list."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.reads = frontend_reads()
+
+    def test_every_outside_path_is_on_the_list(self):
+        missing = {p: sorted(by) for p, by in self.reads.items() if not ci_changes.is_screen_read(p)}
+        self.assertEqual(missing, {}, "add these to SCREEN_READS in scripts/ci_changes.py")
+
+    def test_the_scan_sees_what_a_traced_run_read(self):
+        # Every file outside frontend/ that npm test and the guest page checks opened, traced on Dec 22 2026 (impl.md)
+        for path in ("CHANGELOG.md", ".github/workflows/ci.yml", "apps/mac/loading/", "apps/mac/loading/creatures.js",
+                     "apps/mac/loading/nudge.html", "apps/mac/loading/places.html", "apps/mac/src/main.rs",
+                     "apps/mac/src/switcher.rs", "docs/agents-connect.md", "scripts/release_required_checks.txt",
+                     "site/docs/phone.html", "site/tg/index.html", "site/tg/launch.js", "src/db/models.rs",
+                     "src/pocket/guest.rs", "src/pocket/made/pocket.css", "src/pocket/made/versions.rs",
+                     "src/pocket/queue.rs", "src/server/mcp_oauth.rs", "src/server/profile_turn.rs",
+                     "src/teams/presets.json", "tests/fixtures/mention_handles.json", "tests/fixtures/tool_words.json"):
+            self.assertIn(path, self.reads)
+
+    def test_the_scan_catches_each_way_of_leaving_frontend(self):
+        file = FRONTEND / "tests/new.test.mjs"
+        for text, path in (
+            ("readFileSync(new URL('../../src/serve.rs', import.meta.url))", "src/serve.rs"),
+            ('import x from "../../scripts/perf_budget.json";', "scripts/perf_budget.json"),
+            ("readFileSync('../Cargo.toml')", "Cargo.toml"),
+            ("path.join(root, '..', 'src', 'serve.rs')", "src/serve.rs"),
+            ("join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'proto')", "proto/"),
+            ("const rs = (p) => read(new URL(`../../${p}`, import.meta.url)); rs('src/serve.rs')", "src/serve.rs"),
+            ("read(new URL(`../../${p}`, import.meta.url))", ""),
+            ("read(new URL(`../../docs/${name}.md`, import.meta.url))", "docs/"),
+        ):
+            self.assertEqual(outside_reads(file, text), {path}, text)
+            self.assertFalse(ci_changes.is_screen_read(path), text)
+        self.assertEqual(outside_reads(file, "read('../src/App.tsx'); id = '../../etc/passwd'"), set())
+
+    def test_the_skipped_script_is_not_run_in_ci(self):
+        self.assertTrue(NOT_IN_CI.exists())
+        self.assertNotIn(NOT_IN_CI.name, "".join(frontend_steps().values()))
 
 
 class Workflows(unittest.TestCase):
@@ -81,9 +231,30 @@ class Workflows(unittest.TestCase):
 
     def test_ci_rust_and_frontend_still_run_for_red_proofs(self):
         ci = jobs("ci.yml")
-        self.assertNotIn("if", ci["frontend"])
+        # frontend waits for `changes` but runs even when it fails
+        self.assertEqual(ci["frontend"], {"needs": "changes", "if": "${{ !cancelled() }}"})
         self.assertIn("needs.changes.outputs.docs_only != 'true'", ci["rust"]["if"])
         self.assertNotIn("red_proof", ci["rust"]["if"])
+
+    def test_frontend_always_builds_and_skips_only_the_screen_steps(self):
+        steps = frontend_steps()
+        for name in ("Tests", "Guest page under the pocket CSP"):
+            self.assertIn("\n        if: needs.changes.outputs.screen_tests != 'false'\n", steps[name], name)
+        self.assertIn("\n        if: always() && needs.changes.outputs.screen_tests != 'false'\n", steps["Guest page shots"])
+        self.assertIn("npm run build", steps["Type-check and build"])
+        self.assertNotIn(" if:", steps["Type-check and build"])
+        job = (WF / "ci.yml").read_text().split("\n  frontend:\n", 1)[1].split("\n  ui-perf:\n", 1)[0]
+        upload = job.rsplit("      - uses: ", 1)[1]
+        self.assertIn("name: frontend-dist", upload)
+        self.assertNotIn(" if:", upload)
+
+    def test_kwnt_linux_starts_on_every_site_page_the_binary_holds(self):
+        # build_manual.rs lists site-src/ in one place, docs(), and reads changelog.html by name
+        manual = (ROOT / "build_manual.rs").read_text()
+        self.assertEqual(re.findall(r'manifest\.join\("(site-src[^"]*)"\)', manual), ["site-src", "site-src/changelog.html"])
+        self.assertIn('(name.starts_with("docs-") && name.ends_with(".html")) || name == "pocket-apps.html"', manual)
+        paths = re.findall(r'^      - "(site-src/[^"]*)"$', (WF / "kwnt-linux.yml").read_text(), re.M)
+        self.assertEqual(paths, ["site-src/docs-*.html", "site-src/pocket-apps.html", "site-src/changelog.html"])
 
     def test_ci_heavy_jobs_skip_unless_full(self):
         ci = jobs("ci.yml")
@@ -114,7 +285,8 @@ class Workflows(unittest.TestCase):
 class CiGateStep(unittest.TestCase):
     """Runs ci.yml's own `changes` step in a scratch repo whose HEAD^1..HEAD is the pull request's change."""
 
-    BASE = {"src/quizmaster/skill.md": "a skill the binary includes\n", "docs/a.md": "a\n"}
+    BASE = {"src/quizmaster/skill.md": "a skill the binary includes\n", "docs/a.md": "a\n",
+            "frontend/src/a.ts": "export const a = 1;\n"}
 
     @classmethod
     def setUpClass(cls):
@@ -127,7 +299,7 @@ class CiGateStep(unittest.TestCase):
             lines.append(line[10:])
         cls.script = "\n".join(lines)
 
-    def gate(self, change):
+    def gate(self, change, event="pull_request"):
         """The step's outputs after `change(repo)` is committed on top of BASE."""
         with tempfile.TemporaryDirectory() as tmp:
             repo, out = pathlib.Path(tmp) / "repo", pathlib.Path(tmp) / "out"
@@ -138,7 +310,7 @@ class CiGateStep(unittest.TestCase):
             shutil.copy(ROOT / "scripts" / "ci_changes.py", repo / "scripts" / "ci_changes.py")
             env = {"PATH": os.environ["PATH"], "HOME": tmp, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8",
                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-                   "GIT_COMMITTER_EMAIL": "t@t", "GITHUB_EVENT_NAME": "pull_request", "HEAD_REF": "lin-x",
+                   "GIT_COMMITTER_EMAIL": "t@t", "GITHUB_EVENT_NAME": event, "HEAD_REF": "lin-x",
                    "GITHUB_OUTPUT": str(out)}
 
             def run(*cmd):
@@ -156,12 +328,20 @@ class CiGateStep(unittest.TestCase):
 
     def test_a_docs_edit_is_docs_only(self):
         out = self.gate(lambda repo: (repo / "docs/a.md").write_text("b\n"))
-        self.assertEqual(out, {"red_proof": "false", "docs_only": "true", "full": "false"})
+        self.assertEqual(out, {"red_proof": "false", "docs_only": "true", "full": "false", "screen_tests": "false"})
 
     def test_a_file_rust_reads_moved_into_docs_is_not_docs_only(self):
         # With git's rename detection only docs/skill.md is listed, and the required rust check would be skipped
         out = self.gate(lambda repo: (repo / "src/quizmaster/skill.md").rename(repo / "docs/skill.md"))
-        self.assertEqual(out, {"red_proof": "false", "docs_only": "false", "full": "true"})
+        self.assertEqual(out, {"red_proof": "false", "docs_only": "false", "full": "true", "screen_tests": "false"})
+
+    def test_a_push_runs_the_screen_tests(self):
+        out = self.gate(lambda repo: (repo / "docs/a.md").write_text("b\n"), event="push")
+        self.assertEqual(out, {"red_proof": "false", "docs_only": "false", "full": "true", "screen_tests": "true"})
+
+    def test_a_screen_file_moved_away_runs_the_screen_tests(self):
+        out = self.gate(lambda repo: (repo / "frontend/src/a.ts").rename(repo / "src/a.ts"))
+        self.assertEqual(out["screen_tests"], "true")
 
 
 if __name__ == "__main__":

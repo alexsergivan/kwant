@@ -8,6 +8,78 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.36] - 2026-12-23
+
+kwant 0.12.36: search that takes you to the answer, names with accents that find their bot, a What's new that's easier to scan and clearer help for Ollama models.
+
+### Added
+- When Ollama reads less than your bot sends, so the start of the chat can get lost, the chat now tells you once and names the setting to raise (#2598)
+
+### Changed
+- Math and diagrams in replies use the latest KaTeX 0.19 and Mermaid 13. Some diagrams look a little different: straighter arrows, mind maps that branch out to both sides, dates along a Gantt chart, and timelines that show every item. Math looks the same (#2527)
+- What's new is easier to scan: each highlight has its own icon, and the smaller changes are grouped by area (#2654)
+
+### Fixed
+- When a bot's tools fail to start or a connection stops working, the bot now reads kwant's line about it as a notice from kwant, not as something it said itself (#2566)
+- A bot waiting for its usage limit to reset now shows in the sidebar and in its chat header when it's stuck, has something for you to review or has finished, instead of saying Working. A bot whose model stopped answering now shows when it's stuck (#2568)
+- After you restore an archived channel, a question the archive closed still says "Closed when the channel was archived", instead of saying you skipped it. Questions an archive closed before this update still read as skipped (#2570)
+- A key-number tile in a reply now shows its whole label, on a phone too: a long label wraps instead of being cut off with "…" (#2578)
+- On kwant Cloud, a kwant you bring along answers right away, even if its "kwant AI" account or its Custom API engine was switched off before the move (#2585)
+- Copying a result as Markdown or CSV, and Show as text, now keep file names, paths, commands and links exactly as the card shows them, so "my_file_name.txt" is no longer copied as "myfilename.txt" (#2592)
+- A Custom API bot's streamed replies now record the token counts your server reports, instead of a guess (#2614)
+- On kwant Cloud, "Suggest a team from your words" works right away in a new space, with no AI account to add first (#2608)
+- In Japanese, Chinese and Korean, the Enter that confirms a word no longer sends a guest's half-typed message, claims a gift or takes a place in the queue on pages you share, or skips ahead from a new bot's name, and Escape no longer closes the form (#2631)
+- When one bot writes to another in a chat, summaries and quoted replies now name that bot instead of saying the message came from you, and quoted replies name a customer or an outside agent the same way (#2633)
+- A bot can write a package name like `@types/node` without the chat saying it was not sent to anyone (#2642)
+- A bot whose name has accents, like José or Zoë, now gets the message when you type @José with the accent (#2658)
+- Picking an answer in search now brings the question card it was given on into view and lights it up, and a jump to a message far up the chat no longer stops short of it (#2648)
+- Building kwant from source, as Homebrew does, no longer stops with an error on PCs with a recent Intel or AMD processor (#2675)
+- Bots work ahead in a quiet chat only after you write there, once per message, so a daily routine sets off no extra runs, and a question a bot asks both in a reply and with a card gets one reminder (#2677)
+- Every Copy button in the app now works when you open kwant at a plain http address, such as your computer's address on your home network, and says "Copied" only when the text was copied (#2665)
+- When "Approve all" in the Inbox finishes, its card leaves the list right away, so a second press can't send the same approvals again; what failed or was stopped is still offered (#2685)
+
+## [Mac 0.12.35] - 2026-12-22
+
+kwant 0.12.35: typing in Japanese, Chinese and Korean, long answers that arrive whole and drafts that stay in their own chat.
+
+### Changed
+- kwant's libraries are updated to their newest compatible versions (#2520)
+- The Mac and Linux app moved to Tauri 2.13 and WebKitGTK bindings 3 (#2519)
+- The web app is now built with Vite 8, the latest version of the tool that builds it (#2526)
+- The tip on a bot's avatar and on its row in the bot list now names its model the way the Model chip does: "Runs on Claude Haiku 5.5", not "Runs on Claude · Haiku" (#2541)
+- When the browser is nearly empty, opening a page in it no longer waits about a second first (#2546)
+
+### Fixed
+- A space's 60 minutes a day of video transcripts no longer start over when kwant restarts, and reading the same part of a video again (read_attachment, then watch_video) doesn't send its sound or count it twice (#2522)
+- Long chats on API-key models no longer turn a guess the bot made into something you decided: the summary of older messages keeps what you said apart from what the bot assumed or suggested (#2529)
+- Editing a bot whose old name is over 40 characters: if you change it and it is still over 40, Save now shows kwant's own message, "Use 40 or fewer characters.", and not the browser's pop-up bubble. An old long name you leave alone still saves (#2535)
+- On a quiz's results card, if deleting it failed, choosing Keep until then no longer leaves "Couldn't delete it" on the card (#2537)
+- On a Framework set to never stop, a yes to a card about another action (like "OK to delete the old migrations?") no longer counts as approving the step (#2539)
+- On a quiz you haven't opened yet, the From anywhere tab now says "The from-anywhere link is made when you open the quiz." instead of "Same Wi-Fi works now" (#2544)
+- On your own pull request or issue that nobody else has written on, Loose ends now says it has had no activity, not that you wrote to someone and got no reply (#2549)
+- A gathering's reminder whose wording starts with the price no longer begins with a space when there's no price (#2552)
+- When a hand-off's result can't be posted in the chat it came from, the Inbox now says so and points you to the hand-off's thread; before, only the server log did (#2555)
+- While a space moves to your server, Stop and Move now show that they're working, and say why when they fail; before, a failed press showed nothing (#2558)
+- While a space waits to move to your server, the window now names the bots that are still finishing a task, instead of "[object Object]". If kwant no longer knows the move, the window goes back to its first step, so you can close it (#2560)
+- When git can't list a linked repo's files, the reply after the project map is drawn now says so: none of that repo was read, so its files and links are missing from the map. Before, it said nothing (#2562)
+- The card with a task's checks now names each kind of check in words, like "File exists" or "Command", instead of codes like "file_exists" (#2564)
+- When git can't list a linked repo's files, the Map tab now says that none of it was read. Before, it said only part of it was read and that its parts would show after the next drawing (#2576)
+- When you copy a task's checks as Markdown or CSV, or show them as text, each check now reads in the same words as on the card, like "File exists", instead of "file_exists" (#2583)
+- As soon as a letter shows as read, you can add the next one, instead of sometimes being told that another letter is still being read (#2587)
+- On a phone, the "Running now" list opens fully on screen, so each bot's face and name are no longer cut off (#2595)
+- A long answer you type to a bot's question, in the chat or from Telegram, now reaches the bot whole instead of only its first 2,000 characters (#2600)
+- When a bot's Ollama model can't use tools, the reply now says to pick a model that supports them, not only the raw error (#2602)
+- A half-typed message and its files stay in the chat you typed them in, instead of following you to the next bot or getting lost when you open another page (#2606)
+- In Japanese, Chinese and Korean, the Enter that confirms a word no longer sends your half-typed message, in the chat or to a guest (#2612)
+- A very long email answer to a bot's question no longer keeps the bot from carrying on: it gets the first part, with a line that says the rest was cut (#2617)
+- A long answer typed or pasted into a bot's question stays whole in the box, and over 2,000 characters the card shows the count and holds Send instead of cutting it without a word (#2621)
+- In Japanese, Chinese and Korean, the Enter that confirms a word no longer picks a search result, adds a half-typed tag or name, or sends a login (#2625)
+- A message with an @name that no bot or team has, like `npm i @types/node`, is now answered instead of refused (#2623)
+- When kwant can't save an API key, the Ollama address or a usage limit, for example because the disk is full, Settings now says so instead of showing it as saved (#2627)
+- A long answer you send from Telegram or email now shows whole on the question card, folded with Show all, instead of stopping after 2,000 characters. Answers cut before this update stay cut (#2635)
+- A bot on Claude or Codex now still answers on Linux when the chat has grown very long, instead of failing to start. With "Protect your keys from tricked Claude bots" on, Stop also ends that reply's own process when the bot has another reply running (#2637)
+- Copy in chats, on result cards and in Pip now works when you open kwant at a plain `http://` address, such as your server's IP, instead of saying "Couldn't copy" (#2639)
+
 ## [Mac 0.12.34] - 2026-12-22
 
 kwant 0.12.34: smaller changes and fixes.

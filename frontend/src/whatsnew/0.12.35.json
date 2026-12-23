@@ -1,0 +1,51 @@
+{
+  "version": "0.12.35",
+  "date": "2026-12-22",
+  "highlights": [
+    {
+      "id": "enter-waits-for-ime",
+      "title": "Type in Japanese, Chinese and Korean",
+      "text": "The Enter that confirms a word now only confirms it, so a half-typed message never goes out early, in your chats or in replies to guests.",
+      "image": "enter-waits-for-ime.webp",
+      "open": null
+    },
+    {
+      "id": "typed-answer-reaches-bot-whole",
+      "title": "Long answers arrive in full",
+      "text": "Answers you type in the chat or send from Telegram reach your bot whole. Past 2,000 characters, a question card shows the count and holds Send, so nothing is cut silently.",
+      "image": "typed-answer-reaches-bot-whole.webp",
+      "open": null
+    },
+    {
+      "id": "draft-stays-in-its-chat",
+      "title": "Drafts stay in their own chat",
+      "text": "A half-typed message and its files now stay in the chat you wrote them in, ready when you come back to it.",
+      "image": "draft-stays-in-its-chat.webp",
+      "open": null
+    },
+    {
+      "id": "framework-approval-wrong-card",
+      "title": "Framework steps need the right yes",
+      "text": "On a Framework that never stops, saying yes to a different question, like deleting old migrations, no longer approves the step. Only its own card does.",
+      "image": "framework-approval-wrong-card.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Japanese, Chinese and Korean input: confirming a word no longer picks a search result or adds a half-typed tag.",
+    "On a phone, the Running now list fits the screen, with every bot's face and name.",
+    "Messages with an @name nobody has, like @types/node, now go through and get an answer.",
+    "On Linux, bots on Claude or Codex now keep answering when a chat grows very long.",
+    "Copy works in chats, result cards and Pip when you open kwant at a plain http address.",
+    "Task checks read in plain words, like \"File exists\", on the card and when you copy them.",
+    "Pages in a bot's browser open about a second faster when the browser is quiet.",
+    "A long answer you send from Telegram or email now shows whole in the question card, folded with Show all.",
+    "A very long email answer no longer stalls a bot: it gets the first part and a note that the rest was cut.",
+    "If a hand-off's result can't be posted, the Inbox now says so and links to the hand-off.",
+    "A bot's avatar tip names its model in full, like \"Runs on Claude Haiku 5.5\".",
+    "In long chats on API-key models, a bot no longer mistakes its own guesses for your decisions.",
+    "Moving a space to your server: Stop and Move show progress, and explain why when they fail.",
+    "Moving a space to your server now names the bots it is still waiting for.",
+    "Plus 10 more improvements. All changes lists every one."
+  ]
+}
