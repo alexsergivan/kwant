@@ -12,7 +12,7 @@
 //!   provider's name, a code or an address.
 
 use super::{
-    deps::{DataAnswer, DataAsk, LifeData},
+    deps::{DataAnswer, DataAsk, LifeData, FORECAST_DAYS, NO_FORECAST},
     geo::{credits, haversine_km, DriveAsk, Fetched, Forecast, Gates, Geo, GeoConfig, GeoError, Nearby, Place, Providers, Source, Spot},
     places::{self, may_look_up, Sure},
     runner::GEO_OFF,
@@ -42,7 +42,6 @@ const MAP_BUSY: &str = "the map service is busy right now";
 const MAP_SILENT: &str = "the map service didn't answer";
 const WEATHER_BUSY: &str = "the weather service is busy right now";
 const WEATHER_SILENT: &str = "the weather service didn't answer";
-const NO_FORECAST: &str = "the forecast doesn't cover that day";
 const NO_NEARBY: &str = "kwant can't look for nearby places here yet";
 const ONLY_DRIVES: &str = "kwant only works out drives for now";
 const TOO_FAR: &str = "it's too far to drive";
@@ -53,8 +52,6 @@ const FROM_CITY: &str = "From your city center";
 /// A place without a matching postcode this far from home is more likely another one of that name.
 const FAR_KM: f64 = 300.0;
 
-/// MET Norway looks about 9 days ahead; a later time isn't asked about.
-const FORECAST_DAYS: i64 = 10;
 /// The forecast covers a time when it has a temperature this close to it (its steps are 1 h, then 6 h).
 const FORECAST_NEAR_H: i64 = 3;
 /// The same limit the leave-by check has.

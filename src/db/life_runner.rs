@@ -1,7 +1,8 @@
-//! The prep runner's rows (spec §4, S7): step results, receipts with their Undo, and the
-//! reminders a `reminder.arm` step arms, and when a failed model step may try again. `life_steps` and `life_receipts` are S1's tables
-//! ([`super::life`]); this slice adds `life_reminders` and `life_step_retries`, additive like every Life table,
-//! and `life_steps.made_version`: the Moment version a ready step was made for.
+//! The prep runner's rows (spec §4, S7): step results, receipts with their Undo, the reminders a
+//! `reminder.arm` step arms, and when a failed model or weather step may try again. `life_steps`
+//! and `life_receipts` are S1's tables ([`super::life`]); this slice adds `life_reminders` and
+//! `life_step_retries`, additive like every Life table, and `life_steps.made_version`:
+//! the Moment version a ready step was made for.
 //!
 //! The yes is still guarded by S1's triggers: an `ask` step can't reach `doing` or `done` unless
 //! its Moment has the person's yes, whoever writes the row.
@@ -18,7 +19,7 @@ const TABLES: [&str; 2] = [
        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, \
        receipt_id TEXT NOT NULL, at_key TEXT NOT NULL, fire_at TIMESTAMP NOT NULL, fired_at TIMESTAMP, \
        created_at TIMESTAMP NOT NULL)",
-    // A `gen.*` step whose reader call failed: when it may run again, at this Moment version. No
+    // A `gen.*` or weather step that failed: when it may run again, at this Moment version. No
     // row = run when due. `retry_at` NULL = not again until a fact changes (the version moves).
     "CREATE TABLE IF NOT EXISTS life_step_retries ( \
        space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, version INTEGER NOT NULL, \
@@ -72,6 +73,18 @@ pub struct LifeReminder {
     pub at_key: String,
     pub fire_at: DateTime<Utc>,
     pub fired_at: Option<DateTime<Utc>>,
+}
+
+/// What a lookup brought for a card that is prepared already ([`Database::life_late_line`]).
+pub struct LateLine<'a> {
+    pub key: &'a str,
+    pub mode: &'a str,
+    /// The Moment version the lookup was made for.
+    pub version: i64,
+    /// The step's state, result and "I couldn't" line. `None`: nothing to show yet, the row stays.
+    pub shown: Option<(&'a str, Option<&'a str>, Option<&'a str>)>,
+    /// Attempts and the next time. `None`: it worked, nothing to try again.
+    pub retry: Option<(i64, Option<DateTime<Utc>>)>,
 }
 
 fn new_id(prefix: &str) -> String {
@@ -366,7 +379,7 @@ impl Database {
             .rows_affected())
     }
 
-    /// A failed `gen.*` step's retry row: `(version, attempts, retry_at)`.
+    /// A failed `gen.*` or weather step's retry row: `(version, attempts, retry_at)`.
     pub async fn life_step_retry(&self, space: &SpaceId, moment_id: &str, step_key: &str) -> Result<Option<(i64, i64, Option<DateTime<Utc>>)>, DbError> {
         Ok(sqlx::query_as("SELECT version, attempts, retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
             .bind(space.as_str())
@@ -404,19 +417,87 @@ impl Database {
         Ok(())
     }
 
-    /// The earliest timed retry at this Moment version, of a step that is still on the card and
-    /// still failed (a retry row outlives a step that was left out or dropped).
-    pub async fn life_step_retry_next(&self, space: &SpaceId, moment_id: &str, version: i64) -> Result<Option<DateTime<Utc>>, DbError> {
-        Ok(sqlx::query_scalar(
-            "SELECT r.retry_at FROM life_step_retries r JOIN life_steps s \
+    /// Fills in one line of a card that is prepared, and touches nothing else: not the Moment's
+    /// state or version, so a yes on the way still counts. In one transaction it checks that the
+    /// line is still wanted: the Moment is there at the same version and prepared, Life and its
+    /// lookups are on, and the step has no row or a failed one (not left out, not filled in
+    /// meanwhile). Returns whether it wrote.
+    pub async fn life_late_line(&self, space: &SpaceId, moment_id: &str, line: &LateLine<'_>, now: DateTime<Utc>) -> Result<bool, DbError> {
+        let mut tx = self.begin_write().await?;
+        let wanted: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM life_moments m JOIN life_spaces p ON p.space_id = m.space_id \
+               WHERE m.space_id = ?1 AND m.id = ?2 AND m.version = ?3 AND m.state IN ('ready', 'accepted', 'doing', 'done') \
+               AND p.on_ != 0 AND p.geo_on != 0 \
+               AND NOT EXISTS (SELECT 1 FROM life_steps s WHERE s.space_id = m.space_id AND s.moment_id = m.id \
+                 AND s.step_key = ?4 AND s.state != 'failed'))",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(line.version)
+        .bind(line.key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !wanted {
+            return Ok(false);
+        }
+        if let Some((state, result, error)) = line.shown {
+            sqlx::query(
+                "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, result, error, updated_at, made_version) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(moment_id, step_key) DO UPDATE SET state = excluded.state, result = excluded.result, \
+                 error = excluded.error, updated_at = excluded.updated_at, made_version = excluded.made_version",
+            )
+            .bind(new_id("lstep"))
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(line.key)
+            .bind(line.mode)
+            .bind(state)
+            .bind(result)
+            .bind(error)
+            .bind(now)
+            .bind((state == "ready").then_some(line.version))
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(line.key)
+            .execute(&mut *tx)
+            .await?;
+        if let Some((attempts, retry_at)) = line.retry {
+            sqlx::query(
+                "INSERT INTO life_step_retries (space_id, moment_id, step_key, version, attempts, retry_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(line.key)
+            .bind(line.version)
+            .bind(attempts)
+            .bind(retry_at)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The timed retries at this Moment version, the soonest first, by step key: only steps that are
+    /// still on the card and still failed (a retry row outlives a step that was left out or dropped).
+    pub async fn life_step_retries_timed(&self, space: &SpaceId, moment_id: &str, version: i64) -> Result<Vec<(String, DateTime<Utc>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT r.step_key, r.retry_at FROM life_step_retries r JOIN life_steps s \
                ON s.space_id = r.space_id AND s.moment_id = r.moment_id AND s.step_key = r.step_key AND s.state = 'failed' \
              WHERE r.space_id = ? AND r.moment_id = ? AND r.version = ? AND r.retry_at IS NOT NULL \
-             ORDER BY r.retry_at LIMIT 1",
+             ORDER BY r.retry_at",
         )
         .bind(space.as_str())
         .bind(moment_id)
         .bind(version)
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await?)
     }
 

@@ -17,6 +17,14 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::sync::Arc;
 
+/// MET Norway's forecast reaches about this many days ahead. The one number for it: a weather step
+/// isn't due before its day is this near ([`crate::life::runner`]), and a later day is never asked
+/// about ([`crate::life::data`]).
+pub const FORECAST_DAYS: i64 = 9;
+/// [`LifeData::fetch`]'s reason when the forecast doesn't reach the day (yet), so the runner can
+/// tell it from a lookup that failed.
+pub const NO_FORECAST: &str = "the forecast doesn't cover that day";
+
 /// One public lookup a `data.*` step asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataAsk {

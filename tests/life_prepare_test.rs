@@ -554,9 +554,9 @@ async fn three_trips_at_once_make_two_calls_at_a_time_and_the_nudge_still_goes_o
 #[tokio::test]
 async fn without_maps_and_weather_the_card_is_still_ready() {
     let (env, pool) = on().await;
-    trip(&pool, HOME, TRIP, 10).await;
+    trip(&pool, HOME, TRIP, 8).await;
     fact(&pool, TRIP, "flight.out.departure_airport", "Berlin Airport").await;
-    fact(&pool, TRIP, "flight.out.departure", &(Utc::now() + Duration::days(10)).to_rfc3339()).await;
+    fact(&pool, TRIP, "flight.out.departure", &(Utc::now() + Duration::days(8)).to_rfc3339()).await;
 
     assert_eq!(look(&env, &Model::plain(), Utc::now()).await, [TRIP]);
     assert_eq!(ready_on_today(&env).await, [TRIP]);
@@ -566,6 +566,408 @@ async fn without_maps_and_weather_the_card_is_still_ready() {
         assert!(l["state"] == "failed" && l["text"].as_str().is_some_and(|t| t.starts_with(says)), "{l}");
     }
     assert_eq!(line(&card, "packing")["state"], "ready", "{card}");
+}
+
+// ---------------------------------------------------------------- the weather, once the forecast reaches the day
+
+/// What the weather service says to its nth lookup: the high, or why not.
+type Sky = Box<dyn Fn(usize) -> BoxFuture<'static, Result<f64, String>> + Send + Sync>;
+
+/// A weather service that keeps what it was asked. There is no map today.
+struct Weather {
+    asked: Mutex<Vec<(String, DateTime<Utc>)>>,
+    now: Mutex<DateTime<Utc>>,
+    sky: Sky,
+}
+
+impl Weather {
+    fn new(sky: Sky) -> Arc<Self> {
+        Arc::new(Weather { asked: Mutex::new(vec![]), now: Mutex::new(Utc::now()), sky })
+    }
+
+    fn fine() -> Arc<Self> {
+        Weather::new(Box::new(|_| Box::pin(async { Ok(21.0) })))
+    }
+
+    /// `why` for the first `n` lookups, then an answer.
+    fn after(n: usize, why: &'static str) -> Arc<Self> {
+        Weather::new(Box::new(move |i| Box::pin(async move { if i <= n { Err(why.to_string()) } else { Ok(21.0) } })))
+    }
+
+    fn lookups(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+#[async_trait]
+impl LifeData for Weather {
+    async fn fetch(&self, _: &SpaceId, ask: &DataAsk) -> Result<DataAnswer, String> {
+        let DataAsk::Weather { place, at } = ask else { return Err("the map didn't answer".into()) };
+        let n = {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push((place.clone(), *at));
+            asked.len()
+        };
+        let high = (self.sky)(n).await?;
+        let fetched_at = *self.now.lock().unwrap();
+        Ok(DataAnswer { value: json!({"high": high, "low": 12.0}), fetched_at, ttl_secs: 3600, credit: Some("Data from MET Norway".into()) })
+    }
+}
+
+/// One look of the loop at `now`, with this weather.
+async fn look_up(env: &Env, model: &Arc<Model>, weather: &Arc<Weather>, now: DateTime<Utc>) -> Vec<String> {
+    *weather.now.lock().unwrap() = now;
+    let deps = Deps { data: weather.clone(), ..helpers(env, model) };
+    let heard = Heard::default();
+    prepare::pass(&env.state.db, &deps, &heard, now).await.unwrap();
+    heard.0.into_inner().unwrap()
+}
+
+/// A trip in 30 days whose card is ready, before any forecast.
+async fn ready_trip(env: &Env, pool: &SqlitePool, model: &Arc<Model>, weather: &Arc<Weather>, now: DateTime<Utc>) {
+    trip(pool, HOME, TRIP, 30).await;
+    assert_eq!(look_up(env, model, weather, now).await, [TRIP]);
+    assert_eq!((state(pool, TRIP).await.as_str(), model.calls(), weather.lookups()), ("ready", 3, 0));
+}
+
+/// Everything on the card but its weather line: the moment's own row, then its steps.
+async fn all_but_weather(pool: &SqlitePool) -> Vec<(String, String, i64, Option<String>)> {
+    sqlx::query_as(
+        "SELECT id, state, version, CAST(state_at AS TEXT) FROM life_moments WHERE id = ?1 \
+         UNION ALL SELECT * FROM (SELECT step_key || ' ' || CAST(updated_at AS TEXT), state, COALESCE(made_version, -1), \
+           COALESCE(result, error) FROM life_steps WHERE moment_id = ?1 AND step_key != 'weather' ORDER BY step_key)",
+    )
+    .bind(TRIP)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The state of the weather step, if it has a row.
+async fn weather_row(pool: &SqlitePool, moment: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT state FROM life_steps WHERE moment_id = ? AND step_key = 'weather'").bind(moment).fetch_optional(pool).await.unwrap()
+}
+
+async fn assert_the_weather_is_there(env: &Env) {
+    let card = details(env, TRIP).await;
+    let l = line(&card, "weather");
+    assert!(l["state"] == "ready" && l.to_string().contains("High 21°C, low 12°C"), "{l}");
+}
+
+#[tokio::test]
+async fn the_weather_comes_nine_days_before_and_nothing_else_changes() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+    let card = details(&env, TRIP).await;
+    assert!(card["lines"].as_array().unwrap().iter().all(|l| l["step"] != "weather"), "nothing is said about the weather yet: {card}");
+    let before = all_but_weather(&pool).await;
+
+    // 10 days ahead the forecast doesn't reach the day
+    assert!(look_up(&env, &model, &weather, now + Duration::days(20)).await.is_empty());
+    assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (0, None));
+
+    // 9 days ahead it does: one lookup, one line
+    let nine = now + Duration::days(21);
+    assert_eq!(look_up(&env, &model, &weather, nine).await, [TRIP]);
+    let starts_at: DateTime<Utc> = sqlx::query_scalar("SELECT starts_at FROM life_moments WHERE id = ?").bind(TRIP).fetch_one(&pool).await.unwrap();
+    assert_eq!(*weather.asked.lock().unwrap(), [("Lisbon".to_string(), starts_at)]);
+    assert_the_weather_is_there(&env).await;
+    assert_eq!(ready_on_today(&env).await, [TRIP]);
+    assert_eq!(model.calls(), 3, "no model is asked for it");
+    assert_eq!(all_but_weather(&pool).await, before, "nothing else on the card changed");
+
+    // It is asked for once
+    assert!(look_up(&env, &model, &weather, nine + Duration::minutes(1)).await.is_empty());
+    assert_eq!((weather.lookups(), model.calls()), (1, 3));
+}
+
+#[tokio::test]
+async fn an_open_today_hears_that_the_weather_came_and_where_the_card_stands() {
+    for yes in [false, true] {
+        let (env, pool) = on().await;
+        let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+        ready_trip(&env, &pool, &model, &weather, now).await;
+        if yes {
+            say_yes(&env, &pool).await;
+        }
+        let stands = state(&pool, TRIP).await;
+        assert_eq!(stands == "ready", !yes, "{stands}");
+        let mut events = env.state.event_sender.subscribe();
+
+        let nine = now + Duration::days(21);
+        *weather.now.lock().unwrap() = nine;
+        let deps = Deps { data: weather.clone(), ..helpers(&env, &model) };
+        prepare::pass(&env.state.db, &deps, &Today(env.state.clone()), nine).await.unwrap();
+        let mut told = vec![];
+        while let Ok(e) = events.try_recv() {
+            let wire = e.to_wire();
+            if wire["type"] == "life" {
+                told.push(wire["data"].clone());
+            }
+        }
+        assert_eq!(told, [json!({"space_id": HOME, "moment_id": TRIP, "state": stands})]);
+    }
+}
+
+#[tokio::test]
+async fn a_yes_with_the_version_from_before_the_weather_counts() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+    let seen = details(&env, TRIP).await["version"].as_i64().unwrap();
+
+    look_up(&env, &model, &weather, now + Duration::days(21)).await;
+    assert_eq!(weather.lookups(), 1);
+
+    let body = json!({"version": seen, "left_out": []});
+    let (s, v) = call(&env.app, "POST", &format!("/api/life/moments/{TRIP}/accept"), Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_the_weather_is_there(&env).await;
+}
+
+#[tokio::test]
+async fn a_yes_while_the_weather_is_looked_up_counts_and_its_steps_run() {
+    let (env, pool) = on().await;
+    let (model, now) = (Model::plain(), Utc::now());
+    let app = env.app.clone();
+    let weather = Weather::new(Box::new(move |_| {
+        let app = app.clone();
+        Box::pin(async move {
+            let (_, card) = call(&app, "GET", &format!("/api/life/moments/{TRIP}"), None).await;
+            let body = json!({"version": card["version"], "left_out": []});
+            let (s, v) = call(&app, "POST", &format!("/api/life/moments/{TRIP}/accept"), Some(body)).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            Ok(21.0)
+        })
+    }));
+    ready_trip(&env, &pool, &model, &weather, now).await;
+
+    look_up(&env, &model, &weather, now + Duration::days(21)).await;
+    assert_eq!(weather.lookups(), 1);
+    assert_eq!(state(&pool, TRIP).await, "done", "the yes ran its steps");
+    assert_eq!(step(&pool, TRIP, "ooo").await.0, "done");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts WHERE action = 'calendar.add'").await, 1);
+    assert_the_weather_is_there(&env).await;
+    assert_eq!(model.calls(), 3);
+}
+
+#[tokio::test]
+async fn a_card_after_the_yes_gets_its_weather_and_nothing_runs_again() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+    say_yes(&env, &pool).await;
+    let before = all_but_weather(&pool).await;
+    let receipts = count(&pool, "SELECT COUNT(*) FROM life_receipts").await;
+    let reminders = count(&pool, "SELECT COUNT(*) FROM life_reminders").await;
+
+    assert_eq!(look_up(&env, &model, &weather, now + Duration::days(21)).await, [TRIP]);
+    assert_the_weather_is_there(&env).await;
+    assert_eq!((weather.lookups(), model.calls()), (1, 3));
+    assert_eq!(all_but_weather(&pool).await, before);
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts").await, receipts);
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_reminders").await, reminders);
+}
+
+#[tokio::test]
+async fn ten_to_fourteen_days_ahead_nothing_is_said_about_the_weather() {
+    let (env, pool) = on().await;
+    // As the real service answers for a day it doesn't reach
+    let weather = Weather::after(usize::MAX, "the forecast doesn't cover that day");
+    let ids = ["lmom_10", "lmom_11", "lmom_12", "lmom_14"];
+    for (id, days) in ids.into_iter().zip([10, 11, 12, 14]) {
+        trip(&pool, HOME, id, days).await;
+    }
+
+    let mut ready = look_up(&env, &Model::plain(), &weather, Utc::now()).await;
+    ready.sort();
+    assert_eq!(ready, ids);
+    for id in ids {
+        let card = details(&env, id).await;
+        assert!(!card.to_string().contains("get the weather"), "{card}");
+        assert_eq!(weather_row(&pool, id).await, None);
+    }
+    assert_eq!(weather.lookups(), 0, "a day the forecast can't reach isn't asked about");
+}
+
+#[tokio::test]
+async fn a_forecast_that_ends_just_before_the_day_is_waited_for_without_a_line() {
+    let (env, pool) = on().await;
+    let (model, weather) = (Model::plain(), Weather::after(2, "the forecast doesn't cover that day"));
+    trip(&pool, HOME, TRIP, 9).await;
+    let now = Utc::now();
+
+    assert_eq!(look_up(&env, &model, &weather, now).await, [TRIP]);
+    assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (1, None));
+    // The same waits as a service that is down: 1 minute, then 10
+    assert!(look_up(&env, &model, &weather, now + Duration::seconds(20)).await.is_empty());
+    assert_eq!(weather.lookups(), 1);
+    assert!(look_up(&env, &model, &weather, now + Duration::minutes(2)).await.is_empty(), "nothing changed on the card");
+    assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (2, None));
+    assert!(look_up(&env, &model, &weather, now + Duration::minutes(8)).await.is_empty());
+    assert_eq!(weather.lookups(), 2);
+
+    assert_eq!(look_up(&env, &model, &weather, now + Duration::minutes(14)).await, [TRIP]);
+    assert_the_weather_is_there(&env).await;
+    assert_eq!((weather.lookups(), model.calls()), (3, 3));
+}
+
+#[tokio::test]
+async fn weather_that_does_not_answer_says_so_and_is_asked_again_after_the_wait() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::after(2, "the weather service didn't answer"), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+    let before = all_but_weather(&pool).await;
+    let nine = now + Duration::days(21);
+
+    assert_eq!(look_up(&env, &model, &weather, nine).await, [TRIP]);
+    let couldnt = Some("I couldn't get the weather: the weather service didn't answer.".to_string());
+    assert_eq!(step(&pool, TRIP, "weather").await, ("failed".to_string(), couldnt.clone()));
+
+    // Never a lookup every minute: 1 minute, then 10
+    assert!(look_up(&env, &model, &weather, nine + Duration::seconds(20)).await.is_empty());
+    assert_eq!(weather.lookups(), 1);
+    assert!(look_up(&env, &model, &weather, nine + Duration::minutes(2)).await.is_empty(), "the same line is no news");
+    assert_eq!((weather.lookups(), step(&pool, TRIP, "weather").await.1), (2, couldnt));
+    assert!(look_up(&env, &model, &weather, nine + Duration::minutes(8)).await.is_empty());
+    assert_eq!(weather.lookups(), 2);
+
+    // The answer takes the line's place
+    assert_eq!(look_up(&env, &model, &weather, nine + Duration::minutes(14)).await, [TRIP]);
+    assert_the_weather_is_there(&env).await;
+    assert_eq!(step(&pool, TRIP, "weather").await.1, None);
+    assert_eq!((weather.lookups(), model.calls()), (3, 3));
+    assert_eq!(all_but_weather(&pool).await, before, "the card was never prepared again");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_step_retries").await, 0);
+}
+
+#[tokio::test]
+async fn a_card_prepared_while_the_weather_was_silent_gets_it_later() {
+    let (env, pool) = on().await;
+    let (model, weather) = (Model::plain(), Weather::after(1, "the weather service didn't answer"));
+    trip(&pool, HOME, TRIP, 5).await;
+    let now = Utc::now();
+    assert_eq!(look_up(&env, &model, &weather, now).await, [TRIP]);
+    assert_eq!(step(&pool, TRIP, "weather").await.0, "failed");
+    let before = all_but_weather(&pool).await;
+
+    assert_eq!(look_up(&env, &model, &weather, now + Duration::minutes(2)).await, [TRIP]);
+    assert_the_weather_is_there(&env).await;
+    assert_eq!((weather.lookups(), model.calls()), (2, 3));
+    assert_eq!(all_but_weather(&pool).await, before);
+}
+
+#[tokio::test]
+async fn an_appointments_umbrella_is_asked_about_again_too() {
+    let (env, pool) = on().await;
+    let id = "lmom_dentist";
+    let (model, weather, now) = (Model::plain(), Weather::after(1, "the weather service didn't answer"), Utc::now());
+    signal(&pool, HOME, &format!("lsig_{id}")).await;
+    moment(&pool, HOME, id, "appointment", "Dentist", "noticed", now + Duration::hours(20)).await;
+    fact(&pool, id, "event.title", "Dentist").await;
+    fact(&pool, id, "place.address", "Main Street 1").await;
+
+    assert_eq!(look_up(&env, &model, &weather, now).await, [id]);
+    assert_eq!(step(&pool, id, "umbrella").await.0, "failed");
+    let calls = model.calls();
+    assert_eq!(look_up(&env, &model, &weather, now + Duration::minutes(2)).await, [id]);
+    assert_eq!(step(&pool, id, "umbrella").await.0, "ready");
+    assert_eq!((weather.lookups(), model.calls()), (2, calls));
+}
+
+#[tokio::test]
+async fn weather_the_person_left_out_stays_out() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+    env.state.db.life_leave_out(&SpaceId::default_space(), TRIP, &[("weather", "auto")], now).await.unwrap();
+
+    assert!(look_up(&env, &model, &weather, now + Duration::days(21)).await.is_empty());
+    assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await.as_deref()), (0, Some("left_out")));
+}
+
+#[tokio::test]
+async fn with_lookups_or_life_off_the_weather_waits_until_they_are_on() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+    let (db, home) = (&env.state.db, SpaceId::default_space());
+    let nine = now + Duration::days(21);
+
+    let maps_off = LifeSettings { on: true, geo_on: false, ..Default::default() };
+    for off in [maps_off, LifeSettings::default()] {
+        db.set_life_settings(&home, &off, &[]).await.unwrap();
+        assert!(look_up(&env, &model, &weather, nine).await.is_empty());
+        assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (0, None));
+    }
+
+    db.set_life_settings(&home, &LifeSettings { on: true, ..Default::default() }, &[]).await.unwrap();
+    assert_eq!(look_up(&env, &model, &weather, nine).await, [TRIP]);
+    assert_the_weather_is_there(&env).await;
+}
+
+#[tokio::test]
+async fn a_trip_that_started_or_is_over_gets_no_weather() {
+    let (env, pool) = on().await;
+    let (model, weather, now) = (Model::plain(), Weather::fine(), Utc::now());
+    ready_trip(&env, &pool, &model, &weather, now).await;
+
+    for later in [Duration::days(30) + Duration::hours(1), Duration::days(32)] {
+        assert!(look_up(&env, &model, &weather, now + later).await.is_empty());
+    }
+    assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await), (0, None));
+}
+
+/// The person changes their mind while the lookup is out: what it brings is thrown away.
+#[tokio::test]
+async fn weather_nobody_wants_any_more_is_thrown_away() {
+    let maps_off = LifeSettings { on: true, geo_on: false, ..Default::default() };
+    for (what, off, left) in [
+        ("left out", None, Some("left_out")),
+        ("maps off", Some(maps_off), None),
+        ("Life off", Some(LifeSettings::default()), None),
+    ] {
+        let (env, pool) = on().await;
+        let (model, db, now) = (Model::plain(), env.state.db.clone(), Utc::now());
+        let weather = Weather::new(Box::new(move |_| {
+            let (db, off) = (db.clone(), off.clone());
+            Box::pin(async move {
+                let home = SpaceId::default_space();
+                match off {
+                    Some(settings) => {
+                        db.set_life_settings(&home, &settings, &[]).await.unwrap();
+                    }
+                    None => db.life_leave_out(&home, TRIP, &[("weather", "auto")], Utc::now()).await.unwrap(),
+                }
+                Ok(21.0)
+            })
+        }));
+        ready_trip(&env, &pool, &model, &weather, now).await;
+
+        assert!(look_up(&env, &model, &weather, now + Duration::days(21)).await.is_empty(), "{what}");
+        assert_eq!((weather.lookups(), weather_row(&pool, TRIP).await.as_deref()), (1, left), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn forgetting_life_while_the_weather_is_looked_up_leaves_nothing_behind() {
+    let (env, pool) = on().await;
+    let (model, db, now) = (Model::plain(), env.state.db.clone(), Utc::now());
+    let weather = Weather::new(Box::new(move |_| {
+        let db = db.clone();
+        Box::pin(async move {
+            db.life_forget(&SpaceId::default_space()).await.unwrap();
+            Ok(21.0)
+        })
+    }));
+    ready_trip(&env, &pool, &model, &weather, now).await;
+
+    assert!(look_up(&env, &model, &weather, now + Duration::days(21)).await.is_empty());
+    assert_eq!(weather.lookups(), 1);
+    for table in ["life_moments", "life_steps", "life_step_retries"] {
+        assert_eq!(count(&pool, &format!("SELECT COUNT(*) FROM {table}")).await, 0, "{table}");
+    }
 }
 
 // ---------------------------------------------------------------- the server's own helpers

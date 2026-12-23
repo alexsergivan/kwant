@@ -547,7 +547,7 @@ async fn a_drive_from_just_a_city_says_so() {
 #[tokio::test]
 async fn a_day_the_forecast_cannot_reach_sends_nothing() {
     let e = env().await;
-    for days in [-2, 13] {
+    for days in [-2, 10, 13] {
         let ask = DataAsk::Weather { place: PLACE.into(), at: Utc::now() + Duration::days(days) };
         let err = e.ask(ask).await.unwrap_err();
         assert_eq!(err, "the forecast doesn't cover that day");
