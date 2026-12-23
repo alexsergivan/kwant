@@ -4,7 +4,7 @@
 // hidden on main (`lifeApi.ready` is false), and the browser check answers every route from fixtures.
 
 import { personFetch } from '../auth';
-import { LifeApiError } from './settings';
+import { LifeApiError, type LifeSettings, type LifeSettingsPatch } from './settings';
 
 export const STEPS = ['hello', 'you', 'people', 'apps', 'nudge', 'found', 'done'] as const;
 export type Step = (typeof STEPS)[number];
@@ -161,6 +161,20 @@ export const NAME_MAX = 60;
 export const HOME_MAX = 80;
 export const RELATION_MAX = 40;
 
+/** What a contacts file brought: `overCap` is only who was left out because the list is full. */
+export interface Imported {
+  imported: number;
+  overCap: number;
+}
+
+/** What the contacts tile says after a file. */
+export function contactsSaid(r: Imported, next: Pick<Person, 'name' | 'birthday'> | null): string {
+  const full = r.overCap ? `Your list is full at ${MAX_PEOPLE}, so I left ${r.overCap} out.` : '';
+  if (!r.imported) return full || 'No birthdays in that file. Add them one by one above.';
+  const found = `Found ${r.imported} ${r.imported === 1 ? 'birthday' : 'birthdays'}.${next ? ` Next up: ${next.name}, ${birthdayText(next.birthday)}.` : ''}`;
+  return full ? `${found} ${full}` : found;
+}
+
 export interface NotionPage {
   id: string;
   title: string;
@@ -237,11 +251,14 @@ export const onboardingSource = {
   async removePerson(space: string, id: string): Promise<void> {
     await call<void>(`/api/life/people/${enc(id)}?${q(space)}`, 'DELETE');
   },
-  /** A .vcf once (≤ 2 MB): the server keeps names and birthdays only. `skipped` didn't fit under MAX_PEOPLE. */
-  async importContacts(space: string, text: string): Promise<{ imported: number; skipped: number }> {
-    const r = await call<{ imported?: unknown; skipped?: unknown } | undefined>(`/api/life/people/import?${q(space)}`, 'POST', undefined, { type: 'text/vcard', text });
+  /**
+   * A .vcf once (≤ 2 MB): the server keeps names and birthdays only. `over_cap` is who didn't fit under MAX_PEOPLE; its
+   * `skipped` also counts contacts with no birthday and repeats, so nothing is said from it.
+   */
+  async importContacts(space: string, text: string): Promise<Imported> {
+    const r = await call<{ imported?: unknown; over_cap?: unknown } | undefined>(`/api/life/people/import?${q(space)}`, 'POST', undefined, { type: 'text/vcard', text });
     const n = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0);
-    return { imported: n(r?.imported), skipped: n(r?.skipped) };
+    return { imported: n(r?.imported), overCap: n(r?.over_cap) };
   },
   async saveKey(space: string, key: string): Promise<void> {
     await call<unknown>(`/api/life/composio/key?${q(space)}`, 'PUT', { key: key.trim() });
@@ -364,6 +381,30 @@ export function nudgeChoice(serverMax: number, kept: NudgeChoice | null, granted
 }
 /** The number the server gets: no pings is 0. */
 export const nudgeMax = (c: NudgeChoice): number => (c.where === 'today' ? 0 : c.max);
+
+/** What the person changed on the Nudges step, on this device. */
+export interface NudgeTouched {
+  where?: boolean;
+  max?: boolean;
+  from?: boolean;
+  to?: boolean;
+}
+export type NudgeSaved = Pick<LifeSettings, 'quiet_max' | 'quiet_from' | 'quiet_to'>;
+
+/**
+ * What Next saves: only what the person changed here, and only when it differs. A choice this step made by itself (Only
+ * in Today where notifications aren't allowed) never turns nudges off for the other devices. `saved` is null when the
+ * server's settings couldn't be read: the number on screen is then a guess, so it goes only when it was picked.
+ */
+export function nudgePatch(saved: NudgeSaved | null, touched: NudgeTouched, shown: NudgeChoice & { from: string; to: string }): LifeSettingsPatch {
+  const p: LifeSettingsPatch = {};
+  const max = nudgeMax(shown);
+  const picked = shown.where === 'today' ? touched.where : touched.max || (touched.where && saved);
+  if (picked && saved?.quiet_max !== max) p.quiet_max = max;
+  if (touched.from && saved?.quiet_from !== shown.from) p.quiet_from = shown.from;
+  if (touched.to && saved?.quiet_to !== shown.to) p.quiet_to = shown.to;
+  return p;
+}
 
 /** Whose birthday is next, counting from `today` (a birthday today is next); after Dec 31 it starts over. */
 export function nextBirthday<T extends Pick<Person, 'birthday'>>(people: readonly T[], today = new Date()): T | null {
