@@ -13,6 +13,8 @@
 //!   Composio. An account the bots had before is never removed. An account Life made whose id it
 //!   never learned (Composio Connect has no user to look it up by) is left too, and the person is
 //!   told it is still there.
+//! - The grant is on only once its row is saved. While the bots' sign-in isn't finished it is
+//!   [`Turned::waiting`], never on.
 //! - Not offered on kwant Cloud (hosted).
 
 use crate::db::spaces::SpaceId;
@@ -47,7 +49,7 @@ pub enum GrantError {
     Clash(KeyClash),
     /// The bots' Composio doesn't say which Composio user its apps belong to.
     NoUser,
-    /// `done` before the bots' user finished signing in.
+    /// `done` with no sign-in link waiting (it ran out, or kwant restarted) and no account.
     NotSignedIn,
     Composio(ComposioError),
     Db,
@@ -69,13 +71,32 @@ impl From<ComposioError> for GrantError {
 /// What turning the grant on or off did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Turned {
+    /// The grant is confirmed and its row saved.
     pub on: bool,
-    /// The bots' sign-in link, while it isn't on yet.
+    /// Not on yet: the bots' sign-in isn't finished. Nothing is saved.
+    pub waiting: bool,
+    /// The bots' sign-in link to open, when this answer made one.
     pub url: Option<String>,
     /// Whether the account the bots use was made by Life (on only).
     pub created_by_life: Option<bool>,
     /// A sentence for the person.
     pub message: Option<String>,
+}
+
+impl Turned {
+    /// `on`, `waiting` or `off`, for the screen.
+    pub fn state(&self) -> &'static str {
+        match (self.on, self.waiting) {
+            (true, _) => "on",
+            (false, true) => "waiting",
+            (false, false) => "off",
+        }
+    }
+
+    fn waiting(toolkit: &str, url: Option<String>) -> Self {
+        let message = format!("Finish signing in to {} for your bots. It's off until then.", app_name(toolkit));
+        Self { waiting: true, url, message: Some(message), ..Self::default() }
+    }
 }
 
 /// Links Life handed out, per Composio client (tests make their own), space and source.
@@ -97,6 +118,12 @@ fn mark_pending(state: &AppState, space: &SpaceId, source: &str) {
 fn take_pending(state: &AppState, space: &SpaceId, source: &str) -> bool {
     let mut p = pending().lock().unwrap_or_else(|e| e.into_inner());
     p.remove(&pending_key(state, space, source)).is_some_and(|at| at.elapsed() < PENDING_FOR)
+}
+
+/// Whether a link Life handed out can still be confirmed (it stays pending).
+fn is_pending(state: &AppState, space: &SpaceId, source: &str) -> bool {
+    let p = pending().lock().unwrap_or_else(|e| e.into_inner());
+    p.get(&pending_key(state, space, source)).is_some_and(|at| at.elapsed() < PENDING_FOR)
 }
 
 /// The grant is offered for this kwant and source kind.
@@ -133,7 +160,8 @@ async fn bots_have(state: &AppState, bots: &BotsComposio, toolkit: &str) -> Resu
     Ok(state.composio_api.is_connected(&bots.key, user, toolkit).await?)
 }
 
-/// Turns the grant on (`done`: the person finished the bots' sign-in).
+/// Turns the grant on (`done`: the person finished the bots' sign-in, or the screen asks whether
+/// they have).
 pub async fn turn_on(state: &AppState, space: &SpaceId, source: &str, done: bool) -> Result<Turned, GrantError> {
     let toolkit = source_toolkit(state, space, source).await?;
     let bots = bots(state, space).await?;
@@ -143,7 +171,7 @@ pub async fn turn_on(state: &AppState, space: &SpaceId, source: &str, done: bool
     let have = bots_have(state, &bots, toolkit).await?;
     if have {
         // After Life's link: the account is the one Life made. Else the bots had it already.
-        // Taken only once signed in: a `done` that comes too early (409) keeps the link pending
+        // Taken only once signed in: a `done` that comes too early keeps the link pending
         let made_by_life = done && take_pending(state, space, source);
         let account = match (&bots.user, made_by_life) {
             (Some(user), true) => state.composio_api.active_account_id(&bots.key, user, toolkit).await?,
@@ -155,7 +183,8 @@ pub async fn turn_on(state: &AppState, space: &SpaceId, source: &str, done: bool
         return Ok(Turned { on: true, created_by_life: Some(made_by_life), ..Turned::default() });
     }
     if done {
-        return Err(GrantError::NotSignedIn);
+        // The link that is open still works, so no second one is made
+        return if is_pending(state, space, source) { Ok(Turned::waiting(toolkit, None)) } else { Err(GrantError::NotSignedIn) };
     }
     let url = if bots.connect {
         state.composio_api.connect_add_link(&bots.key, toolkit).await?
@@ -166,7 +195,7 @@ pub async fn turn_on(state: &AppState, space: &SpaceId, source: &str, done: bool
         state.composio_api.connect_link(&bots.key, user, toolkit).await?
     };
     mark_pending(state, space, source);
-    Ok(Turned { on: false, url: Some(url), ..Turned::default() })
+    Ok(Turned::waiting(toolkit, Some(url)))
 }
 
 /// What happened to the bots' account Life made.
