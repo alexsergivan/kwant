@@ -3,6 +3,7 @@ import { Check, Copy, ShoppingBasket } from 'lucide-react';
 import type { RecipeBlock } from '../../smartResults';
 import { recipeMarkdown, shoppingItems, shoppingListText, shownServes, useRecipeState } from '../../recipe';
 import { playSfx } from '../../audio/chiptune';
+import { copyText } from '../../copyText';
 import { actionClass } from './SmartActions';
 
 // Kept apart from Recipe.tsx so the registry (and its tests) never load the sound module.
@@ -13,13 +14,9 @@ function useCopied() {
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = async (text: string, shown: string, sr: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setSaid({ ok: true, shown, sr });
-      playSfx('click');
-    } catch {
-      setSaid({ ok: false, shown: 'Copy failed', sr: 'Could not copy' });
-    }
+    const ok = await copyText(text);
+    setSaid(ok ? { ok, shown, sr } : { ok, shown: 'Copy failed', sr: 'Could not copy' });
+    if (ok) playSfx('click');
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setSaid(null), 2000);
   };

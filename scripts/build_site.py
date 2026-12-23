@@ -209,11 +209,12 @@ def char(role):
 
 
 def px_icon(rows, cls="pi", label=None):
-    """A pixel icon from strings of '#' and '.', one rect per run, drawn in currentColor."""
+    """A pixel icon from strings of '#', 'o' (softer) and '.', one rect per run, drawn in currentColor."""
     h, w = len(rows), max(len(r) for r in rows)
+    soft = 'class="soft" '
     rects = "".join(
-        f'<rect x="{m.start()}" y="{y}" width="{m.end() - m.start()}" height="1"/>'
-        for y, row in enumerate(rows) for m in re.finditer(r"#+", row)
+        f'<rect {soft if m[0][0] == "o" else ""}x="{m.start()}" y="{y}" width="{m.end() - m.start()}" height="1"/>'
+        for y, row in enumerate(rows) for m in re.finditer(r"#+|o+", row)
     )
     aria = f'role="img" aria-label="{label}"' if label else 'aria-hidden="true"'
     return f'<svg class="{cls}" viewBox="0 0 {w} {h}" shape-rendering="crispEdges" fill="currentColor" {aria}>{rects}</svg>'
@@ -244,6 +245,9 @@ IC = {
         "######....######", "#####......#####", "#######..#######", "#######..#######", ".######..######.",
     ],
 }
+
+# The in-app "What's new" icons, for the "New in" sections: {{icon:wn-keyboard}}.
+IC.update({f"wn-{n}": rows for n, rows in json.loads((ROOT / "frontend/src/whatsNewParts.json").read_text())["icons"].items()})
 
 # One-click deploys on Railway: the two published templates from the README (Oleks's Railway workspace). Railway pays
 # the template's publisher a share of what deploys of it cost, so every Railway link on the site uses exactly these.
@@ -987,7 +991,7 @@ def release_kickers(body):
         ver = f"v{first}" + (f"–{last}" if last else "")
         when = f'<time datetime="{day.isoformat()}">{day:%b} {day.day}, {day.year}</time>' if day else ""
         more = f"<span>{extra}</span>" if extra else ""
-        return f'<p class="rel-kick"><span class="sr-only">New in </span><span class="ver">{ver}</span>{when}{more}</p>'
+        return f'<p class="kicker rel-kick"><span class="sr-only">New in </span><span class="ver">{ver}</span>{when}{more}</p>'
 
     return RELEASE_KICKER.sub(chip, body)
 
@@ -1040,7 +1044,7 @@ def expand(body, root):
         body = body.replace("{{windows_exe}}", windows_installer())
     body = re.sub(r"\{\{avatar:([a-z_]+)\}\}", lambda m: avatar(m[1]), body)
     body = re.sub(r"\{\{char:([a-z_]+)\}\}", lambda m: char(m[1]), body)
-    body = re.sub(r"\{\{icon:([a-z]+)\}\}", lambda m: px_icon(IC[m[1]]), body)
+    body = re.sub(r"\{\{icon:([a-z-]+)\}\}", lambda m: px_icon(IC[m[1]]), body)
     body = re.sub(r"\{\{shot:([^|}]+)\|([^|}]+)(?:\|([^}]*))?\}\}", lambda m: shot(root, m[1], m[2], m[3]), body)
     body = re.sub(
         r"\{\{video(!?):([^|}]+)\|([^}]+)\}\}", lambda m: video(root, m[2], m[3], eager=m[1] == "!"), body

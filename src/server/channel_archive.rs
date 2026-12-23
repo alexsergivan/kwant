@@ -66,11 +66,13 @@ pub fn conflict(why: &str) -> Response {
 /// changes nothing.
 pub async fn settle(state: &AppState) {
     for id in state.db.archived_channel_ids().await.unwrap_or_default() {
+        // Before the turns stop: a stopped turn closes the question it waits on too, without a reason
+        let asked = super::questions::cancel_in_channel(state, &id).await;
         state.turns.cancel(Some(&id));
         for d in state.db.open_delegations_from(&id).await.unwrap_or_default() {
             Box::pin(super::delegation::cancel(state, &d)).await;
         }
-        super::questions::cancel_in_channel(state, &id).await;
+        super::questions::stop_waiting(state, &asked);
         super::human_steps::cancel_in_channel(state, &id).await;
         super::mcp_runtime::close_cards_in_channel(state, &id).await;
         match state.db.close_channel_waits(&id).await {
