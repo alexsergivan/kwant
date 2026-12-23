@@ -704,7 +704,7 @@ pub fn tool() -> Value {
 }
 
 /// Whether `scope`'s turn is a watch turn: a running turn of this bot started for a watch check.
-fn is_watch_turn(state: &AppState, scope: &SelfScope) -> bool {
+pub fn is_watch_turn(state: &AppState, scope: &SelfScope) -> bool {
     let Some(turn_id) = scope.turn_id.as_deref() else { return false };
     let watch_purpose = state.turns.active_turns().into_iter().any(|t| t.turn_id == turn_id && t.kwant_id == scope.kwant_id && t.purpose.as_deref() == Some(PURPOSE));
     watch_purpose && live().contains_key(&scope.kwant_id)

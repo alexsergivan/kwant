@@ -19,9 +19,23 @@ pub struct ApprovalRequest {
     pub details: Value,
 }
 
+/// A card that waits for the person.
+struct Waiting {
+    answer: oneshot::Sender<ApprovalDecision>,
+    /// What a screen step would type or press (`details.screen.text`): the person has to see it to
+    /// answer, but it is never saved, so it is here only while the card waits.
+    typed: Option<String>,
+}
+
+impl std::fmt::Debug for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Waiting").field("typed", &self.typed.as_ref().map(|_| "<hidden>")).finish()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PermissionBroker {
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
+    pending: Arc<Mutex<HashMap<String, Waiting>>>,
     /// (kwant_id, conversation, tool_name) the user chose "always allow" for: that bot may use
     /// that tool again in that one conversation. The fast path: each one is also written to the
     /// `always_allowed` table once a database is attached, and loaded from it after a restart.
@@ -174,8 +188,14 @@ impl PermissionBroker {
     pub async fn request_approval(&self, request: ApprovalRequest) -> oneshot::Receiver<ApprovalDecision> {
         let (tx, rx) = oneshot::channel();
         let mut map = self.pending.lock().await;
-        map.insert(request.id, tx);
+        let typed = request.details["screen"]["text"].as_str().map(str::to_string);
+        map.insert(request.id, Waiting { answer: tx, typed });
         rx
+    }
+
+    /// What the screen step of a waiting card would type or press; `None` once it is answered.
+    pub async fn typed(&self, ticket_id: &str) -> Option<String> {
+        self.pending.lock().await.get(ticket_id).and_then(|w| w.typed.clone())
     }
 
     /// Checks if a ticket is currently pending user resolution.
@@ -200,7 +220,7 @@ impl PermissionBroker {
     /// decision. Ignored for an Allow, and dropped when no call waits (a late answer).
     pub async fn resolve_with_reason(&self, ticket_id: &str, decision: ApprovalDecision, reason: Option<String>) -> bool {
         let mut map = self.pending.lock().await;
-        let Some(sender) = map.remove(ticket_id) else {
+        let Some(Waiting { answer: sender, .. }) = map.remove(ticket_id) else {
             return false;
         };
         let reason = reason.filter(|_| decision == ApprovalDecision::Deny);
