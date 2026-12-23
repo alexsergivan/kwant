@@ -279,6 +279,18 @@ async fn a_trip_that_comes_due_is_ready_by_itself_and_nothing_goes_out() {
     assert_eq!(model.calls(), 3);
 }
 
+/// The page shows "ready by" and "I'll prepare it" only when Today says kwant prepares cards.
+#[tokio::test]
+async fn today_says_that_kwant_prepares_cards() {
+    let env = setup().await;
+    let (s, v) = call(&env.app, "GET", "/api/life/today", None).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"on": false})), "nothing is promised while Life is off");
+
+    turn_on(&env, HOME).await;
+    let (s, v) = call(&env.app, "GET", "/api/life/today", None).await;
+    assert_eq!((s, &v["on"], &v["prepares"]), (StatusCode::OK, &json!(true), &json!(true)), "{v}");
+}
+
 #[tokio::test]
 async fn a_trip_known_only_from_its_booking_mail_is_prepared() {
     let (env, pool) = on().await;

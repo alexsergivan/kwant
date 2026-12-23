@@ -1,5 +1,6 @@
 //! kwant Life nudges (spec autonomy/kwant-life/spec.md §5.4, §6, §11 row S10): the life loop's
-//! 60-second tick. It returns at once while no space has Life on.
+//! 60-second tick. It first removes old map and weather answers, whose keys hold addresses, also
+//! after Life was turned off; then it returns while no space has Life on.
 //!
 //! Per space with Life on, it
 //! - looks leave-by up again at T−1d, T−90 min and T−(lead+15 min); a move of 5 minutes or more
@@ -118,6 +119,9 @@ struct Candidate {
 /// One tick over every space with Life on. `now` is the (moved, in tests) clock.
 pub async fn tick(db: &Database, deps: &Deps, out: &dyn Push, now: DateTime<Utc>) -> Result<TickReport, DbError> {
     let mut report = TickReport::default();
+    if let Err(e) = db.life_geo_cache_prune(now).await {
+        tracing::warn!(error = %e, "kwant Life: old map answers could not be removed");
+    }
     if !db.any_life_on() {
         return Ok(report);
     }
@@ -557,9 +561,6 @@ pub fn spawn(state: crate::server::AppState, shutdown: CancellationToken) {
             tokio::select! {
                 _ = shutdown.cancelled() => return,
                 _ = tokio::time::sleep(TICK) => {}
-            }
-            if !state.db.any_life_on() {
-                continue;
             }
             if let Err(e) = tick(&state.db, &deps, &out, crate::clock::now()).await {
                 tracing::warn!(error = %e, "kwant Life: the nudge tick could not run");
