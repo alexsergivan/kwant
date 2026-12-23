@@ -325,7 +325,7 @@ pub fn parse_plan(answer: &str, input: &Input) -> Result<DeliveryPlan, Refused> 
                 .team
                 .iter()
                 .find(|b| b.id == named)
-                .or_else(|| input.team.iter().find(|b| crate::router::tags::answers_to(&b.name, named)));
+                .or_else(|| crate::router::tags::closest(&input.team, |b| b.name.as_str(), named, crate::router::tags::answers_to));
             let (Some(bot), part) = (bot, clip(&w.part, MAX_PART_CHARS)) else { continue };
             if who.len() < MAX_WHO && !who.iter().any(|(id, _)| id == &bot.id) {
                 who.push((bot.id.clone(), part));
