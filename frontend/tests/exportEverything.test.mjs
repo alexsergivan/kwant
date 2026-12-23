@@ -150,7 +150,7 @@ test('the row opens a dialog that says what is in the file, and closing it goes 
   await type(inputs()[0], GOOD);
   await press(button('Close'));
   assert.equal(dialog(), null);
-  assert.equal(document.activeElement, rowButton(), 'focus is back on the button');
+  assert.ok(document.activeElement === rowButton(), 'focus is back on the button');
   await press(rowButton());
   assert.deepEqual(inputs().map((i) => i.value), ['', '']);
   assert.equal(asked.length, 0);
@@ -166,7 +166,7 @@ test('a passphrase that is missing, too short, too long or has a tab is refused 
   ]) {
     await exportWith(passphrase);
     assert.ok(says().includes(sentence), sentence);
-    assert.equal(document.activeElement, inputs()[0], 'focus is on the field to fix');
+    assert.ok(document.activeElement === inputs()[0], 'focus is on the field to fix');
     assert.equal(inputs()[0].getAttribute('aria-invalid'), 'true');
   }
   assert.equal(asked.length, 0, 'nothing was sent');
@@ -186,22 +186,35 @@ test('not the same twice: nothing is sent', async () => {
   await openDialog();
   await exportWith(GOOD, `${GOOD} `);
   assert.match(says(), /The two passphrases are not the same\./);
-  assert.equal(document.activeElement, inputs()[1]);
+  assert.ok(document.activeElement === inputs()[1]);
   assert.equal(asked.length, 0);
 });
 
-test('lines pasted into a field are refused, not joined', async () => {
+test('lines pasted into a field are refused, not joined, and hold up only that field until it changes', async () => {
   await openDialog();
-  const paste = async (text) => {
+  const paste = async (text, n = 0) => {
     const e = new g.window.Event('paste', { bubbles: true, cancelable: true });
     e.clipboardData = { getData: () => text };
-    inputs()[0].dispatchEvent(e);
+    inputs()[n].dispatchEvent(e);
     await settle();
     return e.defaultPrevented;
   };
   assert.equal(await paste('one line only\n'), false, 'a line end after it does no harm');
+  const wrong = () => inputs().map((i) => (i.getAttribute('aria-invalid') === 'true' ? document.getElementById(i.getAttribute('aria-describedby')).textContent : null));
+  const ONE_LINE = 'Use a passphrase on one line, without tabs.';
   assert.equal(await paste('first line\nsecond line'), true);
-  assert.match(says(), /Use a passphrase on one line, without tabs\./);
+  assert.deepEqual(wrong(), [ONE_LINE, null]);
+  await type(inputs()[0], GOOD);
+  assert.deepEqual(wrong(), [null, null]);
+  assert.equal(await paste('first line\nsecond line', 1), true);
+  assert.deepEqual(wrong(), [null, ONE_LINE], 'said under the field it was pasted into');
+  await press(button('Export'));
+  assert.equal(asked.length, 0);
+  assert.ok(document.activeElement === inputs()[1], 'focus is on the field to fix');
+  await type(inputs()[1], GOOD);
+  assert.deepEqual(wrong(), [null, null]);
+  await press(button('Export'));
+  assert.equal(asked.length, 1, 'typing it again is enough');
 });
 
 test('the passphrase is sent as it was typed, spaces too, and goes nowhere else', async () => {
@@ -275,7 +288,7 @@ test('preparing, then the amount received, then saved only when all of it is her
   assert.deepEqual(copies, [`KWNT_DATA_DIR=<empty folder> kwnt restore ${LOCKED}`]);
   assert.ok(button('Copied'));
   await press(button('Done'));
-  assert.equal(document.activeElement, rowButton());
+  assert.ok(document.activeElement === rowButton());
 });
 
 test('every refusal is shown word for word, whole and as plain text, and a second try works', async () => {
@@ -293,7 +306,7 @@ test('every refusal is shown word for word, whole and as plain text, and a secon
     const alert = dialog().querySelector('[data-export-error]');
     assert.equal(alert.textContent, error, code);
     assert.equal(alert.getAttribute('role'), 'alert');
-    assert.equal(dialog().querySelector('img'), null);
+    assert.ok(!dialog().querySelector('img'));
   }
   assert.equal(saved.length, 0);
   answer = whole(LOCKED);
@@ -343,7 +356,7 @@ test('Stop ends the request while preparing and while downloading, and nothing i
   await press(button('Stop'));
   assert.equal(asked[1].signal.aborted, true);
   assert.match(says(), /Stopped\. Nothing was saved\./);
-  assert.equal(dialog().querySelector('[data-export-error]'), null, 'a stop is no error');
+  assert.ok(!dialog().querySelector('[data-export-error]'), 'a stop is no error');
   assert.equal(saved.length, 0);
 });
 
@@ -399,6 +412,16 @@ test('"Confirm it’s you" takes the keyboard from the dialog under it, and Esca
     const under = document.querySelector('[data-export-everything]');
     assert.ok(under, 'the export dialog is still there');
     assert.ok(under.contains(document.activeElement), 'and has the keyboard again');
+
+    // A dialog that isn't a layer and comes later in the page, like the quiz editor on a phone
+    const later = document.body.appendChild(document.createElement('div'));
+    later.setAttribute('role', 'dialog');
+    g.window.dispatchEvent(new g.window.Event('kwnt:person-token'));
+    await settle();
+    assert.ok(document.querySelector('[aria-labelledby="kwnt-person-token-title"]'));
+    document.activeElement.dispatchEvent(new g.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    assert.ok(!document.querySelector('[aria-labelledby="kwnt-person-token-title"]'), 'Escape closes the prompt over it too');
   } finally {
     g.fetch = g.window.fetch = real;
   }

@@ -186,8 +186,9 @@ export const PersonTokenDialog: React.FC<{
   signinHint?: string | null;
 }> = ({ onClose, onSignedIn, deviceLogin = false, signinHint = null }) => {
   const root = useRef<HTMLDivElement>(null);
-  // It can open over another dialog, which would keep Tab for itself: the keyboard has to land in here
-  useEscapeLayer(root, true, onClose, { modal: true });
+  // It can open over another dialog, which would keep Tab for itself: the keyboard has to land in here. Nothing
+  // is ever on top of it, also not a dialog that comes later in the page.
+  useEscapeLayer(root, true, onClose, { modal: true, covered: () => false });
   return (
     <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[100] flex items-center justify-center bg-scrim p-4 font-sans" onClick={onClose}>
       <div

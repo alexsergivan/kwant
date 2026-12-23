@@ -59,7 +59,8 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
   const [visible, setVisible] = useState(false);
   /** Problems show from the first press on, and then go away as they are fixed. */
   const [pressed, setPressed] = useState(false);
-  const [pasted, setPasted] = useState(false);
+  /** A paste of several lines each field refused: it holds that field up until the field changes, and no other. */
+  const [refused, setRefused] = useState<readonly boolean[]>([false, false]);
   const [error, setError] = useState<string | null>(null);
   const [stopped, setStopped] = useState(false);
   const running = useRef<AbortController | null>(null);
@@ -79,7 +80,7 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
     shown.current = step.at;
   }, [step.at]);
 
-  const problem = pasted ? PASSPHRASE_TEXT.oneLine : passphraseProblem(first);
+  const problem = passphraseProblem(first);
   const mismatch = !problem && !samePassphrase(first, again) ? PASSPHRASE_TEXT.different : null;
 
   const start = async (passphrase: string | null) => {
@@ -121,13 +122,14 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setPressed(true);
-    if (problem) fields[0].current?.focus();
-    else if (mismatch) fields[1].current?.focus();
+    if (refused[0] || problem) fields[0].current?.focus();
+    else if (refused[1] || mismatch) fields[1].current?.focus();
     else void start(first);
   };
 
   const field = (n: 0 | 1, label: string, value: string, set: (v: string) => void, wrong: string | null, hint?: string) => {
-    const said = pressed ? wrong : null;
+    const said = refused[n] ? PASSPHRASE_TEXT.oneLine : pressed ? wrong : null;
+    const refuse = (yes: boolean) => setRefused((was) => was.map((r, i) => (i === n ? yes : r)));
     return (
       <div className="space-y-1">
         <label htmlFor={`${id}-${n}`} className="block text-meta font-medium text-zinc-300">
@@ -140,14 +142,13 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
           value={value}
           onChange={(e) => {
             set(e.target.value);
-            if (n === 0) setPasted(false);
+            refuse(false);
           }}
           onPaste={(e) => {
             // A field joins pasted lines without a word, and `kwnt restore` would later get another passphrase
             if (!/[\r\n]/.test(e.clipboardData.getData('text').replace(/[\r\n]+$/, ''))) return;
             e.preventDefault();
-            setPasted(true);
-            setPressed(true);
+            refuse(true);
           }}
           autoComplete="new-password"
           autoCapitalize="none"
