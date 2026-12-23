@@ -1,8 +1,9 @@
 //! The Today API (spec §5.1 to §5.4, slice S9). Every path is the person's alone (a bot's token
 //! gets 403) and 404 `life_off` while the space has Life off; Today itself says `{"on":false}`.
 //!
-//! - `GET   /api/life/today?space=` → `{on, now, tz, hello, live, ready, sending, coming, done_quietly, budget}`;
-//!   `sending` has the cards the person said yes to whose email or invite hasn't gone out yet
+//! - `GET   /api/life/today?space=` → `{on, prepares, now, tz, hello, live, ready, sending, coming, done_quietly, budget}`;
+//!   `sending` has the cards the person said yes to whose email or invite hasn't gone out yet;
+//!   `prepares` is always true: this kwant prepares cards by itself, so the page may say "ready by"
 //! - `GET   /api/life/moments/:id?space=` → the card, with `steps` ("See every step")
 //! - `POST  /api/life/moments/:id/accept` `{version, left_out: [step]}` → the card
 //! - `POST  /api/life/moments/:id/not-now` `{until: "tomorrow"|"next_week"|"never_kind"}` → the card
@@ -67,7 +68,7 @@ fn local_morning(tz: &str, now: DateTime<Utc>, days: i64, hour: u32) -> DateTime
 }
 
 /// Tells the space's open Todays that a Moment changed.
-pub(in crate::server) fn changed(state: &AppState, space: &SpaceId, id: &str, to: &str) {
+pub(crate) fn changed(state: &AppState, space: &SpaceId, id: &str, to: &str) {
     let _ = state.event_sender.send(RuntimeEvent::Life {
         space_id: space.as_str().to_string(),
         on: None,
@@ -166,6 +167,9 @@ async fn read_today(state: &AppState, space: &SpaceId, now: DateTime<Utc>) -> Re
     let receipts = state.db.life_receipts_since(space, local_morning(&tz, now, 0, 0), 500).await?;
     Ok(json!({
         "on": true,
+        // The prepare loop (life::prepare) is in this kwant. An older one doesn't send this, and
+        // the page then promises nothing
+        "prepares": true,
         "now": now,
         "tz": tz,
         "hello": {
@@ -252,7 +256,7 @@ async fn accept(State(state): State<AppState>, headers: HeaderMap, Scope(space):
     // On its own task: closing the phone half way doesn't stop what the yes started
     let (st, sp, mid) = (state.clone(), space.clone(), id.clone());
     let run = tokio::spawn(async move {
-        if let Err(e) = runner::after_yes(&st.db, &deps(), &sp, &mid, crate::clock::now()).await {
+        if let Err(e) = runner::after_yes(&st.db, &deps(&st), &sp, &mid, crate::clock::now()).await {
             tracing::warn!("kwant Life: the steps after a yes stopped: {e}");
         }
         match st.db.life_moment(&sp, &mid).await {

@@ -1,5 +1,6 @@
 //! kwant Life nudges (spec autonomy/kwant-life/spec.md §5.4, §6, §11 row S10): the life loop's
-//! 60-second tick. It returns at once while no space has Life on.
+//! 60-second tick. It first removes old map and weather answers, whose keys hold addresses, also
+//! after Life was turned off; then it returns while no space has Life on.
 //!
 //! Per space with Life on, it
 //! - looks leave-by up again at T−1d, T−90 min and T−(lead+15 min); a move of 5 minutes or more
@@ -22,6 +23,7 @@ use crate::db::life_nudge::{ready_reason, DueReminder};
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use crate::life::deps::{DataAsk, Deps};
+use crate::life::fact_names::facts_of;
 use crate::life::playbook::{Kind, Verb};
 use crate::life::runner::{known_fact, playbook_for, route_start, ARRIVE_BUFFER_MIN};
 use crate::life::today;
@@ -118,6 +120,9 @@ struct Candidate {
 /// One tick over every space with Life on. `now` is the (moved, in tests) clock.
 pub async fn tick(db: &Database, deps: &Deps, out: &dyn Push, now: DateTime<Utc>) -> Result<TickReport, DbError> {
     let mut report = TickReport::default();
+    if let Err(e) = db.life_geo_cache_prune(now).await {
+        tracing::warn!(error = %e, "kwant Life: old map answers could not be removed");
+    }
     if !db.any_life_on() {
         return Ok(report);
     }
@@ -278,7 +283,7 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
     if !points_for(nudge_at).iter().any(|(k, t)| now >= *t && !checked.iter().any(|c| c == k) && first.is_none_or(|f| f < *t)) {
         return Ok(false);
     }
-    let facts = db.life_facts(space, &m.id).await?;
+    let facts = facts_of(db, space, m).await?;
     if !same_start(arrive_by, before, route_start(m, &facts, to)) {
         return Ok(false);
     }
@@ -335,7 +340,7 @@ async fn reminders(db: &Database, space: &SpaceId, moments: &[LifeMoment], tz: &
             continue;
         };
         if let Some((key, to, before)) = route_step(m).filter(|(key, _, _)| *key == r.at_key) {
-            let start = route_start(m, &db.life_facts(space, &m.id).await?, to);
+            let start = route_start(m, &facts_of(db, space, m).await?, to);
             let step = db.life_steps(space, &m.id).await?.into_iter().find(|s| s.step_key == key).and_then(|s| s.result);
             let arrive_by = step.and_then(|r| serde_json::from_str::<Value>(&r).ok()).and_then(|r| r.get("arrive_by").and_then(Value::as_str).and_then(instant));
             if arrive_by.is_some_and(|a| same_start(a, before, start)) {
@@ -551,15 +556,12 @@ impl Push for Notify {
 /// The life loop: one tick a minute until shutdown.
 pub fn spawn(state: crate::server::AppState, shutdown: CancellationToken) {
     tokio::spawn(async move {
-        let deps = crate::server::life_runner_routes::deps();
+        let deps = crate::server::life_runner_routes::deps(&state);
         let out = Notify(state.clone());
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => return,
                 _ = tokio::time::sleep(TICK) => {}
-            }
-            if !state.db.any_life_on() {
-                continue;
             }
             if let Err(e) = tick(&state.db, &deps, &out, crate::clock::now()).await {
                 tracing::warn!(error = %e, "kwant Life: the nudge tick could not run");

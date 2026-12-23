@@ -292,7 +292,7 @@ fn step_look(key: &str) -> (&'static str, &'static str) {
         "flights" => ("Flights", "plane"),
         "hotel" => ("Hotel", "bed"),
         "weather" => ("Weather", "umbrella"),
-        "umbrella" => ("Rain check", "umbrella"),
+        "umbrella" => ("Take an umbrella?", "umbrella"),
         "packing" => ("Packing list", "luggage"),
         "leave" => ("When to leave", "clock"),
         "passport" => ("Passport check", "id-card"),
@@ -348,7 +348,11 @@ fn quote(text: &str, value: &str, source: &LifeSource, tz: &str) -> Quote {
 }
 
 fn sourced(rows: &CardRows) -> Vec<Sourced<'_>> {
-    rows.facts
+    sourced_in(rows, &rows.facts)
+}
+
+fn sourced_in<'a>(rows: &'a CardRows, facts: &'a [LifeFact]) -> Vec<Sourced<'a>> {
+    facts
         .iter()
         .filter_map(|fact| rows.sources.get(&fact.signal_id).map(|source| Sourced { fact, source }))
         .filter(|s| !s.fact.quote.trim().is_empty() && !s.fact.value.trim().is_empty())
@@ -745,6 +749,9 @@ pub fn card(rows: &CardRows, tz: &str, full: bool) -> PrepCard {
     let p = playbook_for(m);
     let state = m.state().unwrap_or(State::Gone);
     let facts = sourced(rows);
+    // The lines read the playbook's names, also for a fact a source stored under its own
+    let named = super::fact_names::named(&m.kind, rows.facts.clone());
+    let by_name = sourced_in(rows, &named);
     // The playbook's order, and only its steps
     let steps: Vec<(&Step, &LifeStep)> =
         p.map(|p| p.steps.iter().filter_map(|s| rows.steps.iter().find(|r| r.step_key == s.key).map(|r| (s, r))).collect()).unwrap_or_default();
@@ -806,7 +813,7 @@ pub fn card(rows: &CardRows, tz: &str, full: bool) -> PrepCard {
         title: one_line(&m.title, PART_MAX),
         state: if needs.is_some() { "needs_you" } else { state.as_str() },
         why: why(rows, &facts, p, full),
-        lines: steps.iter().map(|(s, r)| line(s, r, &facts, rows, tz)).collect(),
+        lines: steps.iter().map(|(s, r)| line(s, r, &by_name, rows, tz)).collect(),
         uncertain,
         changed: m.changed.then(|| "A detail changed after your yes. Check it again.".to_string()),
         changed_receipt_id: m.changed.then(|| rows.receipts.iter().rev().find(|r| r.undo == "undoable").map(|r| r.id.clone())).flatten(),
