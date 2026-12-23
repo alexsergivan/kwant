@@ -272,6 +272,43 @@ async fn vcf_import_keeps_only_name_and_birthday() {
     assert_eq!(people_rows(&env, "spc_default").await.len(), 2);
 }
 
+/// A .vcf of `with` people who have a birthday, then `without` who have none.
+fn vcf_of(with: usize, without: usize) -> String {
+    let card = |uid: String, bday: &str| format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:Person {uid}\r\n{bday}END:VCARD\r\n");
+    let mut out: String = (0..with).map(|i| card(format!("b{i}"), "BDAY:--0412\r\n")).collect();
+    out.extend((0..without).map(|i| card(format!("n{i}"), "")));
+    out
+}
+
+/// #2481 F7: most contacts have no birthday, so `skipped` alone can't say "your list is full".
+#[tokio::test]
+async fn vcf_import_says_how_many_the_full_list_left_out() {
+    let counts = |v: &Value| (v["imported"].clone(), v["skipped"].clone(), v["over_cap"].clone());
+
+    let env = setup().await;
+    let (s, v) = import_vcf(&env, IMPORT, &vcf_of(0, 3)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(counts(&v), (json!(0), json!(3), json!(0)), "no birthday is not a full list");
+
+    // An empty list: the file alone goes past 200
+    let (s, v) = import_vcf(&env, IMPORT, &vcf_of(205, 3)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(counts(&v), (json!(200), json!(8), json!(5)), "5 of the 8 are left out for the cap");
+
+    // Two people already on the list: the file goes past 200, and the list fills up before the file's 200 are in
+    let env = setup().await;
+    for name in ["Mom", "Dad"] {
+        add(&env, PEOPLE, json!({"name": name})).await;
+    }
+    let file = format!("{}{}", vcf_of(205, 3), vcf_of(1, 0));
+    for round in ["first", "again"] {
+        let (s, v) = import_vcf(&env, IMPORT, &file).await;
+        assert_eq!(s, StatusCode::OK, "{round}: {v}");
+        assert_eq!(counts(&v), (json!(198), json!(11), json!(7)), "{round}: 7 over the cap, 3 with no birthday, 1 duplicate");
+    }
+    assert_eq!(people_rows(&env, "spc_default").await.len(), 200);
+}
+
 #[tokio::test]
 async fn import_never_fills_email() {
     let env = setup().await;

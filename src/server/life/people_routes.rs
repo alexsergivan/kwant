@@ -8,9 +8,10 @@
 //! - `PATCH /api/life/people/:id`: only the named fields change, `null` clears one. 404 unknown.
 //! - `DELETE /api/life/people/:id` → 204. Their future birthday Moment goes `gone`.
 //! - `POST /api/life/people/import` with a `text/vcard` body (≤ 2 MB, else 413; another type
-//!   415) → `{imported, skipped, people}`. Only name + birthday are kept, never an email, phone,
-//!   address or note. 409 `gone` when "Forget your life" (or a source delete) landed during the
-//!   import: nothing from the file is kept.
+//!   415) → `{imported, skipped, over_cap, people}`. `skipped` is every card left out (no birthday,
+//!   a duplicate, a full list); `over_cap` only the people left out because the list is full. Only
+//!   name + birthday are kept, never an email, phone, address or note. 409 `gone` when "Forget
+//!   your life" (or a source delete) landed during the import: nothing from the file is kept.
 //!
 //! Every write syncs the people source at once. All take `?space=<id>` (Default otherwise), are
 //! the person's by path (`auth::person_only`) and refuse a bot's turn token again here.
@@ -219,12 +220,13 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Scope(space):
         return error(StatusCode::PAYLOAD_TOO_LARGE, "too_big", "A contacts file is at most 2 MB.");
     }
     let text = String::from_utf8_lossy(&body);
-    let (found, skipped) = people::people_of_vcf(&text);
+    // The file has its own cap of 200, so people past it never reach the database's count
+    let (found, skipped, over_in_file) = people::people_of_vcf(&text);
     let source = match people::ensure_source(&state, &space).await {
         Ok(s) => s,
         Err(e) => return internal(e),
     };
-    let (imported, over_cap) = match state.db.life_people_import(space.as_str(), &source.id, &found).await {
+    let (imported, over_in_list) = match state.db.life_people_import(space.as_str(), &source.id, &found).await {
         Ok(n) => n,
         // Forgotten (or the source deleted) since ensure_source: nothing was kept
         Err(e) if crate::db::life::source_gone(&e) => return gone(),
@@ -234,7 +236,9 @@ async fn import(State(state): State<AppState>, headers: HeaderMap, Scope(space):
         return r;
     }
     match state.db.life_people(space.as_str()).await {
-        Ok(p) => Json(json!({"imported": imported, "skipped": skipped + over_cap, "people": p})).into_response(),
+        Ok(p) => {
+            Json(json!({"imported": imported, "skipped": skipped + over_in_list, "over_cap": over_in_file + over_in_list, "people": p})).into_response()
+        }
         Err(e) => internal(e),
     }
 }
