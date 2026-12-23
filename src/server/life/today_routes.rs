@@ -1,8 +1,9 @@
 //! The Today API (spec §5.1 to §5.4, slice S9). Every path is the person's alone (a bot's token
 //! gets 403) and 404 `life_off` while the space has Life off; Today itself says `{"on":false}`.
 //!
-//! - `GET   /api/life/today?space=` → `{on, now, tz, hello, live, ready, sending, coming, done_quietly, budget}`;
-//!   `sending` has the cards the person said yes to whose email or invite hasn't gone out yet
+//! - `GET   /api/life/today?space=` → `{on, prepares, now, tz, hello, live, ready, sending, coming, done_quietly, budget}`;
+//!   `sending` has the cards the person said yes to whose email or invite hasn't gone out yet;
+//!   `prepares` is always true: this kwant prepares cards by itself, so the page may say "ready by"
 //! - `GET   /api/life/moments/:id?space=` → the card, with `steps` ("See every step")
 //! - `POST  /api/life/moments/:id/accept` `{version, left_out: [step]}` → the card
 //! - `POST  /api/life/moments/:id/not-now` `{until: "tomorrow"|"next_week"|"never_kind"}` → the card
@@ -166,6 +167,9 @@ async fn read_today(state: &AppState, space: &SpaceId, now: DateTime<Utc>) -> Re
     let receipts = state.db.life_receipts_since(space, local_morning(&tz, now, 0, 0), 500).await?;
     Ok(json!({
         "on": true,
+        // The prepare loop (life::prepare) is in this kwant. An older one doesn't send this, and
+        // the page then promises nothing
+        "prepares": true,
         "now": now,
         "tz": tz,
         "hello": {
