@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "kwant"
-version = "0.12.34"
+version = "0.12.35"
 dependencies = [
  "dirs 5.0.1",
  "kwnt",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "kwnt"
-version = "0.12.34"
+version = "0.12.35"
 dependencies = [
  "aes 0.9.4",
  "argon2",

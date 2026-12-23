@@ -27,7 +27,8 @@ use tower::ServiceExt;
 
 /// Replies "answer <tag>" for a prompt with "REPLYTAG:<tag>", followed by "@<name>" for one with
 /// "MENTION:<name>", and by "`@<name>` please revise your part." (inline code, as models write it)
-/// for a lead's results follow-up with "FOLLOWUP:<name>"; several names go as "<a>+<b>". A
+/// for a lead's results follow-up with "FOLLOWUP:<name>"; several names go as "<a>+<b>", and a
+/// "MENTION:" name may be a package ("types/node"). A
 /// follow-up with "CREDIT:<name>" adds "As @<name> found, it's done." (a mention that asks nothing);
 /// a "LONGTASK:<file>" prompt waits (up to 60 s) for that file first, and a "FAILTASK" prompt fails.
 /// "HOLDTURN:<file>" waits the same way, but only in the request itself (not the chat history
@@ -56,7 +57,7 @@ if [ -n "$turn" ]; then
   case "$request" in *HOLDFAIL*) echo "boom" >&2; exit 1 ;; esac
 fi
 tag=$(printf '%s\n' "$last" | sed -n 's/.*REPLYTAG:\([A-Za-z0-9_]*\).*/\1/p' | tail -n 1)
-mention=$(printf '%s\n' "$last" | sed -n 's/.*MENTION:\([A-Za-z0-9_+]*\).*/\1/p' | head -n 1)
+mention=$(printf '%s\n' "$last" | sed -n 's|.*MENTION:\([A-Za-z0-9_+/]*\).*|\1|p' | head -n 1)
 followup=$(printf '%s\n' "$last" | sed -n 's/.*FOLLOWUP:\([A-Za-z0-9_+]*\).*/\1/p' | head -n 1)
 credit=$(printf '%s\n' "$last" | sed -n 's/.*CREDIT:\([A-Za-z0-9_]*\).*/\1/p' | head -n 1)
 case "$last" in *"finished the task you delegated"*|*"tasks you delegated have ended"*) ;; *) followup=""; credit="" ;; esac
@@ -1449,6 +1450,73 @@ async fn an_account_the_person_linked_is_not_said_as_an_unknown_teammate() {
     }
     let notes = refusals(&channel_messages(&env, &channel).await);
     assert_eq!(notes, vec!["Not sent to Marketer: no teammate has that name here".to_string(); 2]);
+}
+
+const NO_MARKETER: &str = "Not sent to Marketer: no teammate has that name here";
+
+/// bot-package-name-is-not-a-handoff: "@types/node" in a bot's plain text got "Not sent to types: no
+/// teammate has that name here". It gets no line; a wrong name in a later reply still does.
+#[tokio::test]
+async fn a_bots_package_name_in_a_room_gets_no_line() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let room = json!({"name": "package-room", "lead_kwant_id": env.lead, "member_kwants": [env.lead, env.specialist]});
+    let (s, room) = call(&env.app, "POST", "/api/channels", Some(room)).await;
+    assert!(s.is_success(), "{s} {room}");
+    let room = room["id"].as_str().unwrap().to_string();
+    let replied = |text: &'static str| {
+        let (env, room, who) = (&env, &room, &who);
+        move || async move { channel_messages(env, room).await.iter().any(|m| &m.sender_id == who && m.text.contains(text)) }
+    };
+    say_in(&env, &room, &format!("@{who} How do I add the types? REPLYTAG:pkg MENTION:types/node")).await;
+    wait_for("the reply with the package", replied("answer pkg @types/node")).await;
+
+    // No fixed sleep: this reply names a Marketer, whose line comes after any line of the first reply
+    say_in(&env, &room, &format!("@{who} Who else? REPLYTAG:later LINES:Marketer:1")).await;
+    wait_for("the second reply", replied("answer later")).await;
+    wait_for("the unknown-name notice", || async {
+        refusals(&channel_messages(&env, &room).await).iter().any(|n| n.contains("Marketer"))
+    })
+    .await;
+    assert_eq!(refusals(&channel_messages(&env, &room).await), [NO_MARKETER]);
+}
+
+/// The same for a team channel's lead, whose @mentions are delegations: the teammate named next to
+/// the package gets the work, and no line says the package wasn't sent.
+#[tokio::test]
+async fn a_leads_package_name_gets_no_line_and_the_teammate_gets_the_work() {
+    let env = setup().await;
+    let lead = name(&env, &env.lead).await;
+    let growth = add_bot(&env, "Growth").await;
+    let channel = team_channel_with(&env, "package-squad", &[&env.lead, &env.specialist, &growth]).await;
+    say_in(&env, &channel, &format!("@{lead} Add the types REPLYTAG:pkglead MENTION:types/node+Growth")).await;
+
+    let to_growth = || async { handoffs_from(&env, &channel).await.into_iter().find(|d| d.specialist_kwant_id == growth) };
+    wait_for("the hand-off to Growth", || async { to_growth().await.is_some() }).await;
+    let d = to_growth().await.unwrap();
+    assert!(d.task.contains("@types/node @Growth"), "Growth gets the lead's words: {}", d.task);
+    wait_for("Growth's result", || async { delegation_status(&env, &d.id).await == "completed" }).await;
+    // The lead's final answer comes after any line of the reply that handed the work on
+    wait_for("the lead's final answer", || async {
+        channel_messages(&env, &channel).await.iter().filter(|m| m.sender_role == "kwant" && m.sender_id == lead).count() >= 2
+    })
+    .await;
+    let notes = refusals(&channel_messages(&env, &channel).await);
+    assert!(notes.iter().all(|n| !n.contains("no teammate has that name here")), "{notes:?}");
+}
+
+/// Guard: the person asks for "@types", which nobody has, and the bot's reply has "@types/node". The
+/// person's name still gets its line, once, whichever of the two messages it is said for.
+#[tokio::test]
+async fn a_wrong_name_of_the_persons_is_still_said_when_the_reply_has_its_package() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let channel = team_channel_with(&env, "package-asked", &[&env.lead, &env.specialist]).await;
+    say_in(&env, &channel, &format!("@{who} can @types look? REPLYTAG:asked MENTION:types/node")).await;
+    wait_for("the unknown-name notice", || async { !refusals(&channel_messages(&env, &channel).await).is_empty() }).await;
+    let msgs = channel_messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.sender_id == who && m.text.contains("answer asked @types/node")), "{who} answered");
+    assert_eq!(refusals(&msgs), ["Not sent to types: no teammate has that name here"]);
 }
 
 /// Ada's release-0.9.1 brief (2026-11-11): a lead stopped at "Continue?" after 4 hand-offs to one

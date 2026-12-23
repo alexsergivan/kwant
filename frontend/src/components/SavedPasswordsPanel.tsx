@@ -18,6 +18,7 @@ import {
 } from '../savedPasswords';
 import { AutofillGapNote, ExposedBanner, PasswordStoreBar, PasswordStoreState, UnlockDialog } from './PasswordStorePanel';
 import { PasswordImportCard, PasswordImportCardProps, PixelGlyph } from './PasswordImportCard';
+import { copyText } from '../copyText';
 
 export interface SavedPasswordsState {
   logins: SavedLogin[];
@@ -278,8 +279,10 @@ export const SavedLoginRow: React.FC<RowProps> = ({
     }
   };
 
-  const copy = (text: string, which: 'user' | 'pass') => {
-    navigator.clipboard?.writeText(text).catch(() => undefined);
+  const copy = async (text: string, which: 'user' | 'pass') => {
+    const ok = await copyText(text);
+    setError(ok ? null : `Couldn’t copy the ${which === 'user' ? 'username' : 'password'}.`);
+    if (!ok) return;
     setCopied(which);
     setTimeout(() => setCopied((c) => (c === which ? null : c)), 2000);
   };

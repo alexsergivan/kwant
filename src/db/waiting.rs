@@ -244,6 +244,22 @@ impl Database {
         Ok(closed)
     }
 
+    /// Whether a question card of the bot of `w` still waits on the person in the chat of `w`: the
+    /// question is open and so is its own entry here. The entry of a card ends when the person
+    /// writes in the chat, though the card can stay open (they wrote to another bot, say).
+    pub async fn card_waits_beside(&self, w: &WaitingItem) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM waiting_on_person WHERE status != 'closed' \
+             AND question_id IN (SELECT id FROM questions WHERE status = 'open') AND {SAME_CHAT})"
+        ))
+        .bind(&w.kwant_id)
+        .bind(w.channel_id.as_deref().unwrap_or(""))
+        .bind(w.direct_kwant_id.as_deref().unwrap_or(""))
+        .bind(w.thread_id.as_deref().unwrap_or(""))
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Closes one item; `None` when it was already closed (or isn't there).
     pub async fn close_waiting_item(&self, id: &str) -> Result<Option<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
