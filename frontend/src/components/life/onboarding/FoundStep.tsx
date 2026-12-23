@@ -47,7 +47,7 @@ export interface FoundStepProps {
   setPrimaryLabel: (label: string) => void;
   /** "See all in About you": leaves the flow for Settings › Life › About you. */
   onSeeAll?: () => void;
-  /** A try chip: leaves the flow with the words in Today's box. */
+  /** A try chip: leaves the flow with the words in Today's box. Missing when there is no box to take them. */
   onTry?: (text: string) => void;
 }
 
@@ -179,7 +179,7 @@ export function FoundStep({ spaceId, phone, headingRef, tiles, setPrimaryLabel, 
             </div>
           </div>
         ))}
-        {empty ? (
+        {empty && !onTry ? null : empty ? (
           <div className="grid gap-2">
             <p className="text-ui font-semibold text-ink">{TELL_ONE}</p>
             <div className="flex flex-wrap gap-2">

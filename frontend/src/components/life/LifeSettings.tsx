@@ -1,6 +1,6 @@
 // kwant Life F3: Settings › This space › Life (spec §9, §11 F3; design 09-settings-life-*, kwant-cloud 06-calendar-*).
 // Head: the creature, "Life", the switch and the one honest line. On: Where kwant looks (calendar link, contacts,
-// forward address on self-hosted only, the Tell box), What kwant prepares (seven kinds; My birthday holds its date),
+// forward address on self-hosted only, the Tell box), What kwant prepares (six kinds; My birthday holds its date),
 // Quiet (nudges a day, Leave now, quiet hours), What kwant may do alone (maps lookups, two locked Never rows) and
 // Your data (Export everything, Forget my Life data). Off: one sentence, data kept, and Your data.
 
@@ -42,7 +42,7 @@ import { takeAboutYouAsk } from '../../life/aboutYou';
 import { AboutYou, ComposioLeft } from './about/AboutYou';
 import {
   CALENDAR_WHY,
-  LIFE_KINDS,
+  LIFE_KINDS_SHOWN,
   LIFE_KIND_LABELS,
   LifeApiError,
   LifeKind,
@@ -50,6 +50,7 @@ import {
   LifeSettingsPatch,
   LifeSource,
   MONTH_NAMES,
+  NO_DAY,
   ONLY_YOU,
   VAULT_LOCKED,
   birthdayText,
@@ -281,7 +282,7 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
     ),
     prepares: (
       <Group title="What kwant prepares" name="prepares" className={`${RIGHT} lg:!mt-0`}>
-        {LIFE_KINDS.map((k) =>
+        {LIFE_KINDS_SHOWN.map((k) =>
           k === 'birthday_mine' ? (
             <BirthdayRow
               key={k}
@@ -626,9 +627,10 @@ function TellRow({ spaceId, readOnly }: { spaceId: string; readOnly: boolean }) 
     setBusy(true);
     setNote(null);
     try {
-      await lifeSettingsSource.tell(spaceId, t.slice(0, 2000));
+      const { found } = await lifeSettingsSource.tell(spaceId, t.slice(0, 2000));
+      if (!found) return setNote({ ok: false, text: NO_DAY });
       setText('');
-      setNote({ ok: true, text: 'Got it. I’ll prepare it and show you in Today.' });
+      setNote({ ok: true, text: 'Got it. You’ll see it in Today.' });
     } catch (err) {
       setNote({ ok: false, text: err instanceof Error ? err.message : 'That didn’t reach kwant. Your words stay in the box.' });
     } finally {

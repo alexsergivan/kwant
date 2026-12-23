@@ -1,5 +1,5 @@
 // kwant Life F1: is Life on in this space, the Today read, and the `life` events on the space stream (spec §5.3).
-// Until Vega's S2 switch API exists, the switch reads as off with no network call, so nobody sees Today yet.
+// A switch that can't be read counts as off.
 // Tests and the screenshot harness replace `lifeSwitchSource.get` and `todaySource.get` to show the fixture.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
@@ -14,7 +14,7 @@ const switches = new Map<string, boolean>();
 const switchListeners = new Set<Listener>();
 const eventListeners = new Set<(e: LifeEvent) => void>();
 
-/** Where the switch comes from: S2's GET /api/spaces/:id/life once `lifeApi.ready` (F3); until then Life is off, no call. */
+/** Where the switch comes from: S2's GET /api/spaces/:id/life. With `lifeApi.ready` off Life is off and nothing is asked. */
 export const lifeSwitchSource = {
   get: async (space: string): Promise<{ on: boolean }> => (lifeApi.ready ? { on: (await lifeSettingsSource.get(space)).on } : { on: false }),
 };

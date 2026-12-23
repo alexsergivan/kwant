@@ -40,9 +40,10 @@ export function StartCard({ phone, onStart }: { phone: boolean; onStart: () => v
 export function ResumeChip({ ob, onContinue, onHide }: { ob: Onboarding; onContinue: () => void; onHide: () => void }) {
   const left = stepsLeft(ob.step);
   return (
-    <div role="status" data-ob-resume className="mb-5 flex items-center gap-2 rounded-[var(--kw-r-lg)] bg-raised py-1 pl-3.5 pr-1 text-ui text-ink2 ring-1 ring-inset ring-hairline-strong">
+    <div role="status" data-ob-resume className="mb-5 flex flex-wrap items-center gap-x-2 rounded-[var(--kw-r-lg)] bg-raised py-1 pl-3.5 pr-1 text-ui text-ink2 ring-1 ring-inset ring-hairline-strong">
       <Sparkles size={16} aria-hidden="true" className="shrink-0 text-accent-ink" />
-      <span className="min-w-0 flex-1">
+      {/* Room for the words: with large text the buttons go under them. */}
+      <span className="min-w-[min(100%-1.75rem,9rem)] flex-1">
         <b className="font-semibold text-ink">Finish setting up</b>, {left} {left === 1 ? 'step' : 'steps'} left
       </span>
       <button type="button" onClick={onContinue} className="kw-button kw-button-quiet kw-button-edge kw-button-sm min-h-[44px] rounded-full sm:min-h-[36px]">

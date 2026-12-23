@@ -1,6 +1,5 @@
 // kwant Life F1 (autonomy/kwant-life/spec.md §5.1, §11 F1; design 01-today, 02-empty, 03-caught-up): the Today screen
-// renders the fixture in the mockups' order and words, and there is no Today row, tile or page while Life is off
-// (which is always, until the S2 switch API exists). Copy: no live-traffic claims, nothing sends, pays or books by itself.
+// renders the fixture in the mockups' order and words, and there is no Today row, tile or page while Life is off. Copy: no live-traffic claims, nothing sends, pays or books by itself.
 process.env.TZ = 'UTC';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -16,7 +15,8 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonEl
 if (!g.window.matchMedia) g.window.matchMedia = g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 g.IS_REACT_ACT_ENVIRONMENT = false;
 const fetched = [];
-g.fetch = async (url) => (fetched.push(String(url)), { ok: false, status: 404, json: async () => ({}) });
+// The notes route takes only POST: asked with GET it says 405, which is how the page knows it is there.
+g.fetch = async (url) => (fetched.push(String(url)), { ok: false, status: String(url).startsWith('/api/life/tell') ? 405 : 404, json: async () => ({}), clone() { return this; } });
 
 const m = await loadBundled(`
   import React from 'react';
@@ -39,6 +39,10 @@ const settle = async (n = 12) => {
 };
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
+// A page left mounted by a failed test polls forever, and the run never ends.
+const mounted = [];
+test.afterEach(() => mounted.splice(0).forEach((r) => r.unmount()));
+
 async function mountToday(data, props = {}) {
   document.body.innerHTML = '';
   life.lifeStore._reset();
@@ -46,6 +50,7 @@ async function mountToday(data, props = {}) {
   const el = document.createElement('div');
   document.body.appendChild(el);
   const root = createRoot(el);
+  mounted.push(root);
   root.render(h(m.TodayPage, { spaceId: 'spc_1', phone: true, ...props }));
   await settle();
   return { el, root, q: (x) => el.querySelector(x), qa: (x) => [...el.querySelectorAll(x)], text: () => el.textContent.replace(/\s+/g, ' ') };
@@ -104,7 +109,7 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.match(s, /Data from MET Norway/);
   const go = [...strip.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Go');
   assert.ok(go && go.href.startsWith('https://www.google.com/maps/dir/'), 'Go hands off to Maps');
-  assert.ok([...strip.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Running late'));
+  assert.equal(strip.querySelectorAll('button').length, 0, 'Go is the only thing to press');
 
   // Section order and Ready's order.
   const heads = v.qa('h2').map((x) => x.textContent.trim());
@@ -113,7 +118,7 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.match(all, /You just say yes/);
   assert.deepEqual(v.qa('[data-month]').map((x) => x.getAttribute('data-month')), ['2026-12', '2027-01', '2027-05']);
   assert.equal(v.qa('[data-coming]').length, 6);
-  assert.match(v.q('[data-coming="m-checkup"]').textContent, /Dec 18/, 'a later row shows when it will be ready');
+  assert.match(v.q('[data-coming="m-checkup"]').textContent, /I’ll have it ready by Dec 18/, 'a later row says when it will be ready');
   assert.match(v.q('[data-coming="m-xmas"]').textContent, /preparing/);
   assert.match(v.q('[data-coming="m-lisbon"]').textContent, /\+1/, 'two people: the first letter and +1');
 
@@ -124,7 +129,7 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.equal(v.qa('[aria-live]').length, 1, 'one live region');
 
   // Design check: nothing earned here, so no holo "done" ring on the buddy; the date line can wrap at the bar (QA D1).
-  assert.equal(v.q('section[aria-label="Greeting"] [data-state="done"]'), null, 'no holo ring on the buddy');
+  assert.ok(!v.q('section[aria-label="Greeting"] [data-state="done"]'), 'no holo ring on the buddy');
   const dl = v.q('[data-date-line]');
   assert.match(dl.className, /flex-wrap/);
   assert.equal(dl.querySelectorAll(':scope > .whitespace-nowrap').length, 2, 'date and ready line are separate break units');
@@ -149,8 +154,8 @@ test('desktop: Done quietly is open in the right column; the Physio strip offers
   assert.ok(links.includes('Google Maps') && links.includes('Apple Maps'));
   for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.match(a.className, /min-h-\[44px\]/, 'Find parking links are 44 px targets (QA D3)');
   for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.doesNotMatch(a.className, /(^| )underline( |$)/, 'the Find parking pills read as buttons, not underlined links');
-  assert.match(strip.querySelector('p').className, /overflow-wrap:anywhere/, 'a long title wraps (QA D2)');
-  assert.equal(v.q('header [aria-label="Menu"]'), null, 'no phone menu on desktop');
+  assert.match(strip.querySelector('p').className, /overflow-wrap:break-word/, 'a long title wraps (QA D2)');
+  assert.ok(!v.q('header [aria-label="Menu"]'), 'no phone menu on desktop');
   v.root.unmount();
 });
 
@@ -158,8 +163,8 @@ test('empty (mockup 02) and caught up (mockup 03)', async () => {
   let v = await mountToday(fx.LIFE_TODAY_EMPTY);
   assert.match(v.text(), /Hi Oleks\. What’s coming up\?/);
   assert.match(v.text(), /Everything stays in your kwant\. Nothing is sent or bought without you\./);
-  assert.equal(v.q('[data-life-empty] ul').children.length, 6, 'six kinds');
-  assert.equal(v.qa('[data-life-empty] [data-kind] svg').length, 6, 'each kind has its icon tile');
+  assert.equal(v.q('[data-life-empty] ul').children.length, 5, 'five kinds: Where I parked waits for its button');
+  assert.equal(v.qa('[data-life-empty] [data-kind] svg').length, 5, 'each kind has its icon tile');
   assert.match(v.text(), /drop\u2011off/, 'non-breaking hyphen');
   const ex = [...v.el.querySelectorAll('button')].find((b) => b.textContent === 'Dentist Thursday 15:30');
   ex.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -172,10 +177,10 @@ test('empty (mockup 02) and caught up (mockup 03)', async () => {
   assert.match(v.q('section[aria-label="Greeting"] h2').textContent, /Good afternoon, Oleks/, 'the greeting stays when caught up');
   assert.ok(v.q('[data-mood-glyph="moon"]'));
   assert.doesNotMatch(v.q('section[aria-label="Greeting"] .kw-avatar').className, /kw-avatar-resting/, 'the buddy is not dimmed');
-  assert.match(v.q('[data-caught-up]').textContent, /All caught up.*Next up: Anna’s gift ideas, ready Dec 16\./);
+  assert.match(v.q('[data-caught-up]').textContent, /All caught up.*Next up: Anna’s gift ideas, ready by Dec 16\./);
   assert.match(v.text(), /Your helpers are resting\./);
   assert.equal(v.qa('[data-coming]').length, 4, 'Coming up stays');
-  assert.equal(v.q('[data-live-strip]'), null);
+  assert.ok(!v.q('[data-live-strip]'));
   v.root.unmount();
 });
 
@@ -190,10 +195,11 @@ test('error: one Try again in place of Ready, and Coming up hidden', async () =>
   const el = document.createElement('div');
   document.body.appendChild(el);
   const root = createRoot(el);
+  mounted.push(root);
   root.render(h(m.TodayPage, { spaceId: 'spc_1', phone: true }));
   await settle();
   assert.match(el.textContent, /Today didn’t load\./);
-  assert.equal(el.querySelector('[data-coming]'), null);
+  assert.ok(!el.querySelector('[data-coming]'));
   [...el.querySelectorAll('button')].find((b) => b.textContent === 'Try again').dispatchEvent(new MouseEvent('click', { bubbles: true }));
   await settle();
   assert.equal(el.querySelectorAll('[data-prep-card]').length, 3);
@@ -224,16 +230,16 @@ const sideProps = (over = {}) => ({
 });
 const pinProps = (over = {}) => ({ spaceId: 'spc_1', ideaJarCount: 0, onOpenIdeaJar: noop, devOn: false, onOpenDevDesk: noop, devTeams: [], onOpenPocketApps: noop, onOpenRoutines: noop, ...over });
 
-test('Life off: the switch reads off with no network call, and there is no Today row, tile or page', async () => {
+test('Life off: a switch that can’t be read counts as off, and there is no Today row, tile or page', async () => {
   life.lifeStore._reset();
   fetched.length = 0;
   await life.lifeStore.load('spc_1');
-  assert.equal(life.lifeStore.isOn('spc_1'), false, 'until S2 exists Life is off');
-  assert.deepEqual(fetched, [], 'nothing asked the server');
+  assert.equal(life.lifeStore.isOn('spc_1'), false, 'no answer: Life is off');
+  assert.deepEqual(fetched, ['/api/spaces/spc_1/life'], 'the server was asked, once');
 
   assert.doesNotMatch(m.sidebar(sideProps()), /data-today-row/);
   assert.doesNotMatch(m.pinned(pinProps()), /data-pinned-tile="today"|>Today</);
-  // Life on (S2 later, or an event that flips it): the row and the tile appear.
+  // Life on (from the server, or an event that flips it): the row and the tile appear.
   assert.match(m.sidebar(sideProps({ onOpenToday: noop })), /data-today-row/);
   assert.match(m.pinned(pinProps({ onOpenToday: noop })), />Today</);
   life.lifeStore.event({ space_id: 'spc_1', on: true });

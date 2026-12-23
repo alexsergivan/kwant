@@ -61,7 +61,7 @@ export interface ComingItem {
   people: string[];
   /** F1 addition: the muted line under the title ("3 gift ideas, order by Dec 19"). */
   note?: string | null;
-  /** F1 addition: "YYYY-MM-DD" when a later row will be ready; shown as a muted date. */
+  /** F1 addition: "YYYY-MM-DD" when a later row will be ready; said only when the server `prepares`. */
   ready_on?: string | null;
 }
 
@@ -93,6 +93,8 @@ export interface LifeToday {
     /** F1 addition: true for a new person (no sources, nothing told): the empty state. */
     first_time?: boolean;
   };
+  /** This server gets cards ready by itself. Without it Today shows only an event's day and promises nothing. */
+  prepares?: boolean;
   live: LiveItem[];
   /** The cards that wait for the person. */
   ready: PrepCard[];

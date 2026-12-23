@@ -4,7 +4,7 @@
 // and arrives as `renderFound`.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronLeft, X } from 'lucide-react';
-import { STEP_LABELS, SHOWN_STEPS, TIME_LINE, nextStep, onboardingSource, prevStep, stepNumber, type Onboarding, type ShownStep, type Step } from '../../../life/onboarding';
+import { STEP_LABELS, SHOWN_STEPS, nextStep, onboardingSource, prevStep, stepNumber, type Onboarding, type ShownStep, type Step } from '../../../life/onboarding';
 import { BadMsg, Talk } from './ui';
 import { HelloStep, NudgesStep, PeopleStep, Stays, YouStep } from './Steps';
 import { AppsStep } from './AppsStep';
@@ -140,7 +140,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
       case 'people':
         return <PeopleStep {...props} />;
       case 'apps':
-        return <AppsStep {...props} ob={ob} setOb={setOb} />;
+        return <AppsStep {...props} ob={ob} setOb={setOb} only={!!only} />;
       case 'nudge':
         return <NudgesStep {...props} />;
       case 'found':
@@ -157,7 +157,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
   if (only) {
     const leave = () => onClose(ob);
     return (
-      <div data-life-onboarding={step} data-ob-only className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+      <div data-life-onboarding={step} data-ob-only className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink">
         <header className={`flex shrink-0 items-center border-b border-hairline ${phone ? 'h-14 px-1' : 'h-16 px-6'}`}>
           <button type="button" onClick={leave} className="kw-button kw-button-quiet min-h-[44px]" data-ob-back>
             <ChevronLeft size={20} aria-hidden="true" />
@@ -191,19 +191,19 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
 
   if (phone) {
     return (
-      <div data-life-onboarding={step} className="flex h-full min-h-0 flex-col bg-canvas text-ink">
-        <header className="flex h-14 shrink-0 items-center gap-1 px-1">
+      <div data-life-onboarding={step} className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink">
+        <header className="flex min-h-[56px] shrink-0 items-center gap-1 px-1">
           {step === 'hello' ? (
-            <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
+            <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-[44px] w-[44px] shrink-0 place-items-center rounded-[var(--kw-r-md)] text-ink2">
               <X size={20} aria-hidden="true" />
             </button>
           ) : (
-            <button type="button" aria-label={`Back to ${STEP_LABELS[prevStep(step) as ShownStep] ?? 'the last step'}`} onClick={() => back()} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
+            <button type="button" aria-label={`Back to ${STEP_LABELS[prevStep(step) as ShownStep] ?? 'the last step'}`} onClick={() => back()} disabled={busy} className="kw-focus grid h-[44px] w-[44px] shrink-0 place-items-center rounded-[var(--kw-r-md)] text-ink2">
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
           )}
           <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
-            <span aria-hidden="true" className="flex flex-1 gap-1">
+            <span aria-hidden="true" className="flex min-w-0 flex-1 gap-1">
               {SHOWN_STEPS.map((s, i) => (
                 <span key={s} className={`h-1 flex-1 rounded-full ${i + 1 < n ? 'bg-accent-ink' : i + 1 === n ? 'bg-accent' : 'bg-[var(--kw-hairline-strong)]'}`} />
               ))}
@@ -216,13 +216,13 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
             </button>
           ) : null}
           {step !== 'hello' ? (
-            <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
+            <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-[44px] w-[44px] shrink-0 place-items-center rounded-[var(--kw-r-md)] text-ink2">
               <X size={20} aria-hidden="true" />
             </button>
           ) : null}
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-2">
-          <div className="grid gap-5">{body}</div>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-5">{body}</div>
         </main>
         <footer className="grid shrink-0 gap-2 border-t border-hairline bg-canvas px-4 pb-4 pt-3">
           {problem}
@@ -242,7 +242,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
   }
 
   return (
-    <div data-life-onboarding={step} className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+    <div data-life-onboarding={step} className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink">
       <header className="flex h-16 shrink-0 items-center border-b border-hairline px-8">
         <p className="flex-1 text-title font-semibold">Get to know you</p>
         <button type="button" onClick={later} disabled={busy} className="kw-button kw-button-quiet">
@@ -286,7 +286,6 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
               );
             })}
           </ol>
-          <p className="mt-4 px-2 text-meta text-muted">{TIME_LINE}</p>
           <Stays className="mt-auto px-2" />
         </nav>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

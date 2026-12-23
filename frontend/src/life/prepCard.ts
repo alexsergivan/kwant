@@ -283,7 +283,9 @@ async function call(method: string, url: string, body?: unknown, opts: CallOptio
   const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
   if (res.status === 409) {
     const v = typeof d.current_version === 'number' ? d.current_version : null;
-    throw new LifeError(409, 'This card changed while you looked. Here is the new one.', v);
+    // "state": the card is past the point where this can be done, and the server says why in its own words.
+    const why = d.code === 'state' && typeof d.error === 'string' ? d.error.trim() : '';
+    throw new LifeError(409, why || 'This card changed while you looked. Here is the new one.', v);
   }
   throw new LifeError(res.status, typeof d.error === 'string' && d.error ? d.error : 'That didn’t work. Nothing changed.');
 }
