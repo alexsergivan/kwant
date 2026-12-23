@@ -62,6 +62,13 @@ pub const CLOUD_TOKEN_ENV: &str = "KWNT_CLOUD_TOKEN";
 /// The environment variable that carries [`Config::ai_key`].
 pub const AI_KEY_ENV: &str = "KWNT_AI_KEY";
 
+/// The environment variable that carries [`Config::life_composio_key`]: kwant Cloud's own Composio
+/// project key for kwant Life (the Cloud flag; unset means Life's quick connect is off on Cloud).
+pub const LIFE_COMPOSIO_KEY_ENV: &str = "KWNT_LIFE_COMPOSIO_KEY";
+
+/// The environment variable that carries [`Config::life_composio_reads_per_month`].
+pub const LIFE_COMPOSIO_READS_ENV: &str = "KWNT_LIFE_COMPOSIO_READS_PER_MONTH";
+
 /// What a hosted kwant shows kwant Cloud to prove which one it is. Never prints its value, and is
 /// never written to `config.toml` or sent in an answer.
 #[derive(Clone, PartialEq, Eq)]
@@ -150,6 +157,16 @@ pub struct Config {
     /// The gateway key of this kwant, moved into the vault at start. Env only: `KWNT_AI_KEY`.
     #[serde(skip)]
     pub ai_key: Option<CloudToken>,
+
+    /// Hosted only: kwant Life's own Composio project key. Env only: `KWNT_LIFE_COMPOSIO_KEY`,
+    /// read at start and taken out of the environment; never written to the DB, settings or logs.
+    #[serde(skip)]
+    pub life_composio_key: Option<CloudToken>,
+
+    /// Hosted only: Life's Composio reads per space per month. Env only:
+    /// `KWNT_LIFE_COMPOSIO_READS_PER_MONTH` (unset: `life::composio::READS_PER_MONTH_CLOUD`).
+    #[serde(skip)]
+    pub life_composio_reads_per_month: Option<i64>,
 }
 
 /// Server limits for isolated Claude replies. Env overrides: `KWNT_AGENT_REQUEST_LIMIT`,
@@ -202,6 +219,8 @@ impl Default for Config {
             cloud_handoff_pubkey: None,
             cloud_token: None,
             ai_key: None,
+            life_composio_key: None,
+            life_composio_reads_per_month: None,
         }
     }
 }
@@ -327,6 +346,7 @@ impl Config {
         self.apply_cloud_vars(|k| std::env::var(k).ok());
         std::env::remove_var(CLOUD_TOKEN_ENV);
         std::env::remove_var(AI_KEY_ENV);
+        std::env::remove_var(LIFE_COMPOSIO_KEY_ENV);
     }
 
     fn apply_cloud_vars(&mut self, var: impl Fn(&str) -> Option<String>) {
@@ -349,6 +369,12 @@ impl Config {
         }
         if let Some(key) = text(AI_KEY_ENV) {
             self.ai_key = Some(CloudToken(key));
+        }
+        if let Some(key) = text(LIFE_COMPOSIO_KEY_ENV) {
+            self.life_composio_key = Some(CloudToken(key));
+        }
+        if let Some(n) = text(LIFE_COMPOSIO_READS_ENV).and_then(|v| v.parse::<i64>().ok()).filter(|n| *n >= 0) {
+            self.life_composio_reads_per_month = Some(n);
         }
     }
 }
