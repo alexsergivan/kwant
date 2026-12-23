@@ -68,6 +68,8 @@ pub mod asks;
 pub mod away;
 pub mod glance;
 pub mod computer;
+/// screen-control S3a: screen control's settings (person-only)
+pub mod screen;
 pub mod mcp_directory;
 pub mod mcp_suggest;
 pub mod idea_drop;
@@ -243,6 +245,8 @@ pub struct AppState {
     pub moves: Arc<space_move_relay::Moves>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// screen-control S3a: the screen helper's download and what macOS granted kwant
+    pub screen: Arc<crate::screen::Screen>,
 }
 
 impl AppState {
@@ -327,6 +331,7 @@ impl AppState {
             pocket,
             moves: Arc::default(),
             ready: Arc::default(),
+            screen: Arc::new(crate::screen::Screen::system(&config_data_dir)),
         }
     }
 
@@ -485,6 +490,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/dev/notes/:note_id/restore", post(dev::line_notes::restore))
         .route("/api/kwants/:id/approvals", get(approval_modes::get_kwant).put(approval_modes::put_kwant))
         .route("/api/kwants/:id/always-allowed", get(always_allowed::list).delete(always_allowed::revoke))
+        // screen-control S3a (person-only)
+        .route("/api/kwants/:id/screen", get(screen::get_bot).put(screen::put_bot))
+        .route("/api/screen", get(screen::get_screen).post(screen::post_screen))
+        .route("/api/screen/check", post(screen::check))
+        .route("/api/screen/open-settings", post(screen::open_settings))
         .route("/api/settings", get(routes::get_settings).post(routes::save_settings))
         .route("/api/settings/computer", get(computer::get_computer).put(computer::put_computer))
         .route("/api/isolated-folders", get(isolated_folders_routes::list))
