@@ -944,6 +944,12 @@ async fn a_parked_task_whose_specialist_is_gone_ends_when_its_hand_off_completes
     assert_eq!(c.status, "failed", "the chain behind B ends too: {:?}", c.error);
     assert!(c.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", c.error);
     assert!(prompts_with("Task: RLG2 second").is_empty() && prompts_with("Task: RLG2 third").is_empty(), "neither started");
+    // A task is saved as ended before its line is written in the chat, so wait for both lines
+    wait_for("the chat says B and C didn't start", || async {
+        let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+        ["didn't start “RLG2 second”", "didn't start “RLG2 third”"].iter().all(|line| chat.iter().any(|m| m.text.contains(line)))
+    })
+    .await;
     let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
     assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 second”: a bot it needed no longer exists.")), "the chat says why");
     assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 third”")));
@@ -1537,6 +1543,21 @@ async fn a_wrong_name_of_the_persons_is_still_said_when_the_reply_has_its_packag
     let msgs = channel_messages(&env, &channel).await;
     assert!(msgs.iter().any(|m| m.sender_id == who && m.text.contains("answer asked @types/node")), "{who} answered");
     assert_eq!(refusals(&msgs), ["Not sent to types: no teammate has that name here"]);
+}
+
+/// team-names-with-accents: the person types "@RENÉE", which nobody has, and the bot's reply says
+/// "@Renée". That is one name, so it gets one line.
+#[tokio::test]
+async fn a_wrong_name_the_reply_repeats_in_another_case_is_said_once() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let channel = team_channel_with(&env, "accent-asked", &[&env.lead, &env.specialist]).await;
+    say_in(&env, &channel, &format!("@{who} can @RENÉE look? REPLYTAG:twice MENTION:Renée")).await;
+    // The person's name is said before the reply's, so a second line for it would be here already
+    wait_for("the unknown-name notice", || async { !refusals(&channel_messages(&env, &channel).await).is_empty() }).await;
+    let msgs = channel_messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.sender_id == who && m.text.contains("answer twice @Renée")), "{who} answered");
+    assert_eq!(refusals(&msgs), ["Not sent to Renée: no teammate has that name here"]);
 }
 
 /// Ada's release-0.9.1 brief (2026-11-11): a lead stopped at "Continue?" after 4 hand-offs to one
@@ -2439,6 +2460,10 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
     wait_for("the hand-off to run", || async { delegation_status(&env, &id).await == "running" }).await;
     assert!(!env.state.turns.has_job(&channel), "nothing holds the chat while the teammate works in its own thread");
 
+    // `finish` waits between the posted result and the lead's resume until the Stop has landed, so
+    // the lead can't take over first, however long a busy runner pauses the watching thread
+    let (_, go_on) = delegation::pause_release(&id);
+
     // The person presses Stop on the chat (by its key, as the chat's Stop does) the moment the
     // hand-off reports: watched from a plain thread, so no await sits between the look and the Stop
     let turns = env.state.turns.clone();
@@ -2455,6 +2480,7 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
     });
     std::fs::write(&release, "").unwrap();
     let stopped = tokio::task::spawn_blocking(move || stopper.join().unwrap()).await.unwrap();
+    go_on.notify_one();
     assert_eq!(stopped, Some(1), "the Stop lands while only the reporting job holds the chat (None: it never reported)");
 
     // Once nothing holds the hand-off or its chat, `finish` is over (it awaits the lead's resume)
@@ -2482,6 +2508,10 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
     let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
     wait_for("the hand-off to run", || async { delegation_status(&env, &id).await == "running" }).await;
     assert!(!env.state.turns.has_job(&channel), "nothing holds the chat while the teammate works in its own thread");
+
+    // `finish` waits between the posted result and the lead's resume until the Stop has landed, so
+    // the lead can't take over first, however long a busy runner pauses the watching thread
+    let (_, go_on) = delegation::pause_release(&id);
 
     // `cancel`'s Stop (by the hand-off's id) lands the moment the result is posted while only the
     // reporting job holds the hand-off and its chat: watched from a plain thread, so no await sits
@@ -2515,6 +2545,7 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
     });
     std::fs::write(&release, "").unwrap();
     let stopped = tokio::task::spawn_blocking(move || stopper.join().unwrap()).await.unwrap();
+    go_on.notify_one();
     assert_eq!(stopped, Some(1), "the Stop lands while only the reporting job holds the hand-off (None: it never reported; 2: the lead had taken over)");
 
     // Once nothing holds the hand-off or its chat, `finish` is over (it awaits the lead's resume).

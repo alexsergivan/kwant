@@ -16,6 +16,7 @@ use kwnt::{
     config::Config,
     db::{
         models::{NewChannel, NewMessage},
+        questions::QuestionPlace,
         spaces::SpaceId,
         Database,
     },
@@ -299,6 +300,148 @@ async fn closers_and_clear_matches_dont_stick_to_the_asker() {
     assert_eq!(routed_to(&app, &state, &cid, "Munich").await, (bob.clone(), Some("asked".into())));
 }
 
+/// Saves a chat line as kwant does: a bot's reply under its name, a routine's text as a "user" line.
+async fn post(state: &AppState, channel: &str, role: &str, who: &str, text: &str) {
+    state
+        .db
+        .insert_message(&NewMessage {
+            channel_id: Some(channel.into()),
+            direct_kwant_id: None,
+            sender_role: role.into(),
+            sender_id: who.into(),
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        })
+        .await
+        .unwrap();
+}
+
+/// Moves everything saved in the channel so far a minute back. Messages are saved with whole
+/// seconds and questions with fractions, so within one second a card counts as newer than the
+/// message after it.
+async fn a_minute_passes(state: &AppState, channel: &str) {
+    for sql in [
+        "UPDATE messages SET created_at = datetime(created_at, '-60 seconds')",
+        "UPDATE questions SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', created_at, '-60 seconds')",
+    ] {
+        state.db.exec_raw_for_test(&format!("{sql} WHERE channel_id = '{channel}'")).await.unwrap();
+    }
+}
+
+/// An open question card of `kwant` in the channel; returns its id.
+async fn open_card(state: &AppState, channel: &str, kwant: &str) -> String {
+    let place = QuestionPlace { kwant_id: kwant.into(), channel_id: Some(channel.into()), ..Default::default() };
+    state.db.create_question(&place, "Which colour should the poster be?", &["Blue".into(), "Green".into()]).await.unwrap().id
+}
+
+async fn card_status(app: &Router, id: &str) -> String {
+    ok(app, "GET", &format!("/api/questions/{id}"), None).await["question"]["status"].as_str().unwrap().to_string()
+}
+
+/// Ann (the lead) and Bob in a channel Laya routes: (Ann's id, Bob's id, the channel's id).
+async fn ann_and_bob(app: &Router, channel: &str) -> (String, String, String) {
+    let (ann, bob) = (new_bot(app, "Ann").await, new_bot(app, "Bob").await);
+    let body = json!({"name": channel, "lead_kwant_id": ann, "member_kwants": [ann, bob], "routing_mode": "auto"});
+    let cid = ok(app, "POST", "/api/channels", Some(body)).await["id"].as_str().unwrap().to_string();
+    (ann, bob, cid)
+}
+
+/// answer-goes-to-the-asker: a routine's own text is saved as a "user" line, and it ended the wait
+/// for an open card's answer, so the answer went to another bot and the card stayed open.
+#[tokio::test]
+async fn an_answer_reaches_the_asker_after_its_routine_ran() {
+    let (app, state, _tmp) = setup().await;
+    let (_, bob, cid) = ann_and_bob(&app, "poster").await;
+    post(&state, &cid, "user", "user", "Make a poster for the fair").await;
+    a_minute_passes(&state, &cid).await;
+    let card = open_card(&state, &cid, &bob).await;
+    a_minute_passes(&state, &cid).await;
+    post(&state, &cid, "user", "Routine: Poster check", "Check whether the poster can go on.").await;
+    post(&state, &cid, "kwant", "Bob", "Still waiting for the colour.").await;
+
+    assert_eq!(routed_to(&app, &state, &cid, "the dark one from last year").await, (bob, Some("asked".into())));
+    assert_eq!(card_status(&app, &card).await, "answered");
+}
+
+/// Another bot posted after the routine: the message may be about that, so it is routed as usual
+/// and the older card stays open.
+#[tokio::test]
+async fn a_comment_on_another_bots_routine_doesnt_answer_an_older_card() {
+    let (app, state, _tmp) = setup().await;
+    let (_, bob, cid) = ann_and_bob(&app, "poster").await;
+    post(&state, &cid, "user", "user", "Make a poster for the fair").await;
+    a_minute_passes(&state, &cid).await;
+    let card = open_card(&state, &cid, &bob).await;
+    a_minute_passes(&state, &cid).await;
+    post(&state, &cid, "user", "Routine: Daily weather", "Post today's weather.").await;
+    post(&state, &cid, "kwant", "Ann", "Sunny, 21 degrees.").await;
+
+    let (to, basis) = routed_to(&app, &state, &cid, "the dark one from last year").await;
+    assert_ne!(basis.as_deref(), Some("asked"), "{to}");
+    assert_eq!(card_status(&app, &card).await, "open");
+}
+
+/// Once the person has written after the card, it no longer catches what they write next, also when
+/// a routine ran in between.
+#[tokio::test]
+async fn a_card_the_person_wrote_after_doesnt_catch_the_next_message() {
+    let (app, state, _tmp) = setup().await;
+    let (_, bob, cid) = ann_and_bob(&app, "poster").await;
+    let card = open_card(&state, &cid, &bob).await;
+    a_minute_passes(&state, &cid).await;
+    post(&state, &cid, "user", "user", "Let's leave the poster for now").await;
+    a_minute_passes(&state, &cid).await;
+    post(&state, &cid, "user", "Routine: Poster check", "Check whether the poster can go on.").await;
+    post(&state, &cid, "kwant", "Bob", "Nothing to do.").await;
+
+    let (to, basis) = routed_to(&app, &state, &cid, "the dark one from last year").await;
+    assert_ne!(basis.as_deref(), Some("asked"), "{to}");
+    assert_eq!(card_status(&app, &card).await, "open");
+}
+
+/// Replies are saved under the bot's name, not its id: a plain question under it still gets the
+/// person's answer, and still gives way when the message clearly belongs to another bot.
+#[tokio::test]
+async fn an_answer_reaches_the_bot_whose_question_is_saved_under_its_name() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob, cid) = ann_and_bob(&app, "poster").await;
+    post(&state, &cid, "user", "user", "Make a poster for the fair").await;
+    post(&state, &cid, "kwant", "Bob", "Happy to. Which colour should it be?").await;
+    assert_eq!(routed_to(&app, &state, &cid, "the dark one from last year").await, (bob, Some("asked".into())));
+
+    post(&state, &cid, "kwant", "Bob", "Which size should it be?").await;
+    assert_eq!(routed_to(&app, &state, &cid, "Ann, plan my trip to Rome").await, (ann, Some("keywords".into())));
+}
+
+/// A go-ahead stays with the bot that spoke last, whose replies are saved under its name.
+#[tokio::test]
+async fn a_go_ahead_goes_to_the_bot_that_spoke_last_not_the_lead() {
+    let (app, state, _tmp) = setup().await;
+    let (_, bob, cid) = ann_and_bob(&app, "poster").await;
+    post(&state, &cid, "user", "user", "Make a poster for the fair").await;
+    post(&state, &cid, "kwant", "Bob", "The draft is ready. I'll print it once you agree.").await;
+    assert_eq!(routed_to(&app, &state, &cid, "ok, go ahead").await, (bob, Some("last".into())));
+}
+
+/// One everyday word found in a bot's description is no match; a word of its work still is.
+#[tokio::test]
+async fn an_everyday_word_alone_picks_no_bot() {
+    let (app, state, _tmp) = setup().await;
+    let ann = new_bot(&app, "Ann").await;
+    let mut poet = bot("Bob");
+    poet["persona_prompt"] = json!("You only write haiku, always before lunch");
+    let bob = ok(&app, "POST", "/api/kwants", Some(poet)).await["id"].as_str().unwrap().to_string();
+    let cid = new_channel(&app, "poster", &ann, &[&ann, &bob]).await;
+    ok(&app, "PATCH", &format!("/api/channels/{cid}"), Some(json!({"routing_mode": "auto"}))).await;
+    for prompt in ["It printed only four pages", "It worked before the update"] {
+        let (to, basis) = routed_to(&app, &state, &cid, prompt).await;
+        assert_eq!(to, ann, "{prompt}: {basis:?}");
+    }
+    assert_eq!(routed_to(&app, &state, &cid, "One haiku about rain in Lisbon").await, (bob, Some("keywords".into())));
+}
+
 /// Sends `prompt` to the channel and returns the bot it went to, once its turn has ended.
 async fn sent_to(app: &Router, state: &AppState, channel: &str, prompt: &str) -> String {
     let mut events = state.event_sender.subscribe();
@@ -455,6 +598,76 @@ async fn a_bot_named_with_its_accents_in_a_channel_answers_and_gets_no_line() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(lines, ["Not sent to Renée: no teammate has that name here"]);
+}
+
+/// The chat's lines once one of them has `text`: that line shows earlier answers had time for theirs.
+async fn lines_up_to(state: &AppState, chat: &str, text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = not_sent_lines(state, chat).await;
+        if lines.iter().any(|l| l.contains(text)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    lines
+}
+
+/// team-names-with-accents: a team called "Équipe" typed as "@équipe" got "Not sent to équipe: no
+/// teammate has that name here".
+#[tokio::test]
+async fn a_team_with_accents_is_found_in_any_case_and_gets_no_line() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    for team in ["Équipe", "Opera"] {
+        ok(&app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ann, "member_kwants": [ann, bob]}))).await;
+    }
+    for (chat, tag, team) in [
+        ("exact", "@Équipe", "Équipe"),
+        ("lower", "@équipe", "Équipe"),
+        ("upper", "@ÉQUIPE", "Équipe"),
+        ("two-characters", "@e\u{301}quipe", "Équipe"),
+        ("accent-typed", "@Opéra", "Opera"),
+    ] {
+        let desk = new_channel(&app, chat, &bob, &[&ann, &bob]).await;
+        let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": format!("{tag} please look")})).await;
+        assert_eq!(sent["team"], team, "{tag}: {sent}");
+        answered(&app, &state, json!({"channel_id": desk, "prompt": "ask @nobody please"})).await;
+        assert_eq!(lines_up_to(&state, &desk, "nobody").await, [NOBODY_LINE], "{tag}");
+    }
+}
+
+/// Guards, the same before and after team-names-with-accents: a tag without accents doesn't find a team
+/// that has them, and a team named almost like a bot doesn't take the bot's messages.
+#[tokio::test]
+async fn a_plain_tag_and_a_bots_own_name_dont_find_a_team_with_accents() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob, jose) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await, new_bot(&app, "José").await);
+    for team in ["Équipe", "Josè"] {
+        ok(&app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ann, "member_kwants": [ann, bob]}))).await;
+    }
+    let desk = new_channel(&app, "desk", &bob, &[&ann, &bob, &jose]).await;
+    let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": "@José please look"})).await;
+    assert_eq!(sent["kwant"], "José", "{sent}");
+    let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": "ask @equipe please"})).await;
+    assert!(sent["team"].is_null(), "{sent}");
+    assert_eq!(lines_up_to(&state, &desk, "equipe").await, ["Not sent to equipe: no teammate has that name here"]);
+}
+
+/// team-names-with-accents: kwant refuses a Zoë next to a Zoe since names-and-handles, but older ones
+/// exist. The message goes to the one whose name was typed, not to the first in the list.
+#[tokio::test]
+async fn of_two_older_bots_the_one_with_the_typed_name_answers() {
+    let (app, state, _tmp) = setup().await;
+    let bob = new_bot(&app, "Bob").await;
+    for name in ["Zoe", "Zoë"] {
+        let old: kwnt::db::models::NewKwant = serde_json::from_value(bot(name)).unwrap();
+        state.db.create_kwant(&SpaceId::default_space(), &old).await.unwrap();
+    }
+    for (tag, name) in [("@Zoë", "Zoë"), ("@zoë", "Zoë"), ("@Zoe", "Zoe"), ("@zoe", "Zoe")] {
+        let sent = answered(&app, &state, json!({"kwant_id": bob, "prompt": format!("{tag} please look")})).await;
+        assert_eq!(sent["kwant"], name, "{tag}: {sent}");
+    }
 }
 
 /// Guard, the same before and after: Japanese needs no space around a name.

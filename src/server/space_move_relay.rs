@@ -1085,7 +1085,8 @@ async fn fetch_move_key(state: &AppState, server: &StoredServer) -> Result<move_
 
 /// The space's keys sealed to the server's move key, bound to this archive (away P1c).
 async fn seal_keys(state: &AppState, space: &SpaceId, to: &move_seal::PublicMoveKey, header: &space_move::Header) -> Result<Vec<u8>, Fail> {
-    let keys = state.db.move_sealable_keys(space).await.map_err(Fail::internal)?;
+    let mut keys = state.db.move_sealable_keys(space).await.map_err(Fail::internal)?;
+    super::hosted_ai::leave_out_of_move(state, &mut keys);
     let plain = zeroize::Zeroizing::new(serde_json::to_vec(&keys).map_err(|_| Fail::internal("the keys couldn't be listed"))?);
     let context = move_seal::archive_context(&header.source.space_id, &header.exported_at);
     let sealed = move_seal::seal(to, &context, keys.covers.len(), &plain).map_err(Fail::internal)?;

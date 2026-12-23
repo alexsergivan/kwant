@@ -1702,7 +1702,17 @@ async fn a_later_clear_card_of_the_branch_closes_the_bots_question_and_a_blocked
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(status, "cancelled");
-    assert_eq!(waiting_status(&env, &asked.1).await, "closed");
+    // The check runs in the background and closes the waiting item just after the question, so
+    // a test that saw the question closed waits for the item too
+    let mut waiting = String::new();
+    for _ in 0..50 {
+        waiting = waiting_status(&env, &asked.1).await;
+        if waiting != "open" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(waiting, "closed");
     assert_eq!(kwnt::server::waiting::run_due(&env.state, chrono::Utc::now()).await, 0, "no reminder goes");
 }
 

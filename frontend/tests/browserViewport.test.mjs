@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { transpile } from './transpile.mjs';
 
 const source = await readFile(new URL('../src/browserViewport.ts', import.meta.url), 'utf8');
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext },
-});
+const outputText = await transpile(source);
 const { mapBrowserPoint, browserStreamUrl } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
 test('maps a click near the top of a vertically letterboxed screenshot', () => {

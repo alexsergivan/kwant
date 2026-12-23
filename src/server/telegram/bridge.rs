@@ -287,12 +287,12 @@ async fn person_message(state: &AppState, runner: &Runner, link: &TelegramLink, 
 
 /// `text` with the `@` taken off every `@Name` that names no bot or team in the space (kwant
 /// refuses those), and the first such name, to tell the person. Same names as kwant's own
-/// routing: a bot's or team's whole name, any case.
+/// routing: a bot's or team's whole name, in any case and with any accents.
 async fn unknown_mentions(state: &AppState, space: &str, text: &str) -> (String, Option<String>) {
     let sid = SpaceId::new(space);
     let kwants = state.db.list_kwants(&sid).await.unwrap_or_default();
     let teams = state.db.list_teams(&sid).await.unwrap_or_default();
-    let known = |n: &str| kwants.iter().any(|k| crate::router::tags::answers_to(&k.name, n)) || teams.iter().any(|t| t.name.eq_ignore_ascii_case(n));
+    let known = |n: &str| crate::router::tags::bot_called(&kwants, n).is_some() || crate::router::tags::team_called(&teams, n).is_some();
     let unknown: Vec<String> = crate::router::tags::parse_mentions(text)
         .into_iter()
         .filter(|m| m.is_kwant() && !known(m.name()))

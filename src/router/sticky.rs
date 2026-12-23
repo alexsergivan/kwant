@@ -5,9 +5,23 @@
 //!
 //! The stickiness ends by itself: only what was said since the person's last message counts, so
 //! once the bot has had its answer (and replied without a new question) routing is back to normal.
+//! A routine's own text is saved as a "user" message too, but the person didn't write it, so it
+//! doesn't end the wait (see [`awaiting_answer`]).
 
 use crate::db::models::{Kwant, Message};
 use crate::db::questions::Question;
+use crate::drivers::from_routine;
+use chrono::{DateTime, Utc};
+
+/// The bot among `members` a saved message is from. Replies are saved under the bot's name and some
+/// lines under its id, so both count. A name two of them share is nobody's.
+pub fn speaker<'a>(members: &'a [Kwant], sender_id: &str) -> Option<&'a Kwant> {
+    if let Some(k) = members.iter().find(|k| k.id == sender_id) {
+        return Some(k);
+    }
+    let mut named = members.iter().filter(|k| k.name == sender_id);
+    named.next().filter(|_| named.next().is_none())
+}
 
 /// The bot waiting for the person's answer, and the open `ask_user` question it waits on (if it
 /// asked with one).
@@ -18,6 +32,8 @@ pub struct Awaiting<'a> {
     /// It asked with an `ask_user` question or card. A plain reply ending in "?" is weaker: a
     /// confident router pick of another bot wins over it ([`yields_to_route`]).
     pub card: bool,
+    /// Where the messages that counted start in `recent`: right after the person's last one.
+    pub from: usize,
 }
 
 impl PartialEq for Awaiting<'_> {
@@ -34,19 +50,52 @@ impl PartialEq for Awaiting<'_> {
 /// 1. the newest open `ask_user` question asked since then by one of `members`;
 /// 2. else the last bot message since then, when it is an `ask_user` card or ends by asking
 ///    something (and isn't handing on to a teammate with an @mention).
+///
+/// A routine that ran since then doesn't end the wait, unless a bot other than the asker has posted
+/// after the routine's text: the person may be commenting on that, so only what came after the
+/// newest routine counts, as if the person had written it.
 pub fn awaiting_answer<'a>(recent: &[Message], open: &[Question], members: &'a [Kwant]) -> Option<Awaiting<'a>> {
-    let member = |id: &str| members.iter().find(|k| k.id == id);
     let last_user = recent.iter().rposition(|m| m.sender_role == "user");
+    if last_user.is_some_and(|i| from_routine(&recent[i])) {
+        let wrote = recent.iter().rposition(|m| m.sender_role == "user" && !from_routine(m));
+        // `recent` is only the chat's newest messages. When the person wrote none of them, a
+        // question older than all of them may be one they already wrote after.
+        let since = recent[wrote.unwrap_or(0)].created_at;
+        let asked = awaiting_since(recent, wrote.map_or(0, |i| i + 1), since, open, members);
+        if let Some((a, _)) = asked.filter(|(a, at)| !another_bot_spoke(&recent[a.from..], *at, a.kwant, members)) {
+            return Some(a);
+        }
+    }
     let since = last_user.and_then(|i| recent[i].created_at);
-    let tail = &recent[last_user.map_or(0, |i| i + 1)..];
+    awaiting_since(recent, last_user.map_or(0, |i| i + 1), since, open, members).map(|(a, _)| a)
+}
+
+/// Whether a bot other than `asker` posted after a routine that ran once `asker` had asked (`at`).
+fn another_bot_spoke(tail: &[Message], at: Option<DateTime<Utc>>, asker: &Kwant, members: &[Kwant]) -> bool {
+    tail.iter()
+        .skip_while(|m| !(from_routine(m) && m.created_at >= at))
+        .any(|m| m.sender_role == "kwant" && speaker(members, &m.sender_id).is_none_or(|k| k.id != asker.id))
+}
+
+/// [`awaiting_answer`] counting only `recent[from..]` and the questions asked at `since` or later,
+/// with when the bot asked.
+fn awaiting_since<'a>(
+    recent: &[Message],
+    from: usize,
+    since: Option<DateTime<Utc>>,
+    open: &[Question],
+    members: &'a [Kwant],
+) -> Option<(Awaiting<'a>, Option<DateTime<Utc>>)> {
+    let member = |id: &str| members.iter().find(|k| k.id == id);
+    let tail = &recent[from..];
 
     let gathered = tail.iter().rev().find_map(|m| {
         let meta = serde_json::from_str::<serde_json::Value>(m.meta.as_deref()?).ok()?;
         let id = meta.get("consolidated_asks")?["kwant_id"].as_str()?.to_string();
-        member(&id)
+        Some((member(&id)?, m.created_at))
     });
-    if let Some(kwant) = gathered {
-        return Some(Awaiting { kwant, question_id: None, card: true });
+    if let Some((kwant, at)) = gathered {
+        return Some((Awaiting { kwant, question_id: None, card: true, from }, at));
     }
 
     let asked = open
@@ -54,12 +103,12 @@ pub fn awaiting_answer<'a>(recent: &[Message], open: &[Question], members: &'a [
         .filter(|q| q.status == "open" && since.is_none_or(|t| q.created_at >= t))
         .filter_map(|q| member(&q.kwant_id).map(|k| (q.created_at, k, q)))
         .max_by_key(|(at, _, _)| *at);
-    if let Some((_, kwant, q)) = asked {
-        return Some(Awaiting { kwant, question_id: Some(q.id.clone()), card: true });
+    if let Some((at, kwant, q)) = asked {
+        return Some((Awaiting { kwant, question_id: Some(q.id.clone()), card: true, from }, Some(at)));
     }
 
     let last_bot = tail.iter().rev().find(|m| m.sender_role == "kwant")?;
-    let k = member(&last_bot.sender_id)?;
+    let k = speaker(members, &last_bot.sender_id)?;
     let card = last_bot
         .meta
         .as_deref()
@@ -67,16 +116,17 @@ pub fn awaiting_answer<'a>(recent: &[Message], open: &[Question], members: &'a [
         .is_some_and(|m| m["kind"] == "ask_user" && m["status"] == "open");
     let hands_on = |text: &str| members.iter().any(|m| crate::router::handoff_targets(text, &[m.name.as_str()]).contains(&0));
     (card || (asks_the_person(&last_bot.text) && !hands_on(last_line(&last_bot.text))))
-        .then_some(Awaiting { kwant: k, question_id: None, card })
+        .then_some((Awaiting { kwant: k, question_id: None, card, from }, last_bot.created_at))
 }
 
 /// Whether a plain-text ask should give way to the router's pick: the router named another bot
-/// on a clear match (a role's words, a bot's name, or Laya's confident pick). A greeting, a
+/// on a clear match (a role's words, a bot's name, Laya's confident pick, or a message like one
+/// the person already sent to that bot). A greeting, a
 /// small reply or no match ("lead", "last", "several") stays with the bot that asked.
 pub fn yields_to_route(awaiting: &Awaiting<'_>, route: &crate::router::team::ChannelRoute) -> bool {
     !awaiting.card
         && route.kwant_id != awaiting.kwant.id
-        && matches!(route.basis.as_str(), "skills" | "keywords")
+        && matches!(route.basis.as_str(), "skills" | "keywords" | "learned")
         && route.fit >= crate::router::team::ROUTE_AT
 }
 
@@ -346,6 +396,7 @@ mod tests {
         assert!(!a.card);
         assert!(yields_to_route(&a, &route("Analyst", "keywords")));
         assert!(yields_to_route(&a, &route("Analyst", "skills")));
+        assert!(yields_to_route(&a, &route("Analyst", "learned")), "the person sent one like it to Analyst before");
         for basis in ["lead", "last", "several", "team", "only"] {
             assert!(!yields_to_route(&a, &route("Analyst", basis)), "{basis}");
         }
@@ -387,6 +438,86 @@ mod tests {
         card.meta = Some(r#"{"kind":"ask_user","status":"open"}"#.into());
         let chat = [msg(0, "user", "user", "weather please"), card];
         assert_eq!(awaiting_answer(&chat, &[], &m).map(|a| a.kwant.id.as_str()), Some("Analyst"));
+    }
+
+    /// Bots whose id differs from their name, as every real one.
+    fn named() -> Vec<Kwant> {
+        [("k-1", "Painter"), ("k-2", "Printer"), ("k-3", "Planner")]
+            .map(|(id, name)| Kwant { name: name.into(), ..bot(id) })
+            .into()
+    }
+
+    #[test]
+    fn a_line_is_its_bots_by_id_or_by_name_but_not_by_a_shared_name() {
+        let mut m = named();
+        assert_eq!(speaker(&m, "k-2").map(|k| k.id.as_str()), Some("k-2"));
+        assert_eq!(speaker(&m, "Printer").map(|k| k.id.as_str()), Some("k-2"));
+        assert_eq!(speaker(&m, "Stranger").map(|k| k.id.as_str()), None);
+        m[2].name = "Printer".into();
+        assert_eq!(speaker(&m, "Printer").map(|k| k.id.as_str()), None, "two bots share it");
+        assert_eq!(speaker(&m, "k-3").map(|k| k.id.as_str()), Some("k-3"));
+    }
+
+    #[test]
+    fn a_question_saved_under_the_bots_name_sticks() {
+        let m = named();
+        let chat = [msg(0, "user", "user", "make a poster"), msg(10, "kwant", "Painter", "Which colour should it be?")];
+        assert_eq!(awaiting_answer(&chat, &[], &m).map(|a| a.kwant.id.as_str()), Some("k-1"));
+    }
+
+    /// The person's request, Painter's card (`q10`), then a routine at 20 and `after`.
+    fn after_a_routine(after: &[(i64, &str, &str)]) -> Option<(String, Option<String>)> {
+        let m = named();
+        let mut chat = vec![
+            msg(0, "user", "user", "make a poster"),
+            msg(10, "kwant", "Painter", "Which colour?\n\nChoices: Blue · Green"),
+            msg(20, "user", "Routine: Poster check", "Check whether the poster can go on."),
+        ];
+        chat.extend(after.iter().map(|(at, who, text)| msg(*at, if who.starts_with("Routine: ") { "user" } else { "kwant" }, who, text)));
+        awaiting_answer(&chat, &[question(10, "k-1", "open")], &m).map(|a| (a.kwant.id.clone(), a.question_id))
+    }
+
+    #[test]
+    fn a_routine_doesnt_end_the_wait_unless_another_bot_spoke_after_it() {
+        let painter = Some(("k-1".to_string(), Some("q10".to_string())));
+        assert_eq!(after_a_routine(&[]), painter);
+        assert_eq!(after_a_routine(&[(30, "Painter", "Still waiting.")]), painter);
+        assert_eq!(after_a_routine(&[(30, "Painter", "Still waiting."), (40, "Routine: Poster check", "Check again."), (50, "Painter", "Same.")]), painter);
+        assert_eq!(after_a_routine(&[(30, "Printer", "The daily print is done.")]), None);
+        // Any routine since the ask, not only the newest
+        assert_eq!(after_a_routine(&[(30, "Printer", "Done."), (40, "Routine: Poster check", "Check again."), (50, "Painter", "Same.")]), None);
+        // Printer's own question after the routine is the one waiting
+        assert_eq!(after_a_routine(&[(30, "Printer", "Which paper should I use?")]), Some(("k-2".into(), None)));
+    }
+
+    #[test]
+    fn a_card_the_person_wrote_after_stays_out_of_it_after_a_routine() {
+        let m = named();
+        let open = [question(10, "k-1", "open")];
+        let routine = msg(30, "user", "Routine: Poster check", "Check whether the poster can go on.");
+        let chat = [msg(20, "user", "user", "leave it for now"), routine.clone(), msg(40, "kwant", "Painter", "Nothing to do.")];
+        assert_eq!(awaiting_answer(&chat, &open, &m), None);
+        // Only the newest messages are here and none is the person's: a card older than all of them
+        // may be one they already wrote after
+        let chat = [msg(25, "kwant", "Painter", "Done."), routine, msg(40, "kwant", "Painter", "Nothing to do.")];
+        assert_eq!(awaiting_answer(&chat, &open, &m), None);
+    }
+
+    /// A list that gathered several bots' questions still gets its answer after its bot's routine,
+    /// and `from` still covers the list, which the route reads again.
+    #[test]
+    fn a_gathered_list_still_waits_after_a_routine() {
+        let m = named();
+        let mut list = msg(10, "kwant", "Planner", "Two things I need from you.");
+        list.meta = Some(r#"{"consolidated_asks":{"kwant_id":"k-3","askers":["Painter","Printer"]}}"#.into());
+        let chat = [
+            msg(0, "user", "user", "plan the fair"),
+            list,
+            msg(20, "user", "Routine: Fair check", "Check the plan."),
+            msg(30, "kwant", "Planner", "Still waiting."),
+        ];
+        let a = awaiting_answer(&chat, &[], &m).expect("Planner waits");
+        assert_eq!((a.kwant.id.as_str(), a.card, a.from), ("k-3", true, 1));
     }
 
     /// Once the bot that asked has its answer and replies without a new question, routing is normal.

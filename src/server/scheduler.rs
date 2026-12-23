@@ -1112,14 +1112,8 @@ fn labelled_block(label: &str, text: &str) -> String {
     format!("\n\n{label}\n<data>\n{body}\n</data>")
 }
 
-/// How the sender of a routine's own message starts, before the routine's name.
-const ROUTINE_SENDER: &str = "Routine: ";
-
-/// Whether `msg` is a routine's own text ([`execute`] saves it as a "user" message), not something
-/// the person wrote in the chat. `drivers::from_person` still counts it as the person's request.
-pub(super) fn from_routine(msg: &crate::db::models::Message) -> bool {
-    msg.sender_role == "user" && msg.sender_id.starts_with(ROUTINE_SENDER)
-}
+pub(super) use crate::drivers::from_routine;
+use crate::drivers::ROUTINE_SENDER;
 
 /// Posts the routine's instructions as a message from "Routine: <name>" and runs the kwant's turn.
 /// `event` is the outside event's fenced block, already built ([`event_block`], [`mail_block`]).
