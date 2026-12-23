@@ -6,9 +6,11 @@
 //!   only the kinds it names. Checked before anything is saved (400), an unknown field is refused
 //!   (422). Answers the saved settings. Flipping `on` sends `life {space_id, on}` on the space's
 //!   event stream; nothing else does.
-//! - `DELETE /api/spaces/:id/life/data` → `{forgot: {sources, signals, …, secrets}, on: false}`:
-//!   "Forget my Life data". The sources' vault secrets go first (423 while the vault is locked,
-//!   and then nothing is deleted), then every `life_*` row of the space, the switch's too.
+//! - `DELETE /api/spaces/:id/life/data` → `{forgot: {sources, signals, …, secrets, composio_left},
+//!   on: false}`: "Forget my Life data". The sources' vault secrets go first (423 while the vault is
+//!   locked, and then nothing is deleted), then the sign-ins Life made at Composio (best effort,
+//!   within [`crate::life::sources::FORGET_COMPOSIO_WITHIN`]; `composio_left` names the apps that
+//!   stayed), then every `life_*` row of the space, the switch's too. Life's Composio key is kept.
 //!
 //! Today itself and the card actions are in [`super::today_routes`].
 
@@ -22,6 +24,7 @@ use crate::db::DbError;
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::life::moments::MomentKind;
+use crate::life::sources::forget_composio;
 use crate::sandbox::credentials::{CredentialStore, StoreError};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -252,6 +255,15 @@ pub async fn forget(State(state): State<AppState>, headers: HeaderMap, Path(id):
         Ok(s) => s,
         Err(r) => return r,
     };
+    // Its own task: asking Composio can take seconds, and a screen closed meanwhile must not leave
+    // Life half forgotten (secrets and sign-ins gone, every row still there)
+    match tokio::spawn(forget_all(state, space)).await {
+        Ok(answer) => answer,
+        Err(e) => internal(e),
+    }
+}
+
+async fn forget_all(state: AppState, space: SpaceId) -> Response {
     let before = match state.db.life_settings(&space).await {
         Ok(s) => s,
         Err(e) => return internal(e),
@@ -271,12 +283,17 @@ pub async fn forget(State(state): State<AppState>, headers: HeaderMap, Path(id):
         Ok(n) => n,
         Err(e) => return vault_error(e),
     };
+    // Then the sign-ins at Composio, while the rows that name them are still here (§8.3)
+    let composio_left = match forget_composio(&state, &space).await {
+        Ok(left) => left,
+        Err(e) => return internal(e),
+    };
     let forgot = match state.db.life_forget(&space).await {
-        Ok(f) => Forgot { secrets, ..f },
+        Ok(f) => Forgot { secrets, composio_left, ..f },
         Err(DbError::Conflict(c)) if c == crate::db::life_sends::SENDING => return sending(),
         Err(e) => return internal(e),
     };
-    tracing::info!(space = %space, moments = forgot.moments, sources = forgot.sources, "kwant Life data forgotten");
+    tracing::info!(space = %space, moments = forgot.moments, sources = forgot.sources, composio_left = forgot.composio_left.len(), "kwant Life data forgotten");
     if before.on {
         notify(&state, &space, false);
     }
