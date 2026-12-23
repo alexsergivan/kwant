@@ -351,7 +351,8 @@ async function found(cfg) {
     expect(cfg, await page.getByText('3 things coming up. I’ll start getting them ready.').isVisible(), 'no "3 things coming up" line');
     // Forget + Undo: the row goes at once, comes back on Undo, and nothing was sent.
     await page.locator('[data-know]').scrollIntoViewIfNeeded();
-    await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).click();
+    // By keyboard, so the time stands still while this looks around.
+    await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).press('Enter');
     expect(cfg, await seen(page.locator('[data-undo-toast]'), 2000), 'no Undo toast after forget');
     expect(cfg, (await page.locator('[data-about-list="found"] [data-about-row="travel"]').count()) === 0, 'the forgotten row is still on screen');
     expect(cfg, await isFocused(page.locator('[data-undo]')), 'focus did not go to Undo after Forget');
@@ -486,9 +487,17 @@ async function about(cfg) {
     const tall = await page.locator('[data-source-chip]').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().height > 32).length);
     expect(cfg, tall === 0, `${tall} source chips wrap onto two lines`);
 
-    // Forget a person: focus goes to Undo and holds the 6 s; carrying on elsewhere lets them run, then the DELETE goes.
-    await page.getByRole('button', { name: 'Forget Ben' }).click();
+    // Forget with the mouse: focus is on Undo, but the 6 s run, and the DELETE goes with nothing else touched.
     const toast = page.locator('[data-undo-toast]');
+    await page.getByRole('button', { name: 'Forget: Lives in Ljubljana' }).click();
+    expect(cfg, await seen(toast, 2000), 'no Undo toast after a mouse Forget');
+    expect(cfg, await isFocused(page.locator('[data-undo]')), 'focus did not go to Undo after a mouse Forget');
+    expect(cfg, sent(m, 'DELETE', /^\/api\/life\/about\//).length === 0, 'a mouse Forget was sent before the Undo time ran out');
+    expect(cfg, (await until(async () => sent(m, 'DELETE', /^\/api\/life\/about\/home$/).length, (n) => n === 1, 9000)) === 1, 'a mouse Forget was not sent after 6 s with nothing else touched');
+    expect(cfg, await gone(toast, 2000), 'the toast stays after a mouse Forget was sent');
+
+    // Forget a person by keyboard: focus on Undo holds the 6 s; carrying on elsewhere lets them run, then the DELETE goes.
+    await page.getByRole('button', { name: 'Forget Ben' }).press('Enter');
     expect(cfg, await seen(toast, 2000), 'no Undo toast after forgetting Ben');
     expect(cfg, await isFocused(page.locator('[data-undo]')), 'focus did not go to Undo after Forget Ben');
     await page.waitForTimeout(6600);
@@ -630,7 +639,7 @@ async function bigText(cfg) {
       await end('[data-life-onboarding] main');
       await look(cfg, page, `20-${read}-end`);
     }
-    await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).click();
+    await page.getByRole('button', { name: 'Forget: Flies TAP from Ljubljana' }).press('Enter');
     await look(cfg, page, '20-found-undo');
     await page.locator('[data-undo]').click();
     await page.locator('[data-see-all]').click();
@@ -653,7 +662,7 @@ async function bigText(cfg) {
       if (name === '21d-about-start-over') await page.locator('[data-forget-all]').click();
       await look(cfg, page, name);
     }
-    await page.getByRole('button', { name: 'Forget Ben' }).click();
+    await page.getByRole('button', { name: 'Forget Ben' }).press('Enter');
     await look(cfg, page, '21e-about-undo');
     await page.locator('[data-undo]').click();
     for (const step of ['people', 'apps']) {

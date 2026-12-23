@@ -368,7 +368,7 @@ export function AboutYou({ spaceId, phone = false, arrived, onArrived, onAppsCha
     undo.forget({
       key: `person:${p.id}`,
       label: p.name,
-      commit: () => onboardingSource.removePerson(spaceId, p.id),
+      commit: (opts) => onboardingSource.removePerson(spaceId, p.id, opts),
       restore: () => setPeople((old) => (old.some((x) => x.id === p.id) ? old : [...old.slice(0, at), p, ...old.slice(at)])),
     });
   };

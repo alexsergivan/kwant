@@ -18,6 +18,7 @@ import {
   type Focus,
   type Person,
   type PersonPatch,
+  type SendOptions,
 } from '../../../life/onboarding';
 import { useFocusAfterRender } from '../../../focusAfterRender';
 import { LifeApiError } from '../../../life/settings';
@@ -365,7 +366,8 @@ export function PersonEditor({ spaceId, person, onSaved, onCancel }: { spaceId: 
 export interface Forgetting {
   key: string;
   label: string;
-  commit: () => Promise<void>;
+  /** Sends the DELETE; on the way out of the page with `keepalive`, so it outlives the page. */
+  commit: (opts?: SendOptions) => Promise<void>;
   /** Puts the row back (Undo, or the DELETE was refused). */
   restore: () => void;
 }
@@ -382,8 +384,9 @@ type Hold = 'focus' | 'pointer';
 /**
  * Forget is instant on screen and waits 6 s before the DELETE, so Undo never needs a server call. A second forget
  * sends the first at once; leaving the page sends what is still waiting. A refused DELETE puts the row back and says
- * why (role=alert). Focus goes from the row that left to Undo, and the 6 s stand still while Undo has focus or the
- * pointer (Mira 11); a tap or a scroll anywhere else starts them again, so on a phone the toast never stays for good.
+ * why (role=alert). Focus goes from the row that left to Undo, and the 6 s stand still while Undo has keyboard focus or
+ * the pointer (Mira 11); a tap or a scroll anywhere else starts them again, so on a phone the toast never stays for good.
+ * After a mouse or touch Forget they keep running: someone who then closes the page has already seen it go.
  */
 export function useForgetUndo(ms = UNDO_MS) {
   const [shown, setShown] = useState<Forgetting | null>(null);
@@ -397,9 +400,9 @@ export function useForgetUndo(ms = UNDO_MS) {
   const home = useRef<HTMLElement | null>(null);
   const focusAfter = useFocusAfterRender();
 
-  const send = useCallback(async (f: Forgetting) => {
+  const send = useCallback(async (f: Forgetting, opts?: SendOptions) => {
     try {
-      await f.commit();
+      await f.commit(opts);
     } catch (e) {
       f.restore();
       setErr(e instanceof LifeApiError && e.reason === 'sending' ? `A message is on its way, so “${f.label}” stays for now.` : `“${f.label}” is still here. ${errText(e)}`);
@@ -422,7 +425,7 @@ export function useForgetUndo(ms = UNDO_MS) {
   }, [stop]);
 
   /** Sends what waits now. Resolves once the server answered (at once when nothing waits). */
-  const flush = useCallback(async (): Promise<void> => {
+  const flush = useCallback(async (opts?: SendOptions): Promise<void> => {
     // The toast goes with focus on its button: hand focus to the section the row was in, never to <body>.
     const had = !!btn.current && document.activeElement === btn.current;
     const f = take();
@@ -432,7 +435,7 @@ export function useForgetUndo(ms = UNDO_MS) {
       to.style.outline = 'none';
       to.focus({ preventScroll: true });
     }
-    if (f) await send(f);
+    if (f) await send(f, opts);
   }, [send, take]);
 
   const run = useCallback(() => {
@@ -486,14 +489,20 @@ export function useForgetUndo(ms = UNDO_MS) {
     const onDown = (e: PointerEvent) => {
       if (!btn.current?.contains(e.target as Node)) release('focus');
     };
-    // Closing the page while Undo holds the time: what was forgotten is still sent.
-    const onHide = () => void flush();
+    // Closing the page, or switching app on a phone, inside the Undo: what was forgotten is sent now, with a request
+    // that outlives the page.
+    const onHide = () => void flush({ keepalive: true });
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') onHide();
+    };
     document.addEventListener('pointerdown', onDown);
     window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       document.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pagehide', onHide);
-      void flush();
+      document.removeEventListener('visibilitychange', onVisibility);
+      onHide();
     };
   }, [flush, release]);
   return { shown, err, forget, undo, flush, toast: { shown, err, onUndo: undo, btn, onHold: hold, onRelease: release } };
@@ -523,7 +532,10 @@ export function UndoToast({ shown, err, onUndo, btn, onHold, onRelease, lift = f
               type="button"
               className="kw-button kw-button-quiet min-h-[44px] shrink-0 font-semibold text-accent-ink"
               onClick={onUndo}
-              onFocus={() => onHold?.('focus')}
+              onFocus={(e) => {
+                // Focus also lands here after a mouse Forget. Only a keyboard person needs the time to stand still.
+                if (e.currentTarget.matches(':focus-visible')) onHold?.('focus');
+              }}
               onBlur={() => onRelease?.('focus')}
               onPointerEnter={(e) => (e.pointerType === 'touch' ? undefined : onHold?.('pointer'))}
               onPointerLeave={() => onRelease?.('pointer')}
@@ -588,7 +600,7 @@ export function AboutList({
               forget({
                 key: `about:${f.key}`,
                 label: text,
-                commit: async () => void (await onboardingSource.forgetAbout(spaceId, f.key)),
+                commit: async (opts) => void (await onboardingSource.forgetAbout(spaceId, f.key, opts)),
                 restore: () => setFacts((old) => (old.some((x) => x.key === f.key) ? old : [...old.slice(0, at), f, ...old.slice(at)])),
               });
             }}

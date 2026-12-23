@@ -188,13 +188,18 @@ export interface NotionPage {
 const enc = encodeURIComponent;
 const q = (space: string) => `space=${enc(space)}`;
 
-async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type: string; text: string }): Promise<T> {
+export interface SendOptions {
+  /** The page is hiding or closing: let the request outlive it (a held forget sent on the way out). */
+  keepalive?: boolean;
+}
+
+async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type: string; text: string }, opts: SendOptions = {}): Promise<T> {
   const init: RequestInit = raw
     ? { method, headers: { 'content-type': raw.type }, body: raw.text }
     : body === undefined
       ? { method }
       : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-  const res = await personFetch(url, init);
+  const res = await personFetch(url, opts.keepalive ? { ...init, keepalive: true } : init);
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
@@ -256,15 +261,15 @@ export const onboardingSource = {
   async addPerson(space: string, p: Omit<Person, 'id'>): Promise<Person> {
     return call<Person>(`/api/life/people?${q(space)}`, 'POST', p);
   },
-  async removePerson(space: string, id: string): Promise<void> {
-    await call<void>(`/api/life/people/${enc(id)}?${q(space)}`, 'DELETE');
+  async removePerson(space: string, id: string, opts?: SendOptions): Promise<void> {
+    await call<void>(`/api/life/people/${enc(id)}?${q(space)}`, 'DELETE', undefined, undefined, opts);
   },
   async patchPerson(space: string, id: string, patch: PersonPatch): Promise<Person> {
     return call<Person>(`/api/life/people/${enc(id)}?${q(space)}`, 'PATCH', patch);
   },
   /** G1b: forgets one About key (`name`, `home`, … or `note:<id>`) and answers the facts that are left. */
-  async forgetAbout(space: string, key: string): Promise<AboutFact[]> {
-    const r = await call<{ facts?: AboutFact[] } | undefined>(`/api/life/about/${enc(key)}?${q(space)}`, 'DELETE');
+  async forgetAbout(space: string, key: string, opts?: SendOptions): Promise<AboutFact[]> {
+    const r = await call<{ facts?: AboutFact[] } | undefined>(`/api/life/about/${enc(key)}?${q(space)}`, 'DELETE', undefined, undefined, opts);
     return Array.isArray(r?.facts) ? r.facts : [];
   },
   /** G1h: reads every connected source now (bounded, about 20 s) and answers what it found (spec §6). */
