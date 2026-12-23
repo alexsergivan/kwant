@@ -107,6 +107,7 @@ DOC_GROUPS = [
         ("flight-school", "Flight School"),
         ("smart-results", "Smart Results"),
         ("dev-mode", "Dev mode"),
+        ("frameworks", "Frameworks"),
     ]),
     ("Works on its own", [
         ("mission-board", "Mission board"),
@@ -209,11 +210,12 @@ def char(role):
 
 
 def px_icon(rows, cls="pi", label=None):
-    """A pixel icon from strings of '#' and '.', one rect per run, drawn in currentColor."""
+    """A pixel icon from strings of '#', 'o' (softer) and '.', one rect per run, drawn in currentColor."""
     h, w = len(rows), max(len(r) for r in rows)
+    soft = 'class="soft" '
     rects = "".join(
-        f'<rect x="{m.start()}" y="{y}" width="{m.end() - m.start()}" height="1"/>'
-        for y, row in enumerate(rows) for m in re.finditer(r"#+", row)
+        f'<rect {soft if m[0][0] == "o" else ""}x="{m.start()}" y="{y}" width="{m.end() - m.start()}" height="1"/>'
+        for y, row in enumerate(rows) for m in re.finditer(r"#+|o+", row)
     )
     aria = f'role="img" aria-label="{label}"' if label else 'aria-hidden="true"'
     return f'<svg class="{cls}" viewBox="0 0 {w} {h}" shape-rendering="crispEdges" fill="currentColor" {aria}>{rects}</svg>'
@@ -244,6 +246,9 @@ IC = {
         "######....######", "#####......#####", "#######..#######", "#######..#######", ".######..######.",
     ],
 }
+
+# The in-app "What's new" icons, for the "New in" sections: {{icon:wn-keyboard}}.
+IC.update({f"wn-{n}": rows for n, rows in json.loads((ROOT / "frontend/src/whatsNewParts.json").read_text())["icons"].items()})
 
 # One-click deploys on Railway: the two published templates from the README (Oleks's Railway workspace). Railway pays
 # the template's publisher a share of what deploys of it cost, so every Railway link on the site uses exactly these.
@@ -628,7 +633,7 @@ PERSONAS = {
         "caption": "Your Claude Code and Codex logins, connected as coding agents.",
         "steps_h": "From request to merge in three steps.",
         "steps": [("thumb-v0102-frameworks-640.webp", "Pick a repo and a method",
-                   "Dev mode watches one repo. Use kwant’s own method, OpenSpec, Spec Kit or Superpowers."),
+                   "Dev mode watches one repo. Use kwant’s own method, BMad Method, OpenSpec, Spec Kit or Superpowers."),
                   ("thumb-v071-dev-on-640.webp", "Ask for a change",
                    "The team plans it, splits the work and builds it on a branch. The Dev desk shows what landed, in plain words."),
                   ("thumb-v090-review-inbox-640.webp", "Check and merge",
@@ -643,8 +648,8 @@ PERSONAS = {
         "faq": [("Which coding agents does it use?", "The Claude Code, Codex or Grok CLI logins you already have, or an API key. "
                  "Set a priority order; when one account runs out, the turn moves to the next."),
                 ("Can it push to main?", "No. The Coding pack never merges, pushes to main or tags a release. Production steps always ask first."),
-                ("Does it work with my framework?", "Pick kwant’s default method, OpenSpec, Spec Kit or Superpowers. Each one "
-                 "keeps its files in your repo."),
+                ("Does it work with my framework?", "Yes, if it’s BMad Method, OpenSpec, Spec Kit or Superpowers. Each keeps its "
+                 "files in your repo. kwant’s default method writes no extra files."),
                 ("Where does my code go?", "It stays on your computer or server. Your prompts go only to the AI accounts you "
                  "add. There is no telemetry.")],
     },
@@ -770,7 +775,8 @@ def persona(key, root):
                        f'{html.escape(b["title"])}</span></span>' for b in c["bots"])
         ticks = "".join(f'<li>{px_icon(IC["check"])}<span><b>{html.escape(b["name"])}</b>: {html.escape(b["line"])}</span></li>'
                         for b in c["bots"])
-        meths = [json.loads((ROOT / "packs/methods" / m / "method.json").read_text()) for m in ("kwant", "openspec", "spec-kit", "superpowers")]
+        mdir = ROOT / "packs/methods"
+        meths = [json.loads((mdir / m / "method.json").read_text()) for m in json.loads((mdir / "index.json").read_text())]
         mhtml = "".join(f'<li class="vcard px method"><h4>{html.escape(m["name"])}</h4><p>{html.escape(m["best_for"])}</p></li>' for m in meths)
         body = (f'<div class="packrow"><div class="vcard px pack-big">'
                 f'<div class="poster">{media_img(root, "thumb-v074-coding-agents-640.webp", "", "(max-width: 860px) calc(100vw - 52px), 640px")}</div>'
@@ -987,7 +993,7 @@ def release_kickers(body):
         ver = f"v{first}" + (f"–{last}" if last else "")
         when = f'<time datetime="{day.isoformat()}">{day:%b} {day.day}, {day.year}</time>' if day else ""
         more = f"<span>{extra}</span>" if extra else ""
-        return f'<p class="rel-kick"><span class="sr-only">New in </span><span class="ver">{ver}</span>{when}{more}</p>'
+        return f'<p class="kicker rel-kick"><span class="sr-only">New in </span><span class="ver">{ver}</span>{when}{more}</p>'
 
     return RELEASE_KICKER.sub(chip, body)
 
@@ -1040,7 +1046,7 @@ def expand(body, root):
         body = body.replace("{{windows_exe}}", windows_installer())
     body = re.sub(r"\{\{avatar:([a-z_]+)\}\}", lambda m: avatar(m[1]), body)
     body = re.sub(r"\{\{char:([a-z_]+)\}\}", lambda m: char(m[1]), body)
-    body = re.sub(r"\{\{icon:([a-z]+)\}\}", lambda m: px_icon(IC[m[1]]), body)
+    body = re.sub(r"\{\{icon:([a-z-]+)\}\}", lambda m: px_icon(IC[m[1]]), body)
     body = re.sub(r"\{\{shot:([^|}]+)\|([^|}]+)(?:\|([^}]*))?\}\}", lambda m: shot(root, m[1], m[2], m[3]), body)
     body = re.sub(
         r"\{\{video(!?):([^|}]+)\|([^}]+)\}\}", lambda m: video(root, m[2], m[3], eager=m[1] == "!"), body

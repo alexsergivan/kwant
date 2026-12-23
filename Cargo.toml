@@ -1,6 +1,6 @@
 [package]
 name = "kwnt"
-version = "0.12.32"
+version = "0.12.36"
 edition = "2021"
 description = "A self-hosted team of AI bots: spaces, multiple accounts, handoffs, approvals and routines, in one binary"
 license = "AGPL-3.0-only"
@@ -46,15 +46,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 async-trait = "0.1"
 uuid = { version = "1.10", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-toml = "0.8"
-thiserror = "1.0"
-dirs = "5.0"
+toml = "1.2"
+thiserror = "2.0"
+dirs = "7.0"
 tokio-tungstenite = { version = "0.24", features = ["connect"] }
 sha2 = "0.11"
 unicode-normalization = "0.1"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 ring = "0.17"
-base64 = "0.22"
+base64 = "0.23"
 url = "2"
 tz-rs = "0.7"
 percent-encoding = "2"
@@ -75,7 +75,10 @@ argon2 = "0.6"
 zeroize = "1"
 # Away P1c: the server's long-lived move key (X25519) that saved keys are sealed to; HKDF-SHA256
 # and ChaCha20-Poly1305 come from ring above (its X25519 is ephemeral-only)
-x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+# "precomputed-tables": without it curve25519-dalek 5.1.0 does not compile when tuned to a processor with AVX-512 IFMA
+# (recent Intel and AMD; Homebrew tunes source builds that way). Can go once curve25519-dalek has a release with
+# dalek-cryptography/curve25519-dalek#943; ci.yml's rust-build checks it.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
 # Zombie Mission Hunter: read-only IMAP (TLS via rustls, the same stack as reqwest) and mail parsing
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
@@ -91,7 +94,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Windows has no system tz database: the IANA zones, bundled (routines::parse_tz)
 tzdb_data = "0.2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 # Test-only seams: the moved clock (src/clock.rs, KWNT_TEST_NOW_OFFSET_SECS) and the Telegram API

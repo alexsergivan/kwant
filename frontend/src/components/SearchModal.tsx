@@ -41,6 +41,7 @@ import { SPACE_PIXEL_ICONS } from '../spaceIcons';
 import { DocMark } from './DocMark';
 import { DocViewerOpen, DocViewerSheet } from './DocViewerSheet';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { leaveToIme } from '../ime';
 import { ModernAvatar } from './ModernAvatar';
 import { SpaceGlyph } from './Spaces';
 import type { Channel, Kwant, Team } from './Sidebar';
@@ -319,6 +320,7 @@ export const SearchModal: React.FC<{
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (leaveToIme(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();

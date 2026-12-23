@@ -23,7 +23,10 @@ on:
       - "build.rs"
       - "build_manual.rs"
       - "docs/manual/**"
-      - "site-src/**"
+      # The pages build_manual.rs puts in the binary, and nothing else in site-src/ (test_ci_changes.py)
+      - "site-src/docs-*.html"
+      - "site-src/pocket-apps.html"
+      - "site-src/changelog.html"
       - "frontend/src/whatsnew/**"
       - "packs/**"
       - "src/main.rs"

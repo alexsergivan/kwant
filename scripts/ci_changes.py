@@ -8,10 +8,13 @@ The Actions queue reached 62 runs, and two kinds of PR made up much of it:
   ci.yml jobs (docker-tests, fresh-machine, perf-release, ui-perf, web-stage).
 - A docs-only PR (the website, the blog, Markdown, media) can't break the Rust build, so it skips rust,
   docker-tests, fresh-machine, perf-release, ui-perf, Windows and mac-local. site and frontend still run.
+- A PR that can't change what the screen tests or the guest page checks see (backend-prs-skip-screen-tests, Dec 22
+  2026) still builds the frontend, but skips those two steps of the `frontend` job (about 13 minutes). Release and
+  batch branches always run them.
 
 Reads the changed paths (`git diff --no-renames --name-only`, so a moved file's old path counts too) on stdin and
 writes GitHub step outputs:
-red_proof=, docs_only= and full= (full=false when either one holds). Jobs test `!= 'true'` / `!= 'false'`, so if
+red_proof=, docs_only=, full= (full=false when either one holds) and screen_tests=. Jobs test `!= 'true'` / `!= 'false'`, so if
 this job fails its outputs are empty and every job runs: it fails open. A skipped job counts as passing for a
 required check, so nothing waits as "expected".
 
@@ -46,6 +49,50 @@ NOT_DOCS_PREFIXES = (
 )
 NOT_DOCS_FILES = {"CHANGELOG.md", "README.md", "docs/dev-mode.md"}
 DOCS_PREFIXES = ("site/", "blog/")
+
+# The release PR (release-0.12.35) and the release kit's batch PRs (rel01235-batch-1) run the screen tests whatever they
+# change: with pushes to main, they catch a wrong guess below before anything ships.
+RELEASE = re.compile(r"^(release-|rel\d+-batch-)")
+
+# Files outside frontend/ that the screen tests (npm test) or the guest page checks (frontend/guest/e2e) read; a name
+# ending in / is a whole folder. test_ci_changes.py scans frontend/ for paths that leave it and fails when one is missing.
+SCREEN_READS = (
+    ".github/",
+    "CHANGELOG.md",
+    "apps/mac/loading/",
+    "apps/mac/src/main.rs",
+    "apps/mac/src/switcher.rs",
+    "docs/agents-connect.md",
+    "scripts/ci_changes.py",
+    "scripts/release_required_checks.txt",
+    "site/docs/phone.html",
+    "site/tg/",
+    "src/db/models.rs",
+    "src/pocket/",
+    "src/server/mcp_oauth.rs",
+    "src/server/profile_turn.rs",
+    "src/teams/presets.json",
+    "tests/fixtures/mention_handles.json",
+    "tests/fixtures/tool_words.json",
+)
+# Everything else known not to reach the screens. A path in neither list (frontend/, a new top-level folder) runs them.
+NOT_SCREENS_PREFIXES = (
+    "apps/",
+    "blog/",
+    "changelog.d/",
+    "deploy/",
+    "docker/",
+    "docs/",
+    "packaging/",
+    "packs/",
+    "proto/",
+    "scripts/",
+    "site-src/",
+    "site/",
+    "src/",
+    "tests/",
+)
+NOT_SCREENS_FILES = {"Cargo.lock", "Cargo.toml", "README.md", "build.rs", "build_manual.rs", "docker-compose.yml"}
 MEDIA = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".mp4", ".webm", ".mov", ".mp3", ".m4a"}
 
 
@@ -68,10 +115,23 @@ def is_docs_only(paths) -> bool:
     return bool(paths) and all(is_docs_file(p) for p in paths)
 
 
+def is_screen_read(path: str) -> bool:
+    return any(path.startswith(p) if p.endswith("/") else path == p for p in SCREEN_READS)
+
+
+def needs_screen_tests(head_ref: str, paths) -> bool:
+    paths = [p.strip() for p in paths if p.strip()]
+    # No branch name or no changed paths means we couldn't tell: run them
+    if not head_ref or not paths or RELEASE.search(head_ref):
+        return True
+    return any(is_screen_read(p) or not (p in NOT_SCREENS_FILES or p.startswith(NOT_SCREENS_PREFIXES)) for p in paths)
+
+
 def outputs(head_ref: str, paths) -> dict:
     red = is_red_proof(head_ref)
     docs = is_docs_only(paths)
-    return {"red_proof": red, "docs_only": docs, "full": not (red or docs)}
+    return {"red_proof": red, "docs_only": docs, "full": not (red or docs),
+            "screen_tests": needs_screen_tests(head_ref, paths)}
 
 
 def main(argv=None) -> int:

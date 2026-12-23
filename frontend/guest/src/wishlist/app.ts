@@ -5,7 +5,7 @@
 // can undo it. Plain DOM, text only, no inline style (pocket CSP).
 import { Api, backoff, Env, Fail, Live } from '../api';
 import type { Tg } from '../tg/launch';
-import { h, Kid } from '../dom';
+import { h, Kid, leaveToIme } from '../dom';
 import { day } from '../app';
 import { madeStrip } from '../madewith';
 import { Claims, Store } from './claims';
@@ -14,7 +14,7 @@ import { GuestItem, Link, wishFrom, WishGuestView } from './view';
 
 export type WishEnv = Env & {
   store?: Store | null;
-  random: (b: Uint8Array) => Uint8Array;
+  random: (b: Uint8Array<ArrayBuffer>) => Uint8Array;
   tg?: Tg;
 };
 
@@ -301,6 +301,7 @@ export class WishlistApp {
     input.value = this.note;
     input.addEventListener('input', () => (this.note = input.value));
     input.addEventListener('keydown', (e) => {
+      if (leaveToIme(e)) return;
       if (e.key === 'Enter') void this.claim(it);
     });
     const sheet = h(

@@ -4,7 +4,7 @@
 // the share preview while a cost is typed (design G6/G7, worked out the way the server will, never sent).
 import { Api, Env, Fail, Live } from '../api';
 import type { Tg } from '../tg/launch';
-import { AVATARS, h, Kid } from '../dom';
+import { AVATARS, h, Kid, leaveToIme } from '../dom';
 import { CREATURE_NAMES } from '../art';
 import { clock } from '../app';
 import { PinInput, Problem } from '../santa/pin';
@@ -1350,6 +1350,7 @@ export class SplitApp {
       void this.save();
     });
     form.addEventListener('keydown', (e) => {
+      if (leaveToIme(e)) return;
       if (e.key === 'Escape' && !f.waiting) {
         e.preventDefault();
         this.closeForm();

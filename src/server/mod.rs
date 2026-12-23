@@ -29,6 +29,7 @@ pub mod routine_draft;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
+mod ollama_window;
 pub mod budget;
 pub mod spend_stop;
 pub mod bot_budget;

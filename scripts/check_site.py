@@ -10,6 +10,7 @@
   - blog: every published post in site-src/blog is built with BlogPosting and breadcrumb JSON-LD, article meta, a 15-70
     character title and 50-160 character description, is linked from blog/index.html and listed in the sitemap and in
     blog/feed.xml (which must parse as RSS); draft posts are nowhere
+  - docs/frameworks.html gives each Framework's version, steps and roles as packs/methods/<id>/method.json has them
 
 Run `python3 scripts/check_site.py` after build_site.py (`--drafts` after `build_site.py --drafts`, to check drafts too).
 """
@@ -292,6 +293,35 @@ def check_tg(errors, sitemap_urls):
             err(f"{asset} not found")
 
 
+def check_frameworks(errors):
+    """docs/frameworks.html says what packs/methods/<id>/method.json says: each Framework's version, its steps (and
+    the fewer-steps path) in order, and which role does each step."""
+    text = (OUT / "docs/frameworks.html").read_text()
+    for path in sorted((ROOT / "packs/methods").glob("*/method.json")):
+        m = json.loads(path.read_text())
+        block = re.search(rf'<h2 id="{re.escape(m["id"])}">(.*?)(?=<h2 |<div class="note)', text, re.S)
+        if not block:
+            errors.append(f'docs/frameworks.html: no section for {m["name"]}')
+            continue
+        section = html.unescape(re.sub(r"<[^>]+>", "", block[1]))
+        label = {s["id"]: s["label"] for s in m["stages"]}
+        want = ["Steps: " + " → ".join(label[i] for i in m["tracks"]["all"])]
+        if m["tracks"]["fewer"]:
+            want.append("Fewer steps: " + " → ".join(label[i] for i in m["tracks"]["fewer"]))
+        elif "Fewer steps:" in section:
+            errors.append(f'docs/frameworks.html: {m["name"]} has one path, the page lists fewer steps')
+        for role in m["roles"]:
+            does = [s["label"] for s in m["stages"] if s["role_id"] == role["role_id"]]
+            want.append(f'{role["label"]}: ' + (", ".join(does) + "." if does else ""))
+        if m["source"]:
+            want.append(f'{m["name"]} {m["source"]["version"]} by {m["source"]["attribution"]} ({m["source"]["license"]})')
+        lines = section.splitlines()
+        for w in want:
+            # A steps line must match to its end, so an extra step on the page is caught too.
+            if not (any(line.strip() == w for line in lines) if "teps: " in w else w in section):
+                errors.append(f'docs/frameworks.html: {m["name"]} should say "{w}" (packs/methods/{m["id"]}/method.json)')
+
+
 def main():
     drafts = "--drafts" in sys.argv[1:]
     errors = []
@@ -369,6 +399,7 @@ def main():
             errors.append(f"sitemap.xml: {url} has no page")
     check_blog(errors, sitemap_urls, drafts)
     check_tg(errors, sitemap_urls)
+    check_frameworks(errors)
     robots = (OUT / "robots.txt").read_text()
     if f"Sitemap: {SITE_URL}/sitemap.xml" not in robots or "Disallow: /\n" in robots:
         errors.append("robots.txt: missing sitemap line or blocks the site")

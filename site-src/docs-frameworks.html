@@ -1,0 +1,105 @@
+title: Frameworks for coding teams: BMad, OpenSpec, Spec Kit
+description: Pick how a kwant coding team builds: kwant default, BMad Method, OpenSpec, Spec Kit or Superpowers. The steps, who does each one, the files, and where it stops for you.
+card_title: Frameworks
+path: docs/frameworks.html
+nav: frameworks
+card: Five ways a coding team can build: the steps, who does each one, and where it stops for you.
+card_art: avatar:tech_lead
+---
+<h1>Frameworks: how a coding team builds</h1>
+<p class="intro">A Framework sets the steps a coding team follows, which bot does each one, and where the work stops for your OK. Every team can have its own. All five end in a pull request that you merge.</p>
+
+<h2 id="pick">Pick a Framework</h2>
+<p>Turn on <a href="dev-mode.html">Dev mode</a>, then open <strong>Settings › This space › Frameworks</strong>. Each coding team has a row with its Framework and where it stops. Press <strong>Change</strong> to pick another. <strong>New coding teams start with</strong> sets the one new teams get.</p>
+<figure>
+  <div class="frame"><img src="{{root}}assets/media/thumb-v0102-frameworks-640.webp" srcset="{{root}}assets/media/thumb-v0102-frameworks-640.webp 640w, {{root}}assets/media/thumb-v0102-frameworks-1280.webp 1280w" sizes="(max-width: 860px) 100vw, 728px" width="1280" height="800" loading="lazy" decoding="async" alt="The Frameworks card in kwant's space settings. The coding team is on kwant default and stops before building, with a Change button. Below it, New coding teams start with kwant default."></div>
+  <figcaption>One row per coding team, and the Framework new teams start with.</figcaption>
+</figure>
+<ul>
+  <li><strong>A role no bot fits</strong> is covered by the team's lead.</li>
+  <li><strong>All steps or fewer:</strong> BMad Method, OpenSpec and Spec Kit also have a shorter path. The lead picks by the size of the change. To choose for your next message, use the Framework's button under the message box: <strong>Lead picks</strong>, <strong>All steps</strong> or <strong>Fewer steps</strong>.</li>
+  <li><strong>Changes apply to new requests.</strong> Work already started finishes with the Framework it began with.</li>
+</ul>
+
+<h2 id="kwant">kwant default</h2>
+<p>Quick changes and small teams. A short plan, then build.</p>
+<ul>
+  <li><strong>Steps:</strong> Plan → Build</li>
+  <li><strong>Who does what:</strong> Lead: Plan. Developer: Build. QA: checks the pull request.</li>
+  <li><strong>Files:</strong> none. The plan stays in the chat.</li>
+</ul>
+<p class="updated">Made by kwant.</p>
+
+<h2 id="bmad">BMad Method</h2>
+<p>Big or new projects. A full plan first, then one story at a time.</p>
+<ul>
+  <li><strong>Steps:</strong> Brief → Requirements → UX design → Technical design → Stories → Story plan → Build → Code review</li>
+  <li><strong>Fewer steps:</strong> Story plan → Build → Code review</li>
+  <li><strong>Who does what:</strong> Analyst (Mary): Brief. Product manager (John): Requirements. UX designer (Sally): UX design. Architect (Winston): Technical design. Product owner (Sofia): Stories. Builder (Amelia): Story plan, Build. Code reviewer: Code review.</li>
+  <li><strong>Files:</strong> <code>_bmad-output/</code> in your repo.</li>
+</ul>
+<p class="updated">Adapted from <a href="https://github.com/bmad-code-org/BMAD-METHOD" rel="noopener">BMad Method</a> v7.2.1 by BMad Code, LLC (MIT). BMad, BMad Method, BMad Core and BMad Code are trademarks of BMad Code, LLC.</p>
+
+<h2 id="openspec">OpenSpec</h2>
+<p>Existing code: one change at a time, proposed before it is built.</p>
+<ul>
+  <li><strong>Steps:</strong> Explore → Propose → Apply → Verify → Archive</li>
+  <li><strong>Fewer steps:</strong> Propose → Apply → Archive</li>
+  <li><strong>Who does what:</strong> Lead: Explore, Propose, Archive. Developer: Apply. QA: Verify.</li>
+  <li><strong>Files:</strong> <code>openspec/</code> in your repo. Each change is in <code>openspec/changes/&lt;name&gt;/</code>, the live specs in <code>openspec/specs/</code>, and finished changes in <code>openspec/changes/archive/</code>.</li>
+</ul>
+<p class="updated">Adapted from <a href="https://github.com/Fission-AI/OpenSpec" rel="noopener">OpenSpec</a> v2.2.0 by Fission AI (MIT).</p>
+
+<h2 id="spec-kit">Spec Kit</h2>
+<p>New features where the spec is the contract.</p>
+<ul>
+  <li><strong>Steps:</strong> Constitution → Specify → Clarify → Plan → Checklist → Tasks → Analyze → Implement → Converge</li>
+  <li><strong>Fewer steps:</strong> Specify → Plan → Tasks → Implement → Converge</li>
+  <li><strong>Who does what:</strong> Lead: Constitution, Plan, Tasks. Spec writer: Specify, Clarify. Builder: Implement. Reviewer: Checklist, Analyze, Converge.</li>
+  <li><strong>Files:</strong> <code>specs/</code> and <code>.specify/</code> in your repo. Each feature has a folder, such as <code>specs/001-user-auth/</code>. The project's rules, its constitution, are in <code>.specify/memory/</code>.</li>
+</ul>
+<p class="updated">Adapted from <a href="https://github.com/github/spec-kit" rel="noopener">Spec Kit</a> v1.4.7 by GitHub (MIT). GitHub is a trademark of GitHub, Inc.</p>
+
+<h2 id="superpowers">Superpowers</h2>
+<p>Disciplined build loops: tests first, a review between tasks.</p>
+<ul>
+  <li><strong>Steps:</strong> Brainstorm → Plan → Build → Code review → Finish</li>
+  <li><strong>Who does what:</strong> Lead: Brainstorm, Plan. Builder: Build, Finish. Reviewer: Code review.</li>
+  <li><strong>Files:</strong> <code>docs/superpowers/</code> in your repo. Designs are in <code>docs/superpowers/specs/</code> and plans in <code>docs/superpowers/plans/</code>.</li>
+</ul>
+<p class="updated">Adapted from <a href="https://github.com/obra/superpowers" rel="noopener">Superpowers</a> v7.0.2 by Jesse Vincent (MIT). Superpowers is a project of Jesse Vincent and Prime Radiant.</p>
+
+<div class="note px"><b class="bar" aria-hidden="true"></b><p>The bots follow kwant's own short texts, adapted from these projects. kwant doesn't run their scripts, installers or command-line tools. It is compatible with them, but not endorsed by or affiliated with the people who make them.</p></div>
+
+<h2 id="which">Which Framework for which job</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">You want</th><th scope="col">Pick</th></tr></thead>
+  <tbody>
+    <tr><td>A small, clear change</td><td><a href="#kwant">kwant default</a>. Two steps and no extra files. The fastest on both test projects.</td></tr>
+    <tr><td>A big or new project, planned before any code</td><td><a href="#bmad">BMad Method</a>. Requirements, UX, technical design and stories come first. It cost the most on both test projects.</td></tr>
+    <tr><td>A change to code you already have</td><td><a href="#openspec">OpenSpec</a>. A proposal before the build, and specs that stay in the repo.</td></tr>
+    <tr><td>A feature built to a written spec</td><td><a href="#spec-kit">Spec Kit</a>. A spec, a plan and tasks before any code. The last step checks the code against the spec.</td></tr>
+    <tr><td>A design first, then tests before code</td><td><a href="#superpowers">Superpowers</a>. It builds task by task, with a review after each one.</td></tr>
+  </tbody>
+</table></div>
+<p>Speed and cost come from ten runs on kwant 0.11.1, all with the same model. <a href="../blog/coding-frameworks-compared-in-kwant.html">See the minutes, dollars and bugs for each one</a>.</p>
+
+<h2 id="stops">Where it stops for you</h2>
+<p>Each team also has a stop choice. Press <strong>Change</strong> on its row to set it:</p>
+<ul>
+  <li><strong>Before building:</strong> you approve the plan, or the stories, once. Then the team builds. New teams start here.</li>
+  <li><strong>At every check:</strong> you approve each file the Framework asks a person to read.</li>
+  <li><strong>Never:</strong> the team decides on its own. You still merge the pull request, and production steps still wait for you.</li>
+</ul>
+<p>At a stop, a card in <strong>Needs you</strong> asks you to <strong>Approve</strong> or <strong>Ask for changes</strong>. It comes after these steps:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Framework</th><th scope="col">Before building</th><th scope="col">At every check</th></tr></thead>
+  <tbody>
+    <tr><td>kwant default</td><td>Plan</td><td>Plan</td></tr>
+    <tr><td>BMad Method</td><td>Story plan</td><td>Brief, Requirements, UX design, Technical design, Stories, Story plan</td></tr>
+    <tr><td>OpenSpec</td><td>Propose</td><td>Explore, Propose, Verify</td></tr>
+    <tr><td>Spec Kit</td><td>Analyze, or Plan with fewer steps</td><td>Constitution, Specify, Clarify, Plan, Checklist, Analyze</td></tr>
+    <tr><td>Superpowers</td><td>Plan</td><td>Brainstorm, Plan</td></tr>
+  </tbody>
+</table></div>
+<p>With fewer steps, the steps left out don't stop either. A bot can still ask you a question in the chat along the way.</p>

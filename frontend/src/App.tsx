@@ -122,7 +122,7 @@ import { notSentTo, plainError, type PlainContext, type PlainError } from './pla
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
-import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
+import { setBadgeBots, setBadgeEngines, setBadgeProfiles, setBadgeSpace } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
@@ -3388,9 +3388,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <ArchivedAsk messageId={msg.id} from={kwantName(msg.sender_id) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : 'kwant')} text={text} flash={flash} />
   );
   const renderQuestion = (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => {
+    const q = questionView(meta, questions[meta.question_id]);
+    // D1: closed by the archive, also after a Restore; by time when it has no reason (older).
+    if (q.status === 'cancelled' && q.closed_reason === 'channel_archived') return closedAsk(msg, flash, meta.question);
     if (readOnlyChat) {
-      // D1: open, or cancelled by the archive itself, it reads "Closed when the channel was archived", never "skipped".
-      const q = questionView(meta, questions[meta.question_id]);
       if (q.status === 'open' || closedByArchive(openChannel, q.status, questions[meta.question_id]?.answered_at)) return closedAsk(msg, flash, meta.question);
     }
     const live = questions[meta.question_id];
@@ -5024,6 +5025,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [kwants]);
   useEffect(() => setBadgeEngines(engines.engines), [engines.engines]);
   useEffect(() => setBadgeProfiles(profiles), [profiles]);
+  // The tip names the model from this space's catalog, like the chip (badge-tip-uses-chips-words).
+  useEffect(() => setBadgeSpace(space.id), [space.id]);
 
   // What the empty chat shows: a bot's home, #general's, a team's home, or nothing special for another channel.
   const chatHome: ChatHome = currentKwant
