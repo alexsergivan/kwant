@@ -430,6 +430,24 @@ test('an end this page didn’t hold is remembered too: a late update brings no 
   }
 });
 
+test('Stop’s late answer ends only the turns it was pressed for: the bot’s next turn keeps its strip', () => {
+  const run = (turn_id, actions = 1) => ({ agent_id: 'k1', turn_id, apps: ['TextEdit'], actions, waiting: false });
+  let u = s.applyScreenEvent(s.NO_SCREEN_USE, 'screen_session', run('t1'));
+  const pressed = s.turnsOf(u, 'k1');
+  u = s.applyScreenEvent(u, 'screen_session_ended', { agent_id: 'k1', turn_id: 't1', reason: 'stopped', cleared_grants: [] });
+  u = s.applyScreenEvent(u, 'turn_started', { kwant_id: 'k1', turn_id: 't2' });
+  u = s.applyScreenEvent(u, 'screen_session', run('t2'));
+  const yes = { ok: true, stopped: true, cleared: ['TextEdit'] };
+  u = s.applyStopAnswer(u, 'k1', yes, pressed);
+  u = s.applyScreenEvent(u, 'screen_session', run('t2', 2));
+  assert.deepEqual(u.sessions.map((x) => [x.turnId, x.actions]), [['t2', 2]]);
+  assert.ok(!('k1' in u.stopped), 'no "stopped" beside a strip that runs');
+  // The first turn's end never came: the answer still ends it, and only it
+  let v = s.applyScreenEvent(s.NO_SCREEN_USE, 'screen_session', run('t1'));
+  v = s.applyStopAnswer(s.applyScreenEvent(v, 'screen_session', run('t2')), 'k1', yes, ['t1']);
+  assert.deepEqual(v.sessions.map((x) => x.turnId), ['t2']);
+  assert.ok(v.over.includes('t1'));
+});
 test('ends heard twice are kept once, and only the newest are kept', () => {
   const end = (u, t) => s.applyScreenEvent(s.applyScreenEvent(u, 'screen_session_ended', ended({ turn_id: t })), 'turn_ended', { turn_id: t });
   const u = Array.from({ length: 60 }, (_, i) => `t${i}`).reduce(end, s.NO_SCREEN_USE);
