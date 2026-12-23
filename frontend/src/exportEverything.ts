@@ -1,7 +1,8 @@
 // Settings › Export everything: the person's whole kwant as one download (POST /api/export/everything).
 //
 // The passphrase only ever goes into the request's body: never into an address, a log, an error or browser storage.
-// The server's answer can break off half way, so a file counts as whole only once all of it has arrived.
+// The server's answer can break off half way, and not every browser notices: WebKit can take a closed connection
+// for a normal end. So the page asks for an end mark, and a file counts as whole only when the mark says so.
 import { downloadName } from './imports';
 import { PersonCancelledError, personFetch } from './auth';
 
@@ -59,6 +60,18 @@ export async function exportEverything(passphrase: string | null, signal: AbortS
   return Promise.race([stopped, run(passphrase, signal, onProgress)]);
 }
 
+/** The server's last line, sent only after the whole file: how many bytes came before it. */
+const END_MARK = /\nkwant-export-complete:(\d+)\n$/;
+const LONGEST_MARK = 64;
+
+/** The file without its end mark, or null when the mark is missing or counts other bytes than arrived. */
+async function wholeFile(answer: Blob): Promise<Blob | null> {
+  const mark = END_MARK.exec(await answer.slice(-LONGEST_MARK).text());
+  if (!mark) return null;
+  const size = answer.size - mark[0].length;
+  return Number(mark[1]) === size ? answer.slice(0, size) : null;
+}
+
 async function run(passphrase: string | null, signal: AbortSignal, onProgress: ExportProgress): Promise<string> {
   onProgress(null);
   let res: Response;
@@ -66,7 +79,7 @@ async function run(passphrase: string | null, signal: AbortSignal, onProgress: E
     res = await personFetch(EXPORT_EVERYTHING_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(passphrase === null ? { no_passphrase: true } : { passphrase }),
+      body: JSON.stringify({ ...(passphrase === null ? { no_passphrase: true } : { passphrase }), end_mark: true }),
       signal,
     });
   } catch (e) {
@@ -92,14 +105,10 @@ async function run(passphrase: string | null, signal: AbortSignal, onProgress: E
       },
     }),
   );
-  let blob: Blob;
-  try {
-    blob = await new Response(counted).blob();
-  } catch {
-    throw new ExportEverythingError(EXPORT_TEXT.broken);
-  }
+  const file = await new Response(counted).blob().then(wholeFile).catch(() => null);
   signal.throwIfAborted();
-  save(blob, name);
+  if (!file) throw new ExportEverythingError(EXPORT_TEXT.broken);
+  save(file, name);
   return name;
 }
 
