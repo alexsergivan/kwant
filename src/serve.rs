@@ -84,6 +84,8 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     let state = AppState::new(config.clone(), db, tools, broker, router);
     // kwant Cloud AI4: a hosted kwant's every space has its "kwant AI" account before any turn
     crate::server::hosted_ai::seed(&state).await;
+    // And a kwant that left Cloud keeps none of them
+    crate::server::hosted_ai::remove_left_over(&state).await;
     let kept = state.broker.load_saved().await;
     if kept > 0 {
         tracing::info!(count = kept, "kept the \"always allow\" answers from before the restart");

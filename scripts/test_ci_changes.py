@@ -126,6 +126,14 @@ FRONTEND = ROOT / "frontend"
 NOT_IN_CI = FRONTEND / "guest/e2e/tg-apps.mjs"
 QUOTED = re.compile(r"""(['"`])((?:(?!\1)[^\\\n])+)\1""")
 JOINED = re.compile(r"""\b(?:join|resolve)\(([^\n]*?)((?:,\s*['"][^'"\n]*['"])+)\s*\)""")
+# One argument of join(): 'a', or one folder with a changing end such as `.page-${process.pid}`
+PIECES = r"""((?:,\s*(?:['"][^'"\n]*['"]|`[\w.-]*\w[\w.-]*\$\{[\w.]+\}`))+)"""
+# const here = path.dirname(fileURLToPath(import.meta.url)), and const x = path.join(here, 'a', 'b')
+FOLDER = re.compile(r"\b(?:const|let|var)\s+(\w+)\s*=\s*(?:path\.)?(?:dirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)"
+                    r"|(?:join|resolve)\(\s*(\w+)" + PIECES + r"\s*\))\s*(?:;|$)", re.M)
+# writeFileSync(path.join(x, 'entry.tsx'), `
+WRITTEN = re.compile(r"\bwriteFile(?:Sync)?\(\s*(?:path\.)?(?:join|resolve)\(\s*(\w+)" + PIECES + r"\s*\)\s*,\s*`")
+IMPORT = re.compile(r"\b(?:import|from)\s*$")
 
 
 def outside(target):
@@ -137,22 +145,83 @@ def outside(target):
     return rel + "/" if rel and path.is_dir() else rel
 
 
+def strings(args):
+    return [m[1] or m[2] or "" for m in re.finditer(r"""['"]([^'"\n]*)['"]|`([^`\n]*)`""", args)]
+
+
+def named_folders(file, text):
+    """{name: folder} for the constants that hold the file's own folder, or a fixed path from it. A name set twice is left out."""
+    names = {}
+    for m in FOLDER.finditer(text):
+        base = names.get(m[2]) if m[2] else file.parent
+        if base and len(re.findall(rf"(?<![\w.$]){m[1]}\s*=(?![=>])", text)) == 1:
+            names[m[1]] = pathlib.Path(os.path.normpath(base.joinpath(*strings(m[3] or ""))))
+    return names
+
+
+def template_end(text, i):
+    """Where the template literal whose text starts at i ends, with ${ } and the templates inside it; None if it doesn't."""
+    inside = ["`"]
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 1
+        elif inside[-1] == "`":
+            if c == "`":
+                inside.pop()
+                if not inside:
+                    return i
+            elif text.startswith("${", i):
+                inside.append("{")
+                i += 1
+        elif c in "`{":
+            inside.append(c)
+        elif c == "}":
+            inside.pop()
+        elif c in "'\"":
+            end = re.compile(rf"(?:\\.|[^\\{c}\n])*{c}").match(text, i + 1)
+            if not end:
+                return None
+            i = end.end() - 1
+        i += 1
+    return None
+
+
+def written_sources(text, names):
+    """(start, end, folder) of each template that is written straight into a file in a named folder."""
+    for m in WRITTEN.finditer(text):
+        end = template_end(text, m.end())
+        if m[1] in names and end:
+            yield m.end(), end, names[m[1]].joinpath(*strings(m[2])).parent
+
+
 def outside_reads(file, text):
     """The repo paths outside frontend/ that one frontend file names, as {path}.
 
     Seen: a quoted '../' path or import, from the file's folder or (as an existing file) from frontend/, where npm test runs;
     join(x, '..', 'a', 'b'); and a template such as `../../${p}`, which counts every quoted repo path in that file, or the
     folder before the ${ when there is none. Not seen: a path put together in another way. The run on main is for that.
+
+    join() starts from frontend/, or from the file's own folder when it names it (import.meta, or a constant that holds it).
+    An import in source the file writes elsewhere (writeFileSync(join(tmp, 'entry.tsx'), `...`)) starts from that folder;
+    when the folder isn't known, from the file's own.
     """
     found = set()
-    quoted = [m[2] for m in QUOTED.finditer(text)]
-    for lit in quoted:
+    names = named_folders(file, text)
+    written = list(written_sources(text, names))
+    matches = list(QUOTED.finditer(text))
+    quoted = [m[2] for m in matches]
+    for m in matches:
+        lit = m[2]
         if not lit.startswith(("../", "./../")) and lit != "..":
             continue
         fixed = lit.split("${", 1)[0]
         if fixed != lit:
             fixed = fixed.rpartition("/")[0]
-        path = outside(file.parent / fixed)
+        base = file.parent
+        if IMPORT.search(text, max(0, m.start() - 20), m.start()):
+            base = next((folder for start, end, folder in written if start <= m.start() < end), base)
+        path = outside(base / fixed)
         if path == "" and fixed != lit:
             named = {outside(ROOT / q) for q in quoted if "/" in q and not q.startswith((".", "/"))} - {None, ""}
             found |= named or {""}
@@ -161,9 +230,10 @@ def outside_reads(file, text):
         elif fixed == lit and (FRONTEND / lit).is_file():
             found.add(outside(FRONTEND / lit))
     for m in JOINED.finditer(text):
-        parts = re.findall(r"""['"]([^'"\n]*)['"]""", m[2])
+        parts = strings(m[2])
         if ".." in parts:
-            base = file.parent if "import.meta" in m[1] else FRONTEND
+            name = re.search(r"(?<![\w.$])(\w+)\s*$", m[1])
+            base = file.parent if "import.meta" in m[1] else names.get(name[1] if name else "", FRONTEND)
             path = outside(base.joinpath(*parts))
             if path is not None:
                 found.add(path)
@@ -220,6 +290,45 @@ class ScreenReads(unittest.TestCase):
             self.assertEqual(outside_reads(file, text), {path}, text)
             self.assertFalse(ci_changes.is_screen_read(path), text)
         self.assertEqual(outside_reads(file, "read('../src/App.tsx'); id = '../../etc/passwd'"), set())
+
+    # How Life's browser tests build their page: a temporary folder in frontend/e2e/ and an entry.tsx written into it
+    PAGE = """const here = path.dirname(fileURLToPath(import.meta.url));
+const front = path.resolve(here, '..');
+const root = path.join(front, 'e2e', '.life-x');
+fs.writeFileSync(
+  path.join(root, 'entry.tsx'),
+  `${styles.map((s) => `import '../../src/${s}';`).join('\\n')}
+import { TodayPage } from '../../src/life';
+`);
+"""
+
+    def test_a_page_built_in_a_temporary_folder_stays_in_frontend(self):
+        file = FRONTEND / "e2e/new.mjs"
+        self.assertEqual(outside_reads(file, self.PAGE), set())
+        self.assertEqual(outside_reads(file, self.PAGE.replace("path.", "")), set())
+        self.assertEqual(outside_reads(file, self.PAGE.replace("'.life-x'", "`.life-x-${process.pid}`")), set())
+
+    def test_a_real_outside_read_next_to_a_built_page_is_found(self):
+        file = FRONTEND / "e2e/new.mjs"
+        for text, path in (
+            ("readFileSync(new URL('../../src/serve.rs', import.meta.url))", "src/serve.rs"),
+            ("import x from '../../src/teams/presets.json';", "src/teams/presets.json"),
+            ("const src = `\nimport '../../src/${s}';`;", "src/"),
+            ("path.join(here, '..', '..', 'src', 'serve.rs')", "src/serve.rs"),
+            ("path.join(front, '..', 'src', 'serve.rs')", "src/serve.rs"),
+            ("path.join(root, '..', '..', '..', 'proto')", "proto/"),
+            ("path.join(other, '..', 'src', 'serve.rs')", "src/serve.rs"),
+            ("fs.writeFileSync(path.join(root, 'b.ts'), `\nimport '../../../src/${s}';`);", "src/"),
+            ("fs.writeFileSync(path.join(root, 'b.ts'), `\nimport '../../../proto';`);", "proto/"),
+            ("fs.writeFileSync(path.join(root, 'b.ts'), `\n${read('../../src/serve.rs')}\n`);", "src/serve.rs"),
+            ("fs.writeFileSync(path.join(tmp, 'b.ts'), `\nimport '../../src/${s}';`);", "src/"),
+        ):
+            self.assertEqual(outside_reads(file, self.PAGE + text), {path}, text)
+        # A folder that isn't known: the file's own is the base again
+        self.assertEqual(outside_reads(file, self.PAGE.replace("'.life-x'", "`${name}`")), {"src/", "src/life/"})
+        # Set twice, so it may be another folder: frontend/ is the base again
+        self.assertEqual(outside_reads(file, "let here = dirname(fileURLToPath(import.meta.url));\nhere = other;\n"
+                                             "join(here, '..', 'src', 'serve.rs')"), {"src/serve.rs"})
 
     def test_the_skipped_script_is_not_run_in_ci(self):
         self.assertTrue(NOT_IN_CI.exists())

@@ -351,7 +351,8 @@ const OPEN_SETTINGS: &str = "notify_webhook_url notify_on max_turns_per_agent ma
     checkpoint_keep autofix lessons memory_tidy recovery_budget_pct flight_school flight_school_new_bot_tier auditor \
     auditor_daily_cap auditor_model verifier verifier_daily_cap skill_foundry skill_foundry_model skill_foundry_daily_drafts \
     skill_foundry_replays skill_foundry_replay_tokens automation_discovery automation_discovery_daily_cap truth_ledger \
-    fact_dispute_scan pocket_apps pocket_make pocket_made_with pocket_telegram_bot pocket_telegram pocket_public_url";
+    fact_dispute_scan pocket_apps pocket_make pocket_made_with pocket_telegram_bot pocket_telegram pocket_public_url \
+    allow_account_signin";
 
 #[tokio::test]
 async fn one_locked_setting_refuses_the_whole_save() {

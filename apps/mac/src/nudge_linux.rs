@@ -4,9 +4,10 @@
 //! system notification names who needs you. The rules are in `nudge.rs`.
 //!
 //! Notifications go straight to the freedesktop notification service over D-Bus with zbus,
-//! which the app already links (tauri-plugin-single-instance uses it), so no new crate.
+//! the Rust D-Bus library tauri-plugin-single-instance is built on too (an older major so far).
 
 use crate::nudge::{self, Change};
+use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 use tauri::{image::Image, tray::TrayIcon, AppHandle, UserAttentionType};
@@ -132,8 +133,10 @@ impl Nudger {
 /// A notification's place (`Place::key`) and item, by its id.
 type Targets = Arc<Mutex<HashMap<u32, (String, String)>>>;
 
+/// zbus 6 is async only: each D-Bus step runs in its own `zbus::block_on`, so this thread is
+/// never inside one while it waits for the next nudge (zbus drives the connection meanwhile).
 fn notify_loop(handle: AppHandle, rx: mpsc::Receiver<nudge::Pill>) {
-    let conn = match zbus::blocking::Connection::session() {
+    let conn = match zbus::block_on(zbus::Connection::session()) {
         Ok(c) => c,
         Err(e) => {
             tracing::info!(error = %e, "no session bus; nudges won't show notifications");
@@ -141,7 +144,7 @@ fn notify_loop(handle: AppHandle, rx: mpsc::Receiver<nudge::Pill>) {
             return;
         }
     };
-    let proxy = match zbus::blocking::Proxy::new(&conn, BUS_NAME, BUS_PATH, BUS_NAME) {
+    let proxy = match zbus::block_on(zbus::Proxy::new(&conn, BUS_NAME, BUS_PATH, BUS_NAME)) {
         Ok(p) => p,
         Err(e) => {
             tracing::info!(error = %e, "no notification service");
@@ -149,7 +152,7 @@ fn notify_loop(handle: AppHandle, rx: mpsc::Receiver<nudge::Pill>) {
             return;
         }
     };
-    let caps: Vec<String> = proxy.call("GetCapabilities", &()).unwrap_or_default();
+    let caps: Vec<String> = zbus::block_on(proxy.call("GetCapabilities", &())).unwrap_or_default();
     let actions = caps.iter().any(|c| c == "actions");
     let body_markup = caps.iter().any(|c| c == "body-markup");
     let icon = image_data(APP_ICON);
@@ -161,17 +164,18 @@ fn notify_loop(handle: AppHandle, rx: mpsc::Receiver<nudge::Pill>) {
         let body = if body_markup { escape_markup(&p.detail) } else { p.detail.clone() };
         // "default" is a click on the notification itself; no Allow/Deny buttons, ever
         let acts: Vec<&str> = if actions { vec!["default", "Open"] } else { vec![] };
-        let mut hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
-        hints.insert("desktop-entry", zbus::zvariant::Value::from("kwant"));
-        hints.insert("urgency", zbus::zvariant::Value::from(1u8));
+        let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
+        hints.insert("desktop-entry", zbus::Variant::from("kwant"));
+        hints.insert("urgency", zbus::Variant::from(1u8));
         if let Some(i) = &icon {
-            hints.insert("image-data", zbus::zvariant::Value::from(zbus::zvariant::Structure::from(i.clone())));
+            hints.insert("image-data", zbus::Variant::from(zbus::Structure::from(i.clone())));
         }
         // no app_icon name: the picture travels in image-data
-        let sent = proxy.call::<_, _, u32>(
-            "Notify",
-            &("kwant", 0u32, "", p.headline.as_str(), body.as_str(), acts, hints, -1i32),
-        );
+        let sent =
+            zbus::block_on(proxy.call::<_, _, u32>(
+                "Notify",
+                &("kwant", 0u32, "", p.headline.as_str(), body.as_str(), acts, hints, -1i32),
+            ));
         match sent {
             Ok(id) => {
                 if crate::DEMO.get().is_some() {
@@ -191,17 +195,20 @@ fn notify_loop(handle: AppHandle, rx: mpsc::Receiver<nudge::Pill>) {
 }
 
 /// A click on one of our notifications opens its item in the kwant window.
-fn listen_for_clicks(handle: AppHandle, proxy: zbus::blocking::Proxy<'static>, targets: Targets) {
+fn listen_for_clicks(handle: AppHandle, proxy: zbus::Proxy<'static>, targets: Targets) {
     std::thread::Builder::new()
         .name("kwant-notify-clicks".into())
         .spawn(move || {
-            let Ok(signals) = proxy.receive_signal("ActionInvoked") else { return };
-            for msg in signals {
-                let Ok((id, _action)) = msg.body().deserialize::<(u32, String)>() else { continue };
-                let Some((place, target)) = targets.lock().unwrap().remove(&id) else { continue };
-                let h = handle.clone();
-                let _ = handle.run_on_main_thread(move || crate::open_place_at(&h, &place, Some(&target)));
-            }
+            zbus::block_on(async move {
+                let Ok(mut signals) = proxy.receive_signal("ActionInvoked").await else { return };
+                // ends when the connection closes
+                while let Some(msg) = signals.next().await {
+                    let Ok((id, _action)) = msg.body().deserialize::<(u32, String)>() else { continue };
+                    let Some((place, target)) = targets.lock().unwrap().remove(&id) else { continue };
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || crate::open_place_at(&h, &place, Some(&target)));
+                }
+            })
         })
         .expect("notification click thread");
 }
@@ -238,7 +245,7 @@ mod tests {
         assert_eq!((w, h, stride, alpha, bits, channels), (128, 128, 512, true, 8, 4));
         assert_eq!(data.len(), 128 * 128 * 4);
         assert!(data.chunks(4).any(|px| px[3] > 0), "not a blank picture");
-        let v = zbus::zvariant::Value::from(zbus::zvariant::Structure::from((w, h, stride, alpha, bits, channels, data)));
+        let v = zbus::Variant::from(zbus::Structure::from((w, h, stride, alpha, bits, channels, data)));
         assert_eq!(v.value_signature().to_string(), "(iiibiiay)");
         assert!(image_data(b"not a png").is_none());
     }
