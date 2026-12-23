@@ -49,6 +49,11 @@ pub struct Fake {
     /// What `GET connected_accounts/{id}` says owns an id the connected set doesn't name, as
     /// (user, toolkit): an account that now belongs to someone else (G1i's owner check).
     pub owners: HashMap<String, (String, String)>,
+    /// Further ACTIVE accounts as (user, toolkit, id), listed after the ones in `connected`: a
+    /// second account for one app, or the one a sign-in link opened, once that is finished.
+    pub more: Vec<(String, String, String)>,
+    /// A sign-in link's answer names no account (as Composio Connect's don't).
+    pub link_without_account: bool,
     /// Composio fails every account DELETE (a 500).
     pub fail_delete: bool,
     /// The connected-accounts calls answer only after this long.
@@ -152,7 +157,11 @@ async fn link(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>, Jso
     if let Some(r) = refused(&key_of(&h)) {
         return r;
     }
-    (StatusCode::CREATED, Json(json!({"link_token": "lk_1", "redirect_url": "https://connect.composio.dev/link/lk_1", "connected_account_id": "ca_new"})))
+    let mut answer = json!({"link_token": "lk_1", "redirect_url": "https://connect.composio.dev/link/lk_1"});
+    if !f.lock().unwrap().link_without_account {
+        answer["connected_account_id"] = json!("ca_new");
+    }
+    (StatusCode::CREATED, Json(answer))
 }
 
 async fn execute_direct(State(f): State<Shared>, h: HeaderMap, Path(slug): Path<String>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
@@ -215,8 +224,10 @@ async fn accounts(State(f): State<Shared>, h: HeaderMap, Query(q): Query<HashMap
     let items: Vec<Value> = fake
         .connected
         .iter()
-        .filter(|(user, tk)| q.get("user_ids").is_some_and(|u| u == user) && q.get("toolkit_slugs").is_none_or(|t| t == tk))
-        .map(|(user, tk)| json!({"id": account_id(&fake, user, tk), "status": "ACTIVE", "user_id": user, "toolkit": {"slug": tk}, "is_disabled": false}))
+        .map(|(user, tk)| (user, tk, account_id(&fake, user, tk)))
+        .chain(fake.more.iter().map(|(user, tk, id)| (user, tk, id.clone())))
+        .filter(|(user, tk, _)| q.get("user_ids").is_some_and(|u| u == *user) && q.get("toolkit_slugs").is_none_or(|t| t == *tk))
+        .map(|(user, tk, id)| json!({"id": id, "status": "ACTIVE", "user_id": user, "toolkit": {"slug": tk}, "is_disabled": false}))
         .collect();
     (StatusCode::OK, Json(json!({"items": items, "next_cursor": null})))
 }
@@ -238,7 +249,8 @@ async fn account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>) 
         .owners
         .get(&id)
         .cloned()
-        .or_else(|| fake.connected.iter().find(|(u, tk)| account_id(&fake, u, tk) == id).cloned());
+        .or_else(|| fake.connected.iter().find(|(u, tk)| account_id(&fake, u, tk) == id).cloned())
+        .or_else(|| fake.more.iter().find(|(_, _, a)| *a == id).map(|(u, tk, _)| (u.clone(), tk.clone())));
     match owner {
         Some((user, tk)) => (
             StatusCode::OK,
