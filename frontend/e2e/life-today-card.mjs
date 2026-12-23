@@ -333,6 +333,7 @@ const goes = scene('goes', [mum(), trip(), notSure(ask('back', ['14:05', '14:55'
   m.moments.set('lmom_new', trip({ moment_id: 'lmom_new', title: 'Your Porto trip is ready', act_by: '2026-12-23' }));
   await page.evaluate(() => window.news());
   expect(cfg, await seen(card(page, 'lmom_new')), 'goes: new data doesn’t show');
+  expect(cfg, await seen(page.getByText('2 things are ready')), 'goes: a card that counts down is still counted');
   await look(cfg, page, '4-three-at-once');
   expect(cfg, await gone(card(page, 'lmom_mum'), 16_000), 'goes: the sent card stays');
   expect(cfg, await gone(card(page, 'lmom_trip'), 6000), 'goes: the accepted card stays');
