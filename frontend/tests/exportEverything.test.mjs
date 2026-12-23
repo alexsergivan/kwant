@@ -56,13 +56,29 @@ g.fetch = g.window.fetch = (url, init) => {
     Promise.resolve(answer(init)).then(resolve, reject);
   });
 };
-/** A download the test feeds piece by piece. */
+const END = (bytes) => `\nkwant-export-complete:${bytes}\n`;
+/** A download the test feeds piece by piece. `end` ends it like a whole file, `stop` without the mark that says so. */
 const download = (name, signal) => {
   let feed;
+  let sent = 0;
   const body = new ReadableStream({ start: (c) => void (feed = c) });
   signal?.addEventListener('abort', () => feed.error(signal.reason));
   const res = new Response(body, { headers: { 'Content-Disposition': `attachment; filename="${name}"`, 'Content-Type': 'application/octet-stream' } });
-  return { res, send: (n) => feed.enqueue(new Uint8Array(n)), end: () => feed.close(), breakOff: () => feed.error(new TypeError('network error')) };
+  const say = (text) => feed.enqueue(new TextEncoder().encode(text));
+  return {
+    res,
+    say,
+    send: (n) => {
+      sent += n;
+      feed.enqueue(new Uint8Array(n));
+    },
+    end: () => {
+      say(END(sent));
+      feed.close();
+    },
+    stop: () => feed.close(),
+    breakOff: () => feed.error(new TypeError('network error')),
+  };
 };
 const LOCKED = 'kwant-2026-12-22.tar.age';
 const OPEN = 'kwant-2026-12-22.tar';
@@ -229,7 +245,7 @@ test('the passphrase is sent as it was typed, spaces too, and goes nowhere else'
     answer = () => json({ error: 'The export didn\'t work, and nothing was changed. kwant\'s log says why.', code: 'export_failed' }, 500);
     await exportWith('  marker 4711471147  ');
     assert.equal(asked[0].method, 'POST');
-    assert.deepEqual(JSON.parse(asked[0].body), { passphrase: '  marker 4711471147  ' });
+    assert.deepEqual(JSON.parse(asked[0].body), { passphrase: '  marker 4711471147  ', end_mark: true });
     const elsewhere = [asked[0].url, g.window.location.href, JSON.stringify({ ...g.window.localStorage }), JSON.stringify({ ...g.window.sessionStorage }), document.body.textContent, ...lines].join('\n');
     assert.ok(!elsewhere.includes('4711471147'));
   } finally {
@@ -252,7 +268,7 @@ test('without a passphrase only after the confirmation', async () => {
   assert.equal(inputs().length, 2, 'the way back');
   await press(button('Export without a passphrase'));
   await press(button('Export without a passphrase'));
-  assert.deepEqual(JSON.parse(asked[0].body), { no_passphrase: true });
+  assert.deepEqual(JSON.parse(asked[0].body), { no_passphrase: true, end_mark: true });
   assert.deepEqual(saved.map((s) => s.name), [OPEN]);
   assert.doesNotMatch(says(), /asks for the passphrase/);
 });
@@ -281,7 +297,7 @@ test('preparing, then the amount received, then saved only when all of it is her
   d.end();
   await settle();
   assert.match(says(), /Your file is saved/);
-  assert.deepEqual(saved.map((s) => [s.name, s.blob.size]), [[LOCKED, 13_000_000]]);
+  assert.deepEqual(saved.map((s) => [s.name, s.blob.size]), [[LOCKED, 13_000_000]], 'without the end mark');
   assert.match(status(), new RegExp(LOCKED.replaceAll('.', '\\.')));
   assert.match(says(), /Then start it with the same folder, or it opens empty:\s*KWNT_DATA_DIR=<empty folder> kwnt serve/, 'a plain start would open an empty kwant');
   await press(button('Copy the command'));
@@ -340,6 +356,31 @@ test('a download that breaks off never says saved', async () => {
   assert.match(says(), /The export stopped before it was done, and nothing was saved\. Try again\./);
   assert.doesNotMatch(says(), /Your file is saved|Look in your downloads/);
   assert.equal(saved.length, 0);
+});
+
+test('a download that ends early like a whole one saves nothing: only the end mark, with the right count, says whole', async () => {
+  await openDialog();
+  let d;
+  answer = () => (d = download(LOCKED)).res;
+  await exportWith(GOOD);
+  for (const [why, last] of [
+    ['no mark, as when WebKit takes a lost connection for the end', () => {}],
+    ['a piece is missing', () => d.say(END(3_000_001))],
+    ['the mark is cut off', () => d.say(END(3_000_000).slice(0, -1))],
+    ['the mark is not the end', () => d.say(`${END(3_000_000)}more`)],
+  ]) {
+    d.send(3_000_000);
+    last();
+    d.stop();
+    await settle();
+    assert.match(says(), /The export stopped before it was done, and nothing was saved\. Try again\./, why);
+    assert.equal(saved.length, 0, why);
+    await press(button('Export'));
+  }
+  d.send(3_000_000);
+  d.end();
+  await settle();
+  assert.equal(saved.length, 1, 'and a whole one is saved');
 });
 
 test('Stop ends the request while preparing and while downloading, and nothing is saved', async () => {
