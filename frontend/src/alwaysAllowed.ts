@@ -118,8 +118,18 @@ const BUILTIN: Record<string, string> = {
   notebookedit: 'change a notebook',
 };
 
+/** screen-control-looks-in-settings: kwant's own looks at this Mac's screen, by their whole name (the server's
+ * SCREEN_SERVER_NAME), so another server's `zoom` keeps its own. Words: Mira's screen-control-s4b/design-check.md, point 6. */
+const SCREEN_LOOKS: Record<string, string> = {
+  mcp__kwnt_screen__get_desktop_state: 'take a screenshot of your whole screen',
+  mcp__kwnt_screen__get_window_state: 'look at one window, with a screenshot',
+  mcp__kwnt_screen__zoom: 'take a closer screenshot of part of a window',
+  mcp__kwnt_screen__list_apps: 'see the names of the apps on this Mac',
+  mcp__kwnt_screen__list_windows: 'see the names of your open windows',
+};
+
 /** The tool as the card names it: "Open a pull request on GitHub", "Run a command". */
-export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase()] ?? toolAction(name));
+export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase()] ?? SCREEN_LOOKS[name] ?? toolAction(name));
 
 /** A bot or team row by what it allows, in parts ("going online to api.brightsky.dev"); null for a per-chat row. */
 export const grantRowParts = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'label'>): GrantPart[] | null =>
@@ -129,6 +139,12 @@ export const grantRowParts = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' 
 export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'scope' | 'kind' | 'value' | 'label'>): string => {
   const words = grantText(grantRowParts(g));
   return words ? cap(words) : grantTool(g.tool_name);
+};
+
+/** The same words inside a sentence; a name in them keeps its capitals ("… the apps on this Mac"). */
+export const grantNameInline = (g: Parameters<typeof grantName>[0]): string => {
+  const t = grantName(g);
+  return t.charAt(0).toLowerCase() + t.slice(1);
 };
 
 /** Where it applies: "in every chat and routine", "for every bot in song-studio", "in Weekly report", "in #general", "in your chat". */

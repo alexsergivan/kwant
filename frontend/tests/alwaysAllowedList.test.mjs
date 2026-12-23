@@ -185,3 +185,52 @@ test('a list that fails to load says so, and Try again loads it', async () => {
   await click(btn(host, 'Try again'));
   assert.equal(rows(host).length, 3);
 });
+
+// ---- screen-control-looks-in-settings: a saved look at this Mac's screen, in words (Mira's design check of #2688, point 6) ----
+
+const taken = async (tool_name) => {
+  server = (_url, init) => (init?.method === 'DELETE' ? json(200, { revoked: 1, always_allowed: [] }) : json(200, [grant(tool_name, 'k1', 'direct', 'your chat', 5)]));
+  const host = await mount();
+  const row = host.querySelector('[data-always-allowed-row] p').textContent;
+  const button = host.querySelector('[data-take-back]').getAttribute('aria-label');
+  calls = [];
+  await click(host.querySelector('[data-take-back]'));
+  return { row, button, sent: calls[0].body, done: host.querySelector('[data-always-allowed-done]').textContent.trim() };
+};
+
+// `kwnt_screen` is the server's own name for its screen tools (src/mcp/mod.rs SCREEN_SERVER_NAME).
+for (const [tool, words] of [
+  ['get_desktop_state', 'Take a screenshot of your whole screen'],
+  ['get_window_state', 'Look at one window, with a screenshot'],
+  ['zoom', 'Take a closer screenshot of part of a window'],
+  ['list_apps', 'See the names of the apps on this Mac'],
+  ['list_windows', 'See the names of your open windows'],
+]) {
+  test(`a saved look, ${tool}: the row, its Take back and the confirmation say the same words`, async () => {
+    const name = `mcp__kwnt_screen__${tool}`;
+    assert.deepEqual(await taken(name), {
+      row: words,
+      button: `Take back: ${words} in your chat`,
+      sent: { conversation: 'k1', tool_name: name },
+      done: `Taken back. Dev asks again before it can ${words[0].toLowerCase()}${words.slice(1)} in your chat.`,
+    });
+  });
+}
+
+test('guard: a tool of the same name from another server keeps its own name', () => {
+  assert.equal(m.grantTool('mcp__camera__zoom'), 'Use zoom (camera)');
+  assert.equal(m.grantTool('mcp__launcher__list_apps'), 'Use list apps (launcher)');
+  // Not kwant's: only kwnt_screen is kept for it
+  assert.equal(m.grantTool('mcp__kwant_screen__zoom'), 'Use zoom (kwant_screen)');
+  assert.equal(m.grantTool('zoom'), 'Use zoom');
+});
+
+test('guard: a screen tool without words of its own keeps today’s text', () => {
+  // The server's name goes once #2236 counts kwnt_screen as kwant's own
+  assert.match(m.grantTool('mcp__kwnt_screen__get_screen_size'), /^Use get screen size( \(kwnt_screen\))?$/);
+  assert.match(m.grantTool('mcp__kwnt_screen__a_newer_look'), /^Use a newer look( \(kwnt_screen\))?$/);
+});
+
+test('the confirmation keeps the capitals of a name, as its row does', async () => {
+  assert.equal((await taken('mcp__github__create_pull_request')).done, 'Taken back. Dev asks again before it can open a pull request on GitHub in your chat.');
+});
