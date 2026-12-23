@@ -114,7 +114,7 @@ func axMulti(_ el: AXUIElement, _ names: [String]) -> [Any?] {
     var out: CFArray?
     guard AXUIElementCopyMultipleAttributeValues(el, names as CFArray, AXCopyMultipleAttributeOptions(), &out) == .success,
           let arr = out as? [AnyObject] else { return names.map { _ in nil } }
-    return arr.map { v in
+    return arr.map { v -> Any? in
         if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { return nil }
         if v is NSNull { return nil }
         return v
@@ -273,7 +273,7 @@ func elementText(_ el: AXUIElement) -> String {
 struct Win { let id: CGWindowID; let pid: pid_t; let bounds: CGRect; let owner: String; let name: String }
 func windows() -> [Win] {
     let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
-    return list.compactMap { w in
+    return list.compactMap { w -> Win? in
         guard (w[kCGWindowLayer as String] as? Int) == 0, let id = w[kCGWindowNumber as String] as? CGWindowID,
               let pid = w[kCGWindowOwnerPID as String] as? pid_t, let bd = w[kCGWindowBounds as String] as? NSDictionary,
               let b = CGRect(dictionaryRepresentation: bd as CFDictionary) else { return nil }
@@ -314,7 +314,7 @@ func ocr(_ img: CGImage, fast: Bool) -> [(String, CGRect)] {
     req.recognitionLevel = fast ? .fast : .accurate
     req.usesLanguageCorrection = false
     do { try VNImageRequestHandler(cgImage: img, options: [:]).perform([req]) } catch { log("ocr: \(error)"); return [] }
-    return (req.results ?? []).compactMap { o in
+    return (req.results ?? []).compactMap { o -> (String, CGRect)? in
         guard let c = o.topCandidates(1).first else { return nil }
         let b = o.boundingBox
         return (c.string, CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
@@ -551,7 +551,7 @@ func measure() {
         return false
     }
     func pointResults() -> [[String: Any]] {
-        points.indices.map { i in
+        points.indices.map { i -> [String: Any] in
             let (k, p, t) = points[i]
             var o: [String: Any] = ["key": k ?? "", "point": [Int(p.x), Int(p.y)]]
             if let (el, role, frame) = hitInfo(app, p) {
@@ -633,7 +633,7 @@ func measure() {
     if let h = sysHit { AXUIElementGetPid(h, &sysPid) }
     let appStill = hit(app, points[0].1).map { textMatches(0, elementText(deepen($0, points[0].1))) } ?? false
     report["overlay"] = ["system_wide_sees": sysHit == nil ? "nothing" : (sysPid == pid ? "the app under it" : (sysPid == getpid() ? "our overlay" : "another process")),
-                         "app_element_hit_still_reads_the_line": appStill]
+                         "app_element_hit_still_reads_the_line": appStill] as [String: Any]
     DispatchQueue.main.sync { overlay?.orderOut(nil) }
     sleep(1)
 
@@ -657,7 +657,7 @@ func measure() {
     }
     report["read_ms"] = stats(tRead)
     report["read"] = ["reads": reads, "has_pointed_line": hasOwnLine, "truncated": truncated, "nodes": stats(nodes), "chars": stats(chars),
-                      "fixture_lines_in_text": stats(lines), "password_leaks": secretLeaks, "secure_fields_skipped": secureSkipped, "sample": sample]
+                      "fixture_lines_in_text": stats(lines), "password_leaks": secretLeaks, "secure_fields_skipped": secureSkipped, "sample": sample] as [String: Any]
     saveReport()
 
     // 3. Capture a 600x400 region and OCR it
@@ -691,7 +691,7 @@ func measure() {
             if [0, 9, 49, 99, 149, 199].contains(n) { mem["after_\(n + 1)"] = footprintMB() }
         }
         report["capture_ocr_\(Int(scale))x"] = ["capture_ms": stats(tc), "ocr_ms": stats(to), "total_ms": stats(tt), "memory_mb": mem,
-                                              "lines_in_region": expected, "lines_recognised": found]
+                                              "lines_in_region": expected, "lines_recognised": found] as [String: Any]
         saveReport()
     }
     // accurate recognition, for comparison
@@ -708,7 +708,7 @@ func measure() {
             for (k, box) in truth where r.contains(box) { expectedA += 1; if norm(text).contains(k) { foundA += 1 } }
         }
     }
-    report["ocr_accurate_1x"] = ["ocr_ms": stats(ta), "lines_in_region": expectedA, "lines_recognised": foundA]
+    report["ocr_accurate_1x"] = ["ocr_ms": stats(ta), "lines_in_region": expectedA, "lines_recognised": foundA] as [String: Any]
 
     var marks: [(CGRect, NSColor)] = []
     for (i, r) in results.enumerated() {
@@ -766,7 +766,7 @@ func measureDriver(_ pid: pid_t, _ win: Win, _ points: [(String?, CGPoint, CGRec
         let text = rows.map { $0.1 }.joined(separator: "\n")
         d["read_\(cap)"] = ["ms": stats(times), "bytes": stats(bytes), "rows": rows.count, "truncated": last["truncated"] as? Bool ?? false,
                             "fixture_lines_in_rows": keysIn(text).count, "password_leak": norm(text).contains(norm(secretMarker)),
-                            "hit_in_memory": ["points": points.count, "tight": tight, "loose": loose, "off": off, "none": miss, "text_match": match]]
+                            "hit_in_memory": ["points": points.count, "tight": tight, "loose": loose, "off": off, "none": miss, "text_match": match]] as [String: Any]
     }
     // the driver's own picture of the window (no tree)
     var tp: [Double] = []
@@ -783,7 +783,7 @@ func measureDriver(_ pid: pid_t, _ win: Win, _ points: [(String?, CGPoint, CGRec
 // MARK: - private windows
 
 func windowFacts(_ pid: pid_t, _ app: AXUIElement) -> [[String: Any]] {
-    axChildren(app, kAXWindowsAttribute).map { w in
+    axChildren(app, kAXWindowsAttribute).map { w -> [String: Any] in
         var names: CFArray?
         AXUIElementCopyAttributeNames(w, &names)
         var o: [String: Any] = [:]
@@ -798,7 +798,7 @@ func windowFacts(_ pid: pid_t, _ app: AXUIElement) -> [[String: Any]] {
             let (el, depth) = queue.removeFirst(); n += 1
             let role = axString(el, kAXRoleAttribute) ?? ""
             if role == "AXWebArea" { continue }
-            let parts = [kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { axString(el, $0) }.filter { !$0.isEmpty }
+            let parts = ["AXIdentifier", kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { axString(el, $0) }.filter { !$0.isEmpty }
             if !parts.isEmpty { marks.append("\(depth) \(role) \(parts.joined(separator: " / "))") }
             if depth < 7 { queue.append(contentsOf: axChildren(el).map { ($0, depth + 1) }) }
         }
@@ -818,7 +818,7 @@ func privateWindows(_ pid: pid_t, _ app: AXUIElement) {
     o["both_cg"] = windows().filter { $0.pid == pid }.map { ["name": $0.name, "bounds": rectList($0.bounds)] as [String: Any] }
     if let w = axElement(app, kAXFocusedWindowAttribute) {
         o["focused_title"] = axString(w, kAXTitleAttribute) ?? ""
-        o["focused_identifier"] = axString(w, kAXIdentifierAttribute) ?? ""
+        o["focused_identifier"] = axString(w, "AXIdentifier") ?? ""
     }
     if let c = shareable(), let d = c.displays.first, let shot = capture(SCContentFilter(display: d, excludingWindows: []), CGDisplayBounds(CGMainDisplayID()), 1) {
         savePNG(shot, "\(outDir)/\(mode)-private.png")
