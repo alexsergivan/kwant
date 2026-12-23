@@ -237,7 +237,8 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, statu
               elapsedMs={elapsedMs}
               steps={steps}
               engine={(running ? live : ranOn)?.engine ?? null}
-              fallback={live?.picked_by === 'fallback' && running ? liveLabel : null}
+              // On Cloud there is only kwant AI to run on, so a reply never "moved" anywhere.
+              fallback={live?.picked_by === 'fallback' && running && !oneName ? liveLabel : null}
               other={rest?.other ? { ranOn: rest.ranOn } : null}
             />
           )}

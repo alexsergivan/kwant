@@ -1,6 +1,6 @@
 // cloud-hides-the-internal-model-name: on kwant Cloud the AI is called "kwant AI" wherever a reply's model was named.
 // "kwant-ai/everyday" and "kwant-ai/hard" are our own names and never reach the page. Your own kwant keeps every word.
-// The five places: the bar, a reply's Details, the hover on a bot at rest and while it replies, and the bar's drawer.
+// The places: the bar, a reply's Details, the hover on a bot at rest and while it replies, and the bar's drawer.
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -31,6 +31,7 @@ const m = await loadBundled(`
   export { cliRunLineEffort, effortWords, isCliRunLine } from './src/reasoningEcho';
   export { ChatView } from './src/components/ChatView';
   export { ModernAvatar } from './src/components/ModernAvatar';
+  export { PerformancePanel } from './src/components/PerformancePanel';
   export { ReplyMeta } from './src/components/ReplyMeta';
   export { Sidebar } from './src/components/Sidebar';
   export { StatusBar } from './src/components/StatusBar';
@@ -78,11 +79,12 @@ const INTERNAL = /kwant-ai\//;
 
 const usage = (kwant_id, model, more = {}) => ({ kwant_id, turn_id: 't1', context_id: 'c1', model, model_name: model, input_tokens: 1200, output_tokens: 80, model_calls: 1, tool_calls: 2, elapsed_ms: 900, ...more });
 /** The bar with its drawer open. `by`: the bot whose reply it was. `said`: the server told what the turn runs on. */
-const bar = async ({ model, pick = 'auto', running = false, by = BOT, said = true, picked_by }) => {
+const bar = async ({ model, pick = 'auto', running = false, by = BOT, said = true, picked_by, numbers = true }) => {
   const run = ran(model, picked_by);
+  if (!numbers) m.resetUsage();
   m.noteTurnStartedUsage({ turn_id: 't1', context_id: 'c1', kwant_id: by });
   if (said) m.noteRunsOnUsage({ turn_id: 't1', context_id: 'c1', kwant_id: by, ...run });
-  m.noteTurnUsage(usage(by, model));
+  if (numbers) m.noteTurnUsage(usage(by, model));
   if (running) {
     m.turnStarted(BOT, 'c1');
     if (said) m.turnRunsOn(BOT, run);
@@ -127,6 +129,19 @@ const hovers = async ({ model, pick = 'auto', running = false, picked_by }) => {
   );
   const row = [...host.querySelectorAll('[title]')].map((e) => e.getAttribute('title')).find((t) => t.startsWith('Sandy · ') && /picks the AI|Runs on|picked|Moved to/.test(t));
   return { host, avatar: host.querySelector('.kw-avatar').getAttribute('title').split('\n')[1], row: row?.split('\n')[0] };
+};
+
+/** Mission board > Performance, answering like the server: a model per row only when asked by model. */
+const performance = async (model) => {
+  const asked = [];
+  const row = { task_class: 'general', kwant_id: BOT, kwant_name: 'Sandy', engine: 'custom_api', n: 9, verified: 5, failed: 3, unverified: 1, verified_rate: 0.55, verified_ci95: [0.27, 0.81], median_latency_ms: 81234, median_fresh_tokens: 23110, cost_usd: 1.38, cost_per_task_usd: 0.15, interventions_per_task: 0.4, low_confidence: false };
+  const load = async (q) => {
+    asked.push(q.by);
+    return { since: '2026-11-23T00:00:00Z', report_only: true, min_n: 5, groups: [q.by === 'model' ? { ...row, model } : row] };
+  };
+  const host = await mount(h(m.PerformancePanel, { load }));
+  const button = (name) => [...host.querySelectorAll('button')].find((b) => b.textContent === name);
+  return { host, asked, button, group: () => host.querySelector('[role="group"][aria-label="Group by"]') };
 };
 
 // ---------------------------------------------------------------------------------------------------- kwant Cloud
@@ -182,10 +197,41 @@ for (const model of MODELS) {
       assert.match(b.drawer, /Ran on kwant AI\./, `the server said ${said}`);
       assert.doesNotMatch(words(b.host), INTERNAL);
     }
-    const moved = await bar({ model, running: true, picked_by: 'fallback' });
-    assert.doesNotMatch(words(moved.host), INTERNAL, 'a reply that moved');
+  });
+
+  test(`Cloud, ${model}: the bar's drawer has no "Moved to" line, with numbers or before them`, async () => {
+    as(true);
+    for (const numbers of [true, false]) {
+      const b = await bar({ model, running: true, picked_by: 'fallback', numbers });
+      assert.equal(/tokens in/.test(b.drawer), numbers, 'both spots of the drawer are drawn');
+      assert.doesNotMatch(b.drawer, /Moved to|the move/, `numbers ${numbers}`);
+      assert.doesNotMatch(words(b.host), INTERNAL, `numbers ${numbers}`);
+    }
+  });
+
+  test(`Cloud, ${model}: Performance has no "By bot / By model" switch and shows by bot`, async () => {
+    as(true);
+    const p = await performance(model);
+    assert.ok(!p.group() && !p.button('By bot') && !p.button('By model'), 'no switch');
+    assert.deepEqual([...new Set(p.asked)], ['bot']);
+    assert.match(p.host.querySelector('[data-perf-row]').textContent, /Sandy/);
+    assert.equal(p.host.querySelectorAll('select').length, 3, 'the other filters stay');
+    assert.doesNotMatch(words(p.host), INTERNAL);
   });
 }
+
+test('Cloud: Performance goes back to by bot when the app learns it is on Cloud after "By model" was picked', async () => {
+  as(false);
+  const p = await performance(MODELS[0]);
+  m.flushSync(() => p.button('By model').click());
+  await settle();
+  assert.match(words(p.host), INTERNAL);
+  m.flushSync(() => as(true));
+  await settle();
+  assert.ok(!p.group(), 'no switch');
+  assert.equal(p.asked.at(-1), 'bot');
+  assert.doesNotMatch(words(p.host), INTERNAL);
+});
 
 test('Cloud: a saved engine that is signed out here changes neither the hover nor the dot', () => {
   as(true);
@@ -274,4 +320,22 @@ test('own kwant: all five places name the model as before', async () => {
   assert.match((await hovers({ model })).avatar, /^kwant picks the AI\. Last reply: .*acme\/fast-1$/);
   assert.match((await hovers({ model, running: true })).avatar, /^kwant picked .*acme\/fast-1 for this reply$/);
   assert.match((await hovers({ model, running: true, picked_by: 'fallback' })).row, /^Sandy · Moved to .*acme\/fast-1 for this reply$/);
+});
+
+test('own kwant: the drawer still says where a reply moved to, with numbers and before them', async () => {
+  as(false);
+  const model = 'acme/fast-1';
+  assert.match((await bar({ model, running: true, picked_by: 'fallback' })).drawer, /Moved to .*acme\/fast-1 for this reply\. Tokens and cost count from the move\./);
+  assert.match((await bar({ model, running: true, picked_by: 'fallback', numbers: false })).drawer, /Moved to .*acme\/fast-1 for this reply\./);
+});
+
+test('own kwant: Performance keeps "By bot / By model", and by model names the model', async () => {
+  as(false);
+  const p = await performance('acme/fast-1');
+  assert.ok(p.group());
+  assert.equal(p.button('By bot').getAttribute('aria-pressed'), 'true');
+  m.flushSync(() => p.button('By model').click());
+  await settle();
+  assert.equal(p.asked.at(-1), 'model');
+  assert.match(p.host.querySelector('[data-perf-row]').textContent, /acme\/fast-1/);
 });
