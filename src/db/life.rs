@@ -174,6 +174,15 @@ pub struct NewSignal {
     pub moment: MomentHint,
 }
 
+/// What a source's write answers when its source row is gone (deleted, or Forget my Life data)
+/// mid-sync: nothing was written, and the sync stops.
+pub const SOURCE_GONE: &str = "this Life source is gone";
+
+/// Whether `e` is [`SOURCE_GONE`].
+pub fn source_gone(e: &DbError) -> bool {
+    matches!(e, DbError::Conflict(m) if m == SOURCE_GONE)
+}
+
 /// What [`Database::life_ingest_signal`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ingested {
@@ -524,9 +533,33 @@ impl Database {
     /// new version, a cancel makes it gone, and otherwise a new Moment starts as noticed (unless
     /// the person said Never for its kind).
     pub async fn life_ingest_signal(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, false).await
+    }
+
+    /// [`Self::life_ingest_signal`] for a source's sync (onboarding spec §6, "nothing lands after
+    /// a forget"): one `BEGIN IMMEDIATE` transaction that first checks the signal's source is
+    /// still a row of this space. Forget and source delete remove that row in their own
+    /// transaction, so either this commits first (and they delete it) or it finds no source, writes
+    /// nothing and answers [`DbError::Conflict`] with [`SOURCE_GONE`] ([`source_gone`]).
+    pub async fn life_ingest_from_source(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, true).await
+    }
+
+    async fn ingest_signal(&self, space: &SpaceId, signal: NewSignal, from_source: bool) -> Result<Ingested, DbError> {
         let fields = serde_json::to_string(&signal.fields)?;
         let now = crate::clock::now();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = if from_source { self.begin_write().await? } else { self.pool.begin().await? };
+        if from_source {
+            let there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM life_sources WHERE id = ? AND space_id = ?")
+                .bind(&signal.source_id)
+                .bind(space.as_str())
+                .fetch_optional(&mut *tx)
+                .await?;
+            if there.is_none() {
+                tx.rollback().await?;
+                return Err(DbError::Conflict(SOURCE_GONE.into()));
+            }
+        }
 
         let existing: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT id, fields, strong_key, moment_id FROM life_signals \
