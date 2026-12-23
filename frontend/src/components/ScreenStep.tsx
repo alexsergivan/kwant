@@ -44,7 +44,7 @@ const Mark: React.FC<{ part: Exclude<Part, string> }> = ({ part }) =>
       </span>{' '}
     </>
   ) : (
-    <span data-screen-mark="" className="mx-0.5 rounded border border-zinc-700 px-1 font-sans text-warn">
+    <span data-screen-mark="" className="mx-0.5 box-decoration-clone rounded border border-zinc-700 px-1 font-sans text-warn">
       {partText(part)}
     </span>
   );
