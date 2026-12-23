@@ -648,6 +648,12 @@ pub enum Recheck {
 /// or past [`MAX_RECHECKS`] re-checks since the run's `before_run`: it's bounded, never a loop.
 pub async fn recheck(state: &AppState, task_id: &str, stale_verdict: &str, why: &'static str) -> Recheck {
     let _one = RECHECK.lock().await;
+    // One running counts, but not one whose verdict is already in (it is only finishing up)
+    let running = match live_for_task(task_id) {
+        Some((hold, _)) => !state.db.verdicts_of(task_id).await.unwrap_or_default().iter().any(|v| v.check_id.as_deref() == Some(hold.as_str())),
+        None => false,
+    };
+    // Read after `running`: a verdict saved between the two is then seen here
     match state.db.latest_verdict(task_id).await {
         Ok(Some(v)) if v.id == stale_verdict => {}
         Ok(Some(v)) => return Recheck::Superseded(v.id),
@@ -660,12 +666,8 @@ pub async fn recheck(state: &AppState, task_id: &str, stale_verdict: &str, why: 
     if task.source_id.as_deref().is_some_and(|s| s.starts_with("dev_ticket:")) {
         return Recheck::No;
     }
-    // One running counts, but not one whose verdict is already in (it is only finishing up)
-    if let Some((hold, _)) = live_for_task(task_id) {
-        let settled = state.db.verdicts_of(task_id).await.unwrap_or_default().iter().any(|v| v.check_id.as_deref() == Some(hold.as_str()));
-        if !settled {
-            return Recheck::Checking;
-        }
+    if running {
+        return Recheck::Checking;
     }
     let run_since = state.db.checkpoints_of(task_id).await.unwrap_or_default().iter().rev().find(|c| c.kind == "before_run").map(|c| c.created_at);
     let checks = state.db.list_checks(task_id).await.unwrap_or_default();
