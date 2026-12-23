@@ -15,11 +15,13 @@ use futures::future::BoxFuture;
 use kwnt::db::life_switch::LifeSettings;
 use kwnt::db::spaces::SpaceId;
 use kwnt::life::deps::{
-    Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, LifeData, LifeReader, ReadError, ReadOutput, ReadRequest, Started,
+    Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, LifeData, LifeReader, ReadError, ReadOutput, ReadRequest, Started, MAP_SILENT,
 };
+use kwnt::life::moments::Event;
 use kwnt::life::nudge::{self, Push, Sent};
 use kwnt::life::prepare::{self, CardReady, Today};
-use kwnt::life::runner::GEO_OFF;
+use kwnt::life::runner::hold::{self, At, Held};
+use kwnt::life::runner::{self, GEO_OFF};
 use kwnt::server::{life_runner_routes, spend_stop};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -207,9 +209,46 @@ impl LifeData for NoMap {
     }
 }
 
+type Drive = Box<dyn Fn(usize) -> Result<i64, &'static str> + Send + Sync>;
+
+/// A map that knows drives and nothing else: the minutes, or why not, by how often it was asked.
+struct Map {
+    asked: AtomicUsize,
+    drive: Drive,
+}
+
+impl Map {
+    fn new(drive: Drive) -> Arc<Self> {
+        Arc::new(Map { asked: AtomicUsize::new(0), drive })
+    }
+
+    /// Doesn't answer the first `n` times, then says 40 minutes.
+    fn silent_for(n: usize) -> Arc<Self> {
+        Map::new(Box::new(move |asked| if asked < n { Err(MAP_SILENT) } else { Ok(40) }))
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl LifeData for Map {
+    async fn fetch(&self, _: &SpaceId, ask: &DataAsk) -> Result<DataAnswer, String> {
+        let DataAsk::Route { .. } = ask else { return Err("not today".into()) };
+        let minutes = (self.drive)(self.asked.fetch_add(1, Ordering::SeqCst))?;
+        // Good for days: the looks here are on a moved clock
+        Ok(DataAnswer { value: json!({"minutes": minutes}), fetched_at: Utc::now(), ttl_secs: 7 * 86_400, credit: None })
+    }
+}
+
 /// The server's own helpers, with this model and no maps.
 fn helpers(env: &Env, model: &Arc<Model>) -> Deps {
-    Deps { data: Arc::new(NoMap), reader: model.clone(), pockets: life_runner_routes::deps(&env.state).pockets }
+    helpers_with(env, model, Arc::new(NoMap))
+}
+
+fn helpers_with(env: &Env, model: &Arc<Model>, data: Arc<dyn LifeData>) -> Deps {
+    Deps { data, reader: model.clone(), pockets: life_runner_routes::deps(&env.state).pockets }
 }
 
 /// Who is told that a card is ready.
@@ -224,8 +263,12 @@ impl CardReady for Heard {
 
 /// One look of the loop at `now`.
 async fn look(env: &Env, model: &Arc<Model>, now: DateTime<Utc>) -> Vec<String> {
+    look_with(env, &helpers(env, model), now).await
+}
+
+async fn look_with(env: &Env, deps: &Deps, now: DateTime<Utc>) -> Vec<String> {
     let heard = Heard::default();
-    prepare::pass(&env.state.db, &helpers(env, model), &heard, now).await.unwrap();
+    prepare::pass(&env.state.db, deps, &heard, now).await.unwrap();
     heard.0.into_inner().unwrap()
 }
 
@@ -598,9 +641,13 @@ async fn the_server_reads_looks_up_and_shares_with_its_real_helpers() {
 }
 
 async fn say_yes(env: &Env, pool: &SqlitePool) {
-    let version: i64 = sqlx::query_scalar("SELECT version FROM life_moments WHERE id = ?").bind(TRIP).fetch_one(pool).await.unwrap();
-    let body = json!({"version": version, "left_out": []});
-    let (s, v) = call(&env.app, "POST", &format!("/api/life/moments/{TRIP}/accept"), Some(body)).await;
+    yes_to(env, pool, TRIP, &[]).await;
+}
+
+async fn yes_to(env: &Env, pool: &SqlitePool, id: &str, left_out: &[&str]) {
+    let version: i64 = sqlx::query_scalar("SELECT version FROM life_moments WHERE id = ?").bind(id).fetch_one(pool).await.unwrap();
+    let body = json!({"version": version, "left_out": left_out});
+    let (s, v) = call(&env.app, "POST", &format!("/api/life/moments/{id}/accept"), Some(body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
@@ -639,4 +686,371 @@ async fn a_page_nobody_could_open_is_not_left_behind() {
     assert_eq!(error.as_deref(), Some("I couldn't make the split link: kwant has no address yet that other people can open."));
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts WHERE action = 'pocket.create'").await, 0);
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM pocket_apps WHERE state = 'open'").await, 0);
+}
+
+// ---------------------------------------------------------------- a yes at the wrong moment
+//
+// Each trip here has its own id: a card is held by one pass at a time in the whole process.
+
+/// A trip with a flight, so its card has a drive to the airport and both reminders.
+async fn flying(pool: &SqlitePool, id: &str, days: i64) {
+    trip(pool, HOME, id, days).await;
+    fact(pool, id, "flight.out.departure_airport", "Berlin Airport").await;
+    fact(pool, id, "flight.out.departure", &(Utc::now() + Duration::days(days)).to_rfc3339()).await;
+}
+
+/// The travel note's model is busy the first time: the loop takes the ready card again later.
+fn note_fails_once() -> Arc<Model> {
+    let once = Arc::new(AtomicBool::new(false));
+    Model::new(Box::new(move |template| {
+        let busy = template == "travel_note" && !once.swap(true, Ordering::SeqCst);
+        Box::pin(async move { busy.then_some(ReadError::Unavailable) })
+    }))
+}
+
+/// The reminders that are set, by name.
+async fn armed(pool: &SqlitePool, id: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT at_key FROM life_reminders WHERE moment_id = ? ORDER BY at_key").bind(id).fetch_all(pool).await.unwrap()
+}
+
+async fn receipts(pool: &SqlitePool, id: &str, action: &str) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT id, summary FROM life_receipts WHERE moment_id = ? AND action = ?").bind(id).bind(action).fetch_all(pool).await.unwrap()
+}
+
+async fn leave_at(pool: &SqlitePool, id: &str) -> Value {
+    let result: Option<String> =
+        sqlx::query_scalar("SELECT result FROM life_steps WHERE moment_id = ? AND step_key = 'leave'").bind(id).fetch_one(pool).await.unwrap();
+    serde_json::from_str::<Value>(&result.unwrap_or_else(|| "null".into())).unwrap()["leave_at"].clone()
+}
+
+/// The person says yes while a pass holds the card. The pass goes on only once the yes is in and
+/// its steps had time to start.
+async fn yes_while_held(env: &Env, pool: &SqlitePool, id: &str, held: Held) {
+    tokio::time::timeout(PATIENCE, held.reached()).await.expect("no pass got there");
+    let let_go = async {
+        let yes_is_in = async {
+            while state(pool, id).await != "accepted" {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, yes_is_in).await.expect("the yes never came in");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        held.go();
+    };
+    tokio::join!(yes_to(env, pool, id, &[]), let_go);
+}
+
+#[tokio::test]
+async fn a_yes_just_as_a_failed_step_is_retried_still_sets_the_reminders() {
+    let (env, pool) = on().await;
+    let id = "lmom_yes_at_retry";
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &note_fails_once(), Map::silent_for(0));
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+
+    let held = hold::next(id, At::Taken);
+    tokio::join!(look_with(&env, &deps, now + Duration::minutes(3)), yes_while_held(&env, &pool, id, held));
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    assert_eq!(step(&pool, id, "remind").await.0, "done");
+
+    // The next look finds nothing left to do
+    assert!(look_with(&env, &deps, now + Duration::minutes(5)).await.is_empty());
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    assert_eq!(receipts(&pool, id, "reminder.arm").await.len(), 1);
+    assert_eq!(receipts(&pool, id, "calendar.add").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_yes_while_a_pass_looks_at_the_ready_card_still_sets_the_reminders() {
+    let (env, pool) = on().await;
+    let (id, space) = ("lmom_yes_at_look", SpaceId::default_space());
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(0));
+    runner::prepare(&env.state.db, &deps, &space, id, Utc::now()).await.unwrap();
+    assert_eq!(state(&pool, id).await, "ready");
+
+    let held = hold::next(id, At::Taken);
+    let (pass, ()) = tokio::join!(runner::prepare(&env.state.db, &deps, &space, id, Utc::now()), yes_while_held(&env, &pool, id, held));
+    pass.unwrap();
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    assert_eq!(receipts(&pool, id, "reminder.arm").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_yes_the_moment_the_card_is_ready_still_sets_the_reminders() {
+    let (env, pool) = on().await;
+    let (id, space) = ("lmom_yes_at_end", SpaceId::default_space());
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(0));
+
+    let held = hold::next(id, At::Settled);
+    let (pass, ()) = tokio::join!(runner::prepare(&env.state.db, &deps, &space, id, Utc::now()), yes_while_held(&env, &pool, id, held));
+    pass.unwrap();
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    assert_eq!(receipts(&pool, id, "reminder.arm").await.len(), 1);
+}
+
+/// The person's yes is stored, and kwant stops before any of its steps.
+async fn only_the_yes(pool: &SqlitePool, id: &str) {
+    let now = Utc::now();
+    sqlx::query("UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn set_step(pool: &SqlitePool, id: &str, key: &str, to: &str) {
+    let set = sqlx::query("UPDATE life_steps SET state = ? WHERE moment_id = ? AND step_key = ?").bind(to).bind(id).bind(key).execute(pool).await;
+    assert_eq!(set.unwrap().rows_affected(), 1, "no {key} step");
+}
+
+#[tokio::test]
+async fn a_restart_right_after_the_yes_runs_its_steps_once() {
+    let (env, pool) = on().await;
+    let id = "lmom_yes_then_restart";
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(0));
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    set_step(&pool, id, "calendar", "left_out").await;
+    only_the_yes(&pool, id).await;
+
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(1)).await, [id]);
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    assert_eq!(state(&pool, id).await, "done");
+    assert_eq!(receipts(&pool, id, "calendar.add").await.len(), 0, "what the person left out stays out");
+
+    assert!(look_with(&env, &deps, now + Duration::minutes(2)).await.is_empty());
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    assert_eq!(receipts(&pool, id, "reminder.arm").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_between_two_steps_goes_on_and_repeats_none() {
+    let (env, pool) = on().await;
+    let id = "lmom_half_done";
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(0));
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    only_the_yes(&pool, id).await;
+    sqlx::query("UPDATE life_moments SET state = 'doing' WHERE id = ?").bind(id).execute(&pool).await.unwrap();
+    set_step(&pool, id, "ooo", "done").await;
+    // Nobody knows whether this one finished
+    set_step(&pool, id, "calendar", "doing").await;
+
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(1)).await, [id]);
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    let (calendar, says) = step(&pool, id, "calendar").await;
+    assert!(calendar == "failed" && says.as_deref().is_some_and(|s| s.contains("stopped part way")), "{calendar} {says:?}");
+    for ran_before in ["calendar.add", "draft.text"] {
+        assert_eq!(receipts(&pool, id, ran_before).await.len(), 0, "{ran_before} ran again");
+    }
+    assert!(look_with(&env, &deps, now + Duration::minutes(2)).await.is_empty());
+    assert_eq!(receipts(&pool, id, "reminder.arm").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_space_that_moved_away_is_not_worked_on_here() {
+    let (env, pool) = on().await;
+    let id = "lmom_moved";
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(0));
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    only_the_yes(&pool, id).await;
+
+    env.state.db.set_space_moved(&SpaceId::default_space(), "https://other.example.com", "spc_there").await.unwrap();
+    assert!(look_with(&env, &deps, now + Duration::minutes(1)).await.is_empty());
+    assert!(armed(&pool, id).await.is_empty(), "the other server sets them");
+
+    assert!(env.state.db.clear_space_moved(&SpaceId::default_space()).await.unwrap());
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(2)).await, [id]);
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+}
+
+// ---------------------------------------------------------------- the drive
+
+#[tokio::test]
+async fn a_good_leave_time_stays_when_the_map_fails_later() {
+    let (env, pool) = on().await;
+    let id = "lmom_keeps_leave";
+    flying(&pool, id, 10).await;
+    let map = Map::new(Box::new(|asked| if asked == 0 { Ok(40) } else { Err(MAP_SILENT) }));
+    let deps = helpers_with(&env, &note_fails_once(), map.clone());
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    let known = leave_at(&pool, id).await;
+    assert!(known.is_string(), "{known}");
+
+    // The note's retry comes 70 minutes later, too late to use the drive as it is
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(70)).await, [id]);
+    assert_eq!((map.asked(), step(&pool, id, "travel").await.0.as_str()), (2, "ready"));
+    assert_eq!(step(&pool, id, "leave").await, ("ready".to_string(), None));
+    assert_eq!(leave_at(&pool, id).await, known);
+}
+
+#[tokio::test]
+async fn a_newer_drive_replaces_the_old_one() {
+    let (env, pool) = on().await;
+    let id = "lmom_newer_drive";
+    flying(&pool, id, 10).await;
+    let map = Map::new(Box::new(|asked| Ok(if asked == 0 { 40 } else { 55 })));
+    let deps = helpers_with(&env, &note_fails_once(), map.clone());
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    let at = |v: Value| DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap();
+    let first = at(leave_at(&pool, id).await);
+
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(70)).await, [id]);
+    assert_eq!(first - at(leave_at(&pool, id).await), Duration::minutes(15));
+}
+
+#[tokio::test]
+async fn a_drive_that_failed_is_asked_again_and_nothing_else_is() {
+    let (env, pool) = on().await;
+    let id = "lmom_drive_again";
+    flying(&pool, id, 10).await;
+    let (model, map) = (Model::plain(), Map::silent_for(1));
+    let deps = helpers_with(&env, &model, map.clone());
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    assert_eq!((step(&pool, id, "leave").await.0.as_str(), map.asked()), ("failed", 1));
+
+    // A minute later, never earlier
+    assert!(look_with(&env, &deps, now + Duration::seconds(20)).await.is_empty());
+    assert_eq!(map.asked(), 1);
+
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(3)).await, [id]);
+    assert_eq!((step(&pool, id, "leave").await.0.as_str(), map.asked(), model.calls()), ("ready", 2, 3));
+    assert_eq!(state(&pool, id).await, "ready");
+    assert!(armed(&pool, id).await.is_empty(), "nothing is set before the yes");
+
+    assert!(look_with(&env, &deps, now + Duration::hours(3)).await.is_empty());
+    assert_eq!(map.asked(), 2);
+    yes_to(&env, &pool, id, &[]).await;
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+}
+
+#[tokio::test]
+async fn a_drive_that_comes_after_the_yes_sets_the_reminder_and_one_undo_takes_both() {
+    let (env, pool) = on().await;
+    let id = "lmom_drive_after_yes";
+    flying(&pool, id, 10).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(1));
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    yes_to(&env, &pool, id, &[]).await;
+    assert_eq!(armed(&pool, id).await, ["checkin_opens"]);
+
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(3)).await, [id]);
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+    // Never older than the yes: the nudge would drop it
+    let old = "SELECT COUNT(*) FROM life_reminders r JOIN life_moments m ON m.id = r.moment_id WHERE r.created_at < m.accepted_at";
+    assert_eq!(count(&pool, old).await, 0);
+    let set = receipts(&pool, id, "reminder.arm").await;
+    assert_eq!((set.len(), set[0].1.as_str()), (1, "2 reminders set"));
+    assert!(look_with(&env, &deps, now + Duration::minutes(5)).await.is_empty());
+    assert_eq!(armed(&pool, id).await, ["checkin_opens", "leave"]);
+
+    let (s, v) = call(&env.app, "POST", &format!("/api/life/receipts/{}/undo", set[0].0), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(armed(&pool, id).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_late_drive_sets_no_reminder_the_person_did_not_want() {
+    let (env, pool) = on().await;
+    let (without, undone) = ("lmom_no_reminder", "lmom_undone_reminder");
+    flying(&pool, without, 10).await;
+    flying(&pool, undone, 11).await;
+    let deps = helpers_with(&env, &Model::plain(), Map::silent_for(2));
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await.len(), 2);
+    yes_to(&env, &pool, without, &["remind"]).await;
+    yes_to(&env, &pool, undone, &[]).await;
+    let set = receipts(&pool, undone, "reminder.arm").await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/life/receipts/{}/undo", set[0].0), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    look_with(&env, &deps, now + Duration::minutes(3)).await;
+    for id in [without, undone] {
+        assert_eq!(step(&pool, id, "leave").await.0, "ready", "{id}: the card still says when to leave");
+        assert!(armed(&pool, id).await.is_empty(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_looked_up_once_the_person_is_done() {
+    let (env, pool) = on().await;
+    let id = "lmom_done_by_hand";
+    flying(&pool, id, 10).await;
+    let map = Map::silent_for(1);
+    let deps = helpers_with(&env, &Model::plain(), map.clone());
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    only_the_yes(&pool, id).await;
+    env.state.db.life_apply(&SpaceId::default_space(), id, Event::PersonDone).await.unwrap().unwrap();
+
+    assert!(look_with(&env, &deps, now + Duration::minutes(3)).await.is_empty());
+    assert_eq!((map.asked(), step(&pool, id, "leave").await.0.as_str()), (1, "failed"));
+    assert!(armed(&pool, id).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_drive_is_not_asked_for_once_it_is_too_late_to_leave() {
+    let (env, pool) = on().await;
+    let id = "lmom_too_late";
+    let now = Utc::now();
+    // At the airport in an hour, two hours before the flight
+    trip(&pool, HOME, id, 0).await;
+    sqlx::query("UPDATE life_moments SET starts_at = ? WHERE id = ?").bind(now + Duration::hours(3)).bind(id).execute(&pool).await.unwrap();
+    fact(&pool, id, "flight.out.departure_airport", "Berlin Airport").await;
+    fact(&pool, id, "flight.out.departure", &(now + Duration::hours(3)).to_rfc3339()).await;
+    let map = Map::silent_for(usize::MAX);
+    let deps = helpers_with(&env, &Model::plain(), map.clone());
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+
+    // Its tries: after 1 minute, then 10, then hourly
+    for (minutes, asked) in [(3, 2), (8, 2), (20, 3), (50, 3), (95, 3), (170, 3)] {
+        look_with(&env, &deps, now + Duration::minutes(minutes)).await;
+        assert_eq!(map.asked(), asked, "after {minutes} minutes");
+    }
+}
+
+#[tokio::test]
+async fn a_place_the_map_does_not_know_is_asked_about_once() {
+    let (env, pool) = on().await;
+    let id = "lmom_unknown_place";
+    flying(&pool, id, 10).await;
+    let map = Map::new(Box::new(|_| Err("kwant couldn't find that place on the map")));
+    let deps = helpers_with(&env, &Model::plain(), map.clone());
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    for hours in [1, 5, 48] {
+        assert!(look_with(&env, &deps, now + Duration::hours(hours)).await.is_empty());
+    }
+    assert_eq!((map.asked(), step(&pool, id, "leave").await.0.as_str()), (1, "failed"));
+}
+
+#[tokio::test]
+async fn switching_lookups_on_gets_the_missing_drive() {
+    let (env, pool) = on().await;
+    let id = "lmom_lookups_on";
+    flying(&pool, id, 10).await;
+    let lookups = |geo_on| LifeSettings { on: true, geo_on, ..Default::default() };
+    env.state.db.set_life_settings(&SpaceId::default_space(), &lookups(false), &[]).await.unwrap();
+    let map = Map::silent_for(0);
+    let deps = helpers_with(&env, &Model::plain(), map.clone());
+    let now = Utc::now();
+    assert_eq!(look_with(&env, &deps, now).await, [id]);
+    assert!(look_with(&env, &deps, now + Duration::minutes(3)).await.is_empty());
+    assert_eq!((map.asked(), step(&pool, id, "leave").await.0.as_str()), (0, "failed"));
+
+    env.state.db.set_life_settings(&SpaceId::default_space(), &lookups(true), &[]).await.unwrap();
+    assert_eq!(look_with(&env, &deps, now + Duration::minutes(4)).await, [id]);
+    assert_eq!((map.asked(), step(&pool, id, "leave").await.0.as_str()), (1, "ready"));
 }

@@ -9,6 +9,7 @@
 mod common;
 mod life_fake;
 
+use async_trait::async_trait;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -23,7 +24,9 @@ use kwnt::db::life_sends::LifeSendRow;
 use kwnt::db::models::{NewLlmProfile, ProfileKey};
 use kwnt::db::spaces::SpaceId;
 use kwnt::db::Database;
-use kwnt::life::runner::{self, Prepared};
+use kwnt::life::deps::{DataAnswer, DataAsk, Deps, LifeData};
+use kwnt::life::moments::State as Moment;
+use kwnt::life::runner::{self, AfterYes, Prepared};
 use kwnt::mcp::composio::ComposioApi;
 use kwnt::router::LayaRouter;
 use kwnt::server::{create_router, life_runner_routes, AppState};
@@ -614,4 +617,114 @@ async fn two_changes_in_a_row_are_one_card_with_both() {
     assert!(last.contains("\nmake it less formal\nand add that Ben has the keys\n"), "{last}");
     assert_eq!(row(&s, TRIP).await, ("ready".to_string(), 3));
     assert_eq!(count(&s, "SELECT COUNT(*) FROM life_moments").await, 1);
+}
+
+// ---------------------------------------------------------------- a yes that isn't finished yet
+
+async fn lookups(s: &S, on: bool) {
+    let (st, v) = call(&s.app, "PUT", &format!("/api/spaces/{HOME}/life"), Some(json!({"on": true, "geo_on": on}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+}
+
+/// Said yes to, but kwant was closed before its steps ran. Without the change they set the
+/// reminders ([`runner::resume_yes`]).
+#[tokio::test]
+async fn a_change_before_the_steps_of_a_yes_ran_ends_that_yes() {
+    let s = on().await;
+    lisbon(&s, "accepted").await;
+    step(&s, "remind", "ask", "ready", None).await;
+
+    taken(&s, TRIP, "make it less formal").await;
+    let helpers = life_runner_routes::deps(&s.state);
+    let resumed = runner::resume_yes(&s.state.db, &helpers, &home(), TRIP, Utc::now()).await.unwrap();
+    assert_eq!(resumed, None, "that yes was for the old card");
+    ready(&s, TRIP).await;
+    // The new card is there and nobody holds it: still nothing to go on with
+    let resumed = runner::resume_yes(&s.state.db, &helpers, &home(), TRIP, Utc::now()).await.unwrap();
+    assert_eq!(resumed, None);
+    let late = runner::after_yes(&s.state.db, &helpers, &home(), TRIP, Utc::now()).await.unwrap();
+    assert_eq!(late, AfterYes::NotAccepted(Moment::Ready));
+
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 0);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_receipts").await, 0);
+    assert_eq!(row(&s, TRIP).await, ("ready".to_string(), 2));
+}
+
+/// A map that answers only after the person changed the card and it is ready again.
+struct SlowMap(Arc<S>);
+
+#[async_trait]
+impl LifeData for SlowMap {
+    async fn fetch(&self, _: &SpaceId, ask: &DataAsk) -> Result<DataAnswer, String> {
+        let DataAsk::Route { .. } = ask else { return Err("not today".into()) };
+        let s = &self.0;
+        // The new card is made without lookups, so no real map is asked
+        lookups(s, false).await;
+        taken(s, TRIP, "make it less formal").await;
+        ready(s, TRIP).await;
+        lookups(s, true).await;
+        Ok(DataAnswer { value: json!({"minutes": 40}), fetched_at: Utc::now(), ttl_secs: 86_400, credit: None })
+    }
+}
+
+/// The yes ran and set its reminders without a leave time, and a message of the card still waits
+/// for its Send. The drive is asked about again, and the card changes before the map answers.
+#[tokio::test]
+async fn a_change_while_the_drive_is_looked_up_keeps_the_old_leave_time_out() {
+    let s = Arc::new(on().await);
+    lisbon(&s, "accepted").await;
+    let departure = (Utc::now() + Duration::days(30)).to_rfc3339();
+    for (key, value) in [("flight.out.departure_airport", "Berlin Airport"), ("flight.out.departure", departure.as_str())] {
+        sqlx::query(
+            "INSERT INTO life_facts (id, space_id, moment_id, key, value, signal_id, quote, uncertain, confirmed) \
+             VALUES (?, ?, ?, ?, ?, 'lsig_air', ?, 0, 0)",
+        )
+        .bind(format!("lfact_{key}"))
+        .bind(HOME)
+        .bind(TRIP)
+        .bind(key)
+        .bind(value)
+        .bind(value)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    }
+    step(&s, "leave", "auto", "failed", None).await;
+    step(&s, "remind", "ask", "done", None).await;
+    sqlx::query("UPDATE life_moments SET state = 'doing' WHERE id = ?").bind(TRIP).execute(&s.pool).await.unwrap();
+    lookups(&s, true).await;
+
+    let helpers = Deps { data: Arc::new(SlowMap(s.clone())), ..life_runner_routes::deps(&s.state) };
+    let filled = runner::fill_drive(&s.state.db, &helpers, &home(), TRIP, Utc::now()).await.unwrap();
+
+    assert_eq!(filled, None, "that drive was for the old card");
+    assert_eq!(row(&s, TRIP).await, ("ready".to_string(), 2));
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_steps WHERE step_key = 'leave' AND state = 'failed'").await, 1);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_steps WHERE result LIKE '%leave_at%'").await, 0);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 0);
+}
+
+/// The change lands between the last look at the yes and the reminders. A trigger does it here, as
+/// no request can hit that moment on purpose: what it writes is what a change does to the card.
+#[tokio::test]
+async fn a_change_in_the_middle_of_a_yes_sets_no_reminder_for_the_old_card() {
+    let s = on().await;
+    lisbon(&s, "accepted").await;
+    step(&s, "remind", "ask", "ready", None).await;
+    sqlx::query(
+        "CREATE TRIGGER change_lands AFTER UPDATE OF state ON life_steps WHEN NEW.step_key = 'remind' AND NEW.state = 'doing' \
+         BEGIN UPDATE life_moments SET version = version + 1, accepted_by = NULL, accepted_at = NULL, state = 'preparing' \
+         WHERE id = NEW.moment_id; END",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+
+    let after = runner::after_yes(&s.state.db, &life_runner_routes::deps(&s.state), &home(), TRIP, Utc::now()).await.unwrap();
+
+    assert_eq!(after, AfterYes::Stopped);
+    assert_eq!(row(&s, TRIP).await, ("preparing".to_string(), 2));
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 0);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_receipts WHERE action = 'reminder.arm'").await, 0);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_steps WHERE step_key = 'remind' AND state = 'failed'").await, 1);
 }
