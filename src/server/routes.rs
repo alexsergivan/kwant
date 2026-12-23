@@ -3392,6 +3392,11 @@ impl RanOn {
     }
 }
 
+/// The fresh tokens a finished turn used: its engine's split, else its total (an estimate).
+fn fresh_of(output: &crate::drivers::TurnOutput) -> u64 {
+    output.usage.map_or(output.tokens_used as u64, |u| u.fresh())
+}
+
 /// The `turn_runs_on` event for the attempt that is about to run on `r`; its model fields are the
 /// ones the saved reply's `meta.ran_on` gets.
 fn turn_runs_on(r: &RanOn, tag: &crate::drivers::events::TurnTag, picked_by: &str) -> RuntimeEvent {
@@ -3914,6 +3919,9 @@ async fn run_kwant_turn_inner(
         let stage = opts
             .stage_turn()
             .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
+        // A turn dropped before its end (a caller's time limit) stops its program and is cleaned up and
+        // booked by this
+        let mut cut_short = super::cut_short::CutShort::new(state, &target_kwant.id, &tag.turn_id);
         let TurnStarted { stage_step, mcp_turn, plan_lock } =
             turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
@@ -4387,6 +4395,7 @@ async fn run_kwant_turn_inner(
             let (driver_tx, mut driver_rx) = mpsc::channel(32);
             let driver_task =
                 tokio::spawn(async move { driver.stream_turn(input, driver_tx).await });
+            cut_short.runs(driver_task.abort_handle());
             // Stall watchdog: silence while no tool runs, for longer than the limit, stops the turn
             let mut stall_clock = super::turns::StallClock::new(stall_limit, tokio::time::Instant::now());
             let mut stalled = false;
@@ -4709,18 +4718,15 @@ async fn run_kwant_turn_inner(
             driver_result = Some(result);
             break;
         }
-        if let Some((_, token)) = &mcp_turn {
-            super::mcp_runtime::finish_turn(state, token).await;
+        // Every turn counts toward today's spending stop and the bot's monthly budget (G2), here and
+        // once: every engine's fresh tokens, dollars where reported or priced from the catalog (an API
+        // key). An engine without usage (Codex) books its estimate, as an unreported turn. A turn that
+        // ends without output books what its engine reported so far (see `CutShort::book`)
+        if let (Some(Ok(Ok(output))), false, None) = (&driver_result, cancelled, &gave_up) {
+            cut_short.used(fresh_of(output), output.cost_to_book(), output.usage.is_some());
         }
-        // A turn that ends without output still used what its engine reported so far (the Claude
-        // CLI and the API engines stream it as they go): it counts toward today's spending stop.
-        // Engines that report usage only at the end add nothing here.
-        if cancelled || gave_up.is_some() || !matches!(driver_result, Some(Ok(Ok(_)))) {
-            // (and toward the bot's monthly budget, G2; usage the engine streamed is reported usage).
-            // Its dollars are the last live cost: the engine's own, else the list price
-            let cost = state.turns.live_of(&tag.turn_id).and_then(|l| l.cost_usd);
-            super::spend_stop::book_turn(state, &target_kwant.id, state.turns.usage_seen(&tag.turn_id), cost, true).await;
-        }
+        cut_short.clean_up(mcp_turn.as_ref().map(|(_, token)| token.as_str())).await;
+        cut_short.book().await;
         // Failures still waiting for a retry are posted now, before the reply
         if let Some(w) = &failure_watch {
             w.0.finish().await;
@@ -4802,13 +4808,8 @@ async fn run_kwant_turn_inner(
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
             // Counts toward the chain's token budget (see `super::budget`)
-            let fresh = output.usage.map_or(output.tokens_used as u64, |u| u.fresh());
+            let fresh = fresh_of(&output);
             state.turns.add_job_tokens(&scope.job_id, fresh);
-            // …and toward today's spending stop: every engine's fresh tokens, dollars where reported
-            // or priced from the catalog (an API key), and the bot's monthly budget (G2; one booking,
-            // the same numbers). An engine without usage (Codex) books its estimate, as an
-            // unreported turn
-            super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.cost_to_book(), output.usage.is_some()).await;
             // cb5a: …and toward the watchdog's spend-spike rule (its own ledger; never a stop)
             super::watchdog::turn_spent(state, &target_kwant.id, &tag.turn_id, watch_place, output.usage.and_then(|u| u.cost_usd));
             // …and toward the task the bot holds, if any (see `super::missions`)

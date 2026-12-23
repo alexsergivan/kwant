@@ -39,6 +39,8 @@ pub mod scheduler;
 pub mod scheduler_heartbeat;
 /// kwant Cloud O2: `GET /api/ready`
 pub mod ready;
+/// cut-off-turn-stops-its-program: ends a turn a time limit dropped
+mod cut_short;
 pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
