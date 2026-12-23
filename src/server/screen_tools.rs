@@ -12,6 +12,8 @@
 //!   runs exactly that.
 //! - Stop ([`stop`]) ends the helper at once, withdraws a waiting card, stops the run and forgets
 //!   the bot's "Always allow in <App>".
+//! - A turn dropped before its own end (a time limit, a panic) ends its session too ([`CutOff`]):
+//!   its helper and its program stop, and so does the bot's "Always allow in <App>".
 //! - What a bot types or presses is on the card while it waits for the person (only its length, for a
 //!   password), and nowhere else: not in the approval record, the saved reply, the events or the
 //!   helper's own answer ([`typed_answer`]).
@@ -41,6 +43,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
+use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
 /// How long one call to the helper may take.
@@ -1055,18 +1058,75 @@ pub fn register(state: &AppState, token: &str, turn_id: &str, scope: &SelfScope,
     lock(&state.screen_turns.turns).insert(token.to_string(), Arc::new(turn));
 }
 
-/// The turn with `token` ended: so does its helper.
+/// The turn with `token` ended: so does its helper. The end is told from its own task, so a caller
+/// dropped in the middle of this still leaves one that was told.
 pub async fn finish(state: &AppState, token: &str) {
     let Some(turn) = lock(&state.screen_turns.turns).remove(token) else { return };
     turn.stopped.cancel();
+    let _ = tokio::spawn(end(state.clone(), turn, None)).await;
+}
+
+/// How `turn`, already off the list, stops using the screen: its helper closed and, once, the end
+/// told. `cut_off` is a turn that was dropped before its own end: its program, still running, stops
+/// too, and so does the bot's "Always allow in <App>".
+async fn end(state: AppState, turn: Arc<ScreenTurn>, cut_off: Option<AbortHandle>) {
     turn.close().await;
-    if turn.opened() && !turn.ended.swap(true, Ordering::SeqCst) {
-        let _ = state.event_sender.send(RuntimeEvent::ScreenSessionEnded {
-            agent_id: turn.scope.kwant_id.clone(),
-            turn_id: Some(turn.turn_id.clone()),
-            reason: "finished".into(),
-            cleared_grants: Vec::new(),
-        });
+    // Read after the close: a call that was on its way has let go of the helper by now
+    if !turn.opened() {
+        return;
+    }
+    if let Some(program) = &cut_off {
+        program.abort();
+    }
+    if turn.ended.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let bot = turn.scope.kwant_id.clone();
+    // Last, as in [`stop`], so nothing that was still running can put one back
+    let cleared_grants = if cut_off.is_some() { state.screen_turns.grants.clear(&bot) } else { Vec::new() };
+    let _ = state.event_sender.send(RuntimeEvent::ScreenSessionEnded {
+        agent_id: bot,
+        turn_id: Some(turn.turn_id.clone()),
+        reason: "finished".into(),
+        cleared_grants,
+    });
+}
+
+/// Held by a running turn beside its screen session. A turn that reaches its end calls [`finish`]
+/// and this does nothing; one dropped before that (a time limit, a panic) ends its session here
+/// and, if it used the screen, stops its program, which would run on with nobody watching.
+pub struct CutOff<'a> {
+    state: &'a AppState,
+    token: &'a str,
+    program: Option<AbortHandle>,
+}
+
+impl<'a> CutOff<'a> {
+    pub fn new(state: &'a AppState, token: &'a str) -> Self {
+        Self { state, token, program: None }
+    }
+
+    /// The task that runs the turn's program now: aborting it kills the program.
+    pub fn runs(&mut self, program: AbortHandle) {
+        self.program = Some(program);
+    }
+}
+
+impl Drop for CutOff<'_> {
+    fn drop(&mut self) {
+        // Whoever takes the turn off the list ends it, so it ends once
+        let Some(turn) = lock(&self.state.screen_turns.turns).remove(self.token) else { return };
+        turn.stopped.cancel();
+        // Before its program started, a turn can't have used the screen
+        let Some(program) = self.program.take() else { return };
+        // At once, not after the helper has closed
+        if turn.opened() {
+            program.abort();
+        }
+        // Without a runtime kwant itself is quitting, and the helper goes with it
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(end(self.state.clone(), turn, Some(program)));
+        }
     }
 }
 

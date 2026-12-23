@@ -3913,6 +3913,8 @@ async fn run_kwant_turn_inner(
                 session.linked = linked_dirs.clone();
             }
         }
+        // A turn dropped from here on (its caller's time limit, a panic) still ends its screen session
+        let mut cut_off = mcp_turn.as_ref().map(|(_, token)| super::screen_tools::CutOff::new(state, token));
         let mcp_ctx = mcp_turn.as_ref().map(|(ctx, _)| ctx.clone());
         // A turn where every call must ask but kwant can't see its calls runs with no tools at all
         let no_tools = opts.no_tools || (opts.every_call && mcp_ctx.is_none());
@@ -4379,6 +4381,9 @@ async fn run_kwant_turn_inner(
             let (driver_tx, mut driver_rx) = mpsc::channel(32);
             let driver_task =
                 tokio::spawn(async move { driver.stream_turn(input, driver_tx).await });
+            if let Some(cut_off) = &mut cut_off {
+                cut_off.runs(driver_task.abort_handle());
+            }
             // Stall watchdog: silence while no tool runs, for longer than the limit, stops the turn
             let mut stall_clock = super::turns::StallClock::new(stall_limit, tokio::time::Instant::now());
             let mut stalled = false;
