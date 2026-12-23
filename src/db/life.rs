@@ -886,6 +886,20 @@ impl Database {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
+            // And nothing left to look up: a failed line isn't asked about again
+            sqlx::query(
+                "INSERT INTO life_step_retries (space_id, moment_id, step_key, version, attempts, retry_at, updated_at) \
+                 SELECT space_id, moment_id, step_key, ?, 1, NULL, ? FROM life_steps \
+                 WHERE space_id = ? AND moment_id = ? AND mode = 'auto' AND state = 'failed' \
+                 ON CONFLICT(space_id, moment_id, step_key) DO UPDATE SET version = excluded.version, retry_at = NULL, \
+                 updated_at = excluded.updated_at",
+            )
+            .bind(m.version)
+            .bind(now)
+            .bind(space.as_str())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         }
         let pref = match event {
             Event::NeverForKind => Some("never = 1"),

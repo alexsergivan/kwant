@@ -16,9 +16,11 @@
 //!
 //! `bot.task` has no hook here: the v1 playbook checker refuses it (Lin review R5b.2).
 //! The prepare loop ([`super::prepare`]) calls [`prepare_due`] for what comes due, and only for
-//! spaces with Life on; the accept and Send routes run [`after_yes`].
+//! spaces with Life on; the accept and Send routes run [`after_yes`]. The loop also starts the
+//! after-yes steps of a yes whose steps never ran ([`resume_yes`]), and asks again for a drive
+//! time that couldn't be looked up ([`fill_drive`]).
 
-use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started};
+use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started, PASSING};
 use super::event_ics::{self, IcsEvent};
 use super::fact_names::facts_of;
 use super::moments::{Event, State};
@@ -26,7 +28,7 @@ use super::playbook::{self, Cond, Kind, Mode, Op, Playbook, Step, Verb};
 use super::send;
 use crate::db::life::{LifeFact, LifeMoment};
 use crate::db::life_sends::{Drafted, NewSend};
-use crate::db::life_runner::LifeStep;
+use crate::db::life_runner::{reminders_line, LateLine, LateReminder, LifeStep};
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Utc, Weekday};
@@ -142,6 +144,11 @@ pub enum Undo {
     Missing,
 }
 
+/// How long [`Lease::wait`] waits. A card that can be said yes to is only held for moments: one
+/// that is really being prepared refuses the yes.
+const LEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const LEASE_LOOK: std::time::Duration = std::time::Duration::from_millis(25);
+
 /// One pass per Moment at a time (§4, the missions runner's lease, in memory: one server).
 struct Lease(String);
 
@@ -156,6 +163,20 @@ impl Lease {
             None
         }
     }
+
+    /// [`Lease::take`], once whoever has it is done. `None`: still taken after [`LEASE_WAIT`].
+    async fn wait(space: &SpaceId, id: &str) -> Option<Lease> {
+        let began = std::time::Instant::now();
+        loop {
+            if let Some(lease) = Lease::take(space, id) {
+                return Some(lease);
+            }
+            if began.elapsed() >= LEASE_WAIT {
+                return None;
+            }
+            tokio::time::sleep(LEASE_LOOK).await;
+        }
+    }
 }
 
 impl Drop for Lease {
@@ -167,6 +188,75 @@ impl Drop for Lease {
 fn leases() -> &'static Mutex<HashSet<String>> {
     static L: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     L.get_or_init(Default::default)
+}
+
+/// `now`, plus the time since `began`: a wait or a lookup may have come in between.
+fn later(now: DateTime<Utc>, began: std::time::Instant) -> DateTime<Utc> {
+    now + Duration::from_std(began.elapsed()).unwrap_or_else(|_| Duration::zero())
+}
+
+/// Tests only: holds a prepare pass at a named point, so a test can say yes exactly there. Never
+/// in a release build: the feature is on only for the test builds.
+#[cfg(feature = "test-seams")]
+pub mod hold {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tokio::sync::Semaphore;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum At {
+        /// The pass has the Moment's lease and hasn't looked at the card yet.
+        Taken,
+        /// The card is ready again, and the pass still has the lease.
+        Settled,
+    }
+
+    struct Gate {
+        reached: Semaphore,
+        go: Semaphore,
+    }
+
+    /// One hold, for the next pass that gets there. Dropping it lets the pass go on.
+    pub struct Held(Arc<Gate>);
+
+    type Gates = Mutex<HashMap<(String, At), Arc<Gate>>>;
+
+    fn gates() -> &'static Gates {
+        static G: OnceLock<Gates> = OnceLock::new();
+        G.get_or_init(Default::default)
+    }
+
+    /// Holds the next pass over Moment `id` at `at`.
+    pub fn next(id: &str, at: At) -> Held {
+        let gate = Arc::new(Gate { reached: Semaphore::new(0), go: Semaphore::new(0) });
+        gates().lock().unwrap_or_else(|p| p.into_inner()).insert((id.to_string(), at), gate.clone());
+        Held(gate)
+    }
+
+    impl Held {
+        /// Returns once a pass is held here.
+        pub async fn reached(&self) {
+            if let Ok(permit) = self.0.reached.acquire().await {
+                permit.forget();
+            }
+        }
+
+        pub fn go(self) {}
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.go.add_permits(1);
+        }
+    }
+
+    pub(super) async fn here(id: &str, at: At) {
+        let gate = gates().lock().unwrap_or_else(|p| p.into_inner()).remove(&(id.to_string(), at));
+        if let Some(gate) = gate {
+            gate.reached.add_permits(1);
+            let _go = gate.go.acquire().await;
+        }
+    }
 }
 
 fn model_gate() -> &'static tokio::sync::Semaphore {
@@ -205,6 +295,11 @@ pub fn route_start(m: &LifeMoment, facts: &[LifeFact], to: &str) -> DateTime<Utc
     known_fact(facts, &format!("{leg}.departure")).and_then(fact_instant).unwrap_or(m.starts_at)
 }
 
+/// When a `data.route` step wants the person there.
+fn arrive_by(m: &LifeMoment, facts: &[LifeFact], to: &str, before_min: Option<u32>) -> DateTime<Utc> {
+    route_start(m, facts, to) - Duration::minutes(i64::from(before_min.unwrap_or(ARRIVE_BUFFER_MIN)))
+}
+
 /// What a step can see: the Moment, its sourced facts, and the results of earlier steps.
 struct Ctx<'a> {
     m: &'a LifeMoment,
@@ -236,7 +331,7 @@ impl Pass {
     /// not look as if it came from the future.
     fn at(&self) -> DateTime<Utc> {
         if self.due {
-            self.now + Duration::from_std(self.began.elapsed()).unwrap_or_else(|_| Duration::zero())
+            later(self.now, self.began)
         } else {
             self.now
         }
@@ -330,20 +425,21 @@ struct Outcome {
     ok: bool,
     result: Option<Value>,
     error: Option<String>,
-    /// Model steps only: what a failure means for the next pass.
+    /// Model and drive steps only: what a failure means for the next pass.
     retry: Retry,
 }
 
-/// When a failed `gen.*` step may call the reader again (at the same Moment version).
+/// When a failed `gen.*` or drive step may ask again (at the same Moment version).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Retry {
-    /// Not a model step, or it worked: no retry row.
+    /// Neither a model nor a drive step, or it worked: no retry row.
     Clear,
-    /// Not again until a fact changes (a checked answer failed, too long, no reader, spend stop).
+    /// Not again until a fact changes (a checked answer failed, too long, no reader, spend stop,
+    /// a place the map doesn't know).
     Never,
     /// The reader said when.
     At(DateTime<Utc>),
-    /// The reader was unreachable: the runner's 1 min, 10 min, 1 h ladder.
+    /// The reader or the map was unreachable: the runner's 1 min, 10 min, 1 h ladder.
     Ladder,
 }
 
@@ -368,6 +464,10 @@ pub fn unavailable_wait(attempts: i64) -> Duration {
 
 fn is_gen(verb: &Verb) -> bool {
     matches!(verb, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. } | Verb::EmailSend { .. })
+}
+
+fn is_drive(verb: &Verb) -> bool {
+    matches!(verb, Verb::DataRoute { .. })
 }
 
 fn thing(verb: &Verb) -> &'static str {
@@ -400,12 +500,20 @@ async fn run_data(deps: &Deps, space: &SpaceId, ask: DataAsk, geo_on: bool, now:
     if !geo_on {
         return Outcome::couldnt(format!("get {}: {GEO_OFF}.", ask.what()));
     }
+    let drive = matches!(ask, DataAsk::Route { .. });
     let answer = match deps.data.fetch(space, &ask).await {
         Ok(a) => a,
-        Err(e) => return Outcome::couldnt(format!("get {}: {}.", ask.what(), clip(&e, 160).trim_end_matches('.'))),
+        Err(e) => {
+            let retry = match drive {
+                true if PASSING.contains(&e.as_str()) => Retry::Ladder,
+                true => Retry::Never,
+                false => Retry::Clear,
+            };
+            return Outcome::couldnt(format!("get {}: {}.", ask.what(), clip(&e, 160).trim_end_matches('.'))).retry(retry);
+        }
     };
     if let Err(e) = check_data(&ask, &answer, now) {
-        return Outcome::couldnt(e);
+        return Outcome::couldnt(e).retry(if drive { Retry::Ladder } else { Retry::Clear });
     }
     let mut result = json!({"type": "data", "value": answer.value, "fetched_at": answer.fetched_at});
     if let Some(credit) = answer.credit.as_deref().map(|c| clip(c, 120)).filter(|c| !c.is_empty()) {
@@ -607,9 +715,9 @@ async fn run_auto(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx:
         }
         Verb::DataRoute { to, arrive_before_min } => {
             let Some(place) = ctx.fact(to) else {
-                return Ok(Outcome::couldnt("work out the drive time: kwant doesn't know the address yet."));
+                return Ok(Outcome::couldnt("work out the drive time: kwant doesn't know the address yet.").retry(Retry::Never));
             };
-            let arrive_by = route_start(m, &ctx.facts, to) - Duration::minutes(i64::from(arrive_before_min.unwrap_or(ARRIVE_BUFFER_MIN)));
+            let arrive_by = arrive_by(m, &ctx.facts, to, *arrive_before_min);
             let ask = DataAsk::Route { to: place, arrive_by, travel: "driving".into() };
             let mut out = run_data(deps, space, ask, geo_on, now, json!({"arrive_by": arrive_by})).await;
             if let Some(r) = out.result.as_mut() {
@@ -859,7 +967,7 @@ fn result_text(out: &Outcome) -> (Option<String>, Option<String>, bool) {
     }
 }
 
-/// A failed model step that a background pass doesn't call the reader for again yet, at this
+/// A failed model or drive step that a background pass doesn't ask about again yet, at this
 /// Moment version. A pass the person started (Change) always tries once more: their action is
 /// the cap there, and the reader's daily limit and light mode are for background reads only.
 async fn waiting_to_retry(
@@ -871,7 +979,8 @@ async fn waiting_to_retry(
     now: DateTime<Utc>,
     started: Started,
 ) -> Result<bool, RunError> {
-    if started == Started::Person || !is_gen(&step.verb) || row.is_none_or(|r| r.state != "failed") {
+    let asks_again = is_gen(&step.verb) || is_drive(&step.verb);
+    if started == Started::Person || !asks_again || row.is_none_or(|r| r.state != "failed") {
         return Ok(false);
     }
     Ok(match db.life_step_retry(space, &m.id, &step.key).await? {
@@ -881,20 +990,44 @@ async fn waiting_to_retry(
 }
 
 async fn note_retry(db: &Database, space: &SpaceId, m: &LifeMoment, step: &Step, retry: Retry, now: DateTime<Utc>) -> Result<(), RunError> {
-    let (attempts, at) = match retry {
-        Retry::Clear => return Ok(db.life_step_retry_clear(space, &m.id, &step.key).await?),
-        Retry::Never => (1, None),
-        Retry::At(at) => (1, Some(at)),
+    match retry_row(db, space, m, step, retry, now).await? {
+        Some((attempts, at)) => db.life_step_retry_set(space, &m.id, &step.key, m.version, attempts, at, now).await?,
+        None => db.life_step_retry_clear(space, &m.id, &step.key).await?,
+    }
+    Ok(())
+}
+
+/// The retry row a step's outcome leaves behind: the attempts and the next time. `None`: no row.
+async fn retry_row(
+    db: &Database,
+    space: &SpaceId,
+    m: &LifeMoment,
+    step: &Step,
+    retry: Retry,
+    now: DateTime<Utc>,
+) -> Result<Option<(i64, Option<DateTime<Utc>>)>, RunError> {
+    Ok(match retry {
+        Retry::Clear => None,
+        Retry::Never => Some((1, None)),
+        Retry::At(at) => Some((1, Some(at))),
         Retry::Ladder => {
             let before = match db.life_step_retry(space, &m.id, &step.key).await? {
                 Some((version, attempts, _)) if version == m.version => attempts,
                 _ => 0,
             };
-            (before + 1, Some(now + unavailable_wait(before + 1)))
+            Some((before + 1, Some(now + unavailable_wait(before + 1))))
         }
-    };
-    db.life_step_retry_set(space, &m.id, &step.key, m.version, attempts, at, now).await?;
-    Ok(())
+    })
+}
+
+/// When the drive is asked about again after `out`; `ok` is [`result_text`]'s.
+fn lookup_retry(out: &Outcome, ok: bool) -> Retry {
+    match (ok, out.ok) {
+        (true, _) => Retry::Clear,
+        // An answer too long for the card would be the same again
+        (false, true) => Retry::Never,
+        (false, false) => out.retry,
+    }
 }
 
 /// Why the loop's pass may not go on: Life is off, the Moment is gone, or it isn't being prepared
@@ -910,20 +1043,32 @@ async fn stopped(db: &Database, space: &SpaceId, id: &str) -> Result<Option<Prep
     })
 }
 
-/// The result of a step an earlier pass finished for this Moment version, when it still holds, so
-/// a restart in the middle or a later retry never asks a model or a map for it again. A check is
-/// always worked out again: it is free, and it depends on today and on the other Moments.
-fn kept(step: &Step, row: Option<&LifeStep>, version: i64, geo_on: bool, now: DateTime<Utc>) -> Option<Value> {
-    let row = row.filter(|r| r.state == "ready" && r.made_version == Some(version))?;
+/// The result of a step an earlier pass finished for this Moment version, so a restart in the
+/// middle or a later retry never asks a model or a map for it again. A check is always worked out
+/// again: it is free, and it depends on today and on the other Moments. A lookup is asked for
+/// again when it isn't [`fresh`], and stays when that fails.
+fn saved(step: &Step, row: Option<&LifeStep>, ctx: &Ctx<'_>) -> Option<Value> {
+    let row = row.filter(|r| r.state == "ready" && r.made_version == Some(ctx.m.version))?;
     let result: Value = serde_json::from_str(row.result.as_deref()?).ok()?;
     match &step.verb {
         Verb::FactsCheck { .. } => None,
-        Verb::DataWeather | Verb::DataRoute { .. } | Verb::DataNearby { .. } => {
-            let fetched = result.get("fetched_at").and_then(Value::as_str).and_then(fact_instant)?;
-            (geo_on && now - fetched < Duration::minutes(KEEP_LOOKUP_MIN)).then_some(result)
+        // A leave time counts only for the time it was worked out for
+        Verb::DataRoute { to, arrive_before_min } => {
+            let was = result.get("arrive_by").and_then(Value::as_str).and_then(fact_instant)?;
+            let is = arrive_by(ctx.m, &ctx.facts, to, *arrive_before_min);
+            ((was - is).num_seconds().abs() < 60).then_some(result)
         }
         _ => Some(result),
     }
+}
+
+/// Whether a [`saved`] result is used without asking again.
+fn fresh(verb: &Verb, result: &Value, geo_on: bool, now: DateTime<Utc>) -> bool {
+    if !matches!(verb, Verb::DataWeather | Verb::DataRoute { .. } | Verb::DataNearby { .. }) {
+        return true;
+    }
+    let fetched = result.get("fetched_at").and_then(Value::as_str).and_then(fact_instant);
+    geo_on && fetched.is_some_and(|at| now - at < Duration::minutes(KEEP_LOOKUP_MIN))
 }
 
 /// Runs the steps. `Ok(Err(why))`: the loop's pass had to stop ([`stopped`]), and what the last
@@ -948,21 +1093,23 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
             db.life_step_drop(space, &m.id, &step.key, ctx.now).await?;
             continue;
         }
-        if pass.due {
-            if let Some(result) = kept(step, row, m.version, geo_on, ctx.now) {
-                ctx.results.insert(step.key.clone(), result);
-                ready += 1;
-                continue;
-            }
+        let mut old = if pass.due { saved(step, row, &ctx) } else { None };
+        if let Some(result) = old.take_if(|r| fresh(&step.verb, r, geo_on, ctx.now)) {
+            ctx.results.insert(step.key.clone(), result);
+            ready += 1;
+            continue;
         }
+        // Left: a lookup that is out of date. With lookups off, the card says so
+        let old = old.filter(|_| geo_on);
         if waiting_to_retry(db, space, m, step, row, ctx.now, pass.started).await? {
-            // Its "I couldn't" line stays on the card; no model call until the retry time
+            // Its "I couldn't" line stays on the card; nothing is asked until the retry time
             ctx.results.insert(step.key.clone(), Value::Null);
             failed += 1;
             continue;
         }
         let mode = mode_str(step.mode);
-        if !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, ctx.now).await? {
+        // The out-of-date answer stays on the card until there is a newer one
+        if old.is_none() && !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, ctx.now).await? {
             continue; // left out meanwhile
         }
         let out = match step.mode {
@@ -976,8 +1123,16 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
         }
         ctx.now = pass.at();
         let (result, error, ok) = result_text(&out);
+        if let Some(old) = old.filter(|_| !ok) {
+            ctx.results.insert(step.key.clone(), old);
+            ready += 1;
+            continue;
+        }
         if is_gen(&step.verb) {
             note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, ctx.now).await?;
+        }
+        if is_drive(&step.verb) {
+            note_retry(db, space, m, step, lookup_retry(&out, ok), ctx.now).await?;
         }
         ctx.results.insert(step.key.clone(), out.result.clone().unwrap_or(Value::Null));
         let state = if ok { "ready" } else { "failed" };
@@ -999,11 +1154,19 @@ pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now:
     prepare_started(db, deps, space, id, now, Started::Background).await
 }
 
+/// The soonest retry of a failed model step. A drive step's own retry isn't one: its line comes
+/// back without preparing the card again ([`fill_drive`]).
+pub(super) async fn model_retry_at(db: &Database, space: &SpaceId, m: &LifeMoment) -> Result<Option<DateTime<Utc>>, DbError> {
+    let Some(p) = playbook_for(m) else { return Ok(None) };
+    let timed = db.life_step_retries_timed(space, &m.id, m.version).await?;
+    Ok(timed.into_iter().find(|(key, _)| p.steps.iter().any(|s| s.key == *key && is_gen(&s.verb))).map(|(_, at)| at))
+}
+
 /// When a background pass should next try a failed model step again (the life loop applies
 /// `Change` and calls [`prepare`] then). `None`: nothing waits for a retry.
 pub async fn next_retry(db: &Database, space: &SpaceId, id: &str) -> Result<Option<DateTime<Utc>>, RunError> {
     let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
-    Ok(db.life_step_retry_next(space, id, m.version).await?)
+    Ok(model_retry_at(db, space, &m).await?)
 }
 
 /// [`prepare`], started by the person (Tell, Change): model calls are `Started::Person`.
@@ -1021,6 +1184,67 @@ pub async fn prepare_due(db: &Database, deps: &Deps, space: &SpaceId, id: &str, 
     prepare_pass(db, deps, space, id, &Pass::new(now, Started::Background, true)).await
 }
 
+/// The drive step of a prepared card that can be asked about again now: it failed, its next try has
+/// come (or lookups were off), and there is still time to be somewhere. Also after the person's
+/// yes: their card keeps its lines, and its reminder, until then.
+pub(super) async fn drive_waits(db: &Database, space: &SpaceId, m: &LifeMoment, now: DateTime<Utc>) -> Result<Option<&'static Step>, DbError> {
+    if !matches!(m.state(), Some(State::Ready | State::Accepted | State::Doing | State::Done)) {
+        return Ok(None);
+    }
+    let Some(step) = playbook_for(m).and_then(|p| p.steps.iter().find(|s| is_drive(&s.verb))) else { return Ok(None) };
+    let Verb::DataRoute { to, arrive_before_min } = &step.verb else { return Ok(None) };
+    if !db.life_steps(space, &m.id).await?.iter().any(|r| r.step_key == step.key && r.state == "failed") || !db.life_geo_on(space).await? {
+        return Ok(None);
+    }
+    if let Some((version, _, retry_at)) = db.life_step_retry(space, &m.id, &step.key).await? {
+        if version == m.version && retry_at.is_none_or(|at| at > now) {
+            return Ok(None);
+        }
+    }
+    let ctx = Ctx::of(m, facts_of(db, space, m).await?, now, Started::Background);
+    let in_time = arrive_by(m, &ctx.facts, to, *arrive_before_min) > now;
+    Ok((in_time && due(step, &ctx)).then_some(step))
+}
+
+/// Asks again for the drive time of a prepared card that couldn't get it: one lookup, one step
+/// row. No model is asked, nothing else is written again, and the card's state and version stay.
+/// When the person's yes already set this card's reminders without a leave time, the reminder they
+/// said yes to is set now ([`Database::life_late_line`]). Returns the card's state when its line
+/// changed.
+///
+/// The lookup runs without the lease. The line is written with it, so the after-yes steps either
+/// see it or have ended before it.
+pub async fn fill_drive(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Option<State>, RunError> {
+    let began = std::time::Instant::now();
+    if !db.life_space_on(space).await? {
+        return Ok(None);
+    }
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
+    let Some(step) = drive_waits(db, space, &m, now).await? else { return Ok(None) };
+    let before = db.life_steps(space, id).await?.into_iter().find(|r| r.step_key == step.key).and_then(|r| r.error);
+    let ctx = Ctx::of(&m, facts_of(db, space, &m).await?, now, Started::Background);
+    let out = run_auto(db, deps, space, step, &ctx, true).await?;
+    let (result, error, ok) = result_text(&out);
+    // Still taken: the next look asks again
+    let Some(_lease) = Lease::wait(space, id).await else { return Ok(None) };
+    let now = later(now, began);
+    let leave_at = out.result.as_ref().and_then(|r| r.get("leave_at")).and_then(Value::as_str).and_then(fact_instant);
+    let arms = playbook_for(&m).and_then(|p| {
+        p.ask_steps().find(|s| matches!(&s.verb, Verb::ReminderArm { at } if at.contains(&step.key)))
+    });
+    let remind = match (arms, leave_at) {
+        (Some(arm), Some(fire_at)) if ok => Some(LateReminder { step_key: &arm.key, at_key: &step.key, fire_at }),
+        _ => None,
+    };
+    let shown = Some((if ok { "ready" } else { "failed" }, result.as_deref(), error.as_deref()));
+    let retry = retry_row(db, space, &m, step, lookup_retry(&out, ok), now).await?;
+    let line = LateLine { key: &step.key, mode: mode_str(step.mode), version: m.version, shown, retry };
+    if !db.life_late_line(space, id, &line, remind.as_ref(), now).await? || (!ok && error == before) {
+        return Ok(None);
+    }
+    Ok(db.life_moment(space, id).await?.and_then(|m| m.state()))
+}
+
 /// Whether the playbook's lead time is reached, so a `noticed` Moment may be prepared.
 pub fn lead_reached(m: &LifeMoment, now: DateTime<Utc>) -> bool {
     playbook_for(m).is_some_and(|p| now >= m.starts_at - Duration::days(i64::from(p.notice.lead_days)))
@@ -1028,6 +1252,8 @@ pub fn lead_reached(m: &LifeMoment, now: DateTime<Utc>) -> bool {
 
 async fn prepare_pass(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pass: &Pass) -> Result<Prepared, RunError> {
     let Some(_lease) = Lease::take(space, id) else { return Ok(Prepared::Busy) };
+    #[cfg(feature = "test-seams")]
+    hold::here(id, hold::At::Taken).await;
     if pass.due && !db.life_space_on(space).await? {
         return Ok(Prepared::Stopped);
     }
@@ -1048,7 +1274,7 @@ async fn prepare_pass(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pas
             Err(_) => return Ok(Prepared::NotPreparing(state)),
         };
     }
-    if pass.due && state == State::Ready && db.life_step_retry_next(space, id, m.version).await?.is_some_and(|at| at <= pass.now) {
+    if pass.due && state == State::Ready && model_retry_at(db, space, &m).await?.is_some_and(|at| at <= pass.now) {
         state = match db.life_apply(space, id, Event::Change).await? {
             Ok(s) => s,
             // The person said yes, or put it away, just now: their card stays as it is
@@ -1075,7 +1301,11 @@ async fn prepare_pass(db: &Database, deps: &Deps, space: &SpaceId, id: &str, pas
             continue;
         }
         return Ok(match db.life_apply(space, id, Event::StepsSettled).await? {
-            Ok(_) => Prepared::Ready { ready, failed },
+            Ok(_) => {
+                #[cfg(feature = "test-seams")]
+                hold::here(id, hold::At::Settled).await;
+                Prepared::Ready { ready, failed }
+            }
             Err(_) => Prepared::NotPreparing(db.life_moment(space, id).await?.and_then(|m| m.state()).unwrap_or(State::Gone)),
         });
     }
@@ -1137,7 +1367,7 @@ async fn run_outward(
             if items.is_empty() {
                 return Ok(Outward::Ran(Outcome::couldnt("set the reminders: kwant couldn't work out a time that's still ahead.")));
             }
-            let summary = if items.len() == 1 { "1 reminder set".to_string() } else { format!("{} reminders set", items.len()) };
+            let summary = reminders_line(items.len());
             let detail = json!({"at": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}).to_string();
             let receipt = db.life_receipt_add(space, &m.id, &step.key, "reminder.arm", &summary, &detail, "undoable", now).await?;
             db.life_reminders_add(space, &m.id, &step.key, &receipt, &items, now).await?;
@@ -1203,8 +1433,54 @@ enum Outward {
 
 /// After the person's yes: the `ask` steps they kept, in playbook order, one receipt each; then
 /// the Moment is `done`. Does nothing without a yes that still stands.
+///
+/// A yes can land while the prepare loop still holds the card, so this waits for it. `Busy`: it
+/// was held all of [`LEASE_WAIT`]; the loop starts these steps then ([`resume_yes`]).
 pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<AfterYes, RunError> {
-    let Some(_lease) = Lease::take(space, id) else { return Ok(AfterYes::Busy) };
+    let began = std::time::Instant::now();
+    let Some(_lease) = Lease::wait(space, id).await else { return Ok(AfterYes::Busy) };
+    yes_steps(db, deps, space, id, later(now, began)).await
+}
+
+/// Whether the person said yes and its steps never ran, or stopped part way (kwant was closed
+/// right then). A send step waits for its own Send tap, so it isn't one.
+pub(super) async fn yes_waits(db: &Database, space: &SpaceId, m: &LifeMoment) -> Result<bool, DbError> {
+    let Some(p) = playbook_for(m) else { return Ok(false) };
+    if !yes_stands(m, m.version) {
+        return Ok(false);
+    }
+    if m.state() == Some(State::Accepted) {
+        return Ok(true);
+    }
+    let rows = db.life_steps(space, &m.id).await?;
+    for step in p.ask_steps() {
+        let open = rows.iter().any(|r| r.step_key == step.key && matches!(r.state.as_str(), "ready" | "pending" | "doing"));
+        if open && db.life_send_newest(space, &m.id, &step.key).await?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The prepare loop's [`after_yes`], for a yes whose steps are still to do ([`yes_waits`]). It is
+/// the same yes: nothing the person left out runs, a step that ran doesn't run again, and nothing
+/// is sent. `None`: nothing to do, or somebody is at it. Otherwise the card's state after it.
+pub async fn resume_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Option<State>, RunError> {
+    let Some(_lease) = Lease::take(space, id) else { return Ok(None) };
+    // A space that moved to another server does this there
+    if !db.life_space_on(space).await? || db.space_moved_to(space).await?.is_some() {
+        return Ok(None);
+    }
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
+    if !yes_waits(db, space, &m).await? {
+        return Ok(None);
+    }
+    yes_steps(db, deps, space, id, now).await?;
+    Ok(db.life_moment(space, id).await?.and_then(|m| m.state()))
+}
+
+/// The steps themselves. The caller has the lease.
+async fn yes_steps(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<AfterYes, RunError> {
     let Some(m) = db.life_moment(space, id).await? else { return Ok(AfterYes::Missing) };
     let Some(p) = playbook_for(&m) else { return Ok(AfterYes::NotAccepted(m.state().unwrap_or(State::Gone))) };
     let state = m.state().unwrap_or(State::Gone);
@@ -1212,6 +1488,8 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
     if !yes_stands(&m, version) {
         return Ok(AfterYes::NotAccepted(state));
     }
+    // Nothing here is older than the yes: the nudge drops a reminder set before it
+    let now = m.accepted_at.map_or(now, |yes| now.max(yes));
     if state == State::Accepted {
         if let Err(_refused) = db.life_apply(space, id, Event::AfterYesStarted).await? {
             return Ok(AfterYes::NotAccepted(state));

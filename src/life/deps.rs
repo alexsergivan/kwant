@@ -17,6 +17,15 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::sync::Arc;
 
+/// [`LifeData::fetch`]'s reasons that can be gone a little later, with nothing on the card changed.
+pub const NO_SETTINGS: &str = "kwant couldn't read your settings";
+pub const NO_HOME: &str = "add your city in Settings, so kwant knows where you start";
+pub const MAP_BUSY: &str = "the map service is busy right now";
+pub const MAP_SILENT: &str = "the map service didn't answer";
+/// A drive that failed for one of these is asked about again ([`crate::life::runner`]). Any other
+/// reason (an unknown place, too far) would be the same again until a fact changes.
+pub const PASSING: [&str; 4] = [NO_SETTINGS, NO_HOME, MAP_BUSY, MAP_SILENT];
+
 /// One public lookup a `data.*` step asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataAsk {
