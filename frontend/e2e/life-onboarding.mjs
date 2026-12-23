@@ -105,7 +105,7 @@ const answer = (m) => ({
   started_at: m.started_at,
   first_read_at: null,
   life_on: m.step !== 'hello',
-  can_quick_connect: { mode: m.reason ? 'none' : 'own', reason: m.reason },
+  can_quick_connect: { mode: m.reason ? 'none' : (m.mode ?? 'vault'), reason: m.reason },
   tiles: TILES.filter((t) => !(m.reason === 'cloud_off' && t.route === 'quick')).map((t) => ({
     ...t,
     state: m.connected[t.id] ? (m.reconnect.includes(t.id) ? 'reconnect_to_send' : 'connected') : m.skipped_tiles.includes(t.id) ? 'skipped' : t.route === 'quick' && m.reason ? m.reason : 'not_connected',
@@ -186,9 +186,12 @@ async function serve(page, m) {
       if (body.key.includes('refused')) return no(409, 'key_refused');
       if (body.key.includes('down')) return no(409, 'unreachable');
       m.reason = null;
+      m.keyRevoked = false;
       return json(200, {});
     }
     const tk = /^\/api\/life\/composio\/([a-z]+)\/(link|status|pages)$/.exec(p);
+    // As life_composio.rs: a saved key Composio no longer takes.
+    if (tk && tk[2] === 'link' && m.keyRevoked) return json(409, { error: 'key_refused', code: 'key_refused', message: m.mode === 'env' ? 'kwant Cloud\'s Composio project isn\'t answering right now; try again later.' : 'Composio didn\'t accept Life\'s key. Paste a new one on the Life key sheet.' });
     if (tk && tk[2] === 'link') return json(200, { url: `${origin}/fake-composio-sign-in?app=${tk[1]}` });
     if (tk && tk[2] === 'status') return json(200, { connected: ++m.statusCalls >= 2 });
     if (tk && tk[2] === 'pages') return json(200, { pages: [{ id: 'n1', title: 'Trips' }, { id: 'n2', title: 'Wishlist' }, { id: 'n3', title: 'Family' }] });
@@ -654,11 +657,17 @@ async function contactsFull(cfg) {
   const m = model({ step: 'people', ...LEFT, people: [] });
   const { ctx, page } = await open(cfg, m);
   const tile = page.locator('[data-ob-tile="contacts_file"]');
-  const said = tile.locator('[role=status]');
-  const add = async (list) => {
+  // The sentence fills in as the answers arrive (count first, then who's next), so wait for all of it.
+  const add = async (list, want) => {
     await tile.locator('input[type=file]').setInputFiles(vcf(list));
-    await said.waitFor({ timeout: 6000 }).catch(() => {});
-    return ((await said.textContent({ timeout: 500 }).catch(() => '')) ?? '').trim();
+    const said = () => page.evaluate(() => document.querySelector('[data-ob-tile="contacts_file"] [role=status]')?.textContent.trim() ?? '');
+    const until = Date.now() + 15000;
+    let got = await said();
+    while (got !== want && Date.now() < until) {
+      await page.waitForTimeout(100);
+      got = await said();
+    }
+    return got;
   };
   const again = async () => {
     await page.reload();
@@ -667,17 +676,20 @@ async function contactsFull(cfg) {
   const NONE = [['No Bday One', null], ['No Bday Two', null], ['No Bday Three', null]];
   try {
     await goOn(page, 'Who matters most?');
-    let got = await add(NONE);
-    expect(cfg, got === 'No birthdays in that file. Add them one by one above.', `three contacts, no birthday: "${got}"`);
+    let want = 'No birthdays in that file. Add them one by one above.';
+    let got = await add(NONE, want);
+    expect(cfg, got === want, `three contacts, no birthday: "${got}"`);
     await tile.scrollIntoViewIfNeeded();
     await look(cfg, page, '03e-people-contacts-none');
     await again();
-    got = await add([...NONE, ['Soon Sue', day(5)], ['Later Lee', day(40)]]);
-    expect(cfg, got === `Found 2 birthdays. Next up: Soon Sue, ${dayText(5)}.`, `two birthdays and three without: "${got}"`);
+    want = `Found 2 birthdays. Next up: Soon Sue, ${dayText(5)}.`;
+    got = await add([...NONE, ['Soon Sue', day(5)], ['Later Lee', day(40)]], want);
+    expect(cfg, got === want, `two birthdays and three without: "${got}"`);
     m.people = [];
     await again();
-    got = await add([...NONE, ['Soon Sue', day(5)], ...Array.from({ length: 204 }, (_, i) => [`Friend ${i + 1}`, day(40 + (i % 200))])]);
-    expect(cfg, got === `Found 200 birthdays. Next up: Soon Sue, ${dayText(5)}. Your list is full at 200, so I left 5 out.`, `205 birthdays and three without: "${got}"`);
+    want = `Found 200 birthdays. Next up: Soon Sue, ${dayText(5)}. Your list is full at 200, so I left 5 out.`;
+    got = await add([...NONE, ['Soon Sue', day(5)], ...Array.from({ length: 204 }, (_, i) => [`Friend ${i + 1}`, day(40 + (i % 200))])], want);
+    expect(cfg, got === want, `205 birthdays and three without: "${got}"`);
     await tile.scrollIntoViewIfNeeded();
     await look(cfg, page, '03f-people-contacts-full');
   } finally {
@@ -981,6 +993,49 @@ async function botsBox(cfg) {
   }
 }
 
+/** G1n F9: a saved key Composio revoked opens the key sheet; the new key carries on with the same app. */
+async function keyRevoked(cfg) {
+  const m = model({ step: 'apps', ...LEFT, reason: null, keyRevoked: true });
+  const { ctx, page } = await open(cfg, m);
+  try {
+    await goOn(page, 'Where does your life live?');
+    const gmail = page.locator('[data-ob-tile="gmail"]');
+    const sheet = page.locator('[data-life-sheet="life-key"]');
+    const press = async (button) => {
+      const popup = page.waitForEvent('popup', { timeout: 3000 }).catch(() => null);
+      await button.click();
+      return popup;
+    };
+    void (await press(gmail.getByRole('button', { name: /Connect: Gmail/ })));
+    if (!expect(cfg, await sheet.waitFor({ timeout: 4000 }).then(() => true, () => false), 'a refused saved key does not open the key sheet')) return;
+    const keyBox = sheet.getByLabel('Your Composio API key');
+    expect(cfg, await until(() => keyBox.evaluate((e) => e === document.activeElement), (v) => v), 'focus is not in the key field');
+    await look(cfg, page, '04k-apps-key-replace');
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached', timeout: 3000 });
+    const again = gmail.getByRole('button', { name: 'Paste a new key' });
+    expect(cfg, await until(() => again.evaluate((e) => e === document.activeElement), (v) => v), 'after Escape focus is not on the tile’s button');
+    await gmail.scrollIntoViewIfNeeded();
+    await look(cfg, page, '04l-apps-key-refused-tile');
+    await again.click();
+    await keyBox.fill('ak_new_one');
+    const tab = await press(sheet.getByRole('button', { name: 'Save key and connect Gmail' }));
+    expect(cfg, await gmail.getByText('Finish signing in on the other tab').waitFor({ timeout: 4000 }).then(() => true, () => false), 'a new key does not carry on with Gmail');
+    expect(cfg, await until(() => gmail.getByRole('button', { name: 'Cancel' }).evaluate((e) => e === document.activeElement), (v) => v), 'after saving the key focus is not on the tile');
+    await shut(tab);
+    expect(cfg, await page.locator('[data-ob-tile="gmail"][data-ob-view="connected"]').waitFor({ timeout: 8000 }).then(() => true, () => false), 'Gmail did not connect with the new key');
+    // kwant Cloud brings its own key: nobody can paste one there.
+    Object.assign(m, { mode: 'env', keyRevoked: true });
+    await page.reload();
+    await goOn(page, 'Where does your life live?');
+    await press(page.getByRole('button', { name: /Connect: Google Calendar/ }));
+    expect(cfg, await page.locator('[data-ob-tile="google_calendar"]').getByRole('button', { name: 'Connect again' }).waitFor({ timeout: 4000 }).then(() => true, () => false), 'on Cloud a refused key does not offer Connect again');
+    expect(cfg, (await sheet.count()) === 0, 'the key sheet opens on kwant Cloud');
+  } finally {
+    await ctx.close();
+  }
+}
+
 /** Mira 8: the people and apps steps opened again on their own, without moving the flow. */
 async function again(cfg) {
   const m = model({ step: 'done', done_at: '2026-12-14T13:40:00Z', reason: null });
@@ -1032,6 +1087,15 @@ async function bigText(cfg) {
         await page.locator('[data-life-sheet="life-key"]').waitFor({ timeout: 3000 });
         await both('04c-apps-key-sheet');
         await page.keyboard.press('Escape');
+        Object.assign(m, { reason: null, keyRevoked: true });
+        await page.reload();
+        await goOn(page, title);
+        await page.getByRole('button', { name: /Connect: Gmail/ }).click();
+        await page.locator('[data-life-sheet="life-key"]').waitFor({ timeout: 4000 });
+        await both('04k-apps-key-replace');
+        await page.keyboard.press('Escape');
+        await page.locator('[data-ob-tile="gmail"]').getByRole('button', { name: 'Paste a new key' }).scrollIntoViewIfNeeded();
+        await look(cfg, page, '04l-apps-key-refused-tile');
       }
       if (step === 'nudge') {
         await page.getByRole('button', { name: 'Telegram' }).click();
@@ -1059,7 +1123,7 @@ const configs = [
   { name: 'phone-dark-big', width: 390, theme: 'dark', big: true },
 ];
 const only = process.env.ONLY;
-const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, contactsFull, pingsOff, noPings, onlyMine, botsBox, botsStay, again });
+const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, contactsFull, pingsOff, noPings, onlyMine, botsBox, botsStay, keyRevoked, again });
 const jobs = configs.filter((c) => !only || c.name.includes(only)).flatMap((cfg) => Object.entries(parts(cfg)).filter(([name]) => !process.env.PART || name === process.env.PART).map(([name, run]) => ({ cfg, name, run })));
 const next = async () => {
   for (let j = jobs.shift(); j; j = jobs.shift()) {
