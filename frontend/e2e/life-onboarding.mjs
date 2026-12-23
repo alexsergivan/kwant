@@ -192,6 +192,7 @@ async function serve(page, m) {
     const tk = /^\/api\/life\/composio\/([a-z]+)\/(link|status|pages)$/.exec(p);
     // As life_composio.rs: a saved key Composio no longer takes.
     if (tk && tk[2] === 'link' && m.keyRevoked) return json(409, { error: 'key_refused', code: 'key_refused', message: m.mode === 'env' ? 'kwant Cloud\'s Composio project isn\'t answering right now; try again later.' : 'Composio didn\'t accept Life\'s key. Paste a new one on the Life key sheet.' });
+    if (tk && tk[2] === 'link' && m.composioDown) return json(502, { error: 'unreachable', code: 'unreachable', message: 'Composio couldn\'t be reached; try again in a minute.' });
     if (tk && tk[2] === 'link') return json(200, { url: `${origin}/fake-composio-sign-in?app=${tk[1]}` });
     if (tk && tk[2] === 'status') return json(200, { connected: ++m.statusCalls >= 2 });
     if (tk && tk[2] === 'pages') return json(200, { pages: [{ id: 'n1', title: 'Trips' }, { id: 'n2', title: 'Wishlist' }, { id: 'n3', title: 'Family' }] });
@@ -993,6 +994,12 @@ async function botsBox(cfg) {
   }
 }
 
+/** Mira: inside a tile the message's button sits under its words and is as wide as the box. */
+const stacked = (tile) => tile.locator('.kw-msg').evaluate((e) => {
+  const [box, body, act] = [e, e.querySelector('.kw-msg-body'), e.querySelector('.kw-msg-act')].map((x) => x.getBoundingClientRect());
+  return act.top >= body.bottom && act.width > box.width * 0.85;
+});
+
 /** G1n F9: a saved key Composio revoked opens the key sheet; the new key carries on with the same app. */
 async function keyRevoked(cfg) {
   const m = model({ step: 'apps', ...LEFT, reason: null, keyRevoked: true });
@@ -1010,12 +1017,14 @@ async function keyRevoked(cfg) {
     if (!expect(cfg, await sheet.waitFor({ timeout: 4000 }).then(() => true, () => false), 'a refused saved key does not open the key sheet')) return;
     const keyBox = sheet.getByLabel('Your Composio API key');
     expect(cfg, await until(() => keyBox.evaluate((e) => e === document.activeElement), (v) => v), 'focus is not in the key field');
+    expect(cfg, (await sheet.getByRole('heading', { name: 'Composio didn’t accept your key', exact: true }).count()) === 1, 'the key sheet’s title does not say why it opened');
     await look(cfg, page, '04k-apps-key-replace');
     await page.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached', timeout: 3000 });
     const again = gmail.getByRole('button', { name: 'Paste a new key' });
     expect(cfg, await until(() => again.evaluate((e) => e === document.activeElement), (v) => v), 'after Escape focus is not on the tile’s button');
     await gmail.scrollIntoViewIfNeeded();
+    expect(cfg, await stacked(gmail), 'the button is not under the message, as wide as it');
     await look(cfg, page, '04l-apps-key-refused-tile');
     await again.click();
     await keyBox.fill('ak_new_one');
@@ -1028,9 +1037,25 @@ async function keyRevoked(cfg) {
     Object.assign(m, { mode: 'env', keyRevoked: true });
     await page.reload();
     await goOn(page, 'Where does your life live?');
+    const calendar = page.locator('[data-ob-tile="google_calendar"]');
+    const says = async (why) => {
+      const want = `I can’t connect Google Calendar right now|${why}|Connect again`;
+      const got = await until(() => calendar.evaluate((e) => ['head', 'why', 'act'].map((c) => e.querySelector(`[role=alert] .kw-msg-${c}`)?.textContent ?? '').join('|')), (v) => v === want);
+      return expect(cfg, got === want, `a failed sign-in says "${got}", not "${want}"`);
+    };
     await press(page.getByRole('button', { name: /Connect: Google Calendar/ }));
-    expect(cfg, await page.locator('[data-ob-tile="google_calendar"]').getByRole('button', { name: 'Connect again' }).waitFor({ timeout: 4000 }).then(() => true, () => false), 'on Cloud a refused key does not offer Connect again');
+    await says('The problem is on kwant Cloud’s side. Nothing was saved. Try again in a little while.');
     expect(cfg, (await sheet.count()) === 0, 'the key sheet opens on kwant Cloud');
+    expect(cfg, await stacked(calendar), '"Connect again" is not under its message, as wide as it');
+    await calendar.scrollIntoViewIfNeeded();
+    await look(cfg, page, '04m-apps-cant-connect-cloud');
+    Object.assign(m, { mode: 'vault', keyRevoked: false, composioDown: true });
+    await page.reload();
+    await goOn(page, 'Where does your life live?');
+    await press(page.getByRole('button', { name: /Connect: Google Calendar/ }));
+    await says('I couldn’t reach Composio. Nothing was saved. Try again in a minute.');
+    await calendar.scrollIntoViewIfNeeded();
+    await look(cfg, page, '04n-apps-cant-connect-down');
   } finally {
     await ctx.close();
   }
@@ -1092,6 +1117,9 @@ async function bigText(cfg) {
         await goOn(page, title);
         await page.getByRole('button', { name: /Connect: Gmail/ }).click();
         await page.locator('[data-life-sheet="life-key"]').waitFor({ timeout: 4000 });
+        const reason = page.locator('[data-life-sheet="life-key"]').getByRole('heading', { name: 'Composio didn’t accept your key', exact: true });
+        const at = await reason.boundingBox({ timeout: 2000 }).catch(() => null);
+        expect(cfg, !!at && at.y >= 0 && at.y + at.height < 844, `at 200% text the reason is out of view: ${JSON.stringify(at)}`);
         await both('04k-apps-key-replace');
         await page.keyboard.press('Escape');
         await page.locator('[data-ob-tile="gmail"]').getByRole('button', { name: 'Paste a new key' }).scrollIntoViewIfNeeded();
