@@ -196,7 +196,7 @@ async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type
     const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
     // The key and link routes send the sentence in `message` and only a code in `error`.
     const said = [data?.message, data?.error].find((m) => typeof m === 'string' && m && m !== reason);
-    const msg = typeof said === 'string' ? said : 'That didn’t work. Try again in a moment.';
+    const msg = typeof said === 'string' ? said : TRY_AGAIN;
     throw new LifeApiError(msg, res.status, reason);
   }
   return data as T;
@@ -347,10 +347,19 @@ export function keyProblem(e: unknown): { s: 'refused' | 'down'; text: string } 
 
 /**
  * Composio turned down the saved key during a sign-in, and the person can replace it here. Not on kwant Cloud
- * (`env`): the key is kwant's own there, so the tile says the server's sentence and trying again is right.
+ * (`env`): the key is kwant's own there, so the tile says whose side it's on and trying again is right.
  */
 export const keyRefused = (e: unknown, ob: Pick<Onboarding, 'can_quick_connect'>): boolean =>
   e instanceof LifeApiError && e.reason === 'key_refused' && ob.can_quick_connect.mode !== 'env';
+
+export const TRY_AGAIN = 'That didn’t work. Try again in a moment.';
+/** The line under "I can’t connect {App} right now". A refused key gets here only on kwant Cloud (see `keyRefused`). */
+export function cantConnectWhy(e: unknown): string {
+  const reason = e instanceof LifeApiError ? e.reason : null;
+  if (reason === 'key_refused') return 'The problem is on kwant Cloud’s side. Nothing was saved. Try again in a little while.';
+  if (reason === 'unreachable') return 'I couldn’t reach Composio. Nothing was saved. Try again in a minute.';
+  return e instanceof Error ? e.message : '';
+}
 
 /** Where nudges go. `today` means no pings: everything waits in Today. */
 export type NudgeWhere = 'phone' | 'telegram' | 'today';
@@ -566,7 +575,10 @@ export function birthdayText(b: string | null | undefined): string | null {
 }
 
 /** What the Apps step shows for a tile: the server's state, or what this screen is doing with it. */
-export type TileView = TileState | 'connecting' | 'key_refused' | 'link_open' | 'imap_open' | 'disconnect';
+export type TileView = TileState | 'connecting' | 'key_refused' | 'sign_in_stopped' | 'link_open' | 'imap_open' | 'disconnect';
+
+/** The tile shows a red message with its own button, so the usual button goes. */
+export const failedView = (v: TileView): boolean => v === 'error' || v === 'key_refused' || v === 'sign_in_stopped';
 
 /** The quick tiles whose sign-in is a Google screen (the error says "Google stopped the sign-in"). */
 export const signInBy = (t: Pick<Tile, 'kind'>): string => (/gmail|calendar/.test(t.kind) ? 'Google' : /notion/.test(t.kind) ? 'Notion' : 'The app');

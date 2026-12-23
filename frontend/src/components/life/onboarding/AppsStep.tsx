@@ -16,6 +16,9 @@ import {
   KEY_FIRST,
   MAX_PAGES,
   MORE_TILES,
+  TRY_AGAIN,
+  cantConnectWhy,
+  failedView,
   guessImapHost,
   keyProblem,
   keyRefused,
@@ -109,6 +112,13 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
     delete polls.current[id];
   };
 
+  /** A failed sign-in: only a closed or slow sign-in is Google's (or Notion's) doing, the rest is said as our own. */
+  const failed = (t: Tile, e: unknown) => {
+    const stopped = e instanceof LifeApiError && e.reason === 'not_connected';
+    setView(t.id, stopped ? 'sign_in_stopped' : 'error');
+    say(t.id, stopped ? 'Nothing was saved. This happens when the sign-in tab is closed early.' : cantConnectWhy(e));
+  };
+
   /** After the sign-in: Notion asks which pages first, the others become a source at once. */
   const signedIn = async (t: Tile) => {
     if (t.id === 'notion') {
@@ -128,8 +138,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
       await landed(t);
     } catch (e) {
       if (keyRefused(e, ob)) return setView(t.id, 'key_refused');
-      setView(t.id, 'error');
-      say(t.id, e instanceof LifeApiError && e.reason === 'not_connected' ? 'Nothing was saved. This happens when the sign-in tab is closed early.' : e instanceof Error ? e.message : '');
+      failed(t, e);
     }
   };
 
@@ -153,7 +162,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
       }
       if (Date.now() - started > POLL_FOR_MS) {
         stopPoll(t.id);
-        setView(t.id, 'error');
+        setView(t.id, 'sign_in_stopped');
         say(t.id, 'Nothing was saved. The sign-in took too long, so I stopped waiting.');
         play(phone ? 'think' : 'happy');
         return;
@@ -194,8 +203,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
         setKeyFor((k) => k ?? t);
         return;
       }
-      setView(t.id, 'error');
-      say(t.id, e instanceof Error ? e.message : '');
+      failed(t, e);
     }
   };
   /** The button that opened a refused key's sheet is gone by the time it closes, so focus goes to the tile's button now. */
@@ -398,7 +406,7 @@ function AppTile(p: TileProps) {
   const connected = view === 'connected' || view === 'reconnect_to_send';
   const title = t.id === 'calendar_link' ? 'Any calendar, by its link' : t.name;
   const btn = `kw-button ${phone ? '' : 'kw-button-sm'}`;
-  const ring = connected && view === 'connected' ? 'ring-ok/45' : view === 'error' || view === 'key_refused' ? 'ring-bad/45' : 'ring-hairline-strong';
+  const ring = connected && view === 'connected' ? 'ring-ok/45' : failedView(view) ? 'ring-bad/45' : 'ring-hairline-strong';
   const primaryLabel = t.route === 'link' ? 'Add link' : t.route === 'imap' ? 'Add mailbox' : t.route === 'token' ? 'Add token' : 'Connect';
   const open = () => {
     if (t.route === 'quick') p.onConnect();
@@ -412,7 +420,7 @@ function AppTile(p: TileProps) {
         Cancel
       </button>
     );
-    if (connected || view === 'link_open' || view === 'imap_open' || view === 'disconnect' || view === 'error' || view === 'key_refused') return null;
+    if (connected || view === 'link_open' || view === 'imap_open' || view === 'disconnect' || failedView(view)) return null;
     return (
       <button type="button" className={`${btn} kw-button-quiet kw-button-edge`} onClick={view === 'needs_key' || view === 'needs_project_key' ? p.onKey : open} aria-label={`${primaryLabel}: ${title}`}>
         {primaryLabel}
@@ -481,9 +489,8 @@ function AppTile(p: TileProps) {
         </p>
       ) : null}
 
-      {view === 'error' ? (
-        <BadMsg head={`${signInBy(t)} stopped the sign-in`} why={p.why || 'Nothing was saved. This happens when the sign-in tab is closed early.'} action="Connect again" onAction={p.onConnect} data="sign_in" />
-      ) : null}
+      {view === 'sign_in_stopped' ? <BadMsg head={`${signInBy(t)} stopped the sign-in`} why={p.why ?? ''} action="Connect again" onAction={p.onConnect} data="sign_in" /> : null}
+      {view === 'error' ? <BadMsg head={`I can’t connect ${t.name} right now`} why={p.why || TRY_AGAIN} action="Connect again" onAction={p.onConnect} data="cant_connect" /> : null}
       {view === 'key_refused' ? (
         <BadMsg head="Composio didn’t accept your key" why={`Paste a new one to connect ${t.name}.`} action="Paste a new key" onAction={p.onKey} data="key_refused" />
       ) : null}
@@ -504,7 +511,7 @@ function AppTile(p: TileProps) {
       {view === 'link_open' ? <LinkForm {...p} /> : null}
       {view === 'imap_open' ? <ImapForm {...p} /> : null}
       {view === 'disconnect' ? <Disconnect {...p} /> : null}
-      {p.why && view !== 'error' && view !== 'connected' ? (
+      {p.why && !failedView(view) && view !== 'connected' ? (
         <p role="status" className="text-meta text-ink2">
           {p.why}
         </p>
@@ -894,12 +901,12 @@ function KeySheet({
     }
   };
   return (
-    <Sheet phone={phone} title={refused ? 'Paste a new Composio key' : 'Quick connect needs a free key'} onClose={onClose} data="life-key">
+    <Sheet phone={phone} title={refused ? 'Composio didn’t accept your key' : 'Quick connect needs a free key'} onClose={onClose} data="life-key">
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
         {/* In the part that scrolls, so large text leaves room for the key field (Mira 12). */}
         <p className="text-meta text-muted">
           {refused
-            ? `Composio didn’t accept the key you saved. The new one takes its place, and I’ll carry on with ${tile.name}.`
+            ? `Paste a new one here. It takes the old one’s place, and I’ll carry on with ${tile.name}.`
             : 'Composio keeps the Google and Notion sign-ins, so kwant never holds your password. Free, about a minute.'}
         </p>
         {projectKey ? (

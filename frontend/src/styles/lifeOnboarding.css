@@ -124,6 +124,9 @@
   /* A web address longer than the line breaks instead of running out of its box. */
   :is([data-life-onboarding], [data-life-sheet='life-key']) { overflow-wrap: break-word; }
 }
+/* Inside a tile a message is narrow, so its button goes under the words at every width, as on phones (Mira). */
+.kw-ob-app .kw-msg { flex-wrap: wrap; }
+.kw-ob-app .kw-msg-act { width: 100%; }
 /* The six-segment progress (aria-hidden; "n of 6" is the words). */
 .kw-ob-seg { transition: background-color 160ms var(--kw-ease-out); }
 @media (prefers-reduced-motion: reduce) { .kw-ob-seg { transition: none; } }
