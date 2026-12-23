@@ -233,6 +233,46 @@ test('the switch turned off while no run stopped says only what is cleared', asy
   assert.equal(note(), 'Screen control stopped. Mia’s “Always allow in TextEdit” is cleared.');
 });
 
+test('a run that was cut off or stopped elsewhere says what is cleared, in whichever order its ends come', async () => {
+  await open();
+  const cut = ended({ cleared_grants: ['TextEdit'] });
+  const want = 'Screen control stopped. Mia’s run stopped too, and “Always allow in TextEdit” is cleared.';
+  await send('screen_session', session());
+  await send('screen_session_ended', cut);
+  assert.ok(!strip());
+  assert.equal(note(), want);
+  await send('turn_ended', { kwant_id: 'k1', turn_id: 't1', context_id: 'k1' });
+  assert.equal(note(), want, 'the run’s own end takes no words away');
+  await send('turn_started', { kwant_id: 'k1', turn_id: 't2', context_id: 'k1' });
+  assert.equal(note(), null, 'the note goes with the bot’s next run');
+  await send('screen_session', session({ turn_id: 't2' }));
+  await send('turn_ended', { kwant_id: 'k1', turn_id: 't2', context_id: 'k1' });
+  assert.equal(note(), null);
+  await send('screen_session_ended', ended({ turn_id: 't2', cleared_grants: ['TextEdit', 'Safari'] }));
+  assert.equal(note(), 'Screen control stopped. Mia’s run stopped too, and “Always allow” is cleared for TextEdit and Safari.');
+});
+test('a run this page never held says what is cleared too; one with nothing cleared says nothing', async () => {
+  await open();
+  await send('screen_session_ended', ended());
+  assert.equal(note(), null);
+  await send('screen_session_ended', ended({ cleared_grants: 'TextEdit' }));
+  assert.equal(note(), null, 'a list it can’t read is no list');
+  await send('screen_session_ended', ended({ cleared_grants: ['TextEdit'] }));
+  assert.equal(note(), 'Screen control stopped. Mia’s run stopped too, and “Always allow in TextEdit” is cleared.');
+});
+test('a cut-off that is told after the bot’s next run began leaves that run’s strip alone', () => {
+  const run = (turn_id, over = {}) => ({ agent_id: 'k1', turn_id, apps: ['TextEdit'], actions: 1, waiting: false, ...over });
+  let u = s.applyScreenEvent(s.NO_SCREEN_USE, 'screen_session', run('t1'));
+  u = s.applyScreenEvent(u, 'screen_session', run('t2', { actions: 4 }));
+  u = s.applyScreenEvent(u, 'screen_session', run('t3', { agent_id: 'k2' }));
+  u = s.applyScreenEvent(u, 'screen_session_ended', { agent_id: 'k1', turn_id: 't1', reason: 'finished', cleared_grants: ['TextEdit'] });
+  assert.deepEqual(u.sessions.map((x) => [x.botId, x.turnId, x.actions]), [['k1', 't2', 4], ['k2', 't3', 1]]);
+  assert.ok(!('k1' in u.stopped), 'no "stopped" beside a strip that runs, nor when that run ends well');
+  u = s.applyScreenEvent(u, 'screen_session_ended', { agent_id: 'k1', turn_id: 't2', reason: 'finished', cleared_grants: ['TextEdit'] });
+  assert.deepEqual(u.stopped, { k1: { runStopped: true, cleared: ['TextEdit'] } });
+  assert.deepEqual(u.sessions.map((x) => x.turnId), ['t3']);
+});
+
 test('another bot’s strip stays out of this chat', async () => {
   await open('k1');
   await send('screen_session', session({ agent_id: 'k2' }));

@@ -159,8 +159,9 @@ export function shownText(raw: string, lineBreaks = true): Part[] {
 /** The same in one line of plain words, for a key or a menu's name. */
 const plainText = (raw: string) => shownText(raw, false).map((p) => (typeof p === 'string' ? p : `[${partText(p)}]`)).join('');
 
-/** Text that ends in a line break presses Return after it, and in a terminal that runs it. */
-const RETURNS = /(\r\n?|\n)$/;
+/** A line break anywhere in typed text presses Return there, and in a terminal that runs the line before it. */
+const RETURNS = /[\r\n]/;
+const RETURNS_LAST = /[\r\n]$/;
 const onlyReturns = (t: string): number => (/^[\r\n]+$/.test(t) ? t.replace(/\r\n?/g, '\n').length : 0);
 const pressReturn = (n: number) => (n === 1 ? '' : ` ${n} times`);
 
@@ -236,7 +237,7 @@ function actionFact(s: ScreenStep): string | null {
       if (s.text !== null) {
         const only = onlyReturns(s.text);
         if (only) return `Press Return${pressReturn(only)}${inField(s)}`;
-        return `Type ${lines(s.text)} ${lines(s.text) === 1 ? 'line' : 'lines'} of text${inField(s)}${RETURNS.test(s.text) ? ', then press Return' : ''}`;
+        return `Type ${lines(s.text)} ${lines(s.text) === 1 ? 'line' : 'lines'} of text${inField(s)}${RETURNS_LAST.test(s.text) ? ', then press Return' : RETURNS.test(s.text) ? ' and press Return' : ''}`;
       }
       return `Type${s.textLen === null ? ' text' : ` ${chars(s.textLen)}`}${inField(s)}`;
     case 'keys':

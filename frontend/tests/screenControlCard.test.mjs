@@ -124,7 +124,7 @@ test('typed text is in the box, whole, as plain text', () => {
   assert.equal(pre.textContent, text);
   assert.ok(!pre.querySelector('b'));
   assert.ok(!host.querySelector('[data-screen-show-all]'), 'two lines need no Show all');
-  assert.deepEqual(facts(host)[1], ['Action', 'Type 2 lines of text in “Body”']);
+  assert.deepEqual(facts(host)[1], ['Action', 'Type 2 lines of text in “Body” and press Return']);
 });
 
 test('long typed text opens in place, and all of it is there to read first', () => {
@@ -392,10 +392,27 @@ test('typed text that ends in a line break says it presses Return', () => {
     assert.deepEqual(said(typed(`rm -rf x${end}`)), ['type in Terminal and press Return', 'Type 1 line of text, then press Return'], JSON.stringify(end));
   }
   assert.deepEqual(said(typed('a\nb\n', { target_label: 'Body' })), ['type in Terminal and press Return', 'Type 2 lines of text in “Body”, then press Return']);
-  assert.equal(said(typed('a\nb'))[1], 'Type 2 lines of text');
   const c = typed('rm -rf x\n');
   assert.equal(m.approvalLine(away({}, { tool_name: c.tool_name, details: c.details })), 'Mia wants to type in Terminal and press Return');
 });
+for (const [what, text, n] of [
+  ['and one space', 'ls\n ', 2],
+  ['and one tab', 'ls\n\t', 2],
+  ['and another command', 'ls\npwd', 2],
+  ['and another command, with the line breaks of Windows', 'ls\r\npwd', 2],
+  ['and a line that ends in one too', 'ls\npwd\n ', 3],
+]) {
+  test(`a line break before the end of typed text presses Return too: a line break ${what}`, () => {
+    const c = typed(text);
+    const { host } = show(c);
+    assert.equal(m.approvalAction(c), 'type in Terminal and press Return');
+    assert.ok(host.textContent.includes('Mia wants to type in Terminal and press Return'), host.textContent);
+    // "then press Return" would be wrong: something is typed after it
+    assert.equal(facts(host)[1][1], `Type ${n} lines of text and press Return`);
+    assert.equal(m.approvalLine(away({}, { tool_name: c.tool_name, details: c.details })), 'Mia wants to type in Terminal and press Return');
+    assert.equal(facts(show(typed(text, { target_label: 'Body' })).host)[1][1], `Type ${n} lines of text in “Body” and press Return`);
+  });
+}
 test('text that is only a line break is a press of Return, with no empty box', () => {
   const { host } = show(typed('\n'));
   assert.ok(host.textContent.includes('Mia wants to press Return in Terminal'), host.textContent);
