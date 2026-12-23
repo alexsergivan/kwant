@@ -490,11 +490,12 @@ async fn send(s: &S, id: &str, state: &str) {
     let now = Utc::now();
     sqlx::query(
         "INSERT INTO life_sends (id, space_id, moment_id, step_key, kind, payload, hash, state, expires_at, created_at, updated_at) \
-         VALUES (?, ?, ?, 'invite', 'calendar.invite', '{}', ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, 'calendar.invite', '{}', ?, ?, ?, ?, ?)",
     )
-    .bind(format!("lsend_{id}"))
+    .bind(format!("lsend_{id}_{state}"))
     .bind(HOME)
     .bind(id)
+    .bind(format!("invite_{state}"))
     .bind("a".repeat(64))
     .bind(state)
     .bind(now + Duration::hours(24))
@@ -508,20 +509,44 @@ async fn send(s: &S, id: &str, state: &str) {
 #[tokio::test]
 async fn a_card_with_a_message_out_and_a_closed_card_say_so_and_stay() {
     let s = on().await;
-    for state in ["held", "sending", "sent", "unknown"] {
+    let going = "A message from this card is going out, so I can't change the card. If you still see Undo, tap that first.";
+    let sent = "I already sent a message from this card, so I can't change the card any more.";
+    let unknown = "I couldn't tell if a message from this card went out, so I can't change the card any more.";
+    // With two messages the final one counts: Undo on the other doesn't open the card again
+    let sends: [(&[&str], &str); 7] = [
+        (&["held"], going),
+        (&["sending"], going),
+        (&["sent"], sent),
+        (&["unknown"], unknown),
+        (&["unknown", "sent"], sent),
+        (&["held", "sent"], sent),
+        (&["held", "unknown"], unknown),
+    ];
+    for (states, says) in sends {
+        let state = states.join("_");
         let id = format!("lmom_{state}");
         moment(&s, &id, "ready").await;
-        send(&s, &id, state).await;
+        for one in states {
+            send(&s, &id, one).await;
+        }
         let (st, v) = say(&s, &id, "make it shorter").await;
         assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("state")), "{state}: {v}");
-        assert!(v["error"].as_str().is_some_and(|e| e.starts_with("A message from this card")), "{state}: {v}");
+        assert_eq!(v["error"], says, "{state}: {v}");
         assert_eq!(row(&s, &id).await, ("ready".to_string(), 1), "{state}");
     }
-    for state in ["done", "gone", "never", "noticed", "snoozed"] {
+    let closed = "This card is closed.";
+    let cards = [
+        ("done", closed),
+        ("gone", closed),
+        ("never", closed),
+        ("noticed", "I haven't prepared this card yet. You can change it when it's ready."),
+        ("snoozed", "You put this card away for later. You can change it when it's back."),
+    ];
+    for (state, says) in cards {
         let id = format!("lmom_{state}");
         moment(&s, &id, state).await;
         let (st, v) = say(&s, &id, "make it shorter").await;
-        assert_eq!((st, &v["code"]), (StatusCode::CONFLICT, &json!("state")), "{state}: {v}");
+        assert_eq!((st, &v["code"], &v["error"]), (StatusCode::CONFLICT, &json!("state"), &json!(says)), "{state}: {v}");
         assert_eq!(row(&s, &id).await, (state.to_string(), 1), "{state}");
     }
     assert!(kept(&s).await.is_empty());

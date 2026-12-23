@@ -41,10 +41,12 @@ pub enum Changed {
     Closed(State),
     /// Not prepared yet, or put away for later.
     NotReady(State),
-    /// A send of this card is held or on its way.
+    /// A send of this card is held or on its way, and none of the two below.
     SendLive,
-    /// A send of this card went out, or may have.
-    SendOut,
+    /// A send of this card went out.
+    Sent,
+    /// Nobody can say whether a send of this card went out, and none surely did.
+    SendUnknown,
 }
 
 /// What the words say about the card itself, already checked ([`crate::life::change::details`]).
@@ -100,11 +102,16 @@ impl Database {
         .bind(moment_id)
         .fetch_all(&mut *tx)
         .await?;
-        if sends.iter().any(|s| s == "held" || s == "sending") {
-            return Ok(Changed::SendLive);
+        // What is final comes first: with one of those, taking a held one back doesn't help
+        let any = |state: &str| sends.iter().any(|s| s == state);
+        if any("sent") {
+            return Ok(Changed::Sent);
+        }
+        if any("unknown") {
+            return Ok(Changed::SendUnknown);
         }
         if !sends.is_empty() {
-            return Ok(Changed::SendOut);
+            return Ok(Changed::SendLive);
         }
         // A second press of the same words, before the stale check: the first press made the version
         if state == State::Preparing && changes_in(&mut tx, space, moment_id).await?.last().is_some_and(|c| c.text == words) {

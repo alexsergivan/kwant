@@ -284,6 +284,18 @@ async fn an_appointment_in_two_hours_is_live_first() {
 }
 
 #[tokio::test]
+async fn the_umbrella_step_has_a_plain_name() {
+    let (env, pool) = on().await;
+    signal(&pool, HOME, "lsig_cal", "your calendar").await;
+    moment(&pool, M { id: "lmom_dentist", kind: "appointment", title: "Dentist", ..M::default() }).await;
+    fact(&pool, "lmom_dentist", "place.address", "Musterstr. 1, Berlin", "lsig_cal", "Dentist, Musterstr. 1").await;
+    let day = json!({"type": "data", "value": {"high": 5.0, "low": 1.0}, "fetched_at": Utc::now()});
+    step(&pool, "lmom_dentist", "umbrella", "auto", "ready", Some(day), None).await;
+    let v = details(&env, "lmom_dentist").await;
+    assert!(v.to_string().contains("Take an umbrella?") && !v.to_string().contains("Rain check"), "{v}");
+}
+
+#[tokio::test]
 async fn a_stale_version_is_a_409_with_the_current_one() {
     let (env, pool) = on().await;
     lisbon(&pool).await;
