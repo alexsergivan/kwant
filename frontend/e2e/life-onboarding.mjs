@@ -276,6 +276,24 @@ async function open(cfg, m) {
   page.log = [];
   page.on('pageerror', (e) => page.log.push(`pageerror: ${e.message}`));
   // Large text: every size in the app is in rem, so the root size is what a phone's text setting changes.
+  // This browser's permission to ping: `notify` in sessionStorage (default when unset). A question stays open until answer().
+  await page.addInitScript(() => {
+    let now = sessionStorage.getItem('e2e.notify') || 'default';
+    if (now === 'unsupported') return void delete window.Notification;
+    window.Notification = class {
+      static get permission() {
+        return now;
+      }
+      static requestPermission() {
+        return new Promise((done) => {
+          window.e2eAnswer = (p) => {
+            now = p;
+            done(p);
+          };
+        });
+      }
+    };
+  });
   if (cfg.big) await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }));
   await serve(page, m);
   await page.goto(`${origin}/?theme=${cfg.theme}`);
@@ -481,10 +499,11 @@ async function walk(cfg) {
     // Skip for now: the tiles not connected say Skipped from now on.
     await page.locator('[data-life-onboarding] [data-ob-quiet]').first().click();
 
-    // 5 Nudges: this browser gave no permission, so it opens on Only in Today; Telegram brings the rows back.
+    // 5 Nudges: this browser wasn't asked yet, so nothing is picked and no rows show; Telegram brings them.
     await stepIs(cfg, page, 'How should I nudge you?', '05-nudges');
-    expect(cfg, await page.getByText('Pings are off. “Leave now” shows only in Today.', { exact: true }).isVisible(), 'Only in Today does not say Mira’s line');
-    for (const t of ['Nudges a day', '“Leave now” always comes through', 'Quiet hours']) expect(cfg, (await page.getByText(t, { exact: true }).count()) === 0, `Only in Today still shows "${t}"`);
+    expect(cfg, (await picked(page)) === '', `nudges opens on "${await picked(page)}", not on nothing`);
+    expect(cfg, (await until(() => told(page), (v) => v === `${A.default} ${stays(3)}`)) === `${A.default} ${stays(3)}`, `nothing picked says "${await told(page)}"`);
+    for (const t of ['Nudges a day', '“Leave now” always comes through', 'Quiet hours']) expect(cfg, (await page.getByText(t, { exact: true }).count()) === 0, `nothing picked still shows "${t}"`);
     await page.getByRole('button', { name: 'Telegram' }).click();
     for (const t of ['Nudges a day', '“Leave now” always comes through', 'Quiet hours']) expect(cfg, await page.getByText(t, { exact: true }).isVisible(), `Telegram does not show "${t}"`);
     expect(cfg, await page.evaluate(() => document.querySelector('#ob-where').compareDocumentPosition(document.querySelector('[aria-label="Nudges a day"]')) === Node.DOCUMENT_POSITION_FOLLOWING), '"Where should nudges go?" is not first');
@@ -661,6 +680,122 @@ async function contactsFull(cfg) {
     expect(cfg, got === `Found 200 birthdays. Next up: Soon Sue, ${dayText(5)}. Your list is full at 200, so I left 5 out.`, `205 birthdays and three without: "${got}"`);
     await tile.scrollIntoViewIfNeeded();
     await look(cfg, page, '03f-people-contacts-full');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** F13: Mira's words for the Nudges step (pings-off-words.md). */
+const A = { default: 'Nudges aren’t on in this browser yet. Pick My phone and it’ll ask if that’s OK.', denied: 'This browser doesn’t allow notifications.', unsupported: 'This browser can’t show notifications.' };
+const stays = (n) => `If you don’t pick, nothing changes${n ? `: up to ${n} nudges a day, wherever you’ve already set them up` : ''}.`;
+const OFF = 'Daily nudges are off, and everything is in Today. If something can’t wait, like “Leave now”, I can still ping a phone or Telegram you’ve set up.';
+const TELEGRAM = 'Connect Telegram in Settings › Connections, and your nudges go there too.';
+const WHERE = '[aria-labelledby="ob-where"]';
+/** The picked button's name ('' for none), and the texts under the buttons from top to bottom, note first. */
+const picked = (page) => page.evaluate((w) => [...document.querySelectorAll(`${w} button[aria-pressed="true"]`)].map((b) => b.textContent.trim()).join('+'), WHERE);
+const told = (page) => page.evaluate((w) => [...document.querySelectorAll(`${w} ~ p`)].map((p) => p.textContent.trim()).filter(Boolean).join(' | '), WHERE);
+const reply = (page, p) => page.evaluate((v) => window.e2eAnswer(v), p);
+/** Opens the step in a browser that remembers no pick, with `max` saved (null: can't be read) and this permission. */
+async function nudgesAt(page, m, max, permission) {
+  Object.assign(m, { step: 'nudge', settingsDown: max === null, calls: [] });
+  Object.assign(m.settings, { quiet_max: max ?? 5 });
+  await page.evaluate((p) => {
+    localStorage.clear();
+    sessionStorage.setItem('e2e.notify', p);
+  }, permission);
+  const read = page.waitForResponse((r) => r.url().endsWith('/api/spaces/sp1/life'), { timeout: 8000 }).catch(() => null);
+  await page.reload();
+  await goOn(page, 'How should I nudge you?');
+  await read;
+  await page.waitForTimeout(200);
+}
+
+/** F13: nothing is picked while nudges are on and this browser can't ping, and a refusal of My phone keeps the earlier pick. */
+async function noPings(cfg) {
+  const m = model({ step: 'nudge', ...LEFT });
+  const { ctx, page } = await open(cfg, m);
+  const tap = (name) => page.locator(WHERE).getByRole('button', { name }).click();
+  const says = async (what, pick, text) => {
+    const now = await until(async () => [await picked(page), await told(page)], (v) => v[0] === pick && v[1] === text, 2000);
+    expect(cfg, now[0] === pick, `${what}: picked "${now[0]}", not "${pick}"`);
+    expect(cfg, now[1] === text, `${what}: says "${now[1]}", not "${text}"`);
+    const rows = await page.locator('[aria-label="Nudges a day"]').count();
+    expect(cfg, rows === (pick === 'My phone' || pick === 'Telegram' ? 1 : 0), `${what}: ${rows ? 'shows' : 'hides'} the rows`);
+  };
+  const next = async (what, want) => {
+    await primary(page).click();
+    expect(cfg, await page.locator('[data-life-onboarding] h1', { hasText: 'Having a look' }).waitFor({ timeout: 4000 }).then(() => true, () => false), `${what}: Next doesn’t go on`);
+    const puts = m.calls.filter((c) => c.p === '/api/spaces/sp1/life' && c.method === 'PUT').map((c) => c.body);
+    expect(cfg, JSON.stringify(puts) === JSON.stringify(want), `${what}: sent ${JSON.stringify(puts)}, not ${JSON.stringify(want)}`);
+  };
+  const site = 'To use My phone, allow them in the browser’s site settings, then pick it again.';
+  const home = 'To use My phone, add kwant to your home screen and open it from there.';
+  const again = 'again when you’re ready, and choose Allow when the browser asks.';
+  try {
+    for (const p of ['default', 'denied', 'unsupported']) {
+      await nudgesAt(page, m, 5, p);
+      await says(`saved 5, ${p}`, '', `${A[p]} ${stays(5)}`);
+      if (p === 'default') await look(cfg, page, '05d-nudges-nothing-picked');
+      await next(`saved 5, ${p}`, []);
+      await nudgesAt(page, m, 0, p);
+      await says(`saved 0, ${p}`, 'Only in Today', OFF);
+      if (p === 'default') await look(cfg, page, '05e-nudges-saved-0');
+      await next(`saved 0, ${p}`, []);
+      await nudgesAt(page, m, null, p);
+      await says(`not read, ${p}`, '', `${A[p]} ${stays()}`);
+    }
+    // Refused with nothing picked: still nothing, and the note is an element that was there before it had words.
+    await nudgesAt(page, m, 5, 'denied');
+    const live = await page.locator(`${WHERE} ~ [role="status"]`).elementHandle({ timeout: 2000 }).catch(() => null);
+    await tap('My phone');
+    await says('nothing, then refused', '', `This browser doesn’t allow notifications. ${site} | ${stays(5)}`);
+    expect(cfg, !!live && (await live.evaluate((e) => e.isConnected && e.textContent !== '')), 'the note is a new element, so a screen reader may miss it');
+    await next('nothing, then refused', []);
+    // Only in Today, then refused: it is back, and still saves 0.
+    await nudgesAt(page, m, 5, 'denied');
+    await tap('Only in Today');
+    await tap('My phone');
+    await says('Only in Today, then refused', 'Only in Today', `This browser doesn’t allow notifications, so I’ve kept Only in Today. ${site} | ${OFF}`);
+    await look(cfg, page, '05f-nudges-refused');
+    await next('Only in Today, then refused', [{ quiet_max: 0 }]);
+    // Telegram with a changed number, and the question closed without an answer.
+    await nudgesAt(page, m, 5, 'default');
+    await tap('Telegram');
+    await page.getByRole('button', { name: 'More nudges' }).click();
+    await tap('My phone');
+    await says('the question is open', 'Telegram', TELEGRAM);
+    await reply(page, 'default');
+    await says('Telegram, then closed', 'Telegram', `My phone isn’t on yet, so I’ve kept Telegram. Tap My phone ${again} | ${TELEGRAM}`);
+    expect(cfg, (await page.locator('[aria-label="Nudges a day"] b').textContent()) === '6', 'Telegram came back without its number');
+    await tap('Telegram');
+    await says('the next tap', 'Telegram', TELEGRAM);
+    await next('Telegram, then closed', [{ quiet_max: 6 }]);
+    // Saved 0 in a browser with no notifications: My phone must not turn nudges on.
+    await nudgesAt(page, m, 0, 'unsupported');
+    await tap('My phone');
+    await says('saved 0, then unsupported', 'Only in Today', `This browser can’t show notifications, so I’ve kept Only in Today. ${home} | ${OFF}`);
+    await next('saved 0, then unsupported', []);
+    // Next while the question is open: My phone isn't picked yet.
+    await nudgesAt(page, m, 0, 'default');
+    await tap('My phone');
+    await next('Next while the question is open', []);
+    // Another pick while it is open: the late answer changes nothing.
+    for (const late of ['denied', 'granted']) {
+      await nudgesAt(page, m, 0, 'default');
+      await tap('My phone');
+      await tap('Telegram');
+      await reply(page, late);
+      await page.waitForTimeout(200);
+      await says(`Telegram, then a late ${late}`, 'Telegram', TELEGRAM);
+      await next(`Telegram, then a late ${late}`, [{ quiet_max: 3 }]);
+    }
+    // And yes means yes.
+    await nudgesAt(page, m, 0, 'default');
+    await tap('My phone');
+    await reply(page, 'granted');
+    expect(cfg, (await until(() => picked(page), (v) => v === 'My phone')) === 'My phone', 'allowed, but My phone is not picked');
+    await next('allowed', [{ quiet_max: 3 }]);
+    for (const l of page.log.splice(0)) fail(cfg, `noPings: ${l}`);
   } finally {
     await ctx.close();
   }
@@ -901,6 +1036,12 @@ async function bigText(cfg) {
       if (step === 'nudge') {
         await page.getByRole('button', { name: 'Telegram' }).click();
         await both('05b-nudges-telegram');
+        await nudgesAt(page, m, 0, 'default');
+        await both('05e-nudges-saved-0');
+        await nudgesAt(page, m, 5, 'denied');
+        await page.getByRole('button', { name: 'Only in Today' }).click();
+        await page.getByRole('button', { name: 'My phone' }).click();
+        await both('05f-nudges-refused');
       }
     }
   } finally {
@@ -918,7 +1059,7 @@ const configs = [
   { name: 'phone-dark-big', width: 390, theme: 'dark', big: true },
 ];
 const only = process.env.ONLY;
-const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, contactsFull, pingsOff, onlyMine, botsBox, botsStay, again });
+const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, contactsFull, pingsOff, noPings, onlyMine, botsBox, botsStay, again });
 const jobs = configs.filter((c) => !only || c.name.includes(only)).flatMap((cfg) => Object.entries(parts(cfg)).filter(([name]) => !process.env.PART || name === process.env.PART).map(([name, run]) => ({ cfg, name, run })));
 const next = async () => {
   for (let j = jobs.shift(); j; j = jobs.shift()) {
