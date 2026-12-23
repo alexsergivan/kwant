@@ -495,6 +495,7 @@ async fn hosted_key_route_404() {
 /// saved and closes when it goes. The key itself is never in the answer.
 #[tokio::test]
 async fn onboarding_says_what_lifes_key_says() {
+    let _env = ENV_LOCK.lock().await;
     async fn quick(k: &Kwant) -> (Value, Option<Value>) {
         let (s, v) = call(&k.app, "GET", "/api/life/onboarding", None).await;
         assert_eq!(s, StatusCode::OK, "{v}");
@@ -517,6 +518,124 @@ async fn onboarding_says_what_lifes_key_says() {
     // Cloud: off, with its quick tiles hidden, until kwant's own Life project key is set
     assert_eq!(quick(&kwant(true, None).await).await, (none("cloud_off"), None));
     assert_eq!(quick(&kwant(true, Some(ENV_KEY)).await).await, (open("env"), Some(json!("not_connected"))));
+}
+
+/// The tile `id` of the default space: (state, source_id).
+async fn tile(k: &Kwant, id: &str) -> (String, Option<String>) {
+    let (s, v) = call(&k.app, "GET", "/api/life/onboarding", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let t = v["tiles"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap_or_else(|| panic!("{id}: {v}")).clone();
+    (t["state"].as_str().unwrap().to_string(), t["source_id"].as_str().map(str::to_string))
+}
+
+fn shows(state: &str) -> (String, Option<String>) {
+    (state.to_string(), None)
+}
+
+/// A self-hosted kwant with Life's key, signed in to Gmail and Google Calendar, Gmail connected:
+/// it, and the Gmail source's id.
+async fn with_gmail() -> (Kwant, String) {
+    let k = kwant(false, None).await;
+    save_life_key(&k, LIFE_KEY).await;
+    let user = lc::life_user(&lc::install_id(&k.state.db).await.unwrap(), DEF);
+    for app in ["gmail", "googlecalendar"] {
+        k.fake.lock().unwrap().connected.insert((user.clone(), app.to_string()));
+    }
+    let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_gmail"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    (k, id)
+}
+
+/// Life's saved key is there, but its file can't be opened until the returned bytes are back.
+fn break_the_store(k: &Kwant) -> (std::path::PathBuf, Vec<u8>) {
+    let file = k.tmp.path().join(kwnt::sandbox::credentials::VAULT_DIR).join(format!("{}.bin", kwnt::life::VAULT_OWNER));
+    let good = std::fs::read(&file).unwrap();
+    std::fs::write(&file, vec![7u8; 64]).unwrap();
+    (file, good)
+}
+
+/// Removing Life's key makes a connected app wait for a new sign-in: its tile says what it would
+/// say without a source, and connecting again turns the same source on.
+#[tokio::test]
+async fn a_removed_key_disconnects_the_tile_and_connecting_again_reuses_the_source() {
+    let (k, id) = with_gmail().await;
+    let connected = ("connected".to_string(), Some(id.clone()));
+    assert_eq!(tile(&k, "gmail").await, connected);
+    // What a source keeps in its config: the person's choice stays, the old session goes
+    let mut config: Value = serde_json::from_str(&k.state.db.life_source(DEF, &id).await.unwrap().unwrap().config).unwrap();
+    config["people"] = json!(true);
+    config["session_id"] = json!("sess_old");
+    k.state.db.life_source_set_config(DEF, &id, &config.to_string()).await.unwrap();
+
+    let (s, v) = call(&k.app, "DELETE", "/api/life/composio/key", None).await;
+    assert_eq!((s, v["removed"].clone()), (StatusCode::OK, json!(true)), "{v}");
+    assert_eq!(tile(&k, "gmail").await, shows("needs_key"));
+    // It was skipped once: the waiting source still wins
+    let (s, v) = call(&k.app, "PUT", "/api/life/onboarding", Some(json!({"skip_tile": "gmail"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(tile(&k, "gmail").await, shows("needs_key"));
+    // Without a key it can't be connected, and it keeps waiting
+    let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_gmail"}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("needs_key")), "{v}");
+    save_life_key(&k, "ck_ConnectKeyNotForLife01234").await;
+    assert_eq!(tile(&k, "gmail").await, shows("needs_project_key"));
+
+    save_life_key(&k, LIFE_KEY).await;
+    assert_eq!(tile(&k, "gmail").await, shows("not_connected"), "a key alone is not a sign-in");
+    // A sync that fails for another reason says nothing about the sign-in
+    k.state.db.life_source_sync_failed(&id, None, "error", "x", Utc::now()).await.unwrap();
+    assert_eq!(tile(&k, "gmail").await, shows("not_connected"));
+
+    let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_gmail"}))).await;
+    assert_eq!((s, v["id"].as_str()), (StatusCode::CREATED, Some(id.as_str())), "{v}");
+    assert_eq!(tile(&k, "gmail").await, connected);
+    let rows = k.state.db.life_sources(DEF).await.unwrap();
+    assert_eq!(rows.len(), 1, "one source, not two: {rows:?}");
+    let row = &rows[0];
+    assert!(row.enabled && row.last_status.is_none() && row.last_error.is_none() && row.last_sync_at.is_none(), "due at once: {row:?}");
+    let config: Value = serde_json::from_str(&row.config).unwrap();
+    assert_eq!((&config["account_id"], &config["people"], &config["session_id"]), (&json!("ca_gmail"), &json!(true), &Value::Null), "{config}");
+    // Connected and fine: a second one is still refused
+    let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_gmail"}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("already_added")), "{v}");
+}
+
+/// A password store that can't be read is not a missing key: nobody is told to paste one, no call
+/// goes out, and a connected app stays connected.
+#[tokio::test]
+async fn an_unreadable_store_says_error_and_never_needs_key() {
+    let (k, id) = with_gmail().await;
+    let connected = ("connected".to_string(), Some(id.clone()));
+    let before = hits(&k.fake).len();
+    let (file, good) = break_the_store(&k);
+
+    assert!(lc::vault_key(&k.state).await.is_err());
+    assert!(lc::key(&k.state).await.secret().is_none());
+    let (s, v) = call(&k.app, "GET", "/api/life/onboarding", None).await;
+    assert_eq!((s, &v["can_quick_connect"]), (StatusCode::OK, &json!({"mode": "none", "reason": "error"})), "{v}");
+    assert_eq!(tile(&k, "google_calendar").await, shows("error"));
+    assert_eq!(tile(&k, "calendar_link").await, shows("not_connected"), "a link needs no key");
+    assert_eq!(tile(&k, "gmail").await, connected);
+    for (method, uri, body) in [
+        ("POST", "/api/life/composio/googlecalendar/link", None),
+        ("GET", "/api/life/composio/googlecalendar/status", None),
+        ("POST", "/api/life/sources", Some(json!({"kind": "composio_calendar"}))),
+    ] {
+        let (s, v) = call(&k.app, method, uri, body).await;
+        assert_eq!((s, v["code"].as_str().or(v["error"].as_str())), (StatusCode::INTERNAL_SERVER_ERROR, Some("vault")), "{uri}: {v}");
+    }
+    // A sync now: an error that passes, not a lost sign-in
+    let row = k.state.db.life_source(DEF, &id).await.unwrap().unwrap();
+    let synced = kwnt::life::sources::sync(&k.state, &row, &kwnt::life::sources::SyncCtx::background()).await;
+    assert_eq!(synced.status, "error", "{synced:?}");
+    assert_eq!(tile(&k, "gmail").await, connected);
+    assert_eq!(hits(&k.fake).len(), before, "no key to use, no call");
+
+    // Readable again: as before
+    std::fs::write(&file, good).unwrap();
+    assert!(matches!(lc::key(&k.state).await, lc::KeySource::Vault(_)));
+    assert_eq!(tile(&k, "google_calendar").await, shows("not_connected"));
 }
 
 /// A log writer for one test.

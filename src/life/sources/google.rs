@@ -49,6 +49,8 @@ pub enum GoogleFail {
     Composio(LifeComposioError),
     /// No usable Life key.
     NoKey,
+    /// The password store couldn't be read: Life's key may well be there, so it isn't `reconnect`.
+    Vault(super::SourceError),
     /// The source was removed (or Life forgotten) while it synced: nothing more is written.
     Gone,
     /// kwant couldn't save what it read.
@@ -61,7 +63,7 @@ impl GoogleFail {
             Self::Composio(e) => e.status(),
             Self::NoKey => "reconnect",
             Self::Gone => "gone",
-            Self::Save => "error",
+            Self::Save | Self::Vault(_) => "error",
         }
     }
 
@@ -69,6 +71,7 @@ impl GoogleFail {
         match self {
             Self::Composio(e) => e.message(),
             Self::NoKey => "Life's Composio key is missing. Add it again on the Life key sheet.".into(),
+            Self::Vault(e) => e.message(),
             Self::Gone => "This source was removed.".into(),
             Self::Save => "kwant couldn't save what it found.".into(),
         }
@@ -383,10 +386,11 @@ struct Ctx {
 }
 
 async fn ctx(state: &AppState, row: &LifeSourceRow) -> Result<Ctx, GoogleFail> {
-    let key = lc::key(state).await;
-    if key.secret().is_none() {
-        return Err(GoogleFail::NoKey);
-    }
+    let key = match lc::key(state).await {
+        lc::KeySource::Unreadable(e) => return Err(GoogleFail::Vault(super::vault_err(e))),
+        lc::KeySource::None { .. } => return Err(GoogleFail::NoKey),
+        key => key,
+    };
     let install = lc::install_id(&state.db).await.map_err(saved)?;
     Ok(Ctx { key, user: lc::life_user(&install, &row.space_id), cap: lc::reads_cap(&state.config) })
 }

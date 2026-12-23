@@ -178,6 +178,49 @@ async fn a_loopback_calendar_link_is_refused_before_anything_is_saved() {
     assert!(store.list(sources::VAULT_OWNER).await.unwrap().is_empty());
 }
 
+/// A calendar link or a mailbox that moved here from another kwant waits for its secret: entering
+/// it again turns that source on, and no second one appears.
+#[tokio::test]
+async fn a_moved_link_or_mailbox_entered_again_is_the_same_source() {
+    let e = env().await;
+    let space = SpaceId::default_space();
+    // A public address, so nothing is looked up; adding fetches nothing
+    let link = "https://1.1.1.1/feeds/token1234.ics";
+    let imap = json!({"host": "imap.example.com", "username": "ana@example.com"});
+    let moved = |id: &str, kind: &str, config: Value| LifeSourceRow {
+        id: id.into(),
+        space_id: space.as_str().to_string(),
+        kind: kind.into(),
+        label: format!("My {kind}"),
+        config: config.to_string(),
+        enabled: false,
+        etag: None,
+        last_sync_at: None,
+        last_status: Some("reconnect".into()),
+        last_error: None,
+        created_at: now(),
+    };
+    let hint = fetch::hint(link);
+    e.state.db.life_source_add(&moved("src-link", "ics", json!({"origin": "https://1.1.1.1", "host": "1.1.1.1", "hint": hint}))).await.unwrap();
+    e.state.db.life_source_add(&moved("src-mail", "mailbox", json!({"imap": imap, "trusted_servers": []}))).await.unwrap();
+
+    for (id, body) in [
+        ("src-link", json!({"kind": "ics", "url": link})),
+        ("src-mail", json!({"kind": "mailbox", "mailbox": imap, "password": "DUMMY-PW"})),
+    ] {
+        let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(body)).await;
+        assert_eq!((s, v["id"].as_str()), (StatusCode::CREATED, Some(id)), "{v}");
+        let row = e.state.db.life_source(space.as_str(), id).await.unwrap().unwrap();
+        assert!(row.enabled && row.last_status.is_none(), "{row:?}");
+        assert!(row.label.starts_with("My "), "it keeps its name: {}", row.label);
+        assert!(!row.config.contains("DUMMY-PW") && !row.config.contains("token1234"), "{}", row.config);
+        assert!(sources::secret_of(&e.state, id).await.unwrap().is_some(), "{id}: its secret is in the vault");
+    }
+    assert_eq!(e.state.db.life_sources(space.as_str()).await.unwrap().len(), 2);
+    let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": "ics", "url": link}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::CONFLICT, Some("already_added")), "{v}");
+}
+
 #[tokio::test]
 async fn a_link_with_a_password_in_it_or_an_unknown_kind_is_refused() {
     let e = env().await;

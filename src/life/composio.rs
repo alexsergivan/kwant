@@ -17,6 +17,7 @@ use crate::db::{Database, DbError};
 use crate::life::send;
 use crate::life::sources::Kind;
 use crate::mcp::composio::{self, ComposioApi, ComposioError, Via};
+use crate::sandbox::credentials::{CredentialStore, StoreError};
 use crate::server::AppState;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -117,13 +118,16 @@ pub enum KeySource {
     Cloud(Zeroizing<String>),
     /// No usable key: `needs_key`, `needs_project_key` (a `ck_` Connect key) or `cloud_off`.
     None { reason: &'static str },
+    /// The password store couldn't be read, so nobody knows whether a key is saved: no call goes
+    /// out, and nobody is told to paste one.
+    Unreadable(StoreError),
 }
 
 impl KeySource {
     pub fn secret(&self) -> Option<&str> {
         match self {
             Self::Vault(k) | Self::Cloud(k) => Some(k.as_str()),
-            Self::None { .. } => None,
+            Self::None { .. } | Self::Unreadable(_) => None,
         }
     }
 
@@ -133,17 +137,20 @@ impl KeySource {
             Self::Vault(_) => "vault",
             Self::Cloud(_) => "cloud",
             Self::None { reason } => reason,
+            Self::Unreadable(_) => "error",
         }
     }
 }
 
-/// The key Life saved in the vault, if any (self-hosted only).
-pub async fn vault_key(state: &AppState) -> Option<Zeroizing<String>> {
-    use crate::sandbox::credentials::CredentialStore;
+/// The key Life saved in the vault, if any (self-hosted only). `Err` when the store can't be
+/// read, which is not the same as no key.
+pub async fn vault_key(state: &AppState) -> Result<Option<Zeroizing<String>>, StoreError> {
     let store: &dyn CredentialStore = state.credentials.as_ref();
-    let meta = store.list(crate::life::VAULT_OWNER).await.ok()?.into_iter().find(|m| m.username == KEY_NAME && m.origin == KEY_ORIGIN)?;
-    let cred = store.get(crate::life::VAULT_OWNER, &meta.id).await.ok()??;
-    Some(Zeroizing::new(cred.password))
+    let list = store.list(crate::life::VAULT_OWNER).await?;
+    let Some(meta) = list.into_iter().find(|m| m.username == KEY_NAME && m.origin == KEY_ORIGIN) else {
+        return Ok(None);
+    };
+    Ok(store.get(crate::life::VAULT_OWNER, &meta.id).await?.map(|c| Zeroizing::new(c.password)))
 }
 
 /// Life's Composio key: two sources only (§5.1), never the bots' key.
@@ -155,9 +162,13 @@ pub async fn key(state: &AppState) -> KeySource {
         };
     }
     match vault_key(state).await {
-        Some(k) if composio::key_kind(&k) == Some(composio::KeyKind::Connect) => KeySource::None { reason: "needs_project_key" },
-        Some(k) => KeySource::Vault(k),
-        None => KeySource::None { reason: "needs_key" },
+        Ok(Some(k)) if composio::key_kind(&k) == Some(composio::KeyKind::Connect) => KeySource::None { reason: "needs_project_key" },
+        Ok(Some(k)) => KeySource::Vault(k),
+        Ok(None) => KeySource::None { reason: "needs_key" },
+        Err(e) => {
+            tracing::warn!("life composio: vault: {e}");
+            KeySource::Unreadable(e)
+        }
     }
 }
 

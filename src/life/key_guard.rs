@@ -151,10 +151,10 @@ pub fn sealed_values(conn: &SealedConnection) -> impl Iterator<Item = &str> {
 /// also the env key.
 async fn life_keys(state: &AppState) -> Vec<Zeroizing<String>> {
     let mut keys = Vec::new();
-    match life_vault_key(state).await {
+    match crate::life::composio::vault_key(state).await {
         Ok(Some(k)) => keys.push(k),
         Ok(None) => {}
-        Err(()) => tracing::warn!("life key guard: the vault couldn't be read; checking without Life's saved key"),
+        Err(_) => tracing::warn!("life key guard: the vault couldn't be read; checking without Life's saved key"),
     }
     if state.config.hosted {
         if let Some(k) = state.config.life_composio_key.as_ref() {
@@ -163,17 +163,6 @@ async fn life_keys(state: &AppState) -> Vec<Zeroizing<String>> {
     }
     keys.retain(|k| !k.trim().is_empty());
     keys
-}
-
-async fn life_vault_key(state: &AppState) -> Result<Option<Zeroizing<String>>, ()> {
-    use crate::life::composio::{KEY_NAME, KEY_ORIGIN};
-    use crate::sandbox::credentials::CredentialStore;
-    let store: &dyn CredentialStore = state.credentials.as_ref();
-    let list = store.list(crate::life::VAULT_OWNER).await.map_err(|_| ())?;
-    let Some(meta) = list.into_iter().find(|m| m.username == KEY_NAME && m.origin == KEY_ORIGIN) else {
-        return Ok(None);
-    };
-    Ok(store.get(crate::life::VAULT_OWNER, &meta.id).await.map_err(|_| ())?.map(|c| Zeroizing::new(c.password)))
 }
 
 /// Bots' side: `Err(SameAsLife)` when `value` carries kwant Life's Composio key. No Life key

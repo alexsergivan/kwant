@@ -335,13 +335,17 @@ pub async fn forget_secret(state: &AppState, source_id: &str) -> Result<(), Sour
 
 /// Adds a source the person chose. A link is checked with `public_only` before anything is
 /// saved; the secret goes to the vault first, and is taken back if the row can't be written.
+/// Adding what already waits for a new sign-in (`reconnect`) turns that source on again instead
+/// of adding a second one, so what it taught Life stays its own.
 pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<LifeSourceRow, SourceError> {
     let kind = Kind::parse(req.kind.trim()).filter(|k| k.addable()).ok_or(SourceError::BadKind)?;
     let existing = state.db.life_sources(space.as_str()).await?;
-    if existing.len() >= MAX_SOURCES {
+    let full = existing.len() >= MAX_SOURCES;
+    if full && !existing.iter().any(|r| r.kind == kind.as_str() && waits(r)) {
         return Err(SourceError::TooMany);
     }
-    let id = format!("lsrc_{}", uuid::Uuid::new_v4().simple());
+    // The source the person already has for this: one that waits is theirs to connect again
+    let again: Option<&LifeSourceRow>;
     let label_or = |default: String| req.label.as_deref().map(|l| clip(l, MAX_LABEL_CHARS)).filter(|l| !l.is_empty() && !l.chars().any(char::is_control)).unwrap_or(default);
     let (label, config, secret) = match kind {
         Kind::Ics | Kind::Vcard => {
@@ -349,9 +353,10 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
             let origin = url.origin().ascii_serialization();
             let hint = fetch::hint(url.as_str());
-            if existing.iter().any(|r| r.kind == kind.as_str() && r.config.contains(&format!("\"hint\":\"{hint}\"")) && r.config.contains(&format!("\"origin\":\"{origin}\""))) {
-                return Err(SourceError::AlreadyAdded);
-            }
+            let same = |r: &LifeSourceRow| {
+                r.kind == kind.as_str() && r.config.contains(&format!("\"hint\":\"{hint}\"")) && r.config.contains(&format!("\"origin\":\"{origin}\""))
+            };
+            again = waiting_one(&existing, same)?;
             let name = if kind == Kind::Vcard { format!("{host} contacts") } else { provider_name(&host) };
             (label_or(format!("{name} · {hint}")), json!({"origin": origin, "host": host, "hint": hint}), Some((origin, Zeroizing::new(url.to_string()))))
         }
@@ -380,22 +385,24 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
             if trusted.is_empty() {
                 trusted = default_trusted(&imap.host);
             }
+            // Two mailboxes on one account were always allowed; only one that waits is reused
+            again = existing.iter().find(|r| r.kind == kind.as_str() && waits(r) && same_mailbox(r, &imap));
             let origin = imap.vault_origin();
             let label = label_or(format!("{} · mail", clip(&imap.username, 60)));
             let config = serde_json::to_value(MailboxConfig { imap, trusted_servers: trusted }).map_err(|_| SourceError::Db)?;
             (label, config, Some((origin, Zeroizing::new(password))))
         }
         Kind::Letters => {
-            if existing.iter().any(|r| r.kind == "letters") {
-                return Err(SourceError::AlreadyAdded);
-            }
+            again = waiting_one(&existing, |r| r.kind == "letters")?;
             (label_or("Your letters".into()), json!({}), None)
         }
         Kind::ComposioGmail | Kind::ComposioCalendar => {
-            if existing.iter().any(|r| r.kind == kind.as_str()) {
-                return Err(SourceError::AlreadyAdded);
+            again = waiting_one(&existing, |r| r.kind == kind.as_str())?;
+            let (mut config, name) = composio_config(state, space, kind).await?;
+            // The person's own choice outlives the sign-in; the old account and session don't
+            if again.is_some_and(|r| serde_json::from_str::<serde_json::Value>(&r.config).is_ok_and(|c| c["people"] == true)) {
+                config["people"] = true.into();
             }
-            let (config, name) = composio_config(state, space, kind).await?;
             (label_or(name.into()), config, None)
         }
         // Refused above (`addable`): their slices bring the add path
@@ -405,6 +412,15 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
         | Kind::NotionToken
         | Kind::People => return Err(SourceError::BadKind),
     };
+    if let Some(row) = again {
+        // Its name stays unless this request gives one
+        let label = if req.label.is_some() { label } else { row.label.clone() };
+        return connect_again(state, space, row, &label, &config.to_string(), secret).await;
+    }
+    if full {
+        return Err(SourceError::TooMany);
+    }
+    let id = format!("lsrc_{}", uuid::Uuid::new_v4().simple());
     if let Some((origin, secret)) = &secret {
         save_secret(state, &id, origin, secret).await?;
     }
@@ -430,11 +446,64 @@ pub async fn add(state: &AppState, space: &SpaceId, req: NewSource) -> Result<Li
     Ok(row)
 }
 
+/// Whether a source waits for the person to connect it again.
+fn waits(row: &LifeSourceRow) -> bool {
+    row.last_status.as_deref() == Some("reconnect")
+}
+
+/// The source `same` finds when it waits, `None` when there is none, and `already_added` when it
+/// is connected.
+fn waiting_one(existing: &[LifeSourceRow], same: impl Fn(&LifeSourceRow) -> bool) -> Result<Option<&LifeSourceRow>, SourceError> {
+    if existing.iter().any(|r| same(r) && !waits(r)) {
+        return Err(SourceError::AlreadyAdded);
+    }
+    Ok(existing.iter().find(|r| same(r)))
+}
+
+/// Whether a mailbox source reads the account `imap` names.
+fn same_mailbox(row: &LifeSourceRow, imap: &crate::zombie::imap::ImapConfig) -> bool {
+    serde_json::from_str::<MailboxConfig>(&row.config)
+        .is_ok_and(|c| c.imap.host.trim().eq_ignore_ascii_case(imap.host.trim()) && c.imap.username.trim() == imap.username.trim())
+}
+
+/// Turns the waiting source `row` on again with what the person just gave.
+async fn connect_again(
+    state: &AppState,
+    space: &SpaceId,
+    row: &LifeSourceRow,
+    label: &str,
+    config: &str,
+    secret: Option<(String, Zeroizing<String>)>,
+) -> Result<LifeSourceRow, SourceError> {
+    if let Some((origin, secret)) = &secret {
+        save_secret(state, &row.id, origin, secret).await?;
+    }
+    let done = state.db.life_source_connected_again(space.as_str(), &row.id, label, config).await;
+    let now = state.db.life_source(space.as_str(), &row.id).await;
+    match (done, now) {
+        (Ok(true), Ok(Some(row))) => Ok(row),
+        // Connected in the meantime (a second tap): that one stands
+        (Ok(false), Ok(Some(_))) => Err(SourceError::AlreadyAdded),
+        (done, now) => {
+            if secret.is_some() {
+                let _ = forget_secret(state, &row.id).await;
+            }
+            done?;
+            now?;
+            Err(SourceError::NotFound)
+        }
+    }
+}
+
 /// A Gmail or Google Calendar source's `config` (§5.6) and its default label, once Life's
 /// Composio user has an ACTIVE account for the app: `not_connected` otherwise, and no row.
 async fn composio_config(state: &AppState, space: &SpaceId, kind: Kind) -> Result<(serde_json::Value, &'static str), SourceError> {
     let toolkit = crate::life::composio::toolkit(kind).ok_or(SourceError::BadKind)?;
     let key = crate::life::composio::key(state).await;
+    let key = match key {
+        crate::life::composio::KeySource::Unreadable(e) => return Err(vault_err(e)),
+        key => key,
+    };
     let Some(secret) = key.secret() else {
         return Err(SourceError::NeedsKey(key.name()));
     };
@@ -938,6 +1007,7 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synce
         }
         _ => Ok((0, 0, None)),
     };
+    let failed = result.is_err();
     let synced = match result {
         Ok((signals, events, None)) => Synced { status: "ok", signals, events, error: None },
         Ok((signals, events, Some(e))) => Synced { status: "waiting", signals, events, error: Some(e.line()) },
@@ -945,7 +1015,13 @@ pub async fn sync(state: &AppState, row: &LifeSourceRow, ctx: &SyncCtx) -> Synce
         // Deleted or forgotten mid-sync: there is no row left to record anything on
         Err(Stop::Gone) => return Synced { status: "gone", signals: 0, events: 0, error: None },
     };
-    if let Err(e) = state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, synced.error.as_deref(), crate::clock::now()).await {
+    let (error, at) = (synced.error.as_deref(), crate::clock::now());
+    let recorded = if failed {
+        state.db.life_source_sync_failed(&row.id, etag.as_deref(), synced.status, error.unwrap_or_default(), at).await
+    } else {
+        state.db.life_source_synced(&row.id, etag.as_deref(), synced.status, error, at).await
+    };
+    if let Err(e) = recorded {
         tracing::warn!("life sources: couldn't record a sync: {e}");
     }
     synced
