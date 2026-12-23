@@ -404,6 +404,40 @@ test('the list: the last started is the one shown, and an entry it can’t read 
   assert.equal(u.reading, null);
 });
 
+test('an end this page didn’t hold is remembered too: a late update brings no strip', async () => {
+  for (const [type, end] of [
+    ['screen_session_ended', ended()],
+    ['screen_session_ended', ended({ reason: 'stopped' })],
+    ['turn_ended', { kwant_id: 'k1', turn_id: 't1', context_id: 'k1' }],
+  ]) {
+    // The list still has it: it was read just before the end
+    const slow = held(lists(session()));
+    screen = slow.get;
+    await open();
+    await connect();
+    await send(type, end);
+    await send('screen_session', session({ actions: 2 }));
+    assert.ok(!strip(), `${type}, while the list is on its way`);
+    await slow.go();
+    assert.ok(!strip(), `${type}, once the list is here`);
+    await send('screen_session', session({ actions: 3 }));
+    assert.ok(!strip(), `${type}, later`);
+    await send('screen_session', session({ turn_id: 't2' }));
+    assert.ok(strip(), 'the bot’s next run shows');
+    root.unmount();
+    document.body.replaceChildren();
+    sources.length = 0;
+  }
+});
+
+test('ends heard twice are kept once, and only the newest are kept', () => {
+  const end = (u, t) => s.applyScreenEvent(s.applyScreenEvent(u, 'screen_session_ended', ended({ turn_id: t })), 'turn_ended', { turn_id: t });
+  const u = Array.from({ length: 60 }, (_, i) => `t${i}`).reduce(end, s.NO_SCREEN_USE);
+  assert.equal(u.over.length, 50);
+  assert.equal(u.over.at(-1), 't59');
+  assert.equal(u.over[0], 't10');
+});
+
 test('events it can’t read change nothing', () => {
   for (const [type, data] of [['screen_session', null], ['screen_session', { agent_id: 'k1' }], ['screen_session', []], ['screen_session_ended', {}], ['screen_session_paused', session()]]) {
     assert.equal(s.applyScreenEvent(s.NO_SCREEN_USE, type, data), s.NO_SCREEN_USE);
