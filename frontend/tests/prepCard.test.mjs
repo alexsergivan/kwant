@@ -242,6 +242,32 @@ test('a 409 shows one calm line and tells Today to reload', async () => {
   assert.ok(text(el).includes('This card changed while you looked'));
 });
 
+const CHANGED = 'This card changed while you looked. Here is the new one.';
+const refused = async (body) => {
+  g.fetch = window.fetch = answer(409, body);
+  const stale = [];
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 0, onStale: (_c, v) => stale.push(v) });
+  await click(button(el, 'Looks good'));
+  return { stale, said: text(el) };
+};
+
+test('a 409 with code "state" shows the server’s sentence, and the card still loads again', async () => {
+  const error = 'This one is already done, so I can’t change it.';
+  const { stale, said } = await refused({ code: 'state', error, current_version: 9 });
+  assert.ok(said.includes(error));
+  assert.ok(!said.includes(CHANGED));
+  assert.deepEqual(stale, [9]);
+});
+
+test('every other 409 keeps the one calm line, whatever `error` holds, and the card loads again', async () => {
+  for (const body of [{ code: 'version', error: 'version_conflict' }, { error: 'Something else.' }, { code: 'state' }, { code: 'state', error: ' ' }, { code: 'state', error: 7 }]) {
+    const { stale, said } = await refused({ ...body, current_version: 9 });
+    assert.ok(said.includes(CHANGED), JSON.stringify(body));
+    assert.ok(typeof body.error !== 'string' || !body.error.trim() || !said.includes(body.error), 'only "state" speaks for itself');
+    assert.deepEqual(stale, [9]);
+  }
+});
+
 test('unsure: both quotes with the date marked; a pick PATCHes the fact', async () => {
   const card = clone(fx.PREP_UNSURE_TRIP);
   g.fetch = window.fetch = answer(200, { ...clone(fx.PREP_READY_TRIP), version: 5 });
