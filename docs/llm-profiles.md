@@ -254,9 +254,11 @@ Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
 `POST /api/export/everything` → the whole kwant as one download, the same file `kwnt snapshot` writes. Only the person gets it, signed in (session cookie or API token), on this computer too; a bot's turn token never does.
 
 ```jsonc
-{ "passphrase": "…" }        // → kwant-2026-12-22.tar.age, locked
-{ "no_passphrase": true }    // → kwant-2026-12-22.tar, readable by anyone who has it
+{ "passphrase": "…" }        // → kwant-2026-12-23-091512.tar.age, locked
+{ "no_passphrase": true }    // → kwant-2026-12-23-091512.tar, readable by anyone who has it
 ```
+
+The name has the local date and time of the computer kwant runs on.
 
 Refusals are `{"error", "code"}`:
 
@@ -273,6 +275,14 @@ Refusals are `{"error", "code"}`:
 | 500 | `export_failed` | the copy failed; the log says why |
 
 The answer starts once kwant could open every file and the database is copied. If something fails after that, the connection breaks off instead of ending normally: treat such a download as failed. `kwnt restore` refuses it as well. Closing the connection stops the export and removes the copy.
+
+Some browsers (WebKit on Linux) show a page such a break as a normal end. A page can therefore add `"end_mark": true` to either body. After the last byte of a whole file comes one more line, and never after a failure:
+
+```text
+\nkwant-export-complete:<bytes>\n
+```
+
+`\n` is a line break, and `<bytes>` is the length of the file before the mark, as a decimal number. Check that it is there and that the number is what you received, then cut it off: it isn't part of the file. Without `end_mark` (or with `false`) you get the file alone, which is what `curl` and scripts want.
 
 ### Profiles
 
