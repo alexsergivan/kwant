@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, BookmarkPlus, Check, Download, ExternalLink, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
+import { AlertCircle, BookmarkPlus, Check, ChevronLeft, ChevronRight, Download, ExternalLink, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
 import { POINT_COPY, chipLine, pickName, pickTitle, removeText, rowLine } from '../point';
 import { AttachmentRef, PendingUpload, attachKind, attachmentUrl, fileKind, formatBytes, isInlineImage, isVideo, uploadProgressText } from '../attachments';
 import { timeText } from '../clock';
@@ -251,7 +251,12 @@ export const ImageViewer: React.FC<{
   onClose: () => void;
   /** A picture that isn't a chat attachment (V1 review evidence): its own URL instead of the attachment's. */
   src?: string;
-}> = ({ file, sharedBy, at = null, onClose, src }) => {
+  /** Names the picture in the bar when its file name says nothing ("Screenshot 3 of 7"). */
+  title?: string;
+  /** One of several: the buttons and arrow keys that step through them; null at either end, left out for a single picture. */
+  onPrev?: (() => void) | null;
+  onNext?: (() => void) | null;
+}> = ({ file, sharedBy, at = null, onClose, src, title, onPrev, onNext }) => {
   const url = src ?? attachmentUrl(file.id);
   const closeRef = useRef<HTMLButtonElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -259,6 +264,10 @@ export const ImageViewer: React.FC<{
   // runs once on open and never pulls focus back to Close while a reply streams.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const stepRef = useRef({ onPrev, onNext });
+  stepRef.current = { onPrev, onNext };
+  const name = title ?? file.name;
+  const steps = onPrev !== undefined || onNext !== undefined;
   useEffect(() => {
     closeRef.current?.focus();
     const body = document.body;
@@ -271,6 +280,8 @@ export const ImageViewer: React.FC<{
         onCloseRef.current();
         return;
       }
+      if (e.key === 'ArrowLeft') stepRef.current.onPrev?.();
+      if (e.key === 'ArrowRight') stepRef.current.onNext?.();
       if (e.key !== 'Tab' || !boxRef.current) return;
       const stops = Array.from(boxRef.current.querySelectorAll<HTMLElement>('a[href], button'));
       if (!stops.length) return;
@@ -316,10 +327,24 @@ export const ImageViewer: React.FC<{
       >
         <X size={20} aria-hidden="true" />
       </button>
+      {steps &&
+        ([['Previous', onPrev, 'left-2', ChevronLeft], ['Next', onNext, 'right-2', ChevronRight]] as const).map(([label, go, side, Icon]) => (
+          <button
+            key={label}
+            type="button"
+            aria-label={`${label} picture`}
+            // Not `disabled`: at the last picture the button keeps the focus it was pressed with
+            aria-disabled={!go || undefined}
+            onClick={() => go?.()}
+            className={`absolute top-1/2 -translate-y-1/2 z-10 ${side} inline-flex items-center justify-center w-11 h-11 rounded-full bg-zinc-900/80 text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${go ? 'hover:bg-zinc-800' : 'opacity-40 cursor-default'}`}
+          >
+            <Icon size={20} aria-hidden="true" />
+          </button>
+        ))}
       <div className="flex-1 min-h-0 flex items-center justify-center sm:p-6" style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 3.5rem)' }} onClick={closeOnScrim}>
         <img
           src={url}
-          alt={sharedBy ? `${file.name}, shared by ${sharedBy}` : file.name}
+          alt={sharedBy ? `${name}, shared by ${sharedBy}` : name}
           className="block max-w-[100vw] max-h-full object-contain"
           style={{ touchAction: 'pinch-zoom' }}
         />
@@ -329,8 +354,8 @@ export const ImageViewer: React.FC<{
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         {/* Phones put the bot and time on a second line so the time is never cut off */}
-        <p id={titleId} className="min-w-0 flex-1 text-meta py-2 sm:py-3 sm:truncate" title={file.name}>
-          <span className="block sm:inline truncate font-medium text-zinc-100">{file.name}</span>
+        <p id={titleId} aria-live={steps ? 'polite' : undefined} className="min-w-0 flex-1 text-meta py-2 sm:py-3 sm:truncate" title={name}>
+          <span className="block sm:inline truncate font-medium text-zinc-100">{name}</span>
           {(sharedBy || when) && (
             <span className="block sm:inline truncate">
               <span className="hidden sm:inline"> · </span>

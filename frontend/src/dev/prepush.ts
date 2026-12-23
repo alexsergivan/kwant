@@ -5,6 +5,7 @@
 import { personFetch } from '../auth';
 import { DevModeError } from '../devMode';
 import { parseFreshEyes, type FreshEyes } from './freshEyes';
+import { screenStep } from '../screenAct';
 import { atClock, localClock, timeText } from '../clock';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -1094,6 +1095,8 @@ export function pushApproval(
     if (kw !== c.kwant_id) continue;
     const asked = a.asked_at ? Date.parse(a.asked_at) : NaN;
     if (Number.isFinite(asked) && asked + 5_000 < after) continue;
+    // A step on the screen is never the push, whatever a name in it reads as
+    if (screenStep(a)) continue;
     const floor = isObj(a.details.prod_floor) ? a.details.prod_floor : null;
     const pay = str(a.details.payment_reason, 300);
     if (!floor && !pay) continue;

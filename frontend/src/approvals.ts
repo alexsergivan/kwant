@@ -5,6 +5,7 @@
 import { approvalAction, homeView, type PendingApproval } from './components/ModernApprovalCard';
 import type { AwayItem, AwayLink } from './away';
 import { grantParts, grantText } from './alwaysAllowed';
+import { screenStep } from './screenAct';
 
 /** A card plus where it belongs: the asking bot and, when the server knows it, the conversation. */
 export interface ChatApproval extends PendingApproval {
@@ -57,9 +58,12 @@ export function awayTitle(item: AwayItem): string {
   return action.charAt(0).toUpperCase() + action.slice(1);
 }
 
+/** A step on this Mac's screen: its own sentence is its title everywhere, whatever question the server sent. */
+export const isScreenAsk = (item: AwayItem): boolean => item.kind === 'approval' && screenStep(approvalFromAway(item)) !== null;
+
 /**
  * The one-line ask for an approval in the Needs-you strip and the sidebar pin tip: the card's own
- * sentence ("House wants to unlock Front door"). A Home Assistant call always reads this way; any
+ * sentence ("House wants to unlock Front door"). A Home Assistant call and a step on this Mac's screen always read this way; any
  * other approval only when the server sent its raw "Use <tool> (<server>)" title and no question.
  * Null means the caller keeps its usual line (askLine).
  */
@@ -68,7 +72,7 @@ export function approvalLine(item: AwayItem): string | null {
   const approval = approvalFromAway(item);
   const home = homeView(approval) !== null;
   const raw = !(item.question ?? '').trim() && /^Use\s+\S/.test((item.title ?? '').trim());
-  if (!home && !raw) return null;
+  if (!home && !raw && !screenStep(approval)) return null;
   const action = approvalAction(approval);
   const bot = (item.kwant_name ?? '').trim();
   return bot ? `${bot} wants to ${action}` : action.charAt(0).toUpperCase() + action.slice(1);
