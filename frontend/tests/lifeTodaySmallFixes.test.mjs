@@ -172,6 +172,17 @@ test('3: a server that prepares cards may promise it', async () => {
   assert.equal(t.note(), 'Got it. I’ll prepare it and show you here.');
 });
 
+test('3: something noted without a card: no promise to prepare one, also from a server that prepares cards', async () => {
+  const s = serve({ today: day({ prepares: true, coming: [checkup] }), tell: { status: 200, body: { signals: [{ signal_id: 'sig_1', moment_id: null }] } } });
+  const t = await mount();
+  await say(t, 'Dentist Thursday 15:30');
+  assert.equal(t.note(), 'Got it. I added it.');
+  assert.equal(t.box().value, '');
+  s.tell = { status: 200, body: { signals: [{ signal_id: 'sig_2', moment_id: null }, { signal_id: 'sig_3', moment_id: 'lmom_3' }] } };
+  await say(t, 'Dentist Thursday 15:30, and Anna’s birthday on Friday');
+  assert.equal(t.note(), 'Got it. I’ll prepare it and show you here.', 'one of the two gets a card');
+});
+
 test('3: a failed send keeps the words and says the server’s sentence', async () => {
   const s = serve({ today: day({ coming: [checkup] }), tell: { status: 503, body: { error: 'I can’t read that right now. Try again in a minute.', code: 'read_later' } } });
   const t = await mount();
@@ -256,6 +267,14 @@ test('5: something connected: nothing needs you, and only the apps that are real
   assert.equal(await names([source('ics', { label: 'Google Calendar · …a3f9' })]), 'I’m watching your calendar. Tell me one thing if it’s not there.');
   assert.equal(await names([source('ics', { label: 'Todoist' }), source('mailbox'), source('composio_outlook_mail'), source('people')]), 'I’m watching Outlook, your mailbox and Todoist. Tell me one thing if it’s not there.');
   assert.equal(await names([source('composio_gmail', { last_status: 'reconnect' }), source('ics')]), 'I’m watching your calendar. Tell me one thing if it’s not there.', 'an ended sign-in isn’t watched');
+  assert.equal(await names([source('composio_gmail', { last_status: 'waiting' }), source('ics')]), 'I’m watching your calendar. Tell me one thing if it’s not there.', 'an app whose reads are used up isn’t watched');
+});
+
+test('5: every app waits for its next reads: it doesn’t claim to watch anything', async () => {
+  serve({ sources: [source('composio_gmail', { last_status: 'waiting' })] });
+  const t = await mount();
+  assert.doesNotMatch(text(t.empty()), /watching|Nothing needs you/);
+  assert.match(text(t.empty()), /I can’t read your apps right now\./);
 });
 
 test('5: every sign-in ended: it doesn’t claim to watch anything, nor that nothing needs you', async () => {
@@ -392,4 +411,31 @@ test('9: opened from Today for the apps alone, no tile promises a later step; th
   t = await mount({ phone: false });
   await click(t.btn('Continue'));
   assert.match(t.text(), /I see 12 events\. More when we’re done here\./);
+});
+
+// ── 10 Get to know you on Today ─────────────────────────────────────────────────────────────────
+
+test('10: with the start card the examples wait for its last step; without it they are there', async () => {
+  const fresh = { ...ONBOARDING, step: 'hello', done_at: null, started_at: null };
+  serve({ onboarding: fresh, today: day({ hello: hello({ first_time: true }) }) });
+  let t = await mount();
+  assert.ok(t.q('#ob-start'), 'the start card');
+  assert.equal(t.qa('[data-tell-example]').length, 0);
+  assert.ok(t.box(), 'the text box stays');
+  serve({ onboarding: fresh, sources: [source('ics')] });
+  t = await mount();
+  gone(t.q('#ob-start'), 'an app is connected already, so no start card');
+  assert.ok(t.qa('[data-tell-example]').length > 0, 'and nothing else shows the examples');
+});
+
+test('10: leaving Get to know you puts the focus on Today’s heading', async () => {
+  serve({ onboarding: { ...ONBOARDING, step: 'apps', done_at: null, later_at: '2026-12-10T09:00:00Z', tiles: TILES } });
+  for (const phone of [true, false]) {
+    const t = await mount({ phone });
+    await click(t.btn('Continue'));
+    await click(t.btn('Finish later') ?? t.q('[aria-label="Finish later"]'));
+    gone(t.q('[data-life-onboarding]'));
+    assert.equal(document.activeElement?.tagName, 'H1');
+    assert.equal(text(document.activeElement), 'Today');
+  }
 });

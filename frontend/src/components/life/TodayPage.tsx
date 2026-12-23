@@ -431,7 +431,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
             const from = flow === 'all' ? null : flow.from;
             setOb(o);
             setFlow(null);
-            if (from) focusAfter(() => cardEl(from) ?? h1.current);
+            focusAfter(() => (from && cardEl(from)) || h1.current, { preventScroll: !from });
             fetchToday(true);
             if (afterFlow.current) {
               const then = afterFlow.current;
@@ -818,14 +818,17 @@ function EmptyToday({
           Connect a calendar
         </button>
       ) : null}
-      <div className="mt-4 flex flex-wrap justify-center gap-2">
-        {LIFE_EXAMPLES.map((ex) => (
-          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
-            <Sparkles size={14} aria-hidden className="text-accent-ink" />
-            {ex}
-          </button>
-        ))}
-      </div>
+      {/* The start card's flow ends with these examples, so they aren't here as well (Mira, "One voice"). */}
+      {onStart ? null : (
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {LIFE_EXAMPLES.map((ex) => (
+            <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+              <Sparkles size={14} aria-hidden className="text-accent-ink" />
+              {ex}
+            </button>
+          ))}
+        </div>
+      )}
       <ul className={`mt-6 grid w-full gap-3 text-left ${phone ? 'grid-cols-1' : 'max-w-[860px] grid-cols-3'}`}>
         {LIFE_KINDS.map((k) => (
           <li key={k.key} data-kind={k.key} className="flex items-start gap-3 rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">

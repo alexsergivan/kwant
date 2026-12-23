@@ -296,6 +296,8 @@ export interface KeyFieldProps {
   helper?: string;
   /** No Cancel button when the field is the only way forward (a refused saved key). */
   noCancel?: boolean;
+  /** No "Get a free key" beside the label, where the steps above already link to it. */
+  noKeyLink?: boolean;
   /** null: no app, "Add Composio". */
   app: { slug: string; name: string } | null;
   replace: boolean;
@@ -334,10 +336,12 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
         <label htmlFor={id} className="text-meta font-medium text-zinc-200">
           {label}
         </label>
-        <button type="button" className={linkBtn} onClick={() => openKeyPage(keyUrl)} data-key-link>
-          {replace ? 'Get a key' : 'Get a free key'} <ExternalLink size={12} aria-hidden="true" />
-          <span className="sr-only"> (opens a new tab)</span>
-        </button>
+        {o.noKeyLink ? null : (
+          <button type="button" className={linkBtn} onClick={() => openKeyPage(keyUrl)} data-key-link>
+            {replace ? 'Get a key' : 'Get a free key'} <ExternalLink size={12} aria-hidden="true" />
+            <span className="sr-only"> (opens a new tab)</span>
+          </button>
+        )}
       </div>
       <div className={phone ? 'space-y-2' : 'flex items-stretch gap-2'}>
         <div className="relative flex-1 min-w-0">
