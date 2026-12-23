@@ -105,7 +105,7 @@ async function open(cfg, w) {
 async function look(cfg, page, name, box = '[data-life-today]') {
   await page.waitForTimeout(250);
   const f = await page.evaluate(({ phone, box }) => {
-    const root = document.querySelector(box);
+    const area = document.querySelector(box);
     const vis = (e) => {
       const r = e.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('.sr-only');
@@ -114,7 +114,7 @@ async function look(cfg, page, name, box = '[data-life-today]') {
     const high = (e) => Math.max(e.getBoundingClientRect().height, parseFloat(getComputedStyle(e, '::before').height) || 0, parseFloat(getComputedStyle(e, '::after').height) || 0);
     const broken = [];
     const cut = [];
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const walk = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
       const e = n.parentElement;
       if (!vis(e)) continue;
@@ -126,7 +126,7 @@ async function look(cfg, page, name, box = '[data-life-today]') {
         if (new Set(rects.map((x) => Math.round(x.top))).size > 1) broken.push(w[0]);
         const b = r.getBoundingClientRect();
         if (b.right > innerWidth + 0.5 || b.left < -0.5) cut.push(w[0]);
-        for (let p = e; p && p !== root; p = p.parentElement) {
+        for (let p = e; p && p !== area; p = p.parentElement) {
           if (p.matches('.overflow-y-auto') || getComputedStyle(p).overflow === 'visible') continue;
           const c = p.getBoundingClientRect();
           if (b.right > c.right + 1 || b.bottom > c.bottom + 1) cut.push(w[0]);
@@ -136,15 +136,15 @@ async function look(cfg, page, name, box = '[data-life-today]') {
         if (c && (b.right > c.right + 1 || b.left < c.left - 1 || b.bottom > c.bottom + 1 || b.top < c.top - 1)) cut.push(w[0]);
       }
     }
-    const main = root.querySelector('.overflow-y-auto');
+    const main = area.querySelector('.overflow-y-auto');
     return {
       broken: [...new Set(broken)],
       cut: [...new Set(cut)],
-      small: phone ? [...root.querySelectorAll('button, a')].filter(vis).map((e) => [(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30), Math.round(high(e))]).filter(([, h]) => h < 44) : [],
+      small: phone ? [...area.querySelectorAll('button, a')].filter(vis).map((e) => [(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30), Math.round(high(e))]).filter(([, h]) => h < 44) : [],
       sideways: document.documentElement.scrollWidth > innerWidth + 1 || (main && main.scrollWidth > main.clientWidth + 1),
       wide: main ? [...main.querySelectorAll('*')].filter((e) => vis(e) && e.getBoundingClientRect().right > main.getBoundingClientRect().right + 1).slice(0, 4).map((e) => `${e.tagName} ${e.textContent.trim().slice(0, 30)}`) : [],
-      width: Math.round(root.getBoundingClientRect().width),
-      lines: root.matches('[data-life-today]') ? root.querySelectorAll('[role="status"]:not([data-ob-resume]), [aria-live]').length : 1,
+      width: Math.round(area.getBoundingClientRect().width),
+      lines: area.matches('[data-life-today]') ? area.querySelectorAll('[role="status"]:not([data-ob-resume]), [aria-live]').length : 1,
       height: main ? innerHeight + main.scrollHeight - main.clientHeight : innerHeight,
     };
   }, { phone: cfg.width < 800, box });
