@@ -316,7 +316,8 @@ async fn remind(state: &AppState, w: &WaitingItem) -> bool {
             return false;
         }
     }
-    // A question card of its bot waits in this chat too: the card is the one that is reminded of
+    // A question card of its bot waits in this chat too, and its reminder is still to come or went
+    // out after this was asked: the card is the one that is reminded of
     // (A failed read sends this one: twice is better than never)
     if card.is_none() && w.kind.is_none() && !is_blocked_reply(w) && state.db.card_waits_beside(w).await.unwrap_or(false) {
         if let Ok(Some(row)) = state.db.close_waiting_item(&w.id).await {
