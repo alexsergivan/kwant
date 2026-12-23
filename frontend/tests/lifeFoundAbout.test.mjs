@@ -25,7 +25,7 @@ let answers = {};
 g.fetch = async (url, init = {}) => {
   const u = new URL(String(url), 'http://localhost/');
   const method = init.method ?? 'GET';
-  fetched.push({ method, p: u.pathname, search: u.search, body: init.body ? JSON.parse(init.body) : null });
+  fetched.push({ method, p: u.pathname, search: u.search, body: init.body ? JSON.parse(init.body) : null, keepalive: init.keepalive === true });
   const a = answers[`${method} ${u.pathname}`];
   const status = a?.status ?? (a ? 200 : 404);
   const data = a?.data ?? (a ? a : { error: 'not here' });
@@ -396,6 +396,55 @@ test('closing the page while Undo holds the time still sends the forget, once', 
   assert.equal(sentNow().length, 1);
 });
 
+test('a mouse Forget is sent after the Undo time with nothing else touched, though focus is on Undo', async () => {
+  // jsdom calls any focus :focus-visible. A browser doesn't after a mouse click, so say so here.
+  const matches = dom.window.Element.prototype.matches;
+  dom.window.Element.prototype.matches = function (s) {
+    return s === ':focus-visible' ? false : matches.call(this, s);
+  };
+  try {
+    const m = await forgetTravel(60);
+    focused(m.$('[data-undo]'), 'focus did not go to Undo');
+    await wait(160);
+    assert.deepEqual(sentNow(), ['DELETE /api/life/about/travel'], 'focus on Undo held a mouse Forget');
+    assert.ok(!m.$('[data-undo-toast]'), 'the toast stays for good');
+    m.done();
+  } finally {
+    dom.window.Element.prototype.matches = matches;
+  }
+});
+
+test('the send on leaving has keepalive: closing or hiding the page, an About fact and a person', async () => {
+  const hide = () => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+  };
+  const close = () => window.dispatchEvent(new Event('pagehide'));
+  for (const [how, leave] of [['closing', close], ['hiding', hide]]) {
+    const m = await forgetTravel(6000);
+    leave();
+    await settle();
+    assert.deepEqual(fetched.map((f) => [f.method, f.p, f.keepalive]), [['DELETE', '/api/life/about/travel', true]], `${how} the page with a fact waiting`);
+    // Closing fires both events: nothing goes twice.
+    close();
+    m.done();
+    await settle();
+    assert.equal(fetched.length, 1, `${how} the page sent it twice`);
+
+    const s = await aboutYou({}, [{ id: 'p2', name: 'Ben', birthday: null, origin: 'person' }]);
+    fetched.length = 0;
+    answers['DELETE /api/life/people/p2'] = {};
+    click(s.m.$('[aria-label="Forget Ben"]'));
+    await settle();
+    leave();
+    await settle();
+    assert.deepEqual(fetched.filter((f) => f.method === 'DELETE').map((f) => [f.p, f.keepalive]), [['/api/life/people/p2', true]], `${how} the page with a person waiting`);
+    s.m.done();
+    s.restore();
+  }
+});
+
 test('Change opens the row inline; Cancel sends nothing and focus goes back to the pencil', async () => {
   need(k);
   fetched.length = 0;
@@ -523,11 +572,11 @@ test('step 6 error: the red block with "Look again", which asks once more', asyn
 
 // ── About you: add later, and where focus starts ────────────────────────────────────────────────
 
-async function aboutYou(props = {}) {
+async function aboutYou(props = {}, start = []) {
   need(k);
   const real = { ...k.ob.onboardingSource };
   const asked = { about: 0, people: 0, get: 0 };
-  const people = [];
+  const people = [...start];
   Object.assign(k.ob.onboardingSource, {
     about: async () => (asked.about++, []),
     people: async () => (asked.people++, [...people]),
