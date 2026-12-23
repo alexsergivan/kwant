@@ -34,6 +34,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -128,6 +129,13 @@ impl ScreenTurns {
         lock(&self.turns).values().filter(|t| t.scope.kwant_id == bot).cloned().collect()
     }
 
+    /// The turns using the screen now, whatever the switches say, the one that started first first.
+    pub fn running(&self) -> Vec<Session> {
+        let mut turns: Vec<Arc<ScreenTurn>> = lock(&self.turns).values().cloned().collect();
+        turns.sort_by(|a, b| (a.started, &a.turn_id).cmp(&(b.started, &b.turn_id)));
+        turns.iter().filter_map(|t| t.session()).collect()
+    }
+
     /// Bots with a turn that may use the screen, or with an "Always allow in <App>".
     fn bots(&self) -> BTreeSet<String> {
         let mut bots: BTreeSet<String> = self.grants.bots().into_iter().collect();
@@ -136,10 +144,23 @@ impl ScreenTurns {
     }
 }
 
+/// One turn's use of the screen as the person sees it: what [`RuntimeEvent::ScreenSession`] says and
+/// `GET /api/screen` lists, both from [`ScreenTurn::session`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Session {
+    pub agent_id: String,
+    pub turn_id: String,
+    pub apps: Vec<String>,
+    pub actions: u32,
+    /// A card waits for the person.
+    pub waiting: bool,
+}
+
 /// One turn's use of the screen.
 struct ScreenTurn {
     scope: SelfScope,
     turn_id: String,
+    started: Instant,
     /// The turn's approvals, without the pass [`ScreenPassApprover`] gives.
     asker: Arc<dyn ToolApprover>,
     media: Option<Arc<dyn MediaSink>>,
@@ -703,21 +724,22 @@ fn offered(tool: &McpTool) -> Option<Value> {
 }
 
 impl ScreenTurn {
+    /// `None` before the turn's first look or act, and once its end was told.
+    fn session(&self) -> Option<Session> {
+        let s = lock(&self.seen);
+        (s.opened && !self.ended.load(Ordering::SeqCst)).then(|| Session {
+            agent_id: self.scope.kwant_id.clone(),
+            turn_id: self.turn_id.clone(),
+            apps: s.apps.clone(),
+            actions: s.actions,
+            waiting: s.waiting,
+        })
+    }
+
     fn tell(&self, state: &AppState) {
-        if self.ended.load(Ordering::SeqCst) {
-            return;
+        if let Some(Session { agent_id, turn_id, apps, actions, waiting }) = self.session() {
+            let _ = state.event_sender.send(RuntimeEvent::ScreenSession { agent_id, turn_id, apps, actions, waiting });
         }
-        let event = {
-            let s = lock(&self.seen);
-            RuntimeEvent::ScreenSession {
-                agent_id: self.scope.kwant_id.clone(),
-                turn_id: self.turn_id.clone(),
-                apps: s.apps.clone(),
-                actions: s.actions,
-                waiting: s.waiting,
-            }
-        };
-        let _ = state.event_sender.send(event);
     }
 
     fn opened(&self) -> bool {
@@ -1045,6 +1067,7 @@ pub fn register(state: &AppState, token: &str, turn_id: &str, scope: &SelfScope,
     let turn = ScreenTurn {
         scope: scope.clone(),
         turn_id: turn_id.to_string(),
+        started: Instant::now(),
         asker,
         media,
         stopped,
