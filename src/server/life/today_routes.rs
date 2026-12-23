@@ -392,7 +392,7 @@ async fn change(State(state): State<AppState>, headers: HeaderMap, Scope(space):
         return error(StatusCode::BAD_REQUEST, "empty", "Say what to change.");
     }
     if words.chars().count() > MAX_WORDS {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "too_long", &format!("Keep it under {MAX_WORDS} characters."));
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "too_long", format!("Keep it under {MAX_WORDS} characters."));
     }
     let refuse = |message: &str| error(StatusCode::CONFLICT, "state", message);
     match state.db.life_change_say(&space, &id, &words, body.version).await {

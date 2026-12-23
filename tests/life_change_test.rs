@@ -358,9 +358,16 @@ async fn another_plan_in_the_words_moves_nothing_and_starts_no_card() {
     let dinner = json!({"date": {"value": day(35).to_string(), "quote": "Saturday"}, "place": {"value": "Porto", "quote": "Porto"}});
     s.gw.reads(json!([{"kind": "event", "fields": dinner}]));
 
-    taken(&s, TRIP, "say I have a dinner in Porto on Saturday").await;
+    let words = "say I have a dinner in Porto on Saturday";
+    taken(&s, TRIP, words).await;
     ready(&s, TRIP).await;
 
+    // The words were read and the texts written again with them, so the dinner was seen and left alone
+    assert_eq!(kept(&s).await, [words]);
+    let ooo = s.gw.prompts("out_of_office");
+    assert_eq!(ooo.len(), 1);
+    assert!(ooo[0].contains(ASKED) && ooo[0].contains(&format!("\n{words}\n")), "{}", ooo[0]);
+    assert_eq!(s.gw.calls(), 4, "one read of the words and the trip's three texts");
     let after: DateTime<Utc> = sqlx::query_scalar("SELECT starts_at FROM life_moments WHERE id = ?").bind(TRIP).fetch_one(&s.pool).await.unwrap();
     assert_eq!(before, after);
     assert_eq!(count(&s, "SELECT COUNT(*) FROM life_facts").await, 1, "Lisbon, and nothing else");
