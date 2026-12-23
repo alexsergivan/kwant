@@ -1,7 +1,7 @@
 // new-look B2c: Panel › Tools (direct chats). This bot's tool servers with the same switches as Edit bot,
 // each server's state with Manage servers, and the tool log built from this chat's loaded `tool_calls`.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Ban, CheckCircle2, Globe, Info, Loader2, RotateCw, Server, ShieldCheck, SquareTerminal, Wrench } from 'lucide-react';
+import { AlertCircle, Ban, CheckCircle2, Globe, Info, Loader2, MousePointer2, RotateCw, Server, ShieldCheck, SquareTerminal, Wrench } from 'lucide-react';
 import { EngineKeys, McpServer, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
 import { TOOL_LOG_SHOWN, ToolLogEntry, toolArgLine } from '../panel';
 import { timeText } from '../clock';
@@ -9,6 +9,8 @@ import { Button } from './Button';
 import { ModernAvatar } from './ModernAvatar';
 import { SwitchTrack } from './KwantToolsPicker';
 import { Empty, Glyph, heading } from './PanelTabs';
+import { TOOL_NAME, fetchBotScreen, fetchScreen, saveBotScreen, screenReady, toolsRowView, type ScreenView } from '../screenControl';
+import { useHosted } from '../hosted';
 import { formatToolDuration } from '../toolCallsSummary';
 import { ToolTime } from './SaidAs';
 
@@ -30,6 +32,8 @@ export interface PanelToolsProps {
   save: (kwantId: string, serverIds: string[]) => Promise<string | void>;
   onManageServers: () => void;
   onAddServer: () => void;
+  /** Settings › General › Computer, at the row that lets bots use this Mac's screen. */
+  onOpenScreenSettings?: () => void;
   /** Goes up when Edit bot or the servers screen may have changed something: load again. */
   refreshKey?: number;
   log: ToolLogEntry[];
@@ -39,6 +43,8 @@ export interface PanelToolsProps {
 
 /** `kwantId` is whose lists these are: another bot's lists never show (or save) under this bot's name. */
 type Loaded = { kwantId: string; servers: McpServer[]; ids: string[] };
+/** screen-control-s4b: this Mac's screen for the bot `kwantId`; no row until the server answers with both halves. */
+type Screen = { kwantId: string; view: ScreenView; on: boolean };
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'failed'; line: string };
 
 const CALL: Record<string, { Icon: typeof CheckCircle2; label: string; cls: string }> = {
@@ -57,10 +63,12 @@ const builtIns = (approvalsOff: boolean) => [
   { id: 'terminal', name: 'Terminal', line: approvalsOff ? 'Runs without asking (approvals off)' : 'Asks you first, every time', Icon: SquareTerminal },
 ];
 
+const SCREEN_IN_LINE = TOOL_NAME.charAt(0).toLowerCase() + TOOL_NAME.slice(1);
+
 /** How long the "Saved" line stays. */
 export const SAVED_CLEAR_MS = 4000;
 
-export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar, model, approvalsOff, save, onManageServers, onAddServer, refreshKey = 0, log, onJump }) => {
+export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar, model, approvalsOff, save, onManageServers, onAddServer, onOpenScreenSettings, refreshKey = 0, log, onJump }) => {
   const [held, setLoaded] = useState<Loaded | null>(null);
   // Only this bot's lists count: while another bot's are still held (its load is on the way), show Loading
   const loaded = held && held.kwantId === kwantId ? held : null;
@@ -117,6 +125,27 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
     };
   }, []);
 
+  const { hosted } = useHosted();
+  const [heldScreen, setScreen] = useState<Screen | null>(null);
+  const screen = heldScreen && heldScreen.kwantId === kwantId && !hosted ? heldScreen : null;
+  // What the server last accepted, where a failed switch goes back to; and which save is the newest
+  const savedScreen = useRef(false);
+  const screenSeq = useRef(0);
+  useEffect(() => {
+    if (hosted) return;
+    let cancelled = false;
+    const asked = screenSeq.current;
+    void Promise.all([fetchScreen(), fetchBotScreen(kwantId)]).then(([view, on]) => {
+      // A switch pressed while this loaded is newer than its answer
+      if (cancelled || asked !== screenSeq.current) return;
+      savedScreen.current = on === true;
+      setScreen(view && on !== null ? { kwantId, view, on } : null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [kwantId, refreshKey, attempt, hosted]);
+
   useEffect(() => setSaveState({ kind: 'idle' }), [kwantId]);
 
   useEffect(() => {
@@ -164,9 +193,29 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
     [loaded, kwantId, save],
   );
 
+  const flipScreen = async () => {
+    if (!screen) return;
+    const on = !screen.on;
+    const forBot = kwantId;
+    const mine = ++screenSeq.current;
+    // One "Saved" line for both kinds of switch: the newest press owns it
+    const line = ++seq.current;
+    setScreen({ ...screen, on });
+    setSaveState({ kind: 'saving' });
+    const ok = await saveBotScreen(kwantId, on);
+    if (bot.current !== forBot) return;
+    if (ok) savedScreen.current = on;
+    if (mine !== screenSeq.current) return;
+    if (!ok) setScreen((s) => (s && s.kwantId === forBot ? { ...s, on: savedScreen.current } : s));
+    if (!ok) setSaveState({ kind: 'failed', line: `Try the switch for ${SCREEN_IN_LINE} again.` });
+    else if (line === seq.current) setSaveState({ kind: 'saved' });
+  };
+
   const support = mcpSupportFor(model, keys);
   const servers = loaded?.servers ?? [];
-  const onCount = loaded ? servers.filter((s) => serverSwitch(s, loaded.ids).on).length : 0;
+  const screenRow = screen && toolsRowView(screen.view, screen.on, approvalsOff);
+  const screenCounts = !!screen && screen.on && screenReady(screen.view);
+  const onCount = (loaded ? servers.filter((s) => serverSwitch(s, loaded.ids).on).length : 0) + (screenCounts ? 1 : 0);
   const shown = full ? log : log.slice(0, TOOL_LOG_SHOWN);
 
   return (
@@ -174,7 +223,7 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
       <h3 className={heading}>
         <ModernAvatar role={avatar ?? botName} name={botName} size={20} kwantId={kwantId} />
         <span className="truncate">{botName}’s tools</span>
-        {loaded && servers.length > 0 && <span className="ml-auto shrink-0 text-meta font-normal text-zinc-400 tabular-nums">{onCount} on</span>}
+        {loaded && (servers.length > 0 || screenCounts) && <span className="ml-auto shrink-0 text-meta font-normal text-zinc-400 tabular-nums">{onCount} on</span>}
       </h3>
       <p className="px-4 -mt-1 pb-2 text-meta text-zinc-400" data-tools-approvals="">
         {approvalsOff ? (
@@ -201,6 +250,48 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
             <span className="shrink-0 text-meta text-zinc-400">Built in</span>
           </li>
         ))}
+        {screen && screenRow && (
+          <li data-screen-tool={screen.on ? 'on' : 'off'} className="flex items-center gap-3 px-2 py-2 border-b border-hairline last:border-b-0">
+            <MousePointer2 size={16} aria-hidden="true" className={`shrink-0 text-zinc-400 ${screenRow.disabled ? 'opacity-70' : ''}`} />
+            <div className="min-w-0 flex-1">
+              <p className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ui text-zinc-100 ${screenRow.disabled ? 'opacity-70' : ''}`}>
+                {TOOL_NAME}
+                <span className="text-meta px-1.5 rounded border border-zinc-800 bg-sunken text-zinc-400">Part of kwant</span>
+              </p>
+              <p className={`text-meta ${screenRow.warn ? 'text-warn' : 'text-zinc-400'}`}>
+                <span id="panel-screen-sub">{screenRow.sub}</span>
+                {screenRow.link && onOpenScreenSettings && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      data-screen-open-settings=""
+                      onClick={onOpenScreenSettings}
+                      className="rounded font-medium text-sky-300 hover:text-sky-200 max-sm:flex max-sm:min-h-[44px] max-sm:-my-1.5 max-sm:items-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
+                    >
+                      Open Settings
+                    </button>
+                  </>
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={screen.on}
+              aria-label={`${TOOL_NAME} for ${botName}`}
+              aria-describedby="panel-screen-sub"
+              aria-disabled={screenRow.disabled || undefined}
+              onClick={() => {
+                if (!screenRow.disabled) void flipScreen();
+              }}
+              data-panel-screen-switch=""
+              className={`shrink-0 flex items-center justify-center -my-1 -mr-2 px-2 min-w-[44px] min-h-[44px] rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-500 ${screenRow.disabled ? 'cursor-not-allowed opacity-70' : ''}`}
+            >
+              <SwitchTrack on={screen.on} size="md" />
+            </button>
+          </li>
+        )}
         {loaded &&
           servers.map((s) => {
             const { on, paused } = serverSwitch(s, loaded.ids);

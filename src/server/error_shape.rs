@@ -12,7 +12,7 @@
 //!   the status's code ([`status_code`]); every other field stays as it is.
 //!
 //! Everything else passes through untouched: the MCP transport endpoints ([`mcp_transport`]:
-//! `/api/mcp/agents`, `/api/mcp/gateway…`, `/api/mcp/permission/…`, `/api/mcp/self`, whose
+//! `/api/mcp/agents`, `/api/mcp/gateway…`, `/api/mcp/permission/…`, `/api/mcp/self`, `/api/mcp/screen`, whose
 //! unauthenticated answer is a bare 401), success responses, bodies that already have a
 //! `code`, JSON that isn't `{error: "…"}` (JSON-RPC answers included), any other content type
 //! (downloads, HTML, event streams), and bodies that may be larger than [`MAX_BODY`] or have no
@@ -185,6 +185,7 @@ fn mcp_transport(path: &str) -> bool {
         || path.starts_with("/api/mcp/gateway")
         || path.starts_with("/api/mcp/permission/")
         || path == "/api/mcp/self"
+        || path == "/api/mcp/screen"
 }
 
 /// The layer: see the module docs.
@@ -277,6 +278,7 @@ mod tests {
             .route("/api/mcp/agents", post(|| async { StatusCode::UNAUTHORIZED }))
             .route("/api/mcp/gateway", post(|| async { StatusCode::UNAUTHORIZED }))
             .route("/api/mcp/self", post(|| async { StatusCode::UNAUTHORIZED }))
+            .route("/api/mcp/screen", post(|| async { StatusCode::UNAUTHORIZED }))
             .route("/api/mcp/servers", post(|| async { StatusCode::UNAUTHORIZED }))
             .layer(axum::middleware::from_fn(layer))
     }
@@ -379,7 +381,7 @@ mod tests {
     /// kwant's own `/api/mcp/servers` management route still gets the shape.
     #[tokio::test]
     async fn mcp_transport_endpoints_keep_their_bare_401() {
-        for uri in ["/api/mcp/agents", "/api/mcp/gateway", "/api/mcp/self"] {
+        for uri in ["/api/mcp/agents", "/api/mcp/gateway", "/api/mcp/self", "/api/mcp/screen"] {
             let (s, _, b) = call("POST", uri, None, "").await;
             assert_eq!((s, b.len()), (StatusCode::UNAUTHORIZED, 0), "{uri}");
         }

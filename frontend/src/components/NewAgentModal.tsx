@@ -7,6 +7,7 @@ import { ModernAvatar, AVATAR_STYLES } from './ModernAvatar';
 import { AGENT_PRESETS, AgentPreset, PRESET_GROUPS, PresetGroup, uniqueAgentName } from '../agentPresets';
 import { playSfx } from '../audio/chiptune';
 import { KwantToolsPicker } from './KwantToolsPicker';
+import { fetchBotScreen, fetchScreen, type ScreenView } from '../screenControl';
 import { ModelPicker } from './ModelPicker';
 import { preloadCatalog } from '../modelPick';
 import { getCurrentSpace } from '../spaces';
@@ -67,6 +68,8 @@ export interface AgentFormData {
   memory_mode?: MemoryMode;
   /** prompt-blocks-scoped: "off" takes the bot's own browser away (no browser tools or browser prompt). Missing reads as on. Sent only when the server has it or it's turned off. */
   browser_mode?: BrowserMode;
+  /** screen-control-s4a: this bot's "This Mac's screen" switch, saved by its own route. Sent only when changed. */
+  screen_enabled?: boolean;
 }
 
 interface NewAgentModalProps {
@@ -114,6 +117,8 @@ interface NewAgentModalProps {
   /** cb1b memory-tidy-card: Memory tab links to the Truth Ledger dispute and to the tidy switch in Settings. */
   onOpenDispute?: (disputeId: string) => void;
   onOpenTidySetting?: () => void;
+  /** Closes the dialog and opens Settings › General at the Mac's screen switch. */
+  onOpenScreenSetting?: () => void;
   /** Show it once was started from the Skills tab: close and open the bot's browser. Absent = no entry. */
   onShowOnce?: () => void;
   /** The page the bot's browser is on, for Show it once's Start at */
@@ -144,6 +149,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   focusNoteId = null,
   onOpenDispute,
   onOpenTidySetting,
+  onOpenScreenSetting,
   pendingSkills = 0,
   onRequestDelete,
   onApprovalsChanged,
@@ -170,6 +176,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const [presetId, setPresetId] = useState<string | null>(null);
   const [presetGroup, setPresetGroup] = useState<PresetGroup>('tech');
   const [mcpIds, setMcpIds] = useState<string[] | undefined>(undefined);
+  /** The bot's tool servers as they loaded. */
+  const mcpSaved = useRef<string[]>([]);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [failover, setFailover] = useState(true);
   const [covers, setCovers] = useState<string[]>([]);
@@ -210,7 +218,22 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   // The profile as it opened (or as a preset filled it in): Escape keeps the editor open while it differs.
   const [base, setBase] = useState<ProfileFields | null>(null);
   const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode, memoryMode, browserMode };
-  const unsaved = !!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]);
+  // screen-control-s4a: this bot's "This Mac's screen". Null (no row) for a new bot, on Cloud, and unless the server
+  // answers with both the Mac's state and this bot's own switch.
+  const [screen, setScreen] = useState<{ view: ScreenView; saved: boolean; on: boolean } | null>(null);
+  useEffect(() => {
+    if (!isOpen || !kwantId || hosted) return;
+    let cancelled = false;
+    void Promise.all([fetchScreen(), fetchBotScreen(kwantId)]).then(([view, on]) => {
+      if (!cancelled && view && on !== null) setScreen({ view, saved: on, on });
+    });
+    return () => {
+      cancelled = true;
+      setScreen(null);
+    };
+  }, [isOpen, kwantId, hosted]);
+  const screenChanged = !!screen && screen.on !== screen.saved;
+  const unsaved = screenChanged || (!!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]));
   const rootRef = useRef<HTMLDivElement>(null);
   // The phone's install banner steps aside while this sheet is open.
   useEffect(() => (isOpen ? sheetShown() : undefined), [isOpen]);
@@ -272,7 +295,11 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     if (kwantId) {
       fetch(`/api/kwants/${kwantId}/mcp-servers`)
         .then((r) => (r.ok ? r.json() : Promise.reject()))
-        .then((d) => !cancelled && Array.isArray(d.server_ids) && setMcpIds(d.server_ids))
+        .then((d) => {
+          if (cancelled || !Array.isArray(d.server_ids)) return;
+          setMcpIds(d.server_ids);
+          mcpSaved.current = d.server_ids;
+        })
         .catch(() => undefined);
     } else {
       // Every server starts on, like the backend default.
@@ -285,6 +312,9 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       cancelled = true;
     };
   }, [isOpen, initial, kwantId]);
+
+  // Tool switches aren't part of `unsaved`; leaving for Settings must not drop them either.
+  const toolsChanged = !!mcpIds && [...mcpIds].sort().join() !== [...mcpSaved.current].sort().join();
 
   const applyPreset = (preset: AgentPreset | null) => {
     playSfx('click');
@@ -370,6 +400,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       // Editing: only once loaded, since older servers leave them out. Creating: always.
       ...(!isEdit || initial?.covers ? { covers, avoids } : {}),
       ...(isEdit && sitesBase && sites ? changedSites(sitesBase, sites) : {}),
+      ...(screen && screenChanged ? { screen_enabled: screen.on } : {}),
     });
 
     setSubmitting(false);
@@ -849,7 +880,28 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               {isEdit && kwantId && <FlightSchoolPanel kwantId={kwantId} kwantName={initial?.name ?? name} />}
 
               {mcpIds !== undefined && (
-                <KwantToolsPicker model={model} selected={mcpIds} onChange={setMcpIds} onManageServers={onManageServers} approvalsOff={toolsRunFree} />
+                <KwantToolsPicker
+                  model={model}
+                  selected={mcpIds}
+                  onChange={setMcpIds}
+                  onManageServers={onManageServers}
+                  approvalsOff={toolsRunFree}
+                  screen={
+                    screen && {
+                      view: screen.view,
+                      on: screen.on,
+                      botName: initial?.name ?? name,
+                      onChange: (on) => setScreen((s) => s && { ...s, on }),
+                      onOpenSettings:
+                        onOpenScreenSetting &&
+                        (() => {
+                          if (unsaved || toolsChanged) return false;
+                          onOpenScreenSetting();
+                          return true;
+                        }),
+                    }
+                  }
+                />
               )}
 
               {isEdit && sites && (
@@ -1015,6 +1067,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
  * shows a button; retry here only says whether saving again could help.
  */
 export function botSaveError(error: string, isEdit: boolean): PlainError {
+  // The bot is saved and only a part of it isn't: never "Couldn't save" or "Nothing was saved".
+  if (/^Saved, but /.test(error)) return { tone: 'warn', kind: 'other', head: error, retry: false };
   const p = plainError(error, { what: isEdit ? 'save the bot' : 'create the bot', unchanged: /nothing was saved/i.test(error) ? undefined : 'Nothing was saved.' });
   return p.kind === 'other' && !p.raw ? { ...p, retry: false } : p;
 }

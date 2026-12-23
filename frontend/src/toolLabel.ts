@@ -136,7 +136,7 @@ function split(name: string, server?: string | null): { tool: string; server: st
 }
 
 /** kwant's own MCP servers (the server's SELF_SERVER_NAME and the names it reads as built-ins, activity.rs summarize). */
-export const isOwnServer = (server: string | null | undefined): boolean => !!server && NOTE_SERVERS.includes(server.toLowerCase());
+export const isOwnServer = (server: string | null | undefined): boolean => !!server && [...NOTE_SERVERS, 'kwnt_screen'].includes(server.toLowerCase());
 
 // ---- bot-remembers-minors: kwant's own note tools in words ----
 

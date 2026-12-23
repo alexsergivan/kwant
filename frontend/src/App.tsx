@@ -31,6 +31,8 @@ import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/Th
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalModeApi, approvalsOff } from './approvalMode';
+import { ScreenStrip } from './components/ScreenStrip';
+import { NO_SCREEN_USE, applyScreenEvent, applyStopAnswer, connectionBack, fetchSessions, sessionsAsked, sessionsRead, stopScreen, turnsOf, turnsRead } from './screenSession';
 import { closeTip, recordAllow, tipDue } from './approvalsTip';
 import { ApprovalsTip, TIP_DONE } from './components/ApprovalsTip';
 import { QuestionCard } from './components/QuestionCard';
@@ -119,6 +121,7 @@ import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
 import { showToast, type ToastTone } from './toastStore';
 import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
+import { BOT_SCREEN_UNSAVED, BOT_TOOLS_UNSAVED, saveBotScreen } from './screenControl';
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
@@ -655,6 +658,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab(tab);
     // new-look 4b: Settings › Routines closes Settings and opens the Routines page (the sidebar row's view).
     if (tab === 'routines') showPageRef.current('routines');
+    setSettingsFocusRow(null);
   };
   const closeSpaceSettings = () => {
     setSpaceSettingsTab(null);
@@ -827,6 +831,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [pendingWatchReport, setPendingWatchReport] = useState(false);
   const [ideaToast, setIdeaToast] = useState<{ id: string; state: IdeaDropToastState } | null>(null);
   const [jarAnnouncement, setJarAnnouncement] = useState('');
+  // One focus per opening: cleared once the row has it, and when the person goes to another page of Settings.
   const [settingsFocusRow, setSettingsFocusRow] = useState<string | null>(null);
   const closeIdeaToast = useCallback(() => setIdeaToast(null), []);
   // Open jar from the toast: land in the jar's own "Drop an idea…" field. The view may still be loading,
@@ -1351,6 +1356,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  /** screen-control-s4b: the bots using this Mac's screen, and the note after a Stop. */
+  const [screenUse, setScreenUse] = useState(NO_SCREEN_USE);
+  const screenReadRef = useRef(0);
+  /** On every connect: the sessions that run now, so Stop is there without waiting for the next event. */
+  const readScreenSessions = async () => {
+    const mine = ++screenReadRef.current;
+    setScreenUse(sessionsAsked);
+    const list = await fetchSessions();
+    // A newer connect asked again: its answer counts
+    if (mine === screenReadRef.current) setScreenUse((u) => sessionsRead(u, list));
+  };
   /** Running turns after a (re)connect; chats whose reply ended meanwhile stop spinning. */
   const hydrateFromServer = async () => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
@@ -1393,6 +1409,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
    */
   const rereadTurns = async (fresh = false) => {
     const seen = turnEventsRef.current;
+    // Before asking: a turn that starts while the answer is on its way isn't in it, and still runs
+    const before = turnsRef.current;
     const { turns: list } = await threadsApi.turns();
     if (fresh && turnEventsRef.current !== seen) return;
     const map = hydrateTurns(list);
@@ -1401,6 +1419,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
     turnsRef.current = map;
     setTurns(map);
+    setScreenUse((u) => turnsRead(u, before, map));
     resetTurns(Object.values(map).filter((t) => t.state === 'running'));
     // A page opened (or back) mid-turn: what each running bot is doing now, not "getting started".
     let seeded = activityRef.current;
@@ -1856,10 +1875,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       link.open();
       hydrateFromServer();
       if (dropped) {
+        const followed = turnsRef.current;
+        setScreenUse((u) => connectionBack(u, followed));
         refreshContext(openCtxRef.current);
         if (!isChannelRef.current && selectedIdRef.current) loadThreads(selectedIdRef.current);
         refreshOpenDelegations();
       }
+      void readScreenSessions();
       dropped = false;
     };
 
@@ -1883,6 +1905,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         }
         if (liveListsRef.current) reloadListsFor(event.type, event.data, liveListsRef.current);
         if (event.type === 'bot_status') setH4Status((prev) => applyBotStatusEvent(prev ?? {}, event.data));
+        setScreenUse((u) => applyScreenEvent(u, event.type, event.data));
         switch (event.type) {
           case 'turn_queued':
           case 'TurnQueued':
@@ -3910,6 +3933,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const handleUpdateAgent = async (kwant: Kwant, agentData: AgentFormData): Promise<string | void> => {
     try {
       const { mcp_server_ids, ...kwantData } = agentData;
+      const { screen_enabled } = kwantData;
+      delete kwantData.screen_enabled; // it has its own route below
       const res = await fetch(`/api/kwants/${kwant.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -3932,7 +3957,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         setMessages((prev) => rename(prev));
       }
       const mcpError = await saveKwantMcpServers(updated.id, mcp_server_ids);
-      if (mcpError) return mcpError;
+      // Its own route, and tried even when the tool servers failed: the dialog stays open and says what isn't saved.
+      const screenSaved = await saveBotScreen(updated.id, screen_enabled);
+      if (mcpError) return screenSaved ? mcpError : BOT_TOOLS_UNSAVED;
+      if (!screenSaved) return BOT_SCREEN_UNSAVED;
       playSfx('click');
     } catch (err) {
       console.error('Failed updating bot:', err);
@@ -5171,6 +5199,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           model: currentKwant.preferred_model,
           approvalsOff: approvalsOff(currentKwant),
           save: (id: string, ids: string[]) => saveKwantMcpServers(id, ids),
+          onOpenScreenSettings: () => {
+            setSettingsFocusRow('screen-control');
+            openAppSettings(appSettingsPageForRow('screen-control'));
+          },
           onManageServers: () => setIsMcpOpen(true),
           onAddServer: () => {
             setMcpStartAdding(true);
@@ -5756,6 +5788,25 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           },
         }
       : null;
+  // screen-control-s4b: the bot of this chat, this team's or channel's bots, and any bot whose turn runs in it.
+  const screenStrip = (
+    <ScreenStrip
+      key={openCtx}
+      use={screenUse}
+      bots={kwants.filter(
+        (k) =>
+          k.id === currentKwant?.id ||
+          pointerMemberIds.includes(k.id) ||
+          screenUse.sessions.some((s) => s.botId === k.id && turns[s.turnId]?.context_id === openCtx),
+      )}
+      onStop={async (id) => {
+        const pressed = turnsOf(screenUse, id);
+        const answer = await stopScreen(id);
+        setScreenUse((u) => applyStopAnswer(u, id, answer, pressed));
+        return answer.ok;
+      }}
+    />
+  );
   const needsYouStrip = (
     <NeedsYouStrip
       elsewhere={
@@ -6089,6 +6140,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             setRingId(null);
           }}
           needsYouStrip={needsYouStrip}
+          screenStrip={screenStrip}
           needsYouOpen={asks.length > 0}
           stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
@@ -6533,6 +6585,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             setSettingsFocusRow('memory-tidy');
             openAppSettings(appSettingsPageForRow('memory-tidy'));
           }}
+          onOpenScreenSetting={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+            setSettingsFocusRow('screen-control');
+            openAppSettings(appSettingsPageForRow('screen-control'));
+          }}
           onShowOnce={
             editingKwant
               ? () => {
@@ -6631,9 +6689,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onManageTeam={(t) => setEditingTeam(t)}
           onOpenTools={() => setIsMcpOpen(true)}
           scope={settingsScope}
-          onScope={setSettingsScope}
+          onScope={(scope) => {
+            setSettingsFocusRow(null);
+            setSettingsScope(scope);
+          }}
           appPage={appSettingsPage}
-          onAppPage={setAppSettingsPage}
+          onAppPage={(page) => {
+            setSettingsFocusRow(null);
+            setAppSettingsPage(page);
+          }}
           onOpenArchived={onOpenArchived}
           onOpenPlugins={() => openConnections()}
           pluginCounts={pluginCounts}
@@ -6653,9 +6717,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 tokensUsed={tokensUsed}
                 onOpenApiKeys={() => openSpaceSettings('apps', 'accounts')}
                 focusRow={settingsFocusRow}
+                onRowFocused={() => setSettingsFocusRow(null)}
                 onOpenBotBudget={raiseBudget}
                 page={page}
                 onOpenExport={() => openSpaceSettings('import')}
+                bots={kwants}
+                onOpenBots={() => openSpaceSettings('bots')}
               />
             </Suspense>
           )}

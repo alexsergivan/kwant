@@ -552,7 +552,7 @@ pub fn server_name_for(registry_name: &str) -> String {
     }
     let name: String = name.trim_matches('-').chars().take(40).collect();
     let name = name.trim_matches('-').to_lowercase();
-    if name.is_empty() || name == super::RESERVED_SERVER_NAME || name == super::SELF_SERVER_NAME {
+    if name.is_empty() || super::is_reserved_server(&name) {
         "mcp-server".into()
     } else {
         name

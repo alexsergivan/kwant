@@ -13,6 +13,8 @@ import { leaveToIme } from '../ime';
 import { plainPath } from '../paths';
 import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
+import { ScreenBox, ScreenFacts, ScreenWords } from './ScreenStep';
+import { APPROVALS_OFF_LINE, screenAlways, screenAskLine, screenLateLine, screenStep, screenWords, wordsText } from '../screenAct';
 
 export interface PendingApproval {
   id: string;
@@ -93,6 +95,8 @@ interface ModernApprovalCardProps {
   onLoadBackup?: (spaceId: string) => Promise<FloorBackup | null>;
   /** 29q: the Say why field stacks (field, then a full-width button) at every width, for a narrow column like the Inbox list. */
   stackWhy?: boolean;
+  /** The asking bot's approvals come to off: a step on this Mac's screen says why it asks anyway. */
+  approvalsOff?: boolean;
 }
 
 /** Server/tool/arguments of an MCP approval, or null for other tools. */
@@ -277,6 +281,8 @@ export function browserClick(approval: PendingApproval): { label: string; page: 
  * The card's sentence and the Inbox title both use it, so they always say the same thing.
  */
 export function approvalAction(approval: PendingApproval): string {
+  const step = screenStep(approval);
+  if (step) return wordsText(screenWords(step));
   if (localShellView(approval)) return 'run a command on your computer';
   const click = browserClick(approval);
   if (click) return `click “${click.label}”${click.page ? ` on ${click.page}` : ''}`;
@@ -451,10 +457,14 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   onSetCommand,
   onLoadBackup,
   stackWhy = false,
+  approvalsOff = false,
 }) => {
   // Dev mode's production floor has its own card: blast radius, backup row, and (0.12.14) Always allow for that bot,
   // space and kind when the server offers it.
-  const floor = parseProdFloor(approval.details);
+  // Never for a step on this Mac's screen: a click runs no command, so there is nothing to back up. Its own card says
+  // why it asks (screenAskLine).
+  const screen = screenStep(approval);
+  const floor = screen ? null : parseProdFloor(approval.details);
   if (floor) {
     const shellCmd = localShellView(approval) ?? builtinView(approval);
     const kwant = approval.details?.kwant_name;
@@ -513,22 +523,28 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // on your computer too (the server keeps it now); without a grant, today's rules.
   const grant = grantOf(approval);
   const grantTeam = grant ? grantTeamOf(approval) : null;
-  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
+  // screen-control-s4b: a step on this Mac's screen. A click or typing offers Always allow only when the server says so,
+  // for that app until Stop; a look follows today's rules.
+  const always = screen && screenAlways(screen, botName);
+  const askLine = screen && screenAskLine(screen);
+  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && (!screen || !!always);
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
   const bot = botName ? <strong className="font-semibold text-zinc-50">{botName}</strong> : 'A bot';
   // "<Bot> wants to open a pull request on <Server>", the server in bold.
   const action = approvalAction(approval);
-  const home = mcp && !summary ? homeView(approval) : null;
+  const home = mcp && !summary && !screen ? homeView(approval) : null;
   // A browser click bolds the page it appended, never an " on " inside the button's label ("Turn on alerts").
-  const click = home ? null : browserClick(approval);
+  const click = home || screen ? null : browserClick(approval);
   // Home Assistant: bold the device, never the "on" of "turn on" (design §3.3).
-  const on = mcp && !summary && !home && !click ? / on (.+)$/.exec(action) : null;
+  const on = mcp && !summary && !home && !click && !screen ? / on (.+)$/.exec(action) : null;
   // 26f marks lock/door/alarm calls with `home_always_ask` (`always_ask` stays the started-by turn's
   // field). Only a Home Assistant card gets the lock note, as a second guard.
   const lockNote = !!home && homeAlwaysAsk;
-  const what: React.ReactNode = home?.target ? (
+  const what: React.ReactNode = screen ? (
+    <ScreenWords words={screenWords(screen)} />
+  ) : home?.target ? (
     <>
       {home.base} <strong className="font-semibold text-zinc-50">{home.target}</strong>
       {home.rest ? ` ${home.rest}` : ''}
@@ -575,12 +591,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
                 {command}
               </p>
             )}
-            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
-              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
+            <p className="mt-1 text-meta leading-normal text-zinc-400">
+              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} {screen ? screenLateLine(screen, botName) : 'Allow runs it now.'}
             </p>
           </div>
         </div>
-        <div className="mt-2.5 flex gap-2 sm:justify-end">
+        <div className="mt-2.5 flex flex-wrap gap-2 sm:justify-end">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
             <X size={14} aria-hidden="true" />
             <span className="whitespace-nowrap">Skip</span>
@@ -600,7 +616,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     );
   }
 
-  const facts: Array<[string, string]> = home
+  const facts: Array<[string, string]> = screen
+    ? []
+    : home
     ? homeFacts(mcp?.raw)
     : mcp
     ? keyFacts(mcp.raw)
@@ -611,7 +629,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         : [];
 
   // What the details disclosure holds: the raw call, for the person who wants to check it.
-  const details: React.ReactNode = shell ? (
+  // A screen step's facts say it all: the raw call adds nothing a person can check.
+  const details: React.ReactNode = screen ? null : shell ? (
     shell.cwd ? (
       <p className="text-meta leading-[18px] text-muted break-words [overflow-wrap:anywhere]">
         In folder: <Folder path={shell.cwd} />
@@ -698,6 +717,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </>
       )}
 
+      {screen && <ScreenFacts step={screen} bot={botName} />}
+      {screen && <ScreenBox step={screen} />}
       {facts.length > 0 && (
         <dl className="mt-2 space-y-1" data-approval-facts="">
           {facts.map(([k, v]) => (
@@ -756,10 +777,27 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </div>
       )}
 
+      {askLine && (
+        <p role="note" data-screen-asks="" className="flex items-start gap-1.5 mt-2 text-meta leading-normal text-warn break-words">
+          <Lock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{askLine}</span>
+        </p>
+      )}
+      {screen?.kind === 'act' && approvalsOff && !askLine && (
+        <p data-screen-approvals-off="" className="mt-2 text-meta leading-normal text-zinc-400 break-words">
+          {APPROVALS_OFF_LINE}
+        </p>
+      )}
+
       {details && <ApprovalDetails phone={phone}>{details}</ApprovalDetails>}
 
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
-      {offerAlways && grant && (
+      {offerAlways && always && (
+        <p className="mt-2 text-meta leading-normal text-zinc-400 break-words" data-approval-always-line="">
+          {always.line}
+        </p>
+      )}
+      {offerAlways && grant && !always && (
         <p
           className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-3 sm:line-clamp-2"
           title={alwaysAllowTitle(botName, grant, grantTeam)}
@@ -787,7 +825,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         {/* 29r: labels never break. On a phone the two share the row in equal halves while both labels fit and
             the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always this
             session"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line. */}
-        <div data-approval-deny-row="" className="flex flex-wrap gap-2">
+        <div data-approval-deny-row="" className="flex flex-wrap gap-2 min-w-0 max-w-full">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT}`}>
             <X size={14} aria-hidden="true" />
             <span className="whitespace-nowrap">Deny</span>
@@ -798,22 +836,26 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               disabled={disabled}
               onClick={() => handleDecision('always_allow')}
               title={
-                grant
+                always
+                  ? always.line
+                  : grant
                   ? alwaysAllowTitle(botName, grant, grantTeam)
                   : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
               }
-              data-approval-always-bot={grant ? '' : undefined}
+              data-approval-always-bot={grant && !always ? '' : undefined}
               // WCAG 2.5.3 (Rigel, Dec 16): the accessible name starts with the visible label, so a voice user saying
               // "Always allow for the team" hits it; the team's name follows.
-              aria-label={grant ? (grantTeam ? `Always allow for the team (every bot in ${grantTeam})` : `Always allow for ${grantWho(botName, grantTeam)}`) : undefined}
+              aria-label={always ? always.full : grant ? (grantTeam ? `Always allow for the team (every bot in ${grantTeam})` : `Always allow for ${grantWho(botName, grantTeam)}`) : undefined}
               // B1: a long bot name ("Find SEO Growth Opportunities") must not push the button past the card. A flex item's
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
               // aria-label and the title).
-              className={`${SECONDARY} ${ROW_FIT}${grant ? ' max-w-full' : ''}`}
+              className={`${SECONDARY} ${ROW_FIT}${grant || always ? ' max-w-full' : ''}`}
             >
               <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
-              {grant ? (
+              {always ? (
+                <span className="truncate min-w-0">{always.button}</span>
+              ) : grant ? (
                 // Mira, Dec 16: a team name never fits beside "every bot in" at 320 px, and the line above already names
                 // the team, so the visible label says "the team"; aria-label (visible label first) and title keep the team's name.
                 <span className="truncate min-w-0">{grantTeam ? 'Always allow for the team' : `Always allow for ${grantWho(botName, grantTeam)}`}</span>

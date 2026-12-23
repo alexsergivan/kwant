@@ -204,6 +204,7 @@ fn worktree_head(root: &Dir, folder: &Path, at: &[OsString], text: &str) -> Opti
 
 /// The card's `prod_floor` object: `{kind, why, blast, needs_backup, space_id, space_name, backup}`.
 /// `space_name` (0.12.14, null when the space has none) names the space on the card's Always allow.
+/// On a step on the screen `needs_backup` is false whatever the kind (`BrokerApprover::classified`).
 pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx) -> Value {
     let mut v = serde_json::to_value(floor).unwrap_or_else(|_| json!({}));
     v["space_id"] = json!(space_id);
