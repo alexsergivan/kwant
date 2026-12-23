@@ -222,9 +222,13 @@ export function guideScreenBody(screen: GuideScreen): GuideScreen {
   return { id: screen.id, path };
 }
 
-/** Up to 3 question chips about a screen (A.3, A.9 empty). Plain words; Pip answers them from the manual. */
-export function questionsFor(screen: GuideScreen): string[] {
+/** Up to 3 question chips about a screen (A.3, A.9 empty). Plain words; Pip answers them from the manual.
+ * `hosted`: on kwant Cloud nobody has AI accounts or picks a model, so those questions make way for ones about what the
+ * screen does show there. Every question has its line in tests/kwant_help_eval.tsv. */
+export function questionsFor(screen: GuideScreen, hosted = false): string[] {
   const id = screen.id;
+  if (hosted && id === 'settings/apps') return ['How do I connect an app like Gmail?', 'How do I add an MCP server?', 'How do I connect Telegram?'];
+  if (hosted && id === 'chat/bot') return ['What can this bot do?', 'How do I add a skill?', 'How do I give it a document?'];
   if (id === 'settings/app/bots') return ['What does Pocket apps do?', 'Is it safe to turn on?', 'What do “Bots on their own” do?'];
   if (id === 'settings/apps') return ['How do I add an AI account?', 'Which account goes first?', 'What does dictation use?'];
   if (id === 'plugins') return ['How do I connect an app?', 'How do I add an MCP server?', 'How do I connect Telegram?'];
