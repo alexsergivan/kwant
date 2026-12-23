@@ -96,6 +96,9 @@ jobs:
           # The real Prep card on Today on fixtures: Send and Undo by keyboard, two cards at once with new data coming in,
           # "Not sure" with one, two and four questions, Reconnect and back; 390, 1280, 320 px and 200% text.
           node e2e/life-today-card.mjs "$RUNNER_TEMP/guest-shots/life-today-card"
+          # Today on fixtures: filling its area, empty with and without apps, cards, Coming up, a note sent, Reconnect;
+          # 390, 1280, 1440 and 200% text on the phone: no word broken or cut.
+          node e2e/life-today-small-fixes.mjs "$RUNNER_TEMP/guest-shots/life-today-small-fixes"
       - name: Guest page shots
         if: always()
         uses: actions/upload-artifact@v7

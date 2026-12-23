@@ -260,7 +260,7 @@ test('an undone draft waits for the person again: 1 thing is ready, and nothing 
   await click(button(t.card('lmom_mum'), 'Undo'), 'Undo');
   assert.ok(await until(() => t.send('lmom_mum') === 'draft'));
   assert.ok(await until(() => /1 thing is ready/.test(t.line())), t.line());
-  assert.equal(count(), 'Ready for you1You just say yes');
+  assert.equal(count(), 'Ready for youYou just say yes');
   await news();
   assert.match(t.line(), /1 thing is ready/, 'and it stays that way with new data');
   await sendNow(t);

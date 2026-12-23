@@ -287,14 +287,14 @@ const TILES = [
   { id: 'gmail', group: 'email', kind: 'composio_gmail', name: 'Gmail', reads: 'Only bookings, tickets and receipts', state: 'connected', source_id: 'src_gmail' },
   { id: 'notion', group: 'notes', kind: 'composio_notion', name: 'Notion', reads: 'Only the pages you pick', state: 'not_connected' },
 ];
-async function step6(first, about = FACTS) {
+async function step6(first, about = FACTS, props = { onTry: () => {} }) {
   let release;
   const gate = new Promise((r) => (release = r));
   const labels = [];
   const real = { ...k.ob.onboardingSource };
   Object.assign(k.ob.onboardingSource, { firstRead: async () => (await gate, first()), about: async () => about });
   const headingRef = k.React.createRef();
-  const m = await mount(k.React.createElement(k.FoundStep, { spaceId: 'sp1', phone: true, headingRef, tiles: TILES, setPrimaryLabel: (l) => labels.push(l), onSeeAll: () => {} }));
+  const m = await mount(k.React.createElement(k.FoundStep, { spaceId: 'sp1', phone: true, headingRef, tiles: TILES, setPrimaryLabel: (l) => labels.push(l), onSeeAll: () => {}, ...props }));
   return { m, labels, release, restore: () => Object.assign(k.ob.onboardingSource, real) };
 }
 
@@ -343,6 +343,17 @@ test('step 6 empty: "Nothing coming up yet", the try chips, no done ring', async
   assert.deepEqual(s.m.$$('[data-try]').map((b) => b.textContent), ['I fly to Lisbon May 3', 'Dentist Thursday 15:30']);
   assert.equal(s.m.$('.ring-done'), null);
   assert.ok(s.m.$('[data-know-empty]'), 'no "nothing yet" line for an empty About');
+  s.m.done();
+  s.restore();
+});
+
+test('step 6 empty without a text box on Today: nothing asks to be told', async () => {
+  need(k);
+  const s = await step6(() => ({ ...READ, state: 'empty', moments: [] }), [], {});
+  s.release();
+  await settle();
+  assert.equal(s.m.$('h1').textContent, 'Nothing coming up yet');
+  assert.equal(s.m.$$('[data-try]').length, 0);
   s.m.done();
   s.restore();
 });
