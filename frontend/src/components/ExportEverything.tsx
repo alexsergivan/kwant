@@ -68,8 +68,6 @@ const ExportEverythingDialog: React.FC<{ onClose: () => void; opener: () => HTML
   useEscapeLayer(root, true, onClose, {
     modal: true,
     unsaved: working,
-    // "Confirm it's you" opens over this from further up in the page, and Escape there is only for that one
-    covered: () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some((d) => d !== root.current && !d.hasAttribute('data-escape-layer')),
     fallback: opener,
   });
   // Leaving Settings another way stops it as well

@@ -80,6 +80,7 @@ const m = await loadBundled(`
   export { hostedStore } from './src/hosted';
   export { withSpace } from './src/spaces';
   export { SettingsModal } from './src/components/SettingsModal';
+  export { AuthGate } from './src/components/AuthGate';
 `);
 const h = m.React.createElement;
 const noop = () => {};
@@ -102,11 +103,11 @@ afterEach(async () => {
   await settle();
 });
 
-const openSettings = async (info = OWN) => {
+const openSettings = async (info = OWN, around = (settings) => settings) => {
   m.hostedStore.prime(info);
   const host = document.body.appendChild(document.createElement('div'));
   root = m.createRoot(host);
-  m.flushSync(() => root.render(h(m.SettingsModal, { embedded: true, isOpen: true, onClose: noop, page: 'general', onOpenApiKeys: noop, onOpenExport: noop })));
+  m.flushSync(() => root.render(around(h(m.SettingsModal, { embedded: true, isOpen: true, onClose: noop, page: 'general', onOpenApiKeys: noop, onOpenExport: noop }))));
   await settle();
   return host;
 };
@@ -376,6 +377,30 @@ test('not signed in: it goes on after "Confirm it’s you", and says so when tha
   g.window.dispatchEvent(new g.window.Event('kwnt:person-signed-in'));
   await settle();
   assert.equal(saved.length, 1);
+});
+
+test('"Confirm it’s you" takes the keyboard from the dialog under it, and Escape closes only the prompt', async () => {
+  const real = g.fetch;
+  g.fetch = g.window.fetch = (url, init) =>
+    String(url).includes('/api/auth/status') ? Promise.resolve(json({ auth_required: false, authenticated: true })) : real(url, init);
+  try {
+    await openSettings(OWN, (settings) => h(m.AuthGate, null, settings));
+    assert.ok(rowButton(), 'General has the Export everything row');
+    await press(rowButton());
+    await exportWith(GOOD);
+    g.window.dispatchEvent(new g.window.Event('kwnt:person-token'));
+    await settle();
+    const prompt = document.querySelector('[aria-labelledby="kwnt-person-token-title"]');
+    assert.ok(prompt.contains(document.activeElement), 'focus is in the prompt');
+    document.activeElement.dispatchEvent(new g.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    assert.equal(prompt.isConnected, false);
+    const under = document.querySelector('[data-export-everything]');
+    assert.ok(under, 'the export dialog is still there');
+    assert.ok(under.contains(document.activeElement), 'and has the keyboard again');
+  } finally {
+    g.fetch = g.window.fetch = real;
+  }
 });
 
 test('on kwant Cloud the row is not there; on your own kwant it is', async () => {

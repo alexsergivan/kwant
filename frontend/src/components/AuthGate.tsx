@@ -19,6 +19,7 @@ import {
 import { clearComposerDrafts } from '../composerDrafts';
 import { fillTimeZone } from '../continuity';
 import { copyText } from '../copyText';
+import { useEscapeLayer } from '../escape';
 import { AuthContext, useAuth } from '../authContext';
 
 export { useAuth };
@@ -184,20 +185,17 @@ export const PersonTokenDialog: React.FC<{
   deviceLogin?: boolean;
   signinHint?: string | null;
 }> = ({ onClose, onSignedIn, deviceLogin = false, signinHint = null }) => {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const root = useRef<HTMLDivElement>(null);
+  // It can open over another dialog, which would keep Tab for itself: the keyboard has to land in here
+  useEscapeLayer(root, true, onClose, { modal: true });
   return (
     <div className="kw-dialog kw-dialog-bottom fixed inset-0 z-[100] flex items-center justify-center bg-scrim p-4 font-sans" onClick={onClose}>
       <div
+        ref={root}
         role="dialog"
         aria-modal="true"
         aria-labelledby="kwnt-person-token-title"
-        className="kw-dialog-panel relative w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl text-zinc-100"
+        className="kw-dialog-panel relative w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl text-zinc-100 focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <button
