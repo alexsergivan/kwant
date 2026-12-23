@@ -17,10 +17,15 @@
 //!   source's picker, at most 50. The titles are only answered, never stored.
 //! - `POST /api/life/sources/:id/sync`: syncs now, `{status, signals, events, error}`.
 //! - `PUT /api/life/sources/:id/bots` `{on[, done]}`: "My bots may use it too" (onboarding spec
-//!   §7, [`crate::life::grant`]), on the bots' own Composio only. `{on, url, created_by_life,
-//!   message}`: `url` is the bots' sign-in link, confirmed with `{on: true, done: true}`. 409
-//!   `bots_need_composio` when the bots have no Composio of their own, 404 `not_offered` on kwant
-//!   Cloud, 502 when Composio can't be asked (the grant stays as it was).
+//!   §7, [`crate::life::grant`]), on the bots' own Composio only. 200 `{state, on, url,
+//!   created_by_life, message}`: `state` is `on` (confirmed and saved), `waiting` (the bots'
+//!   sign-in isn't finished: `url` is the link to open, or null when one is open already; ask
+//!   again with `{on: true, done: true}`) or `off`. `on` is true only for a saved grant. Failed:
+//!   `{state: "failed", on, code, error, message}`, where `code` is the reason, `error` and
+//!   `message` the sentence, and `on` what is saved now (null when kwant can't tell). 409
+//!   `bots_need_composio` when the bots have no Composio of their own, 409 `not_signed_in` for a
+//!   `done` with no link waiting, 404 `not_offered` on kwant Cloud, 502 `try_again` when Composio
+//!   can't be asked (the grant stays as it was).
 //! - `POST /api/life/tell` `{text}`: `{signals: [{signal_id, moment_id}]}`.
 //!
 //! `?space=` (or the body's `space_id`) picks the space; none is the default space. A locked
@@ -214,25 +219,39 @@ struct BotsBody {
     space_id: Option<String>,
 }
 
-fn grant_err(e: GrantError) -> Response {
+/// Why the grant failed: status, reason and sentence.
+fn grant_failure(e: &GrantError) -> (StatusCode, &'static str, String) {
     match e {
-        GrantError::NotOffered => err(StatusCode::NOT_FOUND, "not_offered", "Your bots use their own apps on kwant Cloud."),
-        GrantError::NotFound => source_err(SourceError::NotFound),
-        GrantError::NotComposio => err(StatusCode::BAD_REQUEST, "not_composio", "Only an app connected through Composio can be given to your bots."),
-        GrantError::BotsNeedComposio => err(StatusCode::CONFLICT, "bots_need_composio", grant::NEED_COMPOSIO),
-        GrantError::Clash(c) => err(StatusCode::UNPROCESSABLE_ENTITY, c.code(), c.message()),
-        GrantError::NoUser => err(
+        GrantError::NotOffered => (StatusCode::NOT_FOUND, "not_offered", "Your bots use their own apps on kwant Cloud.".into()),
+        GrantError::NotFound => (StatusCode::NOT_FOUND, SourceError::NotFound.code(), SourceError::NotFound.message()),
+        GrantError::NotComposio => {
+            (StatusCode::BAD_REQUEST, "not_composio", "Only an app connected through Composio can be given to your bots.".into())
+        }
+        GrantError::BotsNeedComposio => (StatusCode::CONFLICT, "bots_need_composio", grant::NEED_COMPOSIO.into()),
+        GrantError::Clash(c) => (StatusCode::UNPROCESSABLE_ENTITY, c.code(), c.message().into()),
+        GrantError::NoUser => (
             StatusCode::CONFLICT,
             "switch",
-            "Your bots' Composio setup doesn't say which Composio user its apps belong to. Switch to the one-key setup in Plugins & MCPs.",
+            "Your bots' Composio setup doesn't say which Composio user its apps belong to. Switch to the one-key setup in Plugins & MCPs.".into(),
         ),
-        GrantError::NotSignedIn => err(StatusCode::CONFLICT, "not_signed_in", "Finish signing in for your bots first, then try again."),
-        GrantError::Composio(c) => {
-            let status = if c.is_key() { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY };
-            err(status, c.action(), c.message())
-        }
-        GrantError::Db => err(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong on kwant's side. Try again."),
+        GrantError::NotSignedIn => (StatusCode::CONFLICT, "not_signed_in", "That sign-in link ran out. Turn it on again for a new one.".into()),
+        GrantError::Composio(c) => (if c.is_key() { StatusCode::CONFLICT } else { StatusCode::BAD_GATEWAY }, c.action(), c.message()),
+        GrantError::Db => (StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong on kwant's side. Try again.".into()),
     }
+}
+
+/// The failed answer: the reason as `code`, and what is saved now as `on`, so a failed turn-off
+/// still reads as on.
+async fn grant_failed(state: &AppState, space: &SpaceId, id: &str, e: GrantError) -> Response {
+    let on = match state.db.life_grant(space.as_str(), id).await {
+        Ok(g) => Some(g.is_some()),
+        Err(e) => {
+            tracing::warn!("life grant: {e}");
+            None
+        }
+    };
+    let (status, code, message) = grant_failure(&e);
+    (status, Json(json!({"state": "failed", "on": on, "code": code, "error": message, "message": message}))).into_response()
 }
 
 /// `PUT /api/life/sources/:id/bots`: see the module docs.
@@ -250,8 +269,8 @@ async fn bots(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(id): 
         grant::turn_off(&state, &space, &id).await
     };
     match turned {
-        Ok(t) => Json(json!({"on": t.on, "url": t.url, "created_by_life": t.created_by_life, "message": t.message})).into_response(),
-        Err(e) => grant_err(e),
+        Ok(t) => Json(json!({"state": t.state(), "on": t.on, "url": t.url, "created_by_life": t.created_by_life, "message": t.message})).into_response(),
+        Err(e) => grant_failed(&state, &space, &id, e).await,
     }
 }
 
