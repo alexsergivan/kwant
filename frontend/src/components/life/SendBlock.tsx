@@ -27,6 +27,8 @@ export interface SendBlockProps {
   /** The card has other steps too. */
   others?: boolean;
   notNow?: React.ReactNode;
+  /** The way out once the yes was given and undone, when Not now is no longer an answer. */
+  dontSend?: React.ReactNode;
   /** The Prep card's button row: the first one is the main one. */
   actions: (first: React.ReactNode, rest: React.ReactNode[], wide?: boolean) => React.ReactNode;
   /** Focus the card, only when focus would otherwise be lost. */
@@ -41,6 +43,10 @@ export interface SendBlockProps {
   onAnnounce?: (text: string) => void;
   /** A tap is being answered, a send is under way, or the card just said something the person should get to read. */
   onBusy?: (busy: boolean) => void;
+  /** Whether the message itself waits for the person: not while it is going out. Null while that isn't known here. */
+  onNeedsYou?: (needs: boolean | null) => void;
+  /** It went out while the person was here; `text` says to whom. */
+  onSent?: (text: string) => void;
   armMs?: number;
   pollMs?: number;
 }
@@ -49,10 +55,11 @@ export interface SendBlockProps {
 type Stop = { why: 'reconnect' | 'cap' | 'no_route' | 'expired' | 'gone'; id: string; day: string };
 const today = () => new Date().toDateString();
 
+// The label is in rem and may wrap: with large text the value moves under it instead of running into it.
 const Row: React.FC<{ name: string; children: React.ReactNode }> = ({ name, children }) => (
-  <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 border-b border-hairline py-2 text-ui">
-    <dt className="text-muted">{name}</dt>
-    <dd className="m-0 min-w-0 text-ink">{children}</dd>
+  <div className="flex flex-wrap gap-x-3 border-b border-hairline py-2 text-ui">
+    <dt className="w-16 shrink-0 text-muted">{name}</dt>
+    <dd className="m-0 min-w-0 flex-[1_1_10rem] text-ink">{children}</dd>
   </div>
 );
 
@@ -62,7 +69,7 @@ const Addresses: React.FC<{ view: SendView; list: string[] }> = ({ view, list })
       <li key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1" data-send-address>
         <bdi className="min-w-0 [overflow-wrap:anywhere]">{a}</bdi>
         {isNew(view, a) && (
-          <span className="kw-chip kw-chip-warn shrink-0">
+          <span className="kw-chip kw-chip-warn max-w-full">
             <UserPlus size={12} aria-hidden="true" />
             New to you
           </span>
@@ -157,7 +164,7 @@ const noRepeat = (e: React.KeyboardEvent) => {
   if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
 };
 
-export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines, alsoYes, others = false, notNow, actions, keepFocus, onCard, onEdit, onReconnect, onAnnounce, onBusy, armMs = ARM_MS, pollMs = 1000 }) => {
+export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines, alsoYes, others = false, notNow, dontSend, actions, keepFocus, onCard, onEdit, onReconnect, onAnnounce, onBusy, onNeedsYou, onSent, armMs = ARM_MS, pollMs = 1000 }) => {
   const [id, setId] = useState(sendId);
   const [view, setView] = useState<SendView | null>(null);
   const [load, setLoad] = useState<'loading' | 'ok' | 'failed'>('loading');
@@ -316,7 +323,10 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
     if (phase === 'held') setLive(`${sendingText(view)}. ${secs} seconds to undo.`);
     else if (phase === 'five') setLive(before === `${view.id}:held` ? '5 seconds left to undo.' : `${sendingText(view)}. ${secs} seconds to undo.`);
     else if (phase === 'going') setLive('Going out now.');
-    else if (phase === 'sent' && before) setLive(sentText(view));
+    else if (phase === 'sent' && before) {
+      setLive(sentText(view));
+      onSent?.(sentText(view));
+    }
     // An Undo that worked but whose answer was lost is only seen here.
     else if (phase === 'cancelled' && before) setLive(SAY.undoneOnly);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -354,6 +364,13 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
     onBusy?.(underWay);
     return () => onBusy?.(false);
   }, [underWay, onBusy]);
+
+  // A cancelled draft is replaced by another one: until that is on screen, the card's own state counts.
+  const needsYou = !state || state === 'cancelled' ? null : !(waiting || state === 'sent');
+  useEffect(() => {
+    onNeedsYou?.(needsYou);
+    return () => onNeedsYou?.(null);
+  }, [needsYou, onNeedsYou]);
 
   // The tap was taken, even when its answer got lost: from here on the card's yes is given.
   useEffect(() => {
@@ -713,6 +730,7 @@ export const SendBlock: React.FC<SendBlockProps> = ({ card, sendId, head, lines,
       </button>
     ) : null,
     notNow && !yesGiven ? <React.Fragment key="n">{notNow}</React.Fragment> : null,
+    dontSend && (yesGiven || card.state !== 'ready') ? <React.Fragment key="d">{dontSend}</React.Fragment> : null,
   ].filter(Boolean) as React.ReactNode[];
 
   return wrap(

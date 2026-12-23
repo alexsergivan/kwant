@@ -18,13 +18,18 @@ export interface PrepCardSlotProps {
   /** Goes to Today's one status line. */
   onAnnounce: (text: string) => void;
   onBusy: (id: string, busy: boolean) => void;
+  /** Whether the card's message waits for the person, or null when the card's own state says so. */
+  onNeedsYou: (id: string, needs: boolean | null) => void;
+  /** The card's message went out while the person was here. */
+  onSent: (card: Card, text: string) => void;
   /** Opens Your apps; `id` is the card to come back to. Left out while there is nowhere to go. */
   onReconnect?: (id: string) => void;
 }
 
-export function PrepCardSlot({ card, onChange, onGone, onStale, onAnnounce, onBusy, onReconnect }: PrepCardSlotProps) {
+export function PrepCardSlot({ card, onChange, onGone, onStale, onAnnounce, onBusy, onNeedsYou, onSent, onReconnect }: PrepCardSlotProps) {
   const id = card.moment_id;
   const busy = useCallback((b: boolean) => onBusy(id, b), [id, onBusy]);
+  const needsYou = useCallback((n: boolean | null) => onNeedsYou(id, n), [id, onNeedsYou]);
   return (
     <div data-prep-card={id}>
       <PrepCard
@@ -34,6 +39,8 @@ export function PrepCardSlot({ card, onChange, onGone, onStale, onAnnounce, onBu
         onStale={onStale}
         onAnnounce={onAnnounce}
         onBusy={busy}
+        onNeedsYou={needsYou}
+        onSent={(text) => onSent(card, text)}
         onReconnect={onReconnect ? () => onReconnect(id) : undefined}
       />
     </div>

@@ -3,7 +3,7 @@
 // and nothing says Life sends, pays or books by itself.
 
 import { cardFrom } from './prepCard';
-import { showsSend } from './sendCard';
+import { sendIdOf, showsSend } from './sendCard';
 import type { ComingItem, LifeToday, LifeTodayResponse, LiveItem, LiveParking, PrepCard } from './types';
 
 /** The parts of a moment in the person's zone. Falls back to the device zone when `tz` isn't a real zone. */
@@ -61,8 +61,15 @@ export function todayMode(t: LifeToday): 'empty' | 'caught_up' | 'full' {
   return 'full';
 }
 
+/** The yes was given, but the message is back with the person: its Send was undone, or it didn't go through. */
+const back = (c: PrepCard): boolean => {
+  if ((c.state !== 'accepted' && c.state !== 'doing') || !showsSend(c)) return false;
+  const id = sendIdOf(c);
+  return c.lines.some((l) => l.send_id === id && (l.state === 'ready' || l.state === 'failed'));
+};
+
 /** The card waits for the person: this is what "3 things are ready" counts. */
-export const waits = (c: PrepCard): boolean => c.state === 'ready' || c.state === 'preparing' || c.state === 'noticed';
+export const waits = (c: PrepCard): boolean => c.state === 'ready' || c.state === 'preparing' || c.state === 'noticed' || back(c);
 
 /** The card has a place on Today: it waits, or its email or invite hasn't gone out yet. */
 export const onToday = (c: PrepCard): boolean => waits(c) || ((c.state === 'accepted' || c.state === 'doing') && showsSend(c));
@@ -89,6 +96,29 @@ export function mergeCards(before: PrepCard[], fresh: PrepCard[], busy: Readonly
   });
   const had = new Set(kept.map((c) => c.moment_id));
   return [...kept, ...fresh.filter((c) => !had.has(c.moment_id))];
+}
+
+/** A message that went out while Today was open, and what stood around its card then: before it, and after it. */
+export interface SentRow {
+  card: PrepCard;
+  text: string;
+  above: string[];
+  below: string[];
+}
+export type TodayItem = { id: string; card: PrepCard; sent?: string };
+
+/** The cards, with a "Sent to" row where each sent card was. A row waits until its card is off the list. */
+export function withSent(cards: PrepCard[], rows: SentRow[]): TodayItem[] {
+  const items: TodayItem[] = cards.map((card) => ({ id: card.moment_id, card }));
+  // The last one first: an earlier row may have stood next to it.
+  for (const r of [...rows].reverse()) {
+    const id = r.card.moment_id;
+    if (items.some((x) => x.id === id)) continue;
+    const next = items.findIndex((x) => r.below.includes(x.id));
+    const last = items.map((x) => r.above.includes(x.id)).lastIndexOf(true);
+    items.splice(next >= 0 ? next : last + 1, 0, { id, card: r.card, sent: r.text });
+  }
+  return items;
 }
 
 /** Minutes from now to the "HH:MM" leave-by in the person's zone; 0 once it has passed. */

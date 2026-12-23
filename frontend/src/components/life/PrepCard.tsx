@@ -138,6 +138,10 @@ export interface PrepCardProps {
   onStale?: (card: Card, currentVersion: number | null) => void;
   /** The person is in the middle of this card (typing, choosing, Undo still running, a send under way), or no longer. */
   onBusy?: (busy: boolean) => void;
+  /** With a draft on the card: whether it waits for the person, or null when only the card's own state says so. */
+  onNeedsYou?: (needs: boolean | null) => void;
+  /** The draft went out while the person was here; `text` says to whom. */
+  onSent?: (text: string) => void;
   /** Undo window, ms (tests shorten it). */
   undoMs?: number;
   /** G1o part 2: opens the edit form on the draft to send. No Edit button without it. */
@@ -149,6 +153,8 @@ export interface PrepCardProps {
   sendPollMs?: number;
 }
 
+const shortTitle = (card: Card): string => card.title.replace(/ is ready$/, '');
+
 const Tile: React.FC<{ card: Card; icon?: Icon; tone?: string }> = ({ card, icon, tone }) => {
   const I = icon ?? KIND_ICON[card.kind] ?? Sparkles;
   return (
@@ -157,6 +163,23 @@ const Tile: React.FC<{ card: Card; icon?: Icon; tone?: string }> = ({ card, icon
     </span>
   );
 };
+
+/** Where a card was whose message went out: what it was, and who got it. Nothing to tap, and it isn't counted. */
+export const SentCard: React.FC<{ card: Card; text: string }> = ({ card, text }) => (
+  <article
+    className="kw-life-card flex flex-wrap items-center gap-3 rounded-[var(--kw-r-lg)] bg-raised px-4 py-3 text-ink shadow-card ring-1 ring-hairline-strong"
+    aria-labelledby={`sent-${card.moment_id}`}
+    data-sent-card={card.moment_id}
+  >
+    <Tile card={card} icon={Check} tone="ok" />
+    <div className="min-w-0 flex-1 basis-[4.5rem]">
+      <h3 id={`sent-${card.moment_id}`} className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
+        {shortTitle(card)}
+      </h3>
+      <p className="text-meta text-muted [overflow-wrap:anywhere]">{text}</p>
+    </div>
+  </article>
+);
 
 /** "…10 December. Why am I seeing this?", with one full stop even when the quote already ends in one. */
 export const whyAria = (lead: string): string => `${String(lead ?? '').trim().replace(/[.\u3002]+$/, '')}. Why am I seeing this?`;
@@ -385,7 +408,7 @@ const askOf = (card: Card): string => openQuestions(card)[0]?.key ?? (card.needs
 /** Looks good and Not now are held for the Undo time, folded, before anything is sent (there is no un-accept or un-snooze route). */
 type Hold = { kind: 'accept'; out: string[]; at: number } | { kind: 'not_now'; until: NotNowUntil; at: number };
 
-export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, onBusy, undoMs = UNDO_MS, onEdit, onReconnect, sendArmMs, sendPollMs }) => {
+export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, onBusy, onNeedsYou, onSent, undoMs = UNDO_MS, onEdit, onReconnect, sendArmMs, sendPollMs }) => {
   const phone = usePhoneLayout();
   const [card, setCard] = useState<Card>(given);
   const [busy, setBusy] = useState(false);
@@ -564,7 +587,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   }, []);
 
   // F5: Done posts /done once (no body). It has no undo route, so it is sent at once, never twice.
-  const doneNow = () => {
+  const doneNow = (say = `${KIND_DONE[card.kind] ?? 'Done'}. It’s off your list.`) => {
     if (doneSent.current) return;
     doneSent.current = true;
     setBusy(true);
@@ -574,7 +597,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
       .then((next) => {
         setBusy(false);
         setFinished(true);
-        announce(`${KIND_DONE[card.kind] ?? 'Done'}. It’s off your list.`);
+        announce(say);
         onGone?.(next ?? { ...card, state: 'done' });
         keepFocus();
       })
@@ -585,7 +608,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
       });
   };
   const doneButton = (cls = '') => (
-    <button type="button" className={`kw-button kw-button-quiet kw-button-edge ${cls}`} disabled={busy} onClick={doneNow}>
+    <button type="button" className={`kw-button kw-button-quiet kw-button-edge ${cls}`} disabled={busy} onClick={() => doneNow()}>
       {KIND_DONE[card.kind] ?? 'Done'}
     </button>
   );
@@ -639,7 +662,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     </article>
   );
 
-  const short = card.title.replace(/ is ready$/, '');
+  const short = shortTitle(card);
   if (hold) {
     const undo = <UndoButton btnRef={undoRef} until={hold.at} total={undoMs} sending={sending} onUndo={undoHold} />;
     if (hold.kind === 'accept') return folded(Check, 'ok', `On it. ${short}`, acceptedCounts(card.after_yes), undo, 'accepted');
@@ -692,10 +715,10 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     </article>
   );
 
-  // Buttons: phone 2 columns, the first spanning both; desktop one row. `wide`: a long first button gets its own row.
+  // Buttons: phone 2 columns, the first spanning both, and one below the other with large text; desktop one row. `wide`: a long first button gets its own row.
   const actions = (first: React.ReactNode, rest: React.ReactNode[], wide = false) => (
-    <div className={phone ? `mt-4 grid gap-2 ${rest.length && !(wide && rest.length === 1) ? 'grid-cols-2' : ''}` : 'mt-4 flex flex-wrap items-center gap-2'}>
-      <div className={phone && rest.length > 1 ? 'col-span-2' : phone && rest.length === 1 ? '' : ''}>{first}</div>
+    <div className={phone ? `mt-4 grid gap-2 ${rest.length && !(wide && rest.length === 1) ? 'grid-cols-[repeat(auto-fit,minmax(min(100%,max(7rem,40%)),1fr))]' : ''}` : 'mt-4 flex flex-wrap items-center gap-2'}>
+      <div className={phone && rest.length > 1 ? 'col-span-full' : phone && rest.length === 1 ? '' : ''}>{first}</div>
       {rest.map((r, i) => (
         <div key={i}>{r}</div>
       ))}
@@ -755,6 +778,14 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
         }
         others={!!also}
         notNow={card.state === 'ready' ? <NotNowMenu card={card} disabled={busy} onPick={notNow} /> : null}
+        // Only when the message is all there is: Done also takes back a card's reminders, and those were promised.
+        dontSend={
+          others.length || also ? null : (
+            <button type="button" className="kw-button kw-button-quiet w-full sm:w-auto" disabled={busy} onClick={() => doneNow('OK, I won’t send it.')}>
+              Don’t send it
+            </button>
+          )
+        }
         actions={actions}
         keepFocus={keepFocus}
         onCard={(next) => {
@@ -763,6 +794,8 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
         }}
         onAnnounce={onAnnounce}
         onBusy={setSendBusy}
+        onNeedsYou={onNeedsYou}
+        onSent={onSent}
         onEdit={onEdit}
         onReconnect={onReconnect}
         armMs={sendArmMs}
@@ -1084,7 +1117,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
                 afterRender(() => wordsRef.current?.focus());
               }}
             >
-              {one ? 'No' : 'Neither'}
+              {one ? 'No' : unsure.options.length > 2 ? 'None of these' : 'Neither'}
             </button>
           </div>
         )}
@@ -1131,7 +1164,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
           </button>
         </form>
         {ask ? (
-          <button type="button" className="kw-button kw-button-quiet mt-2" disabled={busy} onClick={ask.onCancel}>
+          <button type="button" className="kw-button kw-button-quiet -ml-[15px] mt-2" disabled={busy} onClick={ask.onCancel}>
             Cancel
           </button>
         ) : (

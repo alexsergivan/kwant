@@ -1,9 +1,10 @@
 // kwant Life, life-prep-card-on-today, in a real Chromium on fixtures: the real Prep card on Today. Send and Undo, Looks
 // good, Not now, "Not sure" with one, two and four questions, Reconnect to Your apps and back, new data while one card
-// counts down and another holds typed words, and the whole way by keyboard. Phone 390x844 and desktop 1280x800, dark and
-// light, then 320 px and 200% text. Every /api call is answered here like the Life routes answer: no server, no Rust.
+// counts down and another holds typed words, "Don’t send it" after Undo, the "Sent to" row, and the whole way by keyboard.
+// Phone 390x844 and desktop 1280x800, dark and light, then 320 px, and 200% text on both phone widths (at 320 px for the
+// labels only). Every /api call is answered here like the Life routes answer: no server, no Rust.
 // Fails on: a page error, sideways scrolling, cut text on a card, a tap target under 44 px on the phone, a button with no
-// name, more than one status line, a hex in a style, an approve without a tap on Send, or any expectation below.
+// name, a label that runs into its value, a button too small for its words, more than one status line, a hex in a style, an approve without a tap on Send, or any expectation below.
 // Usage (from frontend/): PW_CORE=<playwright-core/index.mjs> CHROMIUM=<chrome> node e2e/life-today-card.mjs <out dir>
 import fs from 'node:fs';
 import http from 'node:http';
@@ -69,6 +70,10 @@ const META_SENDS = 'Reads to learn · sends only when you tap Send · sign-in ke
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const trip = (over = {}) => ({ ...clone(fx.PREP_READY_TRIP), moment_id: 'lmom_trip', version: 2, state: 'ready', uncertain: [], needs: null, changed: null, act_by: '2027-01-05', ...over });
 const mum = (over = {}) => ({ ...clone(fx.sendCard()), ...over });
+/** A card with nothing but its message, so Undo leaves nothing else going ahead. */
+const note = (over = {}) => mum({ lines: mum().lines.filter((l) => l.send_id), after_yes: { calendar: 0, reminders: 0, pockets: 0, sends: 1, spends: 0 }, ...over });
+/** The send step as life_steps has it: `doing` while it goes out, `ready` after Undo. */
+const step = (c, state) => ({ ...c, lines: c.lines.map((l) => (l.send_id ? { ...l, state } : l)) });
 const ask = (key, options) => ({
   key,
   options,
@@ -129,6 +134,7 @@ async function serve(page, m) {
       if (verb === 'accept') finish(c, c.title);
       else if (verb === 'not-now') Object.assign(c, { state: 'snoozed', version: c.version + 1 });
       else if (verb === 'facts') Object.assign(c, { uncertain: c.uncertain.filter((x) => x.key !== body.key), version: c.version + 1 });
+      else if (verb === 'done') Object.assign(c, { state: 'done', version: c.version + 1 });
       else return no(404, 'not_found');
       return json(200, c);
     }
@@ -142,7 +148,7 @@ async function serve(page, m) {
       if (row.state !== 'draft') return no(409, 'already');
       if (body.hash !== row.hash) return no(409, 'changed');
       Object.assign(row, { state: 'held', send_at: new Date(Date.now() + 10_000).toISOString() });
-      Object.assign(card, { state: 'accepted', version: card.version + 1 });
+      Object.assign(card, { ...step(card, 'doing'), state: 'accepted', version: card.version + 1 });
       return json(200, { state: 'held', send_at: row.send_at });
     }
     if (sverb === 'undo') {
@@ -150,7 +156,7 @@ async function serve(page, m) {
       const next = { ...clone(row), id: `${row.id}_r${++n}`, state: 'draft', send_at: null };
       row.state = 'cancelled';
       m.sends.set(next.id, next);
-      card.lines.find((l) => l.send_id).send_id = next.id;
+      Object.assign(card.lines.find((l) => l.send_id), { send_id: next.id, state: 'ready' });
       return json(200, { state: 'cancelled', draft_id: next.id });
     }
     return no(404, 'not_found');
@@ -202,7 +208,7 @@ async function look(cfg, page, name, { tall = true } = {}) {
     };
     const label = (e) => (e.getAttribute('aria-label') || e.textContent || '').trim();
     const high = (e) => Math.max(e.getBoundingClientRect().height, parseFloat(getComputedStyle(e, '::before').height) || 0, parseFloat(getComputedStyle(e, '::after').height) || 0);
-    const cards = [...document.querySelectorAll('[data-prep-card]')].filter(vis);
+    const cards = [...document.querySelectorAll('[data-prep-card], [data-sent-card]')].filter(vis);
     const controls = cards.flatMap((c) => [...c.querySelectorAll('button, input, a')]).filter(vis);
     // Text the person can't read: past the screen's edge, or wider or taller than a box that hides the rest.
     const cut = cards.flatMap((c) => [...c.querySelectorAll('h3, p, dt, dd, bdi, li, button, span')]).filter(vis).filter((e) => {
@@ -211,7 +217,7 @@ async function look(cfg, page, name, { tall = true } = {}) {
       range.selectNodeContents(e);
       const r = range.getBoundingClientRect();
       if (r.right > innerWidth + 0.5 || r.left < -0.5) return true;
-      for (let p = e; p && !p.hasAttribute('data-prep-card'); p = p.parentElement) {
+      for (let p = e; p && !p.matches('[data-prep-card], [data-sent-card]'); p = p.parentElement) {
         const s = getComputedStyle(p);
         if (s.overflow === 'visible' && s.textOverflow !== 'ellipsis') continue;
         const b = p.getBoundingClientRect();
@@ -219,8 +225,22 @@ async function look(cfg, page, name, { tall = true } = {}) {
       }
       return false;
     });
+    // A label whose words run into its value.
+    const words = (e) => {
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      return [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+    };
+    const over = cards.flatMap((c) => [...c.querySelectorAll('dt')]).filter(vis).filter((dt) => {
+      const dd = words(dt.nextElementSibling);
+      return words(dt).some((a) => dd.some((b) => a.right > b.left + 0.5 && b.right > a.left + 0.5 && a.bottom > b.top + 0.5 && b.bottom > a.top + 0.5));
+    });
+    // A button's words that run out of the button.
+    const burst = controls.filter((e) => e.tagName === 'BUTTON' && words(e).some((r) => r.right > e.getBoundingClientRect().right + 1 || r.left < e.getBoundingClientRect().left - 1));
     const main = document.querySelector('[data-life-today] .overflow-y-auto');
     return {
+      burst: burst.map(label),
+      over: over.map((e) => e.textContent.trim()),
       sideways: document.documentElement.scrollWidth > innerWidth + 1 || (main && main.clientWidth > 0 && main.scrollWidth > main.clientWidth + 1),
       small: phone ? controls.map((e) => [label(e).slice(0, 30), Math.round(high(e))]).filter(([, h]) => h < 44) : [],
       unnamed: controls.filter((e) => !label(e)).map((e) => e.outerHTML.slice(0, 80)),
@@ -235,10 +255,14 @@ async function look(cfg, page, name, { tall = true } = {}) {
       height: main && main.clientHeight ? innerHeight + main.scrollHeight - main.clientHeight : innerHeight,
     };
   }, cfg.width < 800);
+  if (f.over.length) fail(cfg, `${name}: labels over their values ${JSON.stringify(f.over)}`);
+  // 320 px at 200% is there for the labels alone: the page's own headers don't fit at that size yet.
+  if (cfg.labels) Object.assign(f, { sideways: false, small: [], cut: [], squeezed: [], burst: [] });
   if (f.sideways) fail(cfg, `${name}: scrolls sideways`);
   if (f.small.length) fail(cfg, `${name}: small targets ${JSON.stringify(f.small)}`);
   if (f.unnamed.length) fail(cfg, `${name}: buttons with no name ${JSON.stringify(f.unnamed)}`);
   if (f.cut.length) fail(cfg, `${name}: cut text ${JSON.stringify(f.cut)}`);
+  if (f.burst.length) fail(cfg, `${name}: words out of their button ${JSON.stringify(f.burst)}`);
   if (f.squeezed.length) fail(cfg, `${name}: squeezed text ${JSON.stringify(f.squeezed)}`);
   if (f.lines !== 1) fail(cfg, `${name}: ${f.lines} status lines on Today`);
   if (f.hex.length) fail(cfg, `${name}: hard-coded hex ${JSON.stringify(f.hex)}`);
@@ -252,6 +276,7 @@ async function look(cfg, page, name, { tall = true } = {}) {
   if (tall) await grow('');
 }
 
+const sentRow = (page) => page.locator('[data-sent-card]');
 const card = (page, id) => page.locator(`[data-prep-card="${id}"]`);
 const at = (page, state) => page.locator(`[data-send-state="${state}"]`);
 const awake = (page) => page.locator('[data-send-now]:not([aria-disabled="true"])');
@@ -292,6 +317,8 @@ const sendUndo = scene('send', [mum(), trip()], {}, async (cfg, page, m) => {
   expect(cfg, await seen(awake(page)), 'send: no draft after Undo');
   expect(cfg, of(m, /approve$/) === 1, `send: ${of(m, /approve$/)} approves for one tap`);
   expect(cfg, ![...m.sends.values()].some((r) => r.state === 'held' || r.state === 'sent'), 'send: something still goes out');
+  expect(cfg, await seen(page.getByText('2 things are ready')), 'send: the undone draft isn’t counted');
+  expect(cfg, (await page.getByRole('button', { name: 'Don’t send it' }).count()) === 0, 'send: Don’t send it on a card whose reminders go ahead');
   await look(cfg, page, '3-undone');
 });
 
@@ -313,9 +340,41 @@ const goes = scene('goes', [mum(), trip(), notSure(ask('back', ['14:05', '14:55'
   expect(cfg, (await field.inputValue()) === 'It is 15:10', 'goes: the typed text is lost');
   expect(cfg, await field.evaluate((e) => e === document.activeElement), 'goes: focus left the field');
   expect(cfg, await seen(page.getByText('2 things are ready')), 'goes: the greeting doesn’t follow');
+  expect(cfg, (await sentRow(page).textContent()) === 'Mum’s birthdaySent to mum@example.com and 2 more.', `goes: the row says "${await sentRow(page).textContent()}"`);
   expect(cfg, (await page.locator('[data-done-quietly] li').count()) === 2, 'goes: Done quietly doesn’t follow');
   expect(cfg, of(m, /approve$/) === 1 && of(m, /accept$/) === 1, 'goes: not one approve and one accept');
   await look(cfg, page, '5-after');
+});
+
+/** A card with only a message: sent, undone, sent again, and then the row that says so. */
+const alone = scene('alone', [note()], {}, async (cfg, page, m) => {
+  await awake(page).click();
+  expect(cfg, await seen(at(page, 'held')), 'alone: no countdown');
+  expect(cfg, await seen(page.getByText('Nothing needs you')), 'alone: a message on its way is counted');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  expect(cfg, await seen(page.getByRole('button', { name: 'Don’t send it' })), 'alone: no Don’t send it after Undo');
+  expect(cfg, await seen(page.getByText('1 thing is ready')), 'alone: the undone draft isn’t counted');
+  await look(cfg, page, '10-message-only-undone');
+  await awake(page).click();
+  expect(cfg, await gone(card(page, 'lmom_mum'), 16_000), 'alone: the sent card stays');
+  expect(cfg, await seen(sentRow(page)), 'alone: nothing on screen says it went out');
+  expect(cfg, await page.locator('[data-caught-up]').isVisible(), 'alone: no All caught up under the row');
+  await page.evaluate(() => window.news());
+  await page.waitForTimeout(300);
+  expect(cfg, (await sentRow(page).count()) === 1, 'alone: new data took the row away');
+  expect(cfg, of(m, /approve$/) === 2 && of(m, /done$/) === 0, 'alone: not two approves and no done');
+  await look(cfg, page, '11-sent');
+  await page.reload();
+  expect(cfg, await seen(page.locator('[data-caught-up]')), 'alone: Today doesn’t open again');
+  expect(cfg, (await sentRow(page).count()) === 0, 'alone: the row is still there when Today is opened again');
+});
+
+const letGo = scene('letgo', [step(note({ state: 'accepted', version: 5 }), 'ready')], {}, async (cfg, page, m) => {
+  await page.getByRole('button', { name: 'Don’t send it' }).click();
+  expect(cfg, await gone(card(page, 'lmom_mum')), 'letgo: the card stays');
+  expect(cfg, (await said(page)) === 'OK, I won’t send it.', `letgo: the status line says "${await said(page)}"`);
+  expect(cfg, of(m, /done$/) === 1 && of(m, /approve$/) === 0, 'letgo: not one done');
+  expect(cfg, (await sentRow(page).count()) === 0, 'letgo: a row says it was sent');
 });
 
 const unsure = (name, asks, says, answers, count) =>
@@ -349,7 +408,8 @@ const reconnect = scene('reconnect', [mum()], { refuse: { status: 409, code: 're
 const one = unsure('6-not-sure-one', [ask('back', ['14:05'])], 'Is 14:05 right?', ['Yes, 14:05', 'No']);
 const two = unsure('7-not-sure-two', [ask('back', ['14:05', '14:55'])], 'Which one is right: 14:05 or 14:55?', ['14:05', '14:55', 'Neither']);
 const four = unsure('8-not-sure-four', [ask('back', ['14:05', '14:55']), ask('gate', ['Gate 4']), ask('day', ['May 7', 'May 8']), ask('from', ['LIS', 'OPO'])], 'Which one is right: 14:05 or 14:55?', ['14:05', '14:55', 'Neither'], '1 of 4');
-const scenes = [[goes], [sendUndo], [one, two, four, reconnect]];
+const three = unsure('12-not-sure-three', [ask('back', ['14:05', '14:55', '15:20'])], 'Which one is right: 14:05 or 14:55 or 15:20?', ['14:05', '14:55', '15:20', 'None of these']);
+const scenes = [[goes], [alone], [sendUndo, letGo], [one, two, three, four, reconnect]];
 
 const configs = [
   { name: 'phone-dark', width: 390, theme: 'dark' },
@@ -358,11 +418,12 @@ const configs = [
   { name: 'desktop-light', width: 1280, theme: 'light' },
   { name: 'narrow-320', width: 320, theme: 'light' },
   { name: 'phone-text-200', width: 390, theme: 'dark', text: '200%' },
+  { name: 'narrow-320-text-200', width: 320, theme: 'light', text: '200%', labels: true },
 ].filter((c) => !process.env.ONLY || c.name.includes(process.env.ONLY));
-// Three rows at a time: each has its own page and its own routes, so they can't touch each other.
-const rows = scenes.flatMap((row) => configs.map((cfg) => [cfg, row]));
+// Six rows at a time: each has its own page and its own routes, so they can't touch each other.
+const rows = scenes.flatMap((row) => configs.filter((cfg) => !cfg.labels || row.includes(sendUndo)).map((cfg) => [cfg, row]));
 await Promise.all(
-  [0, 1, 2].map(async () => {
+  [0, 1, 2, 3, 4, 5].map(async () => {
     for (let next = rows.shift(); next; next = rows.shift()) for (const run of next[1]) await run(next[0]);
   }),
 );

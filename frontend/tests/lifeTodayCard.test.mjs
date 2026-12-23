@@ -43,6 +43,10 @@ const text = (e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
 const trip = (over = {}) => ({ ...clone(m.prep.PREP_READY_TRIP), moment_id: 'lmom_trip', version: 2, state: 'ready', title: 'Your Lisbon trip is ready', uncertain: [], needs: null, changed: null, act_by: '2027-01-05', ...over });
 const mum = (over = {}) => ({ ...clone(m.fx.sendCard()), ...over });
+/** A card with nothing but its message: no gift line, no calendar item, no reminders. */
+const note = (over = {}) => mum({ lines: mum().lines.filter((l) => l.send_id), after_yes: { calendar: 0, reminders: 0, pockets: 0, sends: 1, spends: 0 }, ...over });
+/** The same card with its send step in this state, as life_steps has it: `doing` while it goes out, `ready` after Undo. */
+const step = (c, state) => ({ ...c, lines: c.lines.map((l) => (l.send_id ? { ...l, state } : l)) });
 const ask = (key, options, question) => ({ key, question: question ?? (options.length > 1 ? `Which one is right: ${options.join(' or ')}?` : `Is ${options[0]} right?`), options, quotes: [], held: '' });
 const unsure = (uncertain) => trip({ moment_id: 'lmom_unsure', title: 'Your flight home', uncertain });
 const NO_APPS = { step: 'done', skipped: [], done_at: '2026-12-20T09:00:00Z', life_on: true, can_quick_connect: { mode: 'none', reason: null }, tiles: [] };
@@ -102,6 +106,11 @@ function server(cards, { holdMs = 60_000, sends = [clone(m.fx.EMAIL_DRAFT)], onb
         c.version += 1;
         return say(200, c);
       }
+      if (verb === 'done') {
+        for (const l of c.lines) if (s.sends.get(l.send_id)?.state === 'draft') s.sends.get(l.send_id).state = 'cancelled';
+        Object.assign(c, { state: 'done', version: c.version + 1 });
+        return say(200, c);
+      }
       return no(404, 'not_found');
     }
     const [, sid, sverb = ''] = u.pathname.match(/^\/api\/life\/sends\/([^/]+)(?:\/(.+))?$/) ?? [];
@@ -114,7 +123,7 @@ function server(cards, { holdMs = 60_000, sends = [clone(m.fx.EMAIL_DRAFT)], onb
       if (row.state !== 'draft') return no(409, 'already');
       if (body.hash !== row.hash) return no(409, 'changed');
       Object.assign(row, { state: 'held', send_at: new Date(Date.now() + holdMs).toISOString() });
-      Object.assign(card, { state: 'accepted', version: card.version + 1 });
+      Object.assign(card, { ...step(card, 'doing'), state: 'accepted', version: card.version + 1 });
       return say(200, { state: 'held', send_at: row.send_at });
     }
     if (sverb === 'undo') {
@@ -122,7 +131,7 @@ function server(cards, { holdMs = 60_000, sends = [clone(m.fx.EMAIL_DRAFT)], onb
       const next = { ...clone(row), id: `${row.id}_r${++n}`, state: 'draft', send_at: null };
       row.state = 'cancelled';
       s.sends.set(next.id, next);
-      card.lines.find((l) => l.send_id).send_id = next.id;
+      Object.assign(card.lines.find((l) => l.send_id), { send_id: next.id, state: 'ready' });
       return say(200, { state: 'cancelled', draft_id: next.id });
     }
     return no(404, 'not_found');
@@ -156,6 +165,9 @@ async function mount(props = {}) {
     ids: () => [...el.querySelectorAll('[data-prep-card]')].map((c) => c.dataset.prepCard),
     line: () => text(el.querySelector('[data-date-line]')),
     status: () => text(el.querySelector('[data-life-today] > [role="status"]')),
+    sent: () => [...el.querySelectorAll('[data-sent-card]')].map((c) => [text(c.querySelector('h3')), text(c.querySelector('p'))]),
+    /** Cards and "Sent to" rows, as they stand from top to bottom. */
+    order: () => [...el.querySelectorAll('[data-prep-card], [data-sent-card]')].map((c) => c.dataset.prepCard ?? `sent ${c.dataset.sentCard}`),
     send: (id) => card(id)?.querySelector('[data-send-state]')?.dataset.sendState,
   };
 }
@@ -213,23 +225,128 @@ test('Send from Today is one approve with the hash on screen, and Undo brings th
   assert.deepEqual(t.ids(), ['lmom_mum'], 'the draft stays on Today');
 });
 
-test('a sent card leaves the list, and the number and Done quietly follow', async () => {
+test('a sent card leaves the list, one row says who got it, and the number and Done quietly follow', async () => {
   server([mum(), trip()], { holdMs: 250 });
   const t = await mount({ phone: false });
   await sendNow(t);
   assert.ok(await until(() => t.ids().join() === 'lmom_trip', 5000), 'the sent card is off the list');
   assert.match(t.status(), /^Sent to /, 'and it was said');
-  assert.match(t.line(), /1 thing is ready/);
+  assert.deepEqual(t.sent().map((r) => r[0]), ['Mum’s birthday'], 'the row names the card, and no longer says it is ready');
+  assert.equal(t.sent()[0][1], t.status(), 'with the words the status line said');
+  assert.equal(t.el.querySelectorAll('[data-sent-card] button').length, 0, 'nothing to tap on it');
+  assert.match(t.line(), /1 thing is ready/, 'and it isn’t counted');
   assert.ok(await until(() => text(t.el.querySelector('[data-done-quietly] li')) === 'Sent to mum@example.com'), 'Done quietly has it');
 });
 
 test('opening Today inside the 10 seconds shows the countdown with Undo again, and approves nothing', async () => {
-  const s = server([mum({ state: 'accepted', version: 5 })], { sends: [{ ...clone(m.fx.EMAIL_DRAFT), state: 'held', send_at: new Date(Date.now() + 8000).toISOString() }] });
+  const s = server([step(mum({ state: 'accepted', version: 5 }), 'doing')], { sends: [{ ...clone(m.fx.EMAIL_DRAFT), state: 'held', send_at: new Date(Date.now() + 8000).toISOString() }] });
   const t = await mount();
   assert.equal(t.send('lmom_mum'), 'held');
   assert.ok(button(t.card('lmom_mum'), 'Undo'));
   assert.equal(s.of(/approve$/).length, 0);
   assert.match(t.line(), /Nothing needs you/, 'a send under way isn’t waiting for a yes');
+});
+
+test('an undone draft waits for the person again: 1 thing is ready, and nothing needs them while it goes out', async () => {
+  const s = server([mum()]);
+  const t = await mount({ phone: false });
+  const count = () => text(t.el.querySelector('#life-ready')?.parentElement);
+  await sendNow(t);
+  assert.ok(await until(() => t.send('lmom_mum') === 'held'));
+  assert.match(t.line(), /Nothing needs you/, 'the countdown doesn’t wait for a yes, even before new data');
+  assert.equal(count(), 'Ready for you');
+  await news();
+  assert.match(t.line(), /Nothing needs you/, 'nor after it');
+  await click(button(t.card('lmom_mum'), 'Undo'), 'Undo');
+  assert.ok(await until(() => t.send('lmom_mum') === 'draft'));
+  assert.ok(await until(() => /1 thing is ready/.test(t.line())), t.line());
+  assert.equal(count(), 'Ready for you1You just say yes');
+  await news();
+  assert.match(t.line(), /1 thing is ready/, 'and it stays that way with new data');
+  await sendNow(t);
+  assert.ok(await until(() => t.send('lmom_mum') === 'held'));
+  assert.match(t.line(), /Nothing needs you/, 'sent again');
+  assert.equal(s.of(/approve$/).length, 2);
+});
+
+test('opening Today later still counts a draft that was undone or didn’t go through', async () => {
+  for (const [state, row] of [['ready', {}], ['failed', { state: 'failed', result: 'I couldn’t reach Gmail' }]]) {
+    server([step(mum({ state: 'accepted', version: 5 }), state)], { sends: [{ ...clone(m.fx.EMAIL_DRAFT), ...row }] });
+    const t = await mount();
+    assert.equal(t.send('lmom_mum'), row.state ?? 'draft');
+    assert.match(t.line(), /1 thing is ready/, state);
+    assert.equal(t.status(), '1 thing is ready', state);
+  }
+});
+
+test('after Undo a card with only a message can be let go: Don’t send it', async () => {
+  const s = server([note(), trip()]);
+  const t = await mount();
+  assert.ok(button(t.card('lmom_mum'), 'Not now') && !button(t.card('lmom_mum'), 'Don’t send it'), 'before the yes there is Not now');
+  await sendNow(t);
+  assert.ok(await until(() => t.send('lmom_mum') === 'held'));
+  await click(button(t.card('lmom_mum'), 'Undo'), 'Undo');
+  assert.ok(await until(() => button(t.card('lmom_mum'), 'Don’t send it')));
+  assert.ok(!button(t.card('lmom_mum'), 'Not now'), 'the server takes no Not now after a yes');
+  await click(button(t.card('lmom_mum'), 'Don’t send it'), 'Don’t send it');
+  assert.ok(await until(() => t.ids().join() === 'lmom_trip'), 'the card is off the list');
+  assert.equal(s.of(/lmom_mum\/done$/).length, 1);
+  assert.equal(t.status(), 'OK, I won’t send it.');
+  assert.match(t.line(), /1 thing is ready/);
+  assert.deepEqual(t.sent(), [], 'nothing went out, so no row says so');
+  assert.ok(t.card('lmom_trip').contains(document.activeElement), 'focus is on the next card');
+  assert.ok(![...s.sends.values()].some((r) => r.state !== 'cancelled'), 'and no draft is left');
+});
+
+test('Don’t send it is there when Today is opened again, and never on a card whose other steps go ahead', async () => {
+  server([step(note({ state: 'accepted', version: 5 }), 'ready')]);
+  let t = await mount();
+  assert.ok(button(t.card('lmom_mum'), 'Send') && button(t.card('lmom_mum'), 'Don’t send it'));
+  server([step(mum({ state: 'accepted', version: 5 }), 'ready')]);
+  t = await mount();
+  assert.ok(button(t.card('lmom_mum'), 'Send') && !button(t.card('lmom_mum'), 'Don’t send it'), 'Done would take its reminders back');
+});
+
+test('the Sent to row stays where the card was until Today is opened again, and focus skips it', async () => {
+  const first = trip({ moment_id: 'lmom_first', act_by: '2026-12-23' });
+  const s = server([first, mum(), trip()], { holdMs: 250 });
+  let t = await mount();
+  assert.deepEqual(t.order(), ['lmom_first', 'lmom_mum', 'lmom_trip']);
+  await sendNow(t);
+  assert.ok(await until(() => t.order().join() === 'lmom_first,sent lmom_mum,lmom_trip', 5000), t.order().join());
+  assert.ok(t.card('lmom_trip').contains(document.activeElement), 'focus is on the next card');
+  s.moments.set('lmom_new', trip({ moment_id: 'lmom_new', act_by: '2026-12-22' }));
+  await news();
+  assert.ok(await until(() => t.order().join() === 'lmom_new,lmom_first,sent lmom_mum,lmom_trip'), t.order().join());
+  s.moments.delete('lmom_trip');
+  await news();
+  assert.ok(await until(() => t.order().join() === 'lmom_new,lmom_first,sent lmom_mum'), t.order().join());
+  t = await mount();
+  assert.deepEqual(t.order(), ['lmom_new', 'lmom_first'], 'opened again, it is only in Done quietly');
+});
+
+test('when the last card is sent, its row stands above All caught up', async () => {
+  server([mum()], { holdMs: 250 });
+  const t = await mount();
+  await sendNow(t);
+  assert.ok(await until(() => t.sent().length === 1, 5000));
+  const caught = t.el.querySelector('[data-caught-up]');
+  assert.ok(caught, 'All caught up');
+  assert.ok(t.el.querySelector('[data-sent-card]').compareDocumentPosition(caught) & Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(t.el.querySelector('#life-ready'), null, 'no Ready for you with nothing in it');
+  assert.equal(document.activeElement?.tagName, 'H1');
+});
+
+test('the labels of a draft can wrap, so large text never runs them into the address', async () => {
+  server([mum()]);
+  const t = await mount();
+  const labels = [...t.card('lmom_mum').querySelectorAll('[data-send-content] dt')];
+  assert.deepEqual(labels.map(text), ['To', 'Cc', 'Subject']);
+  for (const dt of labels) {
+    assert.match(dt.parentElement.className, /\bflex-wrap\b/);
+    assert.doesNotMatch(dt.parentElement.className, /grid-cols-\[\d+px/, 'no label column in pixels');
+    assert.match(dt.className, /\bw-16\b/);
+  }
 });
 
 // ── What a card does shows on Today ─────────────────────────────────────────────────────────────
@@ -412,6 +529,12 @@ test('Not sure with two values asks which one is right', async () => {
   server([unsure([ask('back', ['14:05', '14:55'])])]);
   const t = await mount();
   assert.deepEqual(question(t.card('lmom_unsure')), { says: 'Which one is right: 14:05 or 14:55?', answers: ['14:05', '14:55', 'Neither'], of: '' });
+});
+
+test('Not sure with three values says None of these', async () => {
+  server([unsure([ask('back', ['14:05', '14:55', '15:20'])])]);
+  const t = await mount();
+  assert.deepEqual(question(t.card('lmom_unsure')).answers, ['14:05', '14:55', '15:20', 'None of these']);
 });
 
 test('Not sure with four questions asks one at a time and says which one it is', async () => {
