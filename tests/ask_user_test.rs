@@ -454,6 +454,18 @@ async fn a_typed_reply_answers_the_open_question_in_a_team_chat() {
     assert!(invocations_with("TYPED_TEAM").is_empty(), "the team router started no turn");
 }
 
+/// Moves everything saved in the channel so far a minute back. Messages are saved with whole
+/// seconds and questions with fractions, so within one second a card counts as newer than the
+/// message after it.
+async fn a_minute_passes(env: &Env, channel: &str) {
+    for sql in [
+        "UPDATE messages SET created_at = datetime(created_at, '-60 seconds')",
+        "UPDATE questions SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', created_at, '-60 seconds')",
+    ] {
+        env.state.db.exec_raw_for_test(&format!("{sql} WHERE channel_id = '{channel}'")).await.unwrap();
+    }
+}
+
 /// answer-goes-to-the-asker: a routine of the asking bot that ran in the team chat in between (its
 /// text is saved as a "user" line) doesn't keep the typed reply from answering the open question.
 #[tokio::test]
@@ -471,6 +483,7 @@ async fn a_typed_reply_in_a_team_chat_answers_after_the_askers_routine_ran() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let q = open_question(&env, &channel).await;
     let id = q["id"].as_str().unwrap();
+    a_minute_passes(&env, &channel).await;
     for (role, who, text) in [
         ("user", "Routine: Poster check", "Check whether the poster can go on."),
         ("kwant", a_name.as_str(), "Still waiting for the colour."),

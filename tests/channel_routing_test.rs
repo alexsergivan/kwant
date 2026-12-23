@@ -318,6 +318,18 @@ async fn post(state: &AppState, channel: &str, role: &str, who: &str, text: &str
         .unwrap();
 }
 
+/// Moves everything saved in the channel so far a minute back. Messages are saved with whole
+/// seconds and questions with fractions, so within one second a card counts as newer than the
+/// message after it.
+async fn a_minute_passes(state: &AppState, channel: &str) {
+    for sql in [
+        "UPDATE messages SET created_at = datetime(created_at, '-60 seconds')",
+        "UPDATE questions SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', created_at, '-60 seconds')",
+    ] {
+        state.db.exec_raw_for_test(&format!("{sql} WHERE channel_id = '{channel}'")).await.unwrap();
+    }
+}
+
 /// An open question card of `kwant` in the channel; returns its id.
 async fn open_card(state: &AppState, channel: &str, kwant: &str) -> String {
     let place = QuestionPlace { kwant_id: kwant.into(), channel_id: Some(channel.into()), ..Default::default() };
@@ -343,7 +355,9 @@ async fn an_answer_reaches_the_asker_after_its_routine_ran() {
     let (app, state, _tmp) = setup().await;
     let (_, bob, cid) = ann_and_bob(&app, "poster").await;
     post(&state, &cid, "user", "user", "Make a poster for the fair").await;
+    a_minute_passes(&state, &cid).await;
     let card = open_card(&state, &cid, &bob).await;
+    a_minute_passes(&state, &cid).await;
     post(&state, &cid, "user", "Routine: Poster check", "Check whether the poster can go on.").await;
     post(&state, &cid, "kwant", "Bob", "Still waiting for the colour.").await;
 
@@ -358,7 +372,9 @@ async fn a_comment_on_another_bots_routine_doesnt_answer_an_older_card() {
     let (app, state, _tmp) = setup().await;
     let (_, bob, cid) = ann_and_bob(&app, "poster").await;
     post(&state, &cid, "user", "user", "Make a poster for the fair").await;
+    a_minute_passes(&state, &cid).await;
     let card = open_card(&state, &cid, &bob).await;
+    a_minute_passes(&state, &cid).await;
     post(&state, &cid, "user", "Routine: Daily weather", "Post today's weather.").await;
     post(&state, &cid, "kwant", "Ann", "Sunny, 21 degrees.").await;
 
@@ -374,7 +390,9 @@ async fn a_card_the_person_wrote_after_doesnt_catch_the_next_message() {
     let (app, state, _tmp) = setup().await;
     let (_, bob, cid) = ann_and_bob(&app, "poster").await;
     let card = open_card(&state, &cid, &bob).await;
+    a_minute_passes(&state, &cid).await;
     post(&state, &cid, "user", "user", "Let's leave the poster for now").await;
+    a_minute_passes(&state, &cid).await;
     post(&state, &cid, "user", "Routine: Poster check", "Check whether the poster can go on.").await;
     post(&state, &cid, "kwant", "Bob", "Nothing to do.").await;
 
