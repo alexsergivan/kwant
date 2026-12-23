@@ -22,6 +22,14 @@ p = lambda xs: "".join(f"<p>{x}</p>" for x in xs)
     + p(lines[:8]) + "<ul>" + "".join(f"<li>{x}</li>" for x in lines[8:12]) + "</ul><table>"
     + "".join(f"<tr><td>{x}</td><td>open</td></tr>" for x in lines[12:18]) + "</table>" + p(lines[18:]))
 (out / "mail.eml").write_text(
-    "From: Ana Novak <ana@example.com>\nTo: Sam <sam@example.com>\nSubject: Shipping board\n"
+    "From: Ana Novak <ana@mail.test>\nTo: Sam <sam@mail.test>\nSubject: Shipping board\n"
     "Date: Wed, 23 Dec 2026 10:00:00 +0000\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\n"
     + "\n".join(lines) + "\n")
+
+# a folder an IDE shows as one long tree, and the same as a Swift package for Xcode
+big = out / "big" / "Sources" / "Big"
+big.mkdir(parents=True, exist_ok=True)
+for i in range(1, 3001):
+    (big / f"File{i:04d}.swift").write_text(f"let value{i:04d} = {i}\n")
+(out / "big" / "Package.swift").write_text(
+    '// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "Big", targets: [.target(name: "Big")])\n')

@@ -104,6 +104,14 @@ func axElement(_ el: AXUIElement, _ name: String) -> AXUIElement? {
     return (v as! AXUIElement)
 }
 func axChildren(_ el: AXUIElement, _ name: String = kAXChildrenAttribute) -> [AXUIElement] { (axValue(el, name) as? [AXUIElement]) ?? [] }
+/// Listing these lists cells (walking them froze IntelliJ for another assistant), so nothing does.
+let tableRoles: Set<String> = ["AXTable", "AXOutline", "AXGrid", "AXBrowser", "AXColumn"]
+/// At most `count` children, fetched by index range.
+func axKids(_ el: AXUIElement, _ count: Int) -> [AXUIElement] {
+    var out: CFArray?
+    guard count > 0, AXUIElementCopyAttributeValues(el, kAXChildrenAttribute as CFString, 0, count, &out) == .success else { return [] }
+    return (out as? [AXUIElement]) ?? []
+}
 func axFrame(_ el: AXUIElement) -> CGRect? {
     guard let p = axValue(el, kAXPositionAttribute), let s = axValue(el, kAXSizeAttribute) else { return nil }
     var pt = CGPoint.zero, sz = CGSize.zero
@@ -143,7 +151,8 @@ func deepen(_ el: AXUIElement, _ p: CGPoint) -> AXUIElement {
     for _ in 0..<12 {
         var best: AXUIElement?
         var bestArea = CGFloat.greatestFiniteMagnitude
-        for c in axChildren(cur).prefix(80) {
+        if tableRoles.contains(axString(cur, kAXRoleAttribute) ?? "") { break }
+        for c in axKids(cur, 80) {
             visited += 1
             if visited > 200 { break }
             if let f = axFrame(c), f.contains(p), f.width * f.height > 0, f.width * f.height < bestArea {
@@ -181,7 +190,7 @@ func lineRect(_ el: AXUIElement, _ p: CGPoint) -> (CGRect, String)? {
 /// characters, 200 nodes or 150 ms. Password fields are never read.
 struct Read {
     var before: [String] = [], middle: [String] = [], after: [String] = []
-    var nodes = 0, chars = 0, truncated = false, secureSkipped = 0
+    var nodes = 0, chars = 0, truncated = false, secureSkipped = 0, tablesSkipped = 0
     let deadline: UInt64
     let point: CGPoint
     var text: String { (before + middle + after).joined(separator: "\n") }
@@ -189,14 +198,14 @@ struct Read {
 
     mutating func own(_ el: AXUIElement) -> ([String], [AXUIElement]) {
         nodes += 1
-        let v = axMulti(el, [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXChildrenAttribute, "AXNumberOfCharacters"])
+        let v = axMulti(el, [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXNumberOfCharacters"])
         let role = (v[0] as? String) ?? ""
         let secure = (v[1] as? String) == "AXSecureTextField"
         var parts: [String] = []
         if secure {
             secureSkipped += 1
         } else {
-            let n = (v[5] as? Int) ?? 0
+            let n = (v[4] as? Int) ?? 0
             var value: String?
             if n > 4000 {
                 var p = point, loc = 0
@@ -217,12 +226,9 @@ struct Read {
                 if let s = s, !s.isEmpty, !parts.contains(s) { parts.append(String(s.prefix(max(0, 4000 - chars)))); chars += parts.last!.count }
             }
         }
-        var kids = (v[4] as? [AXUIElement]) ?? []
-        if role == "AXTable" || role == "AXOutline" {
-            let vis = axChildren(el, "AXVisibleRows")
-            if !vis.isEmpty { kids = vis }
-        }
-        return (parts, secure ? [] : kids)
+        if secure { return (parts, []) }
+        if tableRoles.contains(role) { tablesSkipped += 1; return (parts, []) }
+        return (parts, axKids(el, max(0, 200 - nodes)))
     }
 
     mutating func subtree(_ el: AXUIElement, _ depth: Int, _ into: inout [String]) {
@@ -246,7 +252,7 @@ struct Read {
             guard let parent = axElement(cur, kAXParentAttribute) else { break }
             let role = axString(parent, kAXRoleAttribute) ?? ""
             if role == "AXApplication" { break }
-            let kids = axChildren(parent)
+            let kids = tableRoles.contains(role) ? [] : axKids(parent, 1000)
             let idx = kids.firstIndex(where: { CFEqual($0, cur) }) ?? 0
             var d = 1
             while !r.full && (idx - d >= 0 || idx + d < kids.count) {
@@ -468,7 +474,7 @@ func launch() -> NSRunningApplication? {
     case "safari": lsopen(["-a", "Safari", html])
     case "chrome": lsopen(["-na", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check", "--user-data-dir=/tmp/spike-chrome", "file://\(html)"])
     case "notes": lsopen(["-a", "Notes"])
-    case "mail": lsopen(["-a", "Mail", "\(fixtureDir)/mail.eml"])
+    case "mail": lsopen(FileManager.default.fileExists(atPath: "\(fixtureDir)/mail-account") ? ["-a", "Mail"] : ["-a", "Mail", "\(fixtureDir)/mail.eml"])
     case "vscode": lsopen(["-na", "Visual Studio Code", "--args", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-telemetry", "--new-window", txt])
     case "slack": lsopen(["-a", "Slack"])
     default: break
@@ -482,6 +488,9 @@ func launch() -> NSRunningApplication? {
     let ax = AXUIElementCreateApplication(a.processIdentifier)
     AXUIElementSetMessagingTimeout(ax, 1.0)
     front(ax)
+    if mode == "mail" && FileManager.default.fileExists(atPath: "\(fixtureDir)/mail-account") {
+        chord(125, []); sleep(4)
+    }
     if mode == "notes" {
         report["first_run_buttons"] = pressButtons(ax, ["Continue", "Get Started", "OK", "Not Now"])
         sleep(2); front(ax)
@@ -554,14 +563,15 @@ func measure() {
         points.indices.map { i -> [String: Any] in
             let (k, p, t) = points[i]
             var o: [String: Any] = ["key": k ?? "", "point": [Int(p.x), Int(p.y)]]
-            if let (el, role, frame) = hitInfo(app, p) {
+            if let found = hitInfo(app, p) {
+                let (el, role, frame) = found
                 let deep = deepen(el, p)
                 let deepFrame = axFrame(deep) ?? .zero
                 o["role"] = role; o["frame"] = rectList(frame); o["text_match"] = textMatches(i, elementText(el))
                 o["deep_role"] = axString(deep, kAXRoleAttribute) ?? "?"; o["deep_frame"] = rectList(deepFrame); o["deep_text_match"] = textMatches(i, elementText(deep))
                 if let t = t {
                     o["grade"] = grade(frame, t); o["deep_grade"] = grade(deepFrame, t)
-                    if let (lr, ls) = lineRect(deep, p) { o["line_grade"] = grade(lr, t); o["line_frame"] = rectList(lr); o["line_text_match"] = textMatches(i, ls) }
+                    if let line = lineRect(deep, p) { o["line_grade"] = grade(line.0, t); o["line_frame"] = rectList(line.0); o["line_text_match"] = textMatches(i, line.1) }
                 }
             } else {
                 o["role"] = "none"
@@ -590,7 +600,11 @@ func measure() {
         // how long until the tree answers with text
         var ready = -1.0
         for _ in 0..<40 {
-            if points.indices.contains(where: { i in points[i].0 != nil && hit(app, points[i].1).map { textMatches(i, elementText(deepen($0, points[i].1))) } == true }) { ready = msSince(t); break }
+            var answered = false
+            for i in points.indices where points[i].0 != nil {
+                if let h = hit(app, points[i].1), textMatches(i, elementText(deepen(h, points[i].1))) { answered = true; break }
+            }
+            if answered { ready = msSince(t); break }
             usleep(250_000)
         }
         optIn["ms_until_text"] = r1(ready)
@@ -632,8 +646,10 @@ func measure() {
     let sysHit = hit(sys, points[0].1)
     if let h = sysHit { AXUIElementGetPid(h, &sysPid) }
     let appStill = hit(app, points[0].1).map { textMatches(0, elementText(deepen($0, points[0].1))) } ?? false
-    report["overlay"] = ["system_wide_sees": sysHit == nil ? "nothing" : (sysPid == pid ? "the app under it" : (sysPid == getpid() ? "our overlay" : "another process")),
-                         "app_element_hit_still_reads_the_line": appStill] as [String: Any]
+    var sees = "another process"
+    if sysHit == nil { sees = "nothing" } else if sysPid == pid { sees = "the app under it" } else if sysPid == getpid() { sees = "our overlay" }
+    let overlayFacts: [String: Any] = ["system_wide_sees": sees, "app_element_hit_still_reads_the_line": appStill]
+    report["overlay"] = overlayFacts
     DispatchQueue.main.sync { overlay?.orderOut(nil) }
     sleep(1)
 
@@ -641,6 +657,7 @@ func measure() {
     var tRead: [Double] = [], nodes: [Double] = [], chars: [Double] = [], lines: [Double] = []
     var truncated = 0, secretLeaks = 0, hasOwnLine = 0, reads = 0, secureSkipped = 0
     var sample = ""
+    var tablesSkipped = 0
     for n in 0..<60 {
         let i = n % points.count
         guard let h = hit(app, points[i].1) else { continue }
@@ -652,12 +669,13 @@ func measure() {
         if r.truncated { truncated += 1 }
         if norm(r.text).contains(norm(secretMarker)) { secretLeaks += 1 }
         secureSkipped += r.secureSkipped
+        tablesSkipped += r.tablesSkipped
         if let k = points[i].0, norm(r.text).contains(k) { hasOwnLine += 1 }
         if sample.isEmpty && r.chars > 0 { sample = String(r.text.prefix(600)) }
     }
     report["read_ms"] = stats(tRead)
     report["read"] = ["reads": reads, "has_pointed_line": hasOwnLine, "truncated": truncated, "nodes": stats(nodes), "chars": stats(chars),
-                      "fixture_lines_in_text": stats(lines), "password_leaks": secretLeaks, "secure_fields_skipped": secureSkipped, "sample": sample] as [String: Any]
+                      "fixture_lines_in_text": stats(lines), "tables_not_listed": tablesSkipped, "password_leaks": secretLeaks, "secure_fields_skipped": secureSkipped, "sample": sample] as [String: Any]
     saveReport()
 
     // 3. Capture a 600x400 region and OCR it

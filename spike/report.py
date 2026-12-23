@@ -15,7 +15,12 @@ def match(points, k):
 
 for f in sorted(out.glob("*.json")):
     r = json.loads(f.read_text())
-    if "mode" not in r or r["mode"] == "keys":
+    if not isinstance(r, dict) or "mode" not in r or r["mode"] == "keys":
+        continue
+    if f.name.endswith("-driver-state.json"):
+        continue
+    if r["mode"] not in ("textedit", "safari", "chrome", "notes", "mail", "vscode", "slack"):
+        print(f"\n=== {r['mode']}\n" + json.dumps(r, indent=1, ensure_ascii=False))
         continue
     pts = r.get("points", [])
     print(f"\n=== {r['mode']} {r.get('app_version', '')} ax={r.get('axTrusted')} screen={r.get('screenAccess')} lines={r.get('fixture_lines_visible')} scale={r.get('scale')} {r.get('error', '')}{' TIMEOUT' if r.get('timeout') else ''}")
@@ -29,7 +34,7 @@ for f in sorted(out.glob("*.json")):
     print(f"  roles {dict(collections.Counter(p.get('deep_role') for p in pts))}")
     print(f"  overlay {r.get('overlay')}")
     rd = r.get("read", {})
-    print(f"  read ms {s(r.get('read_ms'))} has-line {rd.get('has_pointed_line')}/{rd.get('reads')} truncated {rd.get('truncated')} nodes {s(rd.get('nodes'))} chars {s(rd.get('chars'))} fixture-lines {s(rd.get('fixture_lines_in_text'))} pw-leaks {rd.get('password_leaks')} secure-skipped {rd.get('secure_fields_skipped')}")
+    print(f"  read ms {s(r.get('read_ms'))} has-line {rd.get('has_pointed_line')}/{rd.get('reads')} truncated {rd.get('truncated')} tables-not-listed {rd.get('tables_not_listed')} nodes {s(rd.get('nodes'))} chars {s(rd.get('chars'))} fixture-lines {s(rd.get('fixture_lines_in_text'))} pw-leaks {rd.get('password_leaks')} secure-skipped {rd.get('secure_fields_skipped')}")
     for k in ("capture_ocr_1x", "capture_ocr_2x"):
         c = r.get(k)
         if c:

@@ -5,7 +5,7 @@ OUT="$1"; mkdir -p "$OUT"
 source spike/common.sh
 build_harness || exit 1
 FX="$HOME/spike-fixtures"
-python3 spike/fixtures.py "$FX"
+[ -f "$FX/doc.txt" ] || python3 spike/fixtures.py "$FX"
 code="$HOME/Library/Application Support/Code/User"
 mkdir -p "$code"
 echo '{"security.workspace.trust.enabled":false,"workbench.startupEditor":"none","telemetry.telemetryLevel":"off","update.mode":"none","workbench.tips.enabled":false,"chat.disableAIFeatures":true}' > "$code/settings.json"

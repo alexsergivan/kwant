@@ -18,25 +18,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        # the Intel one is a fallback: GitHub had no Apple silicon runner for run 51454675407
+        os: [macos-15, macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Install VS Code and Slack
         run: |
           brew install --cask visual-studio-code slack || true
           xattr -dr com.apple.quarantine "/Applications/Visual Studio Code.app" /Applications/Slack.app || true
+      - name: A test mail account in Mail
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash spike/setup_mail.sh "$RUNNER_TEMP/out"
       - name: Measure in each app
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: bash spike/run_apps.sh "$RUNNER_TEMP/out"
       - name: Hold or tap on the shortcut
         if: always()
         timeout-minutes: 20
         run: bash spike/run_hotkey.sh "$RUNNER_TEMP/out"
+      - name: The six added checks
+        if: always()
+        timeout-minutes: 35
+        run: bash spike/run_checks.sh "$RUNNER_TEMP/out"
       - name: Apple on-device model
         if: always()
         run: |
+          mkdir -p "$RUNNER_TEMP/out"
           sw_vers | tee "$RUNNER_TEMP/out/macos.txt"
           sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize | tee -a "$RUNNER_TEMP/out/macos.txt"
           if swiftc -parse-as-library spike/Model.swift -o "$RUNNER_TEMP/model"; then
