@@ -439,8 +439,8 @@ impl Grants {
         }
     }
 
-    /// Keeps "Always allow in <App>" for `bot` until Stop or quit. Refused (false) where the
-    /// floor never offers it.
+    /// Keeps "Always allow in <App>" for `bot` until [`Self::clear`] or quit. Refused (false)
+    /// where the floor never offers it.
     pub fn allow_in_app(&self, bot: &str, target: &Target) -> bool {
         if bot.is_empty() || protected(target).is_some() || is_password_field(target) || is_kwant(target) {
             return false;
@@ -452,8 +452,8 @@ impl Grants {
         true
     }
 
-    /// Stop: forgets every "Always allow in <App>" of `bot`. Returns the apps' names, for
-    /// the "is cleared" line.
+    /// Stop, or a turn cut off or stopped before its end: forgets every "Always allow in <App>" of `bot`.
+    /// Returns the apps' names, for the "is cleared" line.
     pub fn clear(&self, bot: &str) -> Vec<String> {
         self.map().remove(bot).map(|apps| apps.into_values().collect()).unwrap_or_default()
     }
