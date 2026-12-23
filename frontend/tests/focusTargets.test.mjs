@@ -56,3 +56,16 @@ test('focusTargets: a disabled fieldset outside any inert block adds nothing', (
   assert.deepEqual(names(m.focusTargets(host.firstElementChild, null)), ['Close']);
   host.remove();
 });
+
+// export-everything-screen: "Confirm it's you" has its token field in a fold. Tab from the fold's own line has to go on
+// into it, not back to the top, and what a shut fold hides is not the last thing Tab reaches.
+test('focusTargets: a fold counts as its own line, and as what is in it only while it is open', () => {
+  const host = document.createElement('div');
+  host.innerHTML = `<div><button>Close</button><details><summary>Other setups</summary><p><button>Continue</button></p></details></div>`;
+  document.body.appendChild(host);
+  const root = host.firstElementChild;
+  assert.deepEqual(names(m.focusTargets(root, null)), ['Close', 'Other setups']);
+  root.querySelector('details').open = true;
+  assert.deepEqual(names(m.focusTargets(root, null)), ['Close', 'Other setups', 'Continue']);
+  host.remove();
+});

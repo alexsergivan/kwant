@@ -45,15 +45,17 @@ export function keepsText(root: Element, typing: Typing): boolean {
 }
 
 // `:disabled`, not `[disabled]`: a control disabled through its `<fieldset disabled>` has no attribute of its own.
-const FOCUSABLE = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], details > summary, [tabindex]:not([tabindex="-1"])';
+// What a fold that is shut hides still has an offsetParent in Chromium
+const SHUT = 'details:not([open]) > :not(summary)';
 
 /**
  * What Tab can reach inside `root`, in page order: what the modal trap cycles through. Hidden elements and
- * anything in an inert block are left out, so the trap sees the real first and last; `active` (the focused
+ * anything in an inert block or a shut fold are left out, so the trap sees the real first and last; `active` (the focused
  * element) always counts.
  */
 export function focusTargets(root: Element, active: Element | null): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => (el.offsetParent !== null || el === active) && !el.closest('[inert]'));
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => (el.offsetParent !== null || el === active) && !el.closest('[inert]') && !el.closest(SHUT));
 }
 const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING
 
