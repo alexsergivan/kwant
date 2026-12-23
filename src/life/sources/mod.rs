@@ -623,24 +623,104 @@ async fn remove_composio_account(state: &AppState, space: &SpaceId, row: &LifeSo
     if others.iter().any(|o| o.id != row.id && Kind::parse(&o.kind).is_some_and(|k| k != kind && crate::life::composio::toolkit(k) == Some(toolkit))) {
         return true;
     }
-    let key = crate::life::composio::key(state).await;
-    let Some(secret) = key.secret() else { return false };
-    let user = serde_json::from_str::<serde_json::Value>(&row.config)
+    match composio_user(state, space, row).await {
+        Some(user) => remove_life_account(state, &user, toolkit).await,
+        None => false,
+    }
+}
+
+/// Life's Composio user a source of `space` was connected for: the one in its `config`, else this
+/// install's. Never another space's.
+async fn composio_user(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Option<String> {
+    let saved = serde_json::from_str::<serde_json::Value>(&row.config)
         .ok()
         .and_then(|c| c["user"].as_str().map(str::to_string))
-        .filter(|u| u.starts_with("kwant-life-"));
-    let user = match user {
-        Some(u) => u,
-        None => match crate::life::composio::install_id(&state.db).await {
-            Ok(install) => crate::life::composio::life_user(&install, space.as_str()),
-            Err(_) => return false,
-        },
-    };
-    match state.composio_api.delete_connected_account(secret, &user, toolkit).await {
+        .filter(|u| u.starts_with("kwant-life-") && u.ends_with(&format!("-{}", space.as_str())));
+    match saved {
+        Some(user) => Some(user),
+        None => {
+            let install = crate::life::composio::install_id(&state.db).await.ok()?;
+            Some(crate::life::composio::life_user(&install, space.as_str()))
+        }
+    }
+}
+
+/// Removes the connected account Life's Composio user `user` has for `toolkit`, with Life's key.
+/// Whether nothing is left on Composio.
+async fn remove_life_account(state: &AppState, user: &str, toolkit: &str) -> bool {
+    let key = crate::life::composio::key(state).await;
+    let Some(secret) = key.secret() else { return false };
+    match state.composio_api.delete_connected_account(secret, user, toolkit).await {
         Ok(_) => true,
         Err(e) => {
             tracing::warn!("life sources: couldn't remove Life's {toolkit} account on Composio ({})", if e.is_key() { "key refused" } else { "not reached" });
             false
+        }
+    }
+}
+
+/// How long "Forget my Life data" waits for Composio, for every app together.
+pub const FORGET_COMPOSIO_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// "Forget my Life data" (§8.3): removes the sign-ins Life made at Composio for `space`, Life's own
+/// and the bots' ones Life made, and answers the apps where one is left. Best effort, all apps at
+/// once and within [`FORGET_COMPOSIO_WITHIN`]. Called before the rows go. It goes by app, not by
+/// source: Outlook mail and calendar share one account, and as rows each would keep it for the
+/// other.
+pub async fn forget_composio(state: &AppState, space: &SpaceId) -> Result<Vec<&'static str>, DbError> {
+    let mut apps: BTreeMap<&'static str, Vec<LifeSourceRow>> = BTreeMap::new();
+    for row in state.db.life_sources(space.as_str()).await? {
+        if let Some(toolkit) = Kind::parse(&row.kind).and_then(crate::life::composio::toolkit) {
+            apps.entry(toolkit).or_default().push(row);
+        }
+    }
+    let by = tokio::time::Instant::now() + FORGET_COMPOSIO_WITHIN;
+    let mut asks = Vec::with_capacity(apps.len());
+    for (toolkit, rows) in apps {
+        asks.push(forget_app(state, space, toolkit, rows, by));
+    }
+    Ok(futures::future::join_all(asks).await.into_iter().flatten().collect())
+}
+
+/// One app of [`forget_composio`], with every source that reads it: the app when something Life
+/// made is (or may be) left at Composio, else `None`.
+async fn forget_app(
+    state: &AppState,
+    space: &SpaceId,
+    toolkit: &'static str,
+    rows: Vec<LifeSourceRow>,
+    by: tokio::time::Instant,
+) -> Option<&'static str> {
+    let lifes = async {
+        let mut gone = true;
+        let mut users = std::collections::BTreeSet::new();
+        for row in &rows {
+            match composio_user(state, space, row).await {
+                Some(user) => {
+                    users.insert(user);
+                }
+                None => gone = false,
+            }
+        }
+        for user in &users {
+            gone &= remove_life_account(state, user, toolkit).await;
+        }
+        gone
+    };
+    let bots = async {
+        let mut gone = true;
+        for row in &rows {
+            gone &= crate::life::grant::source_removed(state, space, &row.id).await;
+        }
+        gone
+    };
+    // Together, so a slow answer for one doesn't use up the other's time
+    match tokio::time::timeout_at(by, async { tokio::join!(lifes, bots) }).await {
+        Ok((true, true)) => None,
+        Ok(_) => Some(toolkit),
+        Err(_) => {
+            tracing::warn!("life forget: Composio didn't answer in time for {toolkit}");
+            Some(toolkit)
         }
     }
 }

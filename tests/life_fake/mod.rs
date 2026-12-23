@@ -51,6 +51,10 @@ pub struct Fake {
     pub owners: HashMap<String, (String, String)>,
     /// Composio fails every account DELETE (a 500).
     pub fail_delete: bool,
+    /// The connected-accounts calls answer only after this long.
+    pub slow_accounts: Option<std::time::Duration>,
+    /// After this many more account lists, one answers 500 (once).
+    pub fail_list_after: Option<usize>,
     next: usize,
 }
 
@@ -174,10 +178,38 @@ async fn execute_direct(State(f): State<Shared>, h: HeaderMap, Path(slug): Path<
     }
 }
 
+/// Waits as long as `slow_accounts` says; never with the lock held.
+async fn slow(f: &Shared) {
+    let wait = f.lock().unwrap().slow_accounts;
+    if let Some(wait) = wait {
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Whether this account list is the one `fail_list_after` fails.
+fn list_fails(f: &Shared) -> bool {
+    let mut fake = f.lock().unwrap();
+    match fake.fail_list_after {
+        Some(0) => {
+            fake.fail_list_after = None;
+            true
+        }
+        Some(n) => {
+            fake.fail_list_after = Some(n - 1);
+            false
+        }
+        None => false,
+    }
+}
+
 async fn accounts(State(f): State<Shared>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
     record(&f, "GET", query_path("/api/v3.1/connected_accounts", &q), &h, Value::Null);
+    slow(&f).await;
     if let Some(r) = refused(&key_of(&h)) {
         return r;
+    }
+    if list_fails(&f) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": {"message": "Internal server error"}})));
     }
     let fake = f.lock().unwrap();
     let items: Vec<Value> = fake
@@ -197,6 +229,7 @@ fn account_id(fake: &Fake, user: &str, tk: &str) -> String {
 /// it; 404 when no account has that id.
 async fn account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>) -> (StatusCode, Json<Value>) {
     record(&f, "GET", format!("/api/v3.1/connected_accounts/{id}"), &h, Value::Null);
+    slow(&f).await;
     if let Some(r) = refused(&key_of(&h)) {
         return r;
     }
@@ -217,6 +250,7 @@ async fn account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>) 
 
 async fn delete_account(State(f): State<Shared>, h: HeaderMap, Path(id): Path<String>) -> (StatusCode, Json<Value>) {
     record(&f, "DELETE", format!("/api/v3.1/connected_accounts/{id}"), &h, Value::Null);
+    slow(&f).await;
     if let Some(r) = refused(&key_of(&h)) {
         return r;
     }

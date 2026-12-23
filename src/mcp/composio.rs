@@ -459,6 +459,14 @@ pub fn user_id_of(mcp_url: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 256).then_some(id)
 }
 
+/// A sign-in the person can finish at `url`. `account_id` is the connected account Composio opened
+/// for it (not working until they do); removing that account cancels the sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInLink {
+    pub url: String,
+    pub account_id: Option<String>,
+}
+
 fn https_or_none(v: &Value) -> Option<String> {
     v.as_str()
         .filter(|s| s.starts_with("https://") && s.len() <= 2048)
@@ -806,6 +814,12 @@ impl ComposioApi {
 
     /// A sign-in link for the app `slug` in an existing session.
     pub async fn session_link(&self, api_key: &str, session_id: &str, slug: &str) -> Result<String, ComposioError> {
+        Ok(self.open_session_link(api_key, session_id, slug).await?.url)
+    }
+
+    /// [`Self::session_link`] with the connected account Composio opened for that sign-in, so the
+    /// caller can cancel it while nobody has finished it.
+    pub async fn open_session_link(&self, api_key: &str, session_id: &str, slug: &str) -> Result<SignInLink, ComposioError> {
         if !valid_session_id(session_id) {
             return Err(ComposioError::Upstream(0, "the saved session id isn't valid".into()));
         }
@@ -817,8 +831,10 @@ impl ComposioApi {
                 api_key,
             )
             .await?;
-        https_or_none(&link["redirect_url"])
-            .ok_or_else(|| ComposioError::Upstream(201, "no https redirect_url in the answer".into()))
+        let url = https_or_none(&link["redirect_url"])
+            .ok_or_else(|| ComposioError::Upstream(201, "no https redirect_url in the answer".into()))?;
+        let account_id = link["connected_account_id"].as_str().filter(|id| valid_session_id(id)).map(str::to_string);
+        Ok(SignInLink { url, account_id })
     }
 
     /// Starts signing `user_id` in to the app `slug`: a session for the user, then a sign-in link
@@ -829,6 +845,11 @@ impl ComposioApi {
         user_id: &str,
         slug: &str,
     ) -> Result<String, ComposioError> {
+        Ok(self.open_connect_link(api_key, user_id, slug).await?.url)
+    }
+
+    /// [`Self::connect_link`] with the connected account Composio opened for that sign-in.
+    pub async fn open_connect_link(&self, api_key: &str, user_id: &str, slug: &str) -> Result<SignInLink, ComposioError> {
         let session = self
             .send(
                 self.client()
@@ -841,7 +862,7 @@ impl ComposioApi {
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 256)
             .ok_or_else(|| ComposioError::Upstream(200, "no session_id in the answer".into()))?;
-        self.session_link(api_key, session_id, slug).await
+        self.open_session_link(api_key, session_id, slug).await
     }
 
     /// Every app `user_id` has a working account for, in one call.

@@ -57,8 +57,9 @@ impl Database {
             .await?)
     }
 
-    /// Turns a source's grant on, replacing what was recorded for it. Only for a source of
-    /// `space` that still exists; whether it was recorded.
+    /// Turns a source's grant on. Only for a source of `space` that still exists; whether it was
+    /// recorded. Recorded twice (two answers at once), an account Life made stays Life's:
+    /// `created_by_life` never goes from 1 back to 0, and a known account id is never lost.
     pub async fn life_grant_set(
         &self,
         space: &str,
@@ -71,8 +72,9 @@ impl Database {
         let res = sqlx::query(
             "INSERT INTO life_composio_grants (id, space_id, source_id, toolkit, bots_account_id, created_by_life, granted_at) \
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM life_sources WHERE space_id = ?2 AND id = ?3) \
-             ON CONFLICT (source_id) DO UPDATE SET toolkit = excluded.toolkit, bots_account_id = excluded.bots_account_id, \
-               created_by_life = excluded.created_by_life, granted_at = excluded.granted_at \
+             ON CONFLICT (source_id) DO UPDATE SET toolkit = excluded.toolkit, \
+               bots_account_id = COALESCE(excluded.bots_account_id, life_composio_grants.bots_account_id), \
+               created_by_life = MAX(excluded.created_by_life, life_composio_grants.created_by_life), granted_at = excluded.granted_at \
              WHERE life_composio_grants.space_id = excluded.space_id",
         )
         .bind(format!("lgrt_{}", uuid::Uuid::new_v4().simple()))

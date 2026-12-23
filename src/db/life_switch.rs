@@ -87,8 +87,8 @@ fn all_kinds_on() -> BTreeMap<String, bool> {
 pub const DEFAULT_QUIET_MAX: i64 = 3;
 pub const QUIET_MAX_LIMIT: i64 = 10;
 
-/// What "Forget my Life data" removed, per table. `secrets` is filled in by the caller, which
-/// owns the vault.
+/// What "Forget my Life data" removed, per table. `secrets` and `composio_left` are filled in by
+/// the caller, which owns the vault and asks Composio.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Forgot {
     pub sources: u64,
@@ -102,6 +102,8 @@ pub struct Forgot {
     /// The People list (G1d).
     pub people: u64,
     pub secrets: u64,
+    /// The apps whose sign-in kwant couldn't remove at Composio (§8.3); empty when none is left.
+    pub composio_left: Vec<&'static str>,
 }
 
 const SETTINGS_COLS: &str = "on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at, my_birthday";
@@ -254,7 +256,7 @@ impl Database {
             ("life_mail_seen", None),
             // G1e's monthly Composio call budget (§5.8)
             ("life_composio_calls", None),
-            // G1i's bots grants (§7): the row only; the bots' Composio accounts are the bots'
+            // G1i's bots grants (§7): the row only; the caller took back the accounts Life made
             ("life_composio_grants", None),
             // G1f's Gmail reply addresses (§5.7.4)
             ("life_mail_threads", None),
