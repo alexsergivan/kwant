@@ -147,7 +147,7 @@ with exactly `tenant_id`, `aud` (this kwant's own public host), `exp` (unix seco
 ahead) and `jti` (16 to 64 of `A-Za-z0-9_-`); the signature is Ed25519 over the text `kh1.<payload>`,
 checked with `KWNT_CLOUD_HANDOFF_PUBKEY` (32 bytes, base64url). The host is that of the first
 `KWNT_ALLOWED_ORIGINS` entry. A ticket works once, also after a restart, and any other field in it is
-refused. The person can turn this off with the setting `allow_account_signin`; a bot can't change it.
+refused. A browser that is signed in already keeps its session. The person can turn this off with the setting `allow_account_signin`; a bot can't change it.
 
 `kwnt token` prints a new one-time link, like `kwnt signin-link`, and says where the token is for
 typing by hand; it never prints the token. `kwnt token --raw` prints just the token, for scripts, which send `Authorization: Bearer <token>`. The token
@@ -237,7 +237,7 @@ Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
 - `GET /api/auth/status` → `{"auth_required": bool, "authenticated": bool, "person_auth_required": bool, "person_authenticated": bool}`
 - `POST /api/auth/session` `{"token": "..."}` → `204` + `Set-Cookie: kwnt_token=...`; `401` when wrong
 - `DELETE /api/auth/session` → `204`, clears the cookie
-- `GET /api/auth/cloud?t=<ticket>` (kwant Cloud only; `404` unless `KWNT_CLOUD_HANDOFF_PUBKEY` is set) → `303` to `/` + `Set-Cookie: kwnt_token=...`; an HTML page with `401` for a wrong, used or expired ticket, `403` when the setting `allow_account_signin` is off
+- `GET /api/auth/cloud?t=<ticket>` (kwant Cloud only; `404` unless `KWNT_CLOUD_HANDOFF_PUBKEY` is set) → `303` to `/` + `Set-Cookie: kwnt_token=...` (no cookie when the browser already has a live session, which it keeps); an HTML page with `401` for a wrong, used or expired ticket, `403` when the setting `allow_account_signin` is off
 
 ### Profiles
 

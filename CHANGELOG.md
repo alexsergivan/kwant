@@ -8,8 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-- **kwant Cloud only: "Open my kwant".** A signed-in kwant.si account can open its own kwant with a ticket that works once, for a minute. It needs `KWNT_CLOUD_HANDOFF_PUBKEY`; without it nothing changes.
-
 ## [Mac 0.12.35] - 2026-12-22
 
 kwant 0.12.35: typing in Japanese, Chinese and Korean, long answers that arrive whole and drafts that stay in their own chat.

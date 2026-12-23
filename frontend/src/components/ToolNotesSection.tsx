@@ -24,6 +24,7 @@ import {
   toolNotesApi,
 } from '../toolNotes';
 import { timeText } from '../clock';
+import { copyText } from '../copyText';
 
 export type ToolNotesApi = Pick<typeof toolNotesApi, 'list' | 'add' | 'update' | 'remove'>;
 
@@ -665,12 +666,7 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
   };
 
   const copy = async (n: ToolNote) => {
-    try {
-      await navigator.clipboard.writeText(n.text);
-      setSaid('Copied.');
-    } catch {
-      setSaid('Couldn’t copy. Select the text instead.');
-    }
+    setSaid((await copyText(n.text)) ? 'Copied.' : 'Couldn’t copy. Select the text instead.');
   };
 
   const chooseFilter = (f: NoteFilter) => {

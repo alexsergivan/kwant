@@ -75,7 +75,10 @@ argon2 = "0.6"
 zeroize = "1"
 # Away P1c: the server's long-lived move key (X25519) that saved keys are sealed to; HKDF-SHA256
 # and ChaCha20-Poly1305 come from ring above (its X25519 is ephemeral-only)
-x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+# "precomputed-tables": without it curve25519-dalek 5.1.0 does not compile when tuned to a processor with AVX-512 IFMA
+# (recent Intel and AMD; Homebrew tunes source builds that way). Can go once curve25519-dalek has a release with
+# dalek-cryptography/curve25519-dalek#943; ci.yml's rust-build checks it.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
 # Zombie Mission Hunter: read-only IMAP (TLS via rustls, the same stack as reqwest) and mail parsing
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

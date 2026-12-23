@@ -18,6 +18,7 @@ import {
   startDeviceRequest,
   viaLabel,
 } from '../deviceSignIn';
+import { copyText } from '../copyText';
 
 // ---------------------------------------------------------------- the new browser: show a code, wait
 
@@ -638,12 +639,7 @@ export const AddDevice: React.FC<{ onSignedIn: () => void; variant?: AddDeviceVa
 
   const copy = async () => {
     if (!showing) return;
-    try {
-      await navigator.clipboard.writeText(showing.url);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
+    setCopied((await copyText(showing.url)) ? 'yes' : 'failed');
   };
 
   return <AddDeviceView state={state} now={now} copied={copied} variant={variant} onShow={show} onHide={hide} onCopy={copy} />;
