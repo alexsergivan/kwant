@@ -2,7 +2,7 @@
 // uses the same helpers, and a mistake here can't cost the first measurements.
 //
 //   checks <mode> <outdir> - <fixtures dir> [window sharing]
-//   mode: share|saved|mailsetup|mailsender|mailsent|bigtable|ide-vscode|ide-xcode|displays
+//   mode: share|saved|mailsetup|mailsender|mailsent|bigtable|finder|ide-vscode|ide-xcode|displays
 //         window|table (the child processes the checks point at)
 import CoreImage
 import CoreMedia
@@ -105,7 +105,8 @@ func checkSaved() {
     let file = "\(fixtureDir)/save-me.txt"
     try? "Order 4101 ships to Lisbon on Monday morning\n".write(toFile: file, atomically: true, encoding: .utf8)
     lsopen(["-a", "TextEdit", file]); sleep(4)
-    guard let (app, pid) = appElement("com.apple.TextEdit") else { report["error"] = "TextEdit didn't start"; return }
+    guard let foundApp = appElement("com.apple.TextEdit") else { report["error"] = "TextEdit didn't start"; return }
+    let (app, pid) = foundApp
     front(app); sleep(1)
     var targets = [app]
     if let w = focusWindow(app) { targets.append(w); targets += tree([w], 60).filter { $0.role == "AXTextArea" }.map { $0.el } }
@@ -168,7 +169,8 @@ func mailShows(_ app: AXUIElement, _ pid: pid_t, _ word: String) -> Bool {
 /// Adds the local test account through Mail's own setup sheets, pressing what a person would.
 func checkMailSetup() {
     lsopen(["-a", "Mail"]); sleep(12)
-    guard let (app, pid) = appElement("com.apple.mail") else { report["error"] = "Mail didn't start"; screenShot("mail-setup-none"); return }
+    guard let foundApp = appElement("com.apple.mail") else { report["error"] = "Mail didn't start"; screenShot("mail-setup-none"); return }
+    let (app, pid) = foundApp
     front(app)
     var steps: [String] = []
     for step in 0..<18 {
@@ -219,7 +221,8 @@ func checkMailSender() {
     let account = FileManager.default.fileExists(atPath: "\(fixtureDir)/mail-account")
     report["account"] = account
     lsopen(account ? ["-a", "Mail"] : ["-a", "Mail", "\(fixtureDir)/mail.eml"]); sleep(12)
-    guard let (app, _) = appElement("com.apple.mail") else { report["error"] = "Mail has no window"; screenShot("mail-sender"); return }
+    guard let foundApp = appElement("com.apple.mail") else { report["error"] = "Mail has no window"; screenShot("mail-sender"); return }
+    let (app, _) = foundApp
     front(app)
     if account { chord(125, []); sleep(5) }
     screenShot("mail-sender")
@@ -244,7 +247,8 @@ func checkMailSender() {
 func checkMailSent() {
     guard FileManager.default.fileExists(atPath: "\(fixtureDir)/mail-account") else { report["not_measured"] = "no Mail account on the runner"; return }
     lsopen(["-a", "Mail"]); sleep(8)
-    guard let (app, pid) = appElement("com.apple.mail") else { report["error"] = "Mail has no window"; return }
+    guard let foundApp = appElement("com.apple.mail") else { report["error"] = "Mail has no window"; return }
+    let (app, pid) = foundApp
     front(app); sleep(1)
     report["notifications_refused"] = observe(pid, [app])
     DistributedNotificationCenter.default().addObserver(forName: nil, object: nil, queue: nil) { n in
@@ -430,8 +434,19 @@ func focusFacts(_ app: AXUIElement) -> String {
     return "front=\(front) focus=\(focus) window=\(window) pointer=\(Int(mouse.x)),\(Int(mouse.y))"
 }
 
+/// How many rows each table or outline in the window holds, asked as a count, never listed.
+func tableSizes(_ w: AXUIElement) -> [[String: Any]] {
+    tree([w], 400).filter { tableRoles.contains($0.role) }.map { n -> [String: Any] in
+        var rows: CFIndex = -1
+        AXUIElementGetAttributeValueCount(n.el, "AXRows" as CFString, &rows)
+        return ["role": n.role, "rows": Int(rows), "frame": rectList(n.frame), "name": allText(n)]
+    }
+}
+
 /// The walk from the window itself, then at points in it, with the product's caps.
 func boundedWalk(_ app: AXUIElement, _ pid: pid_t, _ name: String, _ points: [CGPoint]) {
+    // set on the system-wide element it covers every element this process asks, not the app's alone
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.1)
     AXUIElementSetMessagingTimeout(app, 0.1)
     guard let w = focusWindow(app) else { report[name] = ["error": "no window"]; return }
     _ = observe(pid, [app])
@@ -464,9 +479,25 @@ func boundedWalk(_ app: AXUIElement, _ pid: pid_t, _ name: String, _ points: [CG
     }
     let after = focusFacts(app)
     let moved = Events.since(t0).filter { $0.contains("Focused") }
-    report[name] = ["window_walk_ms": stats(tw), "nodes": stats(nodes), "chars": stats(chars), "tables_met_and_not_listed": tables, "truncated": truncated,
-                    "hit_ms": stats(th), "read_at_point_ms": stats(tr), "reads": rows,
-                    "focus_before": before, "focus_after": after, "focus_unchanged": before == after, "focus_notifications": moved] as [String: Any]
+    var o: [String: Any] = [:]
+    o["cap"] = ["nodes": 200, "chars": 4000, "ms": 150]
+    o["first_walk_ms"] = r1(tw.first ?? -1)
+    o["walks_over_150ms"] = tw.filter { $0 > 150 }.count
+    o["reads_over_150ms"] = tr.filter { $0 > 150 }.count
+    o["tables_in_window"] = tableSizes(w)
+    o["window_walk_ms"] = stats(tw)
+    o["nodes"] = stats(nodes)
+    o["chars"] = stats(chars)
+    o["tables_met_and_not_listed"] = tables
+    o["truncated"] = truncated
+    o["hit_ms"] = stats(th)
+    o["read_at_point_ms"] = stats(tr)
+    o["reads"] = rows
+    o["focus_before"] = before
+    o["focus_after"] = after
+    o["focus_unchanged"] = before == after
+    o["focus_notifications"] = moved
+    report[name] = o
     saveReport()
 }
 
@@ -479,21 +510,53 @@ func checkBigTable() {
     guard let w = mainWindow(child.processIdentifier) else { report["error"] = "no window"; return }
     screenShot("bigtable")
     let b = w.bounds
-    boundedWalk(app, child.processIdentifier, "appkit_20k_rows",
-                [CGPoint(x: b.minX + 40, y: b.minY + 60), CGPoint(x: b.minX + 340, y: b.minY + 200), CGPoint(x: b.minX + 700, y: b.minY + 100), CGPoint(x: b.minX + 750, y: b.minY + 300)])
+    var points: [CGPoint] = []
+    for (dx, dy) in [(40, 60), (340, 200), (700, 100), (750, 300)] { points.append(CGPoint(x: b.minX + CGFloat(dx), y: b.minY + CGFloat(dy))) }
+    boundedWalk(app, child.processIdentifier, "appkit_20k_rows", points)
+}
+
+/// Finder in list view on a folder of 20,000 files.
+func checkFinder() {
+    let dir = "\(fixtureDir)/many"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    for i in 1...20000 { FileManager.default.createFile(atPath: String(format: "%@/order-%05d.txt", dir, i), contents: nil) }
+    report["files"] = (try? FileManager.default.contentsOfDirectory(atPath: dir).count) ?? 0
+    lsopen(["-a", "Finder", dir]); sleep(8)
+    guard let foundApp = appElement("com.apple.finder") else { report["error"] = "Finder has no window"; screenShot("finder-none"); return }
+    let (app, pid) = foundApp
+    front(app)
+    chord(19, .maskCommand); sleep(2) // View as List
+    if let w = focusWindow(app) {
+        var pos = CGPoint(x: 40, y: 40), size = CGSize(width: 900, height: 600)
+        AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &pos)!)
+        AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+    }
+    sleep(25)
+    front(app)
+    screenShot("finder-list")
+    guard let w = mainWindow(pid) else { report["error"] = "no window"; return }
+    let b = w.bounds
+    // four rows of the name column and one in the sidebar
+    var points: [CGPoint] = []
+    for dy in [150, 230, 310, 390] { points.append(CGPoint(x: b.minX + 300, y: b.minY + CGFloat(dy))) }
+    points.append(CGPoint(x: b.minX + 60, y: b.minY + 160))
+    boundedWalk(app, pid, "finder_list_20000_files", points)
+    if let fw = focusWindow(app) { dumpTree([fw], "finder.txt") }
 }
 
 func checkIDE(_ xcode: Bool) {
     let big = "\(fixtureDir)/big"
     if xcode {
-        lsopen(["-a", "Xcode", "\(big)/Package.swift"]); sleep(45)
+        // opening the folder opens the package as a project
+        lsopen(["-a", "Xcode", big]); sleep(45)
         lsopen(["-a", "Xcode", "\(big)/Sources/Big/File1500.swift"]); sleep(10)
         chord(38, [.maskCommand, .maskShift]); sleep(6)
     } else {
         lsopen(["-na", "Visual Studio Code", "--args", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-telemetry", "--new-window", "\(big)/Sources/Big"]); sleep(20)
     }
     let bundle = xcode ? "com.apple.dt.Xcode" : "com.microsoft.VSCode"
-    guard let (app, pid) = appElement(bundle) else { report["error"] = "no window"; screenShot("\(mode)"); return }
+    guard let foundApp = appElement(bundle) else { report["error"] = "no window"; screenShot("\(mode)"); return }
+    let (app, pid) = foundApp
     front(app); sleep(2)
     if !xcode { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue); sleep(8) }
     screenShot("\(mode)")
@@ -522,7 +585,8 @@ func checkDisplays() {
     guard let second = ids.prefix(Int(count)).first(where: { $0 != CGMainDisplayID() }) else { report["not_measured"] = "the runner has one display and refused a virtual one"; return }
     let sb = CGDisplayBounds(second)
     lsopen(["-a", "TextEdit", "\(fixtureDir)/doc.txt"]); sleep(4)
-    guard let (app, pid) = appElement("com.apple.TextEdit"), let w = focusWindow(app) else { report["error"] = "TextEdit didn't start"; return }
+    guard let textEdit = appElement("com.apple.TextEdit"), let w = focusWindow(textEdit.0) else { report["error"] = "TextEdit didn't start"; return }
+    let (app, pid) = textEdit
     var pos = CGPoint(x: sb.minX + 60, y: sb.minY + 60), size = CGSize(width: 700, height: 650)
     AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &pos)!)
     AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
@@ -586,6 +650,7 @@ if mode == "window" || mode == "table" {
         case "mailsender": checkMailSender()
         case "mailsent": checkMailSent()
         case "bigtable": checkBigTable()
+        case "finder": checkFinder()
         case "ide-vscode": checkIDE(false)
         case "ide-xcode": checkIDE(true)
         case "displays": checkDisplays()

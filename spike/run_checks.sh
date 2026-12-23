@@ -21,6 +21,7 @@ for who in ("ana", "sam"):
     m.logout()
 PY
 one bigtable
+one finder
 one ide-vscode
 one ide-xcode
 # a second display, if the runner will make one
