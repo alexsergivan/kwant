@@ -347,10 +347,15 @@ export function keyProblem(e: unknown): { s: 'refused' | 'down'; text: string } 
 
 /** Where nudges go. `today` means no pings: everything waits in Today. */
 export type NudgeWhere = 'phone' | 'telegram' | 'today';
-export const PINGS_OFF = 'Pings are off. “Leave now” shows only in Today.';
+export const PINGS_OFF = 'Daily nudges are off, and everything is in Today. If something can’t wait, like “Leave now”, I can still ping a phone or Telegram you’ve set up.';
 export interface NudgeChoice {
   where: NudgeWhere;
   /** Nudges a day, kept while pings are off so picking My phone again brings the number back. */
+  max: number;
+}
+/** What the step shows. `null`: nothing is picked, because this browser can't ping and the saved nudges are still on. */
+export interface NudgeShown {
+  where: NudgeWhere | null;
   max: number;
 }
 const NUDGE_KEY = 'kwnt.life.nudges';
@@ -373,14 +378,37 @@ export function keepNudgeChoice(spaceId: string, c: NudgeChoice): void {
   }
 }
 
-/** What the step shows: the server's number decides whether pings are on; `granted` is this browser's permission. */
-export function nudgeChoice(serverMax: number, kept: NudgeChoice | null, granted: boolean): NudgeChoice {
-  if (serverMax <= 0) return kept?.max === 0 && (kept.where === 'telegram' || (kept.where === 'phone' && granted)) ? kept : { where: 'today', max: kept?.max || 3 };
+/** What the step opens on: the server's number decides whether nudges are on; `granted` is this browser's permission. */
+export function nudgeChoice(serverMax: number, kept: NudgeChoice | null, granted: boolean): NudgeShown {
+  if (serverMax <= 0) return kept?.where === 'telegram' && kept.max === 0 ? kept : { where: 'today', max: kept?.max || 3 };
   if (kept?.where === 'telegram') return { where: 'telegram', max: serverMax };
-  return { where: granted ? 'phone' : 'today', max: serverMax };
+  return { where: granted ? 'phone' : null, max: serverMax };
+}
+
+export type PingPermission = NotificationPermission | 'unsupported';
+/**
+ * The line while nothing is picked. `max` is the saved number, null when it isn't known. It never says other devices
+ * exist: this browser can't tell. `noted`: the note above already said why, so only what happens without a pick is left.
+ */
+export function nothingPicked(permission: PingPermission, max: number | null, noted = false): string {
+  const why = {
+    default: 'Nudges aren’t on in this browser yet. Pick My phone and it’ll ask if that’s OK. ',
+    denied: 'This browser doesn’t allow notifications. ',
+    unsupported: 'This browser can’t show notifications. ',
+    granted: '',
+  }[permission];
+  const stays = max === null ? '' : `: up to ${max} ${max === 1 ? 'nudge' : 'nudges'} a day, wherever you’ve already set them up`;
+  return `${noted ? '' : why}If you don’t pick, nothing changes${stays}.`;
+}
+/** The note after My phone was tapped and this browser didn't say yes. `kept` is the earlier pick, which stays. */
+export function phoneRefused(permission: PingPermission, kept: NudgeWhere | null): string {
+  const so = kept === 'today' ? ', so I’ve kept Only in Today' : kept === 'telegram' ? ', so I’ve kept Telegram' : '';
+  if (permission === 'denied') return `This browser doesn’t allow notifications${so}. To use My phone, allow them in the browser’s site settings, then pick it again.`;
+  if (permission === 'unsupported') return `This browser can’t show notifications${so}. To use My phone, add kwant to your home screen and open it from there.`;
+  return `My phone isn’t on yet${so}. Tap ${so ? 'My phone' : 'it'} again when you’re ready, and choose Allow when the browser asks.`;
 }
 /** The number the server gets: no pings is 0. */
-export const nudgeMax = (c: NudgeChoice): number => (c.where === 'today' ? 0 : c.max);
+export const nudgeMax = (c: NudgeShown): number => (c.where === 'today' ? 0 : c.max);
 
 /** What the person changed on the Nudges step, on this device. */
 export interface NudgeTouched {
@@ -392,14 +420,14 @@ export interface NudgeTouched {
 export type NudgeSaved = Pick<LifeSettings, 'quiet_max' | 'quiet_from' | 'quiet_to'>;
 
 /**
- * What Next saves: only what the person changed here, and only when it differs. A choice this step made by itself (Only
- * in Today where notifications aren't allowed) never turns nudges off for the other devices. `saved` is null when the
+ * What Next saves: only what the person changed here, and only when it differs. Nothing picked, or a choice this step
+ * made by itself, never changes the number for the other devices. `saved` is null when the
  * server's settings couldn't be read: the number on screen is then a guess, so it goes only when it was picked.
  */
-export function nudgePatch(saved: NudgeSaved | null, touched: NudgeTouched, shown: NudgeChoice & { from: string; to: string }): LifeSettingsPatch {
+export function nudgePatch(saved: NudgeSaved | null, touched: NudgeTouched, shown: NudgeShown & { from: string; to: string }): LifeSettingsPatch {
   const p: LifeSettingsPatch = {};
   const max = nudgeMax(shown);
-  const picked = shown.where === 'today' ? touched.where : touched.max || (touched.where && saved);
+  const picked = shown.where === 'today' ? touched.where : shown.where && (touched.max || (touched.where && saved));
   if (picked && saved?.quiet_max !== max) p.quiet_max = max;
   if (touched.from && saved?.quiet_from !== shown.from) p.quiet_from = shown.from;
   if (touched.to && saved?.quiet_to !== shown.to) p.quiet_to = shown.to;

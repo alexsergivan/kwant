@@ -69,6 +69,39 @@ test('F9: Next on another device saves nothing the person didn’t change', () =
   assert.deepEqual(m.nudgePatch({ ...saved, quiet_max: 0 }, { where: true }, { ...shown, where: 'phone', max: 3 }), { quiet_max: 3 }, 'pings on again');
 });
 
+test('F13: nothing is picked while nudges are on and this browser can’t ping', () => {
+  const kept = (where) => ({ where, max: 5 });
+  for (const k of [null, kept('today'), kept('phone')]) assert.deepEqual(m.nudgeChoice(5, k, false), { where: null, max: 5 }, `remembered here: ${k?.where}`);
+  assert.deepEqual(m.nudgeChoice(5, kept('telegram'), false), { where: 'telegram', max: 5 });
+  assert.deepEqual(m.nudgeChoice(5, null, true), { where: 'phone', max: 5 });
+  for (const granted of [true, false]) for (const k of [null, kept('today'), kept('phone'), { where: 'phone', max: 0 }]) assert.equal(m.nudgeChoice(0, k, granted).where, 'today', 'saved 0 is Only in Today');
+  const saved = { quiet_max: 5, quiet_from: '20:00', quiet_to: '09:00' };
+  const shown = { where: null, max: 6, from: '20:00', to: '09:00' };
+  for (const t of [{}, { where: true }, { max: true }]) assert.deepEqual(m.nudgePatch(saved, t, shown), {}, 'nothing picked sends no number');
+});
+
+test('F13: the line says why nothing is picked, and the saved number only when it is known', () => {
+  const stays = 'If you don’t pick, nothing changes: up to 5 nudges a day, wherever you’ve already set them up.';
+  assert.equal(m.nothingPicked('default', 5), `Nudges aren’t on in this browser yet. Pick My phone and it’ll ask if that’s OK. ${stays}`);
+  assert.equal(m.nothingPicked('denied', 5), `This browser doesn’t allow notifications. ${stays}`);
+  assert.equal(m.nothingPicked('unsupported', 5), `This browser can’t show notifications. ${stays}`);
+  assert.equal(m.nothingPicked('denied', 1, true), 'If you don’t pick, nothing changes: up to 1 nudge a day, wherever you’ve already set them up.');
+  assert.equal(m.nothingPicked('denied', null), 'This browser doesn’t allow notifications. If you don’t pick, nothing changes.');
+  assert.equal(m.nothingPicked('unsupported', null, true), 'If you don’t pick, nothing changes.');
+});
+
+test('F13: a refusal of My phone names the pick it kept, or none', () => {
+  const site = 'To use My phone, allow them in the browser’s site settings, then pick it again.';
+  const home = 'To use My phone, add kwant to your home screen and open it from there.';
+  assert.equal(m.phoneRefused('denied', 'today'), `This browser doesn’t allow notifications, so I’ve kept Only in Today. ${site}`);
+  assert.equal(m.phoneRefused('denied', 'telegram'), `This browser doesn’t allow notifications, so I’ve kept Telegram. ${site}`);
+  assert.equal(m.phoneRefused('denied', null), `This browser doesn’t allow notifications. ${site}`);
+  assert.equal(m.phoneRefused('default', 'telegram'), 'My phone isn’t on yet, so I’ve kept Telegram. Tap My phone again when you’re ready, and choose Allow when the browser asks.');
+  assert.equal(m.phoneRefused('default', null), 'My phone isn’t on yet. Tap it again when you’re ready, and choose Allow when the browser asks.');
+  assert.equal(m.phoneRefused('unsupported', 'today'), `This browser can’t show notifications, so I’ve kept Only in Today. ${home}`);
+  assert.equal(m.phoneRefused('unsupported', null), `This browser can’t show notifications. ${home}`);
+});
+
 test('F10: settings that couldn’t be read are never overwritten with the defaults on screen', () => {
   const shown = { where: 'today', max: 3, from: '22:00', to: '07:00' };
   assert.deepEqual(m.nudgePatch(null, {}, shown), {});
@@ -118,7 +151,7 @@ test('Mira 6: "Only in Today" sends no pings, is kept, and gives the number back
     if (had) Object.defineProperty(globalThis, 'localStorage', had);
     else delete globalThis.localStorage;
   }
-  assert.equal(m.PINGS_OFF, 'Pings are off. “Leave now” shows only in Today.');
+  assert.equal(m.PINGS_OFF, 'Daily nudges are off, and everything is in Today. If something can’t wait, like “Leave now”, I can still ping a phone or Telegram you’ve set up.');
 });
 
 test('Mira 7: bots are on only when the server says on', async () => {

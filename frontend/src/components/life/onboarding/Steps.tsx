@@ -44,10 +44,12 @@ import {
   initialOf,
   keepNudgeChoice,
   nextBirthday,
+  nothingPicked,
   nudgeChoice,
   nudgePatch,
   onboardingSource,
   parseWorkHours,
+  phoneRefused,
   readNudgeChoice,
   sameWorkHours,
   tzCity,
@@ -59,6 +61,7 @@ import {
   type NudgeSaved,
   type NudgeTouched,
   type NudgeWhere,
+  type PingPermission,
   type Person,
   type WorkHours,
 } from '../../../life/onboarding';
@@ -715,9 +718,15 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
   const saved = useRef<NudgeSaved | null>(null);
   /** What the person changed here: a late answer fills only the rest, and Next saves nothing else. */
   const touched = useRef<NudgeTouched>({});
-  const granted = notificationPermission() === 'granted';
-  const [where, setWhere] = useState<NudgeWhere>(granted ? 'phone' : 'today');
+  const permission = notificationPermission();
+  /** The saved nudges a day, for the line; null until the server answered. */
+  const [savedMax, setSavedMax] = useState<number | null>(null);
+  /** null: nothing is picked. My phone counts only once the browser said yes, so a refusal leaves the earlier pick. */
+  const [where, setWhere] = useState<NudgeWhere | null>(permission === 'granted' ? 'phone' : null);
+  const [refused, setRefused] = useState<PingPermission | null>(null);
   const [pushNote, setPushNote] = useState<string | null>(null);
+  /** The latest tap: the browser's answer to an older one no longer counts. */
+  const tap = useRef(0);
   const ids = { from: useId(), to: useId() };
 
   useEffect(() => {
@@ -726,6 +735,7 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
       (s) => {
         if (!live) return;
         saved.current = s;
+        setSavedMax(s.quiet_max);
         const c = nudgeChoice(s.quiet_max, readNudgeChoice(spaceId), notificationPermission() === 'granted');
         if (!touched.current.where) setWhere(c.where);
         if (!touched.current.max) setMax(c.max);
@@ -748,11 +758,12 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
       saved.current = await lifeSettingsSource.get(spaceId);
       choice.max = nudgeChoice(saved.current.quiet_max, readNudgeChoice(spaceId), false).max;
       setMax(choice.max);
+      setSavedMax(saved.current.quiet_max);
     }
     // Only in Today is saved as no nudges a day: the server then sends none, and Today still has everything.
     const patch = nudgePatch(saved.current, t, { ...choice, from, to });
     if (Object.keys(patch).length) saved.current = await lifeSettingsSource.put(spaceId, patch);
-    if (t.where || t.max) keepNudgeChoice(spaceId, choice);
+    if (where && (t.where || t.max)) keepNudgeChoice(spaceId, { where, max: choice.max });
     return true;
   };
   const saveRef = useRef(save);
@@ -763,29 +774,32 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
   }, [setSaver]);
 
   const pick = async (w: NudgeWhere) => {
+    const mine = ++tap.current;
+    setRefused(null);
+    setPushNote(null);
+    if (w === 'phone') {
+      let p = notificationPermission();
+      if (p === 'default') p = await Notification.requestPermission().catch(() => 'default' as const);
+      if (mine !== tap.current) return;
+      if (p !== 'granted') {
+        setRefused(p);
+        if (where === 'phone') {
+          // It was allowed when they picked it and isn't any more, so there is no earlier pick to keep.
+          delete touched.current.where;
+          setWhere(null);
+        }
+        return;
+      }
+    }
     touched.current.where = true;
     setWhere(w);
-    setPushNote(null);
     if (w !== 'phone') return;
-    const p0 = notificationPermission();
-    if (p0 === 'unsupported') {
-      setPushNote('This browser can’t show notifications. Add kwant to your home screen, or pick Telegram.');
-      return;
-    }
-    const p = p0 === 'default' ? await Notification.requestPermission() : p0;
-    if (p !== 'granted') {
-      setPushNote('Notifications are blocked in this browser. Allow them in its site settings, then pick My phone again.');
-      setWhere('today');
-      // They asked for pings and this browser said no: that isn't a pick of Only in Today.
-      delete touched.current.where;
-      return;
-    }
     localStorage.setItem(BROWSER_NOTIFY_KEY, 'on');
     try {
       const reg = await swRegistration();
       if (reg) await subscribePush(reg);
     } catch {
-      setPushNote('Nudges show while this app is open. For when it’s closed, turn on notifications in Settings.');
+      if (mine === tap.current) setPushNote('Nudges show while this app is open. For when it’s closed, turn on notifications in Settings.');
     }
   };
 
@@ -798,6 +812,7 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
     touched.current[which] = true;
     (which === 'from' ? setFrom : setTo)(v);
   };
+  const note = refused ? phoneRefused(refused, where) : pushNote;
   // Rows wrap rather than squeeze: with large text the control drops under its words (Mira 12).
   const row = 'flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline px-3.5 py-3';
   const words = 'min-w-0 flex-[1_1_8rem]';
@@ -832,15 +847,15 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
               </button>
             ))}
           </div>
+          {/* Always on the page, so a screen reader hears the text change; out of the layout while it's empty. */}
+          <p role="status" className={note ? 'text-meta text-ink2' : 'sr-only'}>
+            {note}
+          </p>
+          {where === null ? <Told>{nothingPicked(permission, savedMax, !!refused)}</Told> : null}
           {where === 'telegram' ? <Told>Connect Telegram in Settings › Connections, and your nudges go there too.</Told> : null}
           {where === 'today' ? <Told>{PINGS_OFF}</Told> : null}
-          {pushNote ? (
-            <p role="status" className="text-meta text-ink2">
-              {pushNote}
-            </p>
-          ) : null}
         </div>
-        {where === 'today' ? null : (
+        {where === 'today' || where === null ? null : (
           <>
             <div className={row}>
               <Bell size={18} aria-hidden="true" className={icon} />
