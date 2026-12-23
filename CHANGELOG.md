@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- The Linux app's notifications now run on the newest version of the D-Bus library behind them (zbus 6); they look and click the same
+
 ## [Mac 0.12.36] - 2026-12-23
 
 kwant 0.12.36: search that takes you to the answer, names with accents that find their bot, a What's new that's easier to scan and clearer help for Ollama models.

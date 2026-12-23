@@ -38,9 +38,12 @@ tauri-plugin-single-instance = "2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace", "NSResponder", "NSWindow", "NSScreen", "NSGraphics"] }
 
-# Desktop notifications for the nudge over D-Bus (already in the tree via the single-instance plugin)
+# Desktop notifications for the nudge over D-Bus. The single-instance plugin still links zbus 5,
+# so the lockfile holds both; the second copy goes away when the plugin moves to 6.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
+zbus = "6"
+# `next()` on zbus's signal streams (already in the tree via zbus 5 and reqwest)
+futures-util = { version = "0.3", default-features = false }
 # Turns WebKit's media off in an AppImage without GStreamer plugins (already in the tree via wry)
 webkit2gtk = { version = "3", features = ["v2_40"] }
 
