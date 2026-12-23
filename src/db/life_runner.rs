@@ -122,11 +122,12 @@ async fn late_reminder_in(
 ) -> Result<(), DbError> {
     let yes: Option<DateTime<Utc>> = sqlx::query_scalar(
         "SELECT m.accepted_at FROM life_moments m JOIN life_steps s ON s.space_id = m.space_id AND s.moment_id = m.id \
-         WHERE m.space_id = ? AND m.id = ? AND m.state IN ('doing', 'done') AND m.accepted_by = 'person' \
+         WHERE m.space_id = ? AND m.id = ? AND m.state IN ('doing', 'done') AND m.accepted_by = ? \
          AND m.accepted_at IS NOT NULL AND s.step_key = ? AND s.mode = 'ask' AND s.state IN ('done', 'failed')",
     )
     .bind(space.as_str())
     .bind(moment_id)
+    .bind("person")
     .bind(r.step_key)
     .fetch_optional(&mut *tx)
     .await?;
