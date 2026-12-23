@@ -36,6 +36,8 @@ const settle = async (n = 14) => {
   for (let i = 0; i < n; i++) await wait(0);
 };
 const clone = (x) => JSON.parse(JSON.stringify(x));
+/** Not on the page. Never `assert.equal(element, null)`: when that fails it prints the whole page tree and runs out of memory. */
+const gone = (e, msg) => assert.ok(!e, msg ?? 'it isn’t on the page');
 const text = (e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
 // ── A small Life server ─────────────────────────────────────────────────────────────────────────
@@ -197,10 +199,10 @@ test('3: a server without the route: no box, no examples, and no sentence that a
   for (const today of [day(), day({ hello: hello({ first_time: true }) }), day({ live: [{ ...clone(m.fx.LIFE_DENTIST_LIVE) }] })]) {
     serve({ today, onboarding: null, tell: APP_PAGE });
     const t = await mount();
-    assert.equal(t.box(), null);
-    assert.equal(t.q('form'), null);
-    assert.equal(t.btn('Dentist Thursday 15:30'), undefined);
-    assert.equal(t.btn('Running late'), undefined, 'it only writes in the box');
+    gone(t.box());
+    gone(t.q('form'));
+    gone(t.btn('Dentist Thursday 15:30'));
+    gone(t.btn('Running late'), 'it only writes in the box');
     assert.doesNotMatch(t.text(), /\btell\b/i);
   }
 });
@@ -210,7 +212,7 @@ test('3: the route turns out to be missing on the way: the box goes, the words d
   const t = await mount();
   s.tell = APP_PAGE;
   await say(t, 'Dentist Thursday 15:30');
-  assert.equal(t.box(), null);
+  gone(t.box());
   assert.equal(t.note(), 'I can’t take notes here yet. You wrote: “Dentist Thursday 15:30”');
 });
 
@@ -236,7 +238,7 @@ test('5: something connected: nothing needs you, and only the apps that are real
     serve({ sources });
     const t = await mount();
     assert.equal(text(t.empty()?.querySelector('h2')), 'Nothing needs you, Alex');
-    assert.equal(t.btn('Connect a calendar'), undefined);
+    gone(t.btn('Connect a calendar'));
     return text(t.empty().querySelector('h2 + p'));
   };
   assert.equal(await names([source('composio_gmail'), source('composio_calendar', { last_status: null })]), 'I’m watching your calendar and Gmail. Tell me one thing if it’s not there.');
@@ -260,7 +262,7 @@ test('5: nothing connected: one sentence and a button that opens Your apps', asy
   await click(t.btn('Connect a calendar'));
   assert.ok(t.q('[data-life-onboarding="apps"]'), 'Your apps is open');
   await click(t.btn('Back to Today'));
-  assert.equal(t.q('[data-life-onboarding]'), null);
+  gone(t.q('[data-life-onboarding]'));
   assert.equal(s.calls.filter((c) => c.method === 'PUT').length, 0);
 });
 
@@ -279,7 +281,7 @@ test('5: the apps can’t be read: the page claims neither', async () => {
   const t = await mount();
   assert.equal(text(t.empty().querySelector('h2')), 'Nothing needs you, Alex');
   assert.equal(text(t.empty().querySelector('h2 + p')), 'Tell me one thing that’s coming up.');
-  assert.equal(t.btn('Connect a calendar'), undefined);
+  gone(t.btn('Connect a calendar'));
 });
 
 // ── 6 Large text ────────────────────────────────────────────────────────────────────────────────

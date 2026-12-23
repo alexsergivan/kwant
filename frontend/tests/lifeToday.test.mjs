@@ -39,6 +39,10 @@ const settle = async (n = 12) => {
 };
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
+// A page left mounted by a failed test polls forever, and the run never ends.
+const mounted = [];
+test.afterEach(() => mounted.splice(0).forEach((r) => r.unmount()));
+
 async function mountToday(data, props = {}) {
   document.body.innerHTML = '';
   life.lifeStore._reset();
@@ -46,6 +50,7 @@ async function mountToday(data, props = {}) {
   const el = document.createElement('div');
   document.body.appendChild(el);
   const root = createRoot(el);
+  mounted.push(root);
   root.render(h(m.TodayPage, { spaceId: 'spc_1', phone: true, ...props }));
   await settle();
   return { el, root, q: (x) => el.querySelector(x), qa: (x) => [...el.querySelectorAll(x)], text: () => el.textContent.replace(/\s+/g, ' ') };
@@ -124,7 +129,7 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.equal(v.qa('[aria-live]').length, 1, 'one live region');
 
   // Design check: nothing earned here, so no holo "done" ring on the buddy; the date line can wrap at the bar (QA D1).
-  assert.equal(v.q('section[aria-label="Greeting"] [data-state="done"]'), null, 'no holo ring on the buddy');
+  assert.ok(!v.q('section[aria-label="Greeting"] [data-state="done"]'), 'no holo ring on the buddy');
   const dl = v.q('[data-date-line]');
   assert.match(dl.className, /flex-wrap/);
   assert.equal(dl.querySelectorAll(':scope > .whitespace-nowrap').length, 2, 'date and ready line are separate break units');
@@ -150,7 +155,7 @@ test('desktop: Done quietly is open in the right column; the Physio strip offers
   for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.match(a.className, /min-h-\[44px\]/, 'Find parking links are 44 px targets (QA D3)');
   for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.doesNotMatch(a.className, /(^| )underline( |$)/, 'the Find parking pills read as buttons, not underlined links');
   assert.match(strip.querySelector('p').className, /overflow-wrap:break-word/, 'a long title wraps (QA D2)');
-  assert.equal(v.q('header [aria-label="Menu"]'), null, 'no phone menu on desktop');
+  assert.ok(!v.q('header [aria-label="Menu"]'), 'no phone menu on desktop');
   v.root.unmount();
 });
 
@@ -175,7 +180,7 @@ test('empty (mockup 02) and caught up (mockup 03)', async () => {
   assert.match(v.q('[data-caught-up]').textContent, /All caught up.*Next up: Anna’s gift ideas, ready by Dec 16\./);
   assert.match(v.text(), /Your helpers are resting\./);
   assert.equal(v.qa('[data-coming]').length, 4, 'Coming up stays');
-  assert.equal(v.q('[data-live-strip]'), null);
+  assert.ok(!v.q('[data-live-strip]'));
   v.root.unmount();
 });
 
@@ -190,10 +195,11 @@ test('error: one Try again in place of Ready, and Coming up hidden', async () =>
   const el = document.createElement('div');
   document.body.appendChild(el);
   const root = createRoot(el);
+  mounted.push(root);
   root.render(h(m.TodayPage, { spaceId: 'spc_1', phone: true }));
   await settle();
   assert.match(el.textContent, /Today didn’t load\./);
-  assert.equal(el.querySelector('[data-coming]'), null);
+  assert.ok(!el.querySelector('[data-coming]'));
   [...el.querySelectorAll('button')].find((b) => b.textContent === 'Try again').dispatchEvent(new MouseEvent('click', { bubbles: true }));
   await settle();
   assert.equal(el.querySelectorAll('[data-prep-card]').length, 3);
