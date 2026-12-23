@@ -15,19 +15,23 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::*;
-use kwnt::db::models::Approval;
+use kwnt::db::models::{Approval, NewMessage};
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::events::RuntimeEvent;
-use kwnt::mcp::{risk_key::RiskKey, McpTurnContext, ToolApprovalRequest};
+use kwnt::mcp::{risk_key::RiskKey, screen_floor::Target, McpTurnContext, ToolApprovalRequest};
 use kwnt::screen::{helper::Helper, Screen};
 use kwnt::server::continuity::{SelfScope, TurnOrigin};
 use kwnt::server::dev::floor;
 use kwnt::server::mcp_runtime::{self, TurnApprovalOpts};
+use kwnt::server::work_ahead;
 use serde_json::{json, Value};
+use tokio::sync::{broadcast, oneshot};
 
 const HELPER: &str = r##"#!/usr/bin/env python3
 import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "helpers.log"), "a") as f:
+    f.write("%d\n" % os.getpid())
 def world():
     with open(os.path.join(here, "world.json")) as f:
         return json.load(f)
@@ -983,4 +987,246 @@ async fn a_late_always_allow_counts_only_where_its_card_offered_it() {
     ] {
         assert!(prompt.contains("Find the window again") && prompt.contains("TextEdit"), "{prompt}");
     }
+}
+
+/// What ends a running turn before its own end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cut {
+    /// Its caller's time limit, which drops it as `tokio::time::timeout` does.
+    Limit,
+    /// A panic in the task that runs it.
+    Panic,
+}
+
+/// A real turn of bot `b` whose program (the fake claude) hangs; the test makes its screen calls.
+struct Running {
+    /// The turn's own token, from the config its program was given.
+    token: String,
+    /// The program's process id.
+    program: String,
+    cut: Option<oneshot::Sender<Cut>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Running {
+    async fn cut(&mut self, how: Cut) {
+        self.cut.take().unwrap().send(how).unwrap();
+        assert_eq!((&mut self.task).await.is_err(), how == Cut::Panic);
+    }
+}
+
+impl Drop for Running {
+    /// A program that outlived its turn doesn't outlive the test.
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill").args(["-9", &self.program]).output();
+    }
+}
+
+/// Whether process `pid` runs (one that ended and wasn't collected yet doesn't).
+fn alive(pid: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+impl Mac {
+    /// Starts a turn whose program hangs for `hang_ms`, and waits until the program is there. A
+    /// work-ahead run: its public function runs the turn in its caller's own task, as Dev mode's
+    /// "Fix it" does, so dropping it drops the turn.
+    async fn running(&self, tag: &str, hang_ms: u64) -> Running {
+        let (state, bot) = (self.env.state.clone(), self.env.b.clone());
+        let asked = NewMessage {
+            channel_id: None,
+            direct_kwant_id: Some(bot.clone()),
+            sender_role: "user".into(),
+            sender_id: "user".into(),
+            text: format!("Finish the letter. HANGONCE:{tag}:{hang_ms}"),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        state.db.insert_message(&asked).await.unwrap();
+        let lead = state.db.get_kwant(&bot).await.unwrap().unwrap();
+        let space = SpaceId::new(&lead.space_id);
+        let row = state.db.start_work_ahead_run(&space, &bot, &bot, "2026-01-01").await.unwrap();
+        let chat = work_ahead::Candidate { context_id: bot, channel_id: None, thread_id: None, lead, space, quiet_hours: 3 };
+        let (cut, how) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let cut_off = async {
+                match how.await {
+                    Ok(Cut::Limit) => {}
+                    Ok(Cut::Panic) => panic!("a bug in the turn's own task"),
+                    Err(_) => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = Box::pin(work_ahead::run(&state, chat, row)) => {}
+                _ = cut_off => {}
+            }
+        });
+        let marker = format!("HANGONCE:{tag}:");
+        let started = || {
+            std::fs::read_dir(prompts_dir()).unwrap().flatten().find_map(|e| {
+                let args = std::fs::read_to_string(e.path()).ok().filter(|a| a.contains(&marker))?;
+                let config = args.lines().skip_while(|a| *a != "--mcp-config").nth(1)?.to_string();
+                Some((e.file_name().to_string_lossy().split('-').next()?.to_string(), config))
+            })
+        };
+        wait_for("the turn's program", || async { started().is_some() }).await;
+        let (program, config) = started().unwrap();
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
+        let auth = config["mcpServers"]["kwnt_screen"]["headers"]["Authorization"].as_str().unwrap_or_else(|| panic!("no screen in the turn"));
+        Running { token: auth.trim_start_matches("Bearer ").to_string(), program, cut: Some(cut), task }
+    }
+
+    /// The helper processes that run.
+    fn helpers(&self) -> usize {
+        let log = std::fs::read_to_string(self.dir.path().join("helpers.log")).unwrap_or_default();
+        log.lines().filter(|pid| alive(pid)).count()
+    }
+
+    /// The screen is let go: no helper, nothing in the list, and the turn's token opens nothing.
+    async fn let_go(&self, token: &str) {
+        wait_for("the helper to end", || async { self.helpers() == 0 }).await;
+        assert_eq!(self.rpc(token, "tools/list", json!({})).await.0, StatusCode::UNAUTHORIZED);
+        // The list a page reads when it loads, where this kwant has one
+        let v = self.page("/api/screen").await;
+        assert!(v["sessions"].as_array().is_none_or(Vec::is_empty), "{v}");
+    }
+}
+
+/// An end as it was told: the turn, the reason, and the apps whose Always allow is gone.
+type End = (Option<String>, String, Vec<String>);
+
+/// The turn that used the screen, and every end told; waits for the first, and a while for a second.
+async fn told(events: &mut broadcast::Receiver<RuntimeEvent>) -> (Option<String>, Vec<End>) {
+    let (mut used, mut ended) = (None, Vec::new());
+    let mut left = 100;
+    while left > 0 {
+        while let Ok(e) = events.try_recv() {
+            match e {
+                RuntimeEvent::ScreenSession { turn_id, .. } => used = Some(turn_id),
+                RuntimeEvent::ScreenSessionEnded { turn_id, reason, cleared_grants, .. } => ended.push((turn_id, reason, cleared_grants)),
+                _ => {}
+            }
+        }
+        left = if ended.is_empty() { left - 1 } else { left.min(10) - 1 };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (used, ended)
+}
+
+fn text_edit() -> Target {
+    Target { bundle_id: Some("com.apple.TextEdit".into()), app_name: Some("TextEdit".into()), ..Default::default() }
+}
+
+async fn a_cut_ends_the_session(tag: &str, how: Cut) {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let mut turn = mac.running(tag, 120_000).await;
+    mac.look(&turn.token, 11, 1).await;
+    assert!(alive(&turn.program) && mac.helpers() == 1);
+
+    turn.cut(how).await;
+    let (used, ended) = told(&mut events).await;
+    assert!(used.is_some());
+    assert_eq!(ended, vec![(used, "finished".to_string(), vec![])], "told once");
+    wait_for("the program to stop", || async { !alive(&turn.program) }).await;
+    mac.let_go(&turn.token).await;
+}
+
+#[tokio::test]
+async fn a_turn_dropped_at_its_time_limit_stops_its_program_and_ends_its_session_once() {
+    a_cut_ends_the_session("screencutlimit", Cut::Limit).await;
+}
+
+#[tokio::test]
+async fn a_turn_whose_task_panics_stops_its_program_and_ends_its_session_once() {
+    a_cut_ends_the_session("screencutpanic", Cut::Panic).await;
+}
+
+#[tokio::test]
+async fn a_dropped_turn_takes_its_bots_always_allow_and_no_other_bots() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let grants = &mac.env.state.screen_turns.grants;
+    assert!(grants.allow_in_app(&mac.env.a, &text_edit()));
+    let mut turn = mac.running("screencutgrant", 120_000).await;
+    mac.look(&turn.token, 11, 1).await;
+    let (_, _, (text, failed)) = mac.asked(&turn.token, "click", json!({"element_token": "s1:1"}), "always_allow", || ()).await;
+    assert!(!failed && grants.bots().contains(&mac.env.b), "{text}");
+
+    turn.cut(Cut::Limit).await;
+    let (used, ended) = told(&mut events).await;
+    assert_eq!(ended, vec![(used, "finished".to_string(), vec!["TextEdit".to_string()])]);
+    assert_eq!(grants.bots(), vec![mac.env.a.clone()]);
+}
+
+#[tokio::test]
+async fn a_card_that_waits_when_its_turn_is_dropped_is_withdrawn_and_nothing_runs() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let mut turn = mac.running("screencutcard", 120_000).await;
+    let token = turn.token.clone();
+    mac.look(&token, 11, 1).await;
+    let limit = async {
+        wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+        turn.cut(Cut::Limit).await;
+    };
+    let both = async { tokio::join!(mac.tool(&token, "click", json!({"element_token": "s1:1"})), limit) };
+    let ((text, failed), ()) = tokio::time::timeout(Duration::from_secs(40), both).await.expect("the call ended with its turn");
+    assert!(failed, "{text}");
+    wait_for("the card to go", || async { mac.cards().await.is_empty() }).await;
+    assert!(mac.acts().is_empty());
+    let (used, ended) = told(&mut events).await;
+    assert_eq!(ended, vec![(used, "finished".to_string(), vec![])]);
+    mac.let_go(&token).await;
+}
+
+#[tokio::test]
+async fn a_dropped_turn_that_never_used_the_screen_tells_nothing_and_cant_start_to() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    assert!(mac.env.state.screen_turns.grants.allow_in_app(&mac.env.b, &text_edit()));
+    let mut turn = mac.running("screencutunused", 120_000).await;
+    turn.cut(Cut::Limit).await;
+    mac.let_go(&turn.token).await;
+    assert_eq!(told(&mut events).await, (None, vec![]));
+    assert_eq!(mac.env.state.screen_turns.grants.bots(), vec![mac.env.b.clone()], "its Always allow stays");
+}
+
+#[tokio::test]
+async fn a_turn_dropped_while_it_ends_still_tells_its_end_once() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let t = mac.turn().await;
+    mac.look(&t.token, 11, 1).await;
+    let ends = async {
+        wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+        // One step of the end, which waits for the call that holds the helper; then it is dropped
+        tokio::select! {
+            biased;
+            _ = mcp_runtime::finish_turn(&mac.env.state, &t.token) => panic!("it didn't wait for the helper"),
+            _ = std::future::ready(()) => {}
+        }
+    };
+    let ((text, failed), ()) = tokio::join!(mac.tool(&t.token, "click", json!({"element_token": "s1:1"})), ends);
+    assert!(failed && mac.acts().is_empty(), "{text}");
+    assert_eq!(told(&mut events).await.1, vec![(Some(t.id.clone()), "finished".to_string(), vec![])]);
+    mac.let_go(&t.token).await;
+}
+
+#[tokio::test]
+async fn a_turn_that_reaches_its_end_tells_it_once_and_keeps_always_allow() {
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    assert!(mac.env.state.screen_turns.grants.allow_in_app(&mac.env.b, &text_edit()));
+    let mut turn = mac.running("screencutnormal", 8_000).await;
+    mac.look(&turn.token, 11, 1).await;
+    (&mut turn.task).await.unwrap();
+    let (used, ended) = told(&mut events).await;
+    assert!(used.is_some());
+    assert_eq!(ended, vec![(used, "finished".to_string(), vec![])]);
+    assert_eq!(mac.env.state.screen_turns.grants.bots(), vec![mac.env.b.clone()]);
+    mac.let_go(&turn.token).await;
 }
