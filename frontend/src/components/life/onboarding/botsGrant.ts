@@ -3,7 +3,7 @@
 // the bots leaves it off while kwant asks every few seconds whether that sign-in is finished.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LifeApiError } from '../../../life/settings';
-import { BOTS_FAILED, botsFailed, botsKeepWaiting, onboardingSource, type BotsAnswer } from '../../../life/onboarding';
+import { BOTS_FAILED, botsFailed, botsKeepWaiting, onboardingSource, type BotsAnswer, type BotsSeen } from '../../../life/onboarding';
 
 const ASK_MS = 3000;
 const ASK_FOR_MS = 10 * 60 * 1000;
@@ -20,6 +20,16 @@ export interface BotsRow {
   note: string | null;
 }
 const OFF: BotsRow = { offered: true, on: false, busy: false, waiting: null, note: null };
+
+/**
+ * A row after the list is read again, which also happens when another app connects. The list only knows saved grants, so
+ * a change still being answered or a sign-in still open keeps its lines, unless the list says that sign-in is finished.
+ */
+export function seenRow(old: BotsRow | undefined, seen: BotsSeen | undefined): BotsRow {
+  if (!seen) return { ...OFF, offered: false };
+  if (old?.busy || (old?.waiting && seen.offered && !seen.on)) return old;
+  return { ...OFF, ...seen, note: old && !old.waiting && old.on === seen.on ? old.note : null };
+}
 
 export interface BotsGrants {
   load: 'loading' | 'bad' | 'ok';
@@ -59,7 +69,7 @@ export function useBotsGrants(spaceId: string, ids: string[], onStale: () => voi
         if (!live) return;
         setRows((m) => {
           const n = { ...m };
-          for (const id of key.split(' ')) if (turn.current[id] === before[id]) n[id] = seen[id] ? { ...OFF, ...seen[id] } : { ...OFF, offered: false };
+          for (const id of key.split(' ')) if (turn.current[id] === before[id]) n[id] = seenRow(m[id], seen[id]);
           return n;
         });
         setLoad('ok');

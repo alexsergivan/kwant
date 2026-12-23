@@ -147,6 +147,7 @@ async function serve(page, m) {
     }
     if (p === '/api/life/about') {
       if (method === 'GET') {
+        if (m.aboutDown) return json(500, { error: 'internal' });
         if (m.aboutDelay) await new Promise((r) => setTimeout(r, m.aboutDelay));
         return json(200, { facts: m.about });
       }
@@ -163,8 +164,10 @@ async function serve(page, m) {
     if (p === '/api/life/people/import') {
       const cards = String(body).split('BEGIN:VCARD').slice(1);
       const found = cards.map((c) => ({ name: /FN:(.*)/.exec(c)?.[1].trim(), birthday: /BDAY:\d{4}-?(\d\d)-?(\d\d)/.exec(c)?.slice(1, 3).join('-') })).filter((c) => c.birthday);
-      for (const c of found) m.people.push({ id: `v${m.people.length + 1}`, relation: null, ...c });
-      return json(200, { imported: found.length, skipped: 0, people: m.people.length });
+      // As people_routes.rs: `skipped` is every card that wasn't added, `over_cap` only those the full list (200) left out.
+      const added = found.slice(0, Math.max(0, 200 - m.people.length));
+      for (const c of added) m.people.push({ id: `v${m.people.length + 1}`, relation: null, ...c });
+      return json(200, { imported: added.length, skipped: cards.length - added.length, over_cap: found.length - added.length, people: m.people.length });
     }
     if (p === '/api/life/people' && method === 'POST') {
       const person = { id: `p${m.people.length + 1}`, ...body };
@@ -222,6 +225,7 @@ async function serve(page, m) {
     }
     if (src && method === 'PATCH') return json(200, {});
     if (p === '/api/spaces/sp1/life') {
+      if (m.settingsDown && method === 'GET') return json(500, { error: 'internal' });
       if (method === 'PUT') Object.assign(m.settings, body);
       return json(200, m.settings);
     }
@@ -626,6 +630,42 @@ async function contacts(cfg) {
   }
 }
 
+/** F7: people without a birthday never make the list "full"; only the ones over 200 do, with their own number. */
+async function contactsFull(cfg) {
+  const m = model({ step: 'people', ...LEFT, people: [] });
+  const { ctx, page } = await open(cfg, m);
+  const tile = page.locator('[data-ob-tile="contacts_file"]');
+  const said = tile.locator('[role=status]');
+  const add = async (list) => {
+    await tile.locator('input[type=file]').setInputFiles(vcf(list));
+    await said.waitFor({ timeout: 6000 }).catch(() => {});
+    return ((await said.textContent({ timeout: 500 }).catch(() => '')) ?? '').trim();
+  };
+  const again = async () => {
+    await page.reload();
+    await goOn(page, 'Who matters most?');
+  };
+  const NONE = [['No Bday One', null], ['No Bday Two', null], ['No Bday Three', null]];
+  try {
+    await goOn(page, 'Who matters most?');
+    let got = await add(NONE);
+    expect(cfg, got === 'No birthdays in that file. Add them one by one above.', `three contacts, no birthday: "${got}"`);
+    await tile.scrollIntoViewIfNeeded();
+    await look(cfg, page, '03e-people-contacts-none');
+    await again();
+    got = await add([...NONE, ['Soon Sue', day(5)], ['Later Lee', day(40)]]);
+    expect(cfg, got === `Found 2 birthdays. Next up: Soon Sue, ${dayText(5)}.`, `two birthdays and three without: "${got}"`);
+    m.people = [];
+    await again();
+    got = await add([...NONE, ['Soon Sue', day(5)], ...Array.from({ length: 204 }, (_, i) => [`Friend ${i + 1}`, day(40 + (i % 200))])]);
+    expect(cfg, got === `Found 200 birthdays. Next up: Soon Sue, ${dayText(5)}. Your list is full at 200, so I left 5 out.`, `205 birthdays and three without: "${got}"`);
+    await tile.scrollIntoViewIfNeeded();
+    await look(cfg, page, '03f-people-contacts-full');
+  } finally {
+    await ctx.close();
+  }
+}
+
 /** Mira 6: Only in Today is saved, and still picked when the step opens again. */
 async function pingsOff(cfg) {
   const m = model({ step: 'nudge', ...LEFT });
@@ -652,6 +692,96 @@ async function pingsOff(cfg) {
     await page.reload();
     await goOn(page, 'How should I nudge you?');
     expect(cfg, m.settings.quiet_max === 5 && (await until(() => pressed('Telegram'), (v) => v === 'true')) === 'true', 'Telegram is not kept after opening the step again');
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** F9 and F10: Next saves only what was changed here, and never a default over settings it couldn't read. */
+async function onlyMine(cfg) {
+  const m = model({ step: 'nudge', ...LEFT });
+  const mine = { quiet_max: 5, quiet_from: '20:00', quiet_to: '09:00' };
+  const { ctx, page } = await open(cfg, m);
+  const puts = () => m.calls.filter((c) => c.p === '/api/spaces/sp1/life' && c.method === 'PUT').map((c) => c.body);
+  // Every round is a device that never picked anything: this browser's own choice is cleared.
+  const visit = async (act, down = false) => {
+    Object.assign(m, { step: 'nudge', settingsDown: down, calls: [] });
+    Object.assign(m.settings, mine);
+    await page.evaluate(() => localStorage.clear());
+    const read = page.waitForResponse((r) => r.url().endsWith('/api/spaces/sp1/life'), { timeout: 8000 }).catch(() => null);
+    await page.reload();
+    await goOn(page, 'How should I nudge you?');
+    await read;
+    await page.waitForTimeout(200);
+    await act?.();
+    await primary(page).click();
+  };
+  const moved = () => page.locator('[data-life-onboarding] h1', { hasText: 'Having a look' }).waitFor({ timeout: 4000 }).then(() => true, () => false);
+  const btn = (name) => page.getByRole('button', { name });
+  const sent = async (what, want) => {
+    expect(cfg, await moved(), `${what}: Next doesn’t go on`);
+    expect(cfg, JSON.stringify(puts()) === JSON.stringify(want), `${what}: sent ${JSON.stringify(puts())}, not ${JSON.stringify(want)}`);
+  };
+  try {
+    await visit();
+    await sent('nothing changed on a second device', []);
+    await visit(() => btn('Only in Today').click());
+    await sent('Only in Today picked there', [{ quiet_max: 0 }]);
+    await visit(async () => {
+      await btn('Telegram').click();
+      await btn('More nudges').click();
+    });
+    await sent('one more a day', [{ quiet_max: 6 }]);
+    await visit(null, true);
+    await sent('settings not read, nothing changed', []);
+    // Pings on without a number, and the saved number still can't be read: it stays and says so, then saves nothing over the 5.
+    await visit(() => btn('Telegram').click(), true);
+    expect(cfg, await page.getByText('That didn’t save').first().waitFor({ timeout: 4000 }).then(() => true, () => false), 'settings not read, Telegram picked: it doesn’t say it didn’t save');
+    expect(cfg, puts().length === 0, `settings not read, Telegram picked: sent ${JSON.stringify(puts())}`);
+    await look(cfg, page, '05c-nudges-not-read');
+    m.settingsDown = false;
+    await primary(page).click();
+    await sent('read on the second try', []);
+    // The You step: a name filled in from the profile isn't saved over an About that couldn't be read.
+    Object.assign(m, { step: 'you', aboutDown: true, calls: [] });
+    await page.reload();
+    await goOn(page, 'Nice to meet you');
+    await page.waitForTimeout(300);
+    await primary(page).click();
+    await page.locator('[data-life-onboarding] h1', { hasText: 'Who matters most?' }).waitFor({ timeout: 4000 });
+    const about = m.calls.filter((c) => c.p === '/api/life/about' && c.method === 'PUT').map((c) => c.body);
+    expect(cfg, about.length === 0, `About not read, nothing changed: sent ${JSON.stringify(about)}`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+/** F8: connecting a second app keeps the first app's bots' sign-in on screen, and it still turns on. */
+async function botsStay(cfg) {
+  const m = model({ step: 'apps', ...LEFT, reason: null, connected: { gmail: 'src_gmail' }, botsMode: 'signin' });
+  const { ctx, page } = await open(cfg, m);
+  try {
+    await goOn(page, 'Where does your life live?');
+    const tile = page.locator('[data-ob-tile="gmail"]');
+    const line = tile.locator('[data-ob-bots]');
+    let popup = page.waitForEvent('popup', { timeout: 4000 }).catch(() => null);
+    await tile.getByText('My bots may use it too').click();
+    await shut(await popup);
+    await line.getByText('Finish signing in to Gmail').waitFor({ timeout: 4000 });
+    const before = await line.textContent();
+    popup = page.waitForEvent('popup', { timeout: 4000 }).catch(() => null);
+    const list = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/life/sources' && r.request().method() === 'GET', { timeout: 15000 }).catch(() => null);
+    await page.getByRole('button', { name: /Connect: Google Calendar/ }).click();
+    await shut(await popup);
+    await page.locator('[data-ob-tile="google_calendar"][data-ob-view="connected"]').waitFor({ timeout: 15000 });
+    await list;
+    await page.waitForTimeout(300);
+    expect(cfg, (await line.textContent()) === before, `after a second app the bots’ line says "${await line.textContent()}", not "${before}"`);
+    for (const name of [/Open it again/, 'Cancel']) expect(cfg, (await line.getByRole('button', { name }).or(line.getByRole('link', { name })).count()) === 1, `after a second app ${name} is gone`);
+    await line.scrollIntoViewIfNeeded();
+    await look(cfg, page, '04j-apps-bots-second-app');
+    m.botsSignedIn = true;
+    expect(cfg, await until(() => tile.locator('input[type=checkbox]').isChecked(), (v) => v, 9000), 'after a second app the box does not turn on when the sign-in is finished');
   } finally {
     await ctx.close();
   }
@@ -788,7 +918,7 @@ const configs = [
   { name: 'phone-dark-big', width: 390, theme: 'dark', big: true },
 ];
 const only = process.env.ONLY;
-const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, pingsOff, botsBox, again });
+const parts = (cfg) => (cfg.big ? { bigText } : { walk, resume, hours, contacts, contactsFull, pingsOff, onlyMine, botsBox, botsStay, again });
 const jobs = configs.filter((c) => !only || c.name.includes(only)).flatMap((cfg) => Object.entries(parts(cfg)).filter(([name]) => !process.env.PART || name === process.env.PART).map(([name, run]) => ({ cfg, name, run })));
 const next = async () => {
   for (let j = jobs.shift(); j; j = jobs.shift()) {

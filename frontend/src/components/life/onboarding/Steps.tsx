@@ -38,13 +38,14 @@ import {
   birthdayOf,
   birthdayText,
   cleanText,
+  contactsSaid,
   deviceTz,
   hoursText,
   initialOf,
   keepNudgeChoice,
   nextBirthday,
   nudgeChoice,
-  nudgeMax,
+  nudgePatch,
   onboardingSource,
   parseWorkHours,
   readNudgeChoice,
@@ -54,6 +55,9 @@ import {
   workHoursBody,
   type AboutPatch,
   type Focus,
+  type Imported,
+  type NudgeSaved,
+  type NudgeTouched,
   type NudgeWhere,
   type Person,
   type WorkHours,
@@ -136,6 +140,8 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
   const [ask, setAsk] = useState<string | null>(null);
   const [askBusy, setAskBusy] = useState(false);
   const saved = useRef<{ name: string; home: string; focus: Focus | null; work: Work | null }>({ name: '', home: '', focus: null, work: null });
+  /** About answered: until then the name filled in from the profile isn't saved over one it may have. */
+  const read = useRef(false);
   // What the person changed before About answered: a late answer fills only the fields they haven't touched.
   const touched = useRef<{ name?: boolean; home?: boolean; focus?: boolean; work?: boolean }>({});
   const ids = { name: useId(), home: useId(), from: useId(), to: useId() };
@@ -151,6 +157,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
         const f = FOCUS.some((x) => x.key === get('focus')) || get('focus') === 'everything' ? (get('focus') as Focus) : null;
         const w = parseWorkHours(get('work_hours'));
         saved.current = { name: n, home: h, focus: f, work: w };
+        read.current = true;
         if (n && !touched.current.name) setName(n);
         if (!touched.current.home) setHome(h);
         if (!touched.current.focus) setFocus(f);
@@ -170,7 +177,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
     const p: AboutPatch = {};
     const n = cleanText(name, NAME_MAX);
     const h = cleanText(home, HOME_MAX);
-    if (n !== saved.current.name) p.name = n || null;
+    if (n !== saved.current.name && (read.current || touched.current.name)) p.name = n || null;
     if (h !== saved.current.home) p.home = h || null;
     if (focus !== saved.current.focus) p.focus = focus;
     const w = saved.current.work;
@@ -396,7 +403,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [file, setFile] = useState<{ s: 'idle' } | { s: 'busy' } | { s: 'ok'; added: number; skipped: number } | { s: 'bad'; why: string }>({ s: 'idle' });
+  const [file, setFile] = useState<{ s: 'idle' } | { s: 'busy' } | ({ s: 'ok' } & Imported) | { s: 'bad'; why: string }>({ s: 'idle' });
   const fileRef = useRef<HTMLInputElement>(null);
   const addBtn = useRef<HTMLButtonElement>(null);
   const afterRender = useAfterRender();
@@ -437,7 +444,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
     setFile({ s: 'busy' });
     try {
       const r = await onboardingSource.importContacts(spaceId, await f.text());
-      setFile({ s: 'ok', added: r.imported, skipped: r.skipped });
+      setFile({ s: 'ok', ...r });
       await load(true);
       play('happy', 3000);
     } catch (e) {
@@ -448,7 +455,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
   };
 
   const next = nextBirthday(people);
-  const added = file.s === 'ok' ? file.added : 0;
+  const added = file.s === 'ok' ? file.imported : 0;
   const openP = people.find((p) => p.id === open);
   return (
     <>
@@ -571,14 +578,7 @@ export function PeopleStep({ spaceId, phone, headingRef }: StepProps) {
         {file.s === 'ok' ? (
           <p role="status" className={`flex items-start gap-2.5 rounded-[var(--kw-r-md)] px-3 py-2.5 text-ui text-ink ${added ? 'bg-ok-soft' : 'bg-sunken'}`}>
             <Cake size={16} aria-hidden="true" className={`mt-0.5 shrink-0 ${added ? 'text-ok' : 'text-muted'}`} />
-            <span className="min-w-0">
-              {added
-                ? `Found ${added} ${added === 1 ? 'birthday' : 'birthdays'}.${next ? ` Next up: ${next.name}, ${birthdayText(next.birthday)}.` : ''}`
-                : file.skipped
-                  ? ''
-                  : 'No birthdays in that file. Add them one by one above.'}
-              {file.skipped ? ` Your list is full at ${MAX_PEOPLE}, so I left ${file.skipped} out.` : ''}
-            </span>
+            <span className="min-w-0">{contactsSaid(file, next)}</span>
           </p>
         ) : null}
         {file.s === 'bad' ? <BadMsg head="I couldn’t read that file" why={file.why} /> : null}
@@ -711,9 +711,10 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
   const [from, setFrom] = useState('22:00');
   const [to, setTo] = useState('07:00');
   const [editQuiet, setEditQuiet] = useState(false);
-  /** What the server has; null until it answered, so the first save always sends what the screen shows. */
-  const saved = useRef<{ max: number; from: string; to: string } | null>(null);
-  const touched = useRef(false);
+  /** What the server has; null until it answered. */
+  const saved = useRef<NudgeSaved | null>(null);
+  /** What the person changed here: a late answer fills only the rest, and Next saves nothing else. */
+  const touched = useRef<NudgeTouched>({});
   const granted = notificationPermission() === 'granted';
   const [where, setWhere] = useState<NudgeWhere>(granted ? 'phone' : 'today');
   const [pushNote, setPushNote] = useState<string | null>(null);
@@ -724,13 +725,12 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
     lifeSettingsSource.get(spaceId).then(
       (s) => {
         if (!live) return;
-        saved.current = { max: s.quiet_max, from: s.quiet_from, to: s.quiet_to };
-        if (touched.current) return;
+        saved.current = s;
         const c = nudgeChoice(s.quiet_max, readNudgeChoice(spaceId), notificationPermission() === 'granted');
-        setWhere(c.where);
-        setMax(c.max);
-        setFrom(s.quiet_from);
-        setTo(s.quiet_to);
+        if (!touched.current.where) setWhere(c.where);
+        if (!touched.current.max) setMax(c.max);
+        if (!touched.current.from) setFrom(s.quiet_from);
+        if (!touched.current.to) setTo(s.quiet_to);
       },
       () => undefined,
     );
@@ -740,15 +740,19 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
   }, [spaceId]);
 
   const save = async () => {
-    const s = saved.current;
+    const t = touched.current;
+    if (!Object.keys(t).length) return true;
     const choice = { where, max };
-    // Only in Today is saved as no nudges a day: the server then sends none, and Today still has everything.
-    const send = nudgeMax(choice);
-    if (!s || s.max !== send || s.from !== from || s.to !== to) {
-      await lifeSettingsSource.put(spaceId, { quiet_max: send, quiet_from: from, quiet_to: to });
-      saved.current = { max: send, from, to };
+    if (!saved.current && t.where && !t.max && where !== 'today') {
+      // The settings couldn't be read. Turning pings on needs the saved number, so ask again; failing stays on the step.
+      saved.current = await lifeSettingsSource.get(spaceId);
+      choice.max = nudgeChoice(saved.current.quiet_max, readNudgeChoice(spaceId), false).max;
+      setMax(choice.max);
     }
-    keepNudgeChoice(spaceId, choice);
+    // Only in Today is saved as no nudges a day: the server then sends none, and Today still has everything.
+    const patch = nudgePatch(saved.current, t, { ...choice, from, to });
+    if (Object.keys(patch).length) saved.current = await lifeSettingsSource.put(spaceId, patch);
+    if (t.where || t.max) keepNudgeChoice(spaceId, choice);
     return true;
   };
   const saveRef = useRef(save);
@@ -759,7 +763,7 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
   }, [setSaver]);
 
   const pick = async (w: NudgeWhere) => {
-    touched.current = true;
+    touched.current.where = true;
     setWhere(w);
     setPushNote(null);
     if (w !== 'phone') return;
@@ -772,6 +776,8 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
     if (p !== 'granted') {
       setPushNote('Notifications are blocked in this browser. Allow them in its site settings, then pick My phone again.');
       setWhere('today');
+      // They asked for pings and this browser said no: that isn't a pick of Only in Today.
+      delete touched.current.where;
       return;
     }
     localStorage.setItem(BROWSER_NOTIFY_KEY, 'on');
@@ -784,12 +790,13 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
   };
 
   const step = (by: number) => {
-    touched.current = true;
+    touched.current.max = true;
     setMax((n) => Math.min(10, Math.max(0, n + by)));
   };
-  const hours = (put: (v: string) => void, v: string) => {
-    touched.current = true;
-    put(v);
+  const hours = (which: 'from' | 'to', v: string) => {
+    if (!v) return;
+    touched.current[which] = true;
+    (which === 'from' ? setFrom : setTo)(v);
   };
   // Rows wrap rather than squeeze: with large text the control drops under its words (Mira 12).
   const row = 'flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline px-3.5 py-3';
@@ -871,11 +878,11 @@ export function NudgesStep({ spaceId, phone, headingRef, setSaver }: StepProps) 
                 <div className="flex w-full flex-wrap items-end gap-3 pl-[30px]">
                   <label htmlFor={ids.from} className="grid gap-1 text-meta text-muted">
                     From
-                    <input id={ids.from} type="time" className={`${inputCls} w-32`} value={from} onChange={(e) => hours(setFrom, e.target.value || from)} />
+                    <input id={ids.from} type="time" className={`${inputCls} w-32`} value={from} onChange={(e) => hours('from', e.target.value)} />
                   </label>
                   <label htmlFor={ids.to} className="grid gap-1 text-meta text-muted">
                     To
-                    <input id={ids.to} type="time" className={`${inputCls} w-32`} value={to} onChange={(e) => hours(setTo, e.target.value || to)} />
+                    <input id={ids.to} type="time" className={`${inputCls} w-32`} value={to} onChange={(e) => hours('to', e.target.value)} />
                   </label>
                   <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={() => setEditQuiet(false)}>
                     Done
