@@ -16,7 +16,15 @@ export interface GetToKnowYouProps {
   /** Leaves the flow (Later, Finish later, Close, or done); hands back where it ended. */
   onClose: (o: Onboarding) => void;
   /** Step 6 (G1k). Without it a small stand-in says the first read runs in the background. */
-  renderFound?: (p: { onDone: () => void; headingRef: React.Ref<HTMLHeadingElement> }) => React.ReactNode;
+  renderFound?: (p: {
+    onDone: () => void;
+    headingRef: React.RefObject<HTMLHeadingElement | null>;
+    ob: Onboarding;
+    /** Step 6 names the primary itself: "Skip to Today" while reading, "Open Today" after. */
+    setPrimaryLabel: (label: string) => void;
+    /** Step 6 goes back to Your apps (Reconnect, Connect an app). */
+    onApps: () => void;
+  }) => React.ReactNode;
   /** The account's name, for "What should I call you?". */
   defaultName?: string;
 }
@@ -49,6 +57,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
     saver.current = fn;
   }, []);
   const h1 = useRef<HTMLHeadingElement>(null);
+  const [foundLabel, setFoundLabel] = useState('Skip to Today');
   const step: ShownStep = ob.step === 'done' ? 'found' : ob.step;
   const n = stepNumber(step);
 
@@ -136,7 +145,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
         return <NudgesStep {...props} />;
       case 'found':
         return renderFound ? (
-          renderFound({ onDone: () => void change({ step: 'done' }), headingRef: h1 })
+          renderFound({ onDone: () => void change({ step: 'done' }), headingRef: h1, ob, setPrimaryLabel: setFoundLabel, onApps: () => back('apps') })
         ) : (
           <>
             <Talk ref={h1} moment="think" phone={phone} title="Having a look" sub="Reading what you connected. Only you see what I find. You can leave; I’ll finish in the background." />
@@ -147,16 +156,18 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
 
   const quietLabel = QUIET[step]?.[phone ? 0 : 1];
   const note = NOTE[step];
+  // G1k: while step 6 still reads, skipping is a quiet button, never the loudest thing on screen (design-check fix 6).
+  const skipping = step === 'found' && !!renderFound && foundLabel === 'Skip to Today';
   const primaryBtn = (
     <button
       type="button"
-      className={`kw-button kw-button-primary ${phone ? 'min-h-[48px] w-full text-body' : 'min-h-[44px]'}`}
+      className={`kw-button ${skipping ? 'kw-button-quiet kw-button-edge text-accent-ink' : 'kw-button-primary'} ${phone ? 'min-h-[48px] w-full text-body' : 'min-h-[44px]'}`}
       disabled={busy}
       aria-busy={busy || undefined}
       onClick={step === 'found' ? () => void change({ step: 'done' }) : primary}
       data-ob-primary
     >
-      {step === 'found' && !renderFound ? 'Skip to Today' : PRIMARY[step]}
+      {step === 'found' ? (renderFound ? foundLabel : 'Skip to Today') : PRIMARY[step]}
     </button>
   );
   const problem = err ? <BadMsg head={err} why="Your answers are still here. Try again in a moment." action="Try again" onAction={primary} data="save" /> : null;

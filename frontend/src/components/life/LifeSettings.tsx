@@ -38,6 +38,8 @@ import { CalendarHelpSheet } from './CalendarHelpSheet';
 import { LG_QUERY } from '../../layout';
 import { useMedia } from '../../useMedia';
 import { lifeStore } from '../../life/lifeStore';
+import { takeAboutYouAsk } from '../../life/aboutYou';
+import { AboutYou, ComposioLeft } from './about/AboutYou';
 import {
   CALENDAR_WHY,
   LIFE_KINDS,
@@ -178,6 +180,9 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
   const [err, setErr] = useState<string | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  // G1k: Overview (everything below) and About you. "See all in About you" in step 6 opens on About you once.
+  const [arrived, setArrived] = useState(takeAboutYouAsk);
+  const [tab, setTab] = useState<LifeTab>(arrived ? 'about' : 'overview');
 
   const load = useCallback(async () => {
     setLoadErr(null);
@@ -227,13 +232,15 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
 
   /** S2 deletes the life_spaces row: Life is off with default settings. Show that, then read the server's answer. */
   const [forgot, setForgot] = useState(false);
+  const [left, setLeft] = useState<string[]>([]);
   const [forgetTick, setForgetTick] = useState(0);
   // After a forget the layout changes under the person: put focus on the "Done" line so it isn't lost to <body>.
   useEffect(() => {
     if (forgetTick) document.querySelector<HTMLElement>('[data-life-settings] [data-forget-done]')?.focus();
   }, [forgetTick]);
-  const onForgotten = () => {
+  const onForgotten = (composioLeft: string[] = []) => {
     setForgot(true);
+    setLeft(composioLeft);
     setForgetTick((n) => n + 1);
     setSources([]);
     setS((cur) => (cur ? { ...cur, on: false } : cur));
@@ -307,7 +314,7 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
     ),
     alone: (
       <Group title="What kwant may do alone" name="alone" className={RIGHT}>
-        <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
+        <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Shares your start and destination with public map and weather services, never event titles or notes' : 'Off: cards show Maps links only'} id="geo">
           <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
         </Row>
         <Row icon={<Wallet size={16} />} title="Spend money" sub="kwant shows prices. You buy." id="spend">
@@ -318,7 +325,7 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
         </Row>
       </Group>
     ),
-    data: <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} className={RIGHT} />,
+    data: <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} left={left} onError={fail} className={RIGHT} />,
   };
 
   return (
@@ -345,12 +352,24 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
         )}
       </header>
 
-      {off ? (
+      <LifeTabs tab={tab} onTab={setTab} />
+
+      {tab === 'about' ? (
+        <div role="tabpanel" id="life-tab-about" aria-labelledby="life-tab-about-btn" tabIndex={-1}>
+          <AboutYou
+            spaceId={spaceId}
+            phone={phone}
+            arrived={arrived}
+            onArrived={() => setArrived(false)}
+            onAppsChanged={() => void lifeSettingsSource.sources(spaceId).then(setSources, () => undefined)}
+          />
+        </div>
+      ) : off ? (
         <>
           <p className="text-ui text-ink2" data-life-off>
             {forgot ? LIFE_OFF_LINE_FORGOT : LIFE_OFF_LINE}
           </p>
-          <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
+          <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} left={left} onError={fail} />
         </>
       ) : (
         // One list, one parent: the keys let React move a group when the window crosses `lg`, never build it again,
@@ -361,6 +380,54 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+type LifeTab = 'overview' | 'about';
+const LIFE_TABS: Array<{ key: LifeTab; label: string }> = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'about', label: 'About you' },
+];
+
+/** Overview | About you (G1k). A real tablist: one tab stop, arrows and Home/End move, the panel follows. */
+function LifeTabs({ tab, onTab }: { tab: LifeTab; onTab: (t: LifeTab) => void }) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const go = (i: number) => {
+    const n = (i + LIFE_TABS.length) % LIFE_TABS.length;
+    onTab(LIFE_TABS[n].key);
+    refs.current[n]?.focus();
+  };
+  return (
+    <div role="tablist" aria-label="Life" className="inline-flex max-w-full flex-wrap gap-1 rounded-[var(--kw-r-md)] bg-sunken p-1 ring-1 ring-inset ring-hairline" data-life-tabs>
+      {LIFE_TABS.map((t, i) => {
+        const on = tab === t.key;
+        return (
+          <button
+            key={t.key}
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`life-tab-${t.key}-btn`}
+            aria-selected={on}
+            aria-controls={t.key === 'about' ? 'life-tab-about' : undefined}
+            tabIndex={on ? 0 : -1}
+            onClick={() => onTab(t.key)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowRight') (e.preventDefault(), go(i + 1));
+              else if (e.key === 'ArrowLeft') (e.preventDefault(), go(i - 1));
+              else if (e.key === 'Home') (e.preventDefault(), go(0));
+              else if (e.key === 'End') (e.preventDefault(), go(LIFE_TABS.length - 1));
+            }}
+            className={`kw-focus min-h-[44px] rounded-[var(--kw-r-sm)] px-3.5 text-ui md:min-h-[36px] ${on ? 'bg-raised font-semibold text-ink ring-1 ring-hairline-strong' : 'text-ink2 hover:text-ink'}`}
+            data-life-tab={t.key}
+          >
+            {t.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -771,7 +838,28 @@ function QuietHours({ from, to, disabled, onSave }: { from: string; to: string; 
 // Your data
 
 /** `done` lives in LifeSettings: after a forget Life is off, so this group re-mounts in the off layout. */
-function YourData({ spaceId, phone, readOnly, onOpenExport, onForgotten, done, onError, className }: { spaceId: string; phone: boolean; readOnly: boolean; onOpenExport?: () => void; onForgotten: () => void; done: boolean; onError: (e: unknown) => void; className?: string }) {
+function YourData({
+  spaceId,
+  phone,
+  readOnly,
+  onOpenExport,
+  onForgotten,
+  done,
+  left = [],
+  onError,
+  className,
+}: {
+  spaceId: string;
+  phone: boolean;
+  readOnly: boolean;
+  onOpenExport?: () => void;
+  onForgotten: (composioLeft: string[]) => void;
+  done: boolean;
+  /** G1k (spec §8.3): the Composio accounts a forget couldn't remove, said once each. */
+  left?: string[];
+  onError: (e: unknown) => void;
+  className?: string;
+}) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState<string | null>(null);
@@ -781,7 +869,7 @@ function YourData({ spaceId, phone, readOnly, onOpenExport, onForgotten, done, o
     try {
       const r = await lifeSettingsSource.forget(spaceId);
       setConfirm(false);
-      onForgotten();
+      onForgotten(r.composio_left ?? []);
       lifeStore.event({ space_id: spaceId, moment_id: null, state: null, on: r.on });
     } catch (e) {
       // 423 vault_locked: nothing was deleted. Keep the question open and say why, in the server's words.
@@ -808,6 +896,11 @@ function YourData({ spaceId, phone, readOnly, onOpenExport, onForgotten, done, o
             <div className="text-meta text-muted focus:outline-none" role={done ? 'status' : undefined} tabIndex={done ? -1 : undefined} data-forget-done={done ? '' : undefined}>
               {done ? 'Done. Everything Life knew here is gone.' : 'Moments, cards, receipts and the calendar and contacts you added'}
             </div>
+            {done && left.length ? (
+              <div className="mt-2">
+                <ComposioLeft left={left} />
+              </div>
+            ) : null}
           </div>
           {!confirm && (
             <button type="button" onClick={() => setConfirm(true)} disabled={readOnly} className="kw-button kw-button-quiet kw-button-edge shrink-0 min-h-[44px] md:min-h-0">

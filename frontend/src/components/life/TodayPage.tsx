@@ -34,6 +34,8 @@ import {
 import { useAfterRender } from '../../focusAfterRender';
 import { onboardingSource, showResume, showStart, type Onboarding } from '../../life/onboarding';
 import { GetToKnowYou } from './onboarding/GetToKnowYou';
+import { FoundStep } from './onboarding/FoundStep';
+import { openAboutYouNext } from '../../life/aboutYou';
 import { ResumeChip, StartCard, hideResume, resumeHidden } from './onboarding/Entry';
 
 export interface TodayPageProps {
@@ -67,6 +69,8 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
   const [ob, setOb] = useState<Onboarding | null>(null);
   const [flow, setFlow] = useState(false);
+  // What step 6 asked for on its way out (a try chip into the box, or Settings › Life › About you).
+  const afterFlow = useRef<(() => void) | null>(null);
   const [chipHidden, setChipHidden] = useState(() => resumeHidden(spaceId));
   useEffect(() => {
     let live = true;
@@ -157,9 +161,38 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           setOb(o);
           setFlow(false);
           fetchToday(true);
-          // Back on Today: a screen reader hears where it landed, and Tab goes on from the top.
-          afterRender(() => heading.current?.focus({ preventScroll: true }));
+          if (afterFlow.current) {
+            const then = afterFlow.current;
+            afterFlow.current = null;
+            window.setTimeout(then, 0);
+          } else {
+            // Back on Today: a screen reader hears where it landed, and Tab goes on from the top.
+            afterRender(() => heading.current?.focus({ preventScroll: true }));
+          }
         }}
+        renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel, onApps }) => (
+          <FoundStep
+            spaceId={spaceId}
+            phone={phone}
+            headingRef={headingRef}
+            tiles={shown.tiles}
+            setPrimaryLabel={setPrimaryLabel}
+            onApps={onApps}
+            onSeeAll={
+              onOpenSettings
+                ? () => {
+                    openAboutYouNext();
+                    afterFlow.current = onOpenSettings;
+                    onDone();
+                  }
+                : undefined
+            }
+            onTry={(text) => {
+              afterFlow.current = () => fill(text);
+              onDone();
+            }}
+          />
+        )}
       />
     );
   }

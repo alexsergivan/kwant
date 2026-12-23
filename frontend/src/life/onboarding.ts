@@ -153,7 +153,12 @@ export interface Person {
   relation?: string | null;
   birthday?: string | null;
   email?: string | null;
+  /** G1d: `person` (typed here) or `contacts` (a contacts file or Gmail's people). */
+  origin?: 'person' | 'contacts' | string;
 }
+
+/** `PATCH /api/life/people/:id`: only what changed; `email: null` clears it. */
+export type PersonPatch = Partial<Pick<Person, 'name' | 'relation' | 'birthday' | 'email'>>;
 
 export const RELATIONS = ['Partner', 'Family', 'Friend', 'Kid', 'Other'] as const;
 export const MAX_PEOPLE = 200;
@@ -183,13 +188,18 @@ export interface NotionPage {
 const enc = encodeURIComponent;
 const q = (space: string) => `space=${enc(space)}`;
 
-async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type: string; text: string }): Promise<T> {
+export interface SendOptions {
+  /** The page is hiding or closing: let the request outlive it (a held forget sent on the way out). */
+  keepalive?: boolean;
+}
+
+async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type: string; text: string }, opts: SendOptions = {}): Promise<T> {
   const init: RequestInit = raw
     ? { method, headers: { 'content-type': raw.type }, body: raw.text }
     : body === undefined
       ? { method }
       : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-  const res = await personFetch(url, init);
+  const res = await personFetch(url, opts.keepalive ? { ...init, keepalive: true } : init);
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
@@ -203,6 +213,9 @@ async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type
 }
 
 /** Fills what an older or partial answer leaves out, so the screens read one shape. */
+/** The toolkit names Composio still holds (`["gmail"]`), from any answer; anything else reads as none. */
+export const leftOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && /^[a-z0-9_]{1,40}$/.test(x)) : []);
+
 export function parseOnboarding(raw: unknown): Onboarding | null {
   if (!raw || typeof raw !== 'object') return null;
   const d = raw as Record<string, unknown>;
@@ -248,8 +261,20 @@ export const onboardingSource = {
   async addPerson(space: string, p: Omit<Person, 'id'>): Promise<Person> {
     return call<Person>(`/api/life/people?${q(space)}`, 'POST', p);
   },
-  async removePerson(space: string, id: string): Promise<void> {
-    await call<void>(`/api/life/people/${enc(id)}?${q(space)}`, 'DELETE');
+  async removePerson(space: string, id: string, opts?: SendOptions): Promise<void> {
+    await call<void>(`/api/life/people/${enc(id)}?${q(space)}`, 'DELETE', undefined, undefined, opts);
+  },
+  async patchPerson(space: string, id: string, patch: PersonPatch): Promise<Person> {
+    return call<Person>(`/api/life/people/${enc(id)}?${q(space)}`, 'PATCH', patch);
+  },
+  /** G1b: forgets one About key (`name`, `home`, … or `note:<id>`) and answers the facts that are left. */
+  async forgetAbout(space: string, key: string, opts?: SendOptions): Promise<AboutFact[]> {
+    const r = await call<{ facts?: AboutFact[] } | undefined>(`/api/life/about/${enc(key)}?${q(space)}`, 'DELETE', undefined, undefined, opts);
+    return Array.isArray(r?.facts) ? r.facts : [];
+  },
+  /** G1h: reads every connected source now (bounded, about 20 s) and answers what it found (spec §6). */
+  async firstRead(space: string): Promise<unknown> {
+    return call<unknown>(`/api/life/onboarding/first-read?${q(space)}`, 'POST', {});
   },
   /**
    * A .vcf once (≤ 2 MB): the server keeps names and birthdays only. `over_cap` is who didn't fit under MAX_PEOPLE; its
@@ -284,8 +309,10 @@ export const onboardingSource = {
   async addSource(space: string, body: Record<string, unknown>): Promise<{ id: string }> {
     return call<{ id: string }>(`/api/life/sources?${q(space)}`, 'POST', body);
   },
-  async removeSource(space: string, id: string, forget: boolean): Promise<void> {
-    await call<void>(`/api/life/sources/${enc(id)}?${q(space)}${forget ? '&forget=true' : ''}`, 'DELETE');
+  /** Spec §8.3: when Composio can't be reached the row still goes, and `composio_left` names the apps left there. */
+  async removeSource(space: string, id: string, forget: boolean): Promise<{ composio_left: string[] }> {
+    const r = await call<{ composio_left?: unknown } | undefined>(`/api/life/sources/${enc(id)}?${q(space)}${forget ? '&forget=true' : ''}`, 'DELETE');
+    return { composio_left: leftOf(r?.composio_left) };
   },
   /**
    * "My bots may use it too". Turning it on may need a second sign-in in the bots' own Composio: the answer is then
