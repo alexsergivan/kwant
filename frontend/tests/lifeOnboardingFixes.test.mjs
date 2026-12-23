@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
 
-const m = await loadBundled(`export * from './src/life/onboarding'; export { LifeApiError } from './src/life/settings';`);
+const m = await loadBundled(`export * from './src/life/onboarding'; export { LifeApiError } from './src/life/settings'; export { seenRow } from './src/components/life/onboarding/botsGrant';`);
 
 /** Answers the next calls with `answers` in order and records what was sent. */
 async function withServer(answers, run) {
@@ -26,11 +26,55 @@ const refusal = (status, body, act) => withServer([[status, body]], () => act().
 
 test('D1: the contacts file counts what the server says it imported', async () => {
   await withServer([[200, { imported: 4, skipped: 1 }]], async () => {
-    assert.deepEqual(await m.onboardingSource.importContacts('sp1', 'BEGIN:VCARD'), { imported: 4, skipped: 1 });
+    assert.equal((await m.onboardingSource.importContacts('sp1', 'BEGIN:VCARD')).imported, 4);
   });
   await withServer([[200, { imported: 0, skipped: 0 }]], async () => {
-    assert.deepEqual(await m.onboardingSource.importContacts('sp1', 'BEGIN:VCARD'), { imported: 0, skipped: 0 });
+    assert.equal((await m.onboardingSource.importContacts('sp1', 'BEGIN:VCARD')).imported, 0);
   });
+});
+
+test('F7: "Your list is full" comes only from over_cap, never from contacts without a birthday', async () => {
+  const sue = { name: 'Soon Sue', birthday: '12-28' };
+  const says = (body, next = sue) => withServer([[200, body]], async () => m.contactsSaid(await m.onboardingSource.importContacts('sp1', 'BEGIN:VCARD'), next));
+  assert.equal(await says({ imported: 4, skipped: 3, over_cap: 0 }), 'Found 4 birthdays. Next up: Soon Sue, Dec 28.');
+  assert.equal(await says({ imported: 4, skipped: 3 }), 'Found 4 birthdays. Next up: Soon Sue, Dec 28.', 'a server without over_cap');
+  assert.equal(await says({ imported: 0, skipped: 3, over_cap: 0 }, null), 'No birthdays in that file. Add them one by one above.');
+  assert.equal(await says({ imported: 0, skipped: 3 }, null), 'No birthdays in that file. Add them one by one above.');
+  assert.equal(await says({ imported: 2, skipped: 7, over_cap: 3 }), 'Found 2 birthdays. Next up: Soon Sue, Dec 28. Your list is full at 200, so I left 3 out.');
+  assert.equal(await says({ imported: 0, skipped: 7, over_cap: 3 }), 'Your list is full at 200, so I left 3 out.', 'there were birthdays, so it doesn’t say there were none');
+});
+
+test('F8: reading the list again keeps a bots’ sign-in that is still open', () => {
+  const wait = { offered: true, on: false, busy: false, waiting: { url: 'https://composio.test/s' }, note: 'Finish signing in to Gmail for your bots.' };
+  const off = { offered: true, on: false };
+  const on = { offered: true, on: true };
+  assert.deepEqual(m.seenRow(wait, off), wait);
+  assert.deepEqual(m.seenRow(wait, on), { ...on, busy: false, waiting: null, note: null }, 'finished meanwhile: on');
+  assert.equal(m.seenRow(wait, undefined).offered, false, 'the app is gone');
+  assert.deepEqual(m.seenRow({ ...wait, waiting: null, busy: true }, off).busy, true, 'a change still being answered stays');
+  assert.equal(m.seenRow({ ...wait, waiting: null, note: 'That didn’t save.' }, off).note, 'That didn’t save.');
+  assert.deepEqual(m.seenRow(undefined, on), { ...on, busy: false, waiting: null, note: null });
+});
+
+test('F9: Next on another device saves nothing the person didn’t change', () => {
+  const saved = { quiet_max: 5, quiet_from: '20:00', quiet_to: '09:00' };
+  const hours = { from: '20:00', to: '09:00' };
+  const shown = { where: 'today', max: 5, ...hours };
+  assert.deepEqual(m.nudgePatch(saved, {}, shown), {}, 'Only in Today came from the browser, not from the person');
+  assert.deepEqual(m.nudgePatch(saved, { where: true }, shown), { quiet_max: 0 }, 'picked: pings off');
+  assert.deepEqual(m.nudgePatch(saved, { max: true }, shown), {}, 'the browser said no after a number was picked');
+  assert.deepEqual(m.nudgePatch(saved, { where: true }, { ...shown, where: 'telegram' }), {}, 'the same 5');
+  assert.deepEqual(m.nudgePatch(saved, { where: true, max: true }, { ...shown, where: 'telegram', max: 6 }), { quiet_max: 6 });
+  assert.deepEqual(m.nudgePatch(saved, { where: true, max: true }, { ...shown, where: 'telegram', max: 0 }), { quiet_max: 0 }, '0 picked there');
+  assert.deepEqual(m.nudgePatch({ ...saved, quiet_max: 0 }, { where: true }, { ...shown, where: 'phone', max: 3 }), { quiet_max: 3 }, 'pings on again');
+});
+
+test('F10: settings that couldn’t be read are never overwritten with the defaults on screen', () => {
+  const shown = { where: 'today', max: 3, from: '22:00', to: '07:00' };
+  assert.deepEqual(m.nudgePatch(null, {}, shown), {});
+  assert.deepEqual(m.nudgePatch(null, { where: true }, { ...shown, where: 'telegram' }), {}, 'the 3 is a guess');
+  assert.deepEqual(m.nudgePatch(null, { where: true }, shown), { quiet_max: 0 });
+  assert.deepEqual(m.nudgePatch(null, { where: true, from: true }, { ...shown, where: 'telegram', from: '21:00' }), { quiet_from: '21:00' }, 'only the time that was changed');
 });
 
 test('D2: a key Composio rejects says so, not that Composio is out of reach', async () => {
