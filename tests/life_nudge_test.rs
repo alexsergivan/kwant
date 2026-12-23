@@ -880,7 +880,7 @@ async fn the_tick_removes_old_map_answers_with_life_on_and_off() {
                 last_modified: None,
                 etag: None,
             };
-            db.life_geo_cache_put(key, &row).await.unwrap();
+            assert!(db.life_geo_cache_put(key, &row, db.life_forgets()).await.unwrap());
         }
         nudge::tick(&db, &deps, &Phone::default(), now).await.unwrap();
         let left: Vec<String> = sqlx::query_scalar("SELECT key FROM life_geo_cache").fetch_all(&pool).await.unwrap();

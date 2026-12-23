@@ -82,29 +82,41 @@ struct ServerLifeData {
 #[async_trait]
 impl LifeData for ServerLifeData {
     async fn fetch(&self, space: &SpaceId, ask: &DataAsk) -> Result<DataAnswer, String> {
+        // Before anything is read: after a Forget from here on, nothing this ask looks up is saved
+        let forgets = self.db.life_forgets();
         // An unreadable switch counts as off
         match self.db.life_geo_on(space).await {
             Ok(true) => {}
             Ok(false) => return Err(GEO_OFF.into()),
             Err(_) => return Err(NO_SETTINGS.into()),
         }
+        let one = self.for_one_ask(forgets);
         match ask {
-            DataAsk::Weather { place, at } => self.weather(place, *at).await,
-            DataAsk::Route { to, arrive_by, travel } => self.route(to, *arrive_by, travel).await,
-            DataAsk::Nearby { what, near } => self.nearby(what, near).await,
+            DataAsk::Weather { place, at } => one.weather(place, *at).await,
+            DataAsk::Route { to, arrive_by, travel } => one.route(to, *arrive_by, travel).await,
+            DataAsk::Nearby { what, near } => one.nearby(what, near).await,
         }
         .map_err(String::from)
     }
 }
 
 impl ServerLifeData {
+    /// The same lookups for one ask ([`Geo::for_one_ask`]).
+    fn for_one_ask(&self, forgets: u64) -> Self {
+        let geo = self.set_up().clone().map(|g| g.for_one_ask(forgets));
+        Self { db: self.db.clone(), hosted: self.hosted, geo: OnceLock::from(geo) }
+    }
+
     fn geo(&self) -> Result<&Geo, &'static str> {
-        let geo = self.geo.get_or_init(|| {
+        self.set_up().as_ref().map_err(map_line)
+    }
+
+    fn set_up(&self) -> &Result<Geo, GeoError> {
+        self.geo.get_or_init(|| {
             let cfg = GeoConfig::from_env(self.hosted, None, None);
             let providers = Providers::boot(&cfg)?;
             Ok(Geo::new(self.db.clone(), cfg, providers, Gates::server()))
-        });
-        geo.as_ref().map_err(map_line)
+        })
     }
 
     async fn setting(&self, key: &str) -> Result<String, &'static str> {
