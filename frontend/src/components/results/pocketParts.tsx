@@ -5,6 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { QrImage } from '../DeviceSignIn';
 import type { PocketJoinMode } from '../../smartResults';
+import { copyText } from '../../copyText';
 
 export const ROW = 'flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5';
 export const ICON = 'mt-[3px] shrink-0 sm:mt-0.5';
@@ -68,12 +69,7 @@ export const CopyLink: React.FC<{ url: string }> = ({ url }) => {
     return () => clearTimeout(t);
   }, [done]);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setDone('yes');
-    } catch {
-      setDone('failed');
-    }
+    setDone((await copyText(url)) ? 'yes' : 'failed');
   };
   return (
     <button type="button" onClick={copy} className={`${GHOST} shrink-0`} data-copy-link>
@@ -112,11 +108,16 @@ export const QUEUE_HOW_TO_LAST = [
   'Print the counter sign and put it by the till. It keeps working whenever this computer is on.',
 ];
 
-/** `when`: the phrase that says when the Wi-Fi address comes ("when you open the quiz"); without it, "as soon as it does". */
+/**
+ * `when`: the phrase that says when the address comes ("when you open the quiz", set only for a quiz with no box yet);
+ * without it, "as soon as it does" on Wi-Fi and the box line on From anywhere (anywhere-tab-no-box-line, Mira's sentence).
+ */
 export const NoLinkYet: React.FC<{ mode: PocketJoinMode; note?: string | null; when?: string }> = ({ mode, note, when }) => (
   <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-no-link={mode === 'wifi' && note === THIS_COMPUTER_ONLY ? 'this-computer-only' : ''}>
     {mode === 'anywhere'
-      ? "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now."
+      ? when
+        ? `The from-anywhere link is made ${when}.`
+        : "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now."
       : note === THIS_COMPUTER_ONLY
         ? ONLY_THIS_COMPUTER_LINE
         : `Your box hasn't said its Wi-Fi address yet. It shows here ${when ?? 'as soon as it does'}.`}

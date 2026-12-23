@@ -3,6 +3,7 @@ import { Check, ChevronDown, FileText, ListChecks, Paperclip, Quote, Table2 } fr
 import type { SmartBlock } from '../../smartResults';
 import { readDoneSteps } from '../../smartResults';
 import { playSfx } from '../../audio/chiptune';
+import { copyText } from '../../copyText';
 import { ReplySource, resolveBlock } from './registry';
 import { blockCsv, blockJson, blockMarkdown } from './exporters';
 import { SmartActions, actionClass, actionOnClass, evidenceClass } from './SmartActions';
@@ -120,13 +121,9 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
     button.current?.focus();
     const text =
       f === 'CSV' ? blockCsv(block) : f === 'JSON' ? blockJson(block) : blockMarkdown(block, block.type === 'steps' && block.variant === 'checklist' ? readDoneSteps(messageId, block) : undefined);
-    try {
-      await navigator.clipboard.writeText(text);
-      setSaid({ ok: true, text: `Copied as ${f}` });
-      playSfx('click');
-    } catch {
-      setSaid({ ok: false, text: 'Could not copy' });
-    }
+    const ok = await copyText(text);
+    setSaid({ ok, text: ok ? `Copied as ${f}` : 'Could not copy' });
+    if (ok) playSfx('click');
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setSaid(null), 2000);
   };

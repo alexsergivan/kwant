@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 
 import { Boxes, Check, ChevronLeft, ChevronRight, Eye, Loader2, MessageSquare, Plus, Power, QrCode, Share2, WandSparkles, X } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
+import { leaveToIme } from '../ime';
 import { askAbout } from './results/SmartResult';
 import { pocketApi, type PocketCard } from '../pocketApi';
 import { pocketEnded } from '../deskThread';
@@ -416,6 +417,7 @@ const NamesQ: React.FC<{ people: string[]; onChange: (p: string[]) => void }> = 
           placeholder="Add a name"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
+            if (leaveToIme(e)) return;
             if (e.key === 'Enter' || e.key === ',') {
               e.preventDefault();
               add();

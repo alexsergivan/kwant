@@ -231,6 +231,7 @@ mod tests {
             why_you: None,
             checked: None,
             answered_via: None,
+            closed_reason: None,
         }
     }
 

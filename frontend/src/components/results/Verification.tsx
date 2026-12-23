@@ -3,6 +3,7 @@ import { AlertTriangle, CircleDashed, Clock, XCircle, CheckCircle2 } from 'lucid
 import { CheckStatus, VerificationBlock, VerificationCheck, inRange, isObj, isText, optText, parseCommon, uniqueIds } from '../../smartResults';
 import type { RendererProps } from './registry';
 import { stampClock } from '../../clock';
+import { checkKindLabel } from '../../missions';
 
 const STATUSES: CheckStatus[] = ['passed', 'failed', 'error', 'pending'];
 
@@ -58,6 +59,17 @@ export function formatWhen(s: string | null, now: number = Date.now(), locale?: 
   return stampClock(s, now, locale) ?? s;
 }
 
+/**
+ * A check in words. The server's label is "{kind} {what it looks at}", or the kind alone: the raw kind comes off the
+ * front, and a label with nothing after it becomes the kind's words, said once (`kind` is null). Any other label stays.
+ */
+export function checkWords({ label, kind }: Pick<VerificationCheck, 'label' | 'kind'>): { label: string; kind: string | null } {
+  if (!kind) return { label, kind: null };
+  const words = checkKindLabel(kind);
+  const rest = label === kind ? '' : label.startsWith(`${kind} `) ? label.slice(kind.length + 1).trim() : label;
+  return rest ? { label: rest, kind: words } : { label: words, kind: null };
+}
+
 /** A task's outcome checks: the summary line, then each check with status, an expandable excerpt, and time. */
 export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block }) => (
   <div data-smart-result="verification" data-block-id={block.id} className="kw-card my-3.5">
@@ -71,15 +83,16 @@ export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block
       {block.checks.map((check) => {
         const Icon = STATUS_ICON[check.status];
         const when = formatWhen(check.checked_at);
+        const words = checkWords(check);
         return (
           <li key={check.id} className="px-3.5 py-2.5">
             <div className="flex items-start gap-2">
               <Icon size={14} className={`mt-0.5 shrink-0 ${STATUS_COLOR[check.status]}`} aria-hidden="true" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-meta font-medium text-zinc-100 [overflow-wrap:anywhere]">{check.label}</span>
+                  <span className="text-meta font-medium text-zinc-100 [overflow-wrap:anywhere]">{words.label}</span>
                   <span className={STATUS_PILL[check.status]}>{STATUS_TEXT[check.status]}</span>
-                  <span className="text-meta text-zinc-400">{check.kind}</span>
+                  {words.kind && <span className="text-meta text-zinc-400">{words.kind}</span>}
                 </div>
                 {when && (
                   <div className="mt-0.5 flex items-center gap-1 text-meta text-zinc-400">

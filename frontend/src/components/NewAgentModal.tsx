@@ -25,11 +25,12 @@ import { BotApprovalsSetting } from './ApprovalsSetting';
 import { FlightSchoolPanel } from './FlightSchoolPanel';
 import { useEscapeLayer } from '../escape';
 import { sheetShown } from '../pwa';
+import { leaveToIme } from '../ime';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { avatarForJob, hasCustomMoreOptions, readBrowserMode, readMemoryMode, readPromptMode, runsOnLocalModel, type BrowserMode, type MemoryMode, type PromptMode } from '../newBotForm';
 import { isMentionable, mentionHandle } from '../mentionHandle';
-import { MAX_NAME_CHARS, jobTitle } from '../names';
+import { MAX_NAME_CHARS, jobTitle, nameLength } from '../names';
 import { NameCounter } from './NameCounter';
 
 export type EditTab = 'profile' | 'memory' | 'skills' | 'routines' | 'usage';
@@ -327,7 +328,15 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Save is disabled without a name; this only guards Enter.
     if (!name.trim()) return;
+    // The form is noValidate, so this is the one message for an over-long name: the counter's own words. An older,
+    // longer name left as it was still saves (NameCounter).
+    if (nameLength(name) > MAX_NAME_CHARS && name.trim() !== (initial?.name ?? '').trim()) {
+      setError(`Use ${MAX_NAME_CHARS} or fewer characters.`);
+      document.getElementById('agent-name')?.focus();
+      return;
+    }
     if (name.includes('@')) {
       setError('Name cannot contain @ — teammates @mention it.');
       return;
@@ -474,7 +483,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
           </div>
         )}
 
-        <form ref={formRef} onSubmit={handleSubmit} className="space-y-4" hidden={!showForm} role={isEdit && kwantId ? 'tabpanel' : undefined} id="agent-panel-profile">
+        <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4" hidden={!showForm} role={isEdit && kwantId ? 'tabpanel' : undefined} id="agent-panel-profile">
           <div>
             <div className="flex items-baseline justify-between gap-2 mb-1">
               <label htmlFor="agent-name" className="block text-meta font-medium text-zinc-400">Name</label>
@@ -494,6 +503,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {
+                  if (leaveToIme(e)) return;
                   // Enter before the job is written moves on to the job instead of creating a bot without one.
                   if (e.key === 'Enter' && !prompt.trim()) {
                     e.preventDefault();

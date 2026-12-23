@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, CheckCircle2, Clock, HelpCircle, Loader2, MinusCircle } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
+import { BubbleFold } from './BubbleFold';
 import { ViaTelegram } from './TelegramMarks';
-import { ANSWER_MAX, Question, QuestionMeta, answerTextError, answeredLine, questionView } from '../questions';
+import { ANSWER_MAX, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
 import { whyYouText } from '../decideFirst';
 import { askedAgo } from '../waitingState';
+import { longerAnswer } from '../questions';
 
 export interface QuestionCardProps {
   meta: QuestionMeta;
@@ -46,14 +48,20 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
   const answer = view.answer ?? sent;
   const headingId = `q-${messageId}`;
   const line = answeredLine(answer, view.choices);
+  const whole = longerAnswer(line.text, meta.saved_answer);
   const whyYou = whyYouText(view.why_you);
+  // Too long to send: the text stays whole in the box, the counter and the line say why Send is off.
+  const length = answerLength(text);
+  const over = open && length > ANSWER_MAX;
+  const problem = error ?? (over ? answerTextError(text) : null);
 
   const submit = async (a: { choice: number } | { text: string }) => {
     if (!open || busy !== null) return;
     if ('text' in a) {
-      const problem = answerTextError(a.text);
-      if (problem) {
-        setError(problem);
+      if (over) return; // its line is already on the card
+      const invalid = answerTextError(a.text);
+      if (invalid) {
+        setError(invalid);
         return;
       }
     }
@@ -96,11 +104,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-ok" data-answered-line="" data-answered-via={view.answered_via === 'telegram' ? 'telegram' : undefined}>
         <CheckCircle2 size={13} className="self-center shrink-0" aria-hidden="true" />
         <b className="font-semibold">{line.lead}</b>
-        {line.text && <span className="min-w-0 text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{line.text}</span>}
+        {line.text && !whole && <span className="min-w-0 text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{line.text}</span>}
         {view.status === 'open' && <span className="text-zinc-400">sending…</span>}
         {view.answered_via === 'telegram' && (
           <>
-            <span aria-hidden="true">·</span>
+            {!whole && <span aria-hidden="true">·</span>}
             <ViaTelegram />
           </>
         )}
@@ -194,14 +202,18 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
                 id={`${headingId}-text`}
                 rows={1}
                 value={text}
-                maxLength={ANSWER_MAX}
+                aria-describedby={over ? `${headingId}-problem` : undefined}
                 disabled={busy !== null}
                 onChange={(e) => {
                   setText(e.target.value);
+                  // An older error must not hide why this text can't go out.
+                  if (answerLength(e.target.value) > ANSWER_MAX) setError(null);
                   e.target.style.height = 'auto';
                   e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
                 }}
                 onKeyDown={(e) => {
+                  // A key that belongs to a word being built (Japanese, Chinese, Korean); Safari's Enter carries only 229.
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     submit({ text });
@@ -210,9 +222,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
                 placeholder="Your own answer…"
                 className="flex-1 min-w-0 bg-transparent px-2 py-2.5 sm:py-1 text-body leading-6 sm:text-ui sm:leading-relaxed text-zinc-100 placeholder-zinc-500 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none"
               />
+              {over && (
+                <span data-answer-counter="" aria-hidden="true" className="shrink-0 sm:h-7 inline-flex items-center px-1.5 text-meta tabular-nums whitespace-nowrap text-bad">
+                  {length.toLocaleString('en-US')} / {ANSWER_MAX.toLocaleString('en-US')}
+                </span>
+              )}
               <button
                 type="submit"
-                disabled={!text.trim() || busy !== null}
+                disabled={!text.trim() || over || busy !== null}
                 aria-label="Send answer"
                 className="w-11 h-11 sm:w-7 sm:h-7 shrink-0 rounded-lg flex items-center justify-center bg-warn-soft text-warn hover:bg-warn/25 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
               >
@@ -226,6 +243,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
           <p role="status" aria-live="polite" className="min-w-0">
             {status}
           </p>
+          {/* Outside the status line, so opening the fold doesn't make a screen reader read the whole answer again. */}
+          {whole && (
+            <div className="basis-full min-w-0" data-answer-whole="">
+              <BubbleFold>
+                <p className="text-ui text-zinc-100 whitespace-pre-wrap break-words" data-answer-text="">{whole}</p>
+              </BubbleFold>
+            </div>
+          )}
           {open && (
             <button
               type="button"
@@ -236,9 +261,9 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
               {busy === 'dismiss' ? 'Skipping…' : 'Skip question'}
             </button>
           )}
-          {error && (
-            <span role="alert" className="basis-full text-bad">
-              {error}
+          {problem && (
+            <span id={`${headingId}-problem`} role="alert" className="basis-full text-bad">
+              {problem}
             </span>
           )}
         </div>

@@ -141,7 +141,8 @@ pub fn tools() -> Vec<Value> {
             "name": "follow_up_create",
             "description": "Schedule a one-off check-in by you, in this same chat (or thread), at `at`. At that time you get \
                 `check` plus the exchange it follows up on, and you write to the person. Use it when you promised to check back, \
-                or the task has a natural later moment (after a first workout, before a deadline). The person sees a card with Undo.",
+                or the task has a natural later moment (after a first workout, before a deadline). Don't schedule one only to ask \
+                again what the person hasn't answered yet: kwant already sends one reminder. The person sees a card with Undo.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -691,7 +692,7 @@ impl Ctx<'_> {
         let origin = self.scope.origin.as_ref()?;
         let chat = origin.thread_id.clone().or_else(|| origin.channel_id.clone()).or_else(|| origin.direct_kwant_id.clone())?;
         let recent = self.db().list_messages(&chat, 10).await.ok()?;
-        recent.into_iter().rev().find(|m| m.sender_role == "user" && !m.sender_id.starts_with("Routine: ")).map(|m| m.id)
+        recent.into_iter().rev().find(|m| m.sender_role == "user" && !super::scheduler::from_routine(m)).map(|m| m.id)
     }
 
     /// Where a routine delivers: `Some(None)` for the bot's direct chat; `None` when not given.

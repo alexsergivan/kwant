@@ -1412,3 +1412,30 @@ a.vcard:focus-visible { outline: 2px solid var(--v6); outline-offset: 3px; }
 .os-grid[data-os-found][data-os="mac"] > .os-mac .os-you, .os-grid[data-os-found][data-os="windows"] > .os-windows .os-you, .os-grid[data-os-found][data-os="linux"] > .os-linux .os-you { display: inline-flex; }
 .os-grid[data-os="mac"] > .os-mac .btn, .os-grid[data-os="windows"] > .os-windows .btn, .os-grid[data-os="linux"] > .os-linux .btn { --px-edge: var(--v5); --px-fill: var(--v5); color: #fff; }
 .os-grid[data-os="mac"] > .os-mac .btn:hover, .os-grid[data-os="windows"] > .os-windows .btn:hover, .os-grid[data-os="linux"] > .os-linux .btn:hover { --px-edge: var(--v6); --px-fill: var(--v6); }
+
+/* "New in" sections from 0.12.36: highlights with their pixel icons, then the smaller changes by area */
+.rel-hi { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 48px; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.rel-hi li { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: 20px; align-content: start; padding: 24px 0; border-bottom: 1px solid var(--line); }
+.rel-hi li > .pi { grid-row: 1 / span 2; width: 36px; height: 36px; margin-top: 4px; color: var(--v7); }
+.rel-hi li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.rel-hi h3 { font-size: 19px; }
+.rel-hi p { grid-column: 2; margin-top: 6px; font-size: 16px; line-height: 1.6; color: var(--muted); }
+.pi .soft { opacity: .5; }
+.rel-also { margin-top: 48px; }
+.rel-also > h3 { font-size: 22px; }
+.rel-areas { columns: 2; column-gap: 48px; margin-top: 20px; }
+.rel-area { break-inside: avoid; padding: 0 0 28px; }
+.rel-area h4 { margin: 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--ink); font: 600 16px/1.4 var(--sans); }
+.rel-area ul, .rel-also > ul { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.rel-also li { position: relative; padding-left: 18px; font-size: 15px; line-height: 1.6; color: var(--dim); }
+.rel-also li::before { content: ""; position: absolute; left: 0; top: 10px; width: 5px; height: 5px; background: var(--line-2); }
+.rel-also > ul { max-width: 720px; }
+@media (max-width: 860px) {
+  .rel-hi { grid-template-columns: 1fr; }
+  .rel-areas { columns: 1; }
+}
+@media (max-width: 640px) {
+  .rel-hi li { grid-template-columns: 27px minmax(0, 1fr); column-gap: 16px; padding: 20px 0; }
+  .rel-hi li > .pi { width: 27px; height: 27px; }
+  .rel-also li { font-size: 16px; }
+}
