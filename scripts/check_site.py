@@ -10,7 +10,8 @@
   - blog: every published post in site-src/blog is built with BlogPosting and breadcrumb JSON-LD, article meta, a 15-70
     character title and 50-160 character description, is linked from blog/index.html and listed in the sitemap and in
     blog/feed.xml (which must parse as RSS); draft posts are nowhere
-  - docs/frameworks.html gives each Framework's version, steps and roles as packs/methods/<id>/method.json has them
+  - docs/frameworks.html gives each Framework's version, steps, roles, file folders and stops as packs/methods/<id>/
+    has them, and no role of its own
 
 Run `python3 scripts/check_site.py` after build_site.py (`--drafts` after `build_site.py --drafts`, to check drafts too).
 """
@@ -293,12 +294,66 @@ def check_tg(errors, sitemap_urls):
             err(f"{asset} not found")
 
 
+def framework_stops(m, path, every=False):
+    """The labels of the steps on `path` ("all" or "fewer") a Framework stops after: at every check, or once before
+    building. The same rule as stops_after and build_index in src/server/stage_engine.rs; change them together."""
+    stage = {s["id"]: s for s in m["stages"]}
+    steps = [stage[i] for i in m["tracks"][path]]
+    stops = [i for i, s in enumerate(steps[:-1]) if s["gate"] == "person"]
+    if not every:
+        build = next((i for i, s in enumerate(steps) if s["id"] == "build"), None)
+        if build is None:
+            build = next((i for i, s in enumerate(steps) if s["role_id"] == "dev"), len(steps) - 1)
+        stops = [i for i in stops if i < build][-1:]
+    return ", ".join(steps[i]["label"] for i in stops)
+
+
+def check_framework_stops(errors, text, methods):
+    """The table under "Where it stops for you" has one row per Framework, with the stops the app makes."""
+    section = re.search(r'<h2 id="stops">(.*?)(?=<h2 |</main>|$)', text, re.S)
+    rows = {}
+    for row in re.findall(r"<tr>(.*?)</tr>", section[1] if section else "", re.S):
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td>(.*?)</td>", row, re.S)]
+        if cells:
+            if cells[0] in rows:
+                errors.append(f"docs/frameworks.html: the stops table lists {cells[0]} twice")
+            rows[cells[0]] = cells[1:]
+    for m in methods:
+        before = framework_stops(m, "all")
+        fewer = framework_stops(m, "fewer") if m["tracks"]["fewer"] else before
+        if fewer != before:
+            before += f", or {fewer} with fewer steps"
+        want, got = [before, framework_stops(m, "all", every=True)], rows.pop(m["name"], None)
+        if got != want:
+            errors.append(f'docs/frameworks.html: the stops table should have {m["name"]} | {" | ".join(want)}, '
+                          f'not {" | ".join(got) if got else "no row"} (the gates in packs/methods/{m["id"]}/method.json)')
+    for name in rows:
+        errors.append(f"docs/frameworks.html: the stops table has {name}, which is not a Framework in packs/methods")
+
+
+def check_framework_files(errors, m, block):
+    """The Files line names the folders in method.json's files_line, and any folder inside them is one the
+    Framework's own texts use."""
+    line = re.search(r"<li><strong>Files:</strong>(.*?)</li>", block, re.S)
+    on_page = [html.unescape(c) for c in re.findall(r"<code>(.*?)</code>", line[1] if line else "", re.S)]
+    folders = re.findall(r"(?<!\S)[\w.-]+(?:/[\w.-]+)*/(?!\S)", m["files_line"])
+    for folder in folders:
+        if folder not in on_page:
+            errors.append(f'docs/frameworks.html: {m["name"]} should name the folder {folder} (packs/methods/{m["id"]}/method.json)')
+    texts = "\n".join(p.read_text() for p in sorted((ROOT / "packs/methods" / m["id"]).rglob("*.md")))
+    for code in on_page:
+        if code not in folders and not (code.startswith(tuple(folders)) and code in texts):
+            errors.append(f'docs/frameworks.html: {m["name"]} names {code}, which is not a folder it writes to (packs/methods/{m["id"]}/)')
+
+
 def check_frameworks(errors):
     """docs/frameworks.html says what packs/methods/<id>/method.json says: each Framework's version, its steps (and
-    the fewer-steps path) in order, and which role does each step."""
+    the fewer-steps path) in order, which role does each step, its file folders and where it stops."""
     text = (OUT / "docs/frameworks.html").read_text()
+    methods = []
     for path in sorted((ROOT / "packs/methods").glob("*/method.json")):
         m = json.loads(path.read_text())
+        methods.append(m)
         block = re.search(rf'<h2 id="{re.escape(m["id"])}">(.*?)(?=<h2 |<div class="note)', text, re.S)
         if not block:
             errors.append(f'docs/frameworks.html: no section for {m["name"]}')
@@ -320,6 +375,15 @@ def check_frameworks(errors):
             # A steps line must match to its end, so an extra step on the page is caught too.
             if not (any(line.strip() == w for line in lines) if "teps: " in w else w in section):
                 errors.append(f'docs/frameworks.html: {m["name"]} should say "{w}" (packs/methods/{m["id"]}/method.json)')
+        roles = [r["label"] for r in m["roles"]]
+        who = next((line for line in lines if "Who does what: " in line), "").partition("Who does what: ")[2]
+        for name in re.findall(r"([^:.,]+):", who):
+            if name.strip() in roles:
+                roles.remove(name.strip())  # so a role listed twice is caught too
+            else:
+                errors.append(f'docs/frameworks.html: {m["name"]} has an extra role, {name.strip()} (packs/methods/{m["id"]}/method.json)')
+        check_framework_files(errors, m, block[1])
+    check_framework_stops(errors, text, methods)
 
 
 def main():
