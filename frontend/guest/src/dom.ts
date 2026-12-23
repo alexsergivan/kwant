@@ -27,6 +27,18 @@ export function add(el: Element, kids: Kid[]): void {
   }
 }
 
+/**
+ * True when the key belongs to a word still being built (Japanese, Chinese, Korean): Enter confirms it, Escape, Tab
+ * and the arrows steer its word list. First line of a keydown handler around a text box: `if (leaveToIme(e)) return;`.
+ * The same rule as the app's src/ime.ts, which takes React's event; these pages have the browser's own.
+ * Safari ends the word before it sends that Enter, so there `isComposing` is false and only keyCode 229 tells.
+ */
+export function leaveToIme(e: KeyboardEvent): boolean {
+  if (!e.isComposing && e.keyCode !== 229) return false;
+  e.stopPropagation();
+  return true;
+}
+
 const NS = 'http://www.w3.org/2000/svg';
 
 export function svg(viewBox: string, rects: Rects, cls: string, label?: string, palette: readonly string[] = PALETTE): SVGSVGElement {
