@@ -138,6 +138,7 @@ impl Database {
         Ok(n > 0)
     }
 
+    /// Records a sync that read the source (`ok`, or `waiting` when some of it is for later).
     pub async fn life_source_synced(&self, id: &str, etag: Option<&str>, status: &str, error: Option<&str>, at: DateTime<Utc>) -> Result<(), DbError> {
         sqlx::query("UPDATE life_sources SET etag = ?, last_status = ?, last_error = ?, last_sync_at = ? WHERE id = ?")
             .bind(etag)
@@ -147,6 +148,23 @@ impl Database {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Records a sync that couldn't read the source. One that waits for a new sign-in
+    /// (`reconnect`) keeps waiting: failing for another reason doesn't make it connected.
+    pub async fn life_source_sync_failed(&self, id: &str, etag: Option<&str>, status: &str, error: &str, at: DateTime<Utc>) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE life_sources SET etag = ?, last_status = CASE WHEN last_status = 'reconnect' THEN last_status ELSE ? END, last_error = ?, \
+             last_sync_at = ? WHERE id = ?",
+        )
+        .bind(etag)
+        .bind(status)
+        .bind(error)
+        .bind(at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -174,6 +192,24 @@ impl Database {
     pub async fn life_source_set_config(&self, space: &str, id: &str, config: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE life_sources SET config = ? WHERE space_id = ? AND id = ?").bind(config).bind(space).bind(id).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// The person connected a waiting source (`reconnect`) again: the same row, so what it taught
+    /// Life stays its own, with its new `label` and `config`, on, and due at once. `false` when it
+    /// no longer waits (gone, or connected in the meantime): nothing changed.
+    pub async fn life_source_connected_again(&self, space: &str, id: &str, label: &str, config: &str) -> Result<bool, DbError> {
+        let n = sqlx::query(
+            "UPDATE life_sources SET label = ?, config = ?, enabled = 1, etag = NULL, last_sync_at = NULL, last_status = NULL, last_error = NULL \
+             WHERE space_id = ? AND id = ? AND last_status = 'reconnect'",
+        )
+        .bind(label)
+        .bind(config)
+        .bind(space)
+        .bind(id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n > 0)
     }
 
     /// "Disconnect and forget what I learned" (onboarding spec §5.6): in one transaction, the

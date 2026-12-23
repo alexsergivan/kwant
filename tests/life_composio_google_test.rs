@@ -592,6 +592,7 @@ async fn delete_composio_source_deletes_life_account() {
     let (s, v) = call(&k.app, "POST", "/api/life/sources", Some(json!({"kind": "composio_calendar"}))).await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
     assert_eq!(v["error"], "not_connected");
+    assert_eq!(v["code"], "not_connected", "the Apps step tells a stopped sign-in by it: {v}");
     assert!(k.state.db.life_sources(space().as_str()).await.unwrap().is_empty());
 
     // Connected: the row keeps Life's account id, never a key

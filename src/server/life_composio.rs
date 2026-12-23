@@ -9,7 +9,8 @@
 //! - `POST /api/life/composio/:toolkit/link?space=` → `{url}`: a sign-in link on composio.dev for
 //!   Life's own Composio user. `GET /api/life/composio/:toolkit/status?space=` → `{connected}`.
 //!   Without a key: 409 with `needs_key`, `needs_project_key` or `cloud_off` (hosted without
-//!   `KWNT_LIFE_COMPOSIO_KEY`), and no Composio call.
+//!   `KWNT_LIFE_COMPOSIO_KEY`), and no Composio call. When the password store can't be read: 423
+//!   `vault_locked` or 500 `vault`, and no Composio call either.
 //!
 //! Errors: `{error: code, code, message}`.
 
@@ -136,10 +137,16 @@ async fn ready(state: &AppState, toolkit: &str, query: Option<&str>) -> Result<(
         return Err(fail(StatusCode::NOT_FOUND, "unknown_app", "Life doesn't connect that app."));
     };
     let space = space_of(state, query).await?;
-    let key = life_composio::key(state).await;
-    if let KeySource::None { reason } = key {
-        return Err(no_key(reason));
-    }
+    let key = match life_composio::key(state).await {
+        KeySource::None { reason } => return Err(no_key(reason)),
+        // Not "paste a key": one may well be saved
+        KeySource::Unreadable(StoreError::Locked) => return Err(vault_failed(StoreError::Locked)),
+        KeySource::Unreadable(_) => {
+            let e = crate::life::sources::SourceError::Vault;
+            return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, e.code(), &e.message()));
+        }
+        key => key,
+    };
     let install = life_composio::install_id(&state.db)
         .await
         .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong on this computer."))?;

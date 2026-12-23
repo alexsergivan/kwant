@@ -332,7 +332,8 @@ pub const TODOIST_LABEL: &str = "Todoist";
 pub struct QuickConnect {
     /// `vault`, `env` or `none`.
     pub mode: &'static str,
-    /// Why not, as a tile state: `needs_key`, `needs_project_key` or `cloud_off`; `None` when it can.
+    /// Why not, as a tile state: `needs_key`, `needs_project_key`, `cloud_off` or `error` (the
+    /// password store couldn't be read); `None` when it can.
     pub reason: Option<&'static str>,
 }
 
@@ -341,7 +342,7 @@ impl QuickConnect {
         match key {
             KeySource::Vault(_) => QuickConnect { mode: "vault", reason: None },
             KeySource::Cloud(_) => QuickConnect { mode: "env", reason: None },
-            KeySource::None { reason } => QuickConnect { mode: "none", reason: Some(reason) },
+            KeySource::None { .. } | KeySource::Unreadable(_) => QuickConnect { mode: "none", reason: Some(key.name()) },
         }
     }
 }
@@ -371,6 +372,9 @@ pub struct SourceSeen {
     pub id: String,
     pub kind: String,
     pub label: String,
+    /// It waits for the person to connect it again (`last_status` `reconnect`: Life's key was
+    /// removed, the app signed Life out, or it moved here from another kwant).
+    pub waiting: bool,
 }
 
 /// Which tile a source belongs to: an `ics` source is Todoist's only when it was added with
@@ -389,16 +393,20 @@ fn tile_of(source: &SourceSeen) -> Option<&'static str> {
 
 /// The tiles for a space: a connected tile shows its source (the person connected it, so it is
 /// never hidden as skipped); a skipped one is `skipped`; a quick tile without a usable key shows
-/// why. On Cloud without kwant's key (`cloud_off`) only the no-account routes are listed.
+/// why. A source that waits for a new sign-in isn't connected: its tile shows what it would
+/// without one, never `skipped`, and connecting again reuses it (`life::sources::add`). On Cloud
+/// without kwant's key (`cloud_off`) only the no-account routes are listed.
 pub fn tiles(skipped_tiles: &[String], sources: &[SourceSeen], quick: QuickConnect) -> Vec<Tile> {
     TILES
         .iter()
         .filter(|t| !(t.route == Route::Quick && quick.reason == Some("cloud_off")))
         .map(|t| {
-            let source = sources.iter().find(|s| tile_of(s) == Some(t.id));
+            let mine = || sources.iter().filter(|s| tile_of(s) == Some(t.id));
+            let source = mine().find(|s| !s.waiting);
+            let waiting = mine().any(|s| s.waiting);
             let state = if source.is_some() {
                 "connected"
-            } else if skipped_tiles.iter().any(|s| s == t.id) {
+            } else if !waiting && skipped_tiles.iter().any(|s| s == t.id) {
                 "skipped"
             } else if t.route == Route::Quick {
                 quick.reason.unwrap_or("not_connected")
@@ -492,8 +500,8 @@ mod tests {
         assert_eq!(ids.len(), TILES.len());
         assert!(TILES.iter().all(|t| t.sends == matches!(t.id, "gmail" | "google_calendar")));
         let sources = vec![
-            SourceSeen { id: "src_t".into(), kind: "ics".into(), label: TODOIST_LABEL.into() },
-            SourceSeen { id: "src_v".into(), kind: "vcard".into(), label: "Contacts".into() },
+            SourceSeen { id: "src_t".into(), kind: "ics".into(), label: TODOIST_LABEL.into(), waiting: false },
+            SourceSeen { id: "src_v".into(), kind: "vcard".into(), label: "Contacts".into(), waiting: false },
         ];
         let got = tiles(&["todoist".into(), "mailbox".into()], &sources, QuickConnect::of(&KeySource::None { reason: "needs_key" }));
         let state = |id: &str| got.iter().find(|t| t.id == id).map(|t| (t.state, t.source_id.clone()));
@@ -504,5 +512,34 @@ mod tests {
         assert_eq!(state("gmail"), Some(("needs_key", None)));
         let cloud = tiles(&[], &[], QuickConnect::of(&KeySource::None { reason: "cloud_off" }));
         assert!(cloud.iter().all(|t| t.route != Route::Quick), "cloud_off shows only no-account routes");
+    }
+
+    #[test]
+    fn a_source_waiting_for_a_sign_in_is_not_connected() {
+        let seen = |id: &str, kind: &str, waiting: bool| SourceSeen { id: id.into(), kind: kind.into(), label: "x".into(), waiting };
+        let state = |sources: &[SourceSeen], skipped: &[String], key: KeySource, id: &str| {
+            tiles(skipped, sources, QuickConnect::of(&key)).into_iter().find(|t| t.id == id).map(|t| (t.state, t.source_id))
+        };
+        let vault = || KeySource::Vault(zeroize::Zeroizing::new("ak_x".into()));
+        let unreadable = || KeySource::Unreadable(crate::sandbox::credentials::StoreError::Crypto);
+        let waits = [seen("g", "composio_gmail", true)];
+        let skipped = ["gmail".to_string()];
+        assert_eq!(state(&waits, &[], KeySource::None { reason: "needs_key" }, "gmail"), Some(("needs_key", None)));
+        assert_eq!(state(&waits, &[], KeySource::None { reason: "needs_project_key" }, "gmail"), Some(("needs_project_key", None)));
+        assert_eq!(state(&waits, &[], vault(), "gmail"), Some(("not_connected", None)));
+        assert_eq!(state(&waits, &skipped, vault(), "gmail"), Some(("not_connected", None)), "waiting wins over skipped");
+        assert_eq!(state(&waits, &[], unreadable(), "gmail"), Some(("error", None)));
+        // Nothing connected and the store can't be read: never "paste a key"
+        assert_eq!(state(&[], &[], unreadable(), "gmail"), Some(("error", None)));
+        assert_eq!(state(&[], &skipped, unreadable(), "gmail"), Some(("skipped", None)));
+        assert_eq!(state(&[], &[], unreadable(), "calendar_link"), Some(("not_connected", None)), "a link needs no key");
+        // Connected and fine stays connected, whatever the key says
+        let fine = [seen("g", "composio_gmail", false)];
+        assert_eq!(state(&fine, &[], vault(), "gmail"), Some(("connected", Some("g".into()))));
+        assert_eq!(state(&fine, &[], unreadable(), "gmail"), Some(("connected", Some("g".into()))));
+        // One of two calendar links waits: the other one is the tile's
+        let two = [seen("old", "ics", true), seen("new", "ics", false)];
+        assert_eq!(state(&two, &[], vault(), "calendar_link"), Some(("connected", Some("new".into()))));
+        assert_eq!(state(&two[..1], &[], vault(), "calendar_link"), Some(("not_connected", None)));
     }
 }

@@ -90,11 +90,12 @@ impl Database {
 
     /// The space's sources as the tiles need them (no config, never a secret).
     pub async fn life_onboarding_sources(&self, space: &SpaceId) -> Result<Vec<SourceSeen>, DbError> {
-        let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT id, kind, label FROM life_sources WHERE space_id = ? ORDER BY created_at, id")
-            .bind(space.as_str())
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(|(id, kind, label)| SourceSeen { id, kind, label }).collect())
+        let rows: Vec<(String, String, String, bool)> =
+            sqlx::query_as("SELECT id, kind, label, COALESCE(last_status, '') = 'reconnect' FROM life_sources WHERE space_id = ? ORDER BY created_at, id")
+                .bind(space.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(id, kind, label, waiting)| SourceSeen { id, kind, label, waiting }).collect())
     }
 
     /// Reads the row, applies `change` (the route checked the body) and saves it, all in one
