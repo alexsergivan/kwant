@@ -9,7 +9,7 @@ card_art: team
 ---
 <section class="page-head">
   <div class="wrap">
-    <h1>Questions about kwant</h1>
+    <h1 id="faq-title">Questions about kwant</h1>
     <p class="lede">Short answers for people looking for an open-source, self-hosted team of AI agents, or an alternative to Grok Bot, Claude Duet or OpenAI Dots.</p>
     <p class="proof">More detail: <a href="features.html">features</a>, <a href="deploy.html">download &amp; deploy</a>, <a href="docs/quickstart.html">quickstart</a>, <a href="llms.txt">llms.txt</a>.</p>
   </div>
@@ -17,8 +17,6 @@ card_art: team
 
 <section class="faq faq-v2 faq-page" id="faq" aria-labelledby="faq-title">
   <div class="wrap">
-    <div class="sec-top"><div><h2 id="faq-title">Common questions</h2></div></div>
-
     <h2 id="about">About kwant</h2>
     <div class="faq-acc">
       <details open id="what-is-kwant"><summary><h3>What is kwant?</h3></summary><p>kwant is an open-source (AGPL-3.0), self-hosted team of AI agents in one Rust binary. The program you install is called <code>kwnt</code>. Bots hand work to each other with @mentions, run on a schedule or while you are away, and wait for your OK on risky steps. It runs on a laptop, a VPS, Docker or Railway.</p></details>
@@ -54,7 +52,7 @@ card_art: team
       <details id="account-runs-out"><summary><h3>What happens when an AI account runs out of usage?</h3></summary><p>kwant can move the turn to the next account in your order, across Claude, Codex, Grok and Custom API, and go back after the reset. The chat says so. You can pin a bot to one account. See <a href="docs/accounts.html">Accounts</a>.</p></details>
       <details id="where-data-lives"><summary><h3>Where does my data live?</h3></summary><p>On your computer or your server, in kwant's data folder (<code>~/.kwnt</code> by default). A bot on a Claude, Codex or Grok login or an API key still sends its prompts to that provider, because that is where the model runs. To keep a conversation on your own machine, use local Ollama or your own OpenAI-compatible server.</p></details>
       <details id="telemetry"><summary><h3>Does kwant send telemetry?</h3></summary><p>No. kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with Cloudflare's cookie-free Web Analytics.</p></details>
-      <details id="handoffs"><summary><h3>How do bots hand work to each other?</h3></summary><p>A bot passes work to a teammate with an @mention, and that teammate answers in the same chat. The bot that handed the work out reviews the result. Hand-off caps stop loops: 4 per bot and 16 per request, with Continue if you want more.</p></details>
+      <details id="handoffs"><summary><h3>How do bots hand work to each other?</h3></summary><p>A bot passes work to a teammate with an @mention, and that teammate answers in the same chat. The bot that handed the work out reviews the result. To stop loops, kwant skips a task repeated word for word, and any task for a teammate whose last 3 tasks failed. After 64 hand-offs for one message it waits until you press Continue.</p></details>
       <details id="verified"><summary><h3>What does Verified mean on the Mission board?</h3></summary><p>A task counts as Verified only when kwant runs the check itself, such as a test or a file check, never on a bot's word. The card keeps the receipt. Files a bot attaches are evidence to look at, not proof on their own. See <a href="docs/mission-board.html">Mission board</a>.</p></details>
     </div>
 

@@ -28,6 +28,16 @@ class LlmsFullText(unittest.TestCase):
         self.assertIn("### On your phone", text)
         self.assertNotIn("-", [line.strip() for line in text.splitlines()])
 
+    def test_label_pairs_and_step_numbers_stay_apart(self):
+        html = ('<main><dl><div><dt>Memory</dt><dd>The lighter one</dd></div></dl>'
+                '<h2><span class="n">1</span>Your computer</h2><p>Plain <span>words</span>, then more.</p>'
+                '<a href="install.html"><small>Next</small>Install &amp; run</a></main>')
+        text = build_site.html_to_readable(html, "docs/quickstart.html")
+        self.assertIn("Memory: The lighter one", text)
+        self.assertIn("## 1 Your computer", text)
+        self.assertIn("Plain words, then more.", text)
+        self.assertIn("[Next Install & run](https://kwant.si/docs/install)", text)
+
     def test_copy_button_stays_out_of_commands(self):
         html = '<main><div class="cmd"><code>make run</code><button type="button">copy</button></div></main>'
         self.assertEqual(build_site.html_to_readable(html, "deploy.html").strip(), "make run")

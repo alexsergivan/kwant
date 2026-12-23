@@ -23,7 +23,8 @@ Key facts:
 - No telemetry: kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with
   Cloudflare's cookie-free Web Analytics.
 - Optional Mission board: a task counts as Verified only when a check passes, and the bot that handed out work reviews
-  the result. No token limits by default; hand-off caps (4 per bot, 16 per request, with Continue) stop loops.
+  the result. No token limits by default; repeated tasks are skipped, and after 64 hand-offs for one message kwant
+  waits for Continue.
 - Smart Results draw a bot's table or list as a sortable comparison, chart or checklist, copied word for word from the
   reply. Goals check that a page, command or file stays OK and offer one fix when one breaks.
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
@@ -336,7 +337,7 @@ Ask the team and the bots talk it over in a few turns; you get one summary.
 
 ### Loops can't run away
 
-Hand-off caps (4 per bot, 16 per request, with Continue) stop loops.
+A task repeated word for word is skipped, and so is a teammate whose last 3 tasks failed. After 64 hand-offs for one message, kwant waits for your Continue.
 
 ### Memory and skills
 
@@ -521,8 +522,6 @@ Short answers for people looking for an open-source, self-hosted team of AI agen
 
 More detail: [features](https://kwant.si/features), [download & deploy](https://kwant.si/deploy), [quickstart](https://kwant.si/docs/quickstart), [llms.txt](https://kwant.si/llms.txt).
 
-## Common questions
-
 ## About kwant
 
 ### What is kwant?
@@ -617,7 +616,7 @@ No. kwant sends nothing to its developers. The kwant.si website sets no cookies 
 
 ### How do bots hand work to each other?
 
-A bot passes work to a teammate with an @mention, and that teammate answers in the same chat. The bot that handed the work out reviews the result. Hand-off caps stop loops: 4 per bot and 16 per request, with Continue if you want more.
+A bot passes work to a teammate with an @mention, and that teammate answers in the same chat. The bot that handed the work out reviews the result. To stop loops, kwant skips a task repeated word for word, and any task for a teammate whose last 3 tasks failed. After 64 hand-offs for one message it waits until you press Continue.
 
 ### What does Verified mean on the Mission board?
 
@@ -645,15 +644,15 @@ Yes. kwant is software you run yourself, so it is not tied to one region's hoste
 
 Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.
 
-- 1Your computer
+- 1 Your computer
 
-- 2Railway
+- 2 Railway
 
-- 3Your server
+- 3 Your server
 
-- 4Phone
+- 4 Phone
 
-- 5Questions
+- 5 Questions
 
 ## Download the app
 
@@ -697,26 +696,26 @@ The simple start
 
 ### kwant
 
-What you getkwant, always on, with the bots' private browser, a disk for your data and your sign-in token
+What you get: kwant, always on, with the bots' private browser, a disk for your data and your sign-in token
 
-Who answerskwant picks the bot by keyword, with your routing rules
+Who answers: kwant picks the bot by keyword, with your routing rules
 
-MemoryThe lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB
+Memory: The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB
 
-SetupDeploy, copy the sign-in token from Variables, add an API key
+Setup: Deploy, copy the sign-in token from Variables, add an API key
 [Deploy kwant](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
 
 Smarter routing
 
 ### kwant + Laya
 
-What you getEverything in kwant, plus the Laya router
+What you get: Everything in kwant, plus the Laya router
 
-Who answersLaya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
+Who answers: Laya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
 
-MemoryUses about 2 GB more RAM
+Memory: Uses about 2 GB more RAM
 
-SetupThe same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
+Setup: The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
 [Deploy kwant + Laya](https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
 
 Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?referralCode=1WRbgr). Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no extra cost to you. [How to sign in](https://kwant.si/docs/install#railway)
@@ -921,26 +920,26 @@ The simple start
 
 ### kwant
 
-What you getkwant, always on, with the bots' private browser, a disk for your data and your sign-in token
+What you get: kwant, always on, with the bots' private browser, a disk for your data and your sign-in token
 
-Who answerskwant picks the bot by keyword, with your routing rules
+Who answers: kwant picks the bot by keyword, with your routing rules
 
-MemoryThe lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB
+Memory: The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB
 
-SetupDeploy, copy the sign-in token from Variables, add an API key
+Setup: Deploy, copy the sign-in token from Variables, add an API key
 [Deploy kwant](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
 
 Smarter routing
 
 ### kwant + Laya
 
-What you getEverything in kwant, plus the Laya router
+What you get: Everything in kwant, plus the Laya router
 
-Who answersLaya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
+Who answers: Laya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
 
-MemoryUses about 2 GB more RAM
+Memory: Uses about 2 GB more RAM
 
-SetupThe same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
+Setup: The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
 [Deploy kwant + Laya](https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
 
 Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?referralCode=1WRbgr). Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no extra cost to you. [How to sign in](https://kwant.si/docs/install#railway)
@@ -1066,7 +1065,7 @@ When a task on the Mission board says Verified, kwant ran its check itself, such
 cargo test # Rust tests (run `make frontend` first: they need frontend/dist)
 cd frontend && npm test # web app tests
 
-[NextInstall & run](https://kwant.si/docs/install)
+[Next Install & run](https://kwant.si/docs/install)
 
 # https://kwant.si/docs/install
 
@@ -1436,26 +1435,26 @@ The simple start
 
 #### kwant
 
-What you getkwant, always on, with the bots' private browser, a disk for your data and your sign-in token
+What you get: kwant, always on, with the bots' private browser, a disk for your data and your sign-in token
 
-Who answerskwant picks the bot by keyword, with your routing rules
+Who answers: kwant picks the bot by keyword, with your routing rules
 
-MemoryThe lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB
+Memory: The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB
 
-SetupDeploy, copy the sign-in token from Variables, add an API key
+Setup: Deploy, copy the sign-in token from Variables, add an API key
 [Deploy kwant](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
 
 Smarter routing
 
 #### kwant + Laya
 
-What you getEverything in kwant, plus the Laya router
+What you get: Everything in kwant, plus the Laya router
 
-Who answersLaya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
+Who answers: Laya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
 
-MemoryUses about 2 GB more RAM
+Memory: Uses about 2 GB more RAM
 
-SetupThe same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
+Setup: The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
 [Deploy kwant + Laya](https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
 
 Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?referralCode=1WRbgr). Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no extra cost to you. [How to sign in](https://kwant.si/docs/install#railway)
@@ -1536,7 +1535,7 @@ KWNT_LAYA_MANAGED=0 | Don't install or run Laya; use your own. kwnt serve --no-l
 
 ~/.kwnt/config.toml can also set host, port, data_dir and the Laya options (laya_url, laya_managed, laya_models). More on Laya is in [Models & routing](https://kwant.si/docs/models#laya).
 
-[PreviousQuickstart](https://kwant.si/docs/quickstart) [NextOn your phone](https://kwant.si/docs/phone)
+[Previous Quickstart](https://kwant.si/docs/quickstart) [Next On your phone](https://kwant.si/docs/phone)
 
 # https://kwant.si/self-hosted-ai-agents
 

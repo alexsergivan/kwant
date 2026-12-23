@@ -273,7 +273,7 @@ RW_OPTIONS = [
     {"key": "kwant", "name": "kwant", "tag": "The simple start", "url": RAILWAY_KWANT, "btn": "Deploy kwant",
      "rows": [("What you get", "kwant, always on, with the bots' private browser, a disk for your data and your sign-in token"),
               ("Who answers", "kwant picks the bot by keyword, with your routing rules"),
-              ("Memory", "The lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB"),
+              ("Memory", "The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB"),
               ("Setup", "Deploy, copy the sign-in token from Variables, add an API key")]},
     {"key": "laya", "name": "kwant + Laya", "tag": "Smarter routing", "url": RAILWAY_LAYA, "btn": "Deploy kwant + Laya",
      "rows": [("What you get", "Everything in kwant, plus the Laya router"),
@@ -2000,7 +2000,8 @@ Key facts:
 - No telemetry: kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with
   Cloudflare's cookie-free Web Analytics.
 - Optional Mission board: a task counts as Verified only when a check passes, and the bot that handed out work reviews
-  the result. No token limits by default; hand-off caps (4 per bot, 16 per request, with Continue) stop loops.
+  the result. No token limits by default; repeated tasks are skipped, and after 64 hand-offs for one message kwant
+  waits for Continue.
 - Smart Results draw a bot's table or list as a sortable comparison, chart or checklist, copied word for word from the
   reply. Goals check that a page, command or file stays OK and offer one fix when one breaks.
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
@@ -2090,9 +2091,11 @@ def html_to_readable(page_html, page_path):
     text = re.sub(r"<(script|style|svg|noscript|video|canvas|dialog|button)\b[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
     text = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
     text = re.sub(r"<img\b[^>]*\balt=\"([^\"]*)\"[^>]*>", lambda m: f" {html.unescape(m[1])} ", text)
-    # table cells and tags with nothing between them ("</b><span>") would run together as one word
+    # cells, label and value pairs, step numbers and tags with nothing between them would run together as one word
     text = re.sub(r"</t[hd]>\s*(?=<t[hd]\b)", " | ", text, flags=re.I)
     text = re.sub(r"(</(?:a|b|strong|small|span|h[1-6]|p)>)(?=<[a-z])", r"\1 ", text, flags=re.I)
+    text = re.sub(r"</dt>\s*(?=<dd\b)", ": ", text, flags=re.I)
+    text = re.sub(r"(</(?:small|span)>)(?=\w)", r"\1 ", text, flags=re.I)
     def link(m):
         href, label = m[1], html.unescape(re.sub(r"<[^>]+>", "", m[2])).strip()
         if href.startswith("#") or not label:
