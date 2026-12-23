@@ -38,6 +38,7 @@ import { ClaudeIsolationRow } from './ClaudeIsolationRow';
 import { LayaStatusRow } from './LayaStatus';
 import { useAppUpdate } from './AppUpdateBanner';
 import { VersionCard } from './VersionCard';
+import { ExportEverythingRow } from './ExportEverything';
 import { useHosted } from '../hosted';
 import { KwantAiPanel, ManagedByCloud } from './HostedBits';
 import { AppearanceSettings } from './AppearanceSettings';
@@ -1022,6 +1023,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
             <VersionCard />
           </div>
         )}
+        {!hosted && <ExportEverythingRow />}
         <div data-setting-row>
           <StarAskSettingsLink />
         </div>

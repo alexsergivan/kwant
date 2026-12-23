@@ -164,6 +164,8 @@ const GLOBAL_PREFIXES = [
   '/api/mcp/self',
   // away-p1b: the servers this Mac signed in to are the Mac's, not a space's
   '/api/move',
+  // The whole kwant, not one space (`/api/export` is a space's)
+  '/api/export/everything',
 ];
 
 /** Adds `space=<id>` to a same-origin `/api` URL that's space-scoped and doesn't already name one. */
