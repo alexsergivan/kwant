@@ -9,7 +9,7 @@ import { ArrowUp, CalendarPlus, Cake, Car, Check, ChevronDown, CircleCheck, Clou
 import { ModernAvatar } from '../ModernAvatar';
 import { SentCard } from './PrepCard';
 import { PrepCardSlot } from './PrepCardSlot';
-import { useFocusAfterRender } from '../../focusAfterRender';
+import { useAfterRender } from '../../focusAfterRender';
 import { todaySource, useLifeEvents } from '../../life/lifeStore';
 import { lifeApi } from '../../life/prepCard';
 import { LifeApiError, NO_DAY, NO_TELL, lifeSettingsSource } from '../../life/settings';
@@ -236,7 +236,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings }: TodayP
 
   // A card that leaves with the focus in it hands it to the card that takes its place, else to the page's heading.
   const h1 = useRef<HTMLHeadingElement>(null);
-  const focusAfter = useFocusAfterRender();
+  const afterRender = useAfterRender();
   const cardEl = (id: string) => document.querySelector<HTMLElement>(`[data-prep-card="${CSS.escape(id)}"] [data-life-card]`);
   const touched = useRef<string | null>(null);
   const order = useRef<string[]>([]);
@@ -485,15 +485,17 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings }: TodayP
           only={flow === 'all' ? undefined : 'apps'}
           onClose={(o) => {
             const from = typeof flow === 'string' ? null : flow.from;
+            const then = afterFlow.current;
+            afterFlow.current = null;
             setOb(o);
             setFlow(null);
-            if (flow !== 'all') focusAfter(() => (from && cardEl(from)) || h1.current);
             fetchToday(true);
-            if (afterFlow.current) {
-              const then = afterFlow.current;
-              afterFlow.current = null;
-              window.setTimeout(then, 0);
-            }
+            // Back on Today: a screen reader hears where it landed, and Tab goes on from there. What step 6 asked for
+            // comes after that, once the page can take focus again.
+            afterRender(() => {
+              ((from && cardEl(from)) || h1.current)?.focus({ preventScroll: !from });
+              then?.();
+            });
           }}
           renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel }) => (
             <FoundStep
@@ -875,7 +877,8 @@ function EmptyToday({
           Connect a calendar
         </button>
       ) : null}
-      {onExample ? (
+      {/* The start card's flow ends with these examples, so they aren't here as well (Mira, "One voice"). */}
+      {onExample && !start ? (
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           {LIFE_EXAMPLES.map((ex) => (
             <button key={ex} type="button" data-tell-example onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">

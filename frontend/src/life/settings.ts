@@ -76,8 +76,10 @@ export const lifeApi = { ready: true };
  */
 export function problemOf(data: Record<string, unknown> | null): { words: string | null; reason: string | null } {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
-  const message = str(data?.message);
-  return { words: message ?? str(data?.error), reason: str(data?.code) ?? str(data?.reason) ?? (message ? str(data?.error) : null) };
+  const [message, error] = [str(data?.message), str(data?.error)];
+  const reason = str(data?.code) ?? str(data?.reason) ?? (message ? error : null);
+  // A bare code is never a sentence for the person.
+  return { words: [message, error].find((m) => m && m !== reason) ?? null, reason };
 }
 
 const enc = encodeURIComponent;
