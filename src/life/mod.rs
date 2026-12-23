@@ -21,6 +21,7 @@ pub mod ics;
 pub mod key_guard;
 pub mod moments;
 pub mod people;
+pub mod places;
 pub mod nudge;
 pub mod onboarding;
 pub mod playbook;
@@ -40,8 +41,8 @@ pub const VAULT_OWNER: &str = "kwnt-life";
 
 /// The life loops (spec §5.4, §3.4): nudges and leave-by, and next to them the cards that are due
 /// to be prepared. Two tasks, so a slow model call never holds up a nudge; each looks once a
-/// minute and returns at once while no space has Life on. Registered in `spawn_background` next to
-/// the documents reminders.
+/// minute. While no space has Life on, the first only removes old map answers and the second does
+/// nothing. Registered in `spawn_background` next to the documents reminders.
 pub fn spawn(state: crate::server::AppState, shutdown: tokio_util::sync::CancellationToken) {
     nudge::spawn(state.clone(), shutdown.clone());
     prepare::spawn(state, shutdown);

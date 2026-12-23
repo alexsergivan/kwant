@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 const BOT: &str = "turn-token-of-a-bot";
 /// The vault owner Life source secrets are saved under (`kwnt::life::VAULT_OWNER`).
 const LIFE_VAULT: &str = "kwnt-life";
-/// Every table that holds a space's Life data. `life_geo_cache` has no space and is not listed.
+/// Every table that holds a space's Life data. `life_geo_cache` has no space and is not listed:
+/// forgetting empties it (`forget_removes_the_looked_up_addresses`).
 const LIFE_TABLES: [&str; 11] = [
     "life_spaces",
     "life_sources",
@@ -332,6 +333,23 @@ async fn forget_deletes_the_spaces_life_rows_and_secrets_only() {
     let (_, v) = call(&env.app, "GET", &life(&work), None).await;
     assert_eq!(v["on"], true, "the other space is still on: {v}");
     assert_eq!(v["kinds"]["trip"], false, "the other space keeps its never for trips: {v}");
+}
+
+#[tokio::test]
+async fn forget_removes_the_looked_up_addresses() {
+    let env = setup().await;
+    let pool = raw(&env).await;
+    sqlx::query(
+        "INSERT INTO life_geo_cache (key, provider, body, fetched_at, expires_at) \
+         VALUES ('nominatim:musterstrasse, 12345 musterstadt', 'nominatim', '[]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, v) = call(&env.app, "DELETE", &format!("{}/data", life("spc_default")), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM life_geo_cache").fetch_one(&pool).await.unwrap();
+    assert_eq!(left, 0);
 }
 
 #[tokio::test]
