@@ -1,0 +1,20 @@
+{
+  "version": "0.12.37",
+  "date": "2026-12-23",
+  "highlights": [
+    {
+      "id": "sidebar-parked-bot-standing-by",
+      "title": "Honest status while a bot waits",
+      "icon": "waiting",
+      "text": "A bot paused for its usage limit, with nothing for you to see, now shows Standing by in the sidebar, with the time it's back.",
+      "image": "sidebar-parked-bot-standing-by.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "When a bot replies to a message, the bot that answers is now told which bot replied, not that you did.",
+      "area": "bots"
+    }
+  ]
+}

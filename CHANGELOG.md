@@ -8,8 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.37] - 2026-12-23
+
+kwant 0.12.37: honest status while a bot waits.
+
 ### Changed
-- The Linux app's notifications now run on the newest version of the D-Bus library behind them (zbus 6); they look and click the same
+- The Linux app's notifications now run on the newest version of the D-Bus library behind them (zbus 6); they look and click the same (#2722)
+
+### Fixed
+- A bot waiting for its usage limit to reset, with nothing for you to look at, now says Standing by in the sidebar, as its chat header does, instead of Working (#2581)
+- On kwant Cloud, when the AI can't be reached the chat says so in one plain sentence, not with an internal server address (#2629)
+- When a bot replies to a message through the chat API, the bot that gets it is now told which bot wrote the reply instead of that it came from you (#2644)
 
 ## [Mac 0.12.36] - 2026-12-23
 

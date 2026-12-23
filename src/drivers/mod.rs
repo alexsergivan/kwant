@@ -309,6 +309,16 @@ pub fn from_person(msg: &crate::db::models::Message) -> bool {
     msg.sender_role == "user" && !from_outsider(msg) && from_bot(msg).is_none()
 }
 
+/// How the sender of a routine's own message starts, before the routine's name.
+pub(crate) const ROUTINE_SENDER: &str = "Routine: ";
+
+/// Whether `msg` is a routine's own text (`server::scheduler` saves it as a "user" message when the
+/// routine runs), not something the person wrote in the chat. [`from_person`] still counts it as
+/// the person's request.
+pub(crate) fn from_routine(msg: &crate::db::models::Message) -> bool {
+    msg.sender_role == "user" && msg.sender_id.starts_with(ROUTINE_SENDER)
+}
+
 /// Whether `msg` is kwant's own notice, not something a bot or a person said: a "system" message,
 /// or the line kwant posts under a bot's name when its tools fail (`server::tool_failures`). That
 /// line's text is worded by kwant; the error it met is only in its meta. The meta counts on a

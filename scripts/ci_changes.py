@@ -74,6 +74,7 @@ SCREEN_READS = (
     "src/teams/presets.json",
     "tests/fixtures/mention_handles.json",
     "tests/fixtures/tool_words.json",
+    "tests/kwant_help_eval.tsv",
 )
 # Everything else known not to reach the screens. A path in neither list (frontend/, a new top-level folder) runs them.
 NOT_SCREENS_PREFIXES = (
