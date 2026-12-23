@@ -6,17 +6,22 @@
 //!   the next step.
 //! - Preparing only reads and writes the card. Nothing is sent, booked, shared or made public:
 //!   that is [`super::runner::after_yes`], and only the person's yes starts it.
+//! - A yes whose steps never ran, because kwant was closed right then, gets them here
+//!   ([`resume_yes`]). A step that ran never runs again.
 //! - One pass per Moment (the runner's lease), at most two model calls at a time on the whole
 //!   server (the runner's gate and the reader's), and the reader's 10 background reads a day.
 //! - A pass that was cut off goes on at the next tick, where the saved steps end. A failed model
 //!   step is tried again at its saved time, not before.
+//! - A drive time that couldn't be looked up is asked for again, and nothing else on the card
+//!   changes ([`fill_drive`]). Its reminder follows if the person already said yes.
+//! - A space that moved to another server is prepared there, not here.
 
 use crate::db::life::LifeMoment;
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use crate::life::deps::Deps;
 use crate::life::moments::State;
-use crate::life::runner::{lead_reached, prepare_due, Prepared};
+use crate::life::runner::{drive_waits, fill_drive, lead_reached, model_retry_at, prepare_due, resume_yes, yes_waits, Prepared, RunError};
 use crate::life::today;
 use chrono::{DateTime, Duration, Utc};
 use tokio_util::sync::CancellationToken;
@@ -30,31 +35,53 @@ const AT_ONCE: usize = 4;
 /// Who hears that a card became ready.
 pub trait CardReady: Send + Sync {
     fn ready(&self, space: &SpaceId, id: &str);
+    /// Something on a prepared card changed: its drive line, or the steps after the yes. The card
+    /// is in `state` now.
+    fn filled(&self, space: &SpaceId, id: &str, _state: State) {
+        self.ready(space, id);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Todo {
+    Prepare,
+    /// The steps of a yes that never ran.
+    Yes,
+    /// Only the drive line of a card that is prepared.
+    Drive,
 }
 
 /// What the loop has to do for this Moment now, if anything.
-async fn is_due(db: &Database, space: &SpaceId, m: &LifeMoment, now: DateTime<Utc>) -> Result<bool, DbError> {
+async fn is_due(db: &Database, space: &SpaceId, m: &LifeMoment, now: DateTime<Utc>) -> Result<Option<Todo>, DbError> {
     if today::over(m, now) {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(match m.state() {
+    let prepare = match m.state() {
         Some(State::Noticed) => lead_reached(m, now),
         Some(State::Preparing) => true,
-        Some(State::Ready) => db.life_step_retry_next(space, &m.id, m.version).await?.is_some_and(|at| at <= now),
+        Some(State::Ready) => model_retry_at(db, space, m).await?.is_some_and(|at| at <= now),
         _ => false,
-    })
+    };
+    if prepare {
+        return Ok(Some(Todo::Prepare));
+    }
+    if yes_waits(db, space, m).await? {
+        return Ok(Some(Todo::Yes));
+    }
+    Ok(drive_waits(db, space, m, now).await?.map(|_| Todo::Drive))
 }
 
-async fn due_in(db: &Database, space: &SpaceId, now: DateTime<Utc>) -> Result<Vec<LifeMoment>, DbError> {
+async fn due_in(db: &Database, space: &SpaceId, now: DateTime<Utc>) -> Result<Vec<(LifeMoment, Todo)>, DbError> {
     let mut due = vec![];
     for m in db.life_live_moments(space, now - Duration::days(1)).await? {
-        if is_due(db, space, &m, now).await? {
-            due.push(m);
+        if let Some(todo) = is_due(db, space, &m, now).await? {
+            due.push((m, todo));
         }
     }
     Ok(due)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn one(
     db: &Database,
     deps: &Deps,
@@ -62,9 +89,29 @@ async fn one(
     places: &tokio::sync::Semaphore,
     space: SpaceId,
     id: String,
+    todo: Todo,
     now: DateTime<Utc>,
 ) -> Option<(String, Prepared)> {
+    let asked = std::time::Instant::now();
     let _place = places.acquire().await.ok()?;
+    // It may have waited minutes for its place: a lookup must not look as if it came from the future
+    let now = now + Duration::from_std(asked.elapsed()).unwrap_or_else(|_| Duration::zero());
+    let filled = |did: Result<Option<State>, RunError>, what: &str| match did {
+        Ok(Some(state)) => out.filled(&space, &id, state),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "kwant Life: {what}"),
+    };
+    match todo {
+        Todo::Prepare => {}
+        Todo::Yes => {
+            filled(resume_yes(db, deps, &space, &id, now).await, "the steps after a yes could not be finished");
+            return None;
+        }
+        Todo::Drive => {
+            filled(fill_drive(db, deps, &space, &id, now).await, "a card's drive could not be looked up again");
+            return None;
+        }
+    }
     match prepare_due(db, deps, &space, &id, now).await {
         Ok(did) => {
             if matches!(did, Prepared::Ready { .. }) {
@@ -81,23 +128,32 @@ async fn one(
 }
 
 /// One look at every space with Life on: prepares what is due, the soonest first, and says what
-/// came of each. A space or a Moment that fails doesn't stop the others.
+/// came of each. Steps a yes still waits for and drive lines that are due are done along the way.
+/// A space or a Moment that fails doesn't stop the others.
 pub async fn pass(db: &Database, deps: &Deps, out: &dyn CardReady, now: DateTime<Utc>) -> Result<Vec<(String, Prepared)>, DbError> {
     if !db.any_life_on() {
         return Ok(vec![]);
     }
     let mut due = vec![];
     for space in db.life_spaces_on().await? {
+        match db.space_moved_to(&space).await {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(e) => {
+                tracing::warn!(error = %e, "kwant Life: a space's cards could not be read");
+                continue;
+            }
+        }
         match due_in(db, &space, now).await {
-            Ok(moments) => due.extend(moments.into_iter().map(|m| (m.starts_at, space.clone(), m.id))),
+            Ok(moments) => due.extend(moments.into_iter().map(|(m, todo)| (m.starts_at, space.clone(), m.id, todo))),
             Err(e) => tracing::warn!(error = %e, "kwant Life: a space's cards could not be read"),
         }
     }
-    due.sort_by_key(|(starts_at, _, _)| *starts_at);
+    due.sort_by_key(|(starts_at, _, _, _)| *starts_at);
     let places = tokio::sync::Semaphore::new(AT_ONCE);
     let mut passes = vec![];
-    for (_, space, id) in due {
-        passes.push(one(db, deps, out, &places, space, id, now));
+    for (_, space, id, todo) in due {
+        passes.push(one(db, deps, out, &places, space, id, todo, now));
     }
     Ok(futures::future::join_all(passes).await.into_iter().flatten().collect())
 }
@@ -108,6 +164,10 @@ pub struct Today(pub crate::server::AppState);
 impl CardReady for Today {
     fn ready(&self, space: &SpaceId, id: &str) {
         crate::server::life::today_routes::changed(&self.0, space, id, "ready");
+    }
+
+    fn filled(&self, space: &SpaceId, id: &str, state: State) {
+        crate::server::life::today_routes::changed(&self.0, space, id, state.as_str());
     }
 }
 
