@@ -434,8 +434,8 @@ impl Database {
 
     /// Whether the person was already asked to sign in (or for a code) on `site` in this browser
     /// page since `since`, whatever they answered: kwnt asks for a wall it finds once, not every turn.
-    /// An ask kwnt let go because its bot came back ([`LET_GO_ENDING`]) doesn't count: nobody
-    /// answered it and its card is closed, so a page that still wants the sign-in is asked about again.
+    /// An ask kwnt let go because its bot came back ([`LET_GO_ENDING`]) doesn't count: its
+    /// card is closed without a Done or Decline, so a page that still wants the sign-in is asked about again.
     pub async fn sign_in_asked_since(&self, page: &str, site: &str, since: DateTime<Utc>) -> Result<bool, DbError> {
         let n: i64 = sqlx::query_scalar(
             // Numbered throughout: sqlx gives a bare `?` after `?2` the next unnumbered argument (the 2nd)

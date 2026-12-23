@@ -37,7 +37,8 @@
 //! no turn waits on, with the person not on the page ([`may_let_go`]), those steps close as
 //! `resolved_auto` with why and the call runs ([`make_way`]). No turn starts: the bot is already in
 //! one, and its tool result says the ask was closed. Any other step still refuses the call, and the
-//! refusal names it ([`held_text`]).
+//! refusal names it ([`held_text`]). A site that stays signed out gets a new card each time its bot
+//! asks again, but the phone hears of it once in [`SIGN_IN_REASK_HOURS`] ([`HumanStepHub::ask_pushes`]).
 
 use super::continuity::{notify, Notification, SelfScope};
 use super::routes::{scope_for, try_kwant_turn, TurnOpts};
@@ -108,6 +109,18 @@ struct Waiter {
     chat: Option<(String, String)>,
 }
 
+/// The newest sign-in ask for one site on one browser page ([`HumanStepHub::ask_pushes`]).
+struct LastAsk {
+    step: String,
+    /// When the person was last pushed about this site on this page: by this ask, or by an earlier
+    /// one when this ask is `quiet`.
+    pushed_at: DateTime<Utc>,
+    /// kwnt closed it because its bot came back ([`make_way`]).
+    let_go: bool,
+    /// It showed its card without a push.
+    quiet: bool,
+}
+
 /// The turns waiting on a human step, by step id. Empty (no cost) when unused.
 pub struct HumanStepHub {
     waiters: Mutex<HashMap<String, Waiter>>,
@@ -125,6 +138,10 @@ pub struct HumanStepHub {
     /// show the sign-in wall on their site since they were asked ([`may_close_when_gone`]). Kept
     /// in memory only: after a restart such a step waits for its wall to be seen again.
     walls_seen: Mutex<HashSet<String>>,
+    /// old-sign-in-ask-lets-go: the newest sign-in ask by browser page and site. Kept in memory
+    /// only: a restart costs one extra push. Entries last pushed about [`SIGN_IN_REASK_HOURS`] ago
+    /// go when the next ask is made.
+    last_asks: Mutex<HashMap<(String, String), LastAsk>>,
 }
 
 impl Default for HumanStepHub {
@@ -138,6 +155,7 @@ impl Default for HumanStepHub {
             turns: Mutex::default(),
             next_turn: AtomicU64::new(1),
             walls_seen: Mutex::default(),
+            last_asks: Mutex::default(),
         }
     }
 }
@@ -207,6 +225,35 @@ impl HumanStepHub {
     /// Step `id` closed: nothing to remember about its page any more.
     pub fn forget_wall(&self, id: &str) {
         self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
+    /// Records the new sign-in or code ask `step` for `site` on browser page `page`, and whether to
+    /// push it to the person. Quiet only for a sign-in when the ask before it was let go
+    /// ([`Self::let_go`]) and the last push about this site on this page is under
+    /// [`SIGN_IN_REASK_HOURS`] old. The push's age counts, not the last ask's: asks half an hour
+    /// apart would otherwise keep each other quiet for good.
+    pub fn ask_pushes(&self, page: &str, site: &str, step: &HumanStep, now: DateTime<Utc>) -> bool {
+        // a clock that was set back makes no push "recent"
+        let recent = |a: &LastAsk| (0..SIGN_IN_REASK_HOURS * 3600).contains(&(now - a.pushed_at).num_seconds());
+        let mut asks = self.last_asks.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (page.to_string(), site.to_string());
+        let heard = asks.get(&key).filter(|a| step.kind == "sign_in" && a.let_go && recent(a)).map(|a| a.pushed_at);
+        asks.retain(|_, a| recent(a));
+        asks.insert(key, LastAsk { step: step.id.clone(), pushed_at: heard.unwrap_or(now), let_go: false, quiet: heard.is_some() });
+        heard.is_none()
+    }
+
+    /// kwnt closed ask `id` because its bot came back to the browser.
+    pub fn let_go(&self, id: &str) {
+        for a in self.last_asks.lock().unwrap_or_else(|e| e.into_inner()).values_mut().filter(|a| a.step == id) {
+            a.let_go = true;
+        }
+    }
+
+    /// Whether ask `id` shows its card without a push ([`Self::ask_pushes`]). Telegram's own
+    /// message about a new step follows it too.
+    pub fn is_quiet(&self, id: &str) -> bool {
+        self.last_asks.lock().unwrap_or_else(|e| e.into_inner()).values().any(|a| a.quiet && a.step == id)
     }
 
     /// Whether a live turn is waiting on this step.
@@ -446,7 +493,7 @@ pub async fn browser_is_held(state: &AppState, page: &str) -> bool {
     state.db.human_step_open_on(page).await.unwrap_or(false)
 }
 
-/// How old a sign-in ask is before the bot that asked may have its browser back unanswered.
+/// How old a sign-in ask is before the bot that asked may have its browser back without a Done.
 pub const LET_GO_AFTER_MINUTES: i64 = 30;
 
 /// Whether an open step gives way to a browser call by bot `by`: a sign-in (never a CAPTCHA, a code,
@@ -481,8 +528,9 @@ pub async fn make_way(state: &AppState, page: &str, by: &str) -> Result<Option<S
     for s in &open {
         // `None`: the person answered it in the meantime, or another call of this bot closed it
         let Some(s) = close_with(state, &s.id, "resolved_auto", Some(&reason)).await else { continue };
+        state.human_steps.let_go(&s.id);
         say_closed(state, &s, &reason, None).await;
-        tracing::info!(human_step_id = %s.id, kwant_id = %by, page, "an old sign-in ask nobody answered was closed: its bot uses the browser again");
+        tracing::info!(human_step_id = %s.id, kwant_id = %by, page, "an old sign-in ask without a Done was closed: its bot uses the browser again");
         closed.push(s);
     }
     let left = state.db.open_human_steps_on(page).await.unwrap_or_default();
@@ -500,15 +548,15 @@ pub fn let_go_reason(bot: &str) -> String {
     format!("The ask was old and {bot}{LET_GO_ENDING}")
 }
 
-/// What the bot is told with its call's result when [`make_way`] closed its old asks.
+/// What the bot is told with its call's result when [`make_way`] closed its old asks. The person may
+/// have signed in and said so in the chat, so it says only that nobody pressed Done.
 fn let_go_note(closed: &[HumanStep], now: DateTime<Utc>) -> String {
-    let (asks, was) = if closed.len() == 1 { ("ask", "was") } else { ("asks", "were") };
+    let (asks, them) = if closed.len() == 1 { ("ask", "it") } else { ("asks", "them") };
     let which: Vec<String> = closed.iter().map(|s| format!("{}asked {}", on_site(s), asked_ago(s.created_at, now))).collect();
     format!(
-        "Note from kwnt: your earlier sign-in {asks} ({}) {was} never answered, so kwnt closed {} now that you use the browser again. \
-         If the page still asks to sign in, ask again with {TOOL}.",
+        "Note from kwnt: nobody pressed Done on your earlier sign-in {asks} ({}), so kwnt closed {them} now that you use the browser again. \
+         The sign-in may already be done: look at the page first, and ask again with {TOOL} only if it still wants one.",
         which.join("; "),
-        if closed.len() == 1 { "it" } else { "them" },
     )
 }
 
@@ -775,35 +823,39 @@ async fn raise_step(
             }
             let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
         }
+        // Before anyone hears of the step: Telegram's message goes out on `changed`
+        let push = pushes(state, &step).await;
         changed(state, &step).await;
         // A turn that doesn't wait on the step isn't shown as waiting
         if let Some(turn) = step.turn_id.as_deref().and_then(super::activity::TurnActivity::find).filter(|_| wait_for_it) {
             let title = format!("Waiting for you: {}", step.reason);
             turn.wait("human_step", &step.id, &title, Some(TOOL));
         }
-        notify(
-            state,
-            Notification {
-                kind: "human_step",
-                kwant_id: scope.kwant_id.clone(),
-                kwant_name: scope.kwant_name.clone(),
-                channel_id: origin.channel_id.clone(),
-                title: if is_tools_step(&step) {
-                    format!("{} needs you in Tools", scope.kwant_name)
-                } else {
-                    format!("{} needs you in the browser", scope.kwant_name)
+        if push {
+            notify(
+                state,
+                Notification {
+                    kind: "human_step",
+                    kwant_id: scope.kwant_id.clone(),
+                    kwant_name: scope.kwant_name.clone(),
+                    channel_id: origin.channel_id.clone(),
+                    title: if is_tools_step(&step) {
+                        format!("{} needs you in Tools", scope.kwant_name)
+                    } else {
+                        format!("{} needs you in the browser", scope.kwant_name)
+                    },
+                    body: if is_tools_step(&step) {
+                        step.reason.clone()
+                    } else {
+                        format!("{}. Open the chat, do it in the browser panel, then press Done.", kind_label(&step.kind))
+                    },
+                    thread_id: step.thread_id.clone(),
+                    card_id: None,
                 },
-                body: if is_tools_step(&step) {
-                    step.reason.clone()
-                } else {
-                    format!("{}. Open the chat, do it in the browser panel, then press Done.", kind_label(&step.kind))
-                },
-                thread_id: step.thread_id.clone(),
-                card_id: None,
-            },
-        )
-        .await;
-        tracing::info!(human_step_id = %step.id, kwant_id = %scope.kwant_id, source, wait_for_it, "agent asked the person for a browser step");
+            )
+            .await;
+        }
+        tracing::info!(human_step_id = %step.id, kwant_id = %scope.kwant_id, source, wait_for_it, push, "agent asked the person for a browser step");
     }
 
     let Some(mut rx) = rx else { return Ok(None) };
@@ -838,6 +890,29 @@ async fn raise_step(
             Ok(None)
         }
     }
+}
+
+/// Whether the person gets a push for the new step: always, except a sign-in
+/// [`HumanStepHub::ask_pushes`] keeps quiet. Its site is the step's address, or the page's own when
+/// the bot named none, compared like two sign-ins are ([`crate::db::human_steps::registrable_domain`]):
+/// a bot may write the address another way each time.
+async fn pushes(state: &AppState, step: &HumanStep) -> bool {
+    if is_tools_step(step) || !matches!(step.kind.as_str(), "sign_in" | "two_factor") {
+        return true;
+    }
+    let Some(page) = step.page() else { return true };
+    let address = match &step.url {
+        Some(u) => Some(u.clone()),
+        None => {
+            let ctrl = state.browser_controllers.lock().await.get(page).cloned();
+            match ctrl {
+                Some(c) => c.current_url.lock().await.clone(),
+                None => None,
+            }
+        }
+    };
+    let Some(site) = address.as_deref().and_then(crate::db::human_steps::registrable_domain) else { return true };
+    state.human_steps.ask_pushes(page, &site, step, Utc::now())
 }
 
 /// Raised by kwnt when a browser tool lands on a CAPTCHA: the turn waits for the person like
@@ -875,7 +950,8 @@ pub async fn ask_for_bot_wall(state: &AppState, scope: &SelfScope, on: &str, pag
     }
 }
 
-/// How long kwnt waits before asking again about a sign-in wall it already asked about on a page.
+/// How long kwnt waits before asking again about a sign-in wall it already asked about on a page, and
+/// before pushing again about a site whose last ask it let go ([`HumanStepHub::ask_pushes`]).
 pub const SIGN_IN_REASK_HOURS: i64 = 12;
 
 /// The step's line for a sign-in wall kwnt found: who needs what, where, and what happens next.
@@ -1812,6 +1888,66 @@ mod tests {
         ] {
             assert_eq!(asked_ago(now - chrono::Duration::minutes(minutes), now), want, "{minutes}");
         }
+    }
+
+    #[test]
+    fn the_note_says_nobody_pressed_done_and_sends_the_bot_to_look_first() {
+        let now = Utc::now();
+        let at = |url: Option<&str>, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", "sign_in", Some("team"), url) };
+        let first = at(Some("https://www.example.com/quiet/login"), 3 * 1440);
+        assert_eq!(
+            let_go_note(&[first.clone()], now),
+            "Note from kwnt: nobody pressed Done on your earlier sign-in ask (for example.com, asked 3 days ago), so kwnt closed it now that \
+             you use the browser again. The sign-in may already be done: look at the page first, and ask again with request_human_step only if \
+             it still wants one."
+        );
+        let two = let_go_note(&[first, at(None, 45)], now);
+        assert!(two.contains("sign-in asks (for example.com, asked 3 days ago; asked 45 minutes ago), so kwnt closed them now"), "{two}");
+    }
+
+    /// A bot back every half hour on a site that stays signed out: one push in 12 hours, and it
+    /// isn't quiet for good.
+    #[test]
+    fn asks_let_go_one_after_another_push_once_in_12_hours() {
+        let hub = HumanStepHub::default();
+        let start = Utc::now();
+        let mut pushed = Vec::new();
+        for n in 0..=50 {
+            let ask = step(&format!("s{n}"), "sign_in", Some("team"), None);
+            let push = hub.ask_pushes("team", "example.com", &ask, start + chrono::Duration::minutes(30 * n));
+            assert_eq!(hub.is_quiet(&ask.id), !push, "ask {n}");
+            if push {
+                pushed.push(n / 2);
+            }
+            hub.let_go(&ask.id);
+        }
+        assert_eq!(pushed, [0, 12, 24], "hours");
+        assert_eq!(hub.last_asks.lock().unwrap().len(), 1);
+    }
+
+    /// Quiet only right after an ask that was let go, for the same site on the same page.
+    #[test]
+    fn only_a_sign_in_after_one_that_was_let_go_is_quiet() {
+        let hub = HumanStepHub::default();
+        let start = Utc::now();
+        let ask = |id: &str, kind: &str, page: &str, site: &str, minutes: i64| {
+            hub.ask_pushes(page, site, &step(id, kind, Some(page), None), start + chrono::Duration::minutes(minutes))
+        };
+        assert!(ask("a", "sign_in", "team", "example.com", 0));
+        assert!(ask("b", "sign_in", "team", "example.com", 40), "the one before ended some other way (Done, Decline)");
+        hub.let_go("a");
+        assert!(ask("c", "sign_in", "team", "example.com", 80), "only the newest ask counts");
+        hub.let_go("c");
+        assert!(ask("d", "sign_in", "team", "example.org", 90), "another site");
+        assert!(ask("e", "sign_in", "team#bot#chat", "example.com", 90), "another page");
+        assert!(!ask("f", "sign_in", "team", "example.com", 120));
+        assert!(hub.is_quiet("f") && !hub.is_quiet("e"));
+        assert!(ask("g", "sign_in", "team", "example.com", 160), "f was answered: pushed again");
+        hub.let_go("g");
+        assert!(ask("h", "two_factor", "team", "example.com", 200), "a code always pushes");
+        assert!(ask("i", "sign_in", "team", "example.com", 240), "and a sign-in after a code does");
+        hub.let_go("i");
+        assert!(ask("j", "sign_in", "team", "example.com", -600), "a clock that was set back");
     }
 
     /// `sign_in_asked_since` finds let-go asks by this ending.

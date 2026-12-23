@@ -3,7 +3,7 @@
 //! browser again and the ask is at least 30 minutes old, no turn waits on it and the person isn't on
 //! the page, the ask closes with why, the call runs, and the bot is told to ask again if the site
 //! still wants it. No new turn starts. Anything else still refuses the call, and the refusal names
-//! the step's kind, site and time.
+//! the step's kind, site and time. Asked again, the person gets a new card but no second push.
 //!
 //! A bot reaches its browser two ways, its own tools and the browser address in its prompt (curl);
 //! both are here. The parts that open a page run a windowless Chrome and are skipped when none is
@@ -32,6 +32,7 @@ use kwnt::{
         human_steps::{HumanStep, HumanStepPlace},
         Database,
     },
+    drivers::events::RuntimeEvent,
     router::LayaRouter,
     sandbox::{computer, BrowserController},
     server::{
@@ -273,6 +274,25 @@ async fn closed_lines(env: &Env, chat: &str, step: &str) -> Vec<String> {
     env.state.db.list_messages(chat, 100).await.unwrap().into_iter().filter(of_step).map(|m| m.text).collect()
 }
 
+type Events = tokio::sync::broadcast::Receiver<RuntimeEvent>;
+
+/// The browser-step cards shown and pushes sent since the last look.
+fn cards_and_pushes(events: &mut Events) -> (usize, usize) {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let (mut cards, mut pushes) = (0, 0);
+    loop {
+        match events.try_recv() {
+            Ok(e) => match e.unscoped() {
+                RuntimeEvent::HumanStepUpdated { step } if step["status"] == "open" => cards += 1,
+                RuntimeEvent::Notify { kind, .. } if kind == "human_step" => pushes += 1,
+                _ => {}
+            },
+            Err(TryRecvError::Lagged(n)) => panic!("{n} events were missed"),
+            Err(_) => return (cards, pushes),
+        }
+    }
+}
+
 async fn controller(env: &Env, page: &str) -> BrowserController {
     env.state.browser_controllers.lock().await.get(page).cloned().unwrap_or_else(|| panic!("no browser on {page}"))
 }
@@ -324,7 +344,8 @@ async fn a_bot_gets_its_browser_back_from_an_old_sign_in_ask() {
     let (text, failed) = tool(&env.app, &later, "browser_open", json!({"url": format!("{}/plain", env.site)})).await;
     assert!(!failed, "{text}");
     assert!(text.contains("Prices"), "the page opened: {text}");
-    assert!(text.contains("for 127.0.0.1, asked 3 days ago") && text.contains("ask again with request_human_step"), "{text}");
+    assert!(text.contains("nobody pressed Done on your earlier sign-in ask (for 127.0.0.1, asked 3 days ago)"), "{text}");
+    assert!(text.contains("may already be done: look at the page first") && text.contains("ask again with request_human_step"), "{text}");
     let s = get_step(&env, &step.id).await;
     assert_eq!((s.status.as_str(), s.closed_reason.as_deref()), ("resolved_auto", Some("The ask was old and Ben is using its browser again")));
     assert_eq!(closed_lines(&env, &channel, &step.id).await, ["The ask was old and Ben is using its browser again"], "one line in its chat");
@@ -338,7 +359,8 @@ async fn a_bot_gets_its_browser_back_from_an_old_sign_in_ask() {
     assert_eq!(runs("Ben"), before, "no turn was started for the closed ask");
 }
 
-/// The site still wants the sign-in: the bot asks again in the same turn and a new card appears.
+/// The site still wants the sign-in: the bot asks again in the same turn and a new card appears,
+/// without a second push.
 #[tokio::test]
 async fn the_bot_can_ask_again_in_the_turn_that_closed_its_old_ask() {
     let Some(env) = setup(true).await else { return };
@@ -346,10 +368,12 @@ async fn the_bot_can_ask_again_in_the_turn_that_closed_its_old_ask() {
     let page = job_page_key(&bot, &bot, &bot).unwrap();
     let account = format!("{}/account", env.site);
     env.state.human_steps.set_wait(Duration::from_millis(200));
+    let mut events = env.state.event_sender.subscribe();
     let first = turn(&env, &bot, "turn-1", direct(&bot)).await;
     tool(&env.app, &first, "browser_open", json!({"url": account})).await;
     tool(&env.app, &first, "request_human_step", json!({"kind": "sign_in", "reason": "Please sign in", "url": account})).await;
     let old = open_steps(&env, &bot).await.remove(0);
+    assert_eq!(cards_and_pushes(&mut events), (1, 1));
     make_old(&env, &old.id, Ago::minutes(31)).await;
 
     // a picture of the page counts as using the browser
@@ -367,7 +391,27 @@ async fn the_bot_can_ask_again_in_the_turn_that_closed_its_old_ask() {
     assert_eq!(open[0].page(), Some(page.as_str()));
     let cards = env.state.db.list_messages(&bot, 100).await.unwrap().iter().filter(|m| m.text.starts_with("Sign in needed")).count();
     assert_eq!(cards, 2, "with its own card");
+    assert_eq!(cards_and_pushes(&mut events), (1, 0), "the person's phone was already told about this site");
     assert!(controller(&env, &page).await.is_held_for_person(), "and the page is the person's again");
+}
+
+/// A Done ends it: the next ask for the same site pushes as always.
+#[tokio::test]
+async fn an_ask_after_a_done_pushes_again() {
+    let env = setup(false).await.unwrap();
+    let bot = add_bot(&env, "Mo").await;
+    env.state.human_steps.set_wait(Duration::from_millis(200));
+    let mut events = env.state.event_sender.subscribe();
+    for n in 1..=2 {
+        let token = turn(&env, &bot, &format!("turn-{n}"), direct(&bot)).await;
+        let (text, failed) = tool(&env.app, &token, "request_human_step", json!({"kind": "sign_in", "reason": ASK_WORDS, "url": ASK_URL})).await;
+        assert!(!failed && text.contains("hasn't done the step yet"), "{text}");
+        assert_eq!(cards_and_pushes(&mut events), (1, 1), "ask {n}");
+        let step = open_steps(&env, &bot).await.remove(0);
+        let (s, v) = request(&env, "POST", &format!("/api/human-steps/{}/done", step.id), json!({})).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        settle(&env).await;
+    }
 }
 
 /// The browser address in the bot's prompt does the same, in real turns: one turn per message.
@@ -401,7 +445,7 @@ async fn the_bots_own_browser_address_closes_its_old_ask_too() {
 }
 
 /// kwnt asks about a sign-in page it finds once in 12 hours. An ask it let go doesn't count: the
-/// next turn that ends on the form asks again, or nobody would hear of it.
+/// next turn that ends on the form shows a new card, without a second push.
 #[tokio::test]
 async fn a_turn_that_ends_on_the_form_again_asks_again() {
     let Some(env) = setup(true).await else { return };
@@ -409,9 +453,11 @@ async fn a_turn_that_ends_on_the_form_again_asks_again() {
     assert!(s.is_success(), "{s} {v}");
     let bot = add_bot(&env, "Eve").await;
     std::fs::write(behave_dir().join("Eve.curl"), format!("{}/account", env.site)).unwrap();
+    let mut events = env.state.event_sender.subscribe();
     person_writes(&env, &bot, "publish it").await;
     let old = open_steps(&env, &bot).await.pop().expect("kwnt asked for the sign-in");
     assert_eq!(old.source, "auto");
+    assert_eq!(cards_and_pushes(&mut events), (1, 1));
     make_old(&env, &old.id, Ago::hours(1)).await;
 
     person_writes(&env, &bot, "try again").await;
@@ -420,6 +466,7 @@ async fn a_turn_that_ends_on_the_form_again_asks_again() {
     let open = open_steps(&env, &bot).await;
     assert_eq!(open.len(), 1, "one new ask: {open:?}");
     assert_ne!(open[0].id, old.id);
+    assert_eq!(cards_and_pushes(&mut events), (1, 0), "a card, no second push");
 }
 
 /// The person is on the page: watching it, or in control of it. Once they leave, the call runs.

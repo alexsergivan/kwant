@@ -680,6 +680,10 @@ async fn on_human_step(state: &AppState, step: &Value) {
         }
         return;
     }
+    // old-sign-in-ask-lets-go: the person was already told about this site in the last 12 hours
+    if state.human_steps.is_quiet(id) {
+        return;
+    }
     let Some(space) = state.db.space_of_kwant(kwant).await.ok().flatten() else { return };
     let space = space.as_str().to_string();
     let Some((link, r, chat)) = target(state, &space, "human_step").await else { return };
