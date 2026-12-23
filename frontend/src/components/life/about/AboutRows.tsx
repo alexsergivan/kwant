@@ -366,7 +366,7 @@ export function PersonEditor({ spaceId, person, onSaved, onCancel }: { spaceId: 
 export interface Forgetting {
   key: string;
   label: string;
-  /** Sends the DELETE; on the way out of the page with `keepalive`, so it outlives the page. */
+  /** Sends the DELETE; on the way out with `keepalive`. Going elsewhere or reloading sends it; closing the tab in WebKit may not. */
   commit: (opts?: SendOptions) => Promise<void>;
   /** Puts the row back (Undo, or the DELETE was refused). */
   restore: () => void;
@@ -489,8 +489,8 @@ export function useForgetUndo(ms = UNDO_MS) {
     const onDown = (e: PointerEvent) => {
       if (!btn.current?.contains(e.target as Node)) release('focus');
     };
-    // Closing the page, or switching app on a phone, inside the Undo: what was forgotten is sent now, with a request
-    // that outlives the page.
+    // Leaving the page, or switching tab or app, inside the Undo: what was forgotten is sent now, with `keepalive`.
+    // Going elsewhere or reloading sends it; closing the tab in WebKit may not, and then the row is back next time.
     const onHide = () => void flush({ keepalive: true });
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') onHide();
