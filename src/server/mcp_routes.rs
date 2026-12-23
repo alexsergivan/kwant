@@ -95,6 +95,8 @@ pub async fn create_server(
     Json(input): Json<McpServerInput>,
 ) -> ApiResult<McpServerView> {
     let server = mcp::build_server(input, None).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    // Life spec §5.1: no header, env, arg, command or url of a bots' server carries kwant Life's key
+    crate::life::key_guard::refuse_life_key_in_server(&state, &server).await.map_err(|c| c.reply())?;
     check_name_free(&state, &space, &server.name, None).await?;
     let created = state.db.create_mcp_server(&space, &server).await.map_err(db_err)?;
     Ok(Json(McpServerView::from(&created)))
@@ -112,6 +114,8 @@ pub async fn update_server(
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "MCP server not found"))?;
     let server = mcp::build_server(input, Some(&existing)).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    // Life spec §5.1: kept secrets are merged in, so unchanged values are checked too
+    crate::life::key_guard::refuse_life_key_in_server(&state, &server).await.map_err(|c| c.reply())?;
     // Only a new name is checked, so a case-only pair saved before this rule can still be edited and switched
     if server.name != existing.name {
         let space = state.db.space_of_mcp_server(&id).await.map_err(db_err)?.unwrap_or_else(SpaceId::default_space);

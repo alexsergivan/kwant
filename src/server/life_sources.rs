@@ -1,12 +1,15 @@
 //! kwant Life sources and Tell (S4, spec §5 / §2.6). Person only (`auth::person_only`): a source's
 //! link or password is a secret, and Tell confirms facts in the person's name.
 //!
-//! - `GET /api/life/sources`: `{sources: [{id, kind, label, enabled, last_sync_at, last_status, last_error, created_at}]}`
-//!   (never the link, password or etag).
+//! - `GET /api/life/sources`: `{sources: [{id, kind, label, enabled, last_sync_at, last_status, last_error, created_at,
+//!   seen: {events, trips, birthdays}, sends, meta}]}` (never the link, password, etag or config).
 //! - `POST /api/life/sources`: [`NewSource`]; the link is checked with `public_only` before
 //!   anything is saved (422 `url_refused`).
-//! - `DELETE /api/life/sources/:id`: the secret, then the row; the signals stay until Forget.
-//! - `POST /api/life/sources/:id/sync`: syncs now, `{status, signals, error}`.
+//! - `DELETE /api/life/sources/:id[?forget=true]`: the secret, Life's Composio account for a
+//!   Gmail or Calendar source, then the row; the signals stay until Forget, or go now with
+//!   `forget=true` ("Disconnect and forget what I learned", onboarding spec §5.6). 204, or 200
+//!   `{composio_left: ["gmail"], message}` when Composio couldn't be asked to remove the sign-in.
+//! - `POST /api/life/sources/:id/sync`: syncs now, `{status, signals, events, error}`.
 //! - `POST /api/life/tell` `{text}`: `{signals: [{signal_id, moment_id}]}`.
 //!
 //! `?space=` (or the body's `space_id`) picks the space; none is the default space. A locked
@@ -39,7 +42,8 @@ fn source_err(e: SourceError) -> Response {
     let status = match e {
         SourceError::BadKind | SourceError::BadConfig(_) => StatusCode::BAD_REQUEST,
         SourceError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        SourceError::TooMany | SourceError::AlreadyAdded => StatusCode::CONFLICT,
+        SourceError::TooMany | SourceError::AlreadyAdded | SourceError::NotConnected | SourceError::NeedsKey(_) => StatusCode::CONFLICT,
+        SourceError::Composio => StatusCode::BAD_GATEWAY,
         SourceError::VaultLocked => StatusCode::LOCKED,
         SourceError::NotFound => StatusCode::NOT_FOUND,
         SourceError::Vault | SourceError::Db => StatusCode::INTERNAL_SERVER_ERROR,
@@ -61,9 +65,28 @@ async fn list(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Respons
         Err(r) => return r,
     };
     match state.db.life_sources(space.as_str()).await {
-        Ok(rows) => Json(json!({"sources": rows})).into_response(),
+        Ok(rows) => {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let seen = match state.db.life_source_seen(space.as_str(), &row.id).await {
+                    Ok(s) => s,
+                    Err(e) => return source_err(e.into()),
+                };
+                let mut v = json!(row);
+                v["seen"] = json!(seen);
+                v["sends"] = json!(sources::tile_sends(&row.kind));
+                v["meta"] = json!(sources::tile_meta(&row.kind));
+                out.push(v);
+            }
+            Json(json!({"sources": out})).into_response()
+        }
         Err(e) => source_err(e.into()),
     }
+}
+
+/// `forget=true` (or `1`) in the query.
+fn forget_param(query: Option<&str>) -> bool {
+    query.unwrap_or_default().split('&').any(|p| matches!(p, "forget=true" | "forget=1"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,8 +120,11 @@ async fn remove(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(id)
         Ok(s) => s,
         Err(r) => return r,
     };
-    match sources::delete(&state, &space, &id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match sources::delete(&state, &space, &id, forget_param(raw.as_deref())).await {
+        Ok(removed) => match removed.message() {
+            None => StatusCode::NO_CONTENT.into_response(),
+            Some(message) => Json(json!({"composio_left": removed.composio_left, "message": message})).into_response(),
+        },
         Err(e) => source_err(e),
     }
 }
@@ -114,7 +140,7 @@ async fn sync_now(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(i
         Err(e) => return source_err(e.into()),
     };
     let s = sources::sync(&state, &row).await;
-    Json(json!({"status": s.status, "signals": s.signals, "error": s.error})).into_response()
+    Json(json!({"status": s.status, "signals": s.signals, "events": s.events, "error": s.error})).into_response()
 }
 
 #[derive(Debug, Deserialize)]
