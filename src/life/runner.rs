@@ -1491,6 +1491,14 @@ async fn run_outward(
             let items: Vec<(String, DateTime<Utc>)> =
                 at.iter().filter_map(|k| reminder_time(k, ctx, rows).filter(|t| *t > now).map(|t| (k.clone(), t))).collect();
             if items.is_empty() {
+                // What there was to set already went off, at the time the card still says: nothing is left to do
+                let set = db.life_reminders(space, &m.id).await?;
+                let times: Vec<_> = at.iter().filter_map(|k| reminder_time(k, ctx, rows).map(|t| (k, t))).collect();
+                let went_off =
+                    |(k, t): &(&String, DateTime<Utc>)| set.iter().any(|r| r.step_key == step.key && r.at_key == **k && r.fire_at == *t && r.fired_at.is_some());
+                if !times.is_empty() && times.iter().all(went_off) {
+                    return Ok(Outward::Ran(Outcome::ready(json!({"type": "reminders", "items": []}))));
+                }
                 return Ok(Outward::Ran(Outcome::couldnt("set the reminders: kwant couldn't work out a time that's still ahead.")));
             }
             // The card may have changed since the check before this step

@@ -252,6 +252,61 @@ async fn late_reminder_in(
     Ok(())
 }
 
+/// The yes a Moment had is over: its reminders that haven't fired go, their receipt says so, and a
+/// reminder step that ran is ready again, so the next yes sets them for the card as it is then. A
+/// step the person undid or left out stays that way. In the transaction that ends the yes: the
+/// nudge drops a reminder older than the yes that stands, so one that is kept would never fire.
+pub(super) async fn reminders_reopen_in(conn: &mut SqliteConnection, space: &SpaceId, moment_id: &str, now: DateTime<Utc>) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE life_steps SET state = 'ready', result = NULL, error = NULL, made_version = NULL, updated_at = ?1 \
+         WHERE space_id = ?2 AND moment_id = ?3 AND state = 'done' AND step_key IN \
+           (SELECT step_key FROM life_receipts WHERE space_id = ?2 AND moment_id = ?3 AND action = 'reminder.arm')",
+    )
+    .bind(now)
+    .bind(space.as_str())
+    .bind(moment_id)
+    .execute(&mut *conn)
+    .await?;
+    // A receipt whose reminders all went off has nothing left to undo
+    sqlx::query(
+        "UPDATE life_receipts SET undo = CASE WHEN EXISTS (SELECT 1 FROM life_reminders r WHERE r.space_id = life_receipts.space_id \
+           AND r.receipt_id = life_receipts.id AND r.fired_at IS NULL) THEN 'undone' ELSE 'not_undoable' END \
+         WHERE space_id = ? AND moment_id = ? AND action = 'reminder.arm' AND undo = 'undoable'",
+    )
+    .bind(space.as_str())
+    .bind(moment_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM life_reminders WHERE space_id = ? AND moment_id = ? AND fired_at IS NULL")
+        .bind(space.as_str())
+        .bind(moment_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The person asked for a change: a text that an earlier yes saved on the card is ready again, so
+/// it is written with their words like the others, and the next yes saves the new one. The text
+/// stays on the step until then. One they undid or left out stays that way.
+pub(super) async fn drafts_reopen_in(conn: &mut SqliteConnection, space: &SpaceId, moment_id: &str, now: DateTime<Utc>) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE life_steps SET state = 'ready', error = NULL, made_version = NULL, updated_at = ?1 \
+         WHERE space_id = ?2 AND moment_id = ?3 AND state = 'done' AND step_key IN \
+           (SELECT step_key FROM life_receipts WHERE space_id = ?2 AND moment_id = ?3 AND action = 'draft.text')",
+    )
+    .bind(now)
+    .bind(space.as_str())
+    .bind(moment_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE life_receipts SET undo = 'undone' WHERE space_id = ? AND moment_id = ? AND action = 'draft.text' AND undo = 'undoable'")
+        .bind(space.as_str())
+        .bind(moment_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 pub(super) const STEP_COLS: &str = "id, moment_id, step_key, mode, state, result, error, updated_at, made_version";
 pub(super) const RECEIPT_COLS: &str = "id, space_id, moment_id, step_key, action, summary, detail, undo, created_at";
 

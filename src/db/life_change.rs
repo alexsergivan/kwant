@@ -4,6 +4,7 @@
 
 use super::life::{bump, load_moment, new_id, SignalField};
 use super::life_nudge::skip_ready_nudge;
+use super::life_runner::drafts_reopen_in;
 use super::spaces::SpaceId;
 use super::{Database, DbError};
 use crate::life::moments::{next, Event, State};
@@ -137,6 +138,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         let Some(to) = bump(&mut tx, space, &m, m.starts_at, m.ends_at).await? else { return Ok(Changed::Closed(state)) };
+        drafts_reopen_in(&mut tx, space, moment_id, now).await?;
         if to != State::Preparing {
             let Ok(preparing) = next(to, &Event::Change) else { return Ok(Changed::Closed(state)) };
             sqlx::query("UPDATE life_moments SET state = ?, state_at = ?, updated_at = ? WHERE id = ? AND space_id = ? AND version = ?")

@@ -26,6 +26,7 @@ use kwnt::db::spaces::SpaceId;
 use kwnt::db::Database;
 use kwnt::life::deps::{DataAnswer, DataAsk, Deps, LifeData};
 use kwnt::life::moments::State as Moment;
+use kwnt::life::nudge::{self, Push, Sent};
 use kwnt::life::runner::{self, AfterYes, Prepared};
 use kwnt::mcp::composio::ComposioApi;
 use kwnt::router::LayaRouter;
@@ -727,4 +728,177 @@ async fn a_change_in_the_middle_of_a_yes_sets_no_reminder_for_the_old_card() {
     assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 0);
     assert_eq!(count(&s, "SELECT COUNT(*) FROM life_receipts WHERE action = 'reminder.arm'").await, 0);
     assert_eq!(count(&s, "SELECT COUNT(*) FROM life_steps WHERE step_key = 'remind' AND state = 'failed'").await, 1);
+}
+
+// ---------------------------------------------------------------- a second yes
+
+#[derive(Default)]
+struct Phone {
+    got: Mutex<Vec<Sent>>,
+}
+
+#[async_trait]
+impl Push for Phone {
+    async fn push(&self, _: &SpaceId, sent: &Sent) {
+        self.got.lock().unwrap().push(sent.clone());
+    }
+}
+
+async fn step_state(s: &S, id: &str, key: &str) -> String {
+    sqlx::query_scalar("SELECT state FROM life_steps WHERE moment_id = ? AND step_key = ?").bind(id).bind(key).fetch_one(&s.pool).await.unwrap()
+}
+
+/// The yes to this card as it is now, with nothing left out. Its steps ran when this answers.
+async fn yes(s: &S, id: &str) -> Value {
+    let body = json!({"version": row(s, id).await.1, "left_out": []});
+    let (st, v) = call(&s.app, "POST", &format!("/api/life/moments/{id}/accept"), Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    v
+}
+
+/// The person corrects a detail of the trip, which ends their yes.
+async fn correct(s: &S, city: &str) -> Value {
+    let body = json!({"key": "dest.city", "value": city});
+    let (st, v) = call(&s.app, "PATCH", &format!("/api/life/moments/{TRIP}/facts"), Some(body)).await;
+    assert_eq!((st, &v["state"]), (StatusCode::OK, &json!("ready")), "{v}");
+    v
+}
+
+/// The trip with a reminder on it. It starts at noon, so the check-in reminder is never due in
+/// the quiet hours.
+async fn lisbon_with_a_reminder(s: &S) {
+    lisbon(s, "ready").await;
+    step(s, "remind", "ask", "ready", None).await;
+    let noon = day(30).and_hms_opt(12, 0, 0).unwrap().and_utc();
+    sqlx::query("UPDATE life_moments SET starts_at = ? WHERE id = ?").bind(noon).bind(TRIP).execute(&s.pool).await.unwrap();
+}
+
+/// The card has one reminder that waits, set by the yes that stands, and it reaches the phone
+/// once when it is due.
+async fn one_reminder_that_goes_off(s: &S, id: &str, says: &str) {
+    let waiting: Vec<(DateTime<Utc>, DateTime<Utc>)> =
+        sqlx::query_as("SELECT fire_at, created_at FROM life_reminders WHERE moment_id = ? AND fired_at IS NULL").bind(id).fetch_all(&s.pool).await.unwrap();
+    assert_eq!(waiting.len(), 1, "one reminder waits: {waiting:?}");
+    let (due, set) = waiting[0];
+    let yes: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT accepted_at FROM life_moments WHERE id = ?").bind(id).fetch_one(&s.pool).await.unwrap();
+    assert!(yes.is_some_and(|yes| set >= yes), "set at {set}, by the yes of {yes:?}");
+    assert_eq!(count(s, "SELECT COUNT(*) FROM life_receipts WHERE action = 'reminder.arm' AND undo = 'undoable'").await, 1, "one Undo for it");
+
+    let phone = Phone::default();
+    let helpers = life_runner_routes::deps(&s.state);
+    for minutes in [0, 1] {
+        nudge::tick(&s.state.db, &helpers, &phone as &dyn Push, due + Duration::minutes(minutes)).await.unwrap();
+    }
+    let got = phone.got.lock().unwrap();
+    assert_eq!(got.iter().filter(|x| x.moment_id == id && x.body == says).count(), 1, "{got:?}");
+}
+
+/// Send, Undo, Change, and Send again.
+#[tokio::test]
+async fn a_reminder_is_set_again_by_the_yes_after_a_change() {
+    let s = on().await;
+    let id = birthday(&s).await;
+    let first = wish(&s, &id).await;
+    let (st, v) = approve(&s, &id, &first).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    wait_for("the steps of the first yes", || async { step_state(&s, &id, "calendar").await == "done" }).await;
+    assert_eq!(step_state(&s, &id, "remind").await, "done");
+    let (st, v) = call(&s.app, "POST", &format!("/api/life/sends/{}/undo", first.id), Some(json!({}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    taken(&s, &id, "make it funny").await;
+    ready(&s, &id).await;
+    assert_eq!(step_state(&s, &id, "remind").await, "ready", "the next yes sets it");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 0, "the old yes set it");
+    assert_eq!(step_state(&s, &id, "calendar").await, "done", "that one is not made twice");
+
+    let (st, v) = approve(&s, &id, &wish(&s, &id).await).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    wait_for("the reminder of the second yes", || async { step_state(&s, &id, "remind").await == "done" }).await;
+    one_reminder_that_goes_off(&s, &id, "A reminder you set in Today").await;
+}
+
+#[tokio::test]
+async fn a_reminder_is_set_again_by_the_yes_after_a_corrected_detail() {
+    let s = on().await;
+    lisbon_with_a_reminder(&s).await;
+    yes(&s, TRIP).await;
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 1);
+
+    let v = correct(&s, "Porto").await;
+    assert_eq!(v["after_yes"]["reminders"], 2, "check-in and the drive, asked for again: {v}");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 0);
+    yes(&s, TRIP).await;
+
+    one_reminder_that_goes_off(&s, TRIP, "Check-in is open").await;
+}
+
+#[tokio::test]
+async fn a_reminder_that_was_undone_stays_off_after_a_change() {
+    let s = on().await;
+    lisbon_with_a_reminder(&s).await;
+    yes(&s, TRIP).await;
+    let receipt: String = sqlx::query_scalar("SELECT id FROM life_receipts WHERE action = 'reminder.arm'").fetch_one(&s.pool).await.unwrap();
+    let (st, v) = call(&s.app, "POST", &format!("/api/life/receipts/{receipt}/undo"), Some(json!({}))).await;
+    assert_eq!((st, &v["undone"]), (StatusCode::OK, &json!(true)), "{v}");
+
+    correct(&s, "Porto").await;
+    taken(&s, TRIP, "make it less formal").await;
+    ready(&s, TRIP).await;
+    assert_eq!(row(&s, TRIP).await.1, 3, "a corrected detail and a change");
+    yes(&s, TRIP).await;
+
+    assert_eq!(step_state(&s, TRIP, "remind").await, "undone");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders WHERE fired_at IS NULL").await, 0);
+}
+
+#[tokio::test]
+async fn a_reminder_that_went_off_has_no_undo_and_is_not_set_twice() {
+    let s = on().await;
+    lisbon_with_a_reminder(&s).await;
+    yes(&s, TRIP).await;
+    // Half a day later than check-in opened, and the reminder went off then
+    let starts = Utc::now() + Duration::hours(12);
+    sqlx::query("UPDATE life_moments SET starts_at = ? WHERE id = ?").bind(starts).bind(TRIP).execute(&s.pool).await.unwrap();
+    let opened = starts - Duration::hours(24);
+    sqlx::query("UPDATE life_reminders SET fire_at = ?, fired_at = ?").bind(opened).bind(opened).execute(&s.pool).await.unwrap();
+    // Without the leave time, check-in is all this reminder is about
+    let at_keys: Vec<String> = sqlx::query_scalar("SELECT at_key FROM life_reminders").fetch_all(&s.pool).await.unwrap();
+    assert_eq!(at_keys, ["checkin_opens"]);
+
+    correct(&s, "Porto").await;
+    let undo: String = sqlx::query_scalar("SELECT undo FROM life_receipts WHERE action = 'reminder.arm'").fetch_one(&s.pool).await.unwrap();
+    assert_eq!(undo, "not_undoable", "it went off already");
+    yes(&s, TRIP).await;
+
+    assert_eq!(step_state(&s, TRIP, "remind").await, "done", "no \"I couldn't\" for a reminder that did its job");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM life_reminders").await, 1, "the one that went off");
+}
+
+/// The first yes saved the out-of-office text on the card, and a corrected detail opened it again.
+#[tokio::test]
+async fn a_text_an_earlier_yes_saved_is_written_again_too() {
+    let s = on().await;
+    lisbon(&s, "ready").await;
+    yes(&s, TRIP).await;
+    assert_eq!(step_state(&s, TRIP, "ooo").await, "done");
+    correct(&s, "Porto").await;
+    assert_eq!(step_state(&s, TRIP, "ooo").await, "done", "a corrected detail writes no text again");
+
+    taken(&s, TRIP, "make it less formal").await;
+    ready(&s, TRIP).await;
+
+    let ooo = s.gw.prompts("out_of_office");
+    assert_eq!(ooo.len(), 1);
+    assert!(ooo[0].contains(ASKED) && ooo[0].contains(OLD), "{}", ooo[0]);
+    let c = card(&s, TRIP).await;
+    let l = line(&c, "ooo");
+    assert!(l["state"] == "ready" && l["block"]["text"].as_str().is_some_and(|t| t.starts_with("New text")), "{l}");
+    let saved = "SELECT COUNT(*) FROM life_receipts WHERE action = 'draft.text' AND undo = 'undoable'";
+    assert_eq!(count(&s, saved).await, 0, "the old text isn't on the card any more");
+
+    let c = yes(&s, TRIP).await;
+    assert_eq!(step_state(&s, TRIP, "ooo").await, "done");
+    assert!(line(&c, "ooo")["block"]["text"].as_str().is_some_and(|t| t.starts_with("New text")), "{c}");
+    assert_eq!(count(&s, saved).await, 1);
 }

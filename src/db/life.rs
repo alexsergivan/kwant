@@ -512,7 +512,9 @@ async fn apply_facts(
 }
 
 /// A fact changed: a new version, the yes cleared in the same statement, and after a yes the
-/// Moment goes back to ready with "What changed" (§1.3).
+/// Moment goes back to ready with "What changed" (§1.3). The reminders of an ended yes go with it,
+/// so the next yes sets them again ([`super::life_runner::reminders_reopen_in`]). The caller has
+/// the transaction.
 pub(super) async fn bump(
     conn: &mut SqliteConnection,
     space: &SpaceId,
@@ -539,9 +541,13 @@ pub(super) async fn bump(
     .bind(&m.id)
     .bind(space.as_str())
     .bind(m.version)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
-    Ok((res.rows_affected() == 1).then_some(to))
+    if res.rows_affected() != 1 {
+        return Ok(None);
+    }
+    super::life_runner::reminders_reopen_in(conn, space, &m.id, now).await?;
+    Ok(Some(to))
 }
 
 impl Database {
