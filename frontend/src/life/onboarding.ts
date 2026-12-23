@@ -1,10 +1,9 @@
 // kwant Life "Get to know you" (onboarding spec §1.2, §2, §3, §5.5–5.6, §9; slice G1j).
 // The client for steps 0–4 and the Today entry. Shapes are the spec's; G1a's onboarding route is real, the about,
-// people, Composio and Notion routes land with G1b–G1g. Until then the screens call the spec's routes anyway: Life is
-// hidden on main (`lifeApi.ready` is false), and the browser check answers every route from fixtures.
+// people, Composio and Notion routes land with G1b–G1g. The browser check answers every route from fixtures.
 
 import { personFetch } from '../auth';
-import { LifeApiError } from './settings';
+import { LifeApiError, problemOf } from './settings';
 
 export const STEPS = ['hello', 'you', 'people', 'apps', 'nudge', 'found', 'done'] as const;
 export type Step = (typeof STEPS)[number];
@@ -171,9 +170,8 @@ async function call<T>(url: string, method = 'GET', body?: unknown, raw?: { type
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
-    const msg = typeof data?.error === 'string' && data.error ? data.error : 'That didn’t work. Try again in a moment.';
-    throw new LifeApiError(msg, res.status, reason);
+    const { words, reason } = problemOf(data);
+    throw new LifeApiError(words ?? 'That didn’t work. Try again in a moment.', res.status, reason);
   }
   return data as T;
 }

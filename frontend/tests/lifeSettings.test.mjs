@@ -1,6 +1,6 @@
 // kwant Life F3 (autonomy/kwant-life/spec.md §9, §11 F3, §13.5a, Lin review R4; design 09-settings-life-*, kwant-cloud
-// 06-calendar-*): Settings › Life and the space's Life switch. Nothing calls the network until S2 is live
-// (lifeApi.ready). With the stub: the five groups in order, seven kinds, My birthday's date, the quiet budget, maps
+// 06-calendar-*): Settings › Life and the space's Life switch, both behind lifeApi.ready.
+// With the stub: the five groups in order, six kinds, My birthday's date, the quiet budget, maps
 // lookups, the two locked Never rows, the calendar link (with its help sheet), contacts, the Tell box, the forward
 // address on self-hosted only, and Forget my Life data. Every change shows the server's answer.
 process.env.TZ = 'UTC';
@@ -103,7 +103,7 @@ function stubServer(start = base(), sources = []) {
       return src;
     },
     removeSource: async (space, id) => (calls.push(['remove', space, id]), guard('remove'), void (srv.sources = srv.sources.filter((x) => x.id !== id))),
-    tell: async (space, text) => (calls.push(['tell', space, text]), guard('tell')),
+    tell: async (space, text) => (calls.push(['tell', space, text]), guard('tell'), 1),
     // S2: deletes the life_spaces row, so Life is off with default settings; answers {forgot, on: false}.
     forget: async (space) => {
       calls.push(['forget', space]);
@@ -132,14 +132,19 @@ async function mount(srv, props = {}) {
 
 // ---------------------------------------------------------------------------
 
-test('until S2 is live nothing calls the network: the switch reads off and the Life tab and General row are gated', async () => {
+test('Settings › Life is on; with `ready` off nothing calls the network, the switch reads off and the tab and row hide', async () => {
   const before = fetched.length;
-  assert.equal(st.lifeApi.ready, false);
-  assert.deepEqual(await life.lifeSwitchSource.get('spc_1'), { on: false });
-  assert.equal(fetched.length, before, 'no request while S2 is not wired');
+  assert.equal(st.lifeApi.ready, true, 'every route behind it is on the server');
+  st.lifeApi.ready = false;
+  try {
+    assert.deepEqual(await life.lifeSwitchSource.get('spc_1'), { on: false });
+  } finally {
+    st.lifeApi.ready = true;
+  }
+  assert.equal(fetched.length, before, 'no request while it is off');
   const src = readFileSync(new URL('../src/components/SpaceSettings.tsx', import.meta.url), 'utf8');
-  assert.match(src, /TABS\.filter\(\(t\) => t\.id !== 'life' \|\| lifeApi\.ready\)/, 'the Life tab waits for S2');
-  assert.match(src, /\{lifeApi\.ready && <LifeSwitchCard/, 'the General switch waits for S2');
+  assert.match(src, /TABS\.filter\(\(t\) => t\.id !== 'life' \|\| lifeApi\.ready\)/, 'the Life tab follows it');
+  assert.match(src, /\{lifeApi\.ready && <LifeSwitchCard/, 'the General switch follows it');
   assert.ok(src.indexOf('<DevModeSettings') < src.indexOf('<LifeSwitchCard'), 'the Life switch sits right after Dev mode');
   // The address resolves (a link to it is safe) and the tab sits second, after General.
   assert.deepEqual(m.nav.parseView('settings/life')?.view, { kind: 'settings', scope: 'space', tab: 'life' });
@@ -147,15 +152,10 @@ test('until S2 is live nothing calls the network: the switch reads off and the L
   assert.equal(m.nav.SPACE_SETTINGS_TAB_LABELS.life, 'Life');
 });
 
-test('once ready, the switch reads S2', async () => {
+test('the switch reads the server', async () => {
   const srv = stubServer({ ...base(), on: true });
-  st.lifeApi.ready = true;
-  try {
-    assert.deepEqual(await life.lifeSwitchSource.get('spc_9'), { on: true });
-    assert.deepEqual(srv.calls[0], ['get', 'spc_9']);
-  } finally {
-    st.lifeApi.ready = false;
-  }
+  assert.deepEqual(await life.lifeSwitchSource.get('spc_9'), { on: true });
+  assert.deepEqual(srv.calls[0], ['get', 'spc_9']);
 });
 
 test('parse: missing fields fall back to the spec defaults, unknown kinds stay on, a bad birthday is dropped', () => {
@@ -197,7 +197,7 @@ test('words: found line, birthday text, vCard check', () => {
   assert.match(st.checkVcard('big.vcf', 6 * 1024 * 1024, ''), /over 5 MB/);
 });
 
-test('on: head, five groups in the design order, seven kinds, locked Never rows without a switch', async () => {
+test('on: head, five groups in the design order, six kinds, locked Never rows without a switch', async () => {
   const srv = stubServer();
   const v = await mount(srv);
   assert.equal(v.q('[data-life-settings]').dataset.state, 'on');
@@ -206,7 +206,7 @@ test('on: head, five groups in the design order, seven kinds, locked Never rows 
   assert.ok(v.q('[data-mood-glyph="star"]'), 'the creature has its star while Life is on');
   assert.deepEqual(v.qa('[data-life-group]').map((x) => x.dataset.lifeGroup), ['looks', 'quiet', 'prepares', 'alone', 'data']);
   const prep = v.q('[data-life-group="prepares"]');
-  assert.deepEqual([...prep.querySelectorAll('[role="switch"]')].map((x) => x.getAttribute('aria-label')), ['Trips', 'My birthday', 'Friends’ birthdays', 'Appointments', 'Renewals and trials', 'Returns', 'Where I parked']);
+  assert.deepEqual([...prep.querySelectorAll('[role="switch"]')].map((x) => x.getAttribute('aria-label')), ['Trips', 'My birthday', 'Friends’ birthdays', 'Appointments', 'Renewals and trials', 'Returns']);
   for (const id of ['spend', 'send']) {
     const row = v.q(`[data-life-row="${id}"]`);
     assert.ok(row.textContent.includes('Never'));
@@ -426,7 +426,7 @@ test('Tell box: sends the words and says what happens next', async () => {
   click(v.btn('Tell'));
   await settle();
   assert.deepEqual(srv.calls.at(-1), ['tell', 'spc_1', 'Mum visits Jan 10 to 14']);
-  assert.ok(v.q('[data-life-row="tell"]').textContent.includes('I’ll prepare it and show you in Today'));
+  assert.ok(v.q('[data-life-row="tell"]').textContent.includes('Got it. You’ll see it in Today.'));
   assert.equal(v.q('[data-life-row="tell"] input').value, '');
   v.root.unmount();
 });

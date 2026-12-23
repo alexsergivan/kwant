@@ -2,7 +2,7 @@
 // Copy is design.md "Copy" and spec §12.2/§13.2: no live-traffic claims ("about 18 min by car"; Go hands off to Maps),
 // and nothing says Life sends, pays or books by itself.
 
-import { cardFrom } from './prepCard';
+import { asksArrival, cardFrom, openQuestions } from './prepCard';
 import { sendIdOf, showsSend } from './sendCard';
 import type { ComingItem, LifeToday, LifeTodayResponse, LiveItem, LiveParking, PrepCard } from './types';
 
@@ -54,9 +54,9 @@ export function todayFrom(raw: LifeTodayResponse): LifeTodayResponse {
   return { ...raw, ready: (raw.ready ?? []).map(cardFrom), sending: (raw.sending ?? []).map(cardFrom) };
 }
 
-/** Which Today layout: a new person (02), nothing waiting (03), or the full list (01). */
+/** Which Today layout: nothing on it at all (02), nothing waiting (03), or the full list (01). */
 export function todayMode(t: LifeToday): 'empty' | 'caught_up' | 'full' {
-  if (t.hello.first_time && !t.ready.length && !t.coming.length && !t.live.length) return 'empty';
+  if (!t.ready.length && !t.sending?.length && !t.coming.length && !t.live.length && !t.done_quietly.length) return 'empty';
   if (!t.ready.length) return 'caught_up';
   return 'full';
 }
@@ -70,6 +70,9 @@ const back = (c: PrepCard): boolean => {
 
 /** The card waits for the person: this is what "3 things are ready" counts. */
 export const waits = (c: PrepCard): boolean => c.state === 'ready' || c.state === 'preparing' || c.state === 'noticed' || back(c);
+
+/** The card asks the person something first ("Which one is right?"), so a yes isn't all it needs. */
+export const asksFirst = (c: PrepCard): boolean => openQuestions(c).length > 0 || asksArrival(c);
 
 /** The card has a place on Today: it waits, or its email or invite hasn't gone out yet. */
 export const onToday = (c: PrepCard): boolean => waits(c) || ((c.state === 'accepted' || c.state === 'doing') && showsSend(c));
@@ -197,21 +200,26 @@ export function shortDate(date: string | null | undefined): string | null {
 /** "5 today" for Done quietly's summary. */
 export const doneCount = (n: number): string => `${n} today`;
 
-/** The caught-up card's line: what's next and when it will be ready. */
-export function nextLine(next: LifeToday['hello']['next']): string {
-  const when = shortDate(next?.ready_on);
-  const head = next?.title && when ? `Next up: ${next.title}, ready ${when}. ` : '';
+/** "I'll have it ready by Dec 18" under a later row: only a server that prepares cards can keep that, and never for the day itself. */
+export function readyByLine(it: ComingItem, prepares: boolean | undefined): string | null {
+  const when = shortDate(it.ready_on);
+  return prepares && when && it.state === 'later' && it.ready_on !== it.date ? `I’ll have it ready by ${when}` : null;
+}
+
+/** The caught-up card's line: what's next and, from a server that prepares cards, when it will be ready. */
+export function nextLine(next: LifeToday['hello']['next'], prepares: boolean | undefined): string {
+  const when = prepares ? shortDate(next?.ready_on) : null;
+  const head = next?.title ? `Next up: ${next.title}${when ? `, ready by ${when}` : ''}. ` : '';
   return `${head}I’ll only nudge you if something can’t wait.`;
 }
 
-/** The 6 Moments a new person can start with (design 02-empty, spec §13.3). */
+/** The Moments a new person can start with (design 02-empty). "Where I parked" joins with its button (spec §13.3). */
 export const LIFE_KINDS: { key: string; name: string; line: string }[] = [
   { key: 'trip', name: 'Trips', line: 'Flights, hotel, leave time, packing list. From a booking email or a sentence.' },
   { key: 'birthday', name: 'Birthdays', line: 'A wishlist friends claim in secret, and gift ideas for theirs.' },
   { key: 'appointment', name: 'Appointments', line: 'When to leave, where to park, what to bring.' },
   { key: 'renewal', name: 'Renewals and trials', line: 'A reminder before you pay, and the cancel page.' },
   { key: 'return_by', name: 'Returns', line: 'The return-by date and the nearest drop‑off.' },
-  { key: 'parked', name: 'Where I parked', line: 'Tap “I parked here”, and walk back to it later.' },
 ];
 
 /** The 3 example sentences on the empty Today; a tap fills the composer. */

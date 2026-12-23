@@ -140,7 +140,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
       case 'people':
         return <PeopleStep {...props} />;
       case 'apps':
-        return <AppsStep {...props} ob={ob} setOb={setOb} />;
+        return <AppsStep {...props} ob={ob} setOb={setOb} only={!!only} />;
       case 'nudge':
         return <NudgesStep {...props} />;
       case 'found':
@@ -157,7 +157,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
   if (only) {
     const leave = () => onClose(ob);
     return (
-      <div data-life-onboarding={step} data-ob-only className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+      <div data-life-onboarding={step} data-ob-only className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink">
         <header className={`flex shrink-0 items-center border-b border-hairline ${phone ? 'h-14 px-1' : 'h-16 px-6'}`}>
           <button type="button" onClick={leave} className="kw-button kw-button-quiet min-h-[44px]" data-ob-back>
             <ChevronLeft size={20} aria-hidden="true" />
@@ -191,7 +191,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
 
   if (phone) {
     return (
-      <div data-life-onboarding={step} className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+      <div data-life-onboarding={step} className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink">
         <header className="flex h-14 shrink-0 items-center gap-1 px-1">
           {step === 'hello' ? (
             <button type="button" aria-label="Finish later" onClick={later} disabled={busy} className="kw-focus grid h-11 w-11 place-items-center rounded-[var(--kw-r-md)] text-ink2">
@@ -242,7 +242,7 @@ export function GetToKnowYou({ spaceId, phone, start, onClose, renderFound, defa
   }
 
   return (
-    <div data-life-onboarding={step} className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+    <div data-life-onboarding={step} className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink">
       <header className="flex h-16 shrink-0 items-center border-b border-hairline px-8">
         <p className="flex-1 text-title font-semibold">Get to know you</p>
         <button type="button" onClick={later} disabled={busy} className="kw-button kw-button-quiet">

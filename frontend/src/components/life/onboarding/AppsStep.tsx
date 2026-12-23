@@ -45,7 +45,7 @@ const BOTS_NEED = 'Your bots need their own Composio first. Add it in Plugins & 
 
 type Picker = { tile: Tile; source?: string; after: (pages: string[], bots: boolean) => Promise<void> };
 
-export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & { ob: Onboarding; setOb: (o: Onboarding) => void }) {
+export function AppsStep({ spaceId, phone, headingRef, ob, setOb, only = false }: StepProps & { ob: Onboarding; setOb: (o: Onboarding) => void; /** Opened from Today for the apps alone: no later step shows what was found. */ only?: boolean }) {
   const [moment, play] = useMoment(phone ? 'think' : 'happy');
   const [view, setViewMap] = useState<Record<string, TileView>>({});
   const [why, setWhy] = useState<Record<string, string>>({});
@@ -215,6 +215,7 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb }: StepProps & 
     flip: flip === t.id,
     phone,
     spaceId,
+    only,
     onConnect: () => connect(t),
     onCancel: () => cancel(t),
     onReopen: () => reopen(t),
@@ -342,6 +343,7 @@ interface TileProps {
   flip: boolean;
   phone: boolean;
   spaceId: string;
+  only: boolean;
   onConnect: () => void;
   onCancel: () => void;
   onReopen: () => void;
@@ -473,10 +475,11 @@ function AppTile(p: TileProps) {
           <div className="kw-msg-body">
             <p className="kw-msg-head">Reconnect so I can add events</p>
             <p className="kw-msg-why">I can read {t.name}, but its sign-in doesn’t let me add the events you approve. Sign in again and allow it.</p>
+            {/* Under the text: beside it, half a tile leaves the words three to a line. */}
+            <button type="button" className="kw-msg-act kw-focus mt-2.5" onClick={p.onConnect}>
+              Reconnect
+            </button>
           </div>
-          <button type="button" className="kw-msg-act kw-focus" onClick={p.onConnect}>
-            Reconnect
-          </button>
         </div>
       ) : null}
 
@@ -507,7 +510,8 @@ function Connected(p: TileProps) {
     <>
       <p className="kw-ob-saw flex items-start gap-2.5 rounded-[var(--kw-r-md)] bg-ok-soft px-3 py-2.5 text-ui text-ink">
         <Sparkles size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-ok" />
-        {bits.length ? `I see ${bits.join(', ')}. More when we’re done here.` : 'Reading now. I’ll show you what I found at the end.'}
+        {bits.length ? `I see ${bits.join(', ')}.` : 'Reading now.'}
+        {p.only ? '' : bits.length ? ' More when we’re done here.' : ' I’ll show you what I found at the end.'}
       </p>
       {p.onPages ? (
         <button type="button" className="kw-focus min-h-[44px] justify-self-start rounded-[var(--kw-r-sm)] text-meta font-semibold text-accent-ink underline underline-offset-2" onClick={p.onPages}>

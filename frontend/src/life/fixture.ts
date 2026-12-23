@@ -90,12 +90,13 @@ export const LIFE_TODAY: LifeToday = {
   now: LIFE_NOW,
   tz: LIFE_TZ,
   hello: { ready: 3, handled_today: 5, name: 'Oleks', brag: 'I planned Lisbon while you slept, down to the packing list.', next: null },
+  prepares: true,
   live: [LIFE_DENTIST_LIVE],
   // act_by order on purpose out of order here; Today sorts it (spec §5.1 "ready by act_by ascending").
   ready: [annaBirthday, trip, myBirthday],
   coming: [
     { moment_id: 'm-xmas', date: '2026-12-16', kind: 'birthday_theirs', title: 'Christmas gifts plan', state: 'preparing', people: ['K'], note: '4 of 7 people have ideas' },
-    { moment_id: 'm-checkup', date: '2026-12-19', kind: 'appointment', title: 'Check-up and blood test', state: 'later', people: ['O'], note: 'What to bring, ready the day before', ready_on: '2026-12-18' },
+    { moment_id: 'm-checkup', date: '2026-12-19', kind: 'appointment', title: 'Check-up and blood test', state: 'later', people: ['O'], note: 'What to bring', ready_on: '2026-12-18' },
     { moment_id: 'm-streamco', date: '2026-12-20', kind: 'renewal', title: 'StreamCo free trial ends', state: 'later', people: ['O'], note: 'Then €9.99 a month', ready_on: '2026-12-19' },
     { moment_id: 'm-bday-anna', date: '2026-12-23', kind: 'birthday_theirs', title: 'Anna’s birthday', state: 'ready', people: ['A'], note: '3 gift ideas, order by Dec 19' },
     { moment_id: 'm-bday-mine', date: '2027-01-02', kind: 'birthday_mine', title: 'Your birthday', state: 'ready', people: ['O'], note: 'Wishlist offer is waiting' },
@@ -130,6 +131,7 @@ export const LIFE_TODAY_CAUGHT_UP: LifeToday = {
   now: LIFE_NOW,
   tz: LIFE_TZ,
   hello: { ready: 0, handled_today: 0, name: 'Oleks', brag: null, next: { title: 'Anna’s gift ideas', ready_on: '2026-12-16' } },
+  prepares: true,
   live: [],
   ready: [],
   coming: LIFE_TODAY.coming.slice(0, 4),

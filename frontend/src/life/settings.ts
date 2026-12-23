@@ -1,7 +1,7 @@
 // kwant Life F3: Settings › Life (spec §9, §2.2, §2.4, §2.6, §6, §7, §13.5a; Lin review R4).
 // The shapes below are the S2 contract as the spec writes it (`GET/PUT /api/spaces/:id/life`) plus the S4 source
-// routes. Until Vega's S2 is on main, `lifeApi.ready` is false: the Life tab, the General row and the switch read
-// make no network call, so a merge shows nothing. Tests and the screenshot harness replace `lifeSettingsSource`.
+// routes. `lifeApi.ready` turns on the Life tab, the General row and the switch read. Tests and the screenshot harness
+// replace `lifeSettingsSource`.
 
 import { personFetch } from '../auth';
 
@@ -18,6 +18,9 @@ export const LIFE_KIND_LABELS: Record<LifeKind, string> = {
   return_by: 'Returns',
   parked: 'Where I parked',
 };
+
+/** The kinds a person can choose today. "Where I parked" waits for its button and its route (`/api/life/parked`). */
+export const LIFE_KINDS_SHOWN = LIFE_KINDS.filter((k) => k !== 'parked');
 
 /** `GET/PUT /api/spaces/:id/life`. */
 export interface LifeSettings {
@@ -64,8 +67,18 @@ export class LifeApiError extends Error {
   }
 }
 
-/** Flip to true in the PR that wires S2 (Vega). Until then nothing here touches the network. */
-export const lifeApi = { ready: false };
+/** Every route behind Settings › Life is on the server. Off, the Life tab and the switch hide and nothing is asked. */
+export const lifeApi = { ready: true };
+
+/**
+ * What a failed answer says. The source and Composio routes send `{error: <code>, message: <sentence>}`, the others
+ * `{error: <sentence>, code}` or `{error, reason}`: the sentence is for the person, the code for the app.
+ */
+export function problemOf(data: Record<string, unknown> | null): { words: string | null; reason: string | null } {
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const message = str(data?.message);
+  return { words: message ?? str(data?.error), reason: str(data?.code) ?? str(data?.reason) ?? (message ? str(data?.error) : null) };
+}
 
 const enc = encodeURIComponent;
 
@@ -74,15 +87,16 @@ async function call<T>(url: string, method = 'GET', body?: unknown): Promise<T> 
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    // S2 errors are {error, code}; S4 may still send {error, reason}.
-    const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
-    const msg = res.status === 403 ? ONLY_YOU : typeof data?.error === 'string' && data.error ? data.error : res.status === 423 ? VAULT_LOCKED : 'That didn’t work. Try again in a moment.';
+    const { words, reason } = problemOf(data);
+    const msg = res.status === 403 ? ONLY_YOU : (words ?? (res.status === 423 ? VAULT_LOCKED : 'That didn’t work. Try again in a moment.'));
     throw new LifeApiError(msg, res.status, reason);
   }
   return data as T;
 }
 
 export const ONLY_YOU = 'Only you can change Life, from your own sign-in.';
+export const NO_TELL = 'I can’t take notes here yet.';
+export const NO_DAY = 'I couldn’t find a day in that. Add when it is, like “Thursday 15:30”.';
 export const VAULT_LOCKED = 'Unlock the vault first. Nothing was forgotten.';
 
 /** Fills what an older or partial server leaves out, so the screen reads one shape. */
@@ -128,8 +142,23 @@ export const lifeSettingsSource = {
   async removeSource(space: string, id: string): Promise<void> {
     await call<void>(`/api/life/sources/${enc(id)}?space=${enc(space)}`, 'DELETE');
   },
-  async tell(space: string, text: string): Promise<void> {
-    await call<unknown>(`/api/life/tell?space=${enc(space)}`, 'POST', { text });
+  /** Answers how many things kwant found in the words: 0 when there was no day in them. */
+  async tell(space: string, text: string): Promise<number> {
+    let r: { signals?: unknown } | null | undefined;
+    try {
+      r = await call<{ signals?: unknown } | null>(`/api/life/tell?space=${enc(space)}`, 'POST', { text });
+    } catch (e) {
+      if (e instanceof LifeApiError && (e.status === 404 || e.status === 405)) throw new LifeApiError(NO_TELL, 404, 'no_route');
+      throw e;
+    }
+    // A server without the route answers with the app's own page.
+    if (!Array.isArray(r?.signals)) throw new LifeApiError(NO_TELL, 404, 'no_route');
+    return r.signals.length;
+  },
+  /** Can this server take notes? The route only takes POST, so asking with GET gets 405; without it, the app's page or 404. */
+  async canTell(space: string): Promise<boolean> {
+    const res = await personFetch(`/api/life/tell?space=${enc(space)}`);
+    return !res.ok && res.status !== 404;
   },
   /** S2: `{forgot: {…counts}, on: false}`. Afterwards Life is off with default settings; 423 `vault_locked` deletes nothing. */
   async forget(space: string): Promise<{ on: boolean; composio_left?: string[] }> {

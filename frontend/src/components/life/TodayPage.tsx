@@ -12,12 +12,15 @@ import { PrepCardSlot } from './PrepCardSlot';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { todaySource, useLifeEvents } from '../../life/lifeStore';
 import { lifeApi } from '../../life/prepCard';
+import { LifeApiError, NO_DAY, NO_TELL, lifeSettingsSource } from '../../life/settings';
+import { emptyWords, readEmptyFacts, type EmptyFacts } from '../../life/emptyToday';
 import type { ComingItem, DoneQuietly, LifeToday, LiveItem, PrepCard } from '../../life/types';
 import {
   LIFE_EXAMPLES,
   LIFE_KINDS,
   LIFE_PROMISE,
   WEATHER_CREDIT,
+  asksFirst,
   comingByMonth,
   dateLine,
   dayOf,
@@ -30,8 +33,8 @@ import {
   nextLine,
   onToday,
   parkingText,
+  readyByLine,
   readyLine,
-  shortDate,
   todayCards,
   todayMode,
   waits,
@@ -52,36 +55,49 @@ export interface TodayPageProps {
   onOpenMenu?: () => void;
   /** Phone header: opens Settings (Life lives under Settings › Life). */
   onOpenSettings?: () => void;
-  /** The Tell box. Until the tell route exists (spec §5.2) the app passes nothing and the box keeps the words. */
-  onTell?: (text: string) => Promise<void> | void;
-  /** The empty state's Connect a calendar button, when Get to know you can't load (older server). */
-  onConnectCalendar?: () => void;
 }
 
-type Load = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; today: LifeToday; at: number };
+/** `empty` comes with a Today that has nothing on it: what kwant watches and whom to greet. */
+type Load = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; today: LifeToday; at: number; empty: EmptyFacts | null };
+const NO_FACTS: EmptyFacts = { name: null, connected: 'unknown', watching: [] };
 
 /** Nothing shows for the first 300 ms of a load, so a quick answer doesn't flash shells (design.md "Loading"). */
 const SHELL_DELAY_MS = 300;
 
-export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, onConnectCalendar }: TodayPageProps) {
+export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings }: TodayPageProps) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [showShells, setShowShells] = useState(false);
   const [draft, setDraft] = useState('');
-  const [tellNote, setTellNote] = useState<string | null>(null);
+  const [tellNote, setTellNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [telling, setTelling] = useState(false);
+  /** False once this server turns out to have no route for notes: then nothing on the page asks for one. */
+  const [tells, setTells] = useState(true);
   const [tick, setTick] = useState(0);
   const seq = useRef(0);
   const composer = useRef<HTMLInputElement>(null);
   // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
   const [ob, setOb] = useState<Onboarding | null>(null);
-  const [flow, setFlow] = useState<null | 'all' | { from: string }>(null);
+  // `apps`: the apps step alone, from Connect a calendar. `from`: the card whose app needs a new sign-in.
+  const [flow, setFlow] = useState<null | 'all' | 'apps' | { from: string }>(null);
   // What step 6 asked for on its way out (a try chip into the box, or Settings › Life › About you).
   const afterFlow = useRef<(() => void) | null>(null);
   const [chipHidden, setChipHidden] = useState(() => resumeHidden(spaceId));
   useEffect(() => {
     let live = true;
     onboardingSource.get(spaceId).then(
-      (o) => live && setOb(o),
-      () => live && setOb(null),
+      (o) => {
+        if (!live) return;
+        setOb(o);
+        setTells(true); // Notes are older than Get to know you.
+      },
+      () => {
+        if (!live) return;
+        setOb(null);
+        lifeSettingsSource.canTell(spaceId).then(
+          (can) => live && setTells(can),
+          () => {},
+        );
+      },
     );
     return () => {
       live = false;
@@ -120,8 +136,12 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
         setSent([]);
         put([]);
       }
-      todaySource.get(spaceId).then(
-        (r) => {
+      const read = async () => {
+        const r = await todaySource.get(spaceId);
+        return { r, empty: r.on !== false && todayMode(r) === 'empty' ? await readEmptyFacts(spaceId, r) : null };
+      };
+      read().then(
+        ({ r, empty }) => {
           if (n !== seq.current) return;
           // Life switched off while open: the app hides the tab; here just show nothing.
           if (r.on === false) setLoad({ kind: 'error' });
@@ -133,7 +153,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
             if (count !== counted.current && !busy.current.size) setSaid(null);
             counted.current = count;
             put(next);
-            setLoad({ kind: 'ok', today: r, at: Date.now() });
+            setLoad({ kind: 'ok', today: r, at: Date.now(), empty });
           }
         },
         () => {
@@ -254,20 +274,30 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
     composer.current?.focus();
   };
 
+  const note = (ok: boolean, text: string) => {
+    setTellNote({ ok, text });
+    announce(text);
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
-    if (!text) return;
-    if (!onTell) {
-      setTellNote('I can’t take notes here yet. Your words stay in the box.');
-      return;
-    }
+    if (!text || telling) return;
+    setTelling(true);
+    note(true, 'Sending…');
     try {
-      await onTell(text);
+      const found = await lifeSettingsSource.tell(spaceId, text);
+      if (!found) return note(false, NO_DAY);
       setDraft('');
-      setTellNote('Got it. I’ll prepare it and show you here.');
-    } catch {
-      setTellNote('That didn’t go through. Try again.');
+      note(true, load.kind === 'ok' && load.today.prepares ? 'Got it. I’ll prepare it and show you here.' : 'Got it. I added it.');
+      fetchToday(true);
+    } catch (err) {
+      if (err instanceof LifeApiError && err.reason === 'no_route') {
+        // The box goes, the words don't.
+        setTells(false);
+        note(false, `${NO_TELL} You wrote: “${text}”`);
+      } else note(false, err instanceof LifeApiError ? err.message : 'That didn’t go through. Try again.');
+    } finally {
+      setTelling(false);
     }
   };
 
@@ -296,7 +326,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const page = (
     <div
       data-life-today
-      className={`h-full min-h-0 flex-col bg-canvas text-ink ${flow && ob ? 'hidden' : 'flex'}`}
+      className={`h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-canvas text-ink ${flow && ob ? 'hidden' : 'flex'}`}
       onFocusCapture={(e) => {
         touched.current = (e.target as HTMLElement).closest<HTMLElement>('[data-prep-card]')?.dataset.prepCard ?? null;
       }}
@@ -337,18 +367,25 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           ) : load.kind === 'error' || !today ? (
             <ErrorCard onRetry={() => fetchToday(false)} />
           ) : mode === 'empty' && !items.length ? (
-            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} onStart={ob && showStart(ob) ? startFlow : undefined} resuming={!!resume} />
+            <EmptyToday
+              facts={load.empty ?? NO_FACTS}
+              phone={phone}
+              onExample={tells ? fill : undefined}
+              onConnect={ob ? () => setFlow('apps') : onOpenSettings}
+              onStart={ob && showStart(ob) ? startFlow : undefined}
+              resuming={!!resume}
+            />
           ) : (
             <>
               <Greeting today={today} phone={phone} ready={ready} />
               {live.map((l) => (
-                <LiveStrip key={l.moment_id} item={l} now={now} tz={today.tz} phone={phone} onRunningLate={() => fill(`I’m running late for ${l.title}`)} />
+                <LiveStrip key={l.moment_id} item={l} now={now} tz={today.tz} phone={phone} onRunningLate={tells ? () => fill(`I’m running late for ${l.title}`) : undefined} />
               ))}
               <div className={phone ? 'mt-6 space-y-8' : 'mt-8 grid grid-cols-[minmax(0,1fr)_380px] items-start gap-6'}>
                 <div className="space-y-8">
                   {cards.length ? (
                     <section aria-labelledby="life-ready">
-                      <SectionHead id="life-ready" title="Ready for you" count={ready} right={ready ? 'You just say yes' : undefined} />
+                      <SectionHead id="life-ready" title="Ready for you" right={ready && !cards.some(asksFirst) ? 'You just say yes' : undefined} />
                       <div className="space-y-3">
                         {items.map((x) =>
                           x.sent ? (
@@ -378,7 +415,7 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
                   )}
                 </div>
                 <div className="space-y-8">
-                  {today.coming.length ? <ComingUp items={today.coming} /> : null}
+                  {today.coming.length ? <ComingUp items={today.coming} prepares={today.prepares} /> : null}
                   {today.done_quietly.length ? <DoneQuietlyList items={today.done_quietly} open={!phone} /> : null}
                 </div>
               </div>
@@ -386,34 +423,53 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           )}
         </div>
       </div>
-      <form onSubmit={submit} className={`shrink-0 ${pad} pb-4 pt-2`} aria-label="Tell kwant what’s coming">
-        <div className={phone ? '' : 'mx-auto max-w-[720px]'}>
-          {tellNote ? (
-            <p className="mb-2 text-meta text-muted" data-tell-note>
-              {tellNote}
-            </p>
-          ) : null}
-          <label className="flex h-[52px] items-center gap-2 rounded-3xl bg-surface-raised pl-4 pr-1.5 ring-1 ring-hairline focus-within:ring-2 focus-within:ring-focus">
-            <Sparkles size={18} aria-hidden className="shrink-0 text-accent-ink" />
-            <span className="sr-only">Tell kwant what’s coming</span>
-            <input
-              ref={composer}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Tell kwant what’s coming"
-              className="min-w-0 flex-1 bg-transparent text-body text-ink placeholder:text-muted focus:outline-none"
-            />
-            <button
-              type="submit"
-              aria-label="Tell kwant"
-              disabled={!draft.trim()}
-              className={`kw-focus grid shrink-0 place-items-center rounded-2xl bg-accent-soft text-accent-ink disabled:opacity-50 ${phone ? 'h-11 w-11' : 'h-10 w-10'}`}
-            >
-              <ArrowUp size={18} aria-hidden />
-            </button>
-          </label>
+      {tells || tellNote ? (
+        <div className={`shrink-0 ${pad} pb-4 pt-2`}>
+          <div className={phone ? '' : 'mx-auto max-w-[720px]'}>
+            {/* Read out by Today's one status line (`note`). */}
+            {tellNote ? (
+              <p className={`mb-2 text-meta [overflow-wrap:anywhere] ${tellNote.ok ? 'text-muted' : 'text-bad'}`} data-tell-note>
+                {tellNote.text}
+              </p>
+            ) : null}
+            {tells ? (
+              <form onSubmit={submit} aria-label="Tell kwant what’s coming" aria-busy={telling}>
+                {/* Pixels around the words: with large text the hint gets the room, not the padding. */}
+                <label className="flex min-h-[52px] items-center gap-[8px] rounded-3xl bg-surface-raised pl-[16px] pr-[6px] ring-1 ring-hairline focus-within:ring-2 focus-within:ring-focus">
+                  <Sparkles size={18} aria-hidden className="shrink-0 text-accent-ink" />
+                  <span className="sr-only">Tell kwant what’s coming</span>
+                  <span className="grid min-w-0 flex-1 items-center">
+                    {/* The hint you see: a placeholder can't wrap, so with large text it was cut off. */}
+                    <span aria-hidden data-tell-hint className={`pointer-events-none col-start-1 row-start-1 py-[8px] text-body text-muted ${draft ? 'invisible' : ''}`}>
+                      Tell kwant what’s coming
+                    </span>
+                    <input
+                      ref={composer}
+                      value={draft}
+                      readOnly={telling}
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        setTellNote(null);
+                      }}
+                      maxLength={2000}
+                      placeholder="Tell kwant what’s coming"
+                      className="col-start-1 row-start-1 h-full w-full min-w-0 bg-transparent text-body text-ink placeholder:text-transparent focus:outline-none"
+                    />
+                  </span>
+                  <button
+                    type="submit"
+                    aria-label="Tell kwant"
+                    disabled={!draft.trim() || telling}
+                    className={`kw-focus grid shrink-0 place-items-center rounded-2xl bg-accent-soft text-accent-ink disabled:opacity-50 ${phone ? 'h-[44px] w-[44px]' : 'h-[40px] w-[40px]'}`}
+                  >
+                    <ArrowUp size={18} aria-hidden />
+                  </button>
+                </label>
+              </form>
+            ) : null}
+          </div>
         </div>
-      </form>
+      ) : null}
     </div>
   );
   // Today stays as it is under Get to know you: a card that counts down or holds typed words is still there afterwards.
@@ -428,10 +484,10 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           defaultName={today?.hello.name ?? undefined}
           only={flow === 'all' ? undefined : 'apps'}
           onClose={(o) => {
-            const from = flow === 'all' ? null : flow.from;
+            const from = typeof flow === 'string' ? null : flow.from;
             setOb(o);
             setFlow(null);
-            if (from) focusAfter(() => cardEl(from) ?? h1.current);
+            if (flow !== 'all') focusAfter(() => (from && cardEl(from)) || h1.current);
             fetchToday(true);
             if (afterFlow.current) {
               const then = afterFlow.current;
@@ -455,10 +511,14 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
                     }
                   : undefined
               }
-              onTry={(text) => {
-                afterFlow.current = () => fill(text);
-                onDone();
-              }}
+              onTry={
+                tells
+                  ? (text) => {
+                      afterFlow.current = () => fill(text);
+                      onDone();
+                    }
+                  : undefined
+              }
             />
           )}
         />
@@ -510,7 +570,7 @@ function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; r
     <section aria-label="Greeting" className="flex items-start gap-4">
       <Buddy size={phone ? 56 : 64} glyph={caught ? 'moon' : 'star'} />
       <div className="min-w-0">
-        <h2 className={`font-semibold [text-wrap:balance] [overflow-wrap:anywhere] ${phone ? 'text-title' : 'text-display'}`}>
+        <h2 className={`font-semibold [text-wrap:balance] [overflow-wrap:break-word] ${phone ? 'text-title' : 'text-display'}`}>
           {greeting(today.now, today.tz, today.hello.name)}
         </h2>
         <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-ui text-muted" data-date-line>
@@ -541,7 +601,7 @@ const safeHref = (u: string | undefined) => (u && /^https:\/\//i.test(u) ? u : u
 
 const FIND_LINK = 'kw-focus inline-flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-full bg-surface-raised px-3 font-semibold text-ink no-underline ring-1 ring-hairline';
 
-function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; now: string; tz: string; phone: boolean; onRunningLate: () => void }) {
+function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; now: string; tz: string; phone: boolean; /** Writes into the text box; missing without one. */ onRunningLate?: () => void }) {
   const mins = minutesToLeave(now, tz, item.leave_by);
   const drive = driveText(item.drive_min);
   const park = parkingText(item.parking);
@@ -551,49 +611,51 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
   const tone = amber ? 'bg-warn-soft ring-warn/35' : 'bg-working-soft ring-working/35';
   const ink = amber ? 'text-warn' : 'text-working';
   const buttons = (
-    <div className={`flex gap-2 ${phone ? 'mt-3' : 'shrink-0'}`}>
+    <div className={`flex gap-2 ${phone ? 'mt-3 flex-wrap' : 'shrink-0'}`}>
       <a
         href={safeHref(item.go.google)}
         target="_blank"
         rel="noreferrer"
-        className={`kw-focus inline-flex items-center justify-center gap-1.5 rounded-2xl bg-ok px-4 text-ui font-semibold text-canvas ${phone ? 'h-11 flex-1' : 'h-10'}`}
+        className={`kw-focus inline-flex items-center justify-center gap-1.5 rounded-2xl bg-ok px-4 text-ui font-semibold text-canvas ${phone ? 'min-h-[44px] flex-1' : 'h-10'}`}
       >
         <Navigation size={16} aria-hidden />
         Go
       </a>
-      <button
-        type="button"
-        onClick={onRunningLate}
-        className={`kw-focus inline-flex items-center justify-center rounded-2xl bg-surface-raised px-4 text-ui font-semibold text-ink ring-1 ring-hairline ${phone ? 'h-11 flex-1' : 'h-10'}`}
-      >
-        Running late
-      </button>
+      {onRunningLate ? (
+        <button
+          type="button"
+          onClick={onRunningLate}
+          className={`kw-focus inline-flex items-center justify-center rounded-2xl bg-surface-raised px-4 text-ui font-semibold text-ink ring-1 ring-hairline ${phone ? 'min-h-[44px] min-w-fit flex-1' : 'h-10'}`}
+        >
+          Running late
+        </button>
+      ) : null}
     </div>
   );
   return (
     <section data-live-strip={item.moment_id} aria-label={`${item.title}. Leave by ${item.leave_by}`} className={`mt-6 rounded-[var(--kw-r-lg)] p-3 ring-1 ${tone}`}>
-      <div className={`flex gap-3 ${phone ? 'items-start' : 'min-h-[52px] items-center'}`}>
+      <div className={`flex gap-3 ${phone ? 'flex-wrap items-start' : 'min-h-[52px] items-center'}`}>
         {mins != null ? (
           <div className="grid h-14 w-14 shrink-0 place-items-center rounded-[var(--kw-r-md)] bg-surface-raised text-center leading-none">
             <span className={`text-display font-semibold tabular-nums ${ink}`}>{mins}</span>
             <span className={`-mt-2 text-meta ${ink}`}>min</span>
           </div>
         ) : null}
-        <div className="min-w-0 flex-1">
-          <p className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
+        <div className={phone ? 'min-w-[min(100%,9rem)] flex-1' : 'min-w-0 flex-1'}>
+          <p className="text-ui font-semibold text-ink [overflow-wrap:break-word]">
             {item.title}. Leave by <span className={ink}>{item.leave_by}</span>
           </p>
           {item.changed ? <p className="text-meta text-warn">{item.changed}</p> : null}
           <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-meta text-ink2">
             {drive ? (
-              <li className="inline-flex items-center gap-1">
-                <Car size={14} aria-hidden className="text-muted" />
+              <li className="inline-flex max-w-full items-center gap-1">
+                <Car size={14} aria-hidden className="shrink-0 text-muted" />
                 {drive}
               </li>
             ) : null}
             {park ? (
-              <li className="inline-flex items-center gap-1" data-parking={park.kind}>
-                <SquareParking size={14} aria-hidden className="text-muted" />
+              <li className="inline-flex max-w-full items-center gap-1" data-parking={park.kind}>
+                <SquareParking size={14} aria-hidden className="shrink-0 text-muted" />
                 {park.text}
               </li>
             ) : null}
@@ -611,8 +673,8 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
               </li>
             ) : null}
             {weather ? (
-              <li className="inline-flex items-center gap-1">
-                <CloudRain size={14} aria-hidden className="text-muted" />
+              <li className="inline-flex max-w-full items-center gap-1">
+                <CloudRain size={14} aria-hidden className="shrink-0 text-muted" />
                 {weather}
                 <span className="text-muted">· {WEATHER_CREDIT}</span>
               </li>
@@ -626,13 +688,12 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
   );
 }
 
-function SectionHead({ id, title, count, right }: { id: string; title: string; count?: number; right?: string }) {
+function SectionHead({ id, title, right }: { id: string; title: string; right?: string }) {
   return (
-    <div className="mb-3 flex items-center gap-2">
+    <div className="mb-3 flex flex-wrap items-center gap-x-2">
       <h2 id={id} className="text-title font-semibold">
         {title}
       </h2>
-      {count ? <span className="rounded-full bg-accent-tint px-2 py-0.5 text-meta font-semibold text-accent-ink">{count}</span> : null}
       {right ? <span className="ml-auto text-meta text-muted">{right}</span> : null}
     </div>
   );
@@ -649,12 +710,12 @@ const LETTER_COLOUR: Record<string, string> = {
 const LETTER_FALLBACK = ['bg-[var(--kw-bot-coral)]', 'bg-[var(--kw-bot-cyan)]', 'bg-[var(--kw-bot-blue)]', 'bg-[var(--kw-bot-mint)]', 'bg-[var(--kw-bot-yellow)]', 'bg-[var(--kw-bot-violet)]'];
 const letterColour = (l: string) => LETTER_COLOUR[l.toUpperCase()] ?? LETTER_FALLBACK[(l.toUpperCase().charCodeAt(0) || 0) % LETTER_FALLBACK.length];
 
-function ComingRow({ it }: { it: ComingItem }) {
+function ComingRow({ it, prepares }: { it: ComingItem; prepares?: boolean }) {
   const first = it.people[0];
   const more = it.people.length - 1;
-  const later = shortDate(it.ready_on);
+  const readyBy = readyByLine(it, prepares);
   return (
-    <li data-coming={it.moment_id} className="flex items-center gap-3 px-4 py-3">
+    <li data-coming={it.moment_id} className="flex flex-wrap items-center gap-3 px-4 py-3">
       <span className="w-7 shrink-0 text-center text-title font-semibold tabular-nums">{dayOf(it.date)}</span>
       {first ? (
         <span className="relative shrink-0">
@@ -662,15 +723,21 @@ function ComingRow({ it }: { it: ComingItem }) {
             {first}
           </span>
           {more > 0 ? (
-            <span className="absolute -bottom-1.5 -left-2 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-sunken px-1 text-meta font-semibold text-ink2 ring-2 ring-[rgb(var(--kw-raised-rgb))]">
+            <span className="absolute -bottom-1.5 -left-2 grid h-[1.125rem] min-w-[1.125rem] place-items-center rounded-full bg-sunken px-1 text-meta font-semibold text-ink2 ring-2 ring-[rgb(var(--kw-raised-rgb))]">
               +{more}
             </span>
           ) : null}
         </span>
       ) : null}
-      <div className="min-w-0 flex-1">
-        <p className="text-ui font-semibold [text-wrap:balance] [overflow-wrap:anywhere]">{it.title}</p>
+      {/* Room for a whole word: with large text the title takes a line of its own instead of breaking inside one. */}
+      <div className="min-w-[min(100%,9rem)] flex-1">
+        <p className="text-ui font-semibold [text-wrap:balance] [overflow-wrap:break-word]">{it.title}</p>
         {it.note ? <p className="text-meta text-muted">{it.note}</p> : null}
+        {readyBy ? (
+          <p data-ready-by className="text-meta text-muted">
+            {readyBy}
+          </p>
+        ) : null}
       </div>
       {it.state === 'preparing' ? (
         <span className="shrink-0 rounded-full bg-working-soft px-2 py-0.5 text-meta font-semibold text-working">preparing</span>
@@ -679,14 +746,12 @@ function ComingRow({ it }: { it: ComingItem }) {
           <Check size={14} aria-hidden />
           ready
         </span>
-      ) : later ? (
-        <span className="shrink-0 text-meta text-muted">{later}</span>
       ) : null}
     </li>
   );
 }
 
-function ComingUp({ items }: { items: ComingItem[] }) {
+function ComingUp({ items, prepares }: { items: ComingItem[]; prepares?: boolean }) {
   const groups = comingByMonth(items);
   return (
     <section aria-labelledby="life-coming">
@@ -697,7 +762,7 @@ function ComingUp({ items }: { items: ComingItem[] }) {
             <p className="px-4 pb-1 pt-3 text-meta font-semibold text-muted">{g.month}</p>
             <ul>
               {g.items.map((it) => (
-                <ComingRow key={it.moment_id} it={it} />
+                <ComingRow key={it.moment_id} it={it} prepares={prepares} />
               ))}
             </ul>
           </div>
@@ -742,7 +807,7 @@ function CaughtUp({ today }: { today: LifeToday }) {
           <h2 id="life-caught-up" className="text-ui font-semibold">
             All caught up
           </h2>
-          <p className="mt-0.5 text-meta text-muted">{nextLine(today.hello.next)}</p>
+          <p className="mt-0.5 text-meta text-muted">{nextLine(today.hello.next, today.prepares)}</p>
         </div>
       </div>
       <div className="mt-4 flex items-center gap-2">
@@ -763,7 +828,6 @@ const KIND_TILE: Record<string, { Icon: typeof Plane; tone: string }> = {
   appointment: { Icon: MapPin, tone: 'bg-ok-soft text-ok' },
   renewal: { Icon: Receipt, tone: 'bg-accent-tint text-accent-ink' },
   return_by: { Icon: Package, tone: 'bg-working-soft text-working' },
-  parked: { Icon: SquareParking, tone: 'bg-ok-soft text-ok' },
 };
 
 function KindTile({ kind }: { kind: string }) {
@@ -777,60 +841,64 @@ function KindTile({ kind }: { kind: string }) {
 }
 
 function EmptyToday({
-  today,
+  facts,
   phone,
   onExample,
-  onConnectCalendar,
+  onConnect,
   onStart,
   resuming = false,
 }: {
-  today: LifeToday;
+  facts: EmptyFacts;
   phone: boolean;
-  onExample: (t: string) => void;
-  onConnectCalendar?: () => void;
+  /** Puts an example in the text box. Missing when there is no box: then no sentence mentions telling either. */
+  onExample?: (t: string) => void;
+  /** Connect a calendar, when nothing is connected. */
+  onConnect?: () => void;
   /** Get to know you never started: the start card takes the place of Connect a calendar (design 11). */
   onStart?: () => void;
   /** The Finish later chip is up: it already invites the apps, so the sub-line doesn't repeat it (Mira, #2481 must-fix B). */
   resuming?: boolean;
 }) {
-  const name = (today.hello.name ?? '').trim();
+  const words = emptyWords(facts, { tells: !!onExample, resuming });
+  // Someone who connected an app in Settings has started already, whatever Get to know you says.
+  const start = facts.connected === 'some' ? undefined : onStart;
   return (
-    <section data-life-empty aria-labelledby={onStart ? 'ob-start' : 'life-empty'} className="flex flex-col items-center text-center">
-      {onStart ? (
+    <section data-life-empty={facts.connected} aria-labelledby={start ? 'ob-start' : 'life-empty'} className="flex flex-col items-center text-center">
+      {start ? (
         <>
-          <StartCard phone={phone} onStart={onStart} />
-          <p className="mt-5 text-ui text-ink2">Or tell me one thing that’s coming up.</p>
+          <StartCard phone={phone} onStart={start} />
+          {onExample ? <p className="mt-5 text-ui text-ink2">Or tell me one thing that’s coming up.</p> : null}
         </>
       ) : (
         <>
           <Buddy size={phone ? 72 : 88} glyph="star" />
-          <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
-            {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
+          <h2 id="life-empty" className={`mt-4 max-w-full font-semibold [text-wrap:balance] [overflow-wrap:break-word] ${phone ? 'text-title' : 'text-display'}`}>
+            {words.head}
           </h2>
-          <p className="mt-2 max-w-[520px] text-body text-ink2">
-            {resuming ? 'Tell me one thing. I’ll prepare it and you just say yes.' : 'Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.'}
-          </p>
+          {words.line ? <p className="mt-2 max-w-[520px] text-balance text-body text-ink2">{words.line}</p> : null}
         </>
       )}
-      {onConnectCalendar && !onStart ? (
-        <button type="button" onClick={onConnectCalendar} className="kw-button kw-button-primary mt-4 min-h-[44px] w-auto self-center">
+      {onConnect && !start && !resuming && facts.connected === 'none' ? (
+        <button type="button" onClick={onConnect} className="kw-button kw-button-primary mt-4 min-h-[44px] w-auto self-center">
           <CalendarPlus size={16} aria-hidden />
           Connect a calendar
         </button>
       ) : null}
-      <div className="mt-4 flex flex-wrap justify-center gap-2">
-        {LIFE_EXAMPLES.map((ex) => (
-          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
-            <Sparkles size={14} aria-hidden className="text-accent-ink" />
-            {ex}
-          </button>
-        ))}
-      </div>
+      {onExample ? (
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {LIFE_EXAMPLES.map((ex) => (
+            <button key={ex} type="button" data-tell-example onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+              <Sparkles size={14} aria-hidden className="shrink-0 text-accent-ink" />
+              {ex}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <ul className={`mt-6 grid w-full gap-3 text-left ${phone ? 'grid-cols-1' : 'max-w-[860px] grid-cols-3'}`}>
         {LIFE_KINDS.map((k) => (
-          <li key={k.key} data-kind={k.key} className="flex items-start gap-3 rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
+          <li key={k.key} data-kind={k.key} className="flex flex-wrap items-start gap-3 rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
             <KindTile kind={k.key} />
-            <div className="min-w-0">
+            <div className="min-w-[min(100%,7.5rem)] flex-1">
               <p className="text-ui font-semibold">{k.name}</p>
               <p className="mt-0.5 text-meta text-muted">{k.line}</p>
             </div>
