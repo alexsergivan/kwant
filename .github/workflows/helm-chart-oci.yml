@@ -32,6 +32,9 @@ jobs:
     name: push Helm chart
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The release is already out when this runs: a failed push must not fail the tagged run, which
+    # our release automation reads as a failed release. It can't sit on the calling job in mac.yml.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
 
@@ -64,8 +67,19 @@ jobs:
           echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
 
       - name: Push the chart
+        # a step timeout is a failure; the job's own timeout cancels, which continue-on-error may not cover
+        timeout-minutes: 5
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           helm push "$RUNNER_TEMP/kwant-${VERSION}.tgz" oci://ghcr.io/alexsergivan/charts
+
+      - name: Say that the chart was not published
+        if: failure()
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          msg="The Helm chart ${VERSION} was not published. The release itself is not affected; run the helm-chart-oci workflow to publish it again."
+          echo "::warning::${msg}"
+          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"

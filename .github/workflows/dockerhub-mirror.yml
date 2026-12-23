@@ -46,6 +46,9 @@ jobs:
     name: mirror to Docker Hub
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The release is already out when this runs: a failed mirror must not fail the tagged run, which
+    # our release automation reads as a failed release. It can't sit on the calling job in mac.yml.
+    continue-on-error: true
     steps:
       - name: Skip when Docker Hub is not configured
         id: ready
@@ -93,6 +96,8 @@ jobs:
 
       - name: Copy the multi-arch image
         if: steps.ready.outputs.skip != 'true'
+        # a step timeout is a failure; the job's own timeout cancels, which continue-on-error may not cover
+        timeout-minutes: 10
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           LATEST: ${{ steps.tag.outputs.latest }}
@@ -103,3 +108,12 @@ jobs:
           if [ "$LATEST" = "true" ]; then tags+=(--tag "docker.io/alexsergivan/kwnt:latest"); fi
           docker buildx imagetools inspect "$src"
           docker buildx imagetools create "${tags[@]}" "$src"
+
+      - name: Say that the mirror failed
+        if: failure()
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          msg="kwnt ${TAG} may be missing on Docker Hub. The release itself is not affected; run the dockerhub-mirror workflow to mirror it again."
+          echo "::warning::${msg}"
+          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
