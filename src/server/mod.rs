@@ -19,6 +19,7 @@ pub mod hosted;
 pub mod hosted_ai;
 pub mod auth;
 pub mod signin;
+pub mod cloud_signin;
 pub mod continuity;
 pub mod search_extra;
 pub mod mention_push;
@@ -338,6 +339,7 @@ impl AppState {
 }
 
 pub fn create_router(state: AppState) -> Router {
+    cloud_signin::warn_if_unusable(&state);
     Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/ready", get(ready::ready))
@@ -362,6 +364,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/move/status", get(space_move_relay::status))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
+        .route("/api/auth/cloud", get(cloud_signin::open))
         .route("/api/auth/device", post(auth::device_start))
         .route("/api/auth/device/poll", post(auth::device_poll))
         .route("/api/signin/requests", get(auth::device_requests))
