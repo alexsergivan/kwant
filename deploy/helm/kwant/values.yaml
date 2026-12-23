@@ -1,0 +1,94 @@
+# Default values for the kwant chart.
+# Image: ghcr.io/alexsergivan/kwnt (linux/amd64 and linux/arm64).
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/alexsergivan/kwnt
+  tag: "0.12.36"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8799
+
+# kwnt listens on 8799. /api/health answers 200 once the server is up.
+probes:
+  liveness:
+    path: /api/health
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 6
+  readiness:
+    path: /api/health
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 6
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+persistence:
+  enabled: true
+  accessMode: ReadWriteOnce
+  size: 1Gi
+  storageClass: ""
+  existingClaim: ""
+  annotations: {}
+
+# Sign-in token. kwnt reads KWNT_API_TOKEN (16+ characters).
+# Leave token empty to generate one on first install (kept on upgrade).
+# Set existingSecret to use a Secret you already created; it must contain key.
+auth:
+  existingSecret: ""
+  key: KWNT_API_TOKEN
+  token: ""
+
+# Extra environment variables, for example KWNT_ALLOWED_ORIGINS.
+extraEnv: []
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: kwant.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

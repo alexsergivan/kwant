@@ -6,7 +6,7 @@
 
 <p align="center">A team of AI bots on your laptop or server. The lead bot hands work to the others,<br>risky steps wait for your OK, and “done” means a check passed, not a bot’s word.</p>
 
-<p align="center"><b>One ~40 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
+<p align="center"><b>One ~50 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
 
 ```sh
 curl -fsSL https://kwant.si/install.sh | sh

@@ -1,0 +1,53 @@
+# Package deploy/helm/kwant and push it to GHCR as an OCI Helm chart:
+#   oci://ghcr.io/alexsergivan/charts/kwant
+#
+# Runs on workflow_dispatch and on chart-v* tags (chart-v0.12.36).
+name: helm-chart-oci
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "chart-v*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: helm-chart-oci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  push:
+    name: push Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.16.4
+
+      - name: Lint and package
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/kwant
+          helm template kwant deploy/helm/kwant >/dev/null
+          helm package deploy/helm/kwant --destination "$RUNNER_TEMP"
+          ls -l "$RUNNER_TEMP"
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Push the chart
+        run: |
+          set -euo pipefail
+          chart=$(ls "$RUNNER_TEMP"/kwant-*.tgz)
+          helm push "$chart" oci://ghcr.io/alexsergivan/charts

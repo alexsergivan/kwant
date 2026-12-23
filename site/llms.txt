@@ -106,6 +106,7 @@ Key facts:
 
 ## Blog
 - [Blog: guides and comparisons for self-hosted AI agents](https://kwant.si/blog/): Guides, comparisons and notes on running a self-hosted team of AI agents with kwant.
+- [What an idle self-hosted agent server actually costs](https://kwant.si/blog/idle-self-hosted-agent-server-benchmark): Measured idle cost of kwnt 0.12.36 on Linux: 50.7 MB download, 77 MB RAM, 0.4 s start, 126 MB on disk.
 - [A map of your repo in plain words, drawn by a bot](https://kwant.si/blog/a-map-of-your-repo-in-plain-words): Back in a repo after three weeks? kwant's Map has a bot draw its parts, arrows and risky spots. Then a bot adds rate limiting and the map shows it.
 - [5 coding frameworks on 2 real projects: the numbers](https://kwant.si/blog/coding-frameworks-compared-in-kwant): BMad Method, OpenSpec, Spec Kit, Superpowers and plain kwant on a todo CLI and a dark mode feature, same model and prompt: minutes, dollars, tests, bugs.
 - [kwant on a DigitalOcean droplet in 5 minutes](https://kwant.si/blog/kwant-on-a-digitalocean-droplet): Create a DigitalOcean droplet, install kwant with one line, and open your bot team in your laptop's browser through an SSH tunnel.
