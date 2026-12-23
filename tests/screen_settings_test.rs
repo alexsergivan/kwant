@@ -385,6 +385,7 @@ async fn no_bot_can_reach_screen_control() {
         ("POST", "/api/screen", Some(json!({"enabled": true}))),
         ("POST", "/api/screen/check", None),
         ("POST", "/api/screen/open-settings", Some(json!({"pane": "accessibility"}))),
+        ("POST", "/api/screen/stop", Some(json!({"agent_id": env.b}))),
         ("GET", own.as_str(), None),
         ("PUT", own.as_str(), Some(json!({"enabled": true}))),
     ];

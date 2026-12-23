@@ -1,7 +1,7 @@
 //! Screen control on a Mac (screen-control S3a, autonomy/screen-control/s3-brief.md): the pinned
 //! screen helper (cua-driver, MIT), whether this computer can use it, the person's switch, and
-//! what macOS has granted. No bot can use the screen yet: the tools, their approvals and Stop
-//! come in S3b.
+//! what macOS has granted. The bots' tools, their approvals and Stop are `server::screen_tools`
+//! (S3b), with the rules in `mcp::screen_floor`.
 //!
 //! - The helper is one pinned release, checked against [`CUA_DRIVER_SHA256`] before anything is
 //!   unpacked ([`helper`]). kwant never runs the release's `install.sh`.

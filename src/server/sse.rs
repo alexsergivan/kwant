@@ -114,6 +114,7 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         E::ProfileSwitched { kwant_id, .. } | E::MemoryChanged { kwant_id } | E::BotStatus { kwant_id, .. } => {
             contexts([&Some(kwant_id.clone())])
         }
+        E::ScreenSession { agent_id, .. } | E::ScreenSessionEnded { agent_id, .. } => contexts([&Some(agent_id.clone())]),
         E::DiscussionStarted { team_id, .. }
         | E::BrowserNavigated { team_id, .. }
         | E::BrowserScreenshot { team_id, .. }
@@ -353,6 +354,8 @@ mod tests {
             },
             E::Error { code: s("x"), message: s("x"), kwant_id: Some(s("k")) },
             E::MemoryChanged { kwant_id: s("k") },
+            E::ScreenSession { agent_id: s("k"), turn_id: s("x"), apps: vec![], actions: 0, waiting: false },
+            E::ScreenSessionEnded { agent_id: s("k"), turn_id: None, reason: s("stopped"), cleared_grants: vec![] },
             E::BotStatus { kwant_id: s("k"), status: json!({}) },
             E::RoutineRun { routine_id: s("r"), run_id: s("x"), status: s("ok"), waiting: false, approval_id: None },
             E::TaskUpdated { task: json!({"id": "t", "space_id": "spc_x"}) },
@@ -439,6 +442,8 @@ mod tests {
                 | E::DecideUpdated { .. }
                 | E::Error { .. }
                 | E::MemoryChanged { .. }
+                | E::ScreenSession { .. }
+                | E::ScreenSessionEnded { .. }
                 | E::BotStatus { .. }
                 | E::RoutineRun { .. }
                 | E::TaskUpdated { .. }

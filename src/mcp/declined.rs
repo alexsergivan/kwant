@@ -71,7 +71,15 @@ pub fn families(req: &ToolApprovalRequest) -> Vec<String> {
     let name = if req.builtin.is_some() || req.server.is_empty() { req.tool_name.as_str() } else { req.tool.as_str() };
     let lower = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
     let mut out = Vec::new();
-    if crate::drivers::activity::is_shell_tool(&req.tool_name) || crate::drivers::activity::is_shell_tool(&req.tool) {
+    if req.server == super::SCREEN_SERVER_NAME {
+        // A no on the screen is a no to that app: not by clicking instead of typing either. A no to
+        // a look is a no to looking
+        if super::screen_floor::kind(&req.tool) == Some(super::screen_floor::Kind::Look) {
+            out.push("screen:look".into());
+        } else if let Some(app) = arg(&req.arguments, &["app"]) {
+            out.push(format!("screen:{}", app.to_lowercase()));
+        }
+    } else if crate::drivers::activity::is_shell_tool(&req.tool_name) || crate::drivers::activity::is_shell_tool(&req.tool) {
         if let Some(line) = shell_line(&req.arguments) {
             shell_families(&line, 0, &mut out);
         }
@@ -524,6 +532,28 @@ mod tests {
         assert_eq!(d.check("k2", "th1", &fam("gh pr view")).as_deref(), Some("ap3"));
         d.forget_conversation("th1");
         assert_eq!(d.check("k2", "th1", &fam("gh pr view")), None);
+    }
+
+    #[test]
+    fn a_no_on_the_screen_is_that_app_or_looking() {
+        let req = |tool: &str, args: serde_json::Value| ToolApprovalRequest {
+            kwant_id: "k".into(),
+            kwant_name: "k".into(),
+            turn_id: "t".into(),
+            tool_name: format!("mcp__kwnt_screen__{tool}"),
+            server: crate::mcp::SCREEN_SERVER_NAME.into(),
+            tool: tool.into(),
+            arguments: args,
+            builtin: None,
+            smart: None,
+            payment: None,
+            click: None,
+        };
+        let click = families(&req("click", serde_json::json!({"app": "TextEdit"})));
+        assert!(click.contains(&"screen:textedit".to_string()), "{click:?}");
+        assert!(same(&click, &families(&req("type_text", serde_json::json!({"app": "TextEdit", "text": "x"})))));
+        assert!(!same(&click, &families(&req("click", serde_json::json!({"app": "Notes"})))));
+        assert!(families(&req("zoom", serde_json::json!({}))).contains(&"screen:look".to_string()));
     }
 
     #[test]

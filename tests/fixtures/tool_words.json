@@ -380,5 +380,18 @@
   "ing": "watching a video",
   "base": "watch a video",
   "push": false
+ },
+ {
+  "tool": "mcp__kwnt_screen__get_window_state",
+  "ing": "using get window state",
+  "base": "use get window state",
+  "push": false
+ },
+ {
+  "tool": "click",
+  "server": "kwnt_screen",
+  "ing": "using click",
+  "base": "use click",
+  "push": false
  }
 ]

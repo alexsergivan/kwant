@@ -14,8 +14,11 @@
 //! - `POST /api/screen/open-settings {pane: "accessibility"|"screen_recording"}`: opens that pane
 //!   of System Settings › Privacy & Security.
 //! - `GET`/`PUT /api/kwants/:id/screen {enabled}`: one bot's switch (off by default).
+//! - `POST /api/screen/stop {agent_id}` → `{ok, stopped, cleared_grants: [app]}`: ends what that bot
+//!   is doing on the screen now, withdraws its card, stops its run and forgets its "Always allow in
+//!   <App>" (S3b). Turning either switch off does the same, for every bot or for that one.
 //!
-//! Nothing here gives a bot a tool: that is S3b.
+//! The tools themselves are [`super::screen_tools`].
 use super::AppState;
 use crate::screen::{self, helper::HelperState};
 use crate::sandbox::computer::ComputerMode;
@@ -45,6 +48,17 @@ async fn availability(state: &AppState) -> screen::Availability {
 /// The person's switch (off unless they turned it on).
 pub async fn enabled(state: &AppState) -> bool {
     state.db.get_setting(screen::SETTING_KEY).await.ok().flatten().is_some_and(|v| v == "true")
+}
+
+/// The helper `bot` may use now: `None` unless this is a Mac where bots use this computer, the
+/// person's switch and this bot's are on, and the helper is there. Read fresh for every call.
+pub async fn helper_for(state: &AppState, bot: &str) -> Option<std::path::PathBuf> {
+    let on = availability(state).await.available && enabled(state).await && matches!(state.db.screen_bot_on(bot).await, Ok(true));
+    if on {
+        state.screen.helper.path()
+    } else {
+        None
+    }
 }
 
 async fn view(state: &AppState) -> Result<Value, crate::db::DbError> {
@@ -102,6 +116,8 @@ pub async fn post_screen(State(state): State<AppState>, body: Result<Json<Enable
     }
     if on {
         state.screen.helper.start().await;
+    } else {
+        super::screen_tools::stop_all(&state, "switched_off").await;
     }
     get_screen(State(state)).await
 }
@@ -115,6 +131,24 @@ pub async fn check(State(state): State<AppState>) -> Response {
         state.screen.check().await;
     }
     get_screen(State(state)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopBody {
+    agent_id: String,
+}
+
+/// `POST /api/screen/stop {agent_id}`. Works whatever the switches say: Stop always stops.
+pub async fn stop(State(state): State<AppState>, body: Result<Json<StopBody>, axum::extract::rejection::JsonRejection>) -> Response {
+    let Ok(Json(StopBody { agent_id })) = body else {
+        return error(StatusCode::BAD_REQUEST, "send {\"agent_id\": \"…\"}");
+    };
+    if let Err(r) = known_bot(&state, &agent_id).await {
+        return r;
+    }
+    let (stopped, cleared) = super::screen_tools::stop(&state, &agent_id, "stopped").await;
+    Json(json!({"ok": true, "stopped": stopped, "cleared_grants": cleared})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -175,6 +209,9 @@ pub async fn put_bot(
     };
     if let Err(e) = state.db.set_screen_bot(&id, on).await {
         return failed(e);
+    }
+    if !on {
+        super::screen_tools::stop(&state, &id, "switched_off").await;
     }
     bot_view(&state, &id).await
 }
