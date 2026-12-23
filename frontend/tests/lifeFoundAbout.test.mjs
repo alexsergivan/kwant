@@ -160,7 +160,7 @@ const words = (sources, over = {}) => {
 const is = (s, status, line = '') => ({ ...s, status, line });
 const CLEAR = 'I found nothing in your calendar to get ready for in the next 3 months.';
 
-test('nothing found, an app is slow: "Still reading", never "Nothing coming up yet"', () => {
+test('nothing found, an app is slow: "Still reading", never "Nothing to get ready yet"', () => {
   assert.deepEqual(words([is(MAIL, 'timeout')]), { head: 'Still reading', sub: 'Gmail is taking longer than usual. What I find shows up in Today.', notes: [] });
   assert.equal(words([is(MAIL, 'timeout'), is(NOTION, 'timeout')]).sub, 'Gmail and Notion are taking longer than usual. What I find shows up in Today.');
   assert.deepEqual(words([CAL, is(MAIL, 'timeout')]), { head: 'Still reading', sub: `${CLEAR} I’m still reading Gmail; what I find shows up in Today.`, notes: [] });
@@ -185,16 +185,16 @@ test('nothing found, an app failed: the heading says which, a sign-in offers Rec
   assert.deepEqual(many.notes.map((n) => n.head), ['I couldn’t read Google Calendar', 'Gmail needs you to sign in again']);
 });
 
-test('"Nothing coming up yet" only when every app was read to the end, and it says only what was read', () => {
+test('"Nothing to get ready yet" only when every app was read to the end, and it says only what was read', () => {
   const says = (...a) => words(...a);
-  assert.deepEqual(says([CAL, MAIL, YOURS]), { head: 'Nothing coming up yet', sub: 'I found no bookings, and nothing in your calendar to get ready for in the next 3 months. I’ll keep watching.', notes: [] });
+  assert.deepEqual(says([CAL, MAIL, YOURS]), { head: 'Nothing to get ready yet', sub: 'I found no bookings, and nothing in your calendar to get ready for in the next 3 months. I’ll keep watching.', notes: [] });
   assert.equal(says([CAL]).sub, `${CLEAR} I’ll keep watching.`);
   assert.equal(says([MAIL]).sub, 'I found no bookings in your email. I’ll keep watching.');
   assert.equal(says([NOTION]).sub, 'I read what you connected. I’ll keep watching.');
   // Mail did hold bookings (all past or far off): "no bookings" would be untrue.
   assert.equal(says([{ ...MAIL, signals: 3 }]).sub, 'I read what you connected. I’ll keep watching.');
   // An odd status from a newer server is a failure, never "nothing".
-  assert.notEqual(says([is(MAIL, 'weird')]).head, 'Nothing coming up yet');
+  assert.notEqual(says([is(MAIL, 'weird')]).head, 'Nothing to get ready yet');
 });
 
 test('read to the end but the first thing is far off: "Nothing in the next two months", unless a birthday is nearer', () => {
@@ -468,12 +468,12 @@ test('step 6 partial: a calm warn line per app that didn’t answer, then what d
   s.restore();
 });
 
-test('step 6 empty: "Nothing coming up yet", the try chips, no done ring', async () => {
+test('step 6 empty: "Nothing to get ready yet", the try chips, no done ring', async () => {
   need(k);
   const s = await step6(() => ({ ...READ, state: 'empty', sources: [READ.sources[0]], moments: [] }), []);
   s.release();
   await settle();
-  assert.equal(s.m.$('h1').textContent, 'Nothing coming up yet');
+  assert.equal(s.m.$('h1').textContent, 'Nothing to get ready yet');
   assert.match(s.m.text(), /nothing in your calendar to get ready for in the next 3 months/);
   assert.deepEqual(s.m.$$('[data-try]').map((b) => b.textContent), ['I fly to Lisbon May 3', 'Dentist Thursday 15:30']);
   assert.ok(!s.m.$('.ring-done'));
