@@ -615,6 +615,8 @@ interface SettingsModalProps {
   onOpenApiKeys?: () => void;
   /** A switch to scroll to and focus once loaded, by its row id ("idea-jar" from the jar's Settings button). */
   focusRow?: string | null;
+  /** That row has the focus: the opener forgets it, so it isn't focused again when the row is drawn anew. */
+  onRowFocused?: () => void;
   /** 0.9.5: opens a bot's settings at its monthly budget (the overview's Set / Change). */
   onOpenBotBudget?: (kwantId: string) => void;
   /** 36e: Settings › All spaces shows one page (the others stay mounted, hidden, so unsaved edits keep);
@@ -671,7 +673,7 @@ const DiscoverySetting: React.FC<{ value: DiscoverySettings; onChange: (v: Disco
   );
 };
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, tokensUsed = 0, embedded = false, onOpenApiKeys, focusRow = null, onOpenBotBudget, page, onOpenExport, bots, onOpenBots }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, tokensUsed = 0, embedded = false, onOpenApiKeys, focusRow = null, onRowFocused, onOpenBotBudget, page, onOpenExport, bots, onOpenBots }) => {
   // kwant Cloud (H2): server, engine and key rows aren't rendered; Usage becomes kwant AI.
   const { hosted, accountUrl } = useHosted();
   // 36e pages: every page stays rendered (one form, one Save); the ones not open are hidden.
@@ -856,12 +858,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
     // Focus on a frame, not after render (kept): an effect after the commit that renders the switch; the frame is cancelled on cleanup
     const raf = requestAnimationFrame(() => {
       // The Claude switch shows only in VM mode, the screen switch only once its state is in; otherwise land on the Computer card they live in.
+      const row = document.querySelector<HTMLElement>(`[data-switch="${focusRow}"]`);
       const el =
-        document.querySelector<HTMLElement>(`[data-switch="${focusRow}"]`) ??
+        row ??
         (focusRow === 'claude-isolation' || focusRow === 'screen-control' ? document.querySelector<HTMLElement>('[data-computer-card]') : null);
       if (!el) return;
       el.scrollIntoView({ block: 'center', behavior: 'auto' });
       el.focus({ preventScroll: true });
+      // Not while the Computer card is still to come: it would push the row out of view again
+      if (row && computer.state.settings) onRowFocused?.();
     });
     return () => cancelAnimationFrame(raf);
   }, [isOpen, focusRow, settings, computer.state.settings, focusRow === 'screen-control' && screenLoaded]);

@@ -105,7 +105,8 @@ const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
 const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 // screen-control (Mira's autonomy/screen-control/design.md, parts 1 to 3): macOS lists the app as "kwant", so the
 // permissions panel, the helper's download and the not-a-Mac line name kwant, as does the pinned tool's "Part of kwant".
-const RULED_SCREEN = /\bA small app from kwant that\b|\bkwant couldn’t (?:reach the download|save it on this Mac)\b|\buntil kwant gets it again\b|\bkwant checks again when you come back\b|\bOpen kwant on your Mac\b|\bkwant is running on(?= $)|\bneeds kwant on a Mac\b|\bPart of kwant\b/g;
+// Part 4 (screen-control-s4b): an Always allow for one app lasts "until you press Stop or quit kwant", the app itself.
+const RULED_SCREEN = /\bA small app from kwant that\b|\bkwant couldn’t (?:reach the download|save it on this Mac)\b|\buntil kwant gets it again\b|\bkwant checks again when you come back\b|\bOpen kwant on your Mac\b|\bkwant is running on(?= $)|\bneeds kwant on a Mac\b|\bPart of kwant\b|\bpress Stop or quit kwant\b/g;
 // The bold name of the app, as macOS lists it, on its own in that one sentence.
 const ruledName = (file, s) => (file.endsWith('ScreenControlRow.tsx') ? s.replace(/^kwant$/, '') : s);
 

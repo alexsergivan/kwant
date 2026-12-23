@@ -3,7 +3,7 @@
 // (vega-080-share-screens). Rows saved before that, and live events from an older server, carry the
 // bot's id instead, so a row is resolved by meta.kwant_id, then id or name, against the chat's bots.
 // It never falls back to the chat title: in a space that title is the space ("@booktun.ing").
-import { isSharedFileMessage, parseAttachments } from './attachments';
+import { isInlineImage, isSharedFileMessage, parseAttachments } from './attachments';
 import { parseMetaObject } from './questions';
 import { MCP_PRESETS } from './mcp';
 
@@ -217,4 +217,56 @@ export function arrangeSharedFiles<M extends Msg>(
     }
   }
   return { messages: out, attached, earlier, live };
+}
+
+/** What `made_with` says on a picture kwant took of this Mac's screen for a bot (screen-control-s4b). */
+export const SCREEN_MADE = 'screen';
+/** A screenshot from this Mac's screen: kwant posts one row per picture, each time the bot looks. */
+export const isScreenShot = (m: Msg): boolean => {
+  if (!isBotFileShare(m) || shareInfo(m.meta).madeWith !== SCREEN_MADE) return false;
+  return parseAttachments(m.meta).every((a) => isInlineImage(a.mime));
+};
+
+/**
+ * One bot's screenshots in a row become one group, drawn at the first one's place: `shots` holds them oldest first under
+ * that first row's id, and the others leave the lists. Copies the fold above put away come back, as each is its own look.
+ */
+export function groupScreenShots<M extends Msg>(a: ArrangedFiles<M>, bots: ReadonlyArray<BotRef>): ArrangedFiles<M> & { shots: Map<string, M[]> } {
+  const shots = new Map<string, M[]>();
+  if (![...a.messages, ...a.live].some(isScreenShot)) return { ...a, shots };
+  const earlier = new Map(a.earlier);
+  const attached = new Set(a.attached);
+  const gather = (list: M[]): M[] => {
+    const out: M[] = [];
+    let run: { from: string; shots: M[]; at: number } | null = null;
+    const close = () => {
+      if (!run) return;
+      const all = run.shots.map((m, i) => ({ m, i, t: timeOf(m) }));
+      // By time when every row has one; else as they came
+      if (all.every((x) => x.t !== null)) all.sort((x, y) => x.t! - y.t! || x.i - y.i);
+      const first = all[0].m;
+      if (attached.has(out[run.at].id)) attached.add(first.id);
+      out[run.at] = first;
+      shots.set(first.id, all.map((x) => x.m));
+      run = null;
+    };
+    for (const m of list) {
+      if (!isBotFileShare(m) || (run && !sameBot(run.from, senderOf(m), bots))) close();
+      if (!isScreenShot(m)) {
+        out.push(m);
+        continue;
+      }
+      if (!run) {
+        run = { from: senderOf(m), shots: [], at: out.length };
+        out.push(m);
+      }
+      run.shots.push(...(earlier.get(m.id) ?? []), m);
+      earlier.delete(m.id);
+    }
+    close();
+    return out;
+  };
+  const messages = gather(a.messages);
+  const live = gather(a.live);
+  return { messages, live, earlier, attached, shots };
 }

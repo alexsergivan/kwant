@@ -37,7 +37,7 @@ import { DONE_EMPTY, DONE_FOOTER, changedState, needsYouTotal, olderCount, worke
 import { knownChecked, listsCriteria } from '../doneCheck';
 import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
-import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
+import { approvalFromAway, awayTitle, isScreenAsk, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
 import { type FoldedHandoff, InboxItem, ReviewItem, isBeingChecked, isRechecking, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
@@ -142,7 +142,7 @@ export function rowTitle(i: InboxItem): string {
   // approve-clears-itself part B 1: a refused approve (files changed) is said in the pane, once; the row keeps its title.
   if (isReview(i) && i.approve_error) return `Couldn’t approve: ${i.title}`;
   if (isDoneGroup(i.group) && isRoutineItem(i)) return doneTitle(i);
-  if (i.kind === 'approval' && typeof i.question === 'string' && i.question.trim()) return i.question;
+  if (i.kind === 'approval' && typeof i.question === 'string' && i.question.trim() && !isScreenAsk(i as AwayItem)) return i.question;
   return isReview(i) ? i.title : awayTitle(i as AwayItem);
 }
 
@@ -261,7 +261,7 @@ const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
   const stoppedWhy = item.kind === 'stopped' && (item as AwayItem).title_is_request === true;
   const showSum = sum && item.kind !== 'approval' && (item.kind !== 'stopped' || stoppedWhy) && !(item.kind === 'question' && item.choices?.length);
   // F6: an approval titled with its own question still says what the bot wants to use: "Needs approval · use gmail".
-  const asked = item.kind === 'approval' && typeof item.question === 'string' && !!item.question.trim();
+  const asked = item.kind === 'approval' && typeof item.question === 'string' && !!item.question.trim() && !isScreenAsk(item as AwayItem);
   const use = asked ? awayTitle(item as AwayItem) : '';
   const Icon = tone === 'amber' ? Hand : tone === 'rose' ? AlertTriangle : tone === 'emerald' ? Check : tone === 'sky' ? Eye : CircleDashed;
   return (
