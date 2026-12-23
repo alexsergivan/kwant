@@ -285,10 +285,10 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings }: TodayP
     setTelling(true);
     note(true, 'Sending…');
     try {
-      const found = await lifeSettingsSource.tell(spaceId, text);
+      const { found, card } = await lifeSettingsSource.tell(spaceId, text);
       if (!found) return note(false, NO_DAY);
       setDraft('');
-      note(true, load.kind === 'ok' && load.today.prepares ? 'Got it. I’ll prepare it and show you here.' : 'Got it. I added it.');
+      note(true, card && load.kind === 'ok' && load.today.prepares ? 'Got it. I’ll prepare it and show you here.' : 'Got it. I added it.');
       fetchToday(true);
     } catch (err) {
       if (err instanceof LifeApiError && err.reason === 'no_route') {

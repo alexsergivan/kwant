@@ -29,10 +29,13 @@ const ORDER = ['your calendar', 'Gmail', 'Outlook', 'your mailbox', 'Notion', TO
 
 const nameOf = (s: LifeSource): string | undefined => (s.kind === 'ics' && s.label === TODOIST ? TODOIST : WATCHED[s.kind]);
 
-/** The server lists every app that was ever connected; one whose sign-in ran out or that didn't answer isn't watched. */
+/** An app like this isn't looked at now: its sign-in ran out, it didn't answer, or its reads are used up for now. */
+const NOT_READ = ['reconnect', 'error', 'waiting'];
+
+/** The server lists every app that was ever connected; only the ones kwant can read now are watched. */
 export function watchedApps(sources: LifeSource[]): Pick<EmptyFacts, 'connected' | 'watching'> {
   const apps = sources.filter((s) => s.enabled !== false && nameOf(s));
-  const names = new Set(apps.filter((s) => s.last_status !== 'reconnect' && s.last_status !== 'error').map(nameOf));
+  const names = new Set(apps.filter((s) => !NOT_READ.includes(s.last_status ?? '')).map(nameOf));
   return { connected: apps.length ? 'some' : 'none', watching: ORDER.filter((n) => names.has(n)) };
 }
 

@@ -370,12 +370,16 @@ export function keyProblem(e: unknown): { s: 'refused' | 'down'; text: string } 
 export const keyRefused = (e: unknown, ob: Pick<Onboarding, 'can_quick_connect'>): boolean =>
   e instanceof LifeApiError && e.reason === 'key_refused' && ob.can_quick_connect.mode !== 'env';
 
+/** There is no key at all (any more), so kwant needs one first. */
+export const keyNeeded = (e: unknown): 'needs_key' | 'needs_project_key' | null =>
+  e instanceof LifeApiError && (e.reason === 'needs_key' || e.reason === 'needs_project_key') ? e.reason : null;
+
 export const TRY_AGAIN = 'That didn’t work. Try again in a moment.';
 /** The line under "I can’t connect {App} right now". A refused key gets here only on kwant Cloud (see `keyRefused`). */
 export function cantConnectWhy(e: unknown): string {
   const reason = e instanceof LifeApiError ? e.reason : null;
   if (reason === 'key_refused') return 'The problem is on kwant Cloud’s side. Nothing was saved. Try again in a little while.';
-  if (reason === 'unreachable') return 'I couldn’t reach Composio. Nothing was saved. Try again in a minute.';
+  if (reason === 'unreachable' || reason === 'composio_unreachable') return 'I couldn’t reach Composio. Nothing was saved. Try again in a minute.';
   return e instanceof Error ? e.message : '';
 }
 

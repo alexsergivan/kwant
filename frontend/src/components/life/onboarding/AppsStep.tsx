@@ -20,6 +20,7 @@ import {
   cantConnectWhy,
   failedView,
   guessImapHost,
+  keyNeeded,
   keyProblem,
   keyRefused,
   linkStepsText,
@@ -203,10 +204,19 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb, only = false }
         setKeyFor((k) => k ?? t);
         return;
       }
+      const needs = keyNeeded(e);
+      if (needs) {
+        // The key was removed on another device while this page was open: ask for one, as if it was never there.
+        setView(t.id, null);
+        setOb({ ...ob, can_quick_connect: { mode: 'none', reason: needs } });
+        setKeyFor((k) => k ?? t);
+        void refresh();
+        return;
+      }
       failed(t, e);
     }
   };
-  /** The button that opened a refused key's sheet is gone by the time it closes, so focus goes to the tile's button now. */
+  /** The button that opened the key sheet can be gone by the time it closes, so focus goes to the tile's button now. */
   const focusTile = (t: Tile) =>
     afterRender(() => {
       const tile = document.querySelector(`[data-ob-tile="${t.id}"]`);
@@ -314,17 +324,16 @@ export function AppsStep({ spaceId, phone, headingRef, ob, setOb, only = false }
           refused={view[keyFor.id] === 'key_refused'}
           onClose={() => {
             setKeyFor(null);
-            if (view[keyFor.id] === 'key_refused') focusTile(keyFor);
+            focusTile(keyFor);
           }}
           onSaved={async (tab) => {
             const t = keyFor;
-            const refused = view[t.id] === 'key_refused';
             setKeyFor(null);
             // One key for every app: the others that were refused can connect now too.
             setViewMap((m) => Object.fromEntries(Object.entries(m).filter(([id, v]) => id === t.id || v !== 'key_refused')));
             await refresh();
             void connect(t, tab);
-            if (refused) focusTile(t);
+            focusTile(t);
           }}
           onLink={() => {
             setKeyFor(null);

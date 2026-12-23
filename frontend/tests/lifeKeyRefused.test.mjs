@@ -24,15 +24,21 @@ const { React, createRoot, AppsStep } = await loadBundled(`
 
 const SAID = 'Composio didn\'t accept Life\'s key. Paste a new one on the Life key sheet.';
 const app = (id, name) => ({ id, group: 'email', kind: `composio_${id}`, name, meta: 'Reads to learn', reads: 'Mail', sends: false, kept: 'composio', route: 'quick', state: 'not_connected' });
-const answer = (mode) => ({ step: 'apps', skipped: [], later_at: null, done_at: null, started_at: null, first_read_at: null, life_on: true, can_quick_connect: { mode, reason: null }, tiles: [app('gmail', 'Gmail'), app('notion', 'Notion')] });
+const answer = (mode, reason = null) => ({ step: 'apps', skipped: [], later_at: null, done_at: null, started_at: null, first_read_at: null, life_on: true, can_quick_connect: { mode, reason }, tiles: [app('gmail', 'Gmail'), app('notion', 'Notion')].map((t) => (reason ? { ...t, state: reason } : t)) });
 
 /** The server as in life_composio.rs: the saved key is refused until a new one is saved. */
 let good, links, tabs, polls;
+/** Set when the key was removed on another device: the reason the server gives from then on. */
+let missing = null;
 const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const refusal = (status, code, message) => [status, { error: code, code, message }];
+/** `POST /api/life/sources` (life_sources.rs) has its code in `error` only. */
+const noSource = (status, error, message) => [status, { error, message }];
+const KEY_WORDS = 'Life needs its Composio key first.';
 /** `link` and `source` answer the sign-in link and the new source instead; `signedIn` is what the sign-in's status says. */
 const serve = (mode, { link = refusal(409, 'key_refused', SAID), source = [200, { id: 's1' }], signedIn = true } = {}) => {
   good = false;
+  missing = null;
   links = [];
   tabs = [];
   polls = [];
@@ -48,7 +54,7 @@ const serve = (mode, { link = refusal(409, 'key_refused', SAID), source = [200, 
     }
     if (p.endsWith('/status')) return reply(200, { connected: signedIn });
     if (p === '/api/life/sources' && init.method === 'POST') return reply(...source);
-    if (p === '/api/life/onboarding') return reply(200, answer(mode));
+    if (p === '/api/life/onboarding') return reply(200, missing && !good ? answer('none', missing) : answer(mode));
     return reply(200, {});
   };
   dom.window.open = () => {
@@ -87,7 +93,11 @@ async function show(mode) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   unmount = () => root.unmount();
-  root.render(React.createElement(AppsStep, { spaceId: 'sp1', phone: false, headingRef: null, setSaver() {}, advance() {}, ob: answer(mode), setOb() {} }));
+  const Step = () => {
+    const [ob, setOb] = React.useState(() => answer(mode));
+    return React.createElement(AppsStep, { spaceId: 'sp1', phone: false, headingRef: null, setSaver() {}, advance() {}, ob, setOb });
+  };
+  root.render(React.createElement(Step));
   await settle();
 }
 
@@ -109,6 +119,37 @@ test('a saved key Composio refuses opens the key sheet, and closing it comes bac
   await press(again);
   assert.ok(sheet(), 'the button does what it says');
   assert.equal(links.length, 1, 'without asking for the same sign-in again');
+});
+
+test('the key was removed on another device: Connect asks for a key, not for the same sign-in again', async () => {
+  for (const [reason, said] of [
+    ['needs_key', 'Paste your free Composio API key for Life first.'],
+    ['needs_project_key', 'Life needs a Composio project key (it starts with ak_), not a Composio Connect key.'],
+  ]) {
+    serve('vault', { link: refusal(409, reason, said) });
+    await show('vault');
+    missing = reason;
+    await press(tile('gmail').querySelector('button'));
+    assert.ok(sheet(), `${reason}: the key sheet is open`);
+    assert.equal(sheet().querySelector('h2')?.textContent, 'Quick connect needs a free key', 'nobody turned a key down');
+    assert.equal(/Life uses its own Composio project/.test(sheet().textContent), reason === 'needs_project_key', `${reason}: says which key`);
+    assert.equal(tabs[0].closed, true, 'the empty sign-in tab is closed');
+    await press(sheet().querySelector('[aria-label="Close"]'));
+    assert.equal(tile('gmail').querySelector('[role="alert"]') === null, true, 'no red message');
+    assert.equal(document.activeElement === tile('gmail').querySelector('button'), true, 'focus is back on the tile');
+    await press(tile('gmail').querySelector('button'));
+    assert.ok(sheet(), 'Connect opens it again');
+    assert.equal(links.length, 1, 'without asking for the sign-in');
+    const input = sheet().querySelector('input');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, 'ak_new');
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await settle();
+    await press(sheet().querySelector('[data-key-submit]'));
+    assert.equal(tile('gmail').dataset.obView, 'connecting', 'the new key carries on with Gmail');
+    assert.equal(document.activeElement?.textContent, 'Cancel', 'focus stays on the tile');
+    unmount();
+    document.body.replaceChildren();
+  }
 });
 
 test('a new key carries on with the same app, and frees the others that were refused', async () => {
@@ -159,17 +200,18 @@ test('the sign-in link fails: nobody blames Google, and trying again stays', asy
 });
 
 test('the sign-in is done but the app can’t be added: Google is named only when it was closed early', async () => {
-  for (const [name, mode, source, head, why] of [
-    ['closed early', 'vault', refusal(409, 'not_connected', 'Not connected.'), 'Google stopped the sign-in', 'Nothing was saved. This happens when the sign-in tab is closed early.'],
-    ['kwant Cloud’s own key is refused', 'env', CLOUD, 'I can’t connect Gmail right now', CLOUD_SIDE],
-    ['Composio can’t be reached', 'vault', DOWN, 'I can’t connect Gmail right now', NO_ANSWER],
+  for (const [name, mode, source, head, why, act = 'Connect again'] of [
+    ['closed early', 'vault', noSource(409, 'not_connected', 'Sign in on composio.dev first, then add it again.'), 'Google stopped the sign-in', 'Nothing was saved. This happens when the sign-in tab is closed early.'],
+    ['kwant Cloud’s own key is refused', 'env', noSource(409, 'key_refused', KEY_WORDS), 'I can’t connect Gmail right now', CLOUD_SIDE],
+    ['the person’s own key is refused', 'vault', noSource(409, 'key_refused', KEY_WORDS), 'Composio didn’t accept your key', 'Paste a new one to connect Gmail.', 'Paste a new key'],
+    ['Composio can’t be reached', 'vault', noSource(502, 'composio_unreachable', 'Composio couldn\'t be reached; try again in a minute.'), 'I can’t connect Gmail right now', NO_ANSWER],
   ]) {
     serve(mode, { source });
     good = true;
     await show(mode);
     await press(tile('gmail').querySelector('button'));
     await look();
-    assert.deepEqual(says('gmail'), [head, why, 'Connect again'], name);
+    assert.deepEqual(says('gmail'), [head, why, act], name);
     unmount();
     document.body.replaceChildren();
   }

@@ -103,7 +103,7 @@ function stubServer(start = base(), sources = []) {
       return src;
     },
     removeSource: async (space, id) => (calls.push(['remove', space, id]), guard('remove'), void (srv.sources = srv.sources.filter((x) => x.id !== id))),
-    tell: async (space, text) => (calls.push(['tell', space, text]), guard('tell'), 1),
+    tell: async (space, text) => (calls.push(['tell', space, text]), guard('tell'), { found: 1, card: true }),
     // S2: deletes the life_spaces row, so Life is off with default settings; answers {forgot, on: false}.
     forget: async (space) => {
       calls.push(['forget', space]);

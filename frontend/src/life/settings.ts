@@ -144,8 +144,8 @@ export const lifeSettingsSource = {
   async removeSource(space: string, id: string): Promise<void> {
     await call<void>(`/api/life/sources/${enc(id)}?space=${enc(space)}`, 'DELETE');
   },
-  /** Answers how many things kwant found in the words: 0 when there was no day in them. */
-  async tell(space: string, text: string): Promise<number> {
+  /** `found`: how many things kwant found in the words, 0 when there was no day in them. `card`: one of them gets a card on Today. */
+  async tell(space: string, text: string): Promise<{ found: number; card: boolean }> {
     let r: { signals?: unknown } | null | undefined;
     try {
       r = await call<{ signals?: unknown } | null>(`/api/life/tell?space=${enc(space)}`, 'POST', { text });
@@ -155,7 +155,7 @@ export const lifeSettingsSource = {
     }
     // A server without the route answers with the app's own page.
     if (!Array.isArray(r?.signals)) throw new LifeApiError(NO_TELL, 404, 'no_route');
-    return r.signals.length;
+    return { found: r.signals.length, card: r.signals.some((s) => !!(s as { moment_id?: unknown } | null)?.moment_id) };
   },
   /** Can this server take notes? The route only takes POST, so asking with GET gets 405; without it, the app's page or 404. */
   async canTell(space: string): Promise<boolean> {

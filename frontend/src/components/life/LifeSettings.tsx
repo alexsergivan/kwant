@@ -627,7 +627,7 @@ function TellRow({ spaceId, readOnly }: { spaceId: string; readOnly: boolean }) 
     setBusy(true);
     setNote(null);
     try {
-      const found = await lifeSettingsSource.tell(spaceId, t.slice(0, 2000));
+      const { found } = await lifeSettingsSource.tell(spaceId, t.slice(0, 2000));
       if (!found) return setNote({ ok: false, text: NO_DAY });
       setText('');
       setNote({ ok: true, text: 'Got it. You’ll see it in Today.' });

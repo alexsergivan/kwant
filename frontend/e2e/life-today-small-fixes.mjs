@@ -90,7 +90,7 @@ async function open(cfg, w) {
     if (p === '/api/life/onboarding' && !w.old) return json(200, OB);
     if (p === '/api/life/sources') return json(200, { sources: w.sources ?? [] });
     if (p === '/api/life/about') return json(200, { facts: [{ key: 'name', value: 'Alex' }] });
-    if (p === '/api/life/tell' && !w.old) return req.method() === 'POST' ? json(200, { signals: [{ signal_id: 'sig_1', moment_id: null }] }) : json(405, {});
+    if (p === '/api/life/tell' && !w.old) return req.method() === 'POST' ? json(200, { signals: [{ signal_id: 'sig_1', moment_id: 'lmom_1' }] }) : json(405, {});
     return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' });
   });
   await page.addInitScript((t) => {
