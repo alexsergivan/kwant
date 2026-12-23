@@ -600,6 +600,76 @@ async fn a_bot_named_with_its_accents_in_a_channel_answers_and_gets_no_line() {
     assert_eq!(lines, ["Not sent to Renée: no teammate has that name here"]);
 }
 
+/// The chat's lines once one of them has `text`: that line shows earlier answers had time for theirs.
+async fn lines_up_to(state: &AppState, chat: &str, text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = not_sent_lines(state, chat).await;
+        if lines.iter().any(|l| l.contains(text)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    lines
+}
+
+/// team-names-with-accents: a team called "Équipe" typed as "@équipe" got "Not sent to équipe: no
+/// teammate has that name here".
+#[tokio::test]
+async fn a_team_with_accents_is_found_in_any_case_and_gets_no_line() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await);
+    for team in ["Équipe", "Opera"] {
+        ok(&app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ann, "member_kwants": [ann, bob]}))).await;
+    }
+    for (chat, tag, team) in [
+        ("exact", "@Équipe", "Équipe"),
+        ("lower", "@équipe", "Équipe"),
+        ("upper", "@ÉQUIPE", "Équipe"),
+        ("two-characters", "@e\u{301}quipe", "Équipe"),
+        ("accent-typed", "@Opéra", "Opera"),
+    ] {
+        let desk = new_channel(&app, chat, &bob, &[&ann, &bob]).await;
+        let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": format!("{tag} please look")})).await;
+        assert_eq!(sent["team"], team, "{tag}: {sent}");
+        answered(&app, &state, json!({"channel_id": desk, "prompt": "ask @nobody please"})).await;
+        assert_eq!(lines_up_to(&state, &desk, "nobody").await, [NOBODY_LINE], "{tag}");
+    }
+}
+
+/// Guards, the same before and after team-names-with-accents: a tag without accents doesn't find a team
+/// that has them, and a team named almost like a bot doesn't take the bot's messages.
+#[tokio::test]
+async fn a_plain_tag_and_a_bots_own_name_dont_find_a_team_with_accents() {
+    let (app, state, _tmp) = setup().await;
+    let (ann, bob, jose) = (new_bot(&app, "Ann").await, new_bot(&app, "Bob").await, new_bot(&app, "José").await);
+    for team in ["Équipe", "Josè"] {
+        ok(&app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ann, "member_kwants": [ann, bob]}))).await;
+    }
+    let desk = new_channel(&app, "desk", &bob, &[&ann, &bob, &jose]).await;
+    let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": "@José please look"})).await;
+    assert_eq!(sent["kwant"], "José", "{sent}");
+    let sent = answered(&app, &state, json!({"channel_id": desk, "prompt": "ask @equipe please"})).await;
+    assert!(sent["team"].is_null(), "{sent}");
+    assert_eq!(lines_up_to(&state, &desk, "equipe").await, ["Not sent to equipe: no teammate has that name here"]);
+}
+
+/// team-names-with-accents: kwant refuses a Zoë next to a Zoe since names-and-handles, but older ones
+/// exist. The message goes to the one whose name was typed, not to the first in the list.
+#[tokio::test]
+async fn of_two_older_bots_the_one_with_the_typed_name_answers() {
+    let (app, state, _tmp) = setup().await;
+    let bob = new_bot(&app, "Bob").await;
+    for name in ["Zoe", "Zoë"] {
+        let old: kwnt::db::models::NewKwant = serde_json::from_value(bot(name)).unwrap();
+        state.db.create_kwant(&SpaceId::default_space(), &old).await.unwrap();
+    }
+    for (tag, name) in [("@Zoë", "Zoë"), ("@zoë", "Zoë"), ("@Zoe", "Zoe"), ("@zoe", "Zoe")] {
+        let sent = answered(&app, &state, json!({"kwant_id": bob, "prompt": format!("{tag} please look")})).await;
+        assert_eq!(sent["kwant"], name, "{tag}: {sent}");
+    }
+}
+
 /// Guard, the same before and after: Japanese needs no space around a name.
 #[tokio::test]
 async fn a_name_between_japanese_words_still_reaches_its_bot() {

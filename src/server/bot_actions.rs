@@ -573,8 +573,8 @@ impl Ctx<'_> {
         }
         let r = r.trim_start_matches('@');
         let all = self.db().list_kwants(&self.space).await.unwrap_or_default();
-        if let Some(k) = all.into_iter().find(|k| crate::router::tags::answers_to(&k.name, r)) {
-            return Ok(k);
+        if let Some(k) = crate::router::tags::bot_called(&all, r) {
+            return Ok(k.clone());
         }
         // A bot an earlier step of the plan creates: checked as if it were there
         if let Some(name) = self.planned().and_then(|p| p.bots.iter().find(|b| crate::router::tags::answers_to(b, r))) {

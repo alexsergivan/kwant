@@ -1545,6 +1545,21 @@ async fn a_wrong_name_of_the_persons_is_still_said_when_the_reply_has_its_packag
     assert_eq!(refusals(&msgs), ["Not sent to types: no teammate has that name here"]);
 }
 
+/// team-names-with-accents: the person types "@RENÉE", which nobody has, and the bot's reply says
+/// "@Renée". That is one name, so it gets one line.
+#[tokio::test]
+async fn a_wrong_name_the_reply_repeats_in_another_case_is_said_once() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let channel = team_channel_with(&env, "accent-asked", &[&env.lead, &env.specialist]).await;
+    say_in(&env, &channel, &format!("@{who} can @RENÉE look? REPLYTAG:twice MENTION:Renée")).await;
+    // The person's name is said before the reply's, so a second line for it would be here already
+    wait_for("the unknown-name notice", || async { !refusals(&channel_messages(&env, &channel).await).is_empty() }).await;
+    let msgs = channel_messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.sender_id == who && m.text.contains("answer twice @Renée")), "{who} answered");
+    assert_eq!(refusals(&msgs), ["Not sent to Renée: no teammate has that name here"]);
+}
+
 /// Ada's release-0.9.1 brief (2026-11-11): a lead stopped at "Continue?" after 4 hand-offs to one
 /// teammate. There is no per-teammate cap: a 5th and 6th mention to the same teammate in one
 /// request go out like the first, with no notice.

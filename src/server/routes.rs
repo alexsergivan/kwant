@@ -7,7 +7,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::drivers::{find_cli_binary, RoutingCandidate, RuntimeEvent, TurnInput};
 use crate::router::{parse_mentions_with_lookup, TagMention, TeamDecision};
-use crate::router::tags::{answers_to, mention_tags, shared_handle};
+use crate::router::tags::{answers_to, bot_called, distance, mention_tags, same_name, shared_handle, team_called};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -174,6 +174,11 @@ async fn check_team_name(
         name_fits("team", name)?;
     }
     Ok(())
+}
+
+/// The team a request names by its id, or by its name as an @mention does.
+fn team_by_id_or_name<'a>(teams: &'a [Team], id_or_name: &str) -> Option<&'a Team> {
+    teams.iter().find(|t| t.id == id_or_name).or_else(|| team_called(teams, id_or_name))
 }
 
 fn team_clash(name: &str) -> String {
@@ -1305,7 +1310,7 @@ fn execute_single_turn(
         if let Some(reply) = reply {
             // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
             let repeated = crate::router::handoff_mentions(&reply, &[]).unknown;
-            nobody.retain(|(name, _)| !repeated.iter().any(|r| r.eq_ignore_ascii_case(name)));
+            nobody.retain(|(name, _)| !repeated.iter().any(|r| same_name(r, name)));
             report_skipped(&scope, nobody).await;
             let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
             if let Some(gate) = gate {
@@ -1791,7 +1796,7 @@ async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
     // (reason, names), in order of first mention
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for (name, why) in skipped {
-        if said.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        if said.iter().any(|n| same_name(n, &name)) {
             continue;
         }
         said.push(name.clone());
@@ -5396,14 +5401,12 @@ async fn send_chat_routed(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Parse @mentions from prompt with team/kwant lookup
-    let who = |tag: &str| {
-        if all_teams.iter().any(|t| t.name.eq_ignore_ascii_case(tag)) {
-            Some(true)
-        } else if all_kwants.iter().any(|k| answers_to(&k.name, tag)) {
-            Some(false)
-        } else {
-            None
-        }
+    let who = |tag: &str| match (team_called(&all_teams, tag), bot_called(&all_kwants, tag)) {
+        // A team goes first, but not one found without its accents before a bot whose name is nearer
+        (Some(t), Some(k)) => Some(t.name.eq_ignore_ascii_case(tag) || distance(&t.name, tag) <= distance(&k.name, tag)),
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
     };
     let mut mentions = parse_mentions_with_lookup(&payload.prompt, who);
     // An @name nobody here has (`npm i @types/node`, "ask @nobody") is plain text: somebody answers
@@ -5493,7 +5496,7 @@ async fn send_chat_routed(
     if let (None, None) = (kwant_mention, team_mention) {
         let chat: Option<(&str, Vec<Kwant>)> = match (payload.kwant_id.as_deref(), payload.team_id.as_deref(), payload.channel_id.as_deref()) {
             (Some(kid), None, None) => all_kwants.iter().find(|k| k.id == kid).map(|k| (kid, vec![k.clone()])),
-            (None, Some(tid), Some(cid)) => all_teams.iter().find(|t| t.id == tid || t.name.eq_ignore_ascii_case(tid)).map(|t| {
+            (None, Some(tid), Some(cid)) => team_by_id_or_name(&all_teams, tid).map(|t| {
                 let ids: Vec<String> = serde_json::from_str(&t.member_kwants).unwrap_or_default();
                 (cid, all_kwants.iter().filter(|k| ids.contains(&k.id)).cloned().collect())
             }),
@@ -5518,15 +5521,9 @@ async fn send_chat_routed(
 
     // Detect if a team is targeted
     let target_team = if let Some(tid) = payload.team_id.as_ref().filter(|_| reply_bot.is_none()) {
-        all_teams
-            .iter()
-            .find(|t| &t.id == tid || t.name.eq_ignore_ascii_case(tid))
-            .cloned()
+        team_by_id_or_name(&all_teams, tid).cloned()
     } else if let Some(tname) = team_mention {
-        all_teams
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(tname))
-            .cloned()
+        team_called(&all_teams, tname).cloned()
     } else if kwant_mention.is_none() && payload.kwant_id.is_none() && awaiting.is_none() {
         if let Some(cid) = &payload.channel_id {
             if let Ok(Some(channel)) = state.db.get_channel(cid).await {
@@ -5553,10 +5550,7 @@ async fn send_chat_routed(
     let active_team = if let Some(ref t) = target_team {
         Some(t.clone())
     } else if let Some(tid) = &payload.team_id {
-        all_teams
-            .iter()
-            .find(|t| &t.id == tid || t.name.eq_ignore_ascii_case(tid))
-            .cloned()
+        team_by_id_or_name(&all_teams, tid).cloned()
     } else if let Some(cid) = &payload.channel_id {
         if let Ok(Some(channel)) = state.db.get_channel(cid).await {
             if channel.name.starts_with("team-") {
@@ -5875,14 +5869,12 @@ async fn send_chat_routed(
         // A close call the person settles on a card: (channel, the two bots offered, why)
         let mut asking: Option<(crate::db::models::Channel, Vec<Kwant>, String)> = None;
         let target_kwant = if let Some(kname) = kwant_mention {
-            all_kwants
-                .iter()
-                .find(|k| answers_to(&k.name, kname))
-                .cloned()
+            bot_called(&all_kwants, kname).cloned()
         } else if let Some(kid) = &payload.kwant_id {
             all_kwants
                 .iter()
-                .find(|k| &k.id == kid || answers_to(&k.name, kid))
+                .find(|k| &k.id == kid)
+                .or_else(|| bot_called(&all_kwants, kid))
                 .cloned()
         } else if let Some((asker, _)) = awaiting.clone() {
             let reason = format!("{} asked you a question here, so your reply goes back to {}", asker.name, asker.name);

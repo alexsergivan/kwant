@@ -180,7 +180,7 @@ pub fn parse_take(reply: &str, bots: &[Kwant]) -> Result<Take, String> {
         plan.push(Step { title: bounded("a plan step's title", &s.title, 1, 120)?, done_when: bounded("a plan step's done_when", &s.done_when, 0, 300)? });
     }
     let bot = r.bot.as_deref().map(|b| b.trim().trim_start_matches('@')).filter(|b| !b.is_empty());
-    let bot = bot.and_then(|b| bots.iter().find(|k| crate::router::tags::answers_to(&k.name, b) || k.id == b));
+    let bot = bot.and_then(|b| bots.iter().find(|k| k.id == b).or_else(|| crate::router::tags::bot_called(bots, b)));
     Ok(Take {
         title: bounded("title", &r.title, 1, 80)?,
         verdict: r.verdict,
