@@ -2445,6 +2445,10 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
     wait_for("the hand-off to run", || async { delegation_status(&env, &id).await == "running" }).await;
     assert!(!env.state.turns.has_job(&channel), "nothing holds the chat while the teammate works in its own thread");
 
+    // `finish` waits between the posted result and the lead's resume until the Stop has landed, so
+    // the lead can't take over first, however long a busy runner pauses the watching thread
+    let (_, go_on) = delegation::pause_release(&id);
+
     // The person presses Stop on the chat (by its key, as the chat's Stop does) the moment the
     // hand-off reports: watched from a plain thread, so no await sits between the look and the Stop
     let turns = env.state.turns.clone();
@@ -2461,6 +2465,7 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
     });
     std::fs::write(&release, "").unwrap();
     let stopped = tokio::task::spawn_blocking(move || stopper.join().unwrap()).await.unwrap();
+    go_on.notify_one();
     assert_eq!(stopped, Some(1), "the Stop lands while only the reporting job holds the chat (None: it never reported)");
 
     // Once nothing holds the hand-off or its chat, `finish` is over (it awaits the lead's resume)
@@ -2488,6 +2493,10 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
     let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
     wait_for("the hand-off to run", || async { delegation_status(&env, &id).await == "running" }).await;
     assert!(!env.state.turns.has_job(&channel), "nothing holds the chat while the teammate works in its own thread");
+
+    // `finish` waits between the posted result and the lead's resume until the Stop has landed, so
+    // the lead can't take over first, however long a busy runner pauses the watching thread
+    let (_, go_on) = delegation::pause_release(&id);
 
     // `cancel`'s Stop (by the hand-off's id) lands the moment the result is posted while only the
     // reporting job holds the hand-off and its chat: watched from a plain thread, so no await sits
@@ -2521,6 +2530,7 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
     });
     std::fs::write(&release, "").unwrap();
     let stopped = tokio::task::spawn_blocking(move || stopper.join().unwrap()).await.unwrap();
+    go_on.notify_one();
     assert_eq!(stopped, Some(1), "the Stop lands while only the reporting job holds the hand-off (None: it never reported; 2: the lead had taken over)");
 
     // Once nothing holds the hand-off or its chat, `finish` is over (it awaits the lead's resume).
