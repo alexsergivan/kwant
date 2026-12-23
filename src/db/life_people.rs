@@ -9,6 +9,7 @@ use super::{Database, DbError};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::FromRow;
+use std::collections::HashSet;
 
 const TABLES: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS life_people ( \
@@ -175,8 +176,8 @@ impl Database {
     }
 
     /// Imported contacts from `source_id`, upserted by `(source, origin_ref)`: only name and
-    /// birthday are written, so a typed relation or email stays. New rows stop at the cap.
-    /// `(imported, skipped for the cap)`.
+    /// birthday are written, so a typed relation or email stays. New rows stop at the cap; someone
+    /// already imported is updated wherever they come in `people`. `(imported, new people over the cap)`.
     ///
     /// G1h F1 ("nothing lands after a forget"): the same `BEGIN IMMEDIATE` transaction first
     /// checks `source_id` is still a row of this space. Forget and source delete remove that row
@@ -193,27 +194,35 @@ impl Database {
             return Err(DbError::Conflict(super::life::SOURCE_GONE.into()));
         }
         let mut n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM life_people WHERE space_id = ?").bind(space).fetch_one(&mut *tx).await?;
-        let (mut imported, mut skipped) = (0, 0);
+        // Read once: a file may bring thousands of people, and only the ones listed need an update
+        let mut listed: HashSet<String> =
+            sqlx::query_scalar("SELECT origin_ref FROM life_people WHERE space_id = ? AND origin_source_id = ? AND origin_ref IS NOT NULL")
+                .bind(space)
+                .bind(source_id)
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .collect();
+        let (mut imported, mut over_cap) = (0, 0);
         for p in people {
-            let updated = sqlx::query(
-                "UPDATE life_people SET name = ?, birthday = ?, updated_at = ? \
-                 WHERE space_id = ? AND origin_source_id = ? AND origin_ref = ?",
-            )
-            .bind(&p.name)
-            .bind(&p.birthday)
-            .bind(now)
-            .bind(space)
-            .bind(source_id)
-            .bind(&p.origin_ref)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if updated > 0 {
+            if listed.contains(&p.origin_ref) {
+                sqlx::query(
+                    "UPDATE life_people SET name = ?, birthday = ?, updated_at = ? \
+                     WHERE space_id = ? AND origin_source_id = ? AND origin_ref = ?",
+                )
+                .bind(&p.name)
+                .bind(&p.birthday)
+                .bind(now)
+                .bind(space)
+                .bind(source_id)
+                .bind(&p.origin_ref)
+                .execute(&mut *tx)
+                .await?;
                 imported += 1;
                 continue;
             }
             if n >= MAX_PEOPLE {
-                skipped += 1;
+                over_cap += 1;
                 continue;
             }
             sqlx::query(
@@ -230,11 +239,12 @@ impl Database {
             .bind(now)
             .execute(&mut *tx)
             .await?;
+            listed.insert(p.origin_ref.clone());
             n += 1;
             imported += 1;
         }
         tx.commit().await?;
-        Ok((imported, skipped))
+        Ok((imported, over_cap))
     }
 
     /// The live Moments (not gone, never or done; starting on or after `from`) whose every

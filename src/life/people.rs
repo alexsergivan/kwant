@@ -16,7 +16,8 @@ pub const MAX_NAME_CHARS: usize = 60;
 pub const MAX_RELATION_CHARS: usize = 40;
 /// A .vcf upload is refused above this.
 pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
-/// An import keeps at most this many people (the table's cap stops it too).
+/// The list's cap: Google's contacts are read no further. A .vcf goes to the table whole, which
+/// stops new people there and still updates the ones already listed.
 pub const MAX_IMPORT_PEOPLE: usize = crate::db::life_people::MAX_PEOPLE as usize;
 pub const SOURCE_LABEL: &str = "Your people";
 /// What a People birthday's card says it came from.
@@ -174,15 +175,14 @@ pub async fn sync_people_with(state: &AppState, space: &SpaceId, row: &LifeSourc
     Ok((n, Some(etag)))
 }
 
-/// The people a .vcf keeps: name + birthday only, deduped by UID (or the name), at most
-/// [`MAX_IMPORT_PEOPLE`]. Nothing else from the file is kept. `(people, cards skipped, over the cap)`:
-/// the last counts the different people with a birthday past the cap, who are in `skipped` too.
-pub fn people_of_vcf(text: &str) -> (Vec<ImportedPerson>, usize, usize) {
+/// The people in a .vcf: name + birthday only, deduped by UID (or the name). Nothing else from
+/// the file is kept. `(people, cards skipped)`. The list's cap isn't applied here: only
+/// `Database::life_people_import` knows who is already on it.
+pub fn people_of_vcf(text: &str) -> (Vec<ImportedPerson>, usize) {
     let cards = crate::life::vcard::parse(text).cards;
     let total = cards.len();
     let mut out: Vec<ImportedPerson> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut over_cap = 0;
     for c in cards {
         let Some(name) = c.name.as_deref().map(|n| n.trim().chars().take(MAX_NAME_CHARS).collect::<String>()) else { continue };
         let (Ok(name), Some(bday)) = (check_name(&name), c.bday) else { continue };
@@ -197,14 +197,10 @@ pub fn people_of_vcf(text: &str) -> (Vec<ImportedPerson>, usize, usize) {
         if !seen.insert(origin_ref.clone()) {
             continue;
         }
-        if out.len() >= MAX_IMPORT_PEOPLE {
-            over_cap += 1;
-            continue;
-        }
         out.push(ImportedPerson { name, birthday, origin_ref });
     }
     let skipped = total - out.len();
-    (out, skipped, over_cap)
+    (out, skipped)
 }
 
 #[cfg(test)]
@@ -247,7 +243,7 @@ mod tests {
                    BEGIN:VCARD\r\nFN:Ana Again\r\nUID:u1\r\nBDAY:--0101\r\nEND:VCARD\r\n\
                    BEGIN:VCARD\r\nFN:Bo\r\nBDAY:--0229\r\nEND:VCARD\r\n\
                    BEGIN:VCARD\r\nFN:Cy\r\nEND:VCARD\r\n";
-        let (people, skipped, over_cap) = people_of_vcf(vcf);
+        let (people, skipped) = people_of_vcf(vcf);
         assert_eq!(
             people,
             vec![
@@ -256,7 +252,6 @@ mod tests {
             ]
         );
         assert_eq!(skipped, 2, "the duplicate UID and the card with no birthday");
-        assert_eq!(over_cap, 0, "nobody was left out for the cap");
     }
 
     #[test]
