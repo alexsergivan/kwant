@@ -1,0 +1,196 @@
+{
+  "source": "https://docs.composio.dev/toolkits/gmail",
+  "recorded": "2026-12-20 from Composio's public toolkit page (no dev key; names only, no personal data)",
+  "toolkit": "gmail",
+  "items": [
+    {
+      "slug": "GMAIL_ADD_LABEL_TO_EMAIL"
+    },
+    {
+      "slug": "GMAIL_BATCH_DELETE_MESSAGES"
+    },
+    {
+      "slug": "GMAIL_BATCH_MODIFY_MESSAGES"
+    },
+    {
+      "slug": "GMAIL_CREATE_EMAIL_DRAFT"
+    },
+    {
+      "slug": "GMAIL_CREATE_FILTER"
+    },
+    {
+      "slug": "GMAIL_CREATE_LABEL"
+    },
+    {
+      "slug": "GMAIL_DELETE_DRAFT"
+    },
+    {
+      "slug": "GMAIL_DELETE_FILTER"
+    },
+    {
+      "slug": "GMAIL_DELETE_LABEL"
+    },
+    {
+      "slug": "GMAIL_DELETE_MESSAGE"
+    },
+    {
+      "slug": "GMAIL_DELETE_THREAD"
+    },
+    {
+      "slug": "GMAIL_FETCH_EMAILS"
+    },
+    {
+      "slug": "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"
+    },
+    {
+      "slug": "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
+    },
+    {
+      "slug": "GMAIL_FORWARD_MESSAGE"
+    },
+    {
+      "slug": "GMAIL_GET_ATTACHMENT"
+    },
+    {
+      "slug": "GMAIL_IMPORT_MESSAGE"
+    },
+    {
+      "slug": "GMAIL_INSERT_MESSAGE"
+    },
+    {
+      "slug": "GMAIL_LIST_MESSAGES"
+    },
+    {
+      "slug": "GMAIL_LIST_THREADS"
+    },
+    {
+      "slug": "GMAIL_MODIFY_THREAD_LABELS"
+    },
+    {
+      "slug": "GMAIL_MOVE_THREAD_TO_TRASH"
+    },
+    {
+      "slug": "GMAIL_MOVE_TO_TRASH"
+    },
+    {
+      "slug": "GMAIL_REPLY_TO_THREAD"
+    },
+    {
+      "slug": "GMAIL_SEND_EMAIL"
+    },
+    {
+      "slug": "GMAIL_UNTRASH_MESSAGE"
+    },
+    {
+      "slug": "GMAIL_UNTRASH_THREAD"
+    },
+    {
+      "slug": "GMAIL_GET_DRAFT"
+    },
+    {
+      "slug": "GMAIL_LIST_DRAFTS"
+    },
+    {
+      "slug": "GMAIL_SEND_DRAFT"
+    },
+    {
+      "slug": "GMAIL_UPDATE_DRAFT"
+    },
+    {
+      "slug": "GMAIL_GET_LABEL"
+    },
+    {
+      "slug": "GMAIL_LIST_LABELS"
+    },
+    {
+      "slug": "GMAIL_PATCH_LABEL"
+    },
+    {
+      "slug": "GMAIL_REMOVE_LABEL"
+    },
+    {
+      "slug": "GMAIL_UPDATE_LABEL"
+    },
+    {
+      "slug": "GMAIL_GET_PROFILE"
+    },
+    {
+      "slug": "GMAIL_LIST_HISTORY"
+    },
+    {
+      "slug": "GMAIL_WHO_AM_I"
+    },
+    {
+      "slug": "GMAIL_GET_CONTACTS"
+    },
+    {
+      "slug": "GMAIL_GET_PEOPLE"
+    },
+    {
+      "slug": "GMAIL_SEARCH_PEOPLE"
+    },
+    {
+      "slug": "GMAIL_UPDATE_CONTACT"
+    },
+    {
+      "slug": "GMAIL_GET_AUTO_FORWARDING"
+    },
+    {
+      "slug": "GMAIL_GET_FILTER"
+    },
+    {
+      "slug": "GMAIL_LIST_FILTERS"
+    },
+    {
+      "slug": "GMAIL_LIST_FORWARDING_ADDRESSES"
+    },
+    {
+      "slug": "GMAIL_LIST_SEND_AS"
+    },
+    {
+      "slug": "GMAIL_LIST_SMIME_INFO"
+    },
+    {
+      "slug": "GMAIL_PATCH_SEND_AS"
+    },
+    {
+      "slug": "GMAIL_SETTINGS_SEND_AS_GET"
+    },
+    {
+      "slug": "GMAIL_UPDATE_SEND_AS"
+    },
+    {
+      "slug": "GMAIL_GET_LANGUAGE_SETTINGS"
+    },
+    {
+      "slug": "GMAIL_GET_VACATION_SETTINGS"
+    },
+    {
+      "slug": "GMAIL_SETTINGS_GET_IMAP"
+    },
+    {
+      "slug": "GMAIL_SETTINGS_GET_POP"
+    },
+    {
+      "slug": "GMAIL_UPDATE_IMAP_SETTINGS"
+    },
+    {
+      "slug": "GMAIL_UPDATE_LANGUAGE_SETTINGS"
+    },
+    {
+      "slug": "GMAIL_UPDATE_POP_SETTINGS"
+    },
+    {
+      "slug": "GMAIL_UPDATE_VACATION_SETTINGS"
+    },
+    {
+      "slug": "GMAIL_LIST_CSE_IDENTITIES"
+    },
+    {
+      "slug": "GMAIL_LIST_CSE_KEYPAIRS"
+    },
+    {
+      "slug": "GMAIL_STOP_WATCH"
+    }
+  ]
+}
