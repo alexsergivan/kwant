@@ -6560,6 +6560,8 @@ pub struct SettingsResponse {
     pub pocket_telegram: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
+    /// Whether "Open my kwant" on kwant.si may sign the person in here (see `super::cloud_signin`); on by default.
+    pub allow_account_signin: bool,
     /// Every kit this build has, for the Settings control.
     pub pocket_kits: Vec<&'static str>,
 }
@@ -6641,6 +6643,8 @@ pub struct SaveSettingsPayload {
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
+    /// Off: "Open my kwant" on kwant.si no longer signs anyone in here.
+    pub allow_account_signin: Option<bool>,
 }
 
 /// The Ollama address the settings show: the saved one, or Ollama's own default.
@@ -6733,6 +6737,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
             .flatten()
             .and_then(|u| crate::pocket::address::clean_public_url(&u))
             .unwrap_or_default(),
+        allow_account_signin: super::cloud_signin::allowed(&state).await.unwrap_or(false),
         // pa12 L2: `made` has its own switch (`pocket_make`), so Settings' kit list leaves it out
         pocket_kits: crate::pocket::kits::plain_kit_ids(),
     }))
@@ -7070,6 +7075,10 @@ pub async fn save_settings(
     }
     if let Some(m) = &payload.truth_ledger {
         let _ = state.db.set_setting(super::missions::truth_ledger::SETTING, m).await;
+    }
+    if let Some(on) = payload.allow_account_signin {
+        let v = if on { "on" } else { "off" };
+        keep_setting(&state, super::cloud_signin::SETTING, v, "the kwant.si sign-in setting").await?;
     }
     if let Some(on) = payload.fact_dispute_scan {
         let v = if on { "true" } else { "false" };
