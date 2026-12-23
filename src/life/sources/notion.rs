@@ -452,7 +452,7 @@ pub(super) async fn sync_notion(state: &AppState, space: &SpaceId, row: &LifeSou
         if state.db.life_mail_seen(&row.id, &seen).await.map_err(|e| super::saved(e, NOT_SAVED))? {
             continue;
         }
-        let req = ReadRequest { space_id: space.as_str().to_string(), started: ctx.started, ask: Ask::Signals, text, facts: BTreeMap::new() };
+        let req = ReadRequest { space_id: space.as_str().to_string(), started: ctx.started, ask: Ask::Signals, text, facts: BTreeMap::new(), asked: Default::default() };
         let found = match reader.read(&req).await {
             Ok(ReadOutput::Signals(p)) => p,
             Ok(ReadOutput::Items(_)) => Vec::new(),

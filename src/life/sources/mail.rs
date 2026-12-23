@@ -225,7 +225,7 @@ async fn ingest_new(
         return Ok(MailOutcome::skipped("no text"));
     }
     let text: String = format!("Subject: {}\n\n{}", mail.subject, body).chars().take(MAX_MAIL_TEXT_CHARS).collect();
-    let req = ReadRequest { space_id: space.as_str().to_string(), started, ask: Ask::Signals, text, facts: BTreeMap::new() };
+    let req = ReadRequest { space_id: space.as_str().to_string(), started, ask: Ask::Signals, text, facts: BTreeMap::new(), asked: Default::default() };
     let proposals = match reader.read(&req).await {
         Ok(ReadOutput::Signals(p)) => p,
         Ok(ReadOutput::Items(_)) => Vec::new(),

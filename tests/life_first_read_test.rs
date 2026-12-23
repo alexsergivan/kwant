@@ -102,7 +102,7 @@ impl ModelCall for CountingCall {
 }
 
 fn ask() -> ReadRequest {
-    ReadRequest { space_id: SPACE.into(), started: Started::Background, ask: Ask::Signals, text: "A short note.".into(), facts: BTreeMap::new() }
+    ReadRequest { space_id: SPACE.into(), started: Started::Background, ask: Ask::Signals, text: "A short note.".into(), facts: BTreeMap::new(), asked: Default::default() }
 }
 
 // ---- A source that does what the test says ----

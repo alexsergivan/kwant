@@ -189,7 +189,7 @@ async fn hosted() -> (Env, Gateway) {
 }
 
 fn signals(text: &str, started: Started) -> ReadRequest {
-    ReadRequest { space_id: SpaceId::default_space().as_str().to_string(), started, ask: Ask::Signals, text: text.into(), facts: BTreeMap::new() }
+    ReadRequest { space_id: SpaceId::default_space().as_str().to_string(), started, ask: Ask::Signals, text: text.into(), facts: BTreeMap::new(), asked: Default::default() }
 }
 
 fn proposals(out: ReadOutput) -> Vec<reader::Proposal> {
