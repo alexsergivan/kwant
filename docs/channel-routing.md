@@ -24,11 +24,25 @@ Laya's titles-only guess is a tiebreaker only; it no longer picks a bot on its o
   to it (fit 0.6): "How many calories are in a corn dog?" goes to the Nutritionist. A weak role
   hint alone ("report", "error") doesn't.
 - A greeting, thank-you or go-ahead ("ok go ahead") stays with the bot that spoke last before any
-  word matching (basis `last`). "go" is not a role word.
+  word matching (basis `last`). "go" is not a role word. The bot that spoke last is found by its
+  name or its id, since replies are saved under the name; a name two bots share finds none.
+- Everyday words ("only", "before", "right") match no one, even when just one bot's description has
+  them (`GENERIC_WORDS`).
 - Bots that share a role word ("tiktok") are told apart by a word in just one of their names or
   titles ("hook" for the TikTok Scriptwriter & Hook Specialist); without one it is a close call.
 - `tests/router_eval/` holds 47 messages with their expected routing; `router_eval_must_pass` in
   `tests/router_eval_test.rs` runs in CI.
+
+## Answers
+
+A message with no @mention goes back to the bot waiting for an answer (basis `asked`;
+`src/router/sticky.rs`): the one with the newest open question card since the person's last
+message, else the one whose last line asked something. A card always keeps its answer. A plain
+question gives way to a clear match for another bot.
+
+A routine's text is saved as a "user" message, but the person didn't write it, so a routine that ran
+in between doesn't end the wait. When a bot other than the asker has posted after that routine, the
+person may be talking about that: the message is routed as usual and the card stays open.
 
 ## covers / avoids
 
