@@ -44,6 +44,10 @@ pub const STOPPED: &str = "stopped";
 /// The `kind` of a closed plain ask that a different question replaced after its reminder.
 const REPLACED: &str = "replaced";
 
+/// How a plain item from a reply's `Blocked: …` line starts (33f). Needs you lists such an item
+/// as a stopped row (`away::stopped_items`), as other plain items (prose questions) are not.
+pub const BLOCKED_PREFIX: &str = "Blocked: ";
+
 /// How far back a chat's replaced questions are read, newest first.
 const REPLACED_LOOKBACK: i64 = 100;
 
@@ -123,8 +127,10 @@ impl Database {
 
     /// Records what a bot waits for. `None` when there is nothing new: the card is already
     /// recorded, or for a plain ask, an earlier one of this bot in this chat still waits and
-    /// - its reminder is still to come (it keeps its text and its time), or
-    /// - the person was already reminded of this same question since they last ended the wait.
+    /// - its reminder is still to come (it keeps its text and its time),
+    /// - the person was already reminded of this same question since they last ended the wait, or
+    /// - it is a `Blocked: …` line and this one isn't: its row stays in Needs you, which wouldn't
+    ///   list the question in its place.
     ///
     /// A plain ask that differs from the one reminded of closes it. Returns the new item and the
     /// ones it replaced.
@@ -149,7 +155,9 @@ impl Database {
                     Some((live, before)) if live.status != "closed" => {
                         // What was replaced since the person last ended the wait was reminded of too
                         let mut reminded = std::iter::once(live).chain(before.iter().take_while(|a| a.kind.as_deref() == Some(REPLACED)));
-                        let known = live.status == "open" || reminded.any(|a| same_question(&a.question, &w.question));
+                        let known = live.status == "open"
+                            || (live.question.starts_with(BLOCKED_PREFIX) && !w.question.starts_with(BLOCKED_PREFIX))
+                            || reminded.any(|a| same_question(&a.question, &w.question));
                         if !known {
                             replaced = sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed', kind = ? WHERE id = ? RETURNING *")
                                 .bind(REPLACED)
@@ -563,6 +571,25 @@ mod tests {
             assert!(db.add_ask(&ask(q)).await.unwrap().is_some(), "{q}");
             assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
         }
+    }
+
+    /// a-new-question-replaces-the-reminded-one: only another `Blocked: …` line takes the place of
+    /// one, and it takes the place of a question too.
+    #[tokio::test]
+    async fn only_another_blocked_line_replaces_a_blocked_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ask = |q: &str| NewWaitingItem { question: q.into(), ..item("k", None, Some("k"), None, None) };
+        let mut live = db.add_ask(&ask("Which font?")).await.unwrap().unwrap().0;
+        for blocked in ["Blocked: no password. Send it.", "Blocked: the drive isn't mounted. Plug it in."] {
+            assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+            let (new, replaced) = db.add_ask(&ask(blocked)).await.unwrap().unwrap();
+            assert_eq!(replaced.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [live.id.as_str()], "{blocked}");
+            live = new;
+        }
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        assert!(db.add_ask(&ask("Which color?")).await.unwrap().is_none());
+        assert_eq!(db.list_waiting(None).await.unwrap().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [live.id.as_str()]);
     }
 
     #[tokio::test]

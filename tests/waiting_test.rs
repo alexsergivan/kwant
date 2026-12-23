@@ -694,3 +694,30 @@ async fn a_new_question_leaves_other_bots_chats_and_threads_alone() {
     }
     assert!(reasons_for(&mut events, &mate).is_empty());
 }
+
+/// a-new-question-replaces-the-reminded-one: the person was reminded of a `Blocked: …` line, which
+/// Needs you lists. What its bot asks next is not listed there, so it doesn't take the row away;
+/// a new `Blocked: …` line takes its place.
+#[tokio::test]
+async fn a_blocked_line_stays_in_needs_you_when_its_bot_asks_something_else() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Daily22").await;
+    let password = "Blocked: I need the shop's password. Send it and I'll go on.";
+    let blocked = waits(&env, &bot, (None, Some(&bot)), password, false, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+
+    let mut events = env.state.event_sender.subscribe();
+    routine_asks(&env, (&bot, "Daily22"), None, "Which week should I chart?").await;
+    let rows = away_rows(&env, &bot).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0]["id"].as_str(), rows[0]["title"].as_str()), (Some(blocked.as_str()), Some(password)));
+    assert_eq!(waiting_list(&env).await.len(), 1);
+    assert!(reasons_for(&mut events, &blocked).is_empty());
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 0, "no second reminder");
+
+    let drive = "Blocked: the backup drive isn't mounted. Plug it in and tell me to try again.";
+    routine_asks(&env, (&bot, "Daily22"), None, drive).await;
+    let rows = away_rows(&env, &bot).await;
+    assert_eq!(rows.iter().map(|r| r["title"].as_str()).collect::<Vec<_>>(), [Some(drive)], "{rows:?}");
+    assert_eq!(reasons_for(&mut events, &blocked), [json!(waiting::REASON_REPLACED)]);
+}
