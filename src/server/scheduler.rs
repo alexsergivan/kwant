@@ -1112,6 +1112,9 @@ fn labelled_block(label: &str, text: &str) -> String {
     format!("\n\n{label}\n<data>\n{body}\n</data>")
 }
 
+pub(super) use crate::drivers::from_routine;
+use crate::drivers::ROUTINE_SENDER;
+
 /// Posts the routine's instructions as a message from "Routine: <name>" and runs the kwant's turn.
 /// `event` is the outside event's fenced block, already built ([`event_block`], [`mail_block`]).
 async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Option<&str>) -> Result<Ran, String> {
@@ -1162,7 +1165,7 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
             None
         },
         sender_role: "user".into(),
-        sender_id: format!("Routine: {}", routine.name),
+        sender_id: format!("{ROUTINE_SENDER}{}", routine.name),
         text: routine.instructions.clone(),
         reasoning_content: None,
         tool_calls: None,

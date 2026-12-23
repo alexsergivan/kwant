@@ -48,6 +48,10 @@ pub struct Question {
     /// Where it was answered: "telegram", or `None` (kwant).
     #[sqlx(default)]
     pub answered_via: Option<String>,
+    /// Why kwant closed it when the person didn't: "channel_archived", or `None` (answered,
+    /// skipped, its turn stopped, or closed before this was kept).
+    #[sqlx(default)]
+    pub closed_reason: Option<String>,
 }
 
 fn as_json<S: serde::Serializer>(raw: &str, s: S) -> Result<S::Ok, S::Error> {
@@ -162,7 +166,7 @@ impl Database {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
         // Added later; fails harmlessly once the columns exist
-        for col in ["why_you", "checked"] {
+        for col in ["why_you", "checked", "closed_reason"] {
             let _ = sqlx::query(&format!("ALTER TABLE questions ADD COLUMN {col} TEXT")).execute(&self.pool).await;
         }
         // routine-answered-later: the routine run a question was left open on (see
@@ -295,12 +299,18 @@ impl Database {
 
     /// Closes an open question; `false` when it wasn't open any more (someone else closed it).
     pub async fn close_question(&self, id: &str, status: &str, answer: Option<&str>) -> Result<bool, DbError> {
+        self.close_question_because(id, status, answer, None).await
+    }
+
+    /// [`Self::close_question`], saving why kwant closed it (`closed_reason`) in the same write.
+    pub async fn close_question_because(&self, id: &str, status: &str, answer: Option<&str>, reason: Option<&str>) -> Result<bool, DbError> {
         let done = sqlx::query(
-            "UPDATE questions SET status = ?, answer = ?, answered_at = ? WHERE id = ? AND status = 'open'",
+            "UPDATE questions SET status = ?, answer = ?, answered_at = ?, closed_reason = ? WHERE id = ? AND status = 'open'",
         )
         .bind(status)
         .bind(answer)
         .bind(Utc::now())
+        .bind(reason)
         .bind(id)
         .execute(&self.pool)
         .await?;

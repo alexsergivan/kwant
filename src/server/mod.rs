@@ -19,6 +19,7 @@ pub mod hosted;
 pub mod hosted_ai;
 pub mod auth;
 pub mod signin;
+pub mod cloud_signin;
 pub mod continuity;
 pub mod search_extra;
 pub mod mention_push;
@@ -29,6 +30,7 @@ pub mod routine_draft;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
+mod ollama_window;
 pub mod budget;
 pub mod spend_stop;
 pub mod bot_budget;
@@ -37,6 +39,8 @@ pub mod scheduler;
 pub mod scheduler_heartbeat;
 /// kwant Cloud O2: `GET /api/ready`
 pub mod ready;
+/// cut-off-turn-stops-its-program: ends a turn a time limit dropped
+mod cut_short;
 pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
@@ -337,6 +341,7 @@ impl AppState {
 }
 
 pub fn create_router(state: AppState) -> Router {
+    cloud_signin::warn_if_unusable(&state);
     Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/ready", get(ready::ready))
@@ -361,6 +366,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/move/status", get(space_move_relay::status))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
+        .route("/api/auth/cloud", get(cloud_signin::open))
         .route("/api/auth/device", post(auth::device_start))
         .route("/api/auth/device/poll", post(auth::device_poll))
         .route("/api/signin/requests", get(auth::device_requests))

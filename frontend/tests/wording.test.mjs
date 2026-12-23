@@ -6,10 +6,17 @@ import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import * as ts from 'typescript/ast';
+import { API } from 'typescript/sync';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const src = join(root, 'src');
+
+// TypeScript 7 parses in its own process, one for this whole file; api.close() at the end stops it.
+const api = new API({ cwd: root });
+test.after(() => api.close());
+/** The syntax tree of one file. */
+const parse = (file) => api.createSourceFile(file, readFileSync(file, 'utf8')).sourceFile;
 
 const files = (dir) =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -107,8 +114,7 @@ const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
-    const text = readFileSync(file, 'utf8');
-    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const sf = parse(file);
     const visit = (node) => {
       let s = null;
       if (ts.isJsxText(node)) s = node.text;
@@ -125,7 +131,7 @@ export function findBareWording() {
           hits.push(`${relative(root, file)}:${line + 1}: ${s.trim().replace(/\s+/g, ' ').slice(0, 120)}`);
         }
       }
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
     visit(sf);
   }
@@ -154,8 +160,7 @@ test('the page title and Home Screen name say "kwant" (plain words, row 45)', ()
 // Plain words (0.9.52 36h-b-2): Mira's plain-words/word-list.md row "engine" says "AI" outside Dev mode and Details.
 // The New bot form's More options line and account fold, and the steps list's info button, were the last ones.
 const enginesIn = (rel) => {
-  const file = join(src, rel);
-  const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sf = parse(join(src, rel));
   const out = [];
   const visit = (node) => {
     let s = null;
@@ -163,7 +168,7 @@ const enginesIn = (rel) => {
     else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
     const at = s !== null && ts.isTemplateLiteralToken(node) ? node.parent.parent ?? node : node;
     if (s !== null && /\bengines?\b/i.test(s) && looksVisible(s, at)) out.push(s.trim());
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sf);
   return out;

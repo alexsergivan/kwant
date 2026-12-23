@@ -53,6 +53,8 @@ pub enum Via {
     Link,
     /// Approved from a signed-in device.
     Device,
+    /// "Open my kwant" on the person's kwant.si account.
+    Account,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

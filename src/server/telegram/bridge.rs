@@ -287,12 +287,12 @@ async fn person_message(state: &AppState, runner: &Runner, link: &TelegramLink, 
 
 /// `text` with the `@` taken off every `@Name` that names no bot or team in the space (kwant
 /// refuses those), and the first such name, to tell the person. Same names as kwant's own
-/// routing: a bot's or team's whole name, any case.
+/// routing: a bot's or team's whole name, in any case and with any accents.
 async fn unknown_mentions(state: &AppState, space: &str, text: &str) -> (String, Option<String>) {
     let sid = SpaceId::new(space);
     let kwants = state.db.list_kwants(&sid).await.unwrap_or_default();
     let teams = state.db.list_teams(&sid).await.unwrap_or_default();
-    let known = |n: &str| kwants.iter().any(|k| crate::router::tags::answers_to(&k.name, n)) || teams.iter().any(|t| t.name.eq_ignore_ascii_case(n));
+    let known = |n: &str| crate::router::tags::bot_called(&kwants, n).is_some() || crate::router::tags::team_called(&teams, n).is_some();
     let unknown: Vec<String> = crate::router::tags::parse_mentions(text)
         .into_iter()
         .filter(|m| m.is_kwant() && !known(m.name()))
@@ -307,7 +307,7 @@ fn drop_at(text: &str, names: &[String]) -> String {
     if names.is_empty() {
         return text.to_string();
     }
-    let token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let token = crate::router::tags::is_name_char;
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -1176,6 +1176,14 @@ mod tests {
         assert_eq!(drop_at("hi @nobodyhere, @Drafter too", &n), "hi nobodyhere, @Drafter too");
         assert_eq!(drop_at("@Nobodyhere2 and me@Nobodyhere", &n), "@Nobodyhere2 and me@Nobodyhere");
         assert_eq!(drop_at("@Drafter", &[]), "@Drafter");
+    }
+
+    /// accented-name-reaches-its-bot: the names come from the mention parser, which reads accents.
+    #[test]
+    fn an_unknown_name_with_accents_loses_its_at_sign() {
+        let n = vec!["Renée".to_string()];
+        assert_eq!(drop_at("@Renée are you there", &n), "Renée are you there");
+        assert_eq!(drop_at("@Renéeé and é@Renée", &n), "@Renéeé and é@Renée");
     }
 
     #[test]

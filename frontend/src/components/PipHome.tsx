@@ -10,6 +10,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import type { ChatMessage } from './ChatView';
 import { useEscapeLayer } from '../escape';
 import { useShellBand } from '../shellBand';
+import { useHosted } from '../hosted';
 import { Message } from './Message';
 import { notSentTo, type PlainError } from '../plainWords';
 import {
@@ -507,7 +508,8 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   };
   const recent = (msgs ?? []).filter((m) => m.sender_role !== 'system' && m.text?.trim()).slice(-12);
   const thinking = mood === 'thinking' || mood === 'working';
-  const chips = questionsFor(screen);
+  const { hosted } = useHosted();
+  const chips = questionsFor(screen, hosted);
   const fieldRef = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -584,7 +586,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
             <ArrowUp size={16} aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual on this computer.</p>
+        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual{hosted ? '' : ' on this computer'}.</p>
       </form>
     </>
   );

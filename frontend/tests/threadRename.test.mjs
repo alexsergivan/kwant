@@ -26,6 +26,14 @@ const m = await loadBundled(`
 `);
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+/** Waits until `ok()` is true, 5 s at most; out of time, the failure says what was missing. */
+const waitFor = async (what, ok) => {
+  const end = performance.now() + 5000;
+  while (!ok()) {
+    if (performance.now() > end) assert.fail(`waited 5 s, still missing: ${what}`);
+    await tick(5);
+  }
+};
 const thread = (extra = {}) => ({ id: 't1', kwant_id: 'k', kind: 'user', title: 'Plan the launch', archived: false, delegation: null, created_at: '2026-12-05T12:00:00Z', updated_at: '2026-12-05T12:00:00Z', ...extra });
 
 function mount({ th = thread(), badge = null, onRename } = {}) {
@@ -222,11 +230,15 @@ test('after Enter or Escape focus goes back to the Rename button, not <body>', a
   h.open();
   h.type('Kept place');
   h.key('Enter');
-  await tick();
+  const focused = () => h.renameBtn() && document.activeElement === h.renameBtn();
+  await waitFor('focus on Rename after Enter', focused);
   assert.ok(document.activeElement === h.renameBtn(), `Enter returns focus to Rename (got ${document.activeElement?.tagName}:${document.activeElement?.getAttribute('aria-label')})`);
+  // Rename does nothing until the save has ended, and a busy machine can take longer than one tick over that.
+  await waitFor('a Rename button that is done saving', () => h.renameBtn() && h.renameBtn().getAttribute('aria-disabled') !== 'true');
   h.open();
+  await waitFor('the name field after Rename', () => h.input());
   h.key('Escape');
-  await tick();
+  await waitFor('focus on Rename after Escape', focused);
   assert.ok(document.activeElement === h.renameBtn(), `Escape returns focus to Rename (got ${document.activeElement?.tagName}:${document.activeElement?.getAttribute('aria-label')})`);
   h.done();
 });

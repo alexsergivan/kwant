@@ -24,6 +24,7 @@ import {
   shortDate,
   spacesLine,
 } from '../agentConnections';
+import { copyText } from '../copyText';
 
 export interface ScopeSpace {
   id: string;
@@ -38,26 +39,23 @@ const btn =
 const quiet = `${btn} text-zinc-300 border border-zinc-800 hover:bg-zinc-800 hover:text-zinc-100`;
 const primary = `${btn} text-white bg-sky-600 hover:bg-sky-700`;
 
-/** A Copy button that says Copied for two seconds. Copies only on click; nothing is kept. */
+/** A Copy button that says Copied (or Couldn’t copy) for two seconds. Copies only on click; nothing is kept. */
 export const CopyButton: React.FC<{ text: string; label: string }> = ({ text, label }) => {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
+    const t = setTimeout(() => setCopied(null), 2000);
     return () => clearTimeout(t);
   }, [copied]);
   return (
     <button
       type="button"
-      aria-label={copied ? `${label} copied` : `Copy ${label}`}
-      onClick={() => {
-        navigator.clipboard?.writeText(text).catch(() => undefined);
-        setCopied(true);
-      }}
+      aria-label={copied === 'ok' ? `${label} copied` : copied === 'failed' ? `Couldn’t copy ${label}` : `Copy ${label}`}
+      onClick={async () => setCopied((await copyText(text)) ? 'ok' : 'failed')}
       className={`${quiet} shrink-0`}
     >
-      {copied ? <Check size={13} className="text-ok" aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-      {copied ? 'Copied' : 'Copy'}
+      {copied === 'ok' ? <Check size={13} className="text-ok" aria-hidden="true" /> : <Copy size={13} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />}
+      {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy'}
     </button>
   );
 };
@@ -133,22 +131,27 @@ export const TokenReveal: React.FC<{ name: string; token: string; origin: string
 /** Name, spaces, and all of their bots or some. */
 export const NewConnectionForm: React.FC<{
   spaces: ScopeSpace[];
+  /** Where the list of spaces is: still loading, failed to load, or here (and maybe empty). */
+  spacesState?: Scope['kind'];
+  onRetrySpaces?: () => void;
   busy: boolean;
   error: string | null;
   onCreate: (body: NewConnection) => void;
   onCancel: () => void;
   initialSpace?: string | null;
-}> = ({ spaces, busy, error, onCreate, onCancel, initialSpace }) => {
+}> = ({ spaces, spacesState = 'ready', onRetrySpaces, busy, error, onCreate, onCancel, initialSpace }) => {
   const uid = useId();
   const [name, setName] = useState('');
   const [touched, setTouched] = useState(false);
-  const [spaceIds, setSpaceIds] = useState<string[]>(() => {
-    const first = spaces.find((s) => s.id === initialSpace) ?? spaces[0];
-    return first ? [first.id] : [];
-  });
+  // null until the person ticks or unticks a space: till then the form uses the current space, or the first one,
+  // from the list as it is now, so it can open before the spaces have loaded. [] means they unticked them all.
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const first = spaces.find((s) => s.id === initialSpace) ?? spaces[0];
+  const spaceIds = chosen ?? (first ? [first.id] : []);
   const [allBots, setAllBots] = useState(true);
   const [botIds, setBotIds] = useState<string[]>([]);
   const nameRef = useRef<HTMLInputElement>(null);
+  const spacesRef = useRef<HTMLFieldSetElement>(null);
   useEffect(() => nameRef.current?.focus(), []);
   const inScope = spaces.filter((s) => spaceIds.includes(s.id));
   const pickedBots = botIds.filter((id) => inScope.some((s) => s.bots.some((b) => b.id === id)));
@@ -190,13 +193,32 @@ export const NewConnectionForm: React.FC<{
           {nErr ?? 'One per tool, so you can revoke each on its own.'}
         </p>
       </div>
-      <fieldset className="min-w-0 space-y-1">
+      <fieldset ref={spacesRef} tabIndex={-1} className="min-w-0 space-y-1 focus:outline-none" data-agent-spaces={spacesState}>
         <legend className="text-meta font-medium text-zinc-300">Spaces it can reach</legend>
-        {spaces.length ? (
+        {spacesState === 'loading' ? (
+          <p role="status" className="flex items-center gap-2 text-meta text-zinc-500">
+            <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading your spaces…
+          </p>
+        ) : spacesState === 'failed' ? (
+          <p role="alert" className="flex items-center gap-2 text-meta text-bad">
+            <span className="flex-1">{SPACES_FAILED}</span>
+            <button
+              type="button"
+              onClick={() => {
+                // Retry leaves with this line; the group stays, so focus keeps its place.
+                spacesRef.current?.focus();
+                onRetrySpaces?.();
+              }}
+              className="inline-flex items-center gap-1 text-zinc-300 underline underline-offset-2"
+            >
+              <RotateCcw size={11} aria-hidden="true" /> Retry
+            </button>
+          </p>
+        ) : spaces.length ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {spaces.map((s) => (
               <label key={s.id} className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
-                <input type="checkbox" className="accent-sky-500" checked={spaceIds.includes(s.id)} onChange={() => setSpaceIds((l) => toggle(l, s.id))} />
+                <input type="checkbox" className="accent-sky-500" checked={spaceIds.includes(s.id)} onChange={() => setChosen(toggle(spaceIds, s.id))} />
                 {s.name}
               </label>
             ))}
@@ -234,7 +256,7 @@ export const NewConnectionForm: React.FC<{
                 )}
               </div>
             ))}
-            {!inScope.length && <p className="text-meta text-zinc-500">Pick a space first.</p>}
+            {spacesState === 'ready' && !inScope.length && <p className="text-meta text-zinc-500">Pick a space first.</p>}
           </div>
         )}
       </fieldset>
@@ -355,9 +377,14 @@ export const ConnectionRow: React.FC<{
 
 type ListState = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; connections: AgentConnection[]; max: number };
 
+/** The spaces a connection can reach, for the form and the rows' names. */
+type Scope = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ready'; spaces: ScopeSpace[] };
+
+const SPACES_FAILED = 'Couldn’t load your spaces.';
+
 async function loadScope(send: typeof fetch): Promise<ScopeSpace[]> {
   const r = await send('/api/spaces', { cache: 'no-store' });
-  if (!r.ok) throw new Error('Couldn’t load your spaces.');
+  if (!r.ok) throw new Error(SPACES_FAILED);
   const spaces = ((await r.json()) as Array<{ id: string; name: string; archived_at?: string | null }>).filter((s) => !s.archived_at);
   return Promise.all(
     spaces.map(async (s) => {
@@ -376,7 +403,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
 }) => {
   const api = useRef(agentConnectionsApi(send)).current;
   const [list, setList] = useState<ListState>({ kind: 'loading' });
-  const [scope, setScope] = useState<ScopeSpace[]>([]);
+  const [scope, setScope] = useState<Scope>({ kind: 'loading' });
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -397,19 +424,26 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
       setList({ kind: 'error', message: errText(e, 'Couldn’t load coding agents.') });
     }
   }, [api]);
-  useEffect(() => {
-    load();
-    loadScope(send)
-      .then(setScope)
-      .catch(() => setScope([]));
+  const loadSpaces = useCallback(async () => {
+    setScope({ kind: 'loading' });
+    try {
+      setScope({ kind: 'ready', spaces: await loadScope(send) });
+    } catch {
+      setScope({ kind: 'failed' });
+    }
     // `send` is stable for the card's life.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load]);
+  }, []);
+  useEffect(() => {
+    load();
+    loadSpaces();
+  }, [load, loadSpaces]);
   // Leaving the card (closing Settings) drops the token with the component's state.
   useEffect(() => () => setCreated(null), []);
 
-  const spaceName = (id: string) => scope.find((s) => s.id === id)?.name;
-  const botName = (id: string) => scope.flatMap((s) => s.bots).find((b) => b.id === id)?.name;
+  const spaces = scope.kind === 'ready' ? scope.spaces : [];
+  const spaceName = (id: string) => spaces.find((s) => s.id === id)?.name;
+  const botName = (id: string) => spaces.flatMap((s) => s.bots).find((b) => b.id === id)?.name;
 
   const fetchActivity = async (id: string) => {
     setActivity((a) => ({ ...a, [id]: { kind: 'loading' } }));
@@ -443,7 +477,9 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
         <TokenReveal name={created.connection.name} token={created.token} origin={origin} onDone={done} />
       ) : adding ? (
         <NewConnectionForm
-          spaces={scope}
+          spaces={spaces}
+          spacesState={scope.kind}
+          onRetrySpaces={loadSpaces}
           busy={busy}
           error={formError}
           initialSpace={currentSpace}

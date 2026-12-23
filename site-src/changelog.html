@@ -27,6 +27,65 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01237" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.37</p>
+      <h2>Honest status while a bot waits</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="sidebar-parked-bot-standing-by">Honest status while a bot waits</h3>
+        <p>A bot paused for its usage limit, with nothing for you to see, now shows Standing by in the sidebar, with the time it's back.</p>
+      </div>
+      <div class="frame">{{shot:v01237-standing-by|The Mission board with the sidebar open: Ann is Working, and Ben is Standing by, back at 6:45 PM after a usage limit.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01237">
+      <h3>Also improved</h3>
+      <ul>
+        <li>When a bot replies to a message, the bot that answers is now told which bot replied, not that you did.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="new-01236" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.36</p>
+      <h2>Search that takes you to the answer, and names with accents that find their bot</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="search-lands-on-the-answer-card">Search takes you to the answer</h3>
+        <p>Pick an answer in search, and the chat opens at the question card it was given on, lit up. Jumps to messages far up a chat no longer stop short.</p>
+      </div>
+      <div class="frame">{{shot:v01236-search-answer|A chat with Ben opened at the question card an answer was given on. The card is lit up with a gold outline and shows the answer: Friday, April 9, right after the newsletter.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="whats-new-polish">What's new is easier to scan</h3>
+        <p>Each highlight has its own icon, and the smaller changes are grouped by area, so you quickly find what matters to you.</p>
+      </div>
+      <div class="frame">{{shot:v01236-whats-new-sheet|The What's new in kwant 0.12.36 sheet: four highlights, each with its own pixel icon, and below them Also improved, where smaller changes are grouped by area, starting with Results.}}</div>
+    </div>
+    <ul class="rel-hi">
+      <li id="accented-name-reaches-its-bot">{{icon:wn-bot}}<h3>Names with accents find their bot</h3><p>Type @José or @Zoë just as the name is written, accent and all, and your message goes to that bot.</p></li>
+      <li id="ollama-window-too-small">{{icon:wn-model}}<h3>Clearer help for Ollama models</h3><p>If your Ollama model reads less of the chat than your bot sends, kwant says so in the chat and names the setting to raise.</p></li>
+    </ul>
+    <div class="rel-also" id="fixes-01236">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Results</h4><ul><li>Copying a result as Markdown or CSV keeps file names, paths and links exactly as shown.</li><li>Key-number tiles in replies show long labels in full, also on a phone.</li><li>Diagrams in replies look a little different: straighter arrows, two-sided mind maps and dated Gantt charts.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Every Copy button now works when you open kwant at a plain http address on your home network.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>Inbox: once Approve all finishes, its card leaves the list, so the same approvals can't be sent twice.</li><li>Bots can mention packages like @types/node without a "not sent to" line under the reply.</li><li>Japanese, Chinese and Korean input: confirming a word on a page you share no longer sends a guest's message.</li><li>In a restored channel, questions the archive closed say so, instead of saying you skipped them.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>A bot waiting for its usage limit now shows when it's stuck, has something to review or has finished.</li><li>Bots now work ahead in a quiet chat only after you write there, so a daily routine sets off no extra runs.</li><li>When one bot messages another, summaries and quoted replies now name that bot as the writer, not you.</li><li>When a bot's tools fail to start, the bot reads kwant's note as a notice, not as its own words.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>Bots on a Custom API now record the real token counts your server reports.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01235" class="fgroup">
   <div class="wrap">
     <div class="section-head">
@@ -1921,7 +1980,7 @@ card_art: team
         <h3 id="model-badge">Each bot's AI on its avatar</h3>
         <p>A small mark at the bottom left of a bot's avatar shows the AI it runs on: Anthropic, OpenAI, xAI, Ollama, a chip for a custom engine, or ✦ when Laya picks the model. While a bot works, the mark shows what it runs on right now and changes if the bot moves to another engine. A resting bot that Laya picks for shows its last reply's mark, faded, with a small ✦. A pinned bot whose engine is signed out, off or not set up is greyed, and the tooltip says why: <strong>Runs on Claude · Sonnet · signed out</strong>. Running out of usage doesn't grey it.</p>
       </div>
-      <div class="frame">{{shot:v097-model-badge|The Shop team chat in Trailhead Outfitters. Ann, Ben and Cody each answer with their avatar mark: Anthropic on Ann and Ben, OpenAI on Cody. Ben's reply chip reads "Claude · Sonnet · This machine". In the sidebar, the tooltip "Runs on Claude · Sonnet" is open next to Ben.}}</div>
+      <div class="frame">{{shot:v097-model-badge|The Shop team chat in Trailhead Outfitters. In the sidebar, each bot's avatar has a small AI mark: Anthropic on Ann and Ben, OpenAI on Cody. The tooltip "Runs on Claude · Sonnet" is open next to Ann.}}</div>
     </div>
     <div class="row">
       <div class="row-copy">

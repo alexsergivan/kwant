@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
 import { loadBundled } from './bundle.mjs';
+import { transpile } from './transpile.mjs';
 
 // 0.9.8 browser panel (design browser-panel/design.md D): the panel closes itself only when a bot opened it.
 const load = async (path) => {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+  const outputText = await transpile(source);
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 };
 const { shouldAutoClose, shouldAutoOpen, paneStatus, AUTO_CLOSE_DELAY_MS } = await loadBundled("export * from './src/browserPanel.ts';") // imports clock.ts, so it's bundled;

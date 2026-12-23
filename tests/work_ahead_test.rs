@@ -1,6 +1,6 @@
 //! Work ahead: a quiet chat's lead gets one hidden run and posts one "While you were away"
-//! message; `[NOTHING]` posts nothing; the daily cap, the switch, a chat that isn't quiet yet and
-//! a second run before the person writes again all start nothing. A fake claude CLI answers by
+//! message; `[NOTHING]` posts nothing; the daily cap, the switch, a chat that isn't quiet yet, a
+//! chat only a routine wrote in and a second run before the person writes again all start nothing. A fake claude CLI answers by
 //! keyword. Its own test binary: it changes PATH.
 
 #[path = "common/exe.rs"]
@@ -15,13 +15,13 @@ use chrono::{DateTime, Duration as Hours, Utc};
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{models::{Message, NewMessage}, Database},
+    db::{models::{Message, NewMessage}, spaces::SpaceId, Database},
     router::LayaRouter,
     server::{create_router, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
-use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -113,13 +113,17 @@ async fn setup() -> Env {
     Env { app, state, channel: c["id"].as_str().unwrap().to_string(), ann, bob, _tmp: tmp }
 }
 
-/// Sets a timestamp the way kwnt writes it (sqlx's encoding), so comparisons line up.
-async fn set_time(state: &AppState, id: &str, t: DateTime<Utc>) {
-    let pool = SqlitePoolOptions::new()
+async fn pool(state: &AppState) -> SqlitePool {
+    SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite://{}", state.config.data_dir.join("kwnt.db").display()))
         .await
-        .unwrap();
+        .unwrap()
+}
+
+/// Sets a timestamp the way kwnt writes it (sqlx's encoding), so comparisons line up.
+async fn set_time(state: &AppState, id: &str, t: DateTime<Utc>) {
+    let pool = pool(state).await;
     sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?").bind(t).bind(id).execute(&pool).await.unwrap();
     pool.close().await;
 }
@@ -149,6 +153,28 @@ impl Env {
 
     async fn quiet_channel(&self, text: &str) {
         self.seed(&self.channel, false, &[("user", "user", text, 7), ("kwant", "Ann", "Plan is in place. Open items: link check not run.", 6)]).await;
+    }
+
+    /// A daily routine's text and its bot's answer, 7 and 6 h ago.
+    async fn routine_ran(&self, chat: &str, direct: bool) {
+        let rows = [("user", "Routine: Daily overview", "Write today's overview.", 7), ("kwant", "Ann", "Today's overview: nothing new.", 6)];
+        self.seed(chat, direct, &rows).await;
+    }
+
+    /// A work-ahead run in `chat` that ended as `status` `hours` ago, on yesterday's date.
+    async fn past_run(&self, chat: &str, status: &str, hours: i64) {
+        let space = SpaceId::new(self.state.db.get_kwant(&self.ann).await.unwrap().unwrap().space_id);
+        let yesterday = (Utc::now() - Hours::days(1)).format("%Y-%m-%d").to_string();
+        let run = self.state.db.start_work_ahead_run(&space, chat, &self.ann, &yesterday).await.unwrap();
+        self.state.db.finish_work_ahead_run(&run.id, status, None, 100).await.unwrap();
+        let pool = pool(&self.state).await;
+        sqlx::query("UPDATE work_ahead_runs SET started_at = ? WHERE id = ?")
+            .bind(Utc::now() - Hours::hours(hours))
+            .bind(&run.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
     }
 
     async fn run_now(&self) -> Vec<Value> {
@@ -267,4 +293,50 @@ async fn the_daily_cap_the_switch_and_a_chat_that_isnt_quiet_start_nothing() {
     assert!(s.is_success(), "{v}");
     let v = ok(&env.app, "POST", "/api/work-ahead/run", None).await;
     assert_eq!(v, json!({"enabled": false, "started": []}));
+}
+
+/// one-nudge-per-message: a daily routine keeps a chat fresh without the person ever writing there.
+#[tokio::test]
+async fn a_chat_only_a_routine_wrote_in_gets_no_run() {
+    let env = setup().await;
+    env.routine_ran(&env.channel, false).await;
+    env.routine_ran(&env.ann, true).await;
+    let started = env.run_now().await;
+    assert!(started.is_empty(), "{started:?}");
+    for chat in [&env.channel, &env.ann] {
+        assert!(env.state.db.last_work_ahead_run(chat).await.unwrap().is_none());
+    }
+}
+
+/// one-nudge-per-message: a run that found nothing leaves no message, so the next night's scan
+/// started another one after each routine run. One run answers one message of the person.
+#[tokio::test]
+async fn a_run_isnt_repeated_after_a_routine_until_the_person_writes_again() {
+    let env = setup().await;
+    for (chat, direct, status) in [(&env.channel, false, "nothing"), (&env.ann, true, "posted")] {
+        env.seed(chat, direct, &[("user", "user", "Plan the launch week.", 30), ("kwant", "Ann", "Plan is in place.", 29)]).await;
+        env.past_run(chat, status, 20).await;
+        env.routine_ran(chat, direct).await;
+    }
+    let started = env.run_now().await;
+    assert!(started.is_empty(), "{started:?}");
+
+    // The person writes again in the channel: one run there, none in the other chat
+    env.seed(&env.channel, false, &[("user", "user", "Add a press note.", 4), ("kwant", "Ann", "Noted, draft to follow.", 3)]).await;
+    let started = env.run_now().await;
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["context_id"], env.channel.as_str());
+    assert_eq!(env.settle_run(&env.channel).await, "posted");
+    assert!(env.run_now().await.is_empty());
+}
+
+/// A failed run did no work: the chat gets another try the next day, also after a routine ran.
+#[tokio::test]
+async fn a_failed_run_is_tried_again_the_next_day() {
+    let env = setup().await;
+    env.seed(&env.channel, false, &[("user", "user", "Plan the launch week.", 30), ("kwant", "Ann", "Plan is in place.", 29)]).await;
+    env.past_run(&env.channel, "failed", 20).await;
+    env.routine_ran(&env.channel, false).await;
+    assert_eq!(env.run_now().await.len(), 1);
+    assert_eq!(env.settle_run(&env.channel).await, "posted");
 }

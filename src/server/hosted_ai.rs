@@ -2,16 +2,19 @@
 //! "kwant AI", per space: the kwant AI gateway (`KWNT_AI_URL`) on the Anthropic Messages protocol,
 //! with the key the host wrote (`KWNT_AI_KEY`) kept in the vault. It is seeded, never set up: at
 //! start for every space, and again before a turn in a space that doesn't have it yet (a space
-//! made, restored or moved in later). Seeding is idempotent: one account per space, its server
-//! and key brought back to what they should be. Every bot's turns run on it ([`turn_pin`],
-//! [`keep_hosted`]); the API driver asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own
-//! sentences (`drivers::api`). A kwant run by its owner never gets any of this.
+//! made, restored or moved in later). Seeding is idempotent: one account per space, its server,
+//! key and switches (its own and the Custom API engine's) brought back to what they should be.
+//! Every bot's turns run on it ([`turn_pin`], [`only_hosted`], [`keep_hosted`]); the API driver
+//! asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own sentences, or one plain line when
+//! it doesn't answer, never its address (`drivers::api`). A kwant run by its owner never gets any of this.
 
 use super::AppState;
 use crate::db::custom_api::ProfileEndpoint;
-use crate::db::models::{LlmProfile, NewLlmProfile, ProfileKey};
+use crate::db::models::{LlmProfile, LlmProfilePatch, NewLlmProfile, ProfileKey};
+use crate::db::space_move::{SealedKeys, ACCOUNT_KEY};
 use crate::db::spaces::SpaceId;
 use crate::drivers::custom::{normalize_base, Protocol};
+use crate::drivers::engines::EngineId;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The seeded account's name.
@@ -26,7 +29,12 @@ pub const DEFAULT_AI_URL: &str = "https://ai.kwant.si/v1";
 /// Whether `p` is the seeded "kwant AI" account of a hosted kwant. Hosted mode refuses making or
 /// renaming accounts (H1), and seeding points any account of that name at the gateway.
 pub fn is_hosted_account(state: &AppState, p: &LlmProfile) -> bool {
-    state.config.hosted && p.kind == "custom_api" && p.name.eq_ignore_ascii_case(ACCOUNT)
+    state.config.hosted && named_as_seeded(&p.kind, &p.name)
+}
+
+/// The kind and name seeding gives the account (names are unique per space whatever their case).
+fn named_as_seeded(kind: &str, name: &str) -> bool {
+    kind == "custom_api" && name.eq_ignore_ascii_case(ACCOUNT)
 }
 
 /// The pin a turn runs with: on a hosted kwant every bot runs on Custom API, whose account there
@@ -36,6 +44,14 @@ pub fn turn_pin<'a>(state: &AppState, pin: &'a str) -> &'a str {
         crate::profiles::Engine::Custom.as_str()
     } else {
         pin
+    }
+}
+
+/// On a hosted kwant, the only account a plan is made from is "kwant AI": taken before the bot's own
+/// binding and the limit on attempts, so neither can leave it out. Elsewhere all of them.
+pub fn only_hosted(state: &AppState, profiles: &mut Vec<LlmProfile>) {
+    if state.config.hosted {
+        profiles.retain(|p| is_hosted_account(state, p));
     }
 }
 
@@ -64,8 +80,75 @@ pub async fn seed(state: &AppState) {
     }
 }
 
-/// Makes sure `space` has exactly one "kwant AI" account on the gateway, with the key. Returns
-/// it, or `None` on a kwant run by its owner or when it can't be made.
+/// Deletes the "kwant AI" accounts, with their keys and addresses, that a kwant brought back from
+/// Cloud in its data: the key stopped working when the person left. Called once at start, on a
+/// kwant run by its owner only. An account goes only when its kind, its name and its server are all
+/// the seeded one's, as a person may call an account of their own "kwant AI". Bots kept on it go
+/// back to their engine's accounts.
+pub async fn remove_left_over(state: &AppState) {
+    if state.config.hosted || !state.db.custom_api_ready().await {
+        return;
+    }
+    let gateway = state.config.ai_url.as_deref().unwrap_or(DEFAULT_AI_URL);
+    let spaces = match state.db.list_spaces().await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list the spaces to look for kwant Cloud's kwant AI account in");
+            return;
+        }
+    };
+    for space in spaces {
+        let profiles = match state.db.list_profiles(&SpaceId::new(&space.id)).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(space = %space.id, error = %e, "could not look for kwant Cloud's kwant AI account");
+                continue;
+            }
+        };
+        for p in profiles.iter().filter(|p| named_as_seeded(&p.kind, &p.name)) {
+            let removed = match state.db.get_profile_endpoint(&p.id).await {
+                Ok(Some(e)) if same_server(&e.base_url, gateway) => state.db.delete_profile(&p.id).await,
+                Ok(_) => continue,
+                Err(e) => Err(e),
+            };
+            match removed {
+                Ok(_) => tracing::info!(space = %space.id, "removed the kwant AI account left from kwant Cloud"),
+                Err(e) => tracing::warn!(space = %space.id, error = %e, "could not remove the kwant AI account left from kwant Cloud"),
+            }
+        }
+    }
+}
+
+/// Whether two addresses are on the same server: the same host and port, whatever the path.
+fn same_server(a: &str, b: &str) -> bool {
+    let server = |raw: &str| {
+        let url = url::Url::parse(raw.trim()).ok()?;
+        Some((url.host_str()?.to_string(), url.port_or_known_default()?))
+    };
+    server(a).is_some_and(|a| server(b) == Some(a))
+}
+
+/// Takes "kwant AI" and its key out of what a space moved away from Cloud carries: they are
+/// Cloud's, and work nowhere else. On a kwant run by its owner every account goes along.
+pub fn leave_out_of_move(state: &AppState, keys: &mut SealedKeys) {
+    if !state.config.hosted {
+        return;
+    }
+    let SealedKeys { accounts, covers, .. } = keys;
+    accounts.retain(|a| {
+        let seeded = named_as_seeded(&a.kind, &a.name);
+        if seeded {
+            let label = format!("{} ({})", a.name, a.engine);
+            covers.retain(|c| c.kind != ACCOUNT_KEY || c.name != label);
+        }
+        !seeded
+    });
+}
+
+/// Makes sure `space` has exactly one "kwant AI" account on the gateway, with the key, that a turn
+/// can run on: on, default and first, with the Custom API engine on. The person can't switch either
+/// on there. Runs before turns, so it writes only what differs. Returns the account, or `None` on a
+/// kwant run by its owner or when it can't be made.
 pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile> {
     if !state.config.hosted || !state.db.custom_api_ready().await {
         return None;
@@ -78,8 +161,11 @@ pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile>
             return None;
         }
     };
+    if let Err(e) = super::engine_routes::ensure_enabled(state, EngineId::CustomApi).await {
+        tracing::warn!(error = %e, "hosted: could not switch the Custom API engine on");
+    }
     let profile = match find(state, space).await {
-        Some(p) => p,
+        Some(p) => switched_on(state, p).await,
         None => {
             let new = NewLlmProfile {
                 engine: crate::profiles::Engine::Custom.as_str().into(),
@@ -131,6 +217,25 @@ pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile>
         }
     }
     Some(profile)
+}
+
+/// `profile` on, default and first, as a new "kwant AI" is made: one a kwant brought along may be off.
+async fn switched_on(state: &AppState, profile: LlmProfile) -> LlmProfile {
+    if profile.enabled && profile.is_default && profile.priority == 0 {
+        return profile;
+    }
+    let patch = LlmProfilePatch { name: None, priority: Some(0), enabled: Some(true), is_default: Some(true) };
+    match state.db.update_profile(&profile.id, &patch).await {
+        Ok(Some(p)) => {
+            tracing::info!(space = %p.space_id, "hosted: switched the kwant AI account on");
+            p
+        }
+        Ok(None) => profile,
+        Err(e) => {
+            tracing::warn!(error = %e, "hosted: could not switch the kwant AI account on");
+            profile
+        }
+    }
 }
 
 /// The space's "kwant AI" account, when it has one.
@@ -204,5 +309,25 @@ mod tests {
         headers.remove(FLEET_HEADER);
         note_state(&headers);
         assert!(!light());
+    }
+
+    /// Only the gateway's own host and port count as its server, whatever the path or the case.
+    #[test]
+    fn a_server_is_a_host_and_a_port() {
+        for same in ["https://ai.kwant.si/v1", "https://AI.kwant.si", "https://ai.kwant.si:443/other"] {
+            assert!(same_server(same, DEFAULT_AI_URL), "{same}");
+        }
+        for other in [
+            "https://ai.kwant.si:8443/v1",
+            "https://kwant.si/v1",
+            "https://ai.kwant.si.example.net/v1",
+            "https://example.net/ai.kwant.si/v1",
+            "http://127.0.0.1:4000/v1",
+            "ai.kwant.si",
+            "",
+        ] {
+            assert!(!same_server(other, DEFAULT_AI_URL), "{other}");
+        }
+        assert!(!same_server("", ""), "an address nobody can read is no server");
     }
 }

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { transpile } from './transpile.mjs';
 
 // display-name-spaces: the same vectors as the server's mention_handle (src/router/tags.rs).
 const source = await readFile(new URL('../src/mentionHandle.ts', import.meta.url), 'utf8');
-const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } });
+const outputText = await transpile(source);
 const { mentionHandle, legacyHandle, isMentionable, MAX_HANDLE_CHARS } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
 // names-and-handles (#1806): one table for both copies of the rule (src/router/tags.rs reads it too).

@@ -2,7 +2,8 @@
 //! card, or a reply whose last line asks the person something), one reminder is scheduled
 //! `waiting_follow_up_hours` later (default 24, 0 = none). The person writing in that chat, or the
 //! question closing, cancels it. The scheduler sends it once: a short note in the same chat and a
-//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop.
+//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. A bot that
+//! asked both in a reply and with a card in one chat sends one reminder, the card's.
 //! `GET /api/waiting` (person-only) lists everything waiting on the person.
 
 use super::continuity::{notify, Notification};
@@ -315,6 +316,15 @@ async fn remind(state: &AppState, w: &WaitingItem) -> bool {
             return false;
         }
     }
+    // A question card of its bot waits in this chat too, and its reminder is still to come or went
+    // out after this was asked: the card is the one that is reminded of
+    // (A failed read sends this one: twice is better than never)
+    if card.is_none() && w.kind.is_none() && !is_blocked_reply(w) && state.db.card_waits_beside(w).await.unwrap_or(false) {
+        if let Ok(Some(row)) = state.db.close_waiting_item(&w.id).await {
+            closed(state, std::slice::from_ref(&row), REASON_REPLACED);
+        }
+        return false;
+    }
     let Ok(Some(kwant)) = state.db.get_kwant(&w.kwant_id).await else {
         return false;
     };
@@ -580,6 +590,7 @@ mod tests {
             why_you: None,
             checked: None,
             answered_via: None,
+            closed_reason: None,
         };
         assert_eq!(reminder_push_body(&item("Hotel budget?", None), Some(&card)), "€20 / €30 / No limit · Hotel budget?");
         assert_eq!(reminder_push_body(&item("Which city first?", None), None), "Which city first?");
