@@ -9,3 +9,4 @@ dist/
 apps/mac/dmg/background.tiff
 __pycache__/
 *.pyc
+frontend/e2e/.life-onboarding*/
