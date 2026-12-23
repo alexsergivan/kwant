@@ -13,6 +13,7 @@ import { budgetStore } from '../botBudget';
 import { lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
 import { RunsOn, EngineInfo } from '../engines';
 import { catalogRowsOf, engineRows, modelChipLabel, runModelName, subscribeCatalogRows } from '../modelPick';
+import { KWANT_AI_LABEL, useHosted } from '../hosted';
 import type { Profile } from '../profiles';
 import { ActivityStep } from '../activity';
 import {
@@ -154,6 +155,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, statu
   const [cardAt, setCardAt] = useState<{ right: number; bottom: number } | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   useSyncExternalStore(subscribeUsage, usageVersion, usageVersion);
+  const { hosted } = useHosted();
   const update = useUpdateView();
   const { live, last } = useBotRun(bot?.id);
   const rowsNow = () => catalogRowsOf(spaceId);
@@ -178,7 +180,9 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, statu
   // One name per model (settings-model-name-match): the chip's words for the choice, the run and the drawer.
   const nameOf = (r: RunsOn) => runModelName(r, catalog, fallbackRows);
   const liveLabel = live ? nameOf(live) : null;
-  const chip = modelChipLabel(bot, catalog, fallbackRows);
+  // On kwant Cloud nobody picks a model, so "Auto" is said as the bot's form says it: "kwant AI".
+  const picks = modelChipLabel(bot, catalog, fallbackRows);
+  const chip = hosted && picks === 'Auto' ? KWANT_AI_LABEL : picks;
   const rest = bot && !running ? restingModel({ bot, chip, last: last ?? bot.last_ran_on ?? null, here: chatRunOf(contextId), usage, name: nameOf }) : null;
   const model = rest ? rest.model : (liveLabel ?? usage?.model_name ?? chip);
 
