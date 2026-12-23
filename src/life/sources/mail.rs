@@ -208,7 +208,7 @@ async fn ingest_new(
         let mut ingested = Vec::new();
         for r in &reservations {
             if let Some(signal) = reservation_signal(r, source_id, &source_ref, &label, &tz, observed) {
-                ingested.push(state.db.life_ingest_signal(space, signal).await?);
+                ingested.push(state.db.life_ingest_from_source(space, signal).await?);
             }
         }
         return Ok(MailOutcome { way: Way::JsonLd, ingested, read_error: None });
@@ -253,7 +253,7 @@ async fn ingest_new(
             observed_at: observed,
             moment,
         };
-        ingested.push(state.db.life_ingest_signal(space, signal).await?);
+        ingested.push(state.db.life_ingest_from_source(space, signal).await?);
     }
     Ok(MailOutcome { way: Way::Reader, ingested, read_error: None })
 }

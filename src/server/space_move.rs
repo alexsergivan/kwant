@@ -2,7 +2,7 @@
 //! place: the Mac makes an archive, the server brings it in under fresh ids, and once both sides
 //! count the same, the Mac pauses its copy.
 //!
-//! - `GET /api/spaces/:id/move/archive` (this computer only): the space as a `kwant.move/1` zip,
+//! - `GET /api/spaces/:id/move/archive` (this computer only): the space as a `kwant.move/2` zip,
 //!   streamed. `move.json` comes first: format, kwant version, the source space, `exported_at`,
 //!   `counts` and `left_behind`; then `rows/<table>.jsonl` and `files/…`. Keys never go in.
 //! - `POST /api/spaces/move/import[?name=]` (the signed-in person): the zip as the raw body. One
@@ -22,7 +22,7 @@
 use super::{move_seal, AppState};
 use crate::db::space_move::{
     plan_ids, Counts, FolderLeft, IdPlan, KeyName, LeftBehind, MoveInError, MovedTo, NewMovedSpace, RowMap, SealedKeys, MOVED_TABLES,
-    MOVE_FORMAT, MOVE_FORMAT_PREFIX, MOVE_FORMAT_VERSION,
+    MOVE_FORMAT, MOVE_FORMAT_OLDEST, MOVE_FORMAT_PREFIX, MOVE_FORMAT_VERSION,
 };
 use crate::db::spaces::{space_data_dir, SpaceId};
 use crate::db::DbError;
@@ -424,7 +424,7 @@ pub(super) fn write_archive<W: Write>(
     Ok(z.finish()?.into_inner())
 }
 
-/// `GET /api/spaces/:id/move/archive`: the space as a `kwant.move/1` zip (this computer only).
+/// `GET /api/spaces/:id/move/archive`: the space as a `kwant.move/2` zip (this computer only).
 pub async fn archive(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -637,8 +637,9 @@ fn read_archive(path: &FsPath) -> Result<ReadArchive, ReadError> {
     let from = loose.get("kwant_version").and_then(Value::as_str).unwrap_or_default().to_string();
     match format.strip_prefix(MOVE_FORMAT_PREFIX).and_then(|n| n.parse::<u32>().ok()) {
         Some(n) if n > MOVE_FORMAT_VERSION => return Err(ReadError::TooOld { format, from }),
-        Some(n) if n == MOVE_FORMAT_VERSION => {}
-        _ => return Err(bad("its format isn't kwant.move/1")),
+        // G1c: a v1 archive from an older kwant still comes in (it has no new kind or table)
+        Some(n) if (MOVE_FORMAT_OLDEST..=MOVE_FORMAT_VERSION).contains(&n) => {}
+        _ => return Err(ReadError::Bad(format!("its format isn't kwant.move/{MOVE_FORMAT_OLDEST}–{MOVE_FORMAT_VERSION}"))),
     }
     if let (Some(theirs), Some(ours)) = (version_tuple(&from), version_tuple(env!("CARGO_PKG_VERSION"))) {
         if theirs > ours {

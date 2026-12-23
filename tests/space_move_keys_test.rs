@@ -536,7 +536,7 @@ async fn keys_b_a_sealed_move_lands_the_keys_with_the_same_values_and_none_in_th
     }
     // move.json is the plain move's: scrubbed, and every key still named in left_behind
     let header: Value = serde_json::from_slice(&list[0].1).unwrap();
-    assert_eq!(header["format"], "kwant.move/1");
+    assert_eq!(header["format"], "kwant.move/2");
     assert_eq!(header["left_behind"]["keys"], all_keys(), "{header}");
 
     // The same box with one byte changed: the move lands, the keys don't
