@@ -11,6 +11,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use kwnt::db::life::AcceptOutcome;
+use kwnt::db::life_geo::GeoCacheRow;
 use kwnt::db::life_today::FactPick;
 use kwnt::db::life_switch::LifeSettings;
 use kwnt::db::{spaces::SpaceId, Database};
@@ -856,6 +857,35 @@ async fn with_map_lookups_off_leave_by_isnt_looked_up_again() {
     nudge::tick(&db, &deps, &Phone::default(), at(14, 0)).await.unwrap();
     assert_eq!(map.calls.load(Ordering::SeqCst), 0);
     assert_eq!(leave_at(&db, &id).await, at(14, 55));
+}
+
+// ---------------------------------------------------------------- old map answers
+
+/// Their keys hold addresses, so they go also once Life is off.
+#[tokio::test]
+async fn the_tick_removes_old_map_answers_with_life_on_and_off() {
+    let (db, pool, _tmp) = setup().await;
+    let now = at(14, 0);
+    let (deps, _map) = drive(40);
+    for on in [false, true] {
+        if on {
+            life_on(&db, 3, true).await;
+        }
+        for (key, days) in [("nominatim:old address", 8), ("nominatim:newer address", 6)] {
+            let row = GeoCacheRow {
+                provider: "nominatim".into(),
+                body: "[]".into(),
+                fetched_at: now - Duration::days(38),
+                expires_at: now - Duration::days(days),
+                last_modified: None,
+                etag: None,
+            };
+            db.life_geo_cache_put(key, &row).await.unwrap();
+        }
+        nudge::tick(&db, &deps, &Phone::default(), now).await.unwrap();
+        let left: Vec<String> = sqlx::query_scalar("SELECT key FROM life_geo_cache").fetch_all(&pool).await.unwrap();
+        assert_eq!(left, ["nominatim:newer address"], "Life on: {on}");
+    }
 }
 
 // ---------------------------------------------------------------- Life off

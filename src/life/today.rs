@@ -292,7 +292,7 @@ fn step_look(key: &str) -> (&'static str, &'static str) {
         "flights" => ("Flights", "plane"),
         "hotel" => ("Hotel", "bed"),
         "weather" => ("Weather", "umbrella"),
-        "umbrella" => ("Rain check", "umbrella"),
+        "umbrella" => ("Take an umbrella?", "umbrella"),
         "packing" => ("Packing list", "luggage"),
         "leave" => ("When to leave", "clock"),
         "passport" => ("Passport check", "id-card"),

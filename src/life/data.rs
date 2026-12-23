@@ -1,8 +1,11 @@
 //! kwant Life's map and weather answers for the cards: the real [`LifeData`] over [`geo`](super::geo).
 //!
 //! - **Only a place goes out**, never a title, a name or a note. The trip starts at the city in
-//!   the person's Settings, which leaves this computer at 2 decimals. A place that is a link or an
-//!   email address (an online meeting) isn't looked up at all.
+//!   the person's Settings, which leaves this computer at 2 decimals. An online meeting's link,
+//!   number or password, an email address or "Room 4" isn't looked up at all
+//!   ([`places::may_look_up`]).
+//! - **Only a sure match counts** ([`places::judge`]): no line rather than another place's
+//!   weather. Without a postcode the card names the place it is about.
 //! - **The space's lookups switch** (`life_spaces.geo_on`) is read here before every lookup, so no
 //!   caller can forget it.
 //! - **An error is the end of the card's "I couldn't get …: " line**: a few plain words, never a
@@ -10,7 +13,8 @@
 
 use super::{
     deps::{DataAnswer, DataAsk, LifeData},
-    geo::{credits, DriveAsk, Fetched, Forecast, Gates, Geo, GeoConfig, GeoError, Nearby, Place, Providers, Source, Spot},
+    geo::{credits, haversine_km, DriveAsk, Fetched, Forecast, Gates, Geo, GeoConfig, GeoError, Nearby, Place, Providers, Source, Spot},
+    places::{self, may_look_up, Sure},
     runner::GEO_OFF,
 };
 use crate::{
@@ -29,8 +33,11 @@ use std::sync::{Arc, OnceLock};
 const NO_SETTINGS: &str = "kwant couldn't read your settings";
 const NO_HOME: &str = "add your city in Settings, so kwant knows where you start";
 const HOME_UNKNOWN: &str = "the map doesn't know the city in your Settings";
-const NOT_A_PLACE: &str = "that isn't a place on the map";
+const NOT_A_PLACE: &str = "that isn't a full address";
 const PLACE_UNKNOWN: &str = "the map doesn't know this place";
+const NOT_SURE: &str = "the map has no sure match for this place";
+const WHOLE_TOWN: &str = "that's a whole town, not an address";
+const FAR_AWAY: &str = "the only match is far from your home";
 const MAP_BUSY: &str = "the map service is busy right now";
 const MAP_SILENT: &str = "the map service didn't answer";
 const WEATHER_BUSY: &str = "the weather service is busy right now";
@@ -41,6 +48,10 @@ const ONLY_DRIVES: &str = "kwant only works out drives for now";
 const TOO_FAR: &str = "it's too far to drive";
 /// In the credit of a drive time that isn't a route (spec §13.5b rule 2).
 const ESTIMATE: &str = "Estimate, not a route";
+/// The same, when Settings has only a city.
+const FROM_CITY: &str = "From your city center";
+/// A place without a matching postcode this far from home is more likely another one of that name.
+const FAR_KM: f64 = 300.0;
 
 /// MET Norway looks about 9 days ahead; a later time isn't asked about.
 const FORECAST_DAYS: i64 = 10;
@@ -107,15 +118,40 @@ impl ServerLifeData {
         Ok(if tz.is_empty() { "UTC".into() } else { tz })
     }
 
-    /// A card's place on the map. The person's own city typed there is still home (coarse).
-    async fn find(&self, text: &str) -> Result<(Place, Spot), &'static str> {
-        if !is_place(text) {
+    /// A card's place on the map, with its name for the card unless its postcode agrees too. The
+    /// person's own city typed there is still home (coarse). A whole town and a well-known place far
+    /// away (a trip) are fine for the weather only (`weather`).
+    async fn find(&self, text: &str, weather: bool) -> Result<(Place, Spot, Option<String>), &'static str> {
+        if !may_look_up(text) {
             return Err(NOT_A_PLACE);
         }
         let home = self.setting(LOCATION_SETTING).await?;
         let spot = if same_text(text, &home) { Spot::Home } else { Spot::Place };
         let place = self.geo()?.geocode(text, spot).await.map_err(|e| map_line(&e))?.ok_or(PLACE_UNKNOWN)?;
-        Ok((place, spot))
+        let (name, may_be_far) = match places::judge(text, &place.found).ok_or(NOT_SURE)? {
+            Sure::Exact => (None, true),
+            Sure::InTown(name) => (Some(name), false),
+            Sure::Known(name) => (Some(name), weather),
+            Sure::Area(_) if !weather => return Err(WHOLE_TOWN),
+            Sure::Area(name) => (Some(name), true),
+        };
+        if !may_be_far && spot == Spot::Place {
+            if let Some(home) = self.home(&home).await? {
+                if haversine_km(home.point, place.point) > FAR_KM {
+                    return Err(FAR_AWAY);
+                }
+            }
+        }
+        Ok((place, spot, name))
+    }
+
+    /// The place in Settings; `None` when the map has no sure match for it.
+    async fn home(&self, text: &str) -> Result<Option<Place>, &'static str> {
+        if !may_look_up(text) {
+            return Ok(None);
+        }
+        let place = self.geo()?.geocode(text, Spot::Home).await.map_err(|e| map_line(&e))?;
+        Ok(place.filter(|p| places::judge(text, &p.found).is_some()))
     }
 
     async fn weather(&self, place: &str, at: DateTime<Utc>) -> Result<DataAnswer, &'static str> {
@@ -124,14 +160,14 @@ impl ServerLifeData {
             return Err(NO_FORECAST);
         }
         let tz = self.tz().await?;
-        let (found, spot) = self.find(place).await?;
+        let (found, spot, name) = self.find(place, true).await?;
         let point = if spot == Spot::Home { found.point.rounded(2) } else { found.point };
         let forecast = self.geo()?.weather(point).await.map_err(|e| match e {
             GeoError::Limited { .. } => WEATHER_BUSY,
             _ => WEATHER_SILENT,
         })?;
         let value = day_value(&forecast, at, &tz).ok_or(NO_FORECAST)?;
-        Ok(answer(value, forecast.fetched, credits(&[forecast.source, found.source])))
+        Ok(answer(value, forecast.fetched, name, credits(&[forecast.source, found.source])))
     }
 
     async fn route(&self, to: &str, arrive_by: DateTime<Utc>, travel: &str) -> Result<DataAnswer, &'static str> {
@@ -142,13 +178,13 @@ impl ServerLifeData {
         if home.is_empty() {
             return Err(NO_HOME);
         }
-        if !is_place(&home) {
+        if !may_look_up(&home) {
             return Err(HOME_UNKNOWN);
         }
         let tz = self.tz().await?;
-        let (to, _) = self.find(to).await?;
+        let (to, _, name) = self.find(to, false).await?;
+        let from = self.home(&home).await?.ok_or(HOME_UNKNOWN)?;
         let geo = self.geo()?;
-        let from = geo.geocode(&home, Spot::Home).await.map_err(|e| map_line(&e))?.ok_or(HOME_UNKNOWN)?;
         let mut ask = DriveAsk { from: from.point, from_home: true, to: to.point, leave_local: wall_clock(&tz, arrive_by), usual_min: None };
         let first = geo.drive(ask.clone()).await.map_err(|e| map_line(&e))?;
         // Rush hour counts at the time they leave, which may be the evening before. The route
@@ -161,10 +197,13 @@ impl ServerLifeData {
         let mut used = vec![from.source, to.source];
         used.extend(drive.source);
         let mut credit = credits(&used);
+        if from.found.area {
+            credit.insert(0, FROM_CITY);
+        }
         if drive.estimate {
             credit.insert(0, ESTIMATE);
         }
-        Ok(answer(json!({"minutes": drive.minutes}), drive.fetched, credit))
+        Ok(answer(json!({"minutes": drive.minutes}), drive.fetched, name, credit))
     }
 
     async fn nearby(&self, what: &str, near: &str) -> Result<DataAnswer, &'static str> {
@@ -173,7 +212,7 @@ impl ServerLifeData {
             "parcel_dropoff" => Nearby::ParcelDropoff,
             _ => return Err(NO_NEARBY),
         };
-        let (center, spot) = self.find(near).await?;
+        let (center, spot, name) = self.find(near, false).await?;
         let found = self.geo()?.nearby(kind, center.point, spot).await.map_err(|e| map_line(&e))?;
         let Some(fetched) = found.fetched else { return Err(NO_NEARBY) };
         let places: Vec<Value> = found
@@ -184,7 +223,7 @@ impl ServerLifeData {
             .collect();
         let used: Vec<Source> = found.source.into_iter().chain([center.source]).collect();
         // No places is an answer too: the map has none there
-        Ok(answer(json!({ "places": places }), fetched, credits(&used)))
+        Ok(answer(json!({ "places": places }), fetched, name, credits(&used)))
     }
 }
 
@@ -197,23 +236,19 @@ fn map_line(e: &GeoError) -> &'static str {
     }
 }
 
-fn answer(value: Value, fetched: Fetched, credit: Vec<&str>) -> DataAnswer {
+/// `place` is the match's name, when the card should say which place this is about.
+fn answer(value: Value, fetched: Fetched, place: Option<String>, credit: Vec<&str>) -> DataAnswer {
     // Rounded up, so an answer the cache still calls fresh is never called old by the runner
     let ttl_secs = (fetched.until - fetched.at).num_seconds().max(0) + 1;
+    let place = place.filter(|p| !p.is_empty()).map(|p| format!("For {p}"));
+    let credit: Vec<&str> = place.iter().map(String::as_str).chain(credit).collect();
     let credit = (!credit.is_empty()).then(|| credit.join(" · "));
     DataAnswer { value, fetched_at: fetched.at, ttl_secs, credit }
 }
 
-/// Something a map can know. An online meeting's link can hold its password, and an email
-/// address is a person: neither is ever sent to a map.
-fn is_place(text: &str) -> bool {
-    let t = text.to_lowercase();
-    t.chars().any(char::is_alphabetic) && !t.contains("://") && !t.contains("www.") && !t.contains('@')
-}
-
+/// The same words, whatever the spacing, the commas and the spelling of "Straße".
 fn same_text(a: &str, b: &str) -> bool {
-    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    !b.is_empty() && flat(a) == flat(b)
+    !b.is_empty() && places::words(a) == places::words(b)
 }
 
 /// The wall clock in `tz`; UTC when the zone is unknown.
@@ -243,18 +278,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_link_or_an_email_address_is_not_a_place() {
-        assert!(is_place("Musterstrasse 5, 12345 Musterstadt"));
-        assert!(is_place("京都駅"));
-        for no in ["https://meet.example.com/abc?pwd=1", "www.example.com/room", "anna@example.com", "12345", " "] {
-            assert!(!is_place(no), "{no}");
-        }
-    }
-
-    #[test]
     fn the_same_city_is_home_whatever_the_spacing() {
         assert!(same_text(" musterstadt ", "Musterstadt"));
+        assert!(same_text("Musterstr. 5 12345 Musterstadt", "Musterstraße 5, 12345 Musterstadt"));
         assert!(!same_text("Musterstadt", "Beispielstadt"));
         assert!(!same_text("", ""));
+    }
+
+    /// The runner keeps 120 characters of the credit, and the map's own credit comes last.
+    #[test]
+    fn the_longest_credit_keeps_the_maps_own() {
+        let now = Utc::now();
+        let place = Some("x".repeat(36));
+        let map = credits(&[Source::Nominatim, Source::Osrm]);
+        let all = [ESTIMATE, FROM_CITY].into_iter().chain(map).collect();
+        let credit = answer(json!({}), Fetched { at: now, until: now }, place, all).credit.unwrap();
+        assert!(credit.ends_with("OpenStreetMap contributors") && credit.chars().count() <= 120, "{credit}");
     }
 }

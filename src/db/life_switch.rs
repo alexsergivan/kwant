@@ -230,8 +230,10 @@ impl Database {
     }
 
     /// "Forget my Life data" (§9): every `life_*` row of the space in one transaction, the
-    /// switch's row too, so Life is off afterwards. Other spaces and `life_geo_cache` (no space,
-    /// rebuilt on demand) are left alone. The caller removes the sources' vault secrets first.
+    /// switch's row too, so Life is off afterwards. `life_geo_cache` goes as a whole: it holds the
+    /// addresses that were looked up and doesn't know whose they are, and another space's cards
+    /// just ask again. Other spaces' rows are left alone. The caller removes the sources' vault
+    /// secrets first.
     pub async fn life_forget(&self, space: &SpaceId) -> Result<Forgot, DbError> {
         let _writes = self.life_on.writes.lock().await;
         let mut tx = self.begin_write().await?;
@@ -282,6 +284,7 @@ impl Database {
                 *count = n;
             }
         }
+        sqlx::query("DELETE FROM life_geo_cache").execute(&mut *tx).await?;
         tx.commit().await?;
         self.refresh_life_on().await;
         Ok(forgot)

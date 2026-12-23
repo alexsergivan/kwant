@@ -2,9 +2,10 @@
 //! autonomy/kwant-life/spec.md §7 and §13.5b).
 //!
 //! One row per request shape: the key is the provider plus the rounded coordinates or the address
-//! string that was sent, never a name, a title or an id, so the table has no `space_id` and can be
-//! rebuilt at any time (a space move leaves it behind, spec §13.5c). An expired row is kept for a
-//! week so MET Norway can be revalidated with `If-Modified-Since`.
+//! string that was sent, never a title or an id, so the table has no `space_id` and can be
+//! rebuilt at any time (a space move leaves it behind, spec §13.5c). An address is personal all the
+//! same: the Life loop removes old rows and "Forget my Life data" removes them all. An expired row
+//! is kept for a week so MET Norway can be revalidated with `If-Modified-Since`.
 //!
 //! Add-only: one new table, no foreign key, outside exports. Older binaries never read it.
 
@@ -101,10 +102,16 @@ impl Database {
         Ok(done.rows_affected())
     }
 
-    /// Removes answers that expired more than [`KEEP_EXPIRED_DAYS`] before `now`.
+    /// Removes answers that expired more than [`KEEP_EXPIRED_DAYS`] before `now`. The Life loop
+    /// calls this every minute, so it only reads while there is nothing to remove.
     pub async fn life_geo_cache_prune(&self, now: DateTime<Utc>) -> Result<u64, DbError> {
+        let before = now - Duration::days(KEEP_EXPIRED_DAYS);
+        let any: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM life_geo_cache WHERE expires_at < ?)").bind(before).fetch_one(&self.pool).await?;
+        if !any {
+            return Ok(0);
+        }
         let done = sqlx::query("DELETE FROM life_geo_cache WHERE expires_at < ?")
-            .bind(now - Duration::days(KEEP_EXPIRED_DAYS))
+            .bind(before)
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected())

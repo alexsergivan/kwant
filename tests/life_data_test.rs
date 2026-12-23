@@ -38,6 +38,8 @@ const PLACE: &str = "Beispielallee 7, 12345 Beispielstadt";
 const PLACE_AT: (f64, f64) = (52.50123, 13.38456);
 const OTHER: &str = "Andereweg 1, 54321 Anderstadt";
 const NOWHERE: &str = "Nirgendwo 9, 99999 Nirgendwo";
+/// Without a postcode, and about 600 km from [`HOME`].
+const FAR: &str = "Fernweg 3, Fernstadt";
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -77,6 +79,30 @@ impl Stub {
     }
 }
 
+/// The map's first match, in the fields Nominatim gives. Like the real one, it has a match for
+/// nearly everything.
+fn on_the_map(q: &str, home: (f64, f64)) -> Value {
+    let town = |name: &str, at| (at, "boundary", "administrative", "city", name.to_string(), 0.6, format!("{name}, Deutschland"));
+    let house = |label: &str, at| (at, "place", "house", "place", String::new(), 0.00005, label.to_string());
+    let ((lat, lon), category, kind, address, name, importance, label) = match q {
+        "Musterstadt" => town(q, home),
+        "Beispielstadt" => town(q, PLACE_AT),
+        q if q.contains("Musterstadt") => {
+            (home, "highway", "residential", "road", "Musterstrasse".into(), 0.05, "Musterstrasse, Altviertel, Musterstadt, 12345, Deutschland".into())
+        }
+        q if q.contains("Beispielstadt") || q == "Beispielallee 7" => house("7, Beispielallee, Mitte, Beispielstadt, 12345, Deutschland", PLACE_AT),
+        q if q.contains("Anderstadt") => house("1, Andereweg, Anderstadt, 54321, Deutschland", (48.1, 11.5)),
+        q if q.contains("Fernstadt") => house("3, Fernweg, Fernstadt, 77777, Deutschland", (47.2, 12.0)),
+        q if q.contains("Nirgendwo") => return json!([]),
+        // Some spot on earth that happens to fit a word
+        q => ((43.6, 3.9), "building", "yes", "building", q.to_string(), 0.08, format!("{q}, 2, Rue Exemple, Exempleville, 34000, France")),
+    };
+    json!([{
+        "lat": lat.to_string(), "lon": lon.to_string(), "category": category, "type": kind, "addresstype": address,
+        "name": name, "importance": importance, "display_name": label,
+    }])
+}
+
 fn answer(stub: &Stub, uri: &Uri, headers: HeaderMap) -> Response {
     let seen = Seen { path: uri.path().into(), query: uri.query().unwrap_or("").into(), headers };
     stub.seen.lock().unwrap().push(seen.clone());
@@ -85,14 +111,7 @@ fn answer(stub: &Stub, uri: &Uri, headers: HeaderMap) -> Response {
     }
     let json = |v: Value| ([("content-type", "application/json")], v.to_string()).into_response();
     if seen.path.starts_with("/nominatim/search") || seen.path.starts_with("/proxy/search") {
-        let q = seen.param("q");
-        let (lat, lon) = match q.as_str() {
-            q if q.contains("Musterstadt") => *stub.home.lock().unwrap(),
-            q if q.contains("Beispielstadt") => PLACE_AT,
-            q if q.contains("Anderstadt") => (48.1, 11.5),
-            _ => return json(json!([])),
-        };
-        json(json!([{"lat": lat.to_string(), "lon": lon.to_string(), "display_name": "Somewhere"}]))
+        json(on_the_map(&seen.param("q"), *stub.home.lock().unwrap()))
     } else if seen.path.starts_with("/met/") {
         if *stub.unchanged.lock().unwrap() && seen.headers.contains_key("if-modified-since") {
             return StatusCode::NOT_MODIFIED.into_response();
@@ -325,6 +344,26 @@ async fn a_service_that_fails_is_a_short_sentence_and_no_storm() {
 }
 
 #[tokio::test]
+async fn a_service_that_turns_us_away_rests_for_every_place() {
+    let e = env().await;
+    e.stub.break_with("/osrm/", 503);
+    for place in [PLACE, OTHER] {
+        assert_eq!(e.ask(route(place, tuesday(12, 0))).await.unwrap_err(), "the map service didn't answer");
+    }
+    assert_eq!(e.stub.hits("/osrm/").len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_read_is_not_kept_for_a_month() {
+    let e = env().await;
+    // 200 with an empty page
+    e.stub.break_with("/nominatim/", 200);
+    e.ask(weather(PLACE)).await.unwrap_err();
+    let until: DateTime<Utc> = sqlx::query_scalar("SELECT expires_at FROM life_geo_cache").fetch_one(&raw(&e).await).await.unwrap();
+    assert!(until < Utc::now() + Duration::minutes(30), "{until}");
+}
+
+#[tokio::test]
 async fn too_many_requests_rests_that_service_for_every_place() {
     let e = env().await;
     e.stub.break_with("/nominatim/", 429);
@@ -385,16 +424,124 @@ async fn only_the_coarse_home_and_the_place_go_out() {
 }
 
 #[tokio::test]
+async fn homes_house_number_stays_here_wherever_it_is() {
+    let e = env().await;
+    e.db.set_setting("location", "Musterstadt, Musterstrasse 5").await.unwrap();
+    e.ask(route(PLACE, tuesday(12, 0))).await.unwrap();
+    let asked: Vec<String> = e.stub.hits("/nominatim/").iter().map(|s| s.param("q")).collect();
+    assert_eq!(asked, [PLACE, "Musterstadt, Musterstrasse"]);
+}
+
+#[tokio::test]
 async fn a_link_or_an_email_address_is_never_sent() {
     let e = env().await;
     for place in ["https://meet.example.com/room?pwd=secret", "www.example.com/room", "Anna <anna@example.com>"] {
         for ask in [weather(place), route(place, tuesday(12, 0)), parking(place)] {
             let err = e.ask(ask).await.unwrap_err();
-            assert_eq!(err, "that isn't a place on the map");
+            assert_eq!(err, "that isn't a full address");
             assert_plain(&err);
         }
     }
     assert!(e.stub.seen().is_empty(), "{:?}", e.stub.seen());
+}
+
+/// No lookup of any kind for `places`: one plain sentence, and nothing leaves.
+async fn never_sent(places: &[&str]) {
+    let e = env().await;
+    for place in places {
+        for ask in [weather(place), route(place, tuesday(12, 0)), parking(place)] {
+            let err = e.ask(ask).await.unwrap_err();
+            assert_eq!(err, "that isn't a full address", "{place}");
+            assert_plain(&err);
+        }
+    }
+    assert!(e.stub.seen().is_empty(), "{:?}", e.stub.seen());
+}
+
+#[tokio::test]
+async fn a_meeting_link_without_https_is_never_sent() {
+    never_sent(&["zoom.us/j/81234567890?pwd=secret", "zoom.us/j/81234567890", "Beispielstadt, meet.example.com/room", "abc-defg-hij"]).await;
+}
+
+#[tokio::test]
+async fn a_meeting_id_is_never_sent() {
+    never_sent(&["Meeting ID: 812 3456 7890", "Beispielstadt 812 3456 7890", "Beispielstadt +49 30 1234567"]).await;
+}
+
+#[tokio::test]
+async fn a_passcode_is_never_sent() {
+    never_sent(&["Passcode: k4mel", "Beispielstadt, Passwort geheim", "Beispielstadt, Kenncode 4711"]).await;
+}
+
+#[tokio::test]
+async fn online_is_no_place() {
+    never_sent(&["Online", "online (link follows)"]).await;
+}
+
+#[tokio::test]
+async fn a_room_is_no_place() {
+    never_sent(&["Room 4", "Raum 4, 2. Stock"]).await;
+}
+
+#[tokio::test]
+async fn a_street_without_a_town_is_no_place() {
+    never_sent(&["Beispielallee 7"]).await;
+}
+
+// ------------------------------------------------------------------ whether the match is the place
+
+#[tokio::test]
+async fn a_match_that_is_not_sure_gives_no_line() {
+    let e = env().await;
+    // The map finds a building called so in another country
+    for ask in [weather("Haus Sonnenblick"), route("Haus Sonnenblick", tuesday(12, 0)), parking("Haus Sonnenblick")] {
+        let err = e.ask(ask).await.unwrap_err();
+        assert_eq!(err, "the map has no sure match for this place");
+        assert_plain(&err);
+    }
+    assert_eq!(e.stub.hits("/nominatim/").len(), 1);
+    assert_eq!(e.stub.seen().len(), 1, "nothing is asked about that spot: {:?}", e.stub.seen());
+}
+
+#[tokio::test]
+async fn a_match_far_from_home_needs_its_postcode() {
+    let e = env().await;
+    for ask in [weather(FAR), route(FAR, tuesday(12, 0)), parking(FAR)] {
+        let err = e.ask(ask).await.unwrap_err();
+        assert_eq!(err, "the only match is far from your home");
+        assert_plain(&err);
+    }
+    let a = e.ask(weather("Fernweg 3, 77777 Fernstadt")).await.unwrap();
+    assert_eq!(a.credit.as_deref(), Some("Data from MET Norway · © OpenStreetMap contributors"));
+}
+
+#[tokio::test]
+async fn without_a_postcode_the_card_names_the_place() {
+    let e = env().await;
+    let a = e.ask(weather("Beispielallee 7, Beispielstadt")).await.unwrap();
+    assert_eq!(a.credit.as_deref(), Some("For Beispielstadt, Deutschland · Data from MET Norway · © OpenStreetMap contributors"));
+    let a = e.ask(route("Beispielallee 7, Beispielstadt", tuesday(12, 0))).await.unwrap();
+    assert_eq!(a.credit.as_deref(), Some("For Beispielstadt, Deutschland · © OpenStreetMap contributors"));
+}
+
+#[tokio::test]
+async fn a_whole_town_has_weather_but_no_drive_time() {
+    let e = env().await;
+    let a = e.ask(weather("Beispielstadt")).await.unwrap();
+    assert_eq!(a.credit.as_deref(), Some("For Beispielstadt, Deutschland · Data from MET Norway · © OpenStreetMap contributors"));
+    for ask in [route("Beispielstadt", tuesday(12, 0)), parking("Beispielstadt")] {
+        let err = e.ask(ask).await.unwrap_err();
+        assert_eq!(err, "that's a whole town, not an address");
+        assert_plain(&err);
+    }
+}
+
+#[tokio::test]
+async fn a_drive_from_just_a_city_says_so() {
+    let e = env().await;
+    e.db.set_setting("location", "Musterstadt").await.unwrap();
+    let a = e.ask(route(PLACE, tuesday(12, 0))).await.unwrap();
+    assert_eq!(a.credit.as_deref(), Some("From your city center · © OpenStreetMap contributors"));
 }
 
 #[tokio::test]
@@ -448,16 +595,20 @@ async fn rush_hour_is_in_the_persons_time_zone() {
 
 // ------------------------------------------------------------------ a whole card
 
+async fn raw(e: &Env) -> sqlx::SqlitePool {
+    sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}", e.tmp.path().join("kwnt.db").display()))
+        .await
+        .unwrap()
+}
+
 /// An appointment in 20 hours at [`PLACE`], prepared by the real runner with these lookups.
 async fn prepared(e: &Env) -> (String, Prepared) {
     let start = Utc::now() + Duration::hours(20);
     let now = Utc::now();
     let id = "lmom_test".to_string();
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&format!("sqlite://{}", e.tmp.path().join("kwnt.db").display()))
-        .await
-        .unwrap();
+    let pool = raw(e).await;
     sqlx::query(
         "INSERT INTO life_moments (id, space_id, kind, dedupe_key, title, starts_at, tz, state, state_at, playbook, \
          playbook_version, created_at, updated_at) \
