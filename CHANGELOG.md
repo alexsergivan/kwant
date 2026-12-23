@@ -8,6 +8,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.36] - 2026-12-23
+
+kwant 0.12.36: search that takes you to the answer, names with accents that find their bot, a What's new that's easier to scan and clearer help for Ollama models.
+
+### Added
+- When Ollama reads less than your bot sends, so the start of the chat can get lost, the chat now tells you once and names the setting to raise (#2598)
+
+### Changed
+- Math and diagrams in replies use the latest KaTeX 0.19 and Mermaid 13. Some diagrams look a little different: straighter arrows, mind maps that branch out to both sides, dates along a Gantt chart, and timelines that show every item. Math looks the same (#2527)
+- What's new is easier to scan: each highlight has its own icon, and the smaller changes are grouped by area (#2654)
+
+### Fixed
+- When a bot's tools fail to start or a connection stops working, the bot now reads kwant's line about it as a notice from kwant, not as something it said itself (#2566)
+- A bot waiting for its usage limit to reset now shows in the sidebar and in its chat header when it's stuck, has something for you to review or has finished, instead of saying Working. A bot whose model stopped answering now shows when it's stuck (#2568)
+- After you restore an archived channel, a question the archive closed still says "Closed when the channel was archived", instead of saying you skipped it. Questions an archive closed before this update still read as skipped (#2570)
+- A key-number tile in a reply now shows its whole label, on a phone too: a long label wraps instead of being cut off with "…" (#2578)
+- On kwant Cloud, a kwant you bring along answers right away, even if its "kwant AI" account or its Custom API engine was switched off before the move (#2585)
+- Copying a result as Markdown or CSV, and Show as text, now keep file names, paths, commands and links exactly as the card shows them, so "my_file_name.txt" is no longer copied as "myfilename.txt" (#2592)
+- A Custom API bot's streamed replies now record the token counts your server reports, instead of a guess (#2614)
+- On kwant Cloud, "Suggest a team from your words" works right away in a new space, with no AI account to add first (#2608)
+- In Japanese, Chinese and Korean, the Enter that confirms a word no longer sends a guest's half-typed message, claims a gift or takes a place in the queue on pages you share, or skips ahead from a new bot's name, and Escape no longer closes the form (#2631)
+- When one bot writes to another in a chat, summaries and quoted replies now name that bot instead of saying the message came from you, and quoted replies name a customer or an outside agent the same way (#2633)
+- A bot can write a package name like `@types/node` without the chat saying it was not sent to anyone (#2642)
+- A bot whose name has accents, like José or Zoë, now gets the message when you type @José with the accent (#2658)
+- Picking an answer in search now brings the question card it was given on into view and lights it up, and a jump to a message far up the chat no longer stops short of it (#2648)
+- Building kwant from source, as Homebrew does, no longer stops with an error on PCs with a recent Intel or AMD processor (#2675)
+- Bots work ahead in a quiet chat only after you write there, once per message, so a daily routine sets off no extra runs, and a question a bot asks both in a reply and with a card gets one reminder (#2677)
+- Every Copy button in the app now works when you open kwant at a plain http address, such as your computer's address on your home network, and says "Copied" only when the text was copied (#2665)
+- When "Approve all" in the Inbox finishes, its card leaves the list right away, so a second press can't send the same approvals again; what failed or was stopped is still offered (#2685)
+
 ## [Mac 0.12.35] - 2026-12-22
 
 kwant 0.12.35: typing in Japanese, Chinese and Korean, long answers that arrive whole and drafts that stay in their own chat.

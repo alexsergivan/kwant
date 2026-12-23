@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Plug, Terminal, Globe, Info, Loader2 } from 'lucide-react';
 import { McpServer, EngineKeys, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
+import { useHosted } from '../hosted';
 
 interface KwantToolsPickerProps {
   /** Engine the kwant runs on (preferred_model), to say honestly when tools won't work. */
@@ -52,7 +53,9 @@ export const KwantToolsPicker: React.FC<KwantToolsPickerProps> = ({ model, selec
     };
   }, []);
 
-  const support = mcpSupportFor(model, keys);
+  // kwant Cloud: its AI is included and nobody picks an engine, so there is no sentence about engines (and no dimmed list).
+  const { hosted } = useHosted();
+  const support = hosted ? { supported: true, note: null } : mcpSupportFor(model, keys);
   const toggle = (id: string) => onChange(toggleServerId(selected, id));
   const offCount = servers ? servers.filter((s) => s.enabled && !selected.includes(s.id)).length : 0;
 

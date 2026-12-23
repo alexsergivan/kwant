@@ -34,6 +34,9 @@ const SETTINGS = {
 };
 let hostedBody = { hosted: false };
 let hostedCalls = 0;
+const SERVERS = [
+  { id: 'srv_shop', name: 'shop-admin', transport: 'http', enabled: true, args: [], env: {}, headers: {}, command: null, url: 'https://shop.test/mcp', timeout_secs: 30, created_at: null },
+];
 const posts = [];
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 g.fetch = g.window.fetch = async (url, init) => {
@@ -47,6 +50,8 @@ g.fetch = g.window.fetch = async (url, init) => {
     return json({ ok: true, id: 'k_new' });
   }
   if (path === '/api/settings') return json(SETTINGS);
+  if (path === '/api/mcp/servers') return json(SERVERS);
+  if (/^\/api\/kwants\/[^/]+\/mcp-servers$/.test(path)) return json({ server_ids: ['srv_shop'] });
   return json([]);
 };
 
@@ -61,6 +66,10 @@ const m = await loadBundled(`
   export { appPagesFor, APP_PAGES } from './src/components/SpaceSettings';
   export { filterSettingRows } from './src/settingsFilter';
   export { NewAgentModal } from './src/components/NewAgentModal';
+  export { GuideLayer, openGuidePanel, closeGuidePanel } from './src/components/PipHome';
+  export { questionsFor } from './src/guide';
+  export { KwantToolsPicker } from './src/components/KwantToolsPicker';
+  export { PanelTools } from './src/components/PanelTools';
 `);
 const { React } = m;
 const h = React.createElement;
@@ -337,3 +346,74 @@ test('Cloud first run shows one row of starters: no composer "Suggested prompts"
   assert.equal(at(0, 0), false, 'App passes no suggestions while HostedFirstAnswer shows');
   assert.equal(at(3, 0), true, 'own kwant: the row as before');
 });
+
+// ---------------------------------------------------------------------------------------------------- Pip's questions
+
+const pipChips = async (id, phone = false) => {
+  const host = await mount(h(m.GuideLayer, { guide: { id: 'k_pip', name: 'Pip', removed: false }, phone, screen: { id, path: ['Here'] }, version: '0.12.36', onOpenChat: noop, onRemove: async () => null }));
+  m.flushSync(() => m.openGuidePanel('help'));
+  await settle();
+  const chips = qa('[data-guide-chips] button', host).map((b) => b.textContent);
+  m.flushSync(() => m.closeGuidePanel());
+  return chips;
+};
+const APPS_OWN = ['How do I add an AI account?', 'Which account goes first?', 'What does dictation use?'];
+const APPS_CLOUD = ['How do I connect an app like Gmail?', 'How do I add an MCP server?', 'How do I connect Telegram?'];
+const BOT_OWN = ['What can this bot do?', 'How do I change its model?', 'How do I give it a document?'];
+const BOT_CLOUD = ['What can this bot do?', 'How do I add a skill?', 'How do I give it a document?'];
+
+test('Cloud: Pip on Apps & accounts asks about apps, not AI accounts or dictation; own kwant as before', async () => {
+  as(CLOUD);
+  assert.deepEqual(await pipChips('settings/apps'), APPS_CLOUD);
+  assert.deepEqual(await pipChips('settings/apps', true), APPS_CLOUD, 'phone');
+  as(OWN);
+  assert.deepEqual(await pipChips('settings/apps'), APPS_OWN);
+});
+
+test('Cloud: Pip in a bot’s chat has no model question; own kwant as before', async () => {
+  as(CLOUD);
+  assert.deepEqual(await pipChips('chat/bot'), BOT_CLOUD);
+  as(OWN);
+  assert.deepEqual(await pipChips('chat/bot'), BOT_OWN);
+});
+
+test('Cloud: the other screens keep their questions, and none is about accounts, models or dictation', () => {
+  const ids = ['settings/app/bots', 'plugins', 'settings/routines', 'settings/general', 'settings/app/usage', 'chat/general', 'chat/channel', 'chat/team', 'inbox', 'board', 'jar', 'other'];
+  for (const id of ids) assert.deepEqual(m.questionsFor({ id, path: [] }, true), m.questionsFor({ id, path: [] }), id);
+  for (const id of [...ids, 'settings/apps', 'chat/bot']) assert.ok(!/account|model|engine|dictation|API key/i.test(m.questionsFor({ id, path: [] }, true).join(' ')), id);
+});
+
+test('every question Pip suggests, on Cloud and on own kwant, has its line in the manual eval', () => {
+  const lines = readFileSync(new URL('../../tests/kwant_help_eval.tsv', import.meta.url), 'utf8').split('\n').map((l) => l.split('\t'));
+  for (const hosted of [true, false])
+    for (const id of ['settings/apps', 'chat/bot'])
+      for (const question of m.questionsFor({ id, path: [] }, hosted)) assert.ok(lines.some((l) => l[0] === 'chips' && l[1] === question && l[3] === id), `${id}: ${question}`);
+});
+
+// ---------------------------------------------------------------------------------------------------- a bot's tools
+
+const ENGINE_NOTE = /kwant picks the AI|Claude Code|Codex|Grok|Ollama|API key/;
+const picker = (model) => h(m.KwantToolsPicker, { model, selected: ['srv_shop'], onChange: noop, onManageServers: noop });
+const toolsTab = (model) => h(m.PanelTools, { kwantId: 'k_sandy', botName: 'Sandy', model, approvalsOff: false, save: async () => {}, onManageServers: noop, onAddServer: noop, log: [], onJump: noop });
+
+for (const [where, list] of [['the bot’s form', picker], ['the Tools tab', toolsTab]]) {
+  test(`Cloud: no sentence about engines above the tools in ${where}, and the list is never dimmed`, async () => {
+    as(CLOUD);
+    // grok and codex: a bot brought over from an own kwant can still have one saved
+    for (const model of ['auto', 'grok', 'codex']) {
+      const host = await mount(list(model));
+      assert.doesNotMatch(host.textContent, ENGINE_NOTE, model);
+      const sw = q('[role="switch"]', host);
+      assert.match(sw.textContent, /shop-admin/, 'the tools are there');
+      assert.equal(sw.closest('.opacity-60'), null, model);
+    }
+  });
+
+  test(`own kwant: the sentence about engines stays above the tools in ${where}`, async () => {
+    as(OWN);
+    assert.match((await mount(list('auto'))).textContent, /kwant picks the AI for each message\. Tools work with Claude Code, Ollama and API keys, but not with Codex or Grok signed in on this computer\./);
+    const grok = await mount(list('grok'));
+    assert.match(grok.textContent, /Grok on this computer can’t use tools yet/);
+    assert.ok(q('[role="switch"]', grok).closest('.opacity-60'), 'dimmed');
+  });
+}
