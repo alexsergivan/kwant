@@ -735,6 +735,33 @@ async fn a_locked_snapshot_that_is_stopped_leaves_no_copy_next_to_the_file() {
 }
 
 /// Some systems store an accented letter as one character, others as the letter and its accent.
+/// The copy goes into the data folder, whose disk a running kwant needs too.
+#[cfg(unix)]
+#[test]
+fn a_locked_snapshot_without_room_for_its_copy_says_so_and_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, passphrase) = (tmp.path().join("data"), tmp.path().join("passphrase"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&passphrase, PASSPHRASE).unwrap();
+    // Bigger than any disk these tests run on, and takes no room itself
+    std::fs::File::create(dir.join("kwnt.db")).unwrap().set_len(4 << 40).unwrap();
+    let names = |folder: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    for to in [tmp.path().join("kwant.tar.age"), PathBuf::from("-")] {
+        let out = locked_snapshot(&dir, &to, &passphrase);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        // Word for word what "Export everything" answers
+        let why = "kwnt snapshot: Not enough free disk space to export: kwant needs room for a copy of its database.";
+        assert_eq!(stderr(&out).trim_end().lines().last(), Some(why));
+        assert!(out.stdout.is_empty());
+        assert_eq!(names(&dir), ["kwnt.db"], "no copy was started");
+        assert_eq!(names(tmp.path()), ["data", "passphrase"], "no file, whole or partial");
+    }
+}
+
 #[tokio::test]
 async fn a_passphrase_with_accents_opens_however_it_was_typed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -765,6 +792,7 @@ async fn a_passphrase_with_accents_opens_however_it_was_typed() {
 // ---- KWNT_SCHEDULER=off ----
 
 struct Server {
+    cmd: Command,
     child: Child,
     log: PathBuf,
     db: PathBuf,
@@ -781,6 +809,15 @@ impl Drop for Server {
 }
 
 impl Server {
+    /// Stopped the hard way, then started again the same way, with `between` in the middle.
+    async fn restart(&mut self, between: impl FnOnce()) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        between();
+        self.child = self.cmd.spawn().unwrap();
+        self.healthy().await;
+    }
+
     fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
@@ -874,7 +911,7 @@ async fn serve_with(scheduler: Option<&str>, log_level: Option<&str>) -> Server 
     if let Some(v) = log_level {
         cmd.env("RUST_LOG", v);
     }
-    let mut server = Server { child: cmd.spawn().unwrap(), log, db: dir.join("kwnt.db"), port, routine, _tmp: tmp };
+    let mut server = Server { child: cmd.spawn().unwrap(), cmd, log, db: dir.join("kwnt.db"), port, routine, _tmp: tmp };
     server.healthy().await;
     server
 }
@@ -928,4 +965,23 @@ async fn an_export_from_a_running_kwant_restores_and_logs_no_passphrase() {
     assert!(log.contains("TRACE"), "everything was logged");
     let line = log.lines().find(|l| l.contains("heron-marker"));
     assert_eq!(line, None, "the passphrase is in the log");
+}
+
+/// Pulling the plug during an export leaves an open copy of the database. The next start removes
+/// it, however new it is: nothing else would until the next export a day later.
+#[tokio::test]
+async fn a_start_removes_the_copy_a_stopped_export_left() {
+    let mut server = serve(Some("off")).await;
+    let dir = server.db.parent().unwrap().to_path_buf();
+    let (left, other) = (dir.join(".kwnt-snapshot-left"), dir.join("workspace").join(".kwnt-snapshot-mine"));
+    server
+        .restart(|| {
+            for folder in [&left, &other] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::copy(dir.join("kwnt.db"), folder.join("kwnt.db")).unwrap();
+            }
+        })
+        .await;
+    assert!(!left.exists(), "the copy is still there\n{}", server.log());
+    assert!(other.join("kwnt.db").is_file(), "only kwant's own copies, right in the data folder");
 }

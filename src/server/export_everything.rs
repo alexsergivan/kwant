@@ -22,16 +22,11 @@ use serde_json::{json, Value};
 use std::{io, path::Path};
 use zeroize::Zeroizing;
 
-/// Room that must be left once the database is copied, so kwant itself can go on writing.
-pub const ROOM_TO_SPARE: u64 = 256 * 1024 * 1024;
-
 const ONLY_YOU: &str = "Only you can export your whole kwant.";
 const BAD_BODY: &str = "Send {\"passphrase\": \"…\"} or {\"no_passphrase\": true}.";
 const NEITHER: &str = "Choose a passphrase, or say that you want the file without one.";
 const BOTH: &str = "Choose a passphrase or no passphrase, not both.";
 const BUSY: &str = "An export is already running. Wait until it is done, or stop that download.";
-const NO_ROOM: &str =
-    "Not enough free disk space to export: kwant needs room for a copy of its database.";
 const FAILED: &str = "The export didn't work, and nothing was changed. kwant's log says why.";
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -90,9 +85,8 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap, body: Byt
         return error(StatusCode::CONFLICT, "export_running", BUSY);
     };
     let dir = state.config.data_dir.clone();
-    let need = snapshot::copy_bytes(&dir).saturating_add(ROOM_TO_SPARE);
-    if crate::pocket::wall::disk_free(&state).is_some_and(|free| free < need) {
-        return error(StatusCode::INSUFFICIENT_STORAGE, "disk_low", NO_ROOM);
+    if !snapshot::has_room(&dir, crate::pocket::wall::disk_free(&state)) {
+        return error(StatusCode::INSUFFICIENT_STORAGE, "disk_low", snapshot::NO_ROOM);
     }
     // Off the threads that answer requests: a big database takes a while. The turn goes along, so
     // when the person leaves meanwhile, the copy is gone before another export can start

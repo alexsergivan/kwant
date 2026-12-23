@@ -129,6 +129,8 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     let addr = format!("{}:{}", config.host, config.port);
     crate::mcp::shell_risk::set_serve_port(config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    // Only now: a second kwant started by mistake stops at the bind, and leaves the first one's alone
+    crate::snapshot::remove_left_behind(&config.data_dir);
 
     tracing::info!(
         host = %config.host,

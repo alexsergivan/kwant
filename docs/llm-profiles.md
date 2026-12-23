@@ -184,7 +184,7 @@ docker compose exec -T kwnt kwnt snapshot --out - > kwant.tar   # kwant in Docke
 
 `kwnt snapshot`:
 
-- needs free room for one more copy of the database, besides the snapshot itself: next to the output file, or in the temp folder for `--out -`. With a passphrase the copy is made in the data folder instead, so nothing unlocked ever reaches the disk the file goes to;
+- needs free room for one more copy of the database, besides the snapshot itself: next to the output file, or in the temp folder for `--out -`. With a passphrase the copy is made in the data folder instead, so nothing unlocked ever reaches the disk the file goes to. It stops before it starts when that would leave less than 256 MB free there. A copy left by a snapshot or an export that was killed is removed when kwant starts, so don't start kwant while a locked snapshot is being made: the snapshot would fail, and you'd run it again;
 - ends with `SNAPSHOT integrity=ok objects=N` on stderr and exit code 0 only when the database copy passed SQLite's `integrity_check`. Anything else is a failed snapshot: with `--out <file>` there is no new file, and what reached stdout has no end mark, so `kwnt restore` refuses it;
 - leaves out sockets and pipes, and whatever lives outside the data folder: folders you connected elsewhere on the disk, and the sign-ins the engines' own apps keep in your home folder (`/home/kwnt` in Docker). A link is stored as a link.
 

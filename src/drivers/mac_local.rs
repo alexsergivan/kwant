@@ -120,6 +120,9 @@ impl Places {
             secret(mac_join(&d, "kwnt.db-shm"), false),
             // Copies of the database, with its API keys and OAuth tokens (db/spaces.rs)
             secret(mac_join(&d, "backups"), true),
+            // The same, while an export or a locked snapshot is made, or left by one that was
+            // stopped. Each has a name of its own, and both kinds of rule read the `*`
+            secret(mac_join(&d, &format!("{}*", crate::snapshot::COPY)), true),
             // Each turn's claude-<uuid>.json, with MCP headers and env (mcp/cli_config.rs)
             secret(mac_join(&d, "mcp"), true),
             // run/mcp-cwd/<turn token> (server/mcp_runtime.rs)
@@ -328,12 +331,14 @@ mod tests {
             "Read(//Users/o/.kwnt/kwnt.db-shm)",
             "Read(//Users/o/.claude.json)",
             "Read(//Users/o/.kwnt/backups/**)",
+            "Read(//Users/o/.kwnt/.kwnt-snapshot-*/**)",
             "Read(//Users/o/.kwnt/mcp/**)",
             "Read(//Users/o/.kwnt/run/**)",
             "Edit(//Users/o/.claude/**)",
             "Edit(//Users/o/.claude.json)",
             "Edit(//Users/o/.kwnt/api-token)",
             "Edit(//Users/o/.kwnt/backups/**)",
+            "Edit(//Users/o/.kwnt/.kwnt-snapshot-*/**)",
         ] {
             assert!(deny.contains(&want.to_string()), "{want} missing from {deny:?}");
         }
@@ -354,6 +359,7 @@ mod tests {
             "/Users/o/.kwnt/kwnt-vault.key",
             "/Users/o/.kwnt/kwnt.db-shm",
             "/Users/o/.kwnt/backups",
+            "/Users/o/.kwnt/.kwnt-snapshot-*",
             "/Users/o/.kwnt/mcp",
             "/Users/o/.kwnt/run",
         ] {

@@ -50,9 +50,14 @@ const DB_RESTORING: &str = ".kwnt-restoring.db";
 /// Made by the filesystem at the top of a volume; only root can read it and it is never kwant's.
 const LOST_FOUND: &str = "lost+found";
 /// How the folder of a [`DbCopy`] starts.
-const COPY: &str = ".kwnt-snapshot-";
+pub(crate) const COPY: &str = ".kwnt-snapshot-";
 /// A copy's folder this old was left behind by a kwant that was killed.
 const COPY_LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+/// Room that must be left once the database is copied into the data folder, so kwant itself can go
+/// on writing.
+pub const ROOM_TO_SPARE: u64 = 256 * 1024 * 1024;
+/// Why there is no copy when that room is missing ([`has_room`]).
+pub(crate) const NO_ROOM: &str = "Not enough free disk space to export: kwant needs room for a copy of its database.";
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// How long a snapshot waits for a moment when the database isn't locked.
 const BACKUP_WAIT: Duration = Duration::from_secs(30);
@@ -94,7 +99,12 @@ pub async fn snapshot(data_dir: &Path, out: &str, passphrase: Option<Passphrase>
     let mut source = match &target {
         // The copy of the database isn't locked, and stays behind when this is killed. So it never
         // goes where the locked file goes, which may be a USB stick
-        _ if passphrase.is_some() => Source::take_here(&dir).await?,
+        _ if passphrase.is_some() => {
+            if !has_room(&dir, crate::pocket::wall::free_bytes(&dir)) {
+                return Err(NO_ROOM.into());
+            }
+            Source::take_here(&dir).await?
+        }
         Some(t) => Source::take(&dir, &t.folder).await?,
         None => {
             let temp = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("can't use the temp folder: {e}"))?;
@@ -194,10 +204,25 @@ pub fn check_readable(data_dir: &Path) -> Result<(), Stopped> {
     walk.folder(Path::new(""))
 }
 
-/// How much room the copy of the database takes.
-pub fn copy_bytes(data_dir: &Path) -> u64 {
+/// Whether the data folder's disk, with `free` bytes left, takes a copy of the database and still has
+/// [`ROOM_TO_SPARE`]. Yes when the free space isn't known.
+pub(crate) fn has_room(data_dir: &Path, free: Option<u64>) -> bool {
     // What is still in the log ends up in the copy
-    [DB, DB_LIVE[0]].iter().filter_map(|n| fs::metadata(data_dir.join(n)).ok()).map(|m| m.len()).sum()
+    let copy: u64 = [DB, DB_LIVE[0]].iter().filter_map(|n| fs::metadata(data_dir.join(n)).ok()).map(|m| m.len()).sum();
+    free.is_none_or(|free| free >= copy.saturating_add(ROOM_TO_SPARE))
+}
+
+/// For the start of a kwant, before it can export anything: removes every copy in the data folder,
+/// however new. They were left by a kwant or a `kwnt snapshot` that was stopped. One that a `kwnt
+/// snapshot` is making right now goes too: that one ends with an error, never with a bad file.
+pub(crate) fn remove_left_behind(data_dir: &Path) {
+    for old in copies_in(data_dir) {
+        match fs::remove_dir_all(&old) {
+            Ok(()) => tracing::info!(folder = %old.display(), "removed a database copy that a stopped export left"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(folder = %old.display(), error = %e, "a stopped export left this copy of the database, and it can't be removed"),
+        }
+    }
 }
 
 /// The folders of database copies in `dir`: one being written, or one a killed kwant left.
