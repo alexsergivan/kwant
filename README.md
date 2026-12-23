@@ -377,6 +377,16 @@ kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or 
 
 **Can I run it on a free server?** Yes. [This guide](https://kwant.si/blog/self-host-grok-bot-alternative-free-oracle-cloud) sets kwant up on Oracle Cloud's free tier, step by step.
 
+**What is kwant?** An open-source (AGPL-3.0), self-hosted team of AI agents in one binary. Bots hand work to each other with @mentions, run on a schedule, and wait for your OK on risky steps.
+
+**Is there an open-source, self-hosted alternative to Grok Bot?** Yes. kwant runs a team of AI bots on your laptop, a VPS or Docker, with the logins you already have. Side by side: [kwant vs Grok Bot](https://kwant.si/alternatives/grok-bot).
+
+**Is there an open-source alternative to Claude Duet?** Yes. kwant is self-hosted and open source, with approvals, routines and the models you already have. See [the Claude Duet alternative page](https://kwant.si/alternatives/claude-duet).
+
+**Is there a self-hosted alternative to OpenAI Dots?** Yes. kwant runs on hardware you control. See [the OpenAI Dots alternative page](https://kwant.si/alternatives/openai-dots).
+
+More answers: [kwant.si/faq](https://kwant.si/faq).
+
 ---
 
 ## Documentation
