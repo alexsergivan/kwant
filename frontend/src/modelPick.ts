@@ -131,6 +131,9 @@ export const engineRows = (engines: EngineInfo[] | null | undefined, profiles: P
 // Settings, the Model chip, the bar at rest and running, and the drawer's "Ran on" name a model with these words:
 // the catalog's name ("Claude Opus 5.5") once it is read, the engine's label without "(latest)" until then.
 
+/** Claude Code's aliases: each moves to newer models by itself. */
+const CLAUDE_ALIAS = /^(opus|sonnet|haiku|fable)$/;
+
 /** The family's short name: "Grok", not "Grok (xAI)". */
 const familyShort = (f: Family) => familyLabel(f).replace(/ \(.*\)$/, '');
 
@@ -143,14 +146,14 @@ export function plainModelName(family: Family | null | undefined, name: string):
   const out = name.replace(/\s*\(latest\)$/i, '').trim() || name;
   if (!family || family === 'custom' || family === 'ollama') return out;
   const fam = familyShort(family);
-  if (family === 'claude' && /^(opus|sonnet|haiku|fable)$/.test(out)) return `${fam} ${out[0].toUpperCase()}${out.slice(1)}`;
+  if (family === 'claude' && CLAUDE_ALIAS.test(out)) return `${fam} ${out[0].toUpperCase()}${out.slice(1)}`;
   if (!/\s/.test(out) && out.toLowerCase().startsWith(`${fam.toLowerCase()}-`)) return `${fam} · ${out}`;
   return out;
 }
 
 /** Whether a model follows new versions by itself: Claude Code's aliases, "(latest)" labels, "-latest" ids. */
 export const followsNewVersions = (m: { id: string; label?: string | null }): boolean =>
-  /\(latest\)\s*$/i.test(m.label ?? '') || /-latest$/i.test(m.id) || /^(opus|sonnet|haiku|fable)$/.test(m.id);
+  /\(latest\)\s*$/i.test(m.label ?? '') || /-latest$/i.test(m.id) || CLAUDE_ALIAS.test(m.id);
 
 /** The name of `family`'s model `modelId`: the catalog's row, else the engines' row, else the id itself. */
 export function modelName(family: Family, modelId: string, catalog: PickerRow[] | null, fallback: PickerRow[] | null, profileId?: string | null): string {
@@ -159,19 +162,27 @@ export function modelName(family: Family, modelId: string, catalog: PickerRow[] 
   return plainModelName(family, row?.name ?? modelId);
 }
 
-/** What a reply ran (or runs) on, in the same words as the chip: "Claude Haiku 5.5", "Grok · grok-4.7-build-fast". */
+/**
+ * What a reply ran (or runs) on, in the same words as the chip: "Claude Haiku 5.5", "Grok · grok-4.7-build-fast".
+ * The model the engine reported comes first. A saved run that only kept an alias reads "Claude Opus": which version
+ * the alias meant then isn't known, and today's would be a guess.
+ */
 export function runModelName(run: RunsOn, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string {
   const family = familyOfRun(run);
   if (!family) return run.engine;
-  if (!run.model) return familyShort(family);
-  const value = encodePick(family, run.model);
+  if (run.reported_name) return plainModelName(family, run.reported_name);
+  const model = run.reported_model || run.model;
+  if (!model) return familyShort(family);
+  if (family === 'claude' && !run.live && CLAUDE_ALIAS.test(model)) return plainModelName(family, model);
+  const value = encodePick(family, model);
   const row = rowFor(catalog ?? [], value) ?? rowFor(fallback ?? [], value);
-  return plainModelName(family, row?.name ?? run.model_label ?? run.model);
+  return plainModelName(family, row?.name ?? (run.reported_model ? null : run.model_label) ?? model);
 }
 
 /**
  * reply-details-model-name: a saved reply's model from its meta `ran_on`, in the chip's words ("Claude Opus 5.5").
- * Null when there is no ran_on, or when neither the catalog nor the engines list the model (an old reply keeps today's words).
+ * The model the engine reported needs no list, nor does an alias. Null when there is no ran_on, or when neither the
+ * catalog nor the engines list the model (an old reply keeps today's words).
  * It reads only the rows it is given (the per-space store and the engines): no fetch of its own.
  */
 export function replyModelName(meta: string | null | undefined, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string | null {
@@ -183,9 +194,11 @@ export function replyModelName(meta: string | null | undefined, catalog: PickerR
   } catch {
     return null;
   }
-  if (!run?.model) return null;
+  if (!run) return null;
   const family = familyOfRun(run);
   if (!family) return null;
+  if (run.reported_name || run.reported_model || (family === 'claude' && CLAUDE_ALIAS.test(run.model ?? ''))) return runModelName(run, catalog, fallback);
+  if (!run.model) return null;
   const value = encodePick(family, run.model);
   if (!rowFor(catalog ?? [], value) && !rowFor(fallback ?? [], value)) return null;
   return runModelName(run, catalog, fallback);
@@ -209,6 +222,8 @@ export const badgeNames = (catalog: PickerRow[] | null, fallback: PickerRow[] | 
 // ---- Reading the catalog ahead of the big picker (ui-perf budget: never on the path to first paint) ----
 
 const catalogReads = new Map<string, Promise<Catalog | null>>();
+/** The space last asked for: the open one. The server answers for that one only. */
+let askedSpace: string | null = null;
 
 /**
  * GET /api/models/catalog, read once per space and shared by everyone who asks (the chat once idle, Settings when
@@ -216,6 +231,7 @@ const catalogReads = new Map<string, Promise<Catalog | null>>();
  */
 export function catalogFor(spaceId: string | null | undefined): Promise<Catalog | null> {
   const key = spaceId ?? '';
+  askedSpace = key;
   const had = catalogReads.get(key);
   if (had) return had;
   const read = import('./modelCatalog')
@@ -231,6 +247,15 @@ export function catalogFor(spaceId: string | null | undefined): Promise<Catalog 
     });
   catalogReads.set(key, read);
   return read;
+}
+
+/**
+ * Reads the open space's catalog again (the others when they are next opened): moving Claude into or out of the VM
+ * changes which Claude Code runs, and with it what `opus` means. The names shown stay until the new ones arrive.
+ */
+export function rereadCatalog(): void {
+  catalogReads.clear();
+  if (askedSpace !== null) void catalogFor(askedSpace);
 }
 
 /** Reads the space's catalog into the shared rows; quiet when it can't. */
