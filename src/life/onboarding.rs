@@ -248,7 +248,7 @@ pub const TILES: [TileDef; 8] = [
         group: "calendar",
         kind: "ics",
         name: "Calendar link",
-        reads: "Events from any calendar's secret link",
+        reads: "Events from any calendar's private link",
         sends: false,
         kept: Kept::Kwant,
         route: Route::Link,

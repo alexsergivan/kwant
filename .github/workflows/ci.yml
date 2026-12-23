@@ -84,6 +84,9 @@ jobs:
           # in WebKit when it installs here; frame-policy.mjs itself skips WebKit gracefully if it doesn't.
           npx --prefix "$RUNNER_TEMP/pw" playwright-core install webkit --with-deps || echo "webkit did not install; frame-policy.mjs will run Chromium only and note it"
           node guest/e2e/frame-policy.mjs "$RUNNER_TEMP/guest-shots"
+          # G1j: kwant Life "Get to know you" on fixtures (no server): every step, app tile states, the key sheet and the
+          # resume chip at 390 and 1280, dark and light, reduced motion; keyboard, focus, names, 44 px targets.
+          node e2e/life-onboarding.mjs "$RUNNER_TEMP/guest-shots/life-onboarding"
       - name: Guest page shots
         if: always()
         uses: actions/upload-artifact@v7

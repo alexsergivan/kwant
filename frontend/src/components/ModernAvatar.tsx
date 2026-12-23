@@ -47,6 +47,11 @@ interface ModernAvatarProps {
    */
   life?: LifeZone;
   /**
+   * Draw the hidden life frames (closed, glances, perk, happy, twitch) without the shared clock: a screen's own moment
+   * CSS swaps them (Get to know you's host, styles/lifeOnboarding.css). Under reduced motion they stay hidden.
+   */
+  frames?: boolean;
+  /**
    * The reply this avatar heads just landed (a stream handing over): hop once on the shared clock after `land` ms,
    * only when the face is "finished" (a failed or stopped reply stays still). Fires once per mount.
    */
@@ -819,6 +824,7 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
   moodText: moodTextOverride,
   face = 'mood',
   life,
+  frames = false,
   land,
   done = false,
   lineKind,
@@ -923,7 +929,7 @@ export const ModernAvatar: React.FC<ModernAvatarProps> = ({
         aria-hidden="true"
       >
         <g className="kw-avatar-body">
-          {renderBuddy(creature, { mood: faced, life: lifeOn })}
+          {renderBuddy(creature, { mood: faced, life: lifeOn || (frames && tiled && !asleep) })}
           {/* Working blinks about every 5 s (CSS); never under reduced motion. */}
           {ring === 'working' && !asleep && <g className="kw-bd-lids">{lids('wl')}</g>}
           {asleep && <g data-asleep>{lids('sl')}</g>}

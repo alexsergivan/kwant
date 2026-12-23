@@ -31,6 +31,10 @@ import {
   todayMode,
   weatherText,
 } from '../../life/today';
+import { useAfterRender } from '../../focusAfterRender';
+import { onboardingSource, showResume, showStart, type Onboarding } from '../../life/onboarding';
+import { GetToKnowYou } from './onboarding/GetToKnowYou';
+import { ResumeChip, StartCard, hideResume, resumeHidden } from './onboarding/Entry';
 
 export interface TodayPageProps {
   spaceId: string;
@@ -41,7 +45,7 @@ export interface TodayPageProps {
   onOpenSettings?: () => void;
   /** The Tell box. Until the tell route exists (spec §5.2) the app passes nothing and the box keeps the words. */
   onTell?: (text: string) => Promise<void> | void;
-  /** The empty state's Connect a calendar button. */
+  /** The empty state's Connect a calendar button, when Get to know you can't load (older server). */
   onConnectCalendar?: () => void;
 }
 
@@ -58,6 +62,22 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const [tick, setTick] = useState(0);
   const seq = useRef(0);
   const composer = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const afterRender = useAfterRender();
+  // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
+  const [ob, setOb] = useState<Onboarding | null>(null);
+  const [flow, setFlow] = useState(false);
+  const [chipHidden, setChipHidden] = useState(() => resumeHidden(spaceId));
+  useEffect(() => {
+    let live = true;
+    onboardingSource.get(spaceId).then(
+      (o) => live && setOb(o),
+      () => live && setOb(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [spaceId]);
 
   const fetchToday = useCallback(
     (quiet: boolean) => {
@@ -126,6 +146,35 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   const status = load.kind === 'loading' ? 'Loading Today' : load.kind === 'error' ? 'Today didn’t load.' : `${readyLine(ready.length).bold}`;
 
   const pad = phone ? 'px-4' : 'px-8';
+  if (flow && ob) {
+    return (
+      <GetToKnowYou
+        spaceId={spaceId}
+        phone={phone}
+        start={ob}
+        defaultName={today?.hello.name ?? undefined}
+        onClose={(o) => {
+          setOb(o);
+          setFlow(false);
+          fetchToday(true);
+          // Back on Today: a screen reader hears where it landed, and Tab goes on from the top.
+          afterRender(() => heading.current?.focus({ preventScroll: true }));
+        }}
+      />
+    );
+  }
+  const startFlow = ob && ob.step !== 'done' ? () => setFlow(true) : undefined;
+  const resume =
+    ob && showResume(ob) && !chipHidden ? (
+      <ResumeChip
+        ob={ob}
+        onContinue={() => setFlow(true)}
+        onHide={() => {
+          hideResume(spaceId);
+          setChipHidden(true);
+        }}
+      />
+    ) : null;
   return (
     <div data-life-today className="flex h-full min-h-0 flex-col bg-canvas text-ink">
       {phone ? (
@@ -133,14 +182,14 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           <button type="button" aria-label="Menu" onClick={onOpenMenu} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <Menu size={20} aria-hidden />
           </button>
-          <h1 className="flex-1 pl-1 text-ui font-semibold">Today</h1>
+          <h1 ref={heading} tabIndex={-1} className="flex-1 pl-1 text-ui font-semibold outline-none">Today</h1>
           <button type="button" aria-label="Settings" onClick={onOpenSettings} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <SlidersHorizontal size={20} aria-hidden />
           </button>
         </header>
       ) : (
         <header className="flex h-16 shrink-0 items-center border-b border-hairline px-8">
-          <h1 className="flex-1 text-title font-semibold">Today</h1>
+          <h1 ref={heading} tabIndex={-1} className="flex-1 text-title font-semibold outline-none">Today</h1>
           {onOpenSettings ? (
             <button type="button" onClick={onOpenSettings} className="kw-focus inline-flex h-10 items-center gap-2 rounded-2xl px-3 text-ui text-ink2">
               <SlidersHorizontal size={18} aria-hidden />
@@ -154,12 +203,13 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
       </p>
       <div className={`min-h-0 flex-1 overflow-y-auto ${pad} ${phone ? 'pb-28 pt-5' : 'pb-32 pt-8'}`}>
         <div className={phone ? '' : 'mx-auto max-w-[1180px]'}>
+          {load.kind === 'ok' ? resume : null}
           {load.kind === 'loading' ? (
             showShells ? <Shells phone={phone} /> : null
           ) : load.kind === 'error' || !today ? (
             <ErrorCard onRetry={() => fetchToday(false)} />
           ) : mode === 'empty' ? (
-            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} />
+            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} onStart={ob && showStart(ob) ? startFlow : undefined} resuming={!!resume} />
           ) : (
             <>
               <Greeting today={today} phone={phone} ready={ready.length} />
@@ -528,29 +578,59 @@ function KindTile({ kind }: { kind: string }) {
   );
 }
 
-function EmptyToday({ today, phone, onExample, onConnectCalendar }: { today: LifeToday; phone: boolean; onExample: (t: string) => void; onConnectCalendar?: () => void }) {
+function EmptyToday({
+  today,
+  phone,
+  onExample,
+  onConnectCalendar,
+  onStart,
+  resuming = false,
+}: {
+  today: LifeToday;
+  phone: boolean;
+  onExample: (t: string) => void;
+  onConnectCalendar?: () => void;
+  /** Get to know you never started: the start card takes the place of Connect a calendar (design 11). */
+  onStart?: () => void;
+  /** The Finish later chip is up: it already invites the apps, so the sub-line doesn't repeat it (Mira, #2481 must-fix B). */
+  resuming?: boolean;
+}) {
   const name = (today.hello.name ?? '').trim();
   return (
-    <section data-life-empty aria-labelledby="life-empty" className="flex flex-col items-center text-center">
-      <Buddy size={phone ? 72 : 88} glyph="star" />
-      <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
-        {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
-      </h2>
-      <p className="mt-2 max-w-[520px] text-body text-ink2">Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.</p>
-      {onConnectCalendar ? (
+    <section data-life-empty aria-labelledby={onStart ? 'ob-start' : 'life-empty'} className="flex flex-col items-center text-center">
+      {onStart ? (
+        <>
+          <StartCard phone={phone} onStart={onStart} />
+          <p className="mt-5 text-ui text-ink2">Or tell me one thing that’s coming up.</p>
+        </>
+      ) : (
+        <>
+          <Buddy size={phone ? 72 : 88} glyph="star" />
+          <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
+            {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
+          </h2>
+          <p className="mt-2 max-w-[520px] text-body text-ink2">
+            {resuming ? 'Tell me one thing. I’ll prepare it and you just say yes.' : 'Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.'}
+          </p>
+        </>
+      )}
+      {onConnectCalendar && !onStart ? (
         <button type="button" onClick={onConnectCalendar} className="kw-button kw-button-primary mt-4 min-h-[44px] w-auto self-center">
           <CalendarPlus size={16} aria-hidden />
           Connect a calendar
         </button>
       ) : null}
-      <div className="mt-4 flex flex-wrap justify-center gap-2">
-        {LIFE_EXAMPLES.map((ex) => (
-          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
-            <Sparkles size={14} aria-hidden className="text-accent-ink" />
-            {ex}
-          </button>
-        ))}
-      </div>
+      {/* The start card's flow ends with these examples, so they aren't here as well (Mira, "One voice"). */}
+      {onStart ? null : (
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {LIFE_EXAMPLES.map((ex) => (
+            <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+              <Sparkles size={14} aria-hidden className="text-accent-ink" />
+              {ex}
+            </button>
+          ))}
+        </div>
+      )}
       <ul className={`mt-6 grid w-full gap-3 text-left ${phone ? 'grid-cols-1' : 'max-w-[860px] grid-cols-3'}`}>
         {LIFE_KINDS.map((k) => (
           <li key={k.key} data-kind={k.key} className="flex items-start gap-3 rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
