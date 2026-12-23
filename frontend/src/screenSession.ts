@@ -88,8 +88,13 @@ export function applyScreenEvent(u: ScreenUse, type: unknown, data: unknown): Sc
     const botId = text(d.agent_id);
     if (!botId) return u;
     const turnId = text(d.turn_id);
-    if (d.reason === 'finished') return turnId ? endTurn(heardTurn(u, turnId), turnId) : endSessions(heardBot(u, botId), (s) => s.botId === botId);
-    const stopped = stop(heardBot(u, botId), botId, false, names(d.cleared_grants));
+    const cleared = names(d.cleared_grants);
+    if (d.reason === 'finished') {
+      const v = turnId ? endTurn(heardTurn(u, turnId), turnId) : endSessions(heardBot(u, botId), (s) => s.botId === botId);
+      // Only a run that was cut short clears an "Always allow". While the bot's next run uses the screen, its strip stands there
+      return cleared.length === 0 || turnsOf(v, botId).length > 0 ? v : stop(v, botId, true, cleared);
+    }
+    const stopped = stop(heardBot(u, botId), botId, false, cleared);
     return turnId ? endTurn(stopped, turnId) : stopped;
   }
   if (type === 'turn_ended' || type === 'TurnEnded') {
