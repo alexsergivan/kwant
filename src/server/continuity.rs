@@ -1259,21 +1259,33 @@ pub const BROWSER_SCREENSHOT: &str = "browser_screenshot";
 pub const BROWSER_CITE: &str = "browser_cite";
 pub const BROWSER_UPLOAD: &str = "browser_upload";
 
+/// One text block, as MCP content.
+fn text_content(t: &str) -> Value {
+    json!([{"type": "text", "text": t}])
+}
+
 /// `browser_screenshot`: MCP content blocks (a text line and the JPEG), and whether it is an error.
 /// Same holds as the other browser tools: the person's sign-in/CAPTCHA step or their control.
 pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope, args: &Value) -> (Value, bool) {
-    let text = |t: &str| json!([{"type": "text", "text": t}]);
+    let text = text_content;
     // the turn's own page: its job page in a chat, else the team page
     let Some(target) = super::browser_pages::scope_page(scope) else {
         return (text(&format!("Unknown tool {BROWSER_SCREENSHOT}.")), true);
     };
-    let target = &target;
-    if super::human_steps::browser_is_held(state, target).await {
-        return (
-            text("The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions until they finish it."),
-            true,
-        );
+    let note = match super::human_steps::make_way(state, &target, &scope.kwant_id).await {
+        Ok(note) => note,
+        Err(held) => return (text(&held), true),
+    };
+    let (mut content, is_error) = screenshot_of(state, scope, &target, args).await;
+    if let (Some(note), Some(blocks)) = (note, content.as_array_mut()) {
+        blocks.push(json!({"type": "text", "text": note}));
     }
+    (content, is_error)
+}
+
+/// [`browser_screenshot_tool`] on the turn's page `target`, once no step holds it.
+async fn screenshot_of(state: &AppState, scope: &SelfScope, target: &str, args: &Value) -> (Value, bool) {
+    let text = text_content;
     let width = match &args["width"] {
         Value::Null => None,
         w => match w.as_f64().filter(|n| n.is_finite() && *n >= 1.0) {
@@ -1321,10 +1333,11 @@ pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope,
                 false,
             )
         }
-        Err(crate::sandbox::BrowserError::HumanControl) if ctrl.is_held_for_person() => (
-            text("The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions until they finish it."),
-            true,
-        ),
+        Err(crate::sandbox::BrowserError::HumanControl) if ctrl.is_held_for_person() => {
+            // a step was raised on the page while this ran
+            let open = state.db.open_human_steps_on(target).await.unwrap_or_default();
+            (text(&super::human_steps::held_text(&open, &scope.kwant_id, chrono::Utc::now())), true)
+        }
         Err(crate::sandbox::BrowserError::HumanControl) => (
             text("The user has taken control of the browser. Stop browser actions and wait until they hand it back."),
             true,
@@ -1360,12 +1373,19 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
-    if super::human_steps::browser_is_held(state, target).await {
-        return (
-            "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions until they finish it.".into(),
-            true,
-        );
+    match super::human_steps::make_way(state, target, &scope.kwant_id).await {
+        Err(held) => (held, true),
+        Ok(None) => use_browser(state, scope, target, name, args).await,
+        // its old sign-in ask was closed for this call: it hears so with the result, once
+        Ok(Some(note)) => {
+            let (text, is_error) = use_browser(state, scope, target, name, args).await;
+            (format!("{text}\n\n{note}"), is_error)
+        }
     }
+}
+
+/// [`call_browser_tool`] once no step holds the page.
+async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     // Each turn is its own reader: a new turn gets the whole page on its first read. A turn
     // without an id always gets the whole page
     let reader = scope.turn_id.clone().unwrap_or_default();

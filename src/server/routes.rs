@@ -8218,9 +8218,9 @@ async fn navigate_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let result = navigate_sandbox(State(state.clone()), Path(page.clone()), payload).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
 async fn page_as(
@@ -8251,19 +8251,18 @@ async fn act_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let caller = match &by {
         Some(b) => UploadCaller::Bot { kwant: &b.kwant, chat: b.chat.as_deref() },
         None => UploadCaller::None,
     };
     let result = act_sandbox(State(state.clone()), Path(page.clone()), payload, caller).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
-/// What a browser call is told while the browser is held for the person's step: a bot (its own
-/// route) is told to stop and end its turn; the plain route is the person's panel, so it says
-/// where their step is instead.
-pub const HELD_FOR_BOT: &str = "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions and end your turn; you get a new one when they finish.";
+/// What the plain route is told while the browser is held for the person's step: it is the
+/// person's panel, so it says where their step is. A bot (its own route) is told which step it is
+/// and to stop ([`super::human_steps::held_text`]).
 pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
 
 /// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
@@ -8276,12 +8275,38 @@ async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (Status
 }
 
 /// A bot action on a browser page the person was handed for a step waits until they finish it.
-/// `team_id`: the page key (only that page is held; the team's other pages aren't).
-async fn refuse_while_held(state: &AppState, team_id: &str, bot: bool) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if super::human_steps::browser_is_held(state, team_id).await {
-        return Err((StatusCode::CONFLICT, Json(json!({"error": if bot { HELD_FOR_BOT } else { HELD_FOR_PERSON }}))));
+/// `team_id`: the page key (only that page is held; the team's other pages aren't). A bot's own
+/// call (`by`) first closes old sign-in asks of its own ([`super::human_steps::make_way`]); the note
+/// that says so goes with the answer ([`with_note`]). The plain route never closes a step.
+async fn refuse_while_held(state: &AppState, team_id: &str, by: Option<&BotCall>) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
+    let held = match by {
+        Some(bot) => super::human_steps::make_way(state, team_id, &bot.kwant).await,
+        None if super::human_steps::browser_is_held(state, team_id).await => Err(HELD_FOR_PERSON.to_string()),
+        None => Ok(None),
+    };
+    held.map_err(|text| (StatusCode::CONFLICT, Json(json!({"error": text}))))
+}
+
+/// Adds `note` to a browser answer's `notice`, after the one it may already carry.
+fn with_note(
+    result: Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>,
+    note: Option<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(note) = note else { return result };
+    let add = |Json(mut body): Json<serde_json::Value>| {
+        if let Some(obj) = body.as_object_mut() {
+            let notice = match obj.get("notice").and_then(|n| n.as_str()) {
+                Some(had) => format!("{had} {note}"),
+                None => note.clone(),
+            };
+            obj.insert("notice".into(), json!(notice));
+        }
+        Json(body)
+    };
+    match result {
+        Ok(body) => Ok(add(body)),
+        Err((status, body)) => Err((status, add(body))),
     }
-    Ok(())
 }
 
 /// Asks the person when the answer shows a CAPTCHA, or when a failed request left one on the

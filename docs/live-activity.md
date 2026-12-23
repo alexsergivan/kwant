@@ -260,7 +260,15 @@ title. An article or a search about CAPTCHAs is not a wall.
 
 While a step is open in a bot browser:
 
-- the bot's browser tools are refused ("The browser is waiting on the person …")
+- the bot's browser tools are refused ("The browser is waiting on the person: a sign-in for
+  example.com, asked 3 days ago …"); the text names each step's kind, its site and when it was asked,
+  never the full address or the reason. The bot's own HTTP browser address answers the same text as a `409`
+- unless every step open on that page is an old sign-in ask of the calling bot's own (0.12.39,
+  old-sign-in-ask-lets-go): asked at least 30 minutes ago, with no turn waiting on it and nobody in the
+  live view of that page. Then the steps close as `resolved_auto` with a `closed_reason` ("The ask was
+  old and Ben is using its browser again"), the chat gets that line, the call runs, and its result tells
+  the bot to ask again if the page still wants a sign-in. No new turn starts. A CAPTCHA, a sign-in code
+  or any other step never closes this way
 - the browser controller is held for the person, so live-view input goes through even without `take_control` (and `take_control` answers `{"type":"control","active":true}`)
 
 The person can use the live view freely.

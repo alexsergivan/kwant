@@ -15,12 +15,17 @@ use uuid::Uuid;
 
 pub const MAX_REASON_CHARS: usize = 300;
 pub const MAX_URL_CHARS: usize = 300;
+/// old-sign-in-ask-lets-go: how the `closed_reason` ends on an old sign-in ask kwnt closed because
+/// its bot came back to the browser (`server::human_steps::let_go_reason`). The sign-in may still be
+/// needed, so [`Database::sign_in_asked_since`] doesn't count such an ask.
+pub const LET_GO_ENDING: &str = " is using its browser again";
 /// Most open steps per agent; an agent can't flood the person.
 pub const MAX_OPEN_PER_KWANT: i64 = 5;
 
 pub const HUMAN_STEP_KINDS: [&str; 4] = ["sign_in", "captcha", "two_factor", "other"];
 /// "open", "done", "declined", "cancelled" (its turn was stopped), "resolved_auto" (the
-/// CAPTCHA went away on its own or the person solved it without pressing Done), "timed_out" or
+/// CAPTCHA went away on its own or the person solved it without pressing Done, or kwnt closed a
+/// sign-in: `closed_reason` says why), "timed_out" or
 /// "left_for_message" (22m: the person sent a file while a turn waited on it, so it ended).
 pub const HUMAN_STEP_STATUSES: [&str; 7] = ["open", "done", "declined", "cancelled", "resolved_auto", "timed_out", "left_for_message"];
 
@@ -429,15 +434,19 @@ impl Database {
 
     /// Whether the person was already asked to sign in (or for a code) on `site` in this browser
     /// page since `since`, whatever they answered: kwnt asks for a wall it finds once, not every turn.
+    /// An ask kwnt let go because its bot came back ([`LET_GO_ENDING`]) doesn't count: nobody
+    /// answered it and its card is closed, so a page that still wants the sign-in is asked about again.
     pub async fn sign_in_asked_since(&self, page: &str, site: &str, since: DateTime<Utc>) -> Result<bool, DbError> {
         let n: i64 = sqlx::query_scalar(
             // Numbered throughout: sqlx gives a bare `?` after `?2` the next unnumbered argument (the 2nd)
             "SELECT COUNT(*) FROM human_steps WHERE kind IN ('sign_in', 'two_factor') AND COALESCE(page_key, sandbox_target) = ?1 \
-             AND substr(url, 1, length(?2)) = ?2 AND created_at >= ?3",
+             AND substr(url, 1, length(?2)) = ?2 AND created_at >= ?3 \
+             AND NOT (status = 'resolved_auto' AND substr(COALESCE(closed_reason, ''), -length(?4)) = ?4)",
         )
         .bind(page)
         .bind(site)
         .bind(since)
+        .bind(LET_GO_ENDING)
         .fetch_one(&self.pool)
         .await?;
         Ok(n > 0)
@@ -491,6 +500,14 @@ impl Database {
             .fetch_one(&self.pool)
             .await?;
         Ok(n > 0)
+    }
+
+    /// The open steps that hold this browser page (as [`Self::human_step_open_on`]), oldest first.
+    pub async fn open_human_steps_on(&self, page: &str) -> Result<Vec<HumanStep>, DbError> {
+        Ok(sqlx::query_as::<_, HumanStep>("SELECT * FROM human_steps WHERE status = 'open' AND COALESCE(page_key, sandbox_target) = ? ORDER BY created_at")
+            .bind(page)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// Moves an open step's CAPTCHA box (the widget showed up, or moved).

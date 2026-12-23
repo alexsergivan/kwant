@@ -30,11 +30,19 @@
 //! is gone in Ben's browser"), its bot carries on, and its same-site siblings close as after a Done
 //! ([`close_gone_sign_ins`]). A bot's own ask closes that way only once kwnt has seen the wall on
 //! its page since it asked: an email-first sign-in shows no password field ([`may_close_when_gone`]).
+//!
+//! old-sign-in-ask-lets-go: the person may answer by typing in the chat and leave the card open, and
+//! the bot's page then stayed held for days. When the bot that asked calls its browser again and
+//! every step open on that page is a sign-in it asked for at least [`LET_GO_AFTER_MINUTES`] ago that
+//! no turn waits on, with the person not on the page ([`may_let_go`]), those steps close as
+//! `resolved_auto` with why and the call runs ([`make_way`]). No turn starts: the bot is already in
+//! one, and its tool result says the ask was closed. Any other step still refuses the call, and the
+//! refusal names it ([`held_text`]).
 
 use super::continuity::{notify, Notification, SelfScope};
 use super::routes::{scope_for, try_kwant_turn, TurnOpts};
 use super::AppState;
-use crate::db::human_steps::{clean_request, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES};
+use crate::db::human_steps::{clean_request, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES, LET_GO_ENDING};
 use crate::db::models::{McpServer, MessageExtra, NewMessage};
 use crate::drivers::events::RuntimeEvent;
 use crate::sandbox::browser::{detect_bot_wall, BrowserController, CaptchaHit};
@@ -44,6 +52,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -435,6 +444,118 @@ async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Op
 /// on it wait until it closes. Other pages of the team are not held.
 pub async fn browser_is_held(state: &AppState, page: &str) -> bool {
     state.db.human_step_open_on(page).await.unwrap_or(false)
+}
+
+/// How old a sign-in ask is before the bot that asked may have its browser back unanswered.
+pub const LET_GO_AFTER_MINUTES: i64 = 30;
+
+/// Whether an open step gives way to a browser call by bot `by`: a sign-in (never a CAPTCHA, a code,
+/// a tools step or anything else) that this bot asked for at least [`LET_GO_AFTER_MINUTES`] ago, that
+/// no turn waits on (`waiting`), while the person isn't on its page (`person_there`).
+pub fn may_let_go(s: &HumanStep, by: &str, waiting: bool, person_there: bool, now: DateTime<Utc>) -> bool {
+    s.kind == "sign_in"
+        && !is_tools_step(s)
+        && s.kwant_id == by
+        && !waiting
+        && !person_there
+        && now - s.created_at >= chrono::Duration::minutes(LET_GO_AFTER_MINUTES)
+}
+
+/// Bot `by` is about to use browser page `page`. `Ok(None)`: nothing holds it. `Ok(Some(note))`:
+/// only old sign-in asks of its own did ([`may_let_go`]); they are closed, and `note` goes with the
+/// call's result. `Err(text)`: a step still holds it, and the call is refused with `text`. All or
+/// nothing: one step that stays keeps every step on the page open. Starts and wakes no turn.
+pub async fn make_way(state: &AppState, page: &str, by: &str) -> Result<Option<String>, String> {
+    let open = state.db.open_human_steps_on(page).await.unwrap_or_default();
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let ctrl = state.browser_controllers.lock().await.get(page).cloned();
+    let person_there = ctrl.is_some_and(|c| c.watchers() > 0 || c.person_has_control());
+    let now = Utc::now();
+    if !open.iter().all(|s| may_let_go(s, by, state.human_steps.is_waiting(&s.id), person_there, now)) {
+        return Err(held_text(&open, by, now));
+    }
+    let reason = let_go_reason(&bot_name(state, by).await);
+    let mut closed = Vec::new();
+    for s in &open {
+        // `None`: the person answered it in the meantime, or another call of this bot closed it
+        let Some(s) = close_with(state, &s.id, "resolved_auto", Some(&reason)).await else { continue };
+        say_closed(state, &s, &reason, None).await;
+        tracing::info!(human_step_id = %s.id, kwant_id = %by, page, "an old sign-in ask nobody answered was closed: its bot uses the browser again");
+        closed.push(s);
+    }
+    let left = state.db.open_human_steps_on(page).await.unwrap_or_default();
+    if !left.is_empty() {
+        return Err(held_text(&left, by, now));
+    }
+    Ok((!closed.is_empty()).then(|| let_go_note(&closed, now)))
+}
+
+/// The line an old sign-in ask closed by [`make_way`] carries on its card and in its chat. It ends
+/// in [`LET_GO_ENDING`] whatever the bot's name, and doesn't start with the name: the card puts
+/// "Closed:" before it and lowercases its first word.
+pub fn let_go_reason(bot: &str) -> String {
+    let bot: String = bot.chars().take(100).collect();
+    format!("The ask was old and {bot}{LET_GO_ENDING}")
+}
+
+/// What the bot is told with its call's result when [`make_way`] closed its old asks.
+fn let_go_note(closed: &[HumanStep], now: DateTime<Utc>) -> String {
+    let (asks, was) = if closed.len() == 1 { ("ask", "was") } else { ("asks", "were") };
+    let which: Vec<String> = closed.iter().map(|s| format!("{}asked {}", on_site(s), asked_ago(s.created_at, now))).collect();
+    format!(
+        "Note from kwnt: your earlier sign-in {asks} ({}) {was} never answered, so kwnt closed {} now that you use the browser again. \
+         If the page still asks to sign in, ask again with {TOOL}.",
+        which.join("; "),
+        if closed.len() == 1 { "it" } else { "them" },
+    )
+}
+
+/// What a bot (`by`) is told when its browser call is refused because `open` steps hold the page:
+/// what each one is, its site and when it was asked, and what frees the browser. Never the full
+/// address or the reason a bot wrote. Both ways a bot reaches the browser (its tools and its HTTP
+/// address) say this.
+pub fn held_text(open: &[HumanStep], by: &str, now: DateTime<Utc>) -> String {
+    let steps: Vec<String> = open
+        .iter()
+        .map(|s| {
+            let what = match s.kind.as_str() {
+                "sign_in" => "a sign-in",
+                "captcha" => "a human check",
+                "two_factor" => "a sign-in code",
+                _ => "a step only they can do",
+            };
+            format!("{what} {}asked {} ({})", on_site(s), asked_ago(s.created_at, now), s.created_at.format("%b %-d, %H:%M UTC"))
+        })
+        .collect();
+    let waiting = if steps.is_empty() { String::new() } else { format!(": {}", steps.join("; ")) };
+    let card = if steps.len() > 1 { "each card" } else { "that card" };
+    // only the bot that asked is started again by the answer
+    let next = if open.iter().any(|s| s.kwant_id == by) {
+        "Stop browser actions and end your turn; you get a new one when they finish."
+    } else {
+        "Stop browser actions and finish your turn without the browser."
+    };
+    format!("The browser is waiting on the person{waiting}. Done or Decline on {card} in the chat frees the browser. {next}")
+}
+
+/// `"for example.com, "`: the step's site as its host, or nothing when the step names no address.
+fn on_site(s: &HumanStep) -> String {
+    let host = s.url.as_deref().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()));
+    host.map(|h| format!("for {h}, ")).unwrap_or_default()
+}
+
+/// How long ago, in words: "just now", "5 minutes ago", "1 hour ago", "3 days ago".
+fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - at).num_minutes();
+    let (n, unit) = match minutes {
+        ..=0 => return "just now".into(),
+        1..=59 => (minutes, "minute"),
+        60..=2879 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 // Agent tool
@@ -1643,6 +1764,63 @@ mod tests {
             tools_server: None,
             tools_server_id: None,
             closed_reason: None,
+        }
+    }
+
+    /// old-sign-in-ask-lets-go: every part of the rule, one at a time.
+    #[test]
+    fn only_an_old_sign_in_of_the_same_bot_nobody_is_busy_with_is_let_go() {
+        let now = Utc::now();
+        let aged = |kind: &str, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", kind, Some("team"), None) };
+        let old = aged("sign_in", LET_GO_AFTER_MINUTES);
+        assert!(may_let_go(&old, "k", false, false, now));
+        assert!(!may_let_go(&aged("sign_in", LET_GO_AFTER_MINUTES - 1), "k", false, false, now), "too recent");
+        assert!(!may_let_go(&aged("sign_in", -60), "k", false, false, now), "a clock that was set back");
+        assert!(!may_let_go(&old, "k", true, false, now), "a turn waits on it");
+        assert!(!may_let_go(&old, "k", false, true, now), "the person is on the page");
+        assert!(!may_let_go(&old, "someone-else", false, false, now), "another bot's ask");
+        assert!(!may_let_go(&HumanStep { fix_in: Some("tools".into()), ..old.clone() }, "k", false, false, now), "a tools step");
+        for kind in ["captcha", "two_factor", "other"] {
+            assert!(!may_let_go(&aged(kind, 5000), "k", false, false, now), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_each_step_its_site_and_when_and_nothing_else() {
+        let now = "2026-03-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let at = |kind: &str, url: Option<&str>, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", kind, Some("team"), url) };
+        let sign_in = at("sign_in", Some("https://www.example.com/quiet/login"), 3 * 1440);
+        assert_eq!(
+            held_text(&[sign_in.clone()], "k", now),
+            "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC). \
+             Done or Decline on that card in the chat frees the browser. Stop browser actions and end your turn; you get a new one when they finish."
+        );
+        assert_eq!(
+            held_text(&[sign_in, at("other", None, 5)], "someone-else", now),
+            "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC); \
+             a step only they can do asked 5 minutes ago (Mar 4, 11:55 UTC). \
+             Done or Decline on each card in the chat frees the browser. Stop browser actions and finish your turn without the browser."
+        );
+    }
+
+    #[test]
+    fn how_long_ago_reads_in_whole_units() {
+        let now = Utc::now();
+        for (minutes, want) in [
+            (-5, "just now"), (0, "just now"), (1, "1 minute ago"), (59, "59 minutes ago"), (60, "1 hour ago"),
+            (119, "1 hour ago"), (2879, "47 hours ago"), (2880, "2 days ago"), (4321, "3 days ago"),
+        ] {
+            assert_eq!(asked_ago(now - chrono::Duration::minutes(minutes), now), want, "{minutes}");
+        }
+    }
+
+    /// `sign_in_asked_since` finds let-go asks by this ending.
+    #[test]
+    fn a_let_go_reason_keeps_its_ending_and_fits_whatever_the_name() {
+        for name in ["Ben".to_string(), "é".repeat(400)] {
+            let reason = let_go_reason(&name);
+            assert!(reason.ends_with(LET_GO_ENDING), "{reason}");
+            assert!(reason.chars().count() <= crate::db::human_steps::MAX_REASON_CHARS);
         }
     }
 
