@@ -4513,6 +4513,10 @@ async fn run_kwant_turn_inner(
                     next_attempt = i;
                     continue;
                 }
+                // For good now: to the bot's screen permission this is a stop, though nothing cancels the run
+                if let Some((_, token)) = &mcp_turn {
+                    super::screen_tools::gave_up(state, token);
+                }
                 let text = super::turns::stall_stop_line(&target_kwant.name, secs, stall_retried.is_some());
                 tracing::warn!(kwant = %target_kwant.id, secs, retried = stall_retried.is_some(), "turn stopped by the stall watchdog");
                 event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
