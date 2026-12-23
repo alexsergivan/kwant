@@ -12,7 +12,7 @@
 //!   provider's name, a code or an address.
 
 use super::{
-    deps::{DataAnswer, DataAsk, LifeData, FORECAST_DAYS, NO_FORECAST},
+    deps::{DataAnswer, DataAsk, LifeData, FORECAST_DAYS, MAP_BUSY, MAP_SILENT, NO_FORECAST, NO_HOME, NO_SETTINGS},
     geo::{credits, haversine_km, DriveAsk, Fetched, Forecast, Gates, Geo, GeoConfig, GeoError, Nearby, Place, Providers, Source, Spot},
     places::{self, may_look_up, Sure},
     runner::GEO_OFF,
@@ -30,16 +30,12 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
-const NO_SETTINGS: &str = "kwant couldn't read your settings";
-const NO_HOME: &str = "add your city in Settings, so kwant knows where you start";
 const HOME_UNKNOWN: &str = "the map doesn't know the city in your Settings";
 const NOT_A_PLACE: &str = "that isn't a full address";
 const PLACE_UNKNOWN: &str = "the map doesn't know this place";
 const NOT_SURE: &str = "the map has no sure match for this place";
 const WHOLE_TOWN: &str = "that's a whole town, not an address";
 const FAR_AWAY: &str = "the only match is far from your home";
-const MAP_BUSY: &str = "the map service is busy right now";
-const MAP_SILENT: &str = "the map service didn't answer";
 const WEATHER_BUSY: &str = "the weather service is busy right now";
 const WEATHER_SILENT: &str = "the weather service didn't answer";
 const NO_NEARBY: &str = "kwant can't look for nearby places here yet";
@@ -224,8 +220,9 @@ impl ServerLifeData {
     }
 }
 
-/// A map lookup's error in plain words. Not [`GeoError::line`]: that one promises another try,
-/// and nothing tries a card's lookup again by itself.
+/// A map lookup's error in plain words. Not [`GeoError::line`]: that one promises another try, and
+/// only the drive and the weather are asked about again by themselves ([`super::runner::fill_drive`],
+/// [`super::runner::fill_weather`]).
 fn map_line(e: &GeoError) -> &'static str {
     match e {
         GeoError::Limited { .. } => MAP_BUSY,
