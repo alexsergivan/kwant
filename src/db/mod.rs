@@ -86,6 +86,8 @@ pub mod life_nudge;
 pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;
+pub mod life_composio;
+pub mod life_mail_threads;
 pub mod life_sources;
 pub mod life_today;
 pub mod memory_tidy;
@@ -151,6 +153,11 @@ pub enum DbError {
 
     #[error("{0}")]
     Conflict(String),
+
+    /// A Life sync wrote for a source that is gone (removed or forgotten meanwhile): nothing
+    /// was written (onboarding spec §6 "Nothing lands after a forget").
+    #[error("the Life source is gone")]
+    Gone,
 }
 
 /// pool-idle-batch: one pooled connection kept for a few reads in a row. sqlx gives a
@@ -452,6 +459,10 @@ impl Database {
         db.migrate_life_switch().await?;
         // kwant Life's read log (the 10 background reads a day cap), add-only
         db.migrate_life_reads().await?;
+        // kwant Life's monthly Composio call budget (add-only, no foreign key, not moved)
+        db.migrate_life_composio().await?;
+        // kwant Life's Gmail reply addresses per signal (G1f, add-only, no foreign key, not moved)
+        db.migrate_life_mail_threads().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
         db.migrate_life_nudge().await?;
@@ -1290,6 +1301,14 @@ impl Database {
             .bind(space.as_str())
             .fetch_all(&self.pool)
             .await?;
+        Ok(rows.into_iter().map(McpServer::from_row).collect())
+    }
+
+    /// Every MCP server row of every space, in one SELECT, for kwant Life's key guard
+    /// (`life::key_guard::bots_values`): each row's header, env, `args`, `command` and url values
+    /// are where a bots' key can sit. Secrets included; never put in an answer.
+    pub async fn all_mcp_server_values(&self) -> Result<Vec<McpServer>, DbError> {
+        let rows = sqlx::query_as::<_, McpServerRow>("SELECT * FROM mcp_servers").fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(McpServer::from_row).collect())
     }
 

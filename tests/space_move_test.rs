@@ -270,7 +270,7 @@ async fn a_round_trip_carries_the_space_with_fresh_ids_and_the_same_next_runs() 
     let bytes = archive(&mac, &s.space).await;
     let all = entries(&bytes);
     let h = header(&bytes);
-    assert_eq!(h["format"], "kwant.move/1");
+    assert_eq!(h["format"], "kwant.move/2");
     assert_eq!(h["kwant_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(h["source"]["space_id"], s.space.as_str());
     assert_eq!(h["source"]["name"], SPACE);

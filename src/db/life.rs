@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqliteConnection};
 use std::collections::BTreeMap;
 
+/// The `settings` key set once `life_sources` has the onboarding kinds (G1c, onboarding spec §4).
+pub const SOURCES_KINDS_V2: &str = "life_sources_kinds_v2";
+
 const TABLES: [&str; 9] = [
     // §9 switch and per-space settings. Off by default.
     "CREATE TABLE IF NOT EXISTS life_spaces ( \
@@ -25,7 +28,8 @@ const TABLES: [&str; 9] = [
        geo_on INTEGER NOT NULL DEFAULT 1, prep_bot TEXT, updated_at TIMESTAMP NOT NULL)",
     "CREATE TABLE IF NOT EXISTS life_sources ( \
        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, \
-       kind TEXT NOT NULL CHECK (kind IN ('ics','vcard','mailbox','bot_email','composio_gmail','composio_calendar','letters','chat')), \
+       kind TEXT NOT NULL CHECK (kind IN ('ics','vcard','mailbox','bot_email','composio_gmail','composio_calendar', \
+         'composio_notion','composio_outlook_mail','composio_outlook_calendar','notion_token','people','letters','chat')), \
        label TEXT NOT NULL, config TEXT NOT NULL, \
        enabled INTEGER NOT NULL DEFAULT 1, etag TEXT, last_sync_at TIMESTAMP, \
        last_status TEXT, last_error TEXT, created_at TIMESTAMP NOT NULL)",
@@ -500,6 +504,41 @@ impl Database {
         for stmt in TABLES.iter().chain(INDEXES.iter()).chain(TRIGGERS.iter()) {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
+        self.migrate_life_sources_kinds_v2().await
+    }
+
+    /// Life onboarding G1c (onboarding spec §4): `life_sources`' kind CHECK takes the new kinds.
+    /// SQLite can't change a CHECK, so the table is rebuilt once, in one transaction, under the
+    /// [`SOURCES_KINDS_V2`] marker. Rows are copied by an explicit column list (and their rowid,
+    /// so a move still reads them in the order they were added), never `SELECT *`, so a column
+    /// added later can't land in the wrong place. The table has no index, trigger or foreign key
+    /// to carry over. A fresh install already has the new CHECK (`TABLES`) and only gets the
+    /// marker.
+    ///
+    /// Going back is safe: an older kwant keeps this table (`IF NOT EXISTS`), never adds the new
+    /// kinds, lists only the kinds it knows as due, and its sync skips any other kind.
+    async fn migrate_life_sources_kinds_v2(&self) -> Result<(), DbError> {
+        if self.get_setting(SOURCES_KINDS_V2).await?.is_some() {
+            return Ok(());
+        }
+        let mut tx = self.begin_write().await?;
+        let sql: Option<(String,)> =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'life_sources'").fetch_optional(&mut *tx).await?;
+        if !sql.is_some_and(|(q,)| q.contains("'notion_token'")) {
+            sqlx::query(&TABLES[1].replace("IF NOT EXISTS life_sources", "life_sources_v2")).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO life_sources_v2 (rowid, id, space_id, kind, label, config, enabled, etag, last_sync_at, last_status, \
+                 last_error, created_at) \
+                 SELECT rowid, id, space_id, kind, label, config, enabled, etag, last_sync_at, last_status, last_error, created_at \
+                 FROM life_sources ORDER BY rowid",
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DROP TABLE life_sources").execute(&mut *tx).await?;
+            sqlx::query("ALTER TABLE life_sources_v2 RENAME TO life_sources").execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(SOURCES_KINDS_V2).bind("1").execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -524,9 +563,23 @@ impl Database {
     /// new version, a cancel makes it gone, and otherwise a new Moment starts as noticed (unless
     /// the person said Never for its kind).
     pub async fn life_ingest_signal(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, false).await
+    }
+
+    /// [`Self::life_ingest_signal`] for a sync: inside the same transaction the signal's source
+    /// must still be one of the space's (onboarding spec §6). A sync that outlived its source
+    /// gets [`DbError::Gone`] and writes nothing.
+    pub async fn life_ingest_signal_from_source(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
+        self.ingest_signal(space, signal, true).await
+    }
+
+    async fn ingest_signal(&self, space: &SpaceId, signal: NewSignal, guard: bool) -> Result<Ingested, DbError> {
         let fields = serde_json::to_string(&signal.fields)?;
         let now = crate::clock::now();
         let mut tx = self.pool.begin().await?;
+        if guard {
+            super::life_sources::source_alive(&mut tx, space.as_str(), &signal.source_id).await?;
+        }
 
         let existing: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT id, fields, strong_key, moment_id FROM life_signals \

@@ -1,0 +1,453 @@
+{
+ "source": "Answer shapes from Microsoft Graph's public docs (message, internetMessageHeader) as Composio's Outlook toolkit returns them (OUTLOOK_LIST_MESSAGES, OUTLOOK_GET_MESSAGE); recorded 2026-12-22 without a dev key",
+ "note": "Synthetic content: example.si / mail.example names, the repo's own inbox fixtures; no personal data",
+ "list": {
+  "value": [
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "AAMkAGI0flightQX7TAP-0001_AAA=",
+    "from": {
+     "emailAddress": {
+      "name": "TAP Air Portugal",
+      "address": "booking@flytap.com"
+     }
+    }
+   },
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "AAMkAGI0stayHX5521-0002_AAA=",
+    "from": {
+     "emailAddress": {
+      "name": "Booking.com",
+      "address": "NoReply@Booking.com"
+     }
+    }
+   },
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "AAMkAGI0newsTAP-0003_AAA=",
+    "from": {
+     "emailAddress": {
+      "name": "TAP Air Portugal",
+      "address": "news@flytap.com"
+     }
+    }
+   },
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "AAMkAGI0personal-0004_AAA=",
+    "from": {
+     "emailAddress": {
+      "name": "Mara Lind",
+      "address": "mara.lind@example.net"
+     }
+    }
+   },
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "AAMkAGI0flightQX7TAP-0001_AAA=",
+    "from": {
+     "emailAddress": {
+      "name": "TAP Air Portugal",
+      "address": "booking@flytap.com"
+     }
+    }
+   },
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "../not-an-id",
+    "from": {
+     "emailAddress": {
+      "name": "Booking.com",
+      "address": "noreply@booking.com"
+     }
+    }
+   },
+   {
+    "@odata.etag": "W/\"CQAAABYAAAB\"",
+    "id": "AAMkAGI0lookalike-0006_AAA=",
+    "from": {
+     "emailAddress": {
+      "name": "TAP",
+      "address": "booking@notflytap.com"
+     }
+    }
+   },
+   {
+    "id": "AAMkAGI0nosender-0007_AAA="
+   }
+  ],
+  "@odata.nextLink": null
+ },
+ "messages": {
+  "AAMkAGI0flightQX7TAP-0001_AAA=": {
+   "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+   "id": "AAMkAGI0flightQX7TAP-0001_AAA=",
+   "internetMessageId": "<booking-qx7tap@flytap.com>",
+   "internetMessageHeaders": [
+    {
+     "name": "Authentication-Results",
+     "value": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=flytap.com; dkim=pass (signature was verified) header.d=flytap.com;dmarc=pass action=none header.from=flytap.com;compauth=pass reason=100"
+    },
+    {
+     "name": "From",
+     "value": "TAP Air Portugal <booking@flytap.com>"
+    },
+    {
+     "name": "To",
+     "value": "Ana Example <ana@mail.example>"
+    },
+    {
+     "name": "Subject",
+     "value": "Your booking QX7TAP is confirmed"
+    },
+    {
+     "name": "Date",
+     "value": "Sun, 13 Dec 2026 10:00:00 +0000"
+    },
+    {
+     "name": "Message-ID",
+     "value": "<booking-qx7tap@flytap.com>"
+    }
+   ],
+   "subject": "Your booking QX7TAP is confirmed",
+   "from": {
+    "emailAddress": {
+     "name": "TAP Air Portugal",
+     "address": "booking@flytap.com"
+    }
+   },
+   "replyTo": [],
+   "receivedDateTime": "2026-12-13T10:00:00Z",
+   "body": {
+    "contentType": "html",
+    "content": "<html><head>\n<script type=\"application/ld+json\">\n{\n \"@context\": \"http://schema.org\",\n \"@type\": \"FlightReservation\",\n \"reservationNumber\": \"QX7TAP\",\n \"reservationStatus\": \"http://schema.org/ReservationConfirmed\",\n \"reservationFor\": {\n  \"@type\": \"Flight\",\n  \"flightNumber\": \"1234\",\n  \"airline\": {\"@type\": \"Airline\", \"name\": \"TAP Air Portugal\", \"iataCode\": \"TP\"},\n  \"departureAirport\": {\"@type\": \"Airport\", \"name\": \"Lisbon Humberto Delgado\", \"iataCode\": \"LIS\"},\n  \"departureTime\": \"2027-01-10T09:30:00+00:00\",\n  \"arrivalAirport\": {\"@type\": \"Airport\", \"name\": \"Berlin Brandenburg\", \"iataCode\": \"BER\"},\n  \"arrivalTime\": \"2027-01-10T13:45:00+01:00\"\n }\n}\n</script>\n</head><body><p>Hello Ana, your booking QX7TAP is confirmed.</p></body></html>"
+   }
+  },
+  "AAMkAGI0stayHX5521-0002_AAA=": {
+   "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+   "id": "AAMkAGI0stayHX5521-0002_AAA=",
+   "internetMessageId": "<stay-hx5521@booking.com>",
+   "internetMessageHeaders": [
+    {
+     "name": "Authentication-Results",
+     "value": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=booking.com; dkim=pass (signature was verified) header.d=booking.com;dmarc=pass action=none header.from=booking.com;compauth=pass reason=100"
+    },
+    {
+     "name": "From",
+     "value": "Booking.com <noreply@booking.com>"
+    },
+    {
+     "name": "Reply-To",
+     "value": "Hotel Example Bled <stay@hotel-bled.example>"
+    },
+    {
+     "name": "To",
+     "value": "Ana Example <ana@mail.example>"
+    },
+    {
+     "name": "Subject",
+     "value": "Your stay HX5521 is confirmed"
+    },
+    {
+     "name": "Date",
+     "value": "Mon, 14 Dec 2026 08:00:00 +0000"
+    },
+    {
+     "name": "Message-ID",
+     "value": "<stay-hx5521@booking.com>"
+    }
+   ],
+   "subject": "Your stay HX5521 is confirmed",
+   "from": {
+    "emailAddress": {
+     "name": "Booking.com",
+     "address": "noreply@booking.com"
+    }
+   },
+   "replyTo": [
+    {
+     "emailAddress": {
+      "name": "Hotel Example Bled",
+      "address": "stay@hotel-bled.example"
+     }
+    }
+   ],
+   "receivedDateTime": "2026-12-14T08:00:00Z",
+   "body": {
+    "contentType": "html",
+    "content": "<html><head><script type=\"application/ld+json\">\n{\n \"@context\": \"http://schema.org\",\n \"@type\": \"LodgingReservation\",\n \"reservationNumber\": \"HX5521\",\n \"reservationStatus\": \"http://schema.org/ReservationConfirmed\",\n \"reservationFor\": {\n  \"@type\": \"LodgingBusiness\",\n  \"name\": \"Hotel Example Bled\",\n  \"address\": {\n   \"@type\": \"PostalAddress\",\n   \"addressLocality\": \"Bled\",\n   \"addressCountry\": \"SI\"\n  }\n },\n \"checkinTime\": \"2027-02-12T15:00:00+01:00\",\n \"checkoutTime\": \"2027-02-14T11:00:00+01:00\"\n}\n</script></head><body><p>Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed.</p></body></html>"
+   }
+  },
+  "AAMkAGI0newsTAP-0003_AAA=": {
+   "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+   "id": "AAMkAGI0newsTAP-0003_AAA=",
+   "internetMessageId": "<deals-2026-12@flytap.com>",
+   "internetMessageHeaders": [
+    {
+     "name": "Authentication-Results",
+     "value": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=flytap.com; dkim=pass (signature was verified) header.d=flytap.com;dmarc=pass action=none header.from=flytap.com;compauth=pass reason=100"
+    },
+    {
+     "name": "From",
+     "value": "TAP Air Portugal <news@flytap.com>"
+    },
+    {
+     "name": "To",
+     "value": "Ana Example <ana@mail.example>"
+    },
+    {
+     "name": "Subject",
+     "value": "Fly to Berlin from 49 EUR"
+    },
+    {
+     "name": "Date",
+     "value": "Sun, 13 Dec 2026 12:00:00 +0000"
+    },
+    {
+     "name": "Message-ID",
+     "value": "<deals-2026-12@flytap.com>"
+    },
+    {
+     "name": "List-Unsubscribe",
+     "value": "<https://www.flytap.com/unsubscribe?u=ana>"
+    },
+    {
+     "name": "List-Id",
+     "value": "TAP deals <deals.flytap.com>"
+    },
+    {
+     "name": "Precedence",
+     "value": "bulk"
+    }
+   ],
+   "subject": "Fly to Berlin from 49 EUR",
+   "from": {
+    "emailAddress": {
+     "name": "TAP Air Portugal",
+     "address": "news@flytap.com"
+    }
+   },
+   "replyTo": [],
+   "receivedDateTime": "2026-12-13T12:00:00Z",
+   "body": {
+    "contentType": "text",
+    "content": "Your flight TP 1234 from Lisbon to Berlin departs on 2027-01-10 at 09:30. Booking reference QX7PLM.\nBook now: winter deals from 49 EUR."
+   }
+  }
+ },
+ "forged_below_microsofts_fail": {
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+  "id": "AAMkAGI0stayHX5521-0002_AAA=",
+  "internetMessageId": "<stay-hx5521@booking.com>",
+  "internetMessageHeaders": [
+   {
+    "name": "Authentication-Results",
+    "value": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=booking.com; dkim=pass (signature was verified) header.d=booking.com;dmarc=fail action=none header.from=booking.com;compauth=pass reason=100"
+   },
+   {
+    "name": "Authentication-Results",
+    "value": "mx.microsoft.com; dmarc=pass header.from=booking.com"
+   },
+   {
+    "name": "From",
+    "value": "Booking.com <noreply@booking.com>"
+   },
+   {
+    "name": "Reply-To",
+    "value": "Hotel Example Bled <stay@hotel-bled.example>"
+   },
+   {
+    "name": "To",
+    "value": "Ana Example <ana@mail.example>"
+   },
+   {
+    "name": "Subject",
+    "value": "Your stay HX5521 is confirmed"
+   },
+   {
+    "name": "Date",
+    "value": "Mon, 14 Dec 2026 08:00:00 +0000"
+   },
+   {
+    "name": "Message-ID",
+    "value": "<stay-hx5521@booking.com>"
+   }
+  ],
+  "subject": "Your stay HX5521 is confirmed",
+  "from": {
+   "emailAddress": {
+    "name": "Booking.com",
+    "address": "noreply@booking.com"
+   }
+  },
+  "replyTo": [
+   {
+    "emailAddress": {
+     "name": "Hotel Example Bled",
+     "address": "stay@hotel-bled.example"
+    }
+   }
+  ],
+  "receivedDateTime": "2026-12-14T08:00:00Z",
+  "body": {
+   "contentType": "html",
+   "content": "<html><head><script type=\"application/ld+json\">\n{\n \"@context\": \"http://schema.org\",\n \"@type\": \"LodgingReservation\",\n \"reservationNumber\": \"HX5521\",\n \"reservationStatus\": \"http://schema.org/ReservationConfirmed\",\n \"reservationFor\": {\n  \"@type\": \"LodgingBusiness\",\n  \"name\": \"Hotel Example Bled\",\n  \"address\": {\n   \"@type\": \"PostalAddress\",\n   \"addressLocality\": \"Bled\",\n   \"addressCountry\": \"SI\"\n  }\n },\n \"checkinTime\": \"2027-02-12T15:00:00+01:00\",\n \"checkoutTime\": \"2027-02-14T11:00:00+01:00\"\n}\n</script></head><body><p>Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed.</p></body></html>"
+  }
+ },
+ "forged_server_names": {
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+  "id": "AAMkAGI0stayHX5521-0002_AAA=",
+  "internetMessageId": "<stay-hx5521@booking.com>",
+  "internetMessageHeaders": [
+   {
+    "name": "Authentication-Results",
+    "value": "mx.microsoft.com; dmarc=pass header.from=booking.com"
+   },
+   {
+    "name": "Authentication-Results",
+    "value": "mx.google.com; dmarc=pass header.from=booking.com"
+   },
+   {
+    "name": "From",
+    "value": "Booking.com <noreply@booking.com>"
+   },
+   {
+    "name": "Reply-To",
+    "value": "Hotel Example Bled <stay@hotel-bled.example>"
+   },
+   {
+    "name": "To",
+    "value": "Ana Example <ana@mail.example>"
+   },
+   {
+    "name": "Subject",
+    "value": "Your stay HX5521 is confirmed"
+   },
+   {
+    "name": "Date",
+    "value": "Mon, 14 Dec 2026 08:00:00 +0000"
+   },
+   {
+    "name": "Message-ID",
+    "value": "<stay-hx5521@booking.com>"
+   }
+  ],
+  "subject": "Your stay HX5521 is confirmed",
+  "from": {
+   "emailAddress": {
+    "name": "Booking.com",
+    "address": "noreply@booking.com"
+   }
+  },
+  "replyTo": [
+   {
+    "emailAddress": {
+     "name": "Hotel Example Bled",
+     "address": "stay@hotel-bled.example"
+    }
+   }
+  ],
+  "receivedDateTime": "2026-12-14T08:00:00Z",
+  "body": {
+   "contentType": "html",
+   "content": "<html><head><script type=\"application/ld+json\">\n{\n \"@context\": \"http://schema.org\",\n \"@type\": \"LodgingReservation\",\n \"reservationNumber\": \"HX5521\",\n \"reservationStatus\": \"http://schema.org/ReservationConfirmed\",\n \"reservationFor\": {\n  \"@type\": \"LodgingBusiness\",\n  \"name\": \"Hotel Example Bled\",\n  \"address\": {\n   \"@type\": \"PostalAddress\",\n   \"addressLocality\": \"Bled\",\n   \"addressCountry\": \"SI\"\n  }\n },\n \"checkinTime\": \"2027-02-12T15:00:00+01:00\",\n \"checkoutTime\": \"2027-02-14T11:00:00+01:00\"\n}\n</script></head><body><p>Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed.</p></body></html>"
+  }
+ },
+ "map_headers": {
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+  "id": "AAMkAGI0stayHX5521-0002_AAA=",
+  "internetMessageId": "<stay-hx5521@booking.com>",
+  "internetMessageHeaders": {
+   "Authentication-Results": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=booking.com; dkim=pass (signature was verified) header.d=booking.com;dmarc=pass action=none header.from=booking.com;compauth=pass reason=100",
+   "From": "Booking.com <noreply@booking.com>",
+   "Reply-To": "Hotel Example Bled <stay@hotel-bled.example>",
+   "To": "Ana Example <ana@mail.example>",
+   "Subject": "Your stay HX5521 is confirmed",
+   "Date": "Mon, 14 Dec 2026 08:00:00 +0000",
+   "Message-ID": "<stay-hx5521@booking.com>"
+  },
+  "subject": "Your stay HX5521 is confirmed",
+  "from": {
+   "emailAddress": {
+    "name": "Booking.com",
+    "address": "noreply@booking.com"
+   }
+  },
+  "replyTo": [
+   {
+    "emailAddress": {
+     "name": "Hotel Example Bled",
+     "address": "stay@hotel-bled.example"
+    }
+   }
+  ],
+  "receivedDateTime": "2026-12-14T08:00:00Z",
+  "body": {
+   "contentType": "html",
+   "content": "<html><head><script type=\"application/ld+json\">\n{\n \"@context\": \"http://schema.org\",\n \"@type\": \"LodgingReservation\",\n \"reservationNumber\": \"HX5521\",\n \"reservationStatus\": \"http://schema.org/ReservationConfirmed\",\n \"reservationFor\": {\n  \"@type\": \"LodgingBusiness\",\n  \"name\": \"Hotel Example Bled\",\n  \"address\": {\n   \"@type\": \"PostalAddress\",\n   \"addressLocality\": \"Bled\",\n   \"addressCountry\": \"SI\"\n  }\n },\n \"checkinTime\": \"2027-02-12T15:00:00+01:00\",\n \"checkoutTime\": \"2027-02-14T11:00:00+01:00\"\n}\n</script></head><body><p>Hello Ana, your stay HX5521 at Hotel Example Bled is confirmed.</p></body></html>"
+  }
+ },
+ "scripts_removed": {
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+  "id": "AAMkAGI0plainQX7TAP-0005_AAA=",
+  "internetMessageId": "<booking-qx7tap@flytap.com>",
+  "internetMessageHeaders": [
+   {
+    "name": "Authentication-Results",
+    "value": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=flytap.com; dkim=pass (signature was verified) header.d=flytap.com;dmarc=pass action=none header.from=flytap.com;compauth=pass reason=100"
+   },
+   {
+    "name": "From",
+    "value": "TAP Air Portugal <booking@flytap.com>"
+   },
+   {
+    "name": "To",
+    "value": "Ana Example <ana@mail.example>"
+   },
+   {
+    "name": "Subject",
+    "value": "Your booking QX7TAP is confirmed"
+   },
+   {
+    "name": "Date",
+    "value": "Sun, 13 Dec 2026 10:00:00 +0000"
+   },
+   {
+    "name": "Message-ID",
+    "value": "<booking-qx7tap@flytap.com>"
+   }
+  ],
+  "subject": "Your booking QX7TAP is confirmed",
+  "from": {
+   "emailAddress": {
+    "name": "TAP Air Portugal",
+    "address": "booking@flytap.com"
+   }
+  },
+  "replyTo": [],
+  "receivedDateTime": "2026-12-13T10:00:00Z",
+  "body": {
+   "contentType": "html",
+   "content": "<html><head></head><body><p>Hello Ana, your booking QX7TAP is confirmed.</p><p>TP1234 Lisbon (LIS) 2027-01-10T09:30 to Berlin (BER)</p></body></html>"
+  }
+ },
+ "headers_missing": {
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ana')/messages/$entity",
+  "id": "AAMkAGI0plainQX7TAP-0005_AAA=",
+  "internetMessageId": "<booking-qx7tap@flytap.com>",
+  "subject": "Your booking QX7TAP is confirmed",
+  "from": {
+   "emailAddress": {
+    "name": "TAP Air Portugal",
+    "address": "booking@flytap.com"
+   }
+  },
+  "replyTo": [],
+  "receivedDateTime": "2026-12-13T10:00:00Z",
+  "body": {
+   "contentType": "html",
+   "content": "<html><head></head><body><p>Hello Ana, your booking QX7TAP is confirmed.</p><p>TP1234 Lisbon (LIS) 2027-01-10T09:30 to Berlin (BER)</p></body></html>"
+  }
+ }
+}
