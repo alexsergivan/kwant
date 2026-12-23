@@ -11,10 +11,13 @@
 
 pub mod deps;
 pub mod event_ics;
+pub mod first_read;
 pub mod geo;
 pub mod ics;
 pub mod moments;
+pub mod people;
 pub mod nudge;
+pub mod onboarding;
 pub mod playbook;
 pub mod runner;
 pub mod reader;

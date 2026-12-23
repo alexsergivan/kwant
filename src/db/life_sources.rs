@@ -125,7 +125,7 @@ impl Database {
         Ok(sqlx::query_as::<_, LifeSourceRow>(
             "SELECT s.id, s.space_id, s.kind, s.label, s.config, s.enabled, s.etag, s.last_sync_at, s.last_status, s.last_error, s.created_at \
              FROM life_sources s JOIN life_spaces l ON l.space_id = s.space_id AND l.on_ = 1 \
-             WHERE s.enabled = 1 AND s.kind IN ('ics', 'vcard', 'mailbox', 'letters') \
+             WHERE s.enabled = 1 AND s.kind IN ('ics', 'vcard', 'mailbox', 'letters', 'people') \
                AND (s.last_sync_at IS NULL OR s.last_sync_at < ?) \
              ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?",
         )
@@ -146,13 +146,18 @@ impl Database {
     }
 
     pub async fn life_mail_mark_seen(&self, space: &str, source_id: &str, mail_ref: &str, at: DateTime<Utc>) -> Result<(), DbError> {
-        sqlx::query("INSERT OR IGNORE INTO life_mail_seen (source_id, ref, space_id, seen_at) VALUES (?, ?, ?, ?)")
-            .bind(source_id)
-            .bind(mail_ref)
-            .bind(space)
-            .bind(at)
-            .execute(&self.pool)
-            .await?;
+        // Only while the source is still there: a sync that outlives a forget writes nothing
+        // (onboarding spec §6). One statement, so the check and the insert can't be split.
+        sqlx::query(
+            "INSERT OR IGNORE INTO life_mail_seen (source_id, ref, space_id, seen_at) \
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM life_sources WHERE id = ?1 AND space_id = ?3)",
+        )
+        .bind(source_id)
+        .bind(mail_ref)
+        .bind(space)
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
         sqlx::query("DELETE FROM life_mail_seen WHERE seen_at < ?").bind(at - chrono::Duration::days(MAIL_SEEN_KEEP_DAYS)).execute(&self.pool).await?;
         Ok(())
     }
