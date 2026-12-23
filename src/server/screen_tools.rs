@@ -14,6 +14,9 @@
 //!   the bot's "Always allow in <App>".
 //! - A turn dropped before its own end (a time limit, a panic) ends its session too ([`CutOff`]):
 //!   its helper and its program stop, and so does the bot's "Always allow in <App>".
+//! - So does the bot's "Always allow in <App>" when a turn that used the screen was stopped any other
+//!   way: the message box's Stop, or kwant stopping a silent one ([`end`]). Only a turn that ends by
+//!   itself keeps it.
 //! - What a bot types or presses is on the card while it waits for the person (only its length, for a
 //!   password), and nowhere else: not in the approval record, the saved reply, the events or the
 //!   helper's own answer ([`typed_answer`]).
@@ -1068,7 +1071,8 @@ pub async fn finish(state: &AppState, token: &str) {
 
 /// How `turn`, already off the list, stops using the screen: its helper closed and, once, the end
 /// told. `cut_off` is a turn that was dropped before its own end: its program, still running, stops
-/// too, and so does the bot's "Always allow in <App>".
+/// too. The bot's "Always allow in <App>" goes with a turn that was cut off or stopped (its run was
+/// cancelled: the message box's Stop, a silent turn), and stays when the turn ended by itself.
 async fn end(state: AppState, turn: Arc<ScreenTurn>, cut_off: Option<AbortHandle>) {
     turn.close().await;
     // Read after the close: a call that was on its way has let go of the helper by now
@@ -1082,8 +1086,11 @@ async fn end(state: AppState, turn: Arc<ScreenTurn>, cut_off: Option<AbortHandle
         return;
     }
     let bot = turn.scope.kwant_id.clone();
+    // The run's own token, not `stopped` below it, which every end cancels. Nothing cancels a run
+    // that ends by itself
+    let run_stopped = turn.scope.cancel.as_ref().is_some_and(CancellationToken::is_cancelled);
     // Last, as in [`stop`], so nothing that was still running can put one back
-    let cleared_grants = if cut_off.is_some() { state.screen_turns.grants.clear(&bot) } else { Vec::new() };
+    let cleared_grants = if cut_off.is_some() || run_stopped { state.screen_turns.grants.clear(&bot) } else { Vec::new() };
     let _ = state.event_sender.send(RuntimeEvent::ScreenSessionEnded {
         agent_id: bot,
         turn_id: Some(turn.turn_id.clone()),

@@ -386,7 +386,7 @@ pub enum RuntimeEvent {
     ScreenSession { agent_id: String, turn_id: String, apps: Vec<String>, actions: u32, waiting: bool },
     /// It stopped using it. `reason`: `finished` (the turn ended), `stopped` (the person's Stop) or
     /// `switched_off`; `turn_id` only for `finished`. `cleared_grants`: the apps whose "Always allow
-    /// in <App>" is gone (a turn that reached its own end clears none; one cut off before it does).
+    /// in <App>" is gone (a turn that ended by itself clears none; one cut off or stopped does).
     #[serde(rename = "screen_session_ended", alias = "ScreenSessionEnded")]
     ScreenSessionEnded {
         agent_id: String,
