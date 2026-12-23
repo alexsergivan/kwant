@@ -262,6 +262,101 @@ pub async fn merge_ok(state: &AppState, bot: &str, spaces: &[&str]) -> bool {
     false
 }
 
+// ── …and in every other turn (always-merge-in-every-turn) ──────────────────────────────────
+
+/// An ordinary turn's block when the person has always allowed merging. It grants nothing: the
+/// floor check still decides every merge. Without it the grant only spoke in a step's block, so a
+/// bot asked for a fix in plain words opened its pull request and stopped.
+pub const MERGE_ANY_TURN: &str = "[Merging]\nThe person has said to merge without asking. When you open a pull request for work \
+    they asked for, merge it yourself once its checks pass (or the repo has no CI), and say so. If the checks can't finish in this \
+    turn, say that it isn't merged and why. Leave it open if they asked to review it first. Never force-push, delete branches or \
+    tag a release.";
+/// Added when the team's pinned instructions carry the pack's merge rule, as [`MERGE_OK_OVER_TEAM`]
+/// does for a step.
+pub const MERGE_ANY_TURN_OVER_TEAM: &str = "This holds whatever the team's instructions say about merging.";
+
+/// Who an ordinary turn works for, as far as its options say ([`merge_block`]).
+pub(super) enum Starter {
+    /// The person's message or one of their routines.
+    Person,
+    /// A teammate's hand-off, by its id: whoever wrote in the chat it came from.
+    HandOff(String),
+    /// The turn doesn't say (an @mention in a chat, a lead hearing its results, a retry): whoever
+    /// wrote last in its chat.
+    Chat,
+}
+
+/// The "[Merging]" block of an ordinary turn, or nothing. The caller has checked that the turn has
+/// tools, no step text and no plan lock, and works in a git repository. Nothing without the grant,
+/// while a Framework change is open in the chat (its steps say when to merge), or when someone
+/// other than the person is behind the turn.
+pub(super) async fn merge_block(scope: &TurnScope, kwant: &Kwant, starter: Starter) -> String {
+    let state = &scope.state;
+    let team = match &scope.team_keys {
+        Some((id, _)) => state.db.get_team(id).await.ok().flatten(),
+        None => None,
+    };
+    let team_space = team.as_ref().map_or("", |t| t.space_id.as_str());
+    if !merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), team_space]).await {
+        return String::new();
+    }
+    let hand_off = match &starter {
+        Starter::HandOff(id) => Some(id.as_str()),
+        Starter::Person | Starter::Chat => None,
+    };
+    let Some((chat, before)) = root_chat(state, scope.context_id(kwant), hand_off).await else {
+        return String::new();
+    };
+    // A failed read counts as an open change: say nothing rather than speak over its steps
+    let Ok(open) = state.db.open_framework_change(&chat).await else {
+        return String::new();
+    };
+    if open.is_some_and(|c| pending(&c).is_some() || !replaceable(&c, chrono::Utc::now())) {
+        return String::new();
+    }
+    if !matches!(starter, Starter::Person) && !persons_chat(state, &chat, before).await {
+        return String::new();
+    }
+    let over_team = team.as_ref().and_then(|t| t.instructions.as_deref()).is_some_and(|i| i.contains(NEVER_MERGE));
+    let more = if over_team { format!(" {MERGE_ANY_TURN_OVER_TEAM}") } else { String::new() };
+    format!("\n\n{MERGE_ANY_TURN}{more}")
+}
+
+/// The chat the work in `chat` was asked for in: up through the hand-offs, starting with
+/// `hand_off` when the turn works on one. With it, when the first of them was made. `None` when it
+/// can't be read or the hand-offs go too deep.
+async fn root_chat(state: &AppState, mut chat: String, hand_off: Option<&str>) -> Option<(String, Option<chrono::DateTime<chrono::Utc>>)> {
+    let mut before = None;
+    if let Some(id) = hand_off {
+        let d = state.db.get_delegation(id).await.ok().flatten()?;
+        chat = d.origin_context()?.to_string();
+        before = Some(d.created_at);
+    }
+    for _ in 0..MAX_HOPS {
+        let Some(d) = state.db.delegation_for_thread(&chat).await.ok()? else {
+            return Some((chat, before));
+        };
+        chat = d.origin_context()?.to_string();
+        before = Some(d.created_at);
+    }
+    None
+}
+
+/// How many of a chat's newest messages [`persons_chat`] reads.
+const ASKER_MESSAGES: i64 = 100;
+
+/// Whether the person (or their routine) wrote last in `chat`, up to `before`, and no customer,
+/// guest or connected agent writes there: with one in the chat, who asked for the work isn't
+/// certain.
+async fn persons_chat(state: &AppState, chat: &str, before: Option<chrono::DateTime<chrono::Utc>>) -> bool {
+    let messages = state.db.list_messages(chat, ASKER_MESSAGES).await.unwrap_or_default();
+    if messages.iter().any(crate::drivers::from_outsider) {
+        return false;
+    }
+    let in_time = |m: &&Message| before.is_none_or(|b| m.created_at.is_none_or(|at| at <= b));
+    messages.iter().rev().filter(in_time).find(|m| m.sender_role == "user").is_some_and(crate::drivers::from_person)
+}
+
 /// kwant default's plan step 5 ends with this approval line (packs/methods/kwant/stages/plan.md).
 pub const WAIT_FOR_OK: &str = "For anything bigger, wait for the person's OK.";
 /// What a step prompt says instead when the change doesn't stop after this step (`never`, or not
