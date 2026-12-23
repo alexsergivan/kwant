@@ -102,9 +102,9 @@ test('Always allow on a look says it is for this chat, and where to take it back
   const { host } = show(card(LOOK, 'get_desktop_state'));
   assert.equal(always(host).textContent.trim(), 'Always allow in this chat');
   assert.equal(always(host).getAttribute('aria-label'), 'Always allow in this chat, this kind of look');
-  assert.equal(line(host), 'Always allow: in this chat, Mia won’t ask again before this kind of look. Take it back in Mia’s settings.');
+  assert.equal(line(host), 'Always allow: in this chat, Mia won’t ask again before this kind of look, in any app. Take it back in Mia’s settings.');
   const nameless = show(card(LOOK, 'zoom', { kwant_name: undefined }));
-  assert.equal(line(nameless.host), 'Always allow: in this chat, this bot won’t ask again before this kind of look. Take it back in the bot’s settings.');
+  assert.equal(line(nameless.host), 'Always allow: in this chat, this bot won’t ask again before this kind of look, in any app. Take it back in the bot’s settings.');
 });
 
 test('a long app, control or window name is there to read in full, not in a tooltip', () => {
@@ -336,6 +336,98 @@ const away = (screen, over = {}) => {
 test('the Inbox row and the Needs-you line say the card’s sentence', () => {
   assert.equal(m.rowTitle(away({})), 'Click Save in TextEdit');
   assert.equal(m.approvalLine(away({})), 'Mia wants to click Save in TextEdit');
+});
+
+// ---- which click it is, and what can't be seen in typed text (qa.md F1 to F3)
+
+const args = (a) => ({ arguments: { app: 'Finder', ...a } });
+const CLICKS = [
+  ['a plain click', 'click', {}, 'click', 'Click'],
+  ['a plain click, spelled out', 'click', { button: 'left', count: 1, action: 'press' }, 'click', 'Click'],
+  ['double_click', 'double_click', {}, 'double-click', 'Double-click'],
+  ['right_click', 'right_click', {}, 'right-click', 'Right-click'],
+  ['click with count 2', 'click', { count: 2 }, 'double-click', 'Double-click'],
+  ['click with the right button', 'click', { button: 'right' }, 'right-click', 'Right-click'],
+  ['click with count 3', 'click', { count: 3 }, 'triple-click', 'Triple-click'],
+  ['click with the middle button', 'click', { button: 'middle' }, 'middle-click', 'Middle-click'],
+  ['the control’s own open', 'click', { action: 'open' }, 'open', 'Open'],
+  ['the control’s own menu', 'click', { action: 'show_menu' }, 'open the menu of', 'Open the menu of'],
+  ['any other action of the control', 'click', { action: 'confirm' }, 'use', 'Use'],
+  ['an action beside a count', 'click', { action: 'pick', count: 2 }, 'use', 'Use'],
+  ['a button this app doesn’t know', 'click', { button: 'side' }, 'use', 'Use'],
+  ['a count that can’t be read', 'click', { count: 'two' }, 'use', 'Use'],
+];
+for (const [what, tool, a, verb, Verb] of CLICKS) {
+  const named = { app: 'Finder', target_label: 'report.command' };
+  test(`which click: ${what}`, () => {
+    const c = card(named, tool, args(a));
+    const { host } = show(c);
+    assert.ok(host.textContent.includes(`Mia wants to ${verb} report.command in Finder`), host.textContent);
+    assert.deepEqual(facts(host)[1], ['Action', `${Verb} “report.command”`]);
+    const row = away(named, { tool_name: c.tool_name, details: c.details });
+    assert.equal(m.rowTitle(row), `${Verb} report.command in Finder`);
+    assert.equal(m.approvalLine(row), `Mia wants to ${verb} report.command in Finder`);
+  });
+}
+test('which click: a spot with no name', () => {
+  const at = (tool, a) => {
+    const c = card({ app: 'Finder', target_label: null }, tool, args(a));
+    return [m.approvalAction(c), facts(show(c).host)[1][1]];
+  };
+  assert.deepEqual(at('double_click', {}), ['double-click in Finder', 'Double-click a spot that has no name']);
+  assert.deepEqual(at('click', { button: 'right' }), ['right-click in Finder', 'Right-click a spot that has no name']);
+  assert.deepEqual(at('click', { action: 'confirm' }), ['use something in Finder', 'Use a spot that has no name']);
+});
+test('which click: more of them than there is a word for', () => {
+  const c = card({ target_label: 'Next' }, 'click', args({ button: 'right', count: 2 }));
+  assert.equal(m.approvalAction(c), 'right-click Next 2 times in TextEdit');
+  assert.equal(facts(show(c).host)[1][1], 'Right-click “Next” 2 times');
+});
+
+const typed = (text, over = {}) => card({ app: 'Terminal', action: 'type', target_label: null, text, ...over }, 'type_text');
+test('typed text that ends in a line break says it presses Return', () => {
+  const said = (c) => [m.approvalAction(c), facts(show(c).host)[1][1]];
+  assert.deepEqual(said(typed('rm -rf x')), ['type in Terminal', 'Type 1 line of text']);
+  for (const end of ['\n', '\r\n', '\r']) {
+    assert.deepEqual(said(typed(`rm -rf x${end}`)), ['type in Terminal and press Return', 'Type 1 line of text, then press Return'], JSON.stringify(end));
+  }
+  assert.deepEqual(said(typed('a\nb\n', { target_label: 'Body' })), ['type in Terminal and press Return', 'Type 2 lines of text in “Body”, then press Return']);
+  assert.equal(said(typed('a\nb'))[1], 'Type 2 lines of text');
+  const c = typed('rm -rf x\n');
+  assert.equal(m.approvalLine(away({}, { tool_name: c.tool_name, details: c.details })), 'Mia wants to type in Terminal and press Return');
+});
+test('text that is only a line break is a press of Return, with no empty box', () => {
+  const { host } = show(typed('\n'));
+  assert.ok(host.textContent.includes('Mia wants to press Return in Terminal'), host.textContent);
+  assert.equal(facts(host)[1][1], 'Press Return');
+  assert.ok(!host.querySelector('[data-screen-box]'));
+  assert.equal(facts(show(typed('\r\n\r\n')).host)[1][1], 'Press Return 2 times');
+});
+
+const box = (host) => host.querySelector('[data-screen-box] pre');
+const marks = (host) => [...box(host).querySelectorAll('[data-screen-mark]')].map((e) => e.getAttribute('aria-label') ?? e.textContent);
+test('characters nobody would see are marked in typed text', () => {
+  const { host } = show(typed('safe\u202Etxt\u200B\u200B.\tend\u001B'));
+  assert.deepEqual(marks(host), ['hidden character', '2 hidden characters', 'tab', 'hidden character']);
+  assert.doesNotMatch(host.innerHTML, /[\u202E\u200B\u001B\t]/);
+  assert.ok(box(host).textContent.startsWith('safe') && box(host).textContent.includes('txt'));
+});
+test('characters nobody would see are marked in links, a line break too', () => {
+  const urls = ['https://example.com/\u202Egpj.exe', 'https://example.com/a\nhttps://example.org/b', ' \uFEFF'];
+  const { host } = show(card({ app: 'Safari', action: 'open', target_label: null, urls, can_always_allow: false }, 'launch_app'));
+  assert.deepEqual(marks(host), ['hidden character', 'hidden character', 'hidden character']);
+  assert.equal(box(host).textContent.split('\n').length, 3, 'one line for each link');
+  assert.doesNotMatch(host.innerHTML, /[\u202E\uFEFF]/);
+});
+test('a menu’s name and a key can’t hide characters either', () => {
+  assert.equal(m.approvalAction(card({ action: 'menu', text: 'File › \u202EevaS' }, 'invoke_menu')), 'choose File › [hidden character]evaS in TextEdit');
+  assert.equal(m.approvalAction(card({ action: 'keys', text: 'cmd+\u200B' }, 'press_key')), 'press ⌘[hidden character] in TextEdit');
+});
+test('ordinary text, accents, other scripts and emoji carry no marks', () => {
+  const text = 'Žiga, déjà vu\nمرحبا שלום 日本\n👩‍👩‍👧 ❤️ 1️⃣ 👍🏽 a b';
+  const { host } = show(typed(text));
+  assert.deepEqual(marks(host), []);
+  assert.equal(box(host).textContent, text);
 });
 
 // ---- what must stay as it was; these pass on the old code too

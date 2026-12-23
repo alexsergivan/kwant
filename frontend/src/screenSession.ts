@@ -161,9 +161,13 @@ export async function stopScreen(botId: string): Promise<StopAnswer> {
     clearTimeout(timer);
   }
 }
-/** Stop's answer, in case its event never came: the strip goes, and the note stays or comes. */
-export function applyStopAnswer(u: ScreenUse, botId: string, a: StopAnswer): ScreenUse {
+/** This bot's turns that use the screen now: the ones a Stop is for. */
+export const turnsOf = (u: ScreenUse, botId: string): string[] => u.sessions.flatMap((s) => (s.botId === botId ? s.turnId : []));
+/** Stop's answer, in case its event never came: the strip goes, and the note stays or comes. `pressed`: the turns Stop was for. */
+export function applyStopAnswer(u: ScreenUse, botId: string, a: StopAnswer, pressed: string[]): ScreenUse {
   if (!a.ok) return u;
+  // The bot's next turn already uses the screen: its strip and Stop stay
+  if (turnsOf(u, botId).some((t) => !pressed.includes(t))) return endSessions(u, (s) => pressed.includes(s.turnId));
   const v = heardBot(u, botId);
   if (!a.stopped && a.cleared.length === 0) return endSessions(v, (s) => s.botId === botId);
   return stop(v, botId, a.stopped, a.cleared);

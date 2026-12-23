@@ -1,7 +1,7 @@
 // screen-control-s4b: the parts of an approval card for a step on this Mac's screen (screenAct.ts has the words).
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AppWindow, Lock } from 'lucide-react';
-import { screenBox, screenFacts, secretLine, type ScreenStep, type Words } from '../screenAct';
+import { partText, screenBox, screenFacts, secretLine, type Part, type ScreenStep, type Words } from '../screenAct';
 
 export const ScreenWords: React.FC<{ words: Words[] }> = ({ words }) => (
   <>
@@ -35,11 +35,25 @@ export const ScreenFacts: React.FC<{ step: ScreenStep; bot: string | null }> = (
 const CLOSED = 'max-h-[7.75rem] overflow-hidden';
 const looksLong = (t: string) => t.length > 240 || t.split('\n').length > 6;
 
+/** A tab, or characters nobody would see. The line can break after a tab, as after the real one. */
+const Mark: React.FC<{ part: Exclude<Part, string> }> = ({ part }) =>
+  'tab' in part ? (
+    <>
+      <span role="img" aria-label="tab" data-screen-mark="" className="text-muted">
+        {partText(part)}
+      </span>{' '}
+    </>
+  ) : (
+    <span data-screen-mark="" className="mx-0.5 box-decoration-clone rounded border border-zinc-700 px-1 font-sans text-warn">
+      {partText(part)}
+    </span>
+  );
+
 /** What it types, whole and readable before the person says yes; a secret shows its length and nothing else. */
 export const ScreenBox: React.FC<{ step: ScreenStep }> = ({ step }) => {
   const secret = secretLine(step);
   const box = screenBox(step);
-  const text = box?.text ?? '';
+  const text = box?.parts.map(partText).join('') ?? '';
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(() => looksLong(text));
   const ref = useRef<HTMLPreElement>(null);
@@ -73,7 +87,9 @@ export const ScreenBox: React.FC<{ step: ScreenStep }> = ({ step }) => {
         aria-label={box.label}
         className={`font-mono text-meta leading-normal whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-md border border-zinc-800 bg-zinc-950/70 p-2 text-zinc-100 ${open ? '' : CLOSED}`}
       >
-        {text}
+        {box.parts.map((p, i) => (
+          <React.Fragment key={i}>{typeof p === 'string' ? p : <Mark part={p} />}</React.Fragment>
+        ))}
       </pre>
       {long && (
         <button

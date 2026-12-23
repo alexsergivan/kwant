@@ -32,7 +32,7 @@ import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalModeApi, approvalsOff } from './approvalMode';
 import { ScreenStrip } from './components/ScreenStrip';
-import { NO_SCREEN_USE, applyScreenEvent, applyStopAnswer, connectionBack, fetchSessions, sessionsAsked, sessionsRead, stopScreen, turnsRead } from './screenSession';
+import { NO_SCREEN_USE, applyScreenEvent, applyStopAnswer, connectionBack, fetchSessions, sessionsAsked, sessionsRead, stopScreen, turnsOf, turnsRead } from './screenSession';
 import { closeTip, recordAllow, tipDue } from './approvalsTip';
 import { ApprovalsTip, TIP_DONE } from './components/ApprovalsTip';
 import { QuestionCard } from './components/QuestionCard';
@@ -5797,8 +5797,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           screenUse.sessions.some((s) => s.botId === k.id && turns[s.turnId]?.context_id === openCtx),
       )}
       onStop={async (id) => {
+        const pressed = turnsOf(screenUse, id);
         const answer = await stopScreen(id);
-        setScreenUse((u) => applyStopAnswer(u, id, answer));
+        setScreenUse((u) => applyStopAnswer(u, id, answer, pressed));
         return answer.ok;
       }}
     />
