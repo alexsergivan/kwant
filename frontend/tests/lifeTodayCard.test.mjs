@@ -483,6 +483,44 @@ test('a card that is out of date loads again and says so', async () => {
   assert.ok(button(t.card('lmom_trip'), 'Looks good'));
 });
 
+test('a card that changes during the Undo time: Looks good carries the version the person read, and the new card is shown', async () => {
+  const changes = { 'new details': {}, 'a new question': { uncertain: [ask('back', ['14:05', '14:55'])] } };
+  for (const [what, over] of Object.entries(changes)) {
+    const s = server([trip()]);
+    const t = await mount();
+    await click(button(t.card('lmom_trip'), 'Looks good'), 'Looks good');
+    Object.assign(s.moments.get('lmom_trip'), { version: 3, title: 'Your Lisbon trip moved to Friday', ...over });
+    const reads = s.reads();
+    await news();
+    assert.ok(await until(() => s.reads() > reads && text(t.card('lmom_trip')).includes('moved to Friday')), `${what}: Today has the new version during the wait`);
+    assert.equal(s.of(/accept$/).length, 0, `${what}: still inside the Undo time`);
+    await letGo();
+    assert.deepEqual(s.of(/accept$/).map((c) => c.body.version), [2], `${what}: the yes is for the card that was tapped`);
+    assert.equal(s.moments.get('lmom_trip').state, 'ready', `${what}: nothing was accepted`);
+    assert.ok(await until(() => button(t.card('lmom_trip'), over.uncertain ? 'Neither' : 'Looks good')), `${what}: the new card is open for an answer`);
+    assert.match(text(t.card('lmom_trip')), /moved to Friday.*This card changed while you looked\. Here is the new one\./, `${what}: and it says why`);
+    assert.match(t.line(), /1 thing is ready/, `${what}: it waits for the person again`);
+  }
+});
+
+test('Looks good and Not now take the card out of the number at once, and Undo puts it back', async () => {
+  server([trip(), trip({ moment_id: 'lmom_trip2', title: 'Your Porto trip is ready', act_by: '2027-02-05' })]);
+  const t = await mount();
+  const count = () => text(t.el.querySelector('#life-ready')?.parentElement);
+  assert.match(t.line(), /2 things are ready/);
+  await click(button(t.card('lmom_trip'), 'Looks good'), 'Looks good');
+  assert.match(t.line(), /1 thing is ready/, 'a folded card doesn’t wait for a yes');
+  assert.match(t.status(), /accepted\. Undo for 10 seconds\.$/, 'the status line keeps what the card said');
+  await click(button(t.card('lmom_trip2'), 'Not now'), 'Not now');
+  await click(document.querySelector('[role="menuitem"]'), 'the first choice under Not now');
+  assert.ok(await until(() => /Nothing needs you/.test(t.line())), t.line());
+  assert.equal(count(), 'Ready for you');
+  await news();
+  assert.match(t.line(), /Nothing needs you/, 'nor after new data');
+  await click(button(t.card('lmom_trip'), 'Undo'), 'Undo');
+  assert.match(t.line(), /1 thing is ready/, 'back after Undo');
+});
+
 test('Reconnect opens Your apps, and Back to Today finds everything as it was', async () => {
   const s = server([mum(), unsure([ask('back', ['14:05', '14:55'])])], { onboarding: NO_APPS, refuse: { approve: { status: 409, code: 'reconnect' } } });
   const t = await mount();
