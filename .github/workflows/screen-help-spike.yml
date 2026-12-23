@@ -1,0 +1,52 @@
+name: screen-help-spike
+
+# THROWAWAY, never merged. Screen help S0: what pointing at something on a Mac costs
+# (autonomy/screen-help/brief-spike.md). Fixture text only, no accounts, no secrets.
+on:
+  push:
+    branches: [kit-screen-help-spike]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screen-help-spike
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install VS Code and Slack
+        run: |
+          brew install --cask visual-studio-code slack || true
+          xattr -dr com.apple.quarantine "/Applications/Visual Studio Code.app" /Applications/Slack.app || true
+      - name: Measure in each app
+        timeout-minutes: 40
+        run: bash spike/run_apps.sh "$RUNNER_TEMP/out"
+      - name: Hold or tap on the shortcut
+        if: always()
+        timeout-minutes: 20
+        run: bash spike/run_hotkey.sh "$RUNNER_TEMP/out"
+      - name: Apple on-device model
+        if: always()
+        run: |
+          sw_vers | tee "$RUNNER_TEMP/out/macos.txt"
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize | tee -a "$RUNNER_TEMP/out/macos.txt"
+          if swiftc -parse-as-library spike/Model.swift -o "$RUNNER_TEMP/model"; then
+            "$RUNNER_TEMP/model" | tee -a "$RUNNER_TEMP/out/macos.txt"
+          else
+            echo "apple model: this SDK has no FoundationModels" | tee -a "$RUNNER_TEMP/out/macos.txt"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: spike-${{ matrix.os }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14
