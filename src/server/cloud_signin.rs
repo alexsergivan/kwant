@@ -6,7 +6,7 @@
 //! Only with `KWNT_CLOUD_HANDOFF_PUBKEY` set; a kwant you run yourself answers 404. Nothing here logs
 //! a ticket or says why one was refused.
 
-use super::auth::{peer_ip, with_session_cookie};
+use super::auth::{cookie_token, peer_ip, with_session_cookie};
 use super::signin::{self, Via};
 use super::AppState;
 use crate::db::DbError;
@@ -79,7 +79,8 @@ pub(super) async fn allowed(state: &AppState) -> Result<bool, DbError> {
     Ok(state.db.get_setting(SETTING).await?.as_deref() != Some("off"))
 }
 
-/// `GET /api/auth/cloud?t=<ticket>`: signs this browser in and goes to `/`.
+/// `GET /api/auth/cloud?t=<ticket>`: signs this browser in and goes to `/`. One that is signed in already
+/// keeps its session, so opening kwant this way every day stays one entry in the list of devices.
 pub async fn open(
     State(state): State<AppState>,
     peer: Option<ConnectInfo<SocketAddr>>,
@@ -109,9 +110,13 @@ pub async fn open(
         Ok(false) => return page(&state, StatusCode::UNAUTHORIZED, REFUSED),
         Err(e) => return trouble(&state, &e),
     }
-    let secret = state.api_token.signin.create_session(Via::Account, &signin::client(&headers, peer_ip(&peer)));
-    let mut home = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
-    home.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    let to_home = [(header::LOCATION, "/"), (header::REFERRER_POLICY, "no-referrer"), (header::CACHE_CONTROL, "no-store")];
+    let home = (StatusCode::SEE_OTHER, to_home).into_response();
+    let sessions = &state.api_token.signin;
+    if cookie_token(&headers).is_some_and(|c| sessions.session_ok(c)) {
+        return home;
+    }
+    let secret = sessions.create_session(Via::Account, &signin::client(&headers, peer_ip(&peer)));
     with_session_cookie(home, &secret, &headers)
 }
 

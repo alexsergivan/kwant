@@ -15,7 +15,7 @@ use kwnt::{
         cloud_signin::verify,
         continuity::SelfScope,
         create_router, mcp_runtime,
-        signin::Via,
+        signin::{self, Client, SignIn, Via},
     },
 };
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -100,7 +100,16 @@ async fn send(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) -
 }
 
 async fn open(app: &Router, ticket: &str) -> Page {
-    send(app, "GET", &format!("/api/auth/cloud?t={ticket}"), &[]).await
+    open_with(app, ticket, &[]).await
+}
+
+async fn open_with(app: &Router, ticket: &str, headers: &[(&str, &str)]) -> Page {
+    send(app, "GET", &format!("/api/auth/cloud?t={ticket}"), headers).await
+}
+
+/// The cookie an answer sets, as the browser sends it back.
+fn cookie_of(page: &Page) -> String {
+    page.header("set-cookie").split(';').next().unwrap().to_string()
 }
 
 fn sessions(env: &Env) -> usize {
@@ -172,6 +181,93 @@ async fn a_good_ticket_signs_in_once() {
 
     assert_refused("again", &open(&env.app, &t).await, StatusCode::UNAUTHORIZED);
     assert_eq!(sessions(&env), 1);
+}
+
+/// F1: every day from the same browser is one signed-in device, not a new one each day.
+#[tokio::test]
+async fn a_browser_that_is_signed_in_keeps_its_session() {
+    let env = hosted().await;
+    let phone = cookie_of(&open(&env.app, &ticket("day-1")).await);
+    let id = env.state.api_token.signin.sessions()[0].id.clone();
+    for day in ["day-2", "day-3"] {
+        let again = open_with(&env.app, &ticket(day), &[("cookie", &phone)]).await;
+        assert_eq!((again.status, again.header("location")), (StatusCode::SEE_OTHER, "/"), "{day}: {}", again.text);
+        assert_eq!((again.header("cache-control"), again.header("referrer-policy")), ("no-store", "no-referrer"), "{day}");
+        assert!(again.headers.get("set-cookie").is_none(), "{day}");
+    }
+    assert_eq!(env.state.api_token.signin.sessions().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [id]);
+    assert_eq!(send(&env.app, "GET", "/api/kwants", &[("cookie", &phone)]).await.status, StatusCode::OK, "the first cookie still works");
+
+    let laptop = cookie_of(&open(&env.app, &ticket("laptop")).await);
+    assert!(laptop.starts_with("kwnt_token=ks1.") && laptop != phone);
+    assert_eq!(sessions(&env), 2, "another browser is another device");
+
+    // However it was made
+    let pasted = format!("kwnt_token={}", env.state.api_token.signin.create_session(Via::Token, &Client::default()));
+    let kept = open_with(&env.app, &ticket("pasted"), &[("cookie", &pasted)]).await;
+    assert_eq!((kept.status, kept.headers.get("set-cookie")), (StatusCode::SEE_OTHER, None));
+    assert_eq!(sessions(&env), 3);
+}
+
+#[tokio::test]
+async fn a_browser_whose_session_is_gone_gets_a_new_one() {
+    let data = tempfile::tempdir().unwrap();
+    // Runs out while kwant is running
+    let ran_out = "ks1.ran-out";
+    let (made, end) = (chrono::Utc::now(), chrono::Utc::now() + chrono::TimeDelta::seconds(1));
+    let saved = json!([{ "id": "ranout", "hash": signin::hash(ran_out), "browser": "", "ip": "", "via": "account", "created_at": made, "expires_at": end, "last_seen": made }]);
+    std::fs::write(data.path().join("sessions.json"), saved.to_string()).unwrap();
+    let env = setup_with(|state| {
+        state.config.cloud_handoff_pubkey = Some(public(&pair(7)));
+        let mut api = ApiToken::for_tests(TOKEN, Require::Auto, state.config.port).with_public_base(&format!("https://{HOST}"));
+        api.signin = SignIn::load(data.path());
+        state.api_token = Arc::new(api);
+    })
+    .await;
+    let signin = &env.state.api_token.signin;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let removed = cookie_of(&open(&env.app, &ticket("removed-1")).await);
+    assert!(signin.revoke(&signin.sessions()[0].id));
+    let live = signin.create_session(Via::Token, &Client::default());
+    let cases = [
+        ("removed from the list", removed),
+        ("ran out", format!("kwnt_token={ran_out}")),
+        ("changed", format!("kwnt_token={live}0")),
+        ("the API token", format!("kwnt_token={TOKEN}")),
+        ("empty", "kwnt_token=".to_string()),
+        ("another cookie", format!("other={live}")),
+    ];
+    for (i, (what, cookie)) in cases.iter().enumerate() {
+        let page = open_with(&env.app, &ticket(&format!("gone-{i}")), &[("cookie", cookie)]).await;
+        assert_eq!((page.status, page.header("location")), (StatusCode::SEE_OTHER, "/"), "{what}: {}", page.text);
+        let new = cookie_of(&page);
+        assert!(new.starts_with("kwnt_token=ks1.") && new != *cookie, "{what}: {new}");
+        assert_eq!(send(&env.app, "GET", "/api/kwants", &[("cookie", &new)]).await.status, StatusCode::OK, "{what}");
+        assert_eq!(signin.sessions().len(), i + 2, "{what}");
+    }
+}
+
+/// Being signed in opens nothing by itself: the ticket and the switch are looked at first.
+#[tokio::test]
+async fn a_signed_in_browser_is_refused_like_any_other() {
+    let env = hosted().await;
+    let t = ticket("signed-in");
+    let cookie = cookie_of(&open(&env.app, &t).await);
+    let signed_in = [("cookie", cookie.as_str())];
+    let mut old = claims("signed-in-old");
+    old["exp"] = json!(now() - 6);
+    let wrong = [("used", t), ("expired", sign(&pair(7), &old.to_string())), ("another key", sign(&pair(8), &claims("signed-in-other").to_string()))];
+    for (what, t) in &wrong {
+        assert_refused(what, &open_with(&env.app, t, &signed_in).await, StatusCode::UNAUTHORIZED);
+    }
+    let good = ticket("signed-in-good");
+    let bot = open_with(&env.app, &good, &[signed_in[0], ("authorization", "Bearer not-the-persons-token")]).await;
+    assert_refused("a bearer that isn't the person's", &bot, StatusCode::UNAUTHORIZED);
+    env.state.db.set_setting("allow_account_signin", "off").await.unwrap();
+    assert_refused("off", &open_with(&env.app, &good, &signed_in).await, StatusCode::FORBIDDEN);
+    assert_eq!(sessions(&env), 1);
+    assert_eq!(send(&env.app, "GET", "/api/kwants", &signed_in).await.status, StatusCode::OK, "and stays signed in");
 }
 
 #[tokio::test]
