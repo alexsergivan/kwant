@@ -13,7 +13,7 @@ use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{life_switch::LifeSettings, spaces::SpaceId, Database},
+    db::{life_switch::LifeSettings, spaces::SpaceId, Database, DbError},
     life::{
         data::{data_with, server_data},
         deps::{DataAnswer, DataAsk, Deps, LifeData, NotYet},
@@ -27,6 +27,7 @@ use kwnt::{
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tempfile::{tempdir, TempDir};
+use tokio::sync::Semaphore;
 
 /// The address in Settings, and what a map is asked for it (no house number).
 const HOME: &str = "Musterstrasse 5, 12345 Musterstadt";
@@ -65,6 +66,8 @@ struct Stub {
     parks: Mutex<Value>,
     /// Paths that answer with this status instead.
     broken: Mutex<Vec<(&'static str, u16)>>,
+    /// Paths whose answer waits until the test lets it go.
+    held: Mutex<Option<(&'static str, Arc<Semaphore>)>>,
 }
 
 impl Stub {
@@ -76,6 +79,12 @@ impl Stub {
     }
     fn break_with(&self, prefix: &'static str, status: u16) {
         self.broken.lock().unwrap().push((prefix, status));
+    }
+    /// Holds every answer under `prefix` until the returned gate is closed.
+    fn hold(&self, prefix: &'static str) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self.held.lock().unwrap() = Some((prefix, gate.clone()));
+        gate
     }
 }
 
@@ -158,11 +167,20 @@ async fn env() -> Env {
         route_secs: Mutex::new(2400.0),
         parks: Mutex::new(json!([])),
         broken: Mutex::default(),
+        held: Mutex::default(),
     });
     let s = stub.clone();
     let app = Router::new().fallback(move |u: Uri, h: HeaderMap| {
         let s = s.clone();
-        async move { answer(&s, &u, h) }
+        async move {
+            let gate = s.held.lock().unwrap().as_ref().filter(|(p, _)| u.path().starts_with(*p)).map(|(_, g)| g.clone());
+            let out = answer(&s, &u, h);
+            if let Some(gate) = gate {
+                // Waits until the gate is closed, which is an error here
+                let _ = gate.acquire().await;
+            }
+            out
+        }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -385,6 +403,106 @@ async fn a_busy_weather_service_is_a_short_sentence() {
         assert_plain(&err);
     }
     assert_eq!(e.stub.hits("/met/").len(), 1);
+}
+
+// ------------------------------------------------------------------ "Forget my Life data" meanwhile
+
+/// The keys of every answer that is kept.
+async fn kept(e: &Env) -> Vec<String> {
+    sqlx::query_scalar("SELECT key FROM life_geo_cache ORDER BY key").fetch_all(&raw(e).await).await.unwrap()
+}
+
+/// Asks, presses Forget while the service at `prefix` still holds its answer, then lets the
+/// answer go. Returns what the card got and how Forget went.
+async fn forget_during(e: &Env, prefix: &'static str, ask: DataAsk) -> (DataAnswer, Result<(), DbError>) {
+    let gate = e.stub.hold(prefix);
+    let data = e.data.clone();
+    let asked = tokio::spawn(async move { data.fetch(&space(), &ask).await });
+    let sent = async {
+        while e.stub.hits(prefix).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(8), sent).await.expect("the lookup went out");
+    let forgot = e.db.life_forget(&space()).await.map(|_| ());
+    assert!(!asked.is_finished(), "the answer is still on its way");
+    gate.close();
+    (asked.await.unwrap().unwrap(), forgot)
+}
+
+#[tokio::test]
+async fn an_address_on_its_way_during_forget_is_not_kept() {
+    let e = env().await;
+    // The forecast is asked for after the Forget, with the place the map gave before it
+    let (a, forgot) = forget_during(&e, "/nominatim/", weather(PLACE)).await;
+    forgot.unwrap();
+    assert_eq!(a.value, json!({"high": 4.4, "low": 4.4}), "the card still gets its answer");
+    assert_eq!(kept(&e).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_drive_on_its_way_during_forget_is_not_kept() {
+    let e = env().await;
+    *e.stub.home.lock().unwrap() = HOME_ROUND;
+    let (a, forgot) = forget_during(&e, "/osrm/", route(PLACE, tuesday(12, 0))).await;
+    forgot.unwrap();
+    assert_eq!(a.value, json!({"minutes": 44}), "the card still gets its answer");
+    assert_eq!(kept(&e).await, Vec::<String>::new());
+    assert_eq!(e.stub.hits("/osrm/").len(), 1, "working it out twice still asks once");
+    assert_eq!(e.stub.hits("/nominatim/").len(), 2, "the place and home, once each");
+}
+
+#[tokio::test]
+async fn nearby_places_on_their_way_during_forget_are_not_kept() {
+    let e = env().await;
+    let (a, forgot) = forget_during(&e, "/overpass/", parking(PLACE)).await;
+    forgot.unwrap();
+    assert_eq!(a.value, json!({"places": []}), "the card still gets its answer");
+    assert_eq!(kept(&e).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_forecast_on_its_way_during_forget_is_not_kept() {
+    let e = env().await;
+    let (a, forgot) = forget_during(&e, "/met/", weather(PLACE)).await;
+    forgot.unwrap();
+    assert_eq!(a.value, json!({"high": 4.4, "low": 4.4}), "the card still gets its answer");
+    assert_eq!(kept(&e).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_next_lookup_after_a_forget_is_kept_as_usual() {
+    let e = env().await;
+    e.ask(weather(PLACE)).await.unwrap();
+    e.db.life_forget(&space()).await.unwrap();
+    assert_eq!(kept(&e).await, Vec::<String>::new());
+    for _ in 0..2 {
+        e.ask(weather(PLACE)).await.unwrap();
+    }
+    assert_eq!(kept(&e).await.len(), 2, "the place and its forecast");
+    assert_eq!(e.stub.seen().len(), 4, "asked again once, then kept: {:?}", e.stub.seen());
+}
+
+#[tokio::test]
+async fn a_forget_that_is_refused_keeps_the_answers() {
+    let e = env().await;
+    // The person said yes to a mail and it goes out in a moment, so Forget has to wait
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO life_sends (id, space_id, moment_id, step_key, kind, payload, hash, state, expires_at, created_at, updated_at) \
+         VALUES ('lsend_test', ?, 'lmom_test', 'ooo', 'email.new', '{}', ?, 'held', ?, ?, ?)",
+    )
+    .bind(space().as_str())
+    .bind("0".repeat(64))
+    .bind(now + Duration::hours(1))
+    .bind(now)
+    .bind(now)
+    .execute(&raw(&e).await)
+    .await
+    .unwrap();
+    let (_, forgot) = forget_during(&e, "/met/", weather(PLACE)).await;
+    assert!(matches!(forgot, Err(DbError::Conflict(_))), "{forgot:?}");
+    assert_eq!(kept(&e).await.len(), 2, "the place from before and the forecast from after");
 }
 
 // ------------------------------------------------------------------ what leaves this computer

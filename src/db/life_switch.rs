@@ -11,7 +11,7 @@ use crate::life::moments::MomentKind;
 use serde::Serialize;
 use sqlx::FromRow;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Whether any space has Life on, so the life loop (S10) returns at once on a box without it.
 /// Shared by every clone of the [`Database`], like `dev_mode::DevOn`.
@@ -22,6 +22,8 @@ pub struct LifeOn {
     pub(super) writes: tokio::sync::Mutex<()>,
     /// The spaces whose first read is running (onboarding spec §6: one at a time per space).
     first_reads: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Goes up with every Forget ([`Database::life_forgets`]).
+    forgets: AtomicU64,
 }
 
 /// Holds a space's first read: the space is free again when the last clone is dropped (the
@@ -121,6 +123,13 @@ impl Database {
     /// False only when no space has Life on.
     pub fn any_life_on(&self) -> bool {
         self.life_on.on.load(Ordering::SeqCst)
+    }
+
+    /// Changes with every "Forget my Life data" since this server started. A map or weather lookup
+    /// reads it before it starts, and its answer is saved only while it is still the same
+    /// ([`Database::life_geo_cache_put`]).
+    pub fn life_forgets(&self) -> u64 {
+        self.life_on.forgets.load(Ordering::SeqCst)
     }
 
     pub(super) async fn refresh_life_on(&self) {
@@ -285,7 +294,12 @@ impl Database {
             }
         }
         sqlx::query("DELETE FROM life_geo_cache").execute(&mut *tx).await?;
+        // Before the commit, while nobody else can write: an answer still on its way isn't saved
+        // once the table is empty. After it too, for a lookup that started in between. A commit
+        // that fails costs those answers their place in the cache, nothing else
+        self.life_on.forgets.fetch_add(1, Ordering::SeqCst);
         tx.commit().await?;
+        self.life_on.forgets.fetch_add(1, Ordering::SeqCst);
         self.refresh_life_on().await;
         Ok(forgot)
     }

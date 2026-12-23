@@ -14,6 +14,8 @@
 //!   (R2). openrouteservice never gets a house number.
 //! - **Every answer is cached** in `life_geo_cache` (db/life_geo.rs) and every provider has its
 //!   limit, held per server by [`Gates`] (one per process, [`Gates::server`]).
+//! - **Forget wins.** An answer that comes back after "Forget my Life data" is used but not saved.
+//!   A card's question can take several lookups: [`Geo::for_one_ask`] counts them all from its start.
 //! - **A failed lookup rests** for [`backoff`] before it is sent again; until then the same error
 //!   comes back without a request. "Too many requests", 403 and 503 rest the whole provider.
 //!
@@ -789,6 +791,15 @@ fn clean_query(q: &str) -> String {
     flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
 }
 
+/// One question of a card, which may take several lookups.
+struct Ask {
+    /// [`Database::life_forgets`] from before it started.
+    forgets: u64,
+    /// What was looked up for it, by cache key, so it asks nobody twice even when a Forget
+    /// empties the cache in the middle. Gone with the question.
+    got: Mutex<HashMap<String, GeoCacheRow>>,
+}
+
 /// Life's one door to public map and weather data. Clone it freely; build it once per server.
 #[derive(Clone)]
 pub struct Geo {
@@ -797,6 +808,7 @@ pub struct Geo {
     providers: Providers,
     gates: Arc<Gates>,
     client: reqwest::Client,
+    ask: Option<Arc<Ask>>,
 }
 
 impl Geo {
@@ -807,11 +819,23 @@ impl Geo {
             .redirect(reqwest::redirect::Policy::limited(3))
             .build()
             .unwrap_or_default();
-        Self { db, cfg, providers, gates, client }
+        Self { db, cfg, providers, gates, client, ask: None }
+    }
+
+    /// The same door for the lookups of one question. `forgets` is [`Database::life_forgets`] from
+    /// before anything about it was read: after a Forget, none of its answers is saved.
+    pub fn for_one_ask(&self, forgets: u64) -> Self {
+        Self { ask: Some(Arc::new(Ask { forgets, got: Mutex::default() })), ..self.clone() }
+    }
+
+    /// Read before a lookup starts, and given to the write of its answer.
+    fn forgets(&self) -> u64 {
+        self.ask.as_ref().map_or_else(|| self.db.life_forgets(), |a| a.forgets)
     }
 
     /// Coordinates for an address. `Ok(None)` when the map has no match.
     pub async fn geocode(&self, address: &str, spot: Spot) -> Result<Option<Place>, GeoError> {
+        let forgets = self.forgets();
         let mut q = clean_query(address);
         if spot == Spot::Home {
             q = street_level(&q);
@@ -829,7 +853,7 @@ impl Geo {
                     let req = self.client.get(url).query(&[("text", text.as_str()), ("size", "1")]).header(header::AUTHORIZATION, key);
                     let (_, _, body) = self.send("openrouteservice", &cache_key, req).await?;
                     let ttl = keep_for(is_list(&body, "/features"), GEOCODE_TTL_DAYS);
-                    self.store(&cache_key, "ors", body, ttl).await.body
+                    self.store(forgets, &cache_key, "ors", body, ttl).await.body
                 }
             };
             return Ok(parse_ors_geocode(&body).map(|(point, found)| Place { point, source: Source::Ors, found }));
@@ -856,7 +880,7 @@ impl Geo {
                 }
                 let (_, _, body) = self.send("nominatim", &cache_key, req).await?;
                 let ttl = keep_for(is_list(&body, ""), GEOCODE_TTL_DAYS);
-                self.store(&cache_key, "nominatim", body, ttl).await.body
+                self.store(forgets, &cache_key, "nominatim", body, ttl).await.body
             }
         };
         Ok(parse_nominatim(&body).map(|(point, found)| Place { point, source: Source::Nominatim, found }))
@@ -865,6 +889,7 @@ impl Geo {
     /// MET Norway's forecast at `at` (3 decimals), revalidated with `If-Modified-Since` once it
     /// expires, never asked again before `Expires` (and at least an hour).
     pub async fn weather(&self, at: Point) -> Result<Forecast, GeoError> {
+        let forgets = self.forgets();
         let (lat, lon) = latlon(at, 3);
         let key = format!("met:{lat},{lon}");
         let cached = self.db.life_geo_cache_get(&key).await.ok().flatten();
@@ -893,7 +918,7 @@ impl Geo {
         }
         let last_modified = headers.get(header::LAST_MODIFIED).and_then(|v| v.to_str().ok()).map(str::to_string);
         let row = GeoCacheRow { provider: "met".into(), body, fetched_at: now, expires_at: expires, last_modified, etag: None };
-        if let Err(e) = self.db.life_geo_cache_put(&key, &row).await {
+        if let Err(e) = self.db.life_geo_cache_put(&key, &row, forgets).await {
             tracing::warn!("life geo cache: {e}");
         }
         Ok(forecast(&row))
@@ -902,6 +927,7 @@ impl Geo {
     /// Car parks or parcel drop-offs around `center`. Around home the search is sent at 2 decimals,
     /// at least 700 m wider ([`home_widen_m`]), and filtered here by the true distance (R2).
     pub async fn nearby(&self, what: Nearby, center: Point, spot: Spot) -> Result<NearbyResult, GeoError> {
+        let forgets = self.forgets();
         let radius = what.radius_m();
         let d = spot.decimals();
         let sent_radius = if spot == Spot::Home { radius + home_widen_m(center.lat) } else { radius };
@@ -929,7 +955,7 @@ impl Geo {
                         .body(json);
                     let (_, _, body) = self.send("openrouteservice", &cache_key, req).await?;
                     let ttl = keep_for(is_list(&body, "/features"), NEARBY_TTL_DAYS);
-                    self.store(&cache_key, "ors", body, ttl).await
+                    self.store(forgets, &cache_key, "ors", body, ttl).await
                 }
             };
             (Source::Ors, parse_ors_pois(&row.body), Fetched::of(&row))
@@ -951,7 +977,7 @@ impl Geo {
                     let req = self.client.get(format!("{base}/api/interpreter")).query(&[("data", query.as_str())]);
                     let (_, _, body) = self.send("Overpass", &cache_key, req).await?;
                     let ttl = keep_for(is_list(&body, "/elements"), NEARBY_TTL_DAYS);
-                    self.store(&cache_key, "overpass", body, ttl).await
+                    self.store(forgets, &cache_key, "overpass", body, ttl).await
                 }
             };
             (Source::Overpass, parse_overpass(&row.body), Fetched::of(&row))
@@ -982,6 +1008,7 @@ impl Geo {
         if let Some(n) = ask.usual_min.filter(|n| (1..=600).contains(n)) {
             return Ok(Drive { minutes: n, estimate: false, source: Some(Source::Person), line: format!("About {n} min (your usual time)"), fetched: Fetched::here() });
         }
+        let forgets = self.forgets();
         let factor = time_factor(ask.leave_local);
         let (start, start_d, leg_min) = if ask.from_home {
             let r = ask.from.rounded(2);
@@ -1004,7 +1031,7 @@ impl Geo {
                         .header(header::CONTENT_TYPE, "application/json")
                         .body(json);
                     let (_, _, body) = self.send("openrouteservice", &cache_key, req).await?;
-                    self.store(&cache_key, "ors", body, Duration::minutes(ROUTE_TTL_MIN)).await
+                    self.store(forgets, &cache_key, "ors", body, Duration::minutes(ROUTE_TTL_MIN)).await
                 }
             };
             let secs = serde_json::from_str::<Value>(&row.body).ok().and_then(|v| v["routes"][0]["summary"]["duration"].as_f64());
@@ -1019,7 +1046,7 @@ impl Geo {
                     self.gates.osrm.wait("OSRM").await?;
                     let req = self.client.get(format!("{base}/route/v1/driving/{coords}")).query(&[("overview", "false")]);
                     let (_, _, body) = self.send("OSRM", &cache_key, req).await?;
-                    self.store(&cache_key, "osrm", body, Duration::minutes(ROUTE_TTL_MIN)).await
+                    self.store(forgets, &cache_key, "osrm", body, Duration::minutes(ROUTE_TTL_MIN)).await
                 }
             };
             let secs = serde_json::from_str::<Value>(&row.body)
@@ -1047,15 +1074,23 @@ impl Geo {
     }
 
     async fn fresh(&self, key: &str) -> Option<GeoCacheRow> {
-        let row = self.db.life_geo_cache_get(key).await.ok().flatten()?;
+        let got = self.ask.as_ref().and_then(|a| a.got.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned());
+        let row = match got {
+            Some(row) => row,
+            None => self.db.life_geo_cache_get(key).await.ok().flatten()?,
+        };
         row.fresh_at(crate::clock::now()).then_some(row)
     }
 
-    async fn store(&self, key: &str, provider: &str, body: String, ttl: Duration) -> GeoCacheRow {
+    /// The answer as a row, saved unless there was a Forget since `forgets` was read.
+    async fn store(&self, forgets: u64, key: &str, provider: &str, body: String, ttl: Duration) -> GeoCacheRow {
         let now = crate::clock::now();
         let row = GeoCacheRow { provider: provider.into(), body, fetched_at: now, expires_at: now + ttl, last_modified: None, etag: None };
-        if let Err(e) = self.db.life_geo_cache_put(key, &row).await {
+        if let Err(e) = self.db.life_geo_cache_put(key, &row, forgets).await {
             tracing::warn!("life geo cache: {e}");
+        }
+        if let Some(ask) = &self.ask {
+            ask.got.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), row.clone());
         }
         row
     }
