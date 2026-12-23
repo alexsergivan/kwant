@@ -5,6 +5,7 @@ import { RouteInfo, useRouteChip } from './RouteChip';
 import { EngineChip } from './Signature';
 import { SentToTelegram } from './TelegramMarks';
 import { DoneMarker } from './DoneMarker';
+import { aiNameHere, useHosted } from '../hosted';
 import { ranOnWords } from '../modelUsage';
 import type { ReplyDone } from '../replyDone';
 import { detailsLabel, type ReplyOutcome } from '../replyOutcome';
@@ -120,7 +121,9 @@ export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, m
         {why.wrongBot}
       </>,
     ]);
-  const ran = ranOnWords(ranOn, account, model);
+  // On kwant Cloud a reply ran on "kwant AI": no engine, model or account of ours (hosted.ts aiNameHere).
+  const here = aiNameHere(useHosted().hosted);
+  const ran = here && (ranOn || model || account) ? here : ranOnWords(ranOn, account, model);
   // 30l: "· medium effort" stays one unit when Ran on wraps on a phone; the space before it is still a break point.
   if (ran)
     facts.push([
