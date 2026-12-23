@@ -12,6 +12,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMP
 
 const m = await loadBundled(`
   export { default as React } from 'react';
+  export { createRoot } from 'react-dom/client';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
   export * as store from './src/inboxStore';
   export { inboxApi, InboxError, inboxBadge, verdictShort, cmpSortKey, INBOX_FIXTURE, INBOX_FIXTURE_EMPTY, FIXTURE_BATCH, FIXTURE_REVIEW_ITEMS, FIXTURE_OLEKS_1054, OLEKS_1054_PATHS } from './src/api/inbox';
@@ -340,4 +341,212 @@ test('V1-4: the batch row of an item that came back shows "Came back"', async ()
   assert.match(row.textContent, /src\/a\.ts changed after its check/);
   assert.doesNotMatch(s.inboxStore.get().notice.text, /changed after its check/);
   assert.equal(d.querySelector(`[data-batch-row="${m.FIXTURE_BATCH[0].id}"] [data-batch-word]`).textContent, 'Approved');
+});
+
+// ---- inbox-batch-button-leaves: the moment after the last approval, while the new list is on its way ----
+
+const B = m.FIXTURE_BATCH;
+/** `seed`, without the local copies the tests above left of items that came back. */
+const fresh = (data) => {
+  B.forEach((i) => s.settleLocal(i.id));
+  return seed(data);
+};
+/** Starts Approve all (or Try again) with the list request that follows it held open; `release` answers it. */
+const heldRun = async (start = s.approveAll) => {
+  let answer;
+  s.inboxSource.get = () => new Promise((ok, no) => (answer = { ok, no }));
+  const run = start();
+  while (s.inboxStore.get().batch?.running) await new Promise((r) => setTimeout(r));
+  return { release: async (data) => (answer.ok(data), run), fail: async () => (answer.no(new Error('Failed to fetch')), run) };
+};
+const sends = (refuse = () => {}) => {
+  const calls = [];
+  inboxApi.verify = async (taskId) => {
+    calls.push(taskId);
+    await refuse(taskId, calls.length);
+  };
+  return calls;
+};
+/** Elements below are checked as true or false: printing a live React element on a failure takes the test process down. */
+const drawn = () => new Promise((r) => setTimeout(r, 30));
+const listed = (d, id) => !!rowOf(d, id);
+
+test('batch done, new list on its way: no "Approve all" button, and a second press sends nothing', async () => {
+  fresh();
+  const calls = sends();
+  const seen = [];
+  const off = s.inboxStore.subscribe(() => {
+    const st = s.inboxStore.get();
+    if (st.batch && !st.batch.running) seen.push([st.notice?.text, s.batchItems(st.data).length]);
+  });
+  const { release } = await heldRun();
+  off();
+  assert.deepEqual(seen[0], ['Approved 5 of 5.', 0], 'the card leaves in the same update that says so');
+  const d = wide();
+  assert.ok(!d.querySelector('[data-approve-all]'));
+  assert.ok(!d.querySelector('[data-batch-card]'));
+  assert.match(d.querySelector('[data-inbox-status]').textContent, /Approved 5 of 5/);
+  assert.equal(d.querySelectorAll('[data-batch-row][data-status="approved"]').length, 5, 'the pane keeps its rows');
+  await s.approveAll();
+  assert.equal(calls.length, 5, 'nothing is sent twice');
+  s.clearBatch();
+  assert.ok(!wide().querySelector('[data-approve-all], [data-approve-all-pane]'), 'nor after Done');
+  await release({ ...clone(m.INBOX_FIXTURE), batch: null, batch_items: [] });
+});
+
+test('batch done and the new list fails to load: still no "Approve all" button, and a second press sends nothing', async () => {
+  fresh();
+  const calls = sends();
+  const { fail } = await heldRun();
+  await fail();
+  const d = wide();
+  assert.ok(d.querySelector('[data-inbox-error]'));
+  assert.ok(!d.querySelector('[data-approve-all]'));
+  await s.approveAll();
+  assert.equal(calls.length, 5);
+});
+
+test('batch done with one failed and one stopped: those two are still offered, and only they are sent again', async () => {
+  for (const again of [s.approveAll, s.retryBatch ?? s.approveAll]) {
+    fresh();
+    let calls = sends((_, n) => {
+      if (n !== 4) return;
+      s.stopAfterThisOne();
+      throw new InboxError(500, 'database is locked');
+    });
+    await heldRun();
+    assert.deepEqual(s.inboxStore.get().batch.rows.map((r) => r.status), ['approved', 'approved', 'approved', 'error', 'stopped']);
+    const d = wide();
+    assert.match(d.querySelector('[data-approve-all]').textContent, /Approve all 2/);
+    assert.match(d.querySelector('[data-batch-pane]').textContent, /Try all 2 again/);
+    calls = sends();
+    const second = await heldRun(again);
+    assert.deepEqual(calls, [B[3].task_id, B[4].task_id]);
+    assert.ok(!wide().querySelector('[data-approve-all]'));
+    await second.release({ ...clone(m.INBOX_FIXTURE), batch: null, batch_items: [] });
+  }
+});
+
+test('batch done with one failed: it has its own row, and Try again sends just that one, before and after the new list', async () => {
+  for (const wait of [false, true]) {
+    fresh();
+    let calls = sends((id) => {
+      if (id === B[1].task_id) throw new InboxError(500, 'database is locked');
+    });
+    const { release } = await heldRun();
+    let d = wide();
+    assert.ok(!d.querySelector('[data-approve-all]'), 'one is no batch');
+    assert.ok(rowOf(d, B[1].id).querySelector('[data-inline-approve]'), 'offered on its own row');
+    assert.equal(B.filter((i) => listed(d, i.id)).length, 1);
+    // What the server sends for a single one left: a plain row, no card.
+    const list = { ...clone(m.INBOX_FIXTURE), items: [...clone(m.INBOX_FIXTURE.items), clone(B[1])].sort(m.cmpSortKey), batch: null, batch_items: [] };
+    if (wait) await release(list);
+    let open;
+    calls = [];
+    inboxApi.verify = (taskId) => (calls.push(taskId), new Promise((r) => (open = r)));
+    const ran = heldRun(s.retryBatch);
+    d = wide();
+    assert.ok(!rowOf(d, B[1].id), 'while it runs its row is the card');
+    assert.match(d.querySelector('[data-approve-all]').textContent, /Approving 1 of 1/);
+    open();
+    const { release: end } = await ran;
+    assert.deepEqual(calls, [B[1].task_id]);
+    d = wide();
+    assert.ok(!d.querySelector('[data-approve-all]'));
+    assert.ok(!rowOf(d, B[1].id));
+    await end({ ...clone(m.INBOX_FIXTURE), batch: null, batch_items: [] });
+  }
+});
+
+test('batch done with one that came back: it is not offered again, and has its own row without Approve', async () => {
+  for (const [kind, rechecking] of [['stale', false], ['stale', true], ['superseded', false]]) {
+    fresh();
+    sends((id) => {
+      if (id === B[1].task_id) throw new InboxError(409, kind, kind, kind === 'stale' ? ['a.ts'] : [], rechecking);
+    });
+    const { release } = await heldRun();
+    const d = wide();
+    assert.ok(!d.querySelector('[data-approve-all]'), kind);
+    assert.ok(rowOf(d, B[1].id), kind);
+    assert.ok(!rowOf(d, B[1].id).querySelector('[data-inline-approve]'), kind);
+    await release({ ...clone(m.INBOX_FIXTURE), batch: null, batch_items: [] });
+  }
+});
+
+test('a list that lands mid-run no longer hides one that then fails: it is still offered', async () => {
+  fresh();
+  sends(async (id) => {
+    if (id !== B[4].task_id) return;
+    // The other four are approved: the server lists the last one alone, and the page keeps it out while the run goes on.
+    s.inboxSource.get = async () => ({ ...clone(m.INBOX_FIXTURE), items: [...clone(m.INBOX_FIXTURE.items), clone(B[4])], batch: null, batch_items: [] });
+    await s.loadInbox();
+    s.inboxSource.get = () => new Promise(() => {});
+    throw new InboxError(500, 'database is locked');
+  });
+  void s.approveAll();
+  while (s.inboxStore.get().batch.running) await new Promise((r) => setTimeout(r));
+  assert.ok(rowOf(wide(), B[4].id)?.querySelector('[data-inline-approve]'));
+});
+
+test('the server has the last word: what it offers after the batch, or newly checked during it, is shown', async () => {
+  fresh();
+  sends();
+  const { release } = await heldRun();
+  await release(clone(m.INBOX_FIXTURE));
+  assert.match(wide().querySelector('[data-approve-all]').textContent, /Approve all 5/, 'offered a second time');
+  // Two of them get a newer check while the run is still going.
+  fresh();
+  const newer = clone(m.INBOX_FIXTURE);
+  for (const i of newer.batch_items.slice(0, 2)) i.verdict.id += '-newer';
+  sends(async (_, n) => {
+    if (n !== 5) return;
+    const held = s.inboxSource.get;
+    s.inboxSource.get = async () => newer;
+    await s.loadInbox();
+    s.inboxSource.get = held;
+  });
+  const { release: end } = await heldRun();
+  assert.ok(s.batchItems(s.inboxStore.get().data).filter((i) => i.verdict.id.endsWith('-newer')).length === 2);
+  await end(newer);
+});
+
+/** The real page with the batch open, and `run` with it; always taken down again. */
+const page = async (data, run) => {
+  fresh(data);
+  sends();
+  s.select('batch');
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = m.createRoot(host);
+  try {
+    root.render(React.createElement(m.InboxNew, { noLoad: true, wide: true, now: Date.parse(m.INBOX_FIXTURE.now) }));
+    await drawn();
+    await run(host);
+  } finally {
+    root.unmount();
+    host.remove();
+  }
+};
+
+test('the card leaves with the focus in it: the pane takes it, or the status line when there is no pane', async () => {
+  for (const [from, only] of [['[data-approve-all]', false], ['#inbox-opt-batch', false], ['[data-approve-all]', true]]) {
+    await page({ ...clone(m.INBOX_FIXTURE), ...(only ? { items: [] } : {}) }, async (host) => {
+      host.querySelector(from).focus();
+      assert.ok(document.activeElement.closest('[data-batch-card]'));
+      await heldRun();
+      await drawn();
+      assert.ok(!host.querySelector('[data-batch-card]'), 'the card is gone');
+      assert.ok(document.activeElement.matches(only ? '[data-inbox-status]' : '[data-item-pane]'), `from ${from}: ${document.activeElement.tagName}`);
+    });
+  }
+});
+
+test('the card leaves while the focus is elsewhere: the focus stays where it is', async () => {
+  await page(undefined, async (host) => {
+    host.querySelector('[data-approve-all]').focus();
+    const row = host.querySelector('[role="option"][data-option]');
+    row.focus();
+    await heldRun();
+    await drawn();
+    assert.ok(document.activeElement === row);
+  });
 });

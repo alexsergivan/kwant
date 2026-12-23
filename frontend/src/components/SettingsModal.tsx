@@ -70,6 +70,7 @@ import { pocketApi } from '../pocketApi';
 import { openPocketCount, pocketHint, pocketOffWarning, pocketSaveError, pocketSwitchState } from '../pocketSetting';
 import { OWN_BOT_BAD, OWN_BOT_HELP, OWN_BOT_NO_ADDRESS, TELEGRAM_HINT_OFF, TELEGRAM_HINT_ON, cleanBotName, miniAppAddress, ownBotSaved, savedOwnBot, telegramSettingOn } from '../pocketShare';
 import { forgetTelegramSetting } from './PocketShareSheet';
+import { copyText } from '../copyText';
 
 const RECOVERY_PCTS = [0, 10, 25, 50, 100];
 
@@ -305,10 +306,10 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
   const [bad, setBad] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
+    const t = setTimeout(() => setCopied(null), 1500);
     return () => clearTimeout(t);
   }, [copied]);
   const address = miniAppAddress(publicUrl);
@@ -421,17 +422,12 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
             </code>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(address).then(
-                  () => setCopied(true),
-                  () => undefined,
-                );
-              }}
+              onClick={async () => setCopied((await copyText(address)) ? 'ok' : 'failed')}
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-700/70 bg-surface-raised px-3.5 text-ui font-semibold text-zinc-100 hover:bg-surface-overlay focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:text-meta ${h}`}
               data-action="copy-mini-app-address"
             >
-              {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-              {copied ? 'Copied' : 'Copy'}
+              {copied === 'ok' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />}
+              {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy'}
             </button>
           </div>
         ) : (
