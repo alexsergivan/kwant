@@ -25,6 +25,7 @@ import { BotApprovalsSetting } from './ApprovalsSetting';
 import { FlightSchoolPanel } from './FlightSchoolPanel';
 import { useEscapeLayer } from '../escape';
 import { sheetShown } from '../pwa';
+import { leaveToIme } from '../ime';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { avatarForJob, hasCustomMoreOptions, readBrowserMode, readMemoryMode, readPromptMode, runsOnLocalModel, type BrowserMode, type MemoryMode, type PromptMode } from '../newBotForm';
@@ -502,6 +503,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {
+                  if (leaveToIme(e)) return;
                   // Enter before the job is written moves on to the job instead of creating a bot without one.
                   if (e.key === 'Enter' && !prompt.trim()) {
                     e.preventDefault();

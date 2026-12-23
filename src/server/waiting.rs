@@ -589,6 +589,7 @@ mod tests {
             why_you: None,
             checked: None,
             answered_via: None,
+            closed_reason: None,
         };
         assert_eq!(reminder_push_body(&item("Hotel budget?", None), Some(&card)), "€20 / €30 / No limit · Hotel budget?");
         assert_eq!(reminder_push_body(&item("Which city first?", None), None), "Which city first?");

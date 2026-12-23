@@ -211,7 +211,7 @@ import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
 import { loadOpenedAt, saveOpenedAt } from './openedAt';
-import { attentionStatus, busyStatus, cardLines, headStatusLine } from './statusLine';
+import { attentionStatus, cardLines, headStatusLine, liveLineHides } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -3388,9 +3388,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <ArchivedAsk messageId={msg.id} from={kwantName(msg.sender_id) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : 'kwant')} text={text} flash={flash} />
   );
   const renderQuestion = (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => {
+    const q = questionView(meta, questions[meta.question_id]);
+    // D1: closed by the archive, also after a Restore; by time when it has no reason (older).
+    if (q.status === 'cancelled' && q.closed_reason === 'channel_archived') return closedAsk(msg, flash, meta.question);
     if (readOnlyChat) {
-      // D1: open, or cancelled by the archive itself, it reads "Closed when the channel was archived", never "skipped".
-      const q = questionView(meta, questions[meta.question_id]);
       if (q.status === 'open' || closedByArchive(openChannel, q.status, questions[meta.question_id]?.answered_at)) return closedAsk(msg, flash, meta.question);
     }
     const live = questions[meta.question_id];
@@ -5707,10 +5708,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // step, or a stuck run's item. An ask already in this chat's strip is left to the strip.
   const botWaits = !isChannel && page === 'chat' && currentKwant ? attention?.find((a) => a.kwant.id === currentKwant.id) : undefined;
   // bot-row-followups: the chat header's status from the same attention row and rule as the sidebar row (a working
-  // bot says Working for ranks 2–4, statusLine.ts listRowAttention), never from the live turn alone.
+  // bot says Working for ranks 2–4, statusLine.ts liveLineHides), never from the live turn alone.
   const headAttention = botWaits
     ? attentionStatus(botWaits, {
-        working: !!busyKwants[botWaits.kwant.id] && busyStatus(busyKwants[botWaits.kwant.id]).kind === 'working',
+        working: liveLineHides(busyKwants[botWaits.kwant.id], botWaits.rank),
         stopped: !!botWaits.item && stoppedByOutage(botWaits.item),
       })
     : undefined;

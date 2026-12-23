@@ -20,6 +20,8 @@ export interface Question {
   answered_at: string | null;
   /** Where it was answered when not in kwant ("telegram"); null or absent when answered here. */
   answered_via?: string | null;
+  /** Why kwant closed it ("channel_archived"); null when the person did, absent from an older server. */
+  closed_reason?: string | null;
 }
 
 /** `meta` of the card message. */
@@ -38,6 +40,8 @@ export interface QuestionMeta {
   saved_answer?: string;
   /** Where it was answered when not in kwant ("telegram"). */
   answered_via?: string | null;
+  /** Why kwant closed it ("channel_archived"). */
+  closed_reason?: string | null;
 }
 
 export const ANSWER_MAX = 2000;
@@ -70,6 +74,7 @@ export function parseQuestionMeta(raw: unknown): QuestionMeta | null {
     why_you: typeof m.why_you === 'string' ? m.why_you : null,
     checked: typeof m.checked === 'string' && m.checked.trim() ? m.checked.trim() : null,
     answered_via: typeof m.answered_via === 'string' ? m.answered_via : null,
+    closed_reason: typeof m.closed_reason === 'string' ? m.closed_reason : null,
   };
 }
 
@@ -140,13 +145,15 @@ export function questionView(meta: QuestionMeta, live?: Question | null): Questi
     answer: live.answer,
     choices: live.choices.length ? live.choices : meta.choices,
     answered_via: live.answered_via ?? meta.answered_via ?? null,
+    closed_reason: live.closed_reason ?? meta.closed_reason ?? null,
   };
 }
 
 /** Keeps the latest known record per question. */
 export function applyQuestion(map: Record<string, Question>, q: Question): Record<string, Question> {
   const prev = map[q.id];
-  if (prev && prev.status === q.status && prev.answer === q.answer) return map;
+  // The same state again changes nothing, unless it brings the reason it was closed for.
+  if (prev && prev.status === q.status && prev.answer === q.answer && (!q.closed_reason || prev.closed_reason === q.closed_reason)) return map;
   // A closed question never reopens (a late, out-of-order "open" event loses).
   if (prev && prev.status !== 'open' && q.status === 'open') return map;
   return { ...map, [q.id]: q };

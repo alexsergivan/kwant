@@ -28,7 +28,7 @@ use tower::ServiceExt;
 /// Replies "answer <tag>" for a prompt with "REPLYTAG:<tag>", followed by "@<name>" for one with
 /// "MENTION:<name>", and by "`@<name>` please revise your part." (inline code, as models write it)
 /// for a lead's results follow-up with "FOLLOWUP:<name>"; several names go as "<a>+<b>", and a
-/// "MENTION:" name may be a package ("types/node"). A
+/// "MENTION:" name may be a package ("types/node") or have an é. A
 /// follow-up with "CREDIT:<name>" adds "As @<name> found, it's done." (a mention that asks nothing);
 /// a "LONGTASK:<file>" prompt waits (up to 60 s) for that file first, and a "FAILTASK" prompt fails.
 /// "HOLDTURN:<file>" waits the same way, but only in the request itself (not the chat history
@@ -57,7 +57,7 @@ if [ -n "$turn" ]; then
   case "$request" in *HOLDFAIL*) echo "boom" >&2; exit 1 ;; esac
 fi
 tag=$(printf '%s\n' "$last" | sed -n 's/.*REPLYTAG:\([A-Za-z0-9_]*\).*/\1/p' | tail -n 1)
-mention=$(printf '%s\n' "$last" | sed -n 's|.*MENTION:\([A-Za-z0-9_+/]*\).*|\1|p' | head -n 1)
+mention=$(printf '%s\n' "$last" | sed -n 's|.*MENTION:\([A-Za-z0-9_+/é]*\).*|\1|p' | head -n 1)
 followup=$(printf '%s\n' "$last" | sed -n 's/.*FOLLOWUP:\([A-Za-z0-9_+]*\).*/\1/p' | head -n 1)
 credit=$(printf '%s\n' "$last" | sed -n 's/.*CREDIT:\([A-Za-z0-9_]*\).*/\1/p' | head -n 1)
 case "$last" in *"finished the task you delegated"*|*"tasks you delegated have ended"*) ;; *) followup=""; credit="" ;; esac
@@ -1503,6 +1503,26 @@ async fn a_leads_package_name_gets_no_line_and_the_teammate_gets_the_work() {
     .await;
     let notes = refusals(&channel_messages(&env, &channel).await);
     assert!(notes.iter().all(|n| !n.contains("no teammate has that name here")), "{notes:?}");
+}
+
+/// accented-name-reaches-its-bot: a lead that writes "@José" hands José the work.
+#[tokio::test]
+async fn a_leads_mention_with_accents_hands_the_work_to_that_bot() {
+    let env = setup().await;
+    let lead = name(&env, &env.lead).await;
+    let jose = add_bot(&env, "José").await;
+    let channel = team_channel_with(&env, "accent-squad", &[&env.lead, &env.specialist, &jose]).await;
+    say_in(&env, &channel, &format!("@{lead} Who can look? REPLYTAG:accent MENTION:José")).await;
+
+    // Either the hand-off or the line that says nobody has the name
+    wait_for("what the mention did", || async {
+        !handoffs_from(&env, &channel).await.is_empty() || !refusals(&channel_messages(&env, &channel).await).is_empty()
+    })
+    .await;
+    assert_eq!(refusals(&channel_messages(&env, &channel).await), Vec::<String>::new());
+    let ds = handoffs_from(&env, &channel).await;
+    assert_eq!(ds.iter().map(|d| d.specialist_kwant_id.as_str()).collect::<Vec<_>>(), [jose.as_str()], "{ds:?}");
+    assert!(ds[0].task.contains("answer accent @José"), "José gets the lead's words: {}", ds[0].task);
 }
 
 /// Guard: the person asks for "@types", which nobody has, and the bot's reply has "@types/node". The

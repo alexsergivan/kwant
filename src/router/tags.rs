@@ -28,7 +28,7 @@ impl TagMention {
 pub const MAX_HANDLE_CHARS: usize = 24;
 
 /// The word a bot called `name` is @mentioned by: ASCII letters and digits only, so the mention
-/// parser (`[A-Za-z0-9_-]`) can always read it. Spaces, symbols and emoji split words; each word
+/// parser (see [`is_name_char`]) can always read it. Spaces, symbols and emoji split words; each word
 /// after the first starts with a capital ("Shop helper" -> `ShopHelper`, "qa_bot" -> `qaBot`,
 /// "Customer Success & Ops 🚀" -> `CustomerSuccessOps`). Accents are folded ("Zoë" -> `Zoe`), and
 /// letters with no ASCII form are left out. At most [`MAX_HANDLE_CHARS`], cut after a whole word.
@@ -89,14 +89,65 @@ pub fn handles(name: &str) -> Vec<String> {
     if legacy.is_empty() || legacy.eq_ignore_ascii_case(&handle) { vec![handle] } else { vec![handle, legacy] }
 }
 
-/// Each of [`handles`] as it is found in lower-cased text: `@` and the handle, lower case.
-pub fn mention_tags(name: &str) -> Vec<String> {
-    handles(name).iter().map(|h| format!("@{}", h.to_lowercase())).collect()
+/// Whether `c` can be part of a name typed after an `@`: an ASCII letter or digit, `_`, `-`, a Latin
+/// letter with an accent or of its own (é, ø, ł, ß, đ, ế) or a combining accent. Letters of other
+/// scripts end the name, since Japanese and Chinese put no space after it (`@Growthさん`).
+pub(crate) fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-' || is_latin_beyond_ascii(c) || is_accent(c)
 }
 
-/// Whether `tag` (without its `@`) is one of the handles of the bot called `name`, in any case.
+/// À to ʯ without × and ÷, and Ḁ to ỿ (Vietnamese and others).
+fn is_latin_beyond_ascii(c: char) -> bool {
+    matches!(c, '\u{C0}'..='\u{2AF}' | '\u{1E00}'..='\u{1EFF}') && !matches!(c, '×' | '÷')
+}
+
+/// An accent written as a character of its own, after its letter ("e" and U+0301 for é).
+fn is_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36F}')
+}
+
+/// The word someone types for the bot called `name` when they keep its accents: its Latin letters
+/// and digits joined, each accent in one character with its letter ("Søren & Co" -> `SørenCo`).
+fn accented_handle(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfc().filter(|&c| is_name_char(c) && c != '_' && c != '-').collect()
+}
+
+/// `s` in lower case without its accents ("José", "JOSÉ" -> "jose"), to compare a typed name with a
+/// bot's. A letter that isn't an accented one (ø, ł, ß, đ) stays, so `@Øla` never finds "La".
+fn without_accents(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfc()
+        .filter(|&c| !is_accent(c))
+        .flat_map(|c| if is_latin_beyond_ascii(c) { c.nfd().find(char::is_ascii_alphanumeric).unwrap_or(c) } else { c }.to_lowercase())
+        .collect()
+}
+
+/// Whether two typed names are the same name, in any case and with either way to write an accent.
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && !b.is_ascii() && without_accents(a) == without_accents(b))
+}
+
+/// Each way the bot called `name` is @mentioned, as found in lower-cased text: `@` and one of its
+/// [`handles`], or its name with its accents.
+pub fn mention_tags(name: &str) -> Vec<String> {
+    let mut tags: Vec<String> = handles(name).iter().map(|h| format!("@{}", h.to_lowercase())).collect();
+    let accented = accented_handle(name);
+    let accented_tag = format!("@{}", accented.to_lowercase());
+    if !accented.is_ascii() && !tags.contains(&accented_tag) {
+        tags.push(accented_tag);
+    }
+    tags
+}
+
+/// Whether `tag` (without its `@`) names the bot called `name`, in any case: one of its
+/// [`handles`], or, for a tag typed with accents, its name whatever the accents (`@José`, `@JOSÉ`).
 pub fn is_handle_of(name: &str, tag: &str) -> bool {
-    !tag.is_empty() && handles(name).iter().any(|h| h.eq_ignore_ascii_case(tag))
+    if tag.is_ascii() {
+        return !tag.is_empty() && handles(name).iter().any(|h| h.eq_ignore_ascii_case(tag));
+    }
+    let typed = without_accents(tag);
+    !typed.is_empty() && handles(name).into_iter().chain([accented_handle(name)]).any(|h| without_accents(&h) == typed)
 }
 
 /// The handle two bot names would both answer to, if any: a second bot can't take it. Each
@@ -122,7 +173,7 @@ pub fn answers_to(name: &str, tag: &str) -> bool {
 }
 
 /// Parses @mentions in text and classifies them as Kwant or Team mentions.
-/// Mentions follow the pattern `@([a-zA-Z0-9_-]+)`; a dotted handle or domain (`@mr.absurdia`) is skipped whole.
+/// A mention is an `@` and the characters a name can have (see [`is_name_char`]); a dotted handle or domain (`@mr.absurdia`) is skipped whole.
 /// Mentions containing hyphens or matching team naming conventions (team, squad, group, engineering, etc.)
 /// are classified as Team mentions, while other single-name tokens are classified as Kwants.
 pub fn parse_mentions(text: &str) -> Vec<TagMention> {
@@ -149,14 +200,16 @@ fn mention_spans(chars: &[char]) -> Vec<(usize, usize)> {
 
     while i < len {
         if chars[i] == '@' {
-            let is_boundary = i == 0
-                || (!chars[i - 1].is_ascii_alphanumeric() && chars[i - 1] != '_' && chars[i - 1] != '-');
+            let is_boundary = i == 0 || !is_name_char(chars[i - 1]);
 
             if is_boundary && !in_link(chars, i) {
                 i += 1;
                 let start = i;
-                while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '-') {
-                    i += 1;
+                // An accent on its own has no letter to sit on, so it starts no name
+                if !chars.get(i).is_some_and(|&c| is_accent(c)) {
+                    while i < len && is_name_char(chars[i]) {
+                        i += 1;
+                    }
                 }
                 // A handle or domain ("@mr.absurdia", "@acme.io") is one token, not "@mr" plus text,
                 // and isn't a teammate: skip all of it. "@Growth." ending a sentence is still a mention.
@@ -164,7 +217,7 @@ fn mention_spans(chars: &[char]) -> Vec<(usize, usize)> {
                     j + 1 < len && chars[j] == '.' && (chars[j + 1].is_ascii_alphanumeric() || chars[j + 1] == '_')
                 };
                 if i > start && dotted(i) {
-                    while i < len && (chars[i].is_ascii_alphanumeric() || "_-.".contains(chars[i])) {
+                    while i < len && (is_name_char(chars[i]) || chars[i] == '.') {
                         i += 1;
                     }
                     continue;
@@ -209,13 +262,14 @@ fn in_link(chars: &[char], at: usize) -> bool {
 /// `[@munichspots](…)`, see [`in_link`]). A reply that then names it as plain `@munichspots` means
 /// that account, not a teammate.
 pub fn links_handle(text: &str, name: &str) -> bool {
-    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    use unicode_normalization::UnicodeNormalization;
+    let chars: Vec<char> = text.nfc().collect::<String>().to_lowercase().chars().collect();
     mention_tags(name).iter().any(|tag| {
-        let tag: Vec<char> = tag.chars().collect();
+        let tag: Vec<char> = tag.nfc().collect();
         (0..chars.len()).any(|at| {
             chars[at..].starts_with(&tag)
                 && in_link(&chars, at)
-                && !chars.get(at + tag.len()).is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                && !chars.get(at + tag.len()).is_some_and(|&c| is_name_char(c))
         })
     })
 }
@@ -327,7 +381,7 @@ pub fn handoff_mentions(text: &str, names: &[&str]) -> HandoffMentions {
             }
         } else if !is_package(&prose, end)
             && !NOT_A_BOT.iter().any(|w| w.eq_ignore_ascii_case(tag))
-            && !out.unknown.iter().any(|u| u.eq_ignore_ascii_case(tag))
+            && !out.unknown.iter().any(|u| same_name(u, tag))
         {
             out.unknown.push(tag.to_string());
         }
@@ -685,5 +739,83 @@ mod tests {
         assert!(!only_credited("@Writer, thanks! Now tighten Pillar 2.", "Writer"));
         assert!(!only_credited("no mention here", "Writer"));
         assert!(!only_credited("@Writers found it", "Writer"), "another name");
+    }
+
+    /// accented-name-reaches-its-bot: which characters a typed name has, for the app's copy of the rule
+    /// too (tests/fixtures/typed_names.json).
+    #[test]
+    fn typed_names_follow_the_shared_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/typed_names.json")).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let want: Vec<&str> = case["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+            let read = parse_mentions(text);
+            assert_eq!(read.iter().map(|m| m.name()).collect::<Vec<_>>(), want, "{text:?}");
+        }
+    }
+
+    /// accented-name-reaches-its-bot: a name typed with its accents was read up to the first one
+    /// (`@José` as `@Jos`).
+    #[test]
+    fn a_name_typed_with_its_accents_finds_its_bot() {
+        let names = ["Growth", "José", "Zoë", "Søren & Co"];
+        for (text, bot) in [
+            ("@José can you look?", 1),
+            ("@JOSÉ can you look?", 1),
+            ("@Jose\u{301} can you look?", 1),
+            ("(@josé)", 1),
+            ("ask `@José.` please", 1),
+            ("over to @Zoë.", 2),
+            ("@SørenCo, please", 3),
+        ] {
+            let m = handoff_mentions(text, &names);
+            assert_eq!((m.targets, m.unknown), (vec![bot], vec![]), "{text:?}");
+        }
+        // The bot's own name may be stored with the accent as a second character
+        assert_eq!(handoff_targets("@José", &["Jose\u{301}"]), vec![0]);
+        assert!(links_handle("see https://x.com/@josé/status", "José") && !links_handle("https://x.com/@josé", "Jos"));
+        assert!(only_credited("As @SørenCo found, it's fine.", "Søren & Co"));
+    }
+
+    #[test]
+    fn a_name_that_differs_by_its_accented_letter_is_another_bot() {
+        let names = ["Jos", "José"];
+        assert_eq!(handoff_targets("@José can you look?", &names), vec![1]);
+        assert_eq!(handoff_targets("@Jose can you look?", &names), vec![1]);
+        assert_eq!(handoff_targets("@Jos can you look?", &names), vec![0]);
+        // A letter of its own isn't dropped to make a name fit
+        let m = handoff_mentions("@Øla can you look?", &["La"]);
+        assert_eq!((m.targets, m.unknown), (vec![], vec!["Øla".to_string()]));
+    }
+
+    #[test]
+    fn a_wrong_name_with_accents_is_said_whole_and_once() {
+        let m = handoff_mentions("@Renée or @RENÉE or @Rene\u{301}e", &["Growth"]);
+        assert_eq!((m.targets, m.unknown), (vec![], vec!["Renée".to_string()]));
+        assert_eq!(unknown_names("ask @Łukasz and josé@localhost", |_| false), ["Łukasz"]);
+    }
+
+    /// Guards, the same before and after accented-name-reaches-its-bot.
+    #[test]
+    fn other_scripts_still_end_a_name_and_plain_names_read_as_before() {
+        let names = ["Growth", "Shop helper", "Søren", "José"];
+        for (text, bot) in [
+            ("@Growthさんお願いします", 0),
+            ("お願い@Growth", 0),
+            ("@Growth님 부탁해요", 0),
+            ("请@Growth看一下", 0),
+            ("@Growth×2", 0),
+            ("@Growth.À toi", 0),
+            ("@Sren please", 2),
+            ("@Jose please", 3),
+        ] {
+            let m = handoff_mentions(text, &names);
+            assert_eq!((m.targets, m.unknown), (vec![bot], vec![]), "{text:?}");
+        }
+        assert_eq!(handoff_mentions("@shop-helper", &names).unknown, ["shop-helper"]);
+        // No Latin letter after the @: no mention, and an accent alone is no name
+        for quiet in ["@Аня привет", "@\u{301} hi", "mail ann@example.com", "hi @you"] {
+            assert_eq!(handoff_mentions(quiet, &names), HandoffMentions::default(), "{quiet:?}");
+        }
     }
 }
