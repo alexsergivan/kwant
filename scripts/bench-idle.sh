@@ -2,6 +2,9 @@
 # kwnt idle-footprint benchmark. Usage: ./bench-idle.sh /path/to/kwnt   (needs curl; Linux)
 BIN=${1:-./kwnt}
 PORT=18799
+# curl exits 7 only when nothing listens there; another server would answer the health check and give false numbers.
+curl -s -m 2 -o /dev/null http://127.0.0.1:$PORT/
+[ $? -eq 7 ] || { echo "port $PORT is already in use, stop what runs there first" >&2; exit 1; }
 for run in 1 2 3 4 5; do
   D=$(mktemp -d)
   export DO_NOT_TRACK=1
@@ -14,6 +17,10 @@ for run in 1 2 3 4 5; do
     sleep 0.01
   done
   e=$(date +%s%N)
+  if [ "$code" != "200" ] || ! kill -0 $PID 2>/dev/null; then
+    echo "kwnt did not start:" >&2; tail -5 $D/run.log >&2
+    kill $PID 2>/dev/null; wait $PID 2>/dev/null; rm -rf $D; exit 1
+  fi
   ms=$(( (e - s) / 1000000 ))
   sleep 5
   rss=$(awk '/VmRSS/{printf "%.1f", $2/1024}' /proc/$PID/status)

@@ -21,7 +21,7 @@ I keep reading "lightweight" in agent-framework READMEs and almost never see a n
 | RSS after 400 more requests (UI + health) | 79.0-79.6 MB |
 | Data dir of a fresh install | 2.6 MB |
 
-On a 4-core arm64 server: about 69 MB and 0.7 s.
+On a 4-core arm64 server: about 69 MB idle and 0.7 s to start.
 
 **What this does not say.** It is an idle server. The moment a bot runs, the cost is whatever model or CLI it drives: a local Ollama model will dwarf these numbers, a hosted model costs tokens instead of RAM. The 126 MB binary is mostly compiled Rust code (about 89 MB); the embedded web app and other bundled data are under 18 MB. I have not tried to shrink it, and I am not claiming it is small, only that it is one file and the idle cost is modest. I did not run other frameworks here, so there is no comparison table: if you have numbers for yours on the same kind of machine, I will happily link them.
 
