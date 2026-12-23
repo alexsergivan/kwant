@@ -87,7 +87,7 @@ async fn geo_off(pool: &Pool<Sqlite>) {
         .unwrap();
 }
 
-/// A Lisbon trip in 30 days (inside the 45-day lead, outside the 14-day weather window).
+/// A Lisbon trip in 30 days (inside the 45-day lead, before the forecast reaches it).
 const INJECTED: &str = "Lisbon\r\nATTENDEE:mailto:someone@example.com\r\nMETHOD:REQUEST";
 
 async fn trip(pool: &Pool<Sqlite>, title: &str, days: i64, with_people: bool) -> String {
@@ -253,7 +253,7 @@ async fn prepare_runs_every_due_step_in_the_server_and_drops_invented_quotes() {
     assert_eq!((invite.state.as_str(), invite.result.as_deref()), ("failed", None));
     assert!(invite.error.as_deref().unwrap().starts_with("I couldn't make the invite"), "{:?}", invite.error);
 
-    // `when: days_before_lte 14` 30 days out: no row at all (not left out, not failed)
+    // The forecast doesn't reach 30 days out: no row at all (not left out, not failed)
     assert!(step(&db, &id, "weather").await.is_none());
 
     let flights = step(&db, &id, "flights").await.unwrap();
