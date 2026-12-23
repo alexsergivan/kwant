@@ -1593,9 +1593,14 @@ async fn closing_a_change_closes_the_plan_steps_wait() {
 /// The heading of an ordinary turn's merge block (stage_engine.rs `MERGE_ANY_TURN`).
 const MERGING: &str = "[Merging]\nThe person has said to merge without asking.";
 
-/// Its last line when the team's or the bot's own instructions carry the Coding pack's "Never merge"
-/// line (`MERGE_ANY_TURN_OVER_TEAM`).
-const MERGING_OVER_TEAM: &str = "This holds whatever the ready-made \"Never merge\" line in the team's or your own instructions says.";
+/// How the block ends when the instructions in `place` carry the Coding pack's "Never merge" line
+/// (stage_engine.rs `merge_any_turn_over`).
+fn merging_over(place: &str) -> String {
+    format!("This holds whatever the ready-made \"Never merge\" line in {place} says. {OTHER_RULE_WINS}")
+}
+
+/// Said with the grant's words, in a turn and in a step (stage_engine.rs `OTHER_MERGE_RULE_WINS`).
+const OTHER_RULE_WINS: &str = "If your own instructions have any other rule about merging, that rule wins: follow it.";
 
 /// Makes the team's folder a git repository, as far as kwant looks (`in_git_repo`). It is the
 /// space's shared folder, so from here on every team of the test works in a repository.
@@ -1633,7 +1638,8 @@ async fn an_ordinary_turn_says_to_merge_with_always_allow() {
     allow_merging(&env, &ids[0]).await;
     let p = asked(&env, &channel, "MtA", "fix the login button").await;
     assert_eq!(merge_blocks(&p), 1, "bot-wide grant: {p}");
-    assert!(!p.contains(MERGING_OVER_TEAM), "this team has no merge rule: {p}");
+    assert!(!p.contains("This holds whatever"), "this team has no merge rule: {p}");
+    assert!(p.contains(OTHER_RULE_WINS), "{p}");
     let p = asked(&env, &channel, "MtB", "fix the login button").await;
     assert!(!p.contains("[Merging]"), "the grant is the other bot's: {p}");
 
@@ -1649,7 +1655,7 @@ async fn an_ordinary_turn_says_to_merge_with_always_allow() {
     let p = asked(&env, &channel, "MttLead", "push everything to main").await;
     assert!(changes(&env, &team_id).await.is_empty(), "no change, so no step");
     assert_eq!(merge_blocks(&p), 1, "team-wide grant: {p}");
-    assert!(p.contains(MERGING_OVER_TEAM), "{p}");
+    assert!(p.contains(&merging_over("the team's instructions")), "{p}");
 }
 
 /// Nothing is added without the grant, with a grant for another space, outside a git repository,
@@ -1705,7 +1711,7 @@ async fn an_open_change_keeps_its_own_words_on_merging() {
     }
     behave("McA", "Plan: change the button's handler, then test it.\nDone: the plan is above.");
     let p = asked(&env, &channel, "McA", "fix the login button").await;
-    assert!(p.contains("[Framework step]") && p.contains(stage_engine::MERGE_OK_OVER_TEAM), "the step's own words: {p}");
+    assert!(p.contains("[Framework step]") && p.contains("The person has since said to merge without asking"), "the step's own words: {p}");
     assert!(!p.contains("[Merging]"), "no second block: {p}");
 
     let c = &changes(&env, &team_id).await[0];
@@ -1793,8 +1799,16 @@ async fn who_started_the_turn_decides_whether_it_says_to_merge() {
 
 // ── own-never-merge-yields ──────────────────────────────────────────────────────────────────
 
-/// What a step says over a ready-made "Never merge" line (stage_engine.rs `MERGE_OK_OVER_TEAM`).
-const STEP_OVER_READY_MADE: &str = "whatever the ready-made \"Never merge\" line in the team's or your own instructions says.";
+/// What a step says over a ready-made "Never merge" line in `place` (stage_engine.rs `merge_ok_over`).
+fn step_over(place: &str) -> String {
+    format!(
+        "whatever the ready-made \"Never merge\" line in {place} says. Force-pushing, deleting branches and tagging a release still \
+         need them. {OTHER_RULE_WINS}"
+    )
+}
+
+/// The Coding pack's bots, in its order.
+const PACK_BOTS: [&str; 4] = ["TechLead", "Frontend", "Backend", "QA"];
 
 /// The Coding pack's own instructions for its bot `slot`, for a bot called `name`.
 fn pack_persona(slot: &str, name: &str) -> String {
@@ -1803,25 +1817,48 @@ fn pack_persona(slot: &str, name: &str) -> String {
     bot.persona.replace(&format!("You are {slot},"), &format!("You are {name},"))
 }
 
-async fn set_persona(env: &Env, bot: &str, persona: &str) {
+async fn set_words(env: &Env, bot: &str, persona: &str, soul: &str) {
     let k = env.state.db.get_kwant(bot).await.unwrap().unwrap();
     let edit = kwnt::db::models::UpdateKwant {
         name: k.name,
         title: k.title,
         persona_prompt: persona.into(),
-        soul: k.soul,
+        soul: soul.into(),
         avatar_sprite: k.avatar_sprite,
         preferred_model: k.preferred_model,
     };
     env.state.db.update_kwant(bot, &edit).await.unwrap().unwrap();
 }
 
-/// A team on Superpowers with no instructions of its own, whose lead has `persona`; returns the
-/// lead's first step prompt.
-async fn first_step(env: &Env, name: &str, lead: &str, persona: &str, grant: bool) -> String {
+async fn set_persona(env: &Env, bot: &str, persona: &str) {
+    set_words(env, bot, persona, "").await;
+}
+
+/// `text` with its one "Never merge" line made the person's own, one way each: replaced, added to,
+/// shortened, and followed by a rule on the next line.
+fn made_theirs(text: &str) -> [(&'static str, String); 4] {
+    let line = text.lines().find(|l| l.contains("Never merge")).expect("a ready-made line");
+    [
+        ("replaced", text.replace(line, "Never merge. I merge every pull request myself, also when Always allow is on.")),
+        ("added to", text.replace(line, &format!("{line} This holds even with Always allow."))),
+        ("shortened", text.replace(line, "Never merge. The person merges.")),
+        ("the next line", text.replace(line, &format!("{line}\nThis holds even with Always allow."))),
+    ]
+}
+
+/// Nothing in the prompt says that the person allowed merging, and "Never merge" is still there.
+fn no_merge_words(what: &str, p: &str) {
+    assert!(!p.contains("[Merging]") && !p.contains("said to merge without asking"), "{what}: {p}");
+    assert!(p.contains("Never merge"), "{what}: {p}");
+}
+
+/// A team on Superpowers whose pinned instructions are `instructions` and whose lead has `persona`;
+/// returns the lead's first step prompt.
+async fn first_step(env: &Env, lead: &str, instructions: &str, persona: &str, grant: bool) -> String {
     let dev = format!("{lead}Dev");
-    let (team_id, channel, ids) = team(env, name, &[(lead, "Tech Lead"), (&dev, "Backend Engineer")]).await;
+    let (team_id, channel, ids) = team(env, &format!("{}-step", lead.to_lowercase()), &[(lead, "Tech Lead"), (&dev, "Backend Engineer")]).await;
     env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    env.state.db.set_team_instructions(&team_id, instructions).await.unwrap();
     set_persona(env, &ids[0], persona).await;
     if grant {
         allow_merging(env, &ids[0]).await;
@@ -1833,58 +1870,117 @@ async fn first_step(env: &Env, name: &str, lead: &str, persona: &str, grant: boo
     step_prompts(lead)[0].clone()
 }
 
+/// A Coding pack team in a git repository whose four bots have the pack's own instructions and the
+/// person's Always allow on merging. Returns the team's id, its chat, and the bots' names and ids.
+async fn pack_team(env: &Env, name: &str, prefix: &str) -> (String, String, Vec<(String, String)>) {
+    let bots = coding_pack(prefix);
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let (team_id, channel, ids) = team(env, name, &pairs).await;
+    make_repo(env, name);
+    for ((name, _), (id, slot)) in bots.iter().zip(ids.iter().zip(PACK_BOTS)) {
+        set_persona(env, id, &pack_persona(slot, name)).await;
+        allow_merging(env, id).await;
+    }
+    (team_id, channel, bots.into_iter().map(|(n, _)| n).zip(ids).collect())
+}
+
 /// The Coding pack's four bots each read "Never merge" in their own instructions. With the person's
-/// Always allow, an ordinary turn says which of the two holds, in a team whose instructions don't
-/// have the rule and in a direct chat.
+/// Always allow, an ordinary turn says which of the two holds: in a team whose instructions don't
+/// have the rule, in the untouched ready-made team, where both do, and in a direct chat.
 #[tokio::test]
 async fn an_ordinary_turn_overrules_a_bots_own_ready_made_never_merge() {
     let env = setup().await;
-    let bots = coding_pack("Mo");
-    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-    let (team_id, channel, ids) = team(&env, "mo-own", &pairs).await;
-    make_repo(&env, "mo-own");
-    for ((name, id), slot) in bots.iter().map(|(n, _)| n).zip(&ids).zip(["TechLead", "Frontend", "Backend", "QA"]) {
-        set_persona(&env, id, &pack_persona(slot, name)).await;
-        allow_merging(&env, id).await;
-        let p = asked(&env, &channel, name, "fix the login button").await;
-        assert!(p.contains("Never merge, "), "{slot} still has its own line: {p}");
-        assert_eq!(merge_blocks(&p), 1, "{slot}: {p}");
-        assert!(p.contains(MERGING_OVER_TEAM), "{slot}: {p}");
+    let (team_id, channel, bots) = pack_team(&env, "mo-own", "Mo").await;
+    for (instructions, place) in [("", "your own instructions"), (&coding_instructions(), "the team's and your own instructions")] {
+        env.state.db.set_team_instructions(&team_id, instructions).await.unwrap();
+        for (name, _) in &bots {
+            let p = asked(&env, &channel, name, "push everything to main").await;
+            assert!(p.contains("Never merge, "), "{name} still has its own line: {p}");
+            assert_eq!(merge_blocks(&p), 1, "{name}: {p}");
+            assert!(p.contains(&merging_over(place)), "{name}, {place}: {p}");
+        }
     }
     assert!(changes(&env, &team_id).await.is_empty(), "no change, so no step");
 
     std::fs::create_dir_all(env.data.join(".git")).unwrap();
-    let before = prompts_of("MoBe").len();
-    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"kwant_id": ids[2], "prompt": "fix the login button", "sender_id": "user"}))).await;
+    let (name, id) = &bots[2];
+    let before = prompts_of(name).len();
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"kwant_id": id, "prompt": "fix the login button", "sender_id": "user"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    wait_for("the direct chat's turn", || async { prompts_of("MoBe").len() > before }).await;
-    wait_for("the direct chat to end", || async { !env.state.turns.has_job(&ids[2]) }).await;
-    let p = &prompts_of("MoBe")[before];
-    assert!(merge_blocks(p) == 1 && p.contains(MERGING_OVER_TEAM), "a direct chat: {p}");
+    wait_for("the direct chat's turn", || async { prompts_of(name).len() > before }).await;
+    wait_for("the direct chat to end", || async { !env.state.turns.has_job(id) }).await;
+    let p = &prompts_of(name)[before];
+    assert!(merge_blocks(p) == 1 && p.contains(&merging_over("your own instructions")), "a direct chat: {p}");
 }
 
 /// A step says it too.
 #[tokio::test]
 async fn a_step_overrules_a_bots_own_ready_made_never_merge() {
     let env = setup().await;
-    let p = first_step(&env, "mo-step", "MoS", &pack_persona("TechLead", "MoS"), true).await;
-    assert!(p.contains("tag a release. The person merges."), "the bot still has its own line: {p}");
-    assert!(p.contains("The person has since said to merge without asking") && p.contains(STEP_OVER_READY_MADE), "{p}");
+    for (lead, instructions, place) in
+        [("MoS", "", "your own instructions"), ("MoT", &coding_instructions(), "the team's and your own instructions")]
+    {
+        let p = first_step(&env, lead, instructions, &pack_persona("TechLead", lead), true).await;
+        assert!(p.contains("tag a release. The person merges."), "the bot still has its own line: {p}");
+        assert!(p.contains("The person has since said to merge without asking") && p.contains(&step_over(place)), "{place}: {p}");
+    }
 }
 
-/// A rule the person wrote is not overruled: the grant's words come without the line that says
-/// which holds. Without the grant a ready-made line stands and nothing about merging is added.
+/// Round 2 (Rigel's F1 to F3, F5): a merge rule the person wrote, in one bot or in the team's
+/// instructions, wins over Always allow although the other place still has the ready-made line. The
+/// turn says nothing about merging.
 #[tokio::test]
-async fn the_persons_own_merge_rule_is_not_overruled_and_no_grant_adds_nothing() {
+async fn an_ordinary_turn_says_nothing_over_the_persons_own_merge_rule() {
+    let env = setup().await;
+    let (team_id, channel, bots) = pack_team(&env, "mp-own", "Mp").await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    // In the bot's text: each way in another of the four bots
+    for (i, (name, id)) in bots.iter().enumerate() {
+        let (how, theirs) = made_theirs(&pack_persona(PACK_BOTS[i], name))[i].clone();
+        set_persona(&env, id, &theirs).await;
+        let p = asked(&env, &channel, name, "push everything to main").await;
+        no_merge_words(&format!("{name}'s line, {how}"), &p);
+        set_persona(&env, id, &pack_persona(PACK_BOTS[i], name)).await;
+    }
+    // In the team's text, the bots' own untouched
+    for ((how, theirs), (name, _)) in made_theirs(&coding_instructions()).iter().zip(&bots) {
+        env.state.db.set_team_instructions(&team_id, theirs).await.unwrap();
+        let p = asked(&env, &channel, name, "push everything to main").await;
+        no_merge_words(&format!("the team's line, {how}, for {name}"), &p);
+    }
+    // In the bot's personality
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let (name, id) = &bots[0];
+    set_words(&env, id, &pack_persona("TechLead", name), "Calm. You never merge: I do that myself.").await;
+    let p = asked(&env, &channel, name, "push everything to main").await;
+    no_merge_words("its personality", &p);
+    assert!(changes(&env, &team_id).await.is_empty(), "no change, so no step");
+}
+
+/// The same in a step, which keeps its own "Never merge" text.
+#[tokio::test]
+async fn a_step_says_nothing_over_the_persons_own_merge_rule() {
+    let env = setup().await;
+    for i in 0..4 {
+        let lead = format!("MqA{i}");
+        let (how, theirs) = made_theirs(&pack_persona("TechLead", &lead))[i].clone();
+        let p = first_step(&env, &lead, &coding_instructions(), &theirs, true).await;
+        no_merge_words(&format!("the bot's line, {how}"), &p);
+        let lead = format!("MqB{i}");
+        let (how, theirs) = made_theirs(&coding_instructions())[i].clone();
+        let p = first_step(&env, &lead, &theirs, &pack_persona("TechLead", &lead), true).await;
+        no_merge_words(&format!("the team's line, {how}"), &p);
+    }
+}
+
+/// A rule of the person's own where nothing is ready-made counts the same.
+#[tokio::test]
+async fn the_persons_own_merge_rule_in_a_plain_team_wins_over_always_allow() {
     let env = setup().await;
     let theirs = |name: &str| format!("You are {name}, who builds the app.\nAlways ask me before you merge a pull request.");
-    let p = first_step(&env, "mr-step", "MrS", &theirs("MrS"), true).await;
+    let p = first_step(&env, "MrS", "", &theirs("MrS"), true).await;
     assert!(p.contains("Always ask me before you merge a pull request."), "{p}");
-    assert!(p.contains("The person has said to merge without asking"), "the grant still speaks on a step: {p}");
-    assert!(!p.contains("The person has since said to merge"), "their own rule, on a step: {p}");
-    let p = first_step(&env, "mr-none", "MrN", &pack_persona("TechLead", "MrN"), false).await;
-    assert!(p.contains("tag a release. The person merges."), "{p}");
-    assert!(!p.contains("said to merge without asking"), "no grant, on a step: {p}");
+    no_merge_words("a step", &p);
 
     let (_, channel, ids) = team(&env, "mr-own", &[("MrA", "Writer"), ("MrB", "Editor")]).await;
     make_repo(&env, "mr-own");
@@ -1892,10 +1988,29 @@ async fn the_persons_own_merge_rule_is_not_overruled_and_no_grant_adds_nothing()
     allow_merging(&env, &ids[0]).await;
     let p = asked(&env, &channel, "MrA", "fix the login button").await;
     assert!(p.contains("Always ask me before you merge a pull request."), "{p}");
-    assert_eq!(merge_blocks(&p), 1, "the grant still speaks: {p}");
-    assert!(!p.contains("This holds whatever"), "their own rule: {p}");
-    set_persona(&env, &ids[1], &pack_persona("Backend", "MrB")).await;
-    let p = asked(&env, &channel, "MrB", "fix the login button").await;
-    assert!(p.contains("Never merge, push to the main branch or force-push. The person merges."), "{p}");
-    assert!(!p.contains("[Merging]") && !p.contains("This holds whatever"), "no grant: {p}");
+    assert!(!p.contains("[Merging]"), "a turn: {p}");
+}
+
+/// What stays: without the grant a ready-made line stands and nothing about merging is added, and
+/// with it a line about an "emergency" is no rule about merging.
+#[tokio::test]
+async fn no_grant_adds_nothing_and_an_emergency_is_no_merge_rule() {
+    let env = setup().await;
+    let p = first_step(&env, "MsN", "", &pack_persona("TechLead", "MsN"), false).await;
+    assert!(p.contains("tag a release. The person merges."), "{p}");
+    no_merge_words("no grant, on a step", &p);
+    let calm = |name: &str| format!("You are {name}, who builds the app.\nIn an emergency, call me first.");
+    let p = first_step(&env, "MsE", "In an emergency, stop.", &calm("MsE"), true).await;
+    assert!(p.contains("The person has said to merge without asking"), "an emergency, on a step: {p}");
+
+    let (team_id, channel, ids) = team(&env, "ms-own", &[("MsA", "Writer"), ("MsB", "Editor")]).await;
+    make_repo(&env, "ms-own");
+    set_persona(&env, &ids[1], &pack_persona("Backend", "MsB")).await;
+    let p = asked(&env, &channel, "MsB", "fix the login button").await;
+    no_merge_words("no grant", &p);
+    env.state.db.set_team_instructions(&team_id, "In an emergency, stop.").await.unwrap();
+    set_persona(&env, &ids[0], &calm("MsA")).await;
+    allow_merging(&env, &ids[0]).await;
+    let p = asked(&env, &channel, "MsA", "fix the login button").await;
+    assert_eq!(merge_blocks(&p), 1, "an emergency: {p}");
 }
