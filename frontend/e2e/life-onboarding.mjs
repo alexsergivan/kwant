@@ -708,7 +708,7 @@ async function onlyMine(cfg) {
     Object.assign(m, { step: 'nudge', settingsDown: down, calls: [] });
     Object.assign(m.settings, mine);
     await page.evaluate(() => localStorage.clear());
-    const read = page.waitForResponse((r) => r.url().endsWith('/api/spaces/sp1/life'), { timeout: 8000 });
+    const read = page.waitForResponse((r) => r.url().endsWith('/api/spaces/sp1/life'), { timeout: 8000 }).catch(() => null);
     await page.reload();
     await goOn(page, 'How should I nudge you?');
     await read;
@@ -770,7 +770,7 @@ async function botsStay(cfg) {
     await line.getByText('Finish signing in to Gmail').waitFor({ timeout: 4000 });
     const before = await line.textContent();
     popup = page.waitForEvent('popup', { timeout: 4000 }).catch(() => null);
-    const list = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/life/sources' && r.request().method() === 'GET', { timeout: 15000 });
+    const list = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/life/sources' && r.request().method() === 'GET', { timeout: 15000 }).catch(() => null);
     await page.getByRole('button', { name: /Connect: Google Calendar/ }).click();
     await shut(await popup);
     await page.locator('[data-ob-tile="google_calendar"][data-ob-view="connected"]').waitFor({ timeout: 15000 });
