@@ -190,14 +190,24 @@ impl Database {
     /// rebuilt on demand) are left alone. The caller removes the sources' vault secrets first.
     pub async fn life_forget(&self, space: &SpaceId) -> Result<Forgot, DbError> {
         let _writes = self.life_on.writes.lock().await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
+        // A send the person approved is held or going out: they Undo it first (§1.2, §5.7)
+        if super::life_sends::in_flight_in(&mut tx, space.as_str(), None).await? {
+            return Err(DbError::Conflict(super::life_sends::SENDING.into()));
+        }
         let mut forgot = Forgot::default();
         // Children before parents, as `life_prune` does; the switch's own row last
         for (table, count) in [
+            // G1m's sends, drafts and ends alike (§3.4): no payload survives
+            ("life_sends", None),
             // S5's read log has no count of its own in the answer; it goes with the rest
             ("life_reads", None),
             // S4's already-read mail markers, likewise
             ("life_mail_seen", None),
+            // G1e's monthly Composio call budget (§5.8)
+            ("life_composio_calls", None),
+            // G1f's Gmail reply addresses (§5.7.4)
+            ("life_mail_threads", None),
             ("life_nudges", Some(&mut forgot.nudges)),
             ("life_watch", None),
             ("life_reminders", None),

@@ -1010,6 +1010,12 @@ pub async fn add_composio(
     } else if key.is_none() {
         return error_with(StatusCode::BAD_REQUEST, "Paste your Composio API key.", "add_composio");
     }
+    // Life spec §5.1: never kwant Life's key, in the key or in the URL, before anything is kept
+    for value in url.iter().chain(key.iter()) {
+        if let Err(clash) = crate::life::key_guard::refuse_life_key(&state, value).await {
+            return clash.into_response();
+        }
+    }
     let servers = state.db.list_mcp_servers(&space).await.unwrap_or_default();
     if servers.iter().any(|s| is_composio(s) || s.name.eq_ignore_ascii_case(COMPOSIO_NAME)) {
         return error_with(StatusCode::CONFLICT, "Composio is already added. Replace its key on the Composio tile instead.", "replace_key");
@@ -1130,6 +1136,10 @@ pub async fn switch_composio(
     let Some(key) = given.or(setup.key.clone()) else {
         return error_with(StatusCode::CONFLICT, "Paste your Composio API key to switch.", "replace_key");
     };
+    // Life spec §5.1: the key it will use, a key saved before this release too
+    if let Err(clash) = crate::life::key_guard::refuse_life_key(&state, &key).await {
+        return clash.into_response();
+    }
     let user_id = setup.user_id().unwrap_or_else(|| composio::space_user_id(space.as_str()));
     let session = match state.composio_api.create_session(&key, &user_id).await {
         Ok(s) => s,
@@ -1170,6 +1180,10 @@ pub async fn replace_composio_key(
     let Some(key) = trimmed_key(body.api_key.as_deref()) else {
         return error_with(StatusCode::BAD_REQUEST, "Paste your Composio API key.", "replace_key");
     };
+    // Life spec §5.1: never kwant Life's key, before the kind check or any Composio call
+    if let Err(clash) = crate::life::key_guard::refuse_life_key(&state, &key).await {
+        return clash.into_response();
+    }
     let Some(setup) = composio_setup(&state, &space).await else {
         return error_with(StatusCode::CONFLICT, "Composio isn't added yet. Add it with your free Composio API key.", "add_composio");
     };

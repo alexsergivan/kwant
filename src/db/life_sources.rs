@@ -42,6 +42,37 @@ pub struct LifeSourceRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// Links, mailboxes and letters sync this often.
+pub const LINK_SYNC_EVERY_MINUTES: i64 = 30;
+/// Gmail and Google Calendar through Composio sync this often (every read is billed, §5.8).
+pub const COMPOSIO_SYNC_EVERY_HOURS: i64 = 4;
+
+/// What "Disconnect and forget" removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SourceForgot {
+    pub source: bool,
+    pub signals: u64,
+    pub moments: u64,
+    pub threads: u64,
+    pub people: u64,
+}
+
+/// A source tile's counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SourceSeen {
+    pub events: i64,
+    pub trips: i64,
+    pub birthdays: i64,
+}
+
+/// The ingest guard (onboarding spec §6): inside a write's own transaction, the source must
+/// still be one of the space's. A sync that outlived its source (removed, or Forget my Life
+/// data) gets [`DbError::Gone`] and the transaction writes nothing.
+pub(crate) async fn source_alive(tx: &mut sqlx::SqliteConnection, space: &str, source_id: &str) -> Result<(), DbError> {
+    let alive: Option<i64> = sqlx::query_scalar("SELECT 1 FROM life_sources WHERE id = ? AND space_id = ?").bind(source_id).bind(space).fetch_optional(&mut *tx).await?;
+    alive.map(|_| ()).ok_or(DbError::Gone)
+}
+
 const COLS: &str = "id, space_id, kind, label, config, enabled, etag, last_sync_at, last_status, last_error, created_at";
 
 impl Database {
@@ -119,20 +150,104 @@ impl Database {
         Ok(())
     }
 
-    /// Enabled sources of spaces with Life on that kwant fetches, last synced before `before`
-    /// (or never), oldest first.
-    pub async fn life_sources_due(&self, before: DateTime<Utc>, limit: i64) -> Result<Vec<LifeSourceRow>, DbError> {
+    /// Enabled sources of spaces with Life on that kwant fetches and that are due at `now`, oldest
+    /// first: links, mailboxes and letters [`LINK_SYNC_EVERY_MINUTES`] after their last sync,
+    /// Gmail and Google Calendar (Composio, every read billed) [`COMPOSIO_SYNC_EVERY_HOURS`]
+    /// after theirs (onboarding spec §5.8). Never synced is always due.
+    pub async fn life_sources_due(&self, now: DateTime<Utc>, limit: i64) -> Result<Vec<LifeSourceRow>, DbError> {
         Ok(sqlx::query_as::<_, LifeSourceRow>(
             "SELECT s.id, s.space_id, s.kind, s.label, s.config, s.enabled, s.etag, s.last_sync_at, s.last_status, s.last_error, s.created_at \
              FROM life_sources s JOIN life_spaces l ON l.space_id = s.space_id AND l.on_ = 1 \
-             WHERE s.enabled = 1 AND s.kind IN ('ics', 'vcard', 'mailbox', 'letters') \
-               AND (s.last_sync_at IS NULL OR s.last_sync_at < ?) \
-             ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?",
+             WHERE s.enabled = 1 \
+               AND ((s.kind IN ('ics', 'vcard', 'mailbox', 'letters') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?1)) \
+                 OR (s.kind IN ('composio_gmail', 'composio_calendar') AND (s.last_sync_at IS NULL OR s.last_sync_at < ?2))) \
+             ORDER BY s.last_sync_at IS NOT NULL, s.last_sync_at LIMIT ?3",
         )
-        .bind(before)
+        .bind(now - chrono::Duration::minutes(LINK_SYNC_EVERY_MINUTES))
+        .bind(now - chrono::Duration::hours(COMPOSIO_SYNC_EVERY_HOURS))
         .bind(limit)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// A source's `config` (never a secret: a Composio source keeps its read session id here).
+    pub async fn life_source_set_config(&self, space: &str, id: &str, config: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE life_sources SET config = ? WHERE space_id = ? AND id = ?").bind(config).bind(space).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// "Disconnect and forget what I learned" (onboarding spec §5.6): in one transaction, the
+    /// source's signals, the Moments whose only signals came from it (with their facts, steps,
+    /// receipts, nudges, reminders and retries), the facts it gave other Moments, its mail
+    /// threads, its read-mail marks and the row. People it brought (`life_people`, G1d) go too
+    /// once that table is here. A sync still running sees no source and writes nothing (§6).
+    pub async fn life_source_forget(&self, space: &str, id: &str) -> Result<SourceForgot, DbError> {
+        let people = self.life_table_has("life_people", "origin_source_id").await?;
+        let mut tx = self.begin_write().await?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM life_sources WHERE id = ? AND space_id = ?").bind(id).bind(space).fetch_optional(&mut *tx).await?;
+        if exists.is_none() {
+            return Ok(SourceForgot::default());
+        }
+        // A send through it is held or going out: the person Undoes it first (409 `sending`)
+        if super::life_sends::in_flight_in(&mut tx, space, Some(id)).await? {
+            return Err(DbError::Conflict(super::life_sends::SENDING.into()));
+        }
+        // Its drafts (G1m): nothing it would have sent stays
+        sqlx::query("DELETE FROM life_sends WHERE space_id = ? AND source_id = ? AND state = 'draft'").bind(space).bind(id).execute(&mut *tx).await?;
+        let mut forgot = SourceForgot { source: true, ..SourceForgot::default() };
+        let moments: Vec<(String,)> = sqlx::query_as(
+            "SELECT DISTINCT moment_id FROM life_signals WHERE space_id = ?1 AND source_id = ?2 AND moment_id IS NOT NULL \
+               AND moment_id NOT IN (SELECT moment_id FROM life_signals WHERE space_id = ?1 AND source_id <> ?2 AND moment_id IS NOT NULL)",
+        )
+        .bind(space)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        const SIGNALS: &str = "SELECT id FROM life_signals WHERE space_id = ?1 AND source_id = ?2";
+        forgot.threads = sqlx::query(&format!("DELETE FROM life_mail_threads WHERE space_id = ?1 AND signal_id IN ({SIGNALS})"))
+            .bind(space)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        for (moment,) in &moments {
+            for table in ["life_sends", "life_facts", "life_steps", "life_receipts", "life_nudges", "life_watch", "life_reminders", "life_step_retries"] {
+                sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ? AND moment_id = ?")).bind(space).bind(moment).execute(&mut *tx).await?;
+            }
+            forgot.moments += sqlx::query("DELETE FROM life_moments WHERE space_id = ? AND id = ?").bind(space).bind(moment).execute(&mut *tx).await?.rows_affected();
+        }
+        // What it told Moments that other sources keep
+        sqlx::query(&format!("DELETE FROM life_facts WHERE space_id = ?1 AND signal_id IN ({SIGNALS})")).bind(space).bind(id).execute(&mut *tx).await?;
+        forgot.signals = sqlx::query("DELETE FROM life_signals WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?.rows_affected();
+        if people {
+            forgot.people = sqlx::query("DELETE FROM life_people WHERE space_id = ? AND origin_source_id = ?").bind(space).bind(id).execute(&mut *tx).await?.rows_affected();
+        }
+        sqlx::query("DELETE FROM life_mail_seen WHERE space_id = ? AND source_id = ?").bind(space).bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM life_sources WHERE space_id = ? AND id = ?").bind(space).bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(forgot)
+    }
+
+    /// Whether `table` exists with the column `column` (a table a later slice brings).
+    async fn life_table_has(&self, table: &str, column: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?").bind(table).bind(column).fetch_one(&self.pool).await? > 0)
+    }
+
+    /// What a source's tile says it saw (onboarding spec §5.6 `seen`): its signals, and the
+    /// trips and birthdays among the Moments they made.
+    pub async fn life_source_seen(&self, space: &str, id: &str) -> Result<SourceSeen, DbError> {
+        let (events, trips, birthdays): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(DISTINCT s.id), \
+                    COUNT(DISTINCT CASE WHEN m.kind = 'trip' THEN m.id END), \
+                    COUNT(DISTINCT CASE WHEN m.kind IN ('birthday_mine', 'birthday_theirs') THEN m.id END) \
+             FROM life_signals s LEFT JOIN life_moments m ON m.id = s.moment_id AND m.space_id = s.space_id AND m.state <> 'gone' \
+             WHERE s.space_id = ? AND s.source_id = ?",
+        )
+        .bind(space)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(SourceSeen { events, trips, birthdays })
     }
 
     /// Whether `source_id` already read the mail `mail_ref`.
@@ -145,14 +260,19 @@ impl Database {
             > 0)
     }
 
+    /// Marks `mail_ref` read, while `source_id` is still one of the space's sources (else
+    /// [`DbError::Gone`] and nothing is written).
     pub async fn life_mail_mark_seen(&self, space: &str, source_id: &str, mail_ref: &str, at: DateTime<Utc>) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        source_alive(&mut tx, space, source_id).await?;
         sqlx::query("INSERT OR IGNORE INTO life_mail_seen (source_id, ref, space_id, seen_at) VALUES (?, ?, ?, ?)")
             .bind(source_id)
             .bind(mail_ref)
             .bind(space)
             .bind(at)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         sqlx::query("DELETE FROM life_mail_seen WHERE seen_at < ?").bind(at - chrono::Duration::days(MAIL_SEEN_KEEP_DAYS)).execute(&self.pool).await?;
         Ok(())
     }

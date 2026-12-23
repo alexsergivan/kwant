@@ -1122,6 +1122,17 @@ mod tests {
         assert!(person_only(&put, "/api/spaces/spc_a/life"));
         assert!(person_only(&del, "/api/spaces/spc_a/life/data"));
         assert!(person_only(&get, "/api/life/today"));
+        // G1e: Life's own Composio key sheet and its sign-in links are the person's
+        assert!(person_only(&put, "/api/life/composio/key"));
+        assert!(person_only(&del, "/api/life/composio/key"));
+        assert!(person_only(&post, "/api/life/composio/gmail/link"));
+        assert!(person_only(&get, "/api/life/composio/gmail/status"));
+        // G1m: the send door is the person's alone, every path of it
+        assert!(person_only(&get, "/api/life/sends/lsend_a"));
+        assert!(person_only(&Method::PATCH, "/api/life/sends/lsend_a"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/approve"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/undo"));
+        assert!(person_only(&post, "/api/life/sends/lsend_a/again"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

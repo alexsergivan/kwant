@@ -15,6 +15,12 @@
 //! facts, steps and receipts, and per-kind preferences. Sources arrive off, asking to be
 //! reconnected (their secrets stay in the vault and are named in `left_behind.keys`), receipts
 //! arrive not undoable, and `parked` Moments (a precise place, short-lived) never leave.
+//!
+//! Life onboarding G1c (onboarding spec §4) is `kwant.move/2`: every source moves, the new kinds
+//! too. A Composio source arrives with only the config keys [`COMPOSIO_MOVE_KEYS`] names (its
+//! connected account is this kwant's Composio project's, so the person reconnects there), and a
+//! `people` source arrives on (no secret, no account). An older kwant answers `too_old` to a v2
+//! archive instead of failing on the new kinds; this kwant still takes v1 archives.
 
 use super::spaces::SpaceId;
 use super::{Database, DbError};
@@ -25,9 +31,12 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Column, Row, TypeInfo, ValueRef};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const MOVE_FORMAT: &str = "kwant.move/1";
+pub const MOVE_FORMAT: &str = "kwant.move/2";
 pub const MOVE_FORMAT_PREFIX: &str = "kwant.move/";
-pub const MOVE_FORMAT_VERSION: u32 = 1;
+pub const MOVE_FORMAT_VERSION: u32 = 2;
+/// The oldest archive format an import still takes. A v1 archive has no source of a new kind and
+/// none of the onboarding tables; a table an archive doesn't carry imports as empty.
+pub const MOVE_FORMAT_OLDEST: u32 = 1;
 
 /// One row as the archive carries it: column name to value. INTEGER is a JSON integer, REAL a
 /// number, TEXT a string, NULL null and BLOB `{"$blob": "<base64>"}`.
@@ -61,8 +70,33 @@ const LIFE_MOMENTS: &str = "SELECT id FROM life_moments WHERE space_id = ?1 AND 
 const LIFE_SIGNALS: &str = "SELECT id FROM life_signals WHERE space_id = ?1 \
     AND source_id IN (SELECT id FROM life_sources WHERE space_id = ?1) \
     AND (moment_id IS NULL OR moment_id NOT IN (SELECT id FROM life_moments WHERE space_id = ?1 AND kind = 'parked'))";
-/// Life source kinds whose secret (a calendar or contacts link, a mailbox password) is in the vault.
-const LIFE_SECRET_KINDS: [(&str, &str); 3] = [("ics", "Life calendar link"), ("vcard", "Life contacts link"), ("mailbox", "Life mailbox password")];
+/// Life source kinds whose secret (a calendar or contacts link, a mailbox password, a Notion
+/// token) is in the vault.
+const LIFE_SECRET_KINDS: [(&str, &str); 4] = [
+    ("ics", "Life calendar link"),
+    ("vcard", "Life contacts link"),
+    ("mailbox", "Life mailbox password"),
+    ("notion_token", "Life Notion token"),
+];
+/// Life source kinds read through Life's Composio project: the sign-in stays with this kwant's
+/// project, so the summary lists them to reconnect after the move, like the secrets above.
+const LIFE_RECONNECT_KINDS: [(&str, &str); 5] = [
+    ("composio_gmail", "Life Gmail sign-in"),
+    ("composio_calendar", "Life Google Calendar sign-in"),
+    ("composio_notion", "Life Notion sign-in"),
+    ("composio_outlook_mail", "Life Outlook mail sign-in"),
+    ("composio_outlook_calendar", "Life Outlook calendar sign-in"),
+];
+/// The only `config` keys a Composio source keeps on a move (onboarding spec §4 and §5.6).
+/// Everything else stays behind: the connected account, the Composio user, session ids,
+/// `can_write`, and any key a later slice adds until it is listed here on purpose.
+pub const COMPOSIO_MOVE_KEYS: [(&str, &[&str]); 5] = [
+    ("composio_gmail", &["toolkit", "key_source", "people"]),
+    ("composio_calendar", &["toolkit", "key_source"]),
+    ("composio_notion", &["toolkit", "key_source", "pages"]),
+    ("composio_outlook_mail", &["toolkit", "key_source"]),
+    ("composio_outlook_calendar", &["toolkit", "key_source"]),
+];
 
 /// Which rows of `table` belong to the space `?1`.
 fn owned_where(table: &str) -> Option<String> {
@@ -475,6 +509,14 @@ impl Database {
             let mut list = Vec::with_capacity(rows.len());
             for r in &rows {
                 let mut m = row_json(r)?;
+                // A Composio source's account never leaves either (the import strips it again)
+                if table == "life_sources" {
+                    let kind = m.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+                    if kind.starts_with("composio_") {
+                        let kept = composio_config_kept(&kind, m.get("config"));
+                        m.insert("config".into(), Value::String(kept));
+                    }
+                }
                 removed += scrub_row(&mut m);
                 list.push(m);
             }
@@ -556,7 +598,7 @@ impl Database {
             let rows: Vec<(String, String)> =
                 sqlx::query_as("SELECT kind, label FROM life_sources WHERE space_id = ? ORDER BY label, id").bind(s).fetch_all(&self.pool).await?;
             for (kind, label) in rows {
-                if let Some((_, what)) = LIFE_SECRET_KINDS.iter().find(|(k, _)| *k == kind) {
+                if let Some((_, what)) = LIFE_SECRET_KINDS.iter().chain(LIFE_RECONNECT_KINDS.iter()).find(|(k, _)| *k == kind) {
                     left.keys.push(KeyName { kind: (*what).into(), name: label });
                 }
             }
@@ -829,10 +871,31 @@ impl Database {
                 });
             }
         }
-        // Life rows (S16), each before what it points at
+        // Life rows (S16), each before what it points at. The onboarding tables (G1c, onboarding
+        // spec §4) come first and only once their slice made them, so each is checked by name
+        // and for a `space_id` to delete by
         let mut life: Vec<String> = Vec::new();
-        for table in ["life_mail_seen", "life_reads", "life_nudges", "life_receipts", "life_steps", "life_facts", "life_signals", "life_moments", "life_sources", "life_kind_prefs", "life_spaces"] {
-            if self.table_exists(table).await? {
+        for table in [
+            "life_sends",
+            "life_mail_threads",
+            "life_composio_calls",
+            "life_composio_grants",
+            "life_people",
+            "life_about",
+            "life_onboarding",
+            "life_mail_seen",
+            "life_reads",
+            "life_nudges",
+            "life_receipts",
+            "life_steps",
+            "life_facts",
+            "life_signals",
+            "life_moments",
+            "life_sources",
+            "life_kind_prefs",
+            "life_spaces",
+        ] {
+            if self.table_exists(table).await? && self.columns_of(table).await?.iter().any(|c| c == "space_id") {
                 life.push(format!("DELETE FROM {table} WHERE space_id = ?1"));
             }
         }
@@ -1188,6 +1251,27 @@ const YES_BY: &str = "person";
 /// SQLite's extended code for a trigger's `RAISE(ABORT, …)`.
 const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
 
+/// A Composio source's `config` as it arrives: a new object with only the keys
+/// [`COMPOSIO_MOVE_KEYS`] lists for its kind (none for a kind it doesn't list), whatever else
+/// the archive's config held.
+fn composio_config_kept(kind: &str, config: Option<&Value>) -> String {
+    let keep: &[&str] = COMPOSIO_MOVE_KEYS.iter().find(|(k, _)| *k == kind).map(|(_, keys)| *keys).unwrap_or_default();
+    let old = match config {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok(),
+        Some(v @ Value::Object(_)) => Some(v.clone()),
+        _ => None,
+    };
+    let mut kept = Map::new();
+    if let Some(Value::Object(old)) = old {
+        for key in keep {
+            if let Some(v) = old.get(*key) {
+                kept.insert((*key).to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(kept).to_string()
+}
+
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
     let mut out = row.clone();
     if table != "kwant_scope" {
@@ -1216,10 +1300,21 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
         out.insert((*col).to_string(), mapped);
     }
     match table {
-        // Its secret stayed in the vault of the kwant it came from: off until the person reconnects it
+        // People has no secret and no account: it arrives on, as it was
+        "life_sources" if out.get("kind").and_then(Value::as_str) == Some("people") => {
+            out.insert("enabled".into(), Value::from(1));
+            out.insert("last_status".into(), Value::Null);
+        }
+        // Its secret stayed in the vault of the kwant it came from (or its sign-in with this
+        // kwant's Composio project): off until the person reconnects it. A Composio source keeps
+        // only the config keys its kind lists
         "life_sources" => {
             out.insert("enabled".into(), Value::from(0));
             out.insert("last_status".into(), Value::String("reconnect".into()));
+            let kind = out.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+            if kind.starts_with("composio_") {
+                out.insert("config".into(), Value::String(composio_config_kept(&kind, out.get("config"))));
+            }
         }
         // What a receipt would undo (a pocket, a calendar grant) didn't move ("made on your other kwant")
         "life_receipts" if out.get("undo").and_then(Value::as_str) == Some("undoable") => {
