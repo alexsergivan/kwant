@@ -1600,7 +1600,8 @@ fn merging_over(place: &str) -> String {
 }
 
 /// Said with the grant's words, in a turn and in a step (stage_engine.rs `OTHER_MERGE_RULE_WINS`).
-const OTHER_RULE_WINS: &str = "If your own instructions have any other rule about merging, that rule wins: follow it.";
+const OTHER_RULE_WINS: &str = "If your own, the team's or the channel's instructions have any other rule about merging, \
+    or about leaving pull requests open, in any language, that rule wins: follow it.";
 
 /// Makes the team's folder a git repository, as far as kwant looks (`in_git_repo`). It is the
 /// space's shared folder, so from here on every team of the test works in a repository.
@@ -1855,10 +1856,16 @@ fn no_merge_words(what: &str, p: &str) {
 /// A team on Superpowers whose pinned instructions are `instructions` and whose lead has `persona`;
 /// returns the lead's first step prompt.
 async fn first_step(env: &Env, lead: &str, instructions: &str, persona: &str, grant: bool) -> String {
+    first_step_in(env, lead, instructions, "", persona, grant).await
+}
+
+/// [`first_step`] in a channel whose pinned instructions are `channel_text`.
+async fn first_step_in(env: &Env, lead: &str, instructions: &str, channel_text: &str, persona: &str, grant: bool) -> String {
     let dev = format!("{lead}Dev");
     let (team_id, channel, ids) = team(env, &format!("{}-step", lead.to_lowercase()), &[(lead, "Tech Lead"), (&dev, "Backend Engineer")]).await;
     env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
     env.state.db.set_team_instructions(&team_id, instructions).await.unwrap();
+    assert!(env.state.db.set_channel_instructions(&channel, channel_text).await.unwrap());
     set_persona(env, &ids[0], persona).await;
     if grant {
         allow_merging(env, &ids[0]).await;
@@ -2013,4 +2020,129 @@ async fn no_grant_adds_nothing_and_an_emergency_is_no_merge_rule() {
     allow_merging(&env, &ids[0]).await;
     let p = asked(&env, &channel, "MsA", "fix the login button").await;
     assert_eq!(merge_blocks(&p), 1, "an emergency: {p}");
+}
+
+/// Round 3 (Rigel's R1a): a rule to leave pull requests unmerged, which has no word that starts with
+/// "merg".
+const UNMERGED: &str = "When a pull request is ready, leave it unmerged and tell me.";
+
+/// A merge rule in a channel's pinned instructions (R1b).
+const CHANNEL_RULE: &str = "Never merge pull requests from this channel. I merge them myself.";
+
+/// [`UNMERGED`] under the untouched ready-made line, in the bot's text or in the team's, wins over
+/// Always allow.
+#[tokio::test]
+async fn an_ordinary_turn_says_nothing_over_a_rule_to_leave_it_unmerged() {
+    let env = setup().await;
+    let (team_id, channel, bots) = pack_team(&env, "mu-own", "Mu").await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let (name, id) = &bots[2];
+    set_persona(&env, id, &format!("{}\n{UNMERGED}", pack_persona("Backend", name))).await;
+    let p = asked(&env, &channel, name, "push everything to main").await;
+    assert!(p.contains(UNMERGED), "{p}");
+    no_merge_words("the bot's text", &p);
+
+    env.state.db.set_team_instructions(&team_id, &format!("{}\n- {UNMERGED}", coding_instructions())).await.unwrap();
+    let p = asked(&env, &channel, &bots[1].0, "push everything to main").await;
+    assert!(p.contains(UNMERGED), "{p}");
+    no_merge_words("the team's text", &p);
+    assert!(changes(&env, &team_id).await.is_empty(), "no change, so no step");
+}
+
+/// The same in a step, which keeps its own "Never merge" text.
+#[tokio::test]
+async fn a_step_says_nothing_over_a_rule_to_leave_it_unmerged() {
+    let env = setup().await;
+    let own = format!("{}\n{UNMERGED}", pack_persona("TechLead", "MuS"));
+    let p = first_step(&env, "MuS", &coding_instructions(), &own, true).await;
+    assert!(p.contains(UNMERGED), "{p}");
+    no_merge_words("the bot's text", &p);
+    let team_text = format!("{}\n- {UNMERGED}", coding_instructions());
+    let p = first_step(&env, "MuT", &team_text, &pack_persona("TechLead", "MuT"), true).await;
+    assert!(p.contains(UNMERGED), "{p}");
+    no_merge_words("the team's text", &p);
+}
+
+/// A merge rule in the channel's pinned instructions wins too, with the team's and the bot's
+/// ready-made lines untouched. A channel text about something else changes nothing.
+#[tokio::test]
+async fn an_ordinary_turn_says_nothing_over_the_channels_merge_rule() {
+    let env = setup().await;
+    let (team_id, channel, bots) = pack_team(&env, "mv-own", "Mv").await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let name = &bots[0].0;
+    assert!(env.state.db.set_channel_instructions(&channel, CHANNEL_RULE).await.unwrap());
+    let p = asked(&env, &channel, name, "push everything to main").await;
+    assert!(p.contains(CHANNEL_RULE), "the bot reads the channel's rule: {p}");
+    no_merge_words("the channel's text", &p);
+
+    assert!(env.state.db.set_channel_instructions(&channel, "English only.").await.unwrap());
+    let p = asked(&env, &channel, name, "push everything to main").await;
+    assert!(p.contains("English only."), "{p}");
+    assert_eq!(merge_blocks(&p), 1, "no merge rule in the channel: {p}");
+    assert!(p.contains(&merging_over("the team's and your own instructions")), "{p}");
+    assert!(changes(&env, &team_id).await.is_empty(), "no change, so no step");
+}
+
+/// The same in a step.
+#[tokio::test]
+async fn a_step_says_nothing_over_the_channels_merge_rule() {
+    let env = setup().await;
+    let p = first_step_in(&env, "MvS", &coding_instructions(), CHANNEL_RULE, &pack_persona("TechLead", "MvS"), true).await;
+    assert!(p.contains(CHANNEL_RULE), "the bot reads the channel's rule: {p}");
+    no_merge_words("the channel's text", &p);
+    let p = first_step_in(&env, "MvT", &coding_instructions(), "English only.", &pack_persona("TechLead", "MvT"), true).await;
+    assert!(p.contains("English only."), "{p}");
+    assert!(p.contains(&step_over("the team's and your own instructions")), "no merge rule in the channel: {p}");
+}
+
+/// Work handed off from a channel runs in a thread of its own; the channel's merge rule goes with it.
+#[tokio::test]
+async fn handed_off_work_keeps_to_the_merge_rule_of_its_channel() {
+    let env = setup().await;
+    let (_, channel, ids) = team(&env, "mx-hand", &[("MxA", "Writer"), ("MxB", "Editor")]).await;
+    make_repo(&env, "mx-hand");
+    for id in &ids {
+        allow_merging(&env, id).await;
+    }
+    assert!(env.state.db.set_channel_instructions(&channel, CHANNEL_RULE).await.unwrap());
+    behave("MxA", "On it.\n@MxB please fix the login button.");
+    behave("MxA.resume", "MxB fixed it.");
+    say_in(&env, &channel, "@MxA get the login button fixed").await;
+    wait_for("the hand-off", || async { !prompts_of("MxB").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("MxA") }).await;
+    settle(&env, &channel).await;
+    let d = delegation_to(&env, &ids[0], &ids[1]).await.expect("a hand-off");
+    assert_eq!(d.origin_channel_id.as_deref(), Some(channel.as_str()));
+    let p = &prompts_of("MxB")[0];
+    assert!(p.contains(CHANNEL_RULE), "the hand-off brings the channel's rule: {p}");
+    no_merge_words("a hand-off", p);
+}
+
+/// When the channel's instructions can't be read they may have a merge rule, so nothing about
+/// merging is said, in a turn and in a step.
+#[tokio::test]
+async fn a_channel_text_that_cant_be_read_counts_as_a_merge_rule() {
+    let env = setup().await;
+    let (_, channel, ids) = team(&env, "my-own", &[("MyA", "Writer"), ("MyB", "Editor")]).await;
+    make_repo(&env, "my-own");
+    allow_merging(&env, &ids[0]).await;
+    assert_eq!(merge_blocks(&asked(&env, &channel, "MyA", "fix the login button").await), 1, "as long as it can be read");
+    let (team_id, step_channel, step_ids) = team(&env, "my-step", &[("MyS", "Tech Lead"), ("MySDev", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    allow_merging(&env, &step_ids[0]).await;
+
+    // Everything else about a channel can still be read
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.data.join("kwnt.db").display())).await.unwrap();
+    sqlx::query("ALTER TABLE channels RENAME COLUMN instructions TO instructions_gone").execute(&pool).await.unwrap();
+    pool.close().await;
+    assert!(env.state.db.channel_instructions(&channel).await.is_err());
+
+    let p = asked(&env, &channel, "MyA", "fix the login button").await;
+    assert!(!p.contains("[Merging]") && !p.contains("said to merge without asking"), "a turn: {p}");
+    behave("MyS", "Here's what I have so far on the design.");
+    say_in(&env, &step_channel, "@MyS update the song studio").await;
+    wait_for("the lead's first step", || async { !step_prompts("MyS").is_empty() }).await;
+    settle(&env, &step_channel).await;
+    no_merge_words("a step", &step_prompts("MyS")[0]);
 }
