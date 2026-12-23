@@ -213,14 +213,14 @@ test('a person-only 401 asks for the token; any other 401 goes to the gate; quie
   }
 });
 
-test('the token dialog says why it is asked from another computer and can be dismissed', () => {
+test('the token dialog says why it asks, in words that fit every action, and can be dismissed', () => {
   const html = m.tokenDialog();
   assert.match(html, /role="dialog"/);
   assert.match(html, /aria-modal="true"/);
   const t = text(html);
   assert.match(t, /Confirm it's you/);
-  assert.match(t, /deleting bots or teams need you signed in from another computer, so a bot can't do them for you/);
-  assert.ok(!t.includes('even on this computer'), 'this computer never asks');
+  assert.match(t, /Only you can see or do this, so a bot can't do it for you\. You sign in once per browser\./);
+  assert.doesNotMatch(t, /another computer|approval cards/, 'an export asks on this computer too, and no list of actions is ever complete');
   assert.match(t, /Open the one-time sign-in link/);
   assert.match(t, /Other setups/);
   assert.match(t, /kwnt token --raw/);
