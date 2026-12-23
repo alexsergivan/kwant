@@ -2857,6 +2857,33 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     }
 
     #[test]
+    fn a_turn_on_opus_or_sonnet_5_6_has_its_name_window_and_cost() {
+        for (model, name, cost) in [
+            // $4 in, $20 out, $0.20 cache read, $5 cache write per 1M
+            ("claude-opus-5-6", "Claude Opus 5.6", 5.0 * 4.0 + 9000.0 * 0.2 + 100.0 * 5.0 + 40.0 * 20.0),
+            // $2 in, $10 out, $0.10 cache read, $2.50 cache write per 1M
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6", 5.0 * 2.0 + 9000.0 * 0.1 + 100.0 * 2.5 + 40.0 * 10.0),
+        ] {
+            let mut stream = ClaudeStream::default();
+            let line = format!(
+                r#"{{"type":"assistant","message":{{"id":"m1","model":"{model}","content":[],"usage":{{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":9000,"output_tokens":40}}}}}}"#
+            );
+            let d = stream
+                .line(&line, Instant::now())
+                .into_iter()
+                .find_map(|e| match e {
+                    RuntimeEvent::UsageDetail(d) => Some(*d),
+                    _ => None,
+                })
+                .expect("usage");
+            assert_eq!((d.model.as_deref(), d.model_name.as_deref()), (Some(model), Some(name)));
+            assert_eq!(d.context_window, Some(1_000_000), "{model}");
+            let got = d.catalog_cost_usd.expect("a known price");
+            assert!((got - cost / 1e6).abs() < 1e-12, "{model}: {got} vs {}", cost / 1e6);
+        }
+    }
+
+    #[test]
     fn claude_stream_prices_nothing_it_does_not_know() {
         let mut stream = ClaudeStream::default();
         let now = Instant::now();

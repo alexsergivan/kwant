@@ -944,6 +944,12 @@ async fn a_parked_task_whose_specialist_is_gone_ends_when_its_hand_off_completes
     assert_eq!(c.status, "failed", "the chain behind B ends too: {:?}", c.error);
     assert!(c.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", c.error);
     assert!(prompts_with("Task: RLG2 second").is_empty() && prompts_with("Task: RLG2 third").is_empty(), "neither started");
+    // A task is saved as ended before its line is written in the chat, so wait for both lines
+    wait_for("the chat says B and C didn't start", || async {
+        let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+        ["didn't start “RLG2 second”", "didn't start “RLG2 third”"].iter().all(|line| chat.iter().any(|m| m.text.contains(line)))
+    })
+    .await;
     let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
     assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 second”: a bot it needed no longer exists.")), "the chat says why");
     assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 third”")));

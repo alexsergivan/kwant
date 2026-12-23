@@ -591,7 +591,8 @@ pub fn pick_member<'a>(
     pick_member_after(prompt, lead_kwant_id, members, laya, lead_word, None)
 }
 
-/// [`pick_member`] knowing which bot spoke last. When nothing in the message points anywhere — a
+/// [`pick_member`] knowing which bot spoke last, by id or by name as its replies are saved (see
+/// [`super::sticky::speaker`]). When nothing in the message points anywhere — a
 /// greeting, "ok, go ahead", or no match while Laya wasn't sure or wasn't asked — the bot that spoke
 /// last carries on, else the lead. Laya's titles-only guess sent "Hi" to a different bot each time.
 pub fn pick_member_after<'a>(
@@ -832,7 +833,7 @@ pub fn pick_by_words<'a>(
     let scope_words = scope_words(prompt);
     let avoided = |k: &Kwant| hints.avoids(k, &scope_words);
     if is_small_talk(prompt) {
-        if let Some(k) = last_speaker.and_then(|id| members.iter().find(|m| m.id == id)).filter(|k| !avoided(k)) {
+        if let Some(k) = last_speaker.and_then(|who| super::sticky::speaker(members, who)).filter(|k| !avoided(k)) {
             let reason = format!("Nothing in your message named a role, so {}, who spoke last here, carries on", k.name_and_title());
             return Some(Pick { kwant: k, basis: "last", reason, terms: vec![], fit: ROUTE_AT, choices: vec![] });
         }
@@ -1022,7 +1023,7 @@ pub fn pick_by_words<'a>(
     //    sent "Best place to eat corn dogs in Munich tomorrow?" to a TikTok scriptwriter. A tie is a
     //    close call between the tied bots.
     let (fit, choices, terms) = if tied.len() > 1 { (0.45, tied, tied_terms) } else { (0.0, vec![], vec![]) };
-    if let Some(k) = last_speaker.and_then(|id| members.iter().find(|m| m.id == id)).filter(|k| !avoided(k)) {
+    if let Some(k) = last_speaker.and_then(|who| super::sticky::speaker(members, who)).filter(|k| !avoided(k)) {
         // "thanks", "make it shorter", "and for Berlin?" carry on with whoever is talking
         let fit = if choices.is_empty() && (is_small_talk(prompt) || reads_as_follow_up(prompt)) { ROUTE_AT } else { fit };
         let reason = format!("Nothing in your message named a role, so {}, who spoke last here, carries on", k.name_and_title());
@@ -1041,7 +1042,8 @@ const GENERIC_WORDS: &[&str] = &[
     "bots", "agent", "agents", "good", "best", "first", "next", "now", "today", "also", "just", "like",
     "know", "look", "let", "lets", "let's", "go", "going", "think", "sure", "people", "way", "find",
     "finding", "send", "sends", "sending", "sent", "manage", "managing", "give", "show", "tell", "every",
-    "please", "want", "thanks", "thank",
+    "please", "want", "thanks", "thank", "only", "because", "before", "after", "right", "their", "still",
+    "very", "more", "most", "other", "others", "same", "always", "never", "again", "already", "maybe",
 ];
 
 /// Words that greet, thank or agree: a message of only these (and everyday words) names no one's work.
@@ -1922,6 +1924,31 @@ mod fit_tests {
         // "go" as a verb names no one's work
         let p = pick_member_after("Where should we go for the team dinner in Lisbon?", "k-be", &members, None, "channel lead", None).unwrap();
         assert_eq!(settle(&route_of(&p), true, true), Settle::Concierge, "{p:?}");
+    }
+
+    /// Replies are saved under the bot's name, so that is what the last speaker is.
+    #[test]
+    fn the_last_speaker_is_known_by_name_too() {
+        let members = general();
+        for (prompt, fit) in [("ok, go ahead", ROUTE_AT), ("make it shorter", ROUTE_AT)] {
+            let p = pick_member_after(prompt, "k-lead", &members, None, "channel lead", Some("Scriptwriter")).unwrap();
+            assert_eq!((p.kwant.id.as_str(), p.basis, p.fit), ("k-script", "last", fit), "{prompt}: {p:?}");
+        }
+    }
+
+    /// One everyday word in a single bot's description sent a message to it.
+    #[test]
+    fn an_everyday_word_alone_names_no_ones_work() {
+        let members = vec![
+            bot("k-lead", "Planner", "Lead", "You coordinate the fair."),
+            bot("k-paint", "Painter", "Artist", "You only paint posters, always after checking their size, never before. Still ask because others may be right."),
+        ];
+        for prompt in ["It printed only four pages", "It worked before the update", "Is it always this slow?", "Did the others see it?"] {
+            let p = pick_member_after(prompt, "k-lead", &members, None, "channel lead", None).unwrap();
+            assert_eq!((p.kwant.id.as_str(), p.basis), ("k-lead", "lead"), "{prompt}: {p:?}");
+        }
+        let p = pick_member_after("The posters need a new size", "k-lead", &members, None, "channel lead", None).unwrap();
+        assert_eq!((p.kwant.id.as_str(), p.basis), ("k-paint", "keywords"), "{p:?}");
     }
 
     /// Bots sharing a role word ("tiktok") are told apart by a word in just one of their titles.

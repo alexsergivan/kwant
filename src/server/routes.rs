@@ -5461,9 +5461,11 @@ async fn send_chat_routed(
                     let left_out = not_routed(&state, &space, &all_kwants).await;
                     let members = routing_members(&channel, &all_kwants, &left_out);
                     if channel.routing_mode == "auto" && members.len() > 1 {
+                        let hints = super::rerouting::hints_for(&state, &space, &members).await;
+                        let (name, lead) = (&channel.name, &channel.lead_kwant_id);
                         let route = state
                             .router
-                            .route_channel_query_after(&payload.prompt, &channel.name, &channel.lead_kwant_id, &members, last_speaker.as_deref())
+                            .route_channel_query_hinted(&payload.prompt, name, lead, &members, last_speaker.as_deref(), &hints)
                             .await;
                         sticks = !crate::router::sticky::yields_to_route(&a, &route);
                         if !sticks {
@@ -5476,8 +5478,7 @@ async fn send_chat_routed(
             if sticks {
                 // The answer to a list that gathered several bots' questions: its lead passes it on
                 if a.question_id.is_none() {
-                    let tail_from = recent.iter().rposition(|m| m.sender_role == "user").map_or(0, |i| i + 1);
-                    gathered = super::asks::consolidated_in(&recent[tail_from..])
+                    gathered = super::asks::consolidated_in(&recent[a.from..])
                         .filter(|(_, link)| link["kwant_id"].as_str() == Some(a.kwant.id.as_str()))
                         .map(|(_, link)| link);
                 }
