@@ -591,10 +591,14 @@ async fn a_bot_that_cant_check_what_was_saved_says_so() {
     assert!(failed && !text.contains("timezone"), "no default in place of the real value: {text}");
 }
 
-/// The step counts as done, with its own Undo, and its result carries what wasn't saved.
+/// The step's result carries what wasn't saved. It counts as done, and Undo all puts back what was kept.
 #[tokio::test]
 async fn a_plans_step_that_saved_only_some_settings_says_so() {
     let env = quiet_setup().await;
+    // Only the space's guide may propose a plan
+    let space = SpaceId::default_space();
+    let bot = env.state.db.list_kwants(&space).await.unwrap().remove(0);
+    env.state.db.set_setting(&format!("guide:{}", space.as_str()), &bot.id).await.unwrap();
     let turn = bot_turn(&env).await;
     let steps = json!([{"tool": "settings_update", "args": {"settings": {"timezone": "Europe/Berlin", "location": "Berlin"}}}]);
     let (text, failed) = bot_tool(&env, &turn, "plan_propose", json!({"summary": "We moved to Berlin", "steps": steps})).await;
@@ -604,9 +608,15 @@ async fn a_plans_step_that_saved_only_some_settings_says_so() {
 
     let v = person(&env, &format!("/api/bot-plans/{id}/apply")).await;
     let step = &v["results"][0];
-    assert_eq!(step["status"], json!("applied"), "{v}");
     let reason = step["reason"].as_str().unwrap_or_else(|| panic!("no reason: {v}"));
-    assert!(reason.ends_with(&format!("Not everything was saved: {CITY_NOT_SAVED}")), "{reason}");
+    assert!(reason.starts_with(r#"Saved timezone = "Europe/Berlin""#), "the result says what was saved: {reason}");
+    assert!(reason.ends_with(&format!("Not everything was saved: {CITY_NOT_SAVED}")), "and what wasn't: {reason}");
+    assert_eq!(step["status"], json!("applied"), "{v}");
+    assert_eq!(read_back(&env).await["timezone"], json!("Europe/Berlin"));
+
+    let v = person(&env, &format!("/api/bot-plans/{id}/undo")).await;
+    assert_eq!(v["results"][0]["status"], json!("undone"), "{v}");
+    assert_eq!(read_back(&env).await["timezone"], json!(""), "Undo all puts the old one back");
 }
 
 /// Guard: when none of it was saved, the answer is the old one and there is no card.
