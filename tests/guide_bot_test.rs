@@ -15,7 +15,12 @@ use axum::{
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{spaces::SpaceId, Database},
+    db::{
+        models::{MessageExtra, NewMessage},
+        questions::QuestionPlace,
+        spaces::SpaceId,
+        Database,
+    },
     drivers::engines::EngineId,
     router::LayaRouter,
     server::{bot_actions::plans_offered, create_router, guide, AppState},
@@ -359,6 +364,119 @@ async fn kwant_questions_in_general_go_to_pip_and_the_rest_routes_as_before() {
     assert_ne!((to.as_str(), basis.as_deref()), (pip.id.as_str(), Some("guide")));
 
     assert_eq!(sent_to(&app, &state, &general, "@Pip where are the routines?").await, "Pip");
+}
+
+/// #general with Pip and two specialists, Painter and Printer: (Painter's id, Pip's id, the channel's id).
+async fn general_with_two_bots(app: &Router, state: &AppState) -> (String, String, String) {
+    let painter = specialist("Painter", "Illustrator", "You draw watercolour portraits.");
+    let printer = specialist("Printer", "Print shop", "You handle paper stock and binding.");
+    let painter = ok(app, "POST", "/api/kwants", Some(painter)).await["id"].as_str().unwrap().to_string();
+    let printer = ok(app, "POST", "/api/kwants", Some(printer)).await["id"].as_str().unwrap().to_string();
+    only(app, state, &[&painter, &printer]).await;
+    let pip = guide::ensure(state, &space()).await.expect("Pip is made").id;
+    (painter, pip, state.db.general_channel(&space()).await.unwrap().expect("#general").id)
+}
+
+/// Saves a chat line as kwant does: a bot's reply under its name, a routine's text as a "user" line.
+async fn post(state: &AppState, channel: &str, role: &str, who: &str, text: &str, meta: Option<Value>) {
+    let line = NewMessage {
+        channel_id: Some(channel.into()),
+        direct_kwant_id: None,
+        sender_role: role.into(),
+        sender_id: who.into(),
+        text: text.into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    state.db.insert_message_with(&line, &MessageExtra { thread_id: None, meta }).await.unwrap();
+}
+
+/// Printer's routine ran in the channel: its text, and Printer's reply with the run's id.
+async fn printers_routine(state: &AppState, channel: &str) {
+    post(state, channel, "user", "Routine: Morning print", "Print the daily sheet.", None).await;
+    post(state, channel, "kwant", "Printer", "The daily sheet is printed.", Some(json!({"routine_run": "run-1"}))).await;
+}
+
+/// Moves everything saved in the channel so far a minute back: messages are saved with whole
+/// seconds and questions with fractions, so within one second their order isn't known.
+async fn a_minute_passes(state: &AppState, channel: &str) {
+    for sql in [
+        "UPDATE messages SET created_at = datetime(created_at, '-60 seconds')",
+        "UPDATE questions SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', created_at, '-60 seconds')",
+    ] {
+        state.db.exec_raw_for_test(&format!("{sql} WHERE channel_id = '{channel}'")).await.unwrap();
+    }
+}
+
+/// general-asks-pip-first: a bot's plain question in #general doesn't catch a question about kwant;
+/// it still gets its own answer.
+#[tokio::test]
+async fn a_kwant_question_in_general_goes_to_pip_past_another_bots_plain_question() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, pip, general) = general_with_two_bots(&app, &state).await;
+    post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+    post(&state, &general, "kwant", "Painter", "Happy to. Which colour should it be?", None).await;
+    let (to, basis, _) = routed_to(&app, &state, &general, "How do I connect my email to kwant?").await;
+    assert_eq!((to, basis.as_deref()), (pip, Some("guide")));
+
+    post(&state, &general, "kwant", "Painter", "Which colour should it be?", None).await;
+    let (to, basis, _) = routed_to(&app, &state, &general, "the dark one from last year").await;
+    assert_eq!((to, basis.as_deref()), (painter, Some("asked")));
+}
+
+/// A new question that fits no one goes to the Concierge, not to the bot whose routine just posted.
+#[tokio::test]
+async fn a_new_question_in_general_after_a_routine_goes_to_the_concierge() {
+    let (app, state, _tmp) = setup().await;
+    let (_, _, general) = general_with_two_bots(&app, &state).await;
+    for prompt in ["Why is my wifi so slow?", "Make me a packing list for Rome"] {
+        printers_routine(&state, &general).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, prompt).await;
+        assert_eq!(basis.as_deref(), Some("concierge"), "{prompt}: {to}");
+    }
+}
+
+/// A short follow-up stays with the bot that just answered the person.
+#[tokio::test]
+async fn a_follow_up_in_general_stays_with_the_bot_that_just_answered() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+    post(&state, &general, "kwant", "Painter", "Here is the text for it.", None).await;
+    for prompt in ["make it shorter", "why?"] {
+        let (to, basis, _) = routed_to(&app, &state, &general, prompt).await;
+        assert_eq!((to.as_str(), basis.as_deref()), (painter.as_str(), Some("last")), "{prompt}");
+    }
+}
+
+/// ...also when another bot's routine posted in between.
+#[tokio::test]
+async fn a_follow_up_in_general_passes_over_another_bots_routine() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+    post(&state, &general, "kwant", "Painter", "Here is the text for it.", None).await;
+    printers_routine(&state, &general).await;
+    let (to, basis, _) = routed_to(&app, &state, &general, "make it shorter").await;
+    assert_eq!((to, basis.as_deref()), (painter, Some("last")));
+}
+
+/// An open question card keeps its answer in #general too, whatever the message says.
+#[tokio::test]
+async fn an_open_card_in_general_still_gets_its_answer() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    for answer in ["the dark one from last year", "How do I connect my email to kwant?"] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        a_minute_passes(&state, &general).await;
+        let place = QuestionPlace { kwant_id: painter.clone(), channel_id: Some(general.clone()), ..Default::default() };
+        let card = state.db.create_question(&place, "Which colour should it be?", &["Blue".into(), "Green".into()]).await.unwrap().id;
+        a_minute_passes(&state, &general).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, answer).await;
+        assert_eq!((to.as_str(), basis.as_deref()), (painter.as_str(), Some("asked")), "{answer}");
+        assert_eq!(ok(&app, "GET", &format!("/api/questions/{card}"), None).await["question"]["status"], "answered", "{answer}");
+    }
 }
 
 /// pip-smarter P2: a Pip still on an earlier version's instructions gets this version's on the

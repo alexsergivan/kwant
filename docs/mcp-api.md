@@ -357,8 +357,10 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   older than 24 h are swept on the next turn). Its `config.toml` (0600) holds only the
   `[models]`/`[model.*]` settings from the user's own config, so user MCP servers, plugins,
   hooks, permission grants and folder trust don't apply, and the user's `~/.grok` is never
-  written. `GROK_{CLAUDE,CURSOR}_{MCPS,HOOKS}_ENABLED=0` and `GROK_MANAGED_MCPS_ENABLED=0` stop
-  grok importing Claude, Cursor and managed servers and hooks. The login is read in place via
+  written. The prompt goes in the same directory as `prompt.txt` (0600) and is passed with
+  `--prompt-file`, as Linux refuses an argument of 128 KiB or more.
+  `GROK_{CLAUDE,CURSOR}_{MCPS,HOOKS}_ENABLED=0` and `GROK_MANAGED_MCPS_ENABLED=0` stop grok
+  importing Claude, Cursor and managed servers and hooks. The login is read in place via
   `GROK_AUTH_PATH`; if grok says it isn't signed in, the turn is retried once with a 0600 copy of
   `auth.json` inside the temp home. With servers, the temp config adds kwnt's gateway as its only
   server, `[mcp_servers.kwnt]` at `POST /api/mcp/gateway/grok`, with

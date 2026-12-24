@@ -1025,13 +1025,15 @@ fn turn_failed_text(name: &str, why: &str, activity: &super::activity::TurnActiv
 }
 
 /// What a failed driver run says in the chat and on a teammate's card (32k): a CLI that exited
-/// with no output says so in the person's words; any other error keeps its own message, without
-/// the "Driver execution error: " layer. The server log keeps the full driver text.
+/// with no output says so in the person's words, and one that couldn't be started already does;
+/// any other error keeps its own message, without the "Driver execution error: " layer. The
+/// server log keeps the full driver text.
 fn failed_step_why(model: &str, e: &crate::drivers::DriverError) -> String {
     match e {
         crate::drivers::DriverError::Execution(m) if is_silent_exit(m) => {
             "its model stopped without an answer. Try again, or switch its model.".into()
         }
+        crate::drivers::DriverError::Execution(m) if crate::drivers::cli::is_start_failure(m) => m.clone(),
         crate::drivers::DriverError::Execution(m) => format!("the {model} driver failed: {m}"),
         other => format!("the {model} driver failed: {other}"),
     }
@@ -2589,6 +2591,20 @@ impl TurnOpts {
         self.discussion.is_none() && !self.fresh_eyes && !self.no_tools
     }
 
+    /// The turn runs under tighter rules than default options give: it asks about every call, or
+    /// sees or uses less. Or kwnt works ahead in it while the person is away, which nobody asked for.
+    /// Its job is never started again as an ordinary turn, and it closes no card that waits for the
+    /// person (see [`super::continuity::SelfScope::guarded`]).
+    fn guarded(&self) -> bool {
+        let purpose = self.purpose.as_deref();
+        self.always_ask
+            || self.strict_ask
+            || self.every_call
+            || !self.delivery_checked()
+            || super::dev::reading_purpose(purpose)
+            || purpose == Some(super::work_ahead::PURPOSE)
+    }
+
     /// The slot the save step leaves the delivery check's one continuation in: none for the
     /// continuation itself, so a turn is continued once at most.
     fn continuation_slot(&self) -> Option<DeliveryNext> {
@@ -2603,6 +2619,22 @@ impl TurnOpts {
     /// review, a discussion round, a replay, an audit, a purpose turn or an unsaved view.
     pub(super) fn stage_turn(&self) -> bool {
         !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
+    }
+
+    /// always-merge-in-every-turn: who this turn works for, for its "[Merging]" block; `None` when it
+    /// never gets one: a turn the stage engine doesn't read, one with no tools, one kwnt started on
+    /// its own or where every call asks (an outsider's), or a bot's chat-API message.
+    fn merge_starter(&self) -> Option<super::stage_engine::Starter> {
+        use super::stage_engine::Starter;
+        if !self.stage_turn() || self.no_tools || self.every_call || self.always_ask || self.strict_ask {
+            return None;
+        }
+        match (&self.delegation_id, self.source.as_ref().map(|s| s.kind)) {
+            (Some(id), _) => Some(Starter::HandOff(id.clone())),
+            (None, Some("person" | "routine")) => Some(Starter::Person),
+            (None, Some(_)) => None,
+            (None, None) => Some(Starter::Chat),
+        }
     }
 
     pub(super) fn no_park(&self) -> bool {
@@ -2710,6 +2742,7 @@ pub(crate) fn is_persons(m: &Message) -> bool {
 /// What [`turn_start_boxed`] hands the turn: the stage step's text, the permission session, and
 /// the turn's plan lock, read before a turn with no session drops it (#1880 F1).
 struct TurnStarted {
+    /// The "[Framework step]" block, or an ordinary turn's "[Merging]" one; empty for neither.
     stage_step: Option<String>,
     mcp_turn: Option<(crate::mcp::McpTurnContext, String)>,
     plan_lock: Option<super::plan_lock::PlanLock>,
@@ -2735,6 +2768,7 @@ fn turn_start_boxed<'a>(
     scope: &'a TurnScope,
     target_kwant: &'a Kwant,
     stage: Option<(Option<&'a Message>, bool)>,
+    merge: Option<super::stage_engine::Starter>,
     with_tools: bool,
     turn_id: &'a str,
     cwd: Option<std::path::PathBuf>,
@@ -2754,6 +2788,7 @@ fn turn_start_boxed<'a>(
                 None
             }
         };
+        let merge = merge.filter(|_| with_tools && cwd.as_deref().is_some_and(crate::router::delivery::in_git_repo));
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): its future
         // (now with the chat's media sink) is large
         let mcp_turn = if with_tools {
@@ -2764,6 +2799,14 @@ fn turn_start_boxed<'a>(
         // No permission session to end the turn and drop the lock: drop it here, once the turn
         // has it, so a locked codex or grok turn with no session still starts locked (#1880 F1)
         let plan_lock = take_plan_lock(turn_id, mcp_turn.is_some());
+        // always-merge-in-every-turn: a turn with no step text says the person's Always allow on
+        // merging itself, here for the same reason (#2005)
+        let step = match (step, merge) {
+            (Some(s), Some(starter)) if s.is_empty() && plan_lock.is_none() => {
+                Some(super::stage_engine::merge_block(scope, target_kwant, starter).await)
+            }
+            (s, _) => s,
+        };
         TurnStarted { stage_step: step, mcp_turn, plan_lock }
     })
 }
@@ -3720,6 +3763,7 @@ async fn run_kwant_turn_inner(
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: opts.guarded(),
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3923,7 +3967,8 @@ async fn run_kwant_turn_inner(
         // booked by this
         let mut cut_short = super::cut_short::CutShort::new(state, &target_kwant.id, &tag.turn_id);
         let TurnStarted { stage_step, mcp_turn, plan_lock } =
-            turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
+            turn_start_boxed(scope, target_kwant, stage, opts.merge_starter(), !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts)
+                .await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
                 session.linked = linked_dirs.clone();
@@ -5456,14 +5501,30 @@ async fn send_chat_routed(
         let recent = state.db.list_messages(cid, 30).await.unwrap_or_default();
         let open = state.db.list_questions(Some("open"), Some(cid), None).await.unwrap_or_default();
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
-        last_speaker = recent.iter().rev().find(|m| m.sender_role == "kwant").map(|m| m.sender_id.clone());
+        let channel = state.db.get_channel(cid).await.ok().flatten();
+        let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
+        // #general has every bot in the space, so a new question there isn't about a routine's post
+        last_speaker = if general {
+            crate::router::sticky::last_speaker_outside_routines(&recent)
+        } else {
+            recent.iter().rev().find(|m| m.sender_role == "kwant")
+        }
+        .map(|m| m.sender_id.clone());
         if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &all_kwants) {
             let mut sticks = true;
             // A plain "…?" reply gives way when the message clearly belongs to another bot
-            if !a.card {
-                if let Ok(Some(channel)) = state.db.get_channel(cid).await {
+            if let Some(channel) = channel.as_ref().filter(|_| !a.card) {
+                // In #general a message about kwant itself is Pip's (routed there below)
+                let pip = if general {
+                    super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
+                } else {
+                    None
+                };
+                if let Some(pip) = pip {
+                    sticks = pip.id == a.kwant.id;
+                } else {
                     let left_out = not_routed(&state, &space, &all_kwants).await;
-                    let members = routing_members(&channel, &all_kwants, &left_out);
+                    let members = routing_members(channel, &all_kwants, &left_out);
                     if channel.routing_mode == "auto" && members.len() > 1 {
                         let hints = super::rerouting::hints_for(&state, &space, &members).await;
                         let (name, lead) = (&channel.name, &channel.lead_kwant_id);
@@ -8174,9 +8235,9 @@ async fn navigate_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let result = navigate_sandbox(State(state.clone()), Path(page.clone()), payload).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
 async fn page_as(
@@ -8207,20 +8268,19 @@ async fn act_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let caller = match &by {
         Some(b) => UploadCaller::Bot { kwant: &b.kwant, chat: b.chat.as_deref() },
         None => UploadCaller::None,
     };
     let result = act_sandbox(State(state.clone()), Path(page.clone()), payload, caller).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
-/// What a browser call is told while the browser is held for the person's step: a bot (its own
-/// route) is told to stop and end its turn; the plain route is the person's panel, so it says
-/// where their step is instead.
-pub const HELD_FOR_BOT: &str = "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions and end your turn; you get a new one when they finish.";
-pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
+/// What the plain route is told while the browser is held for the person's step: it is the
+/// person's panel, so it says where their step is. A bot (its own route) is told which step it is
+/// and to stop ([`super::human_steps::held_text`]).
+pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Skip on the card in the chat first.";
 
 /// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
 /// (the shell route its prompt no longer names). The person's plain route is never checked.
@@ -8232,12 +8292,41 @@ async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (Status
 }
 
 /// A bot action on a browser page the person was handed for a step waits until they finish it.
-/// `team_id`: the page key (only that page is held; the team's other pages aren't).
-async fn refuse_while_held(state: &AppState, team_id: &str, bot: bool) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if super::human_steps::browser_is_held(state, team_id).await {
-        return Err((StatusCode::CONFLICT, Json(json!({"error": if bot { HELD_FOR_BOT } else { HELD_FOR_PERSON }}))));
+/// `team_id`: the page key (only that page is held; the team's other pages aren't). A bot's own
+/// call (`by`) first closes old sign-in asks of its own ([`super::human_steps::make_way`]); the note
+/// that says so goes with the answer ([`with_note`]). The plain route never closes a step.
+async fn refuse_while_held(state: &AppState, team_id: &str, by: Option<&BotCall>) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
+    let held = match by {
+        Some(bot) => {
+            let turn = state.human_steps.turn_of(super::browser_pages::page_team(team_id), Some(bot.caller()));
+            super::human_steps::make_way(state, team_id, &bot.kwant, turn.as_ref()).await
+        }
+        None if super::human_steps::browser_is_held(state, team_id).await => Err(HELD_FOR_PERSON.to_string()),
+        None => Ok(None),
+    };
+    held.map_err(|text| (StatusCode::CONFLICT, Json(json!({"error": text}))))
+}
+
+/// Adds `note` to a browser answer's `notice`, after the one it may already carry.
+fn with_note(
+    result: Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>,
+    note: Option<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(note) = note else { return result };
+    let add = |Json(mut body): Json<serde_json::Value>| {
+        if let Some(obj) = body.as_object_mut() {
+            let notice = match obj.get("notice").and_then(|n| n.as_str()) {
+                Some(had) => format!("{had} {note}"),
+                None => note.clone(),
+            };
+            obj.insert("notice".into(), json!(notice));
+        }
+        Json(body)
+    };
+    match result {
+        Ok(body) => Ok(add(body)),
+        Err((status, body)) => Err((status, add(body))),
     }
-    Ok(())
 }
 
 /// Asks the person when the answer shows a CAPTCHA, or when a failed request left one on the
@@ -9193,6 +9282,36 @@ mod tests {
         assert!(check("Here it is.", None, false, &Seen::default()).outcome.is_none());
     }
 
+    /// always-merge-in-every-turn: whose turns may say the person's Always allow on merging. Never a
+    /// fresh-eyes, no-tools or reading turn, an outsider's, one kwnt started itself, or one a bot's
+    /// chat-API message started.
+    #[test]
+    fn only_the_persons_ordinary_turns_may_say_to_merge() {
+        use super::super::bot_status::TurnSource;
+        use super::super::stage_engine::Starter;
+        let source = |s: TurnSource| TurnOpts { source: Some(s), ..Default::default() };
+        let brief = Some(crate::server::dev::tickets::BRIEF_PURPOSE.to_string());
+        assert!(matches!(source(TurnSource::person()).merge_starter(), Some(Starter::Person)));
+        assert!(matches!(source(TurnSource::routine("Tidy")).merge_starter(), Some(Starter::Person)));
+        let hand_off = TurnOpts { delegation_id: Some("d1".into()), ..source(TurnSource::bot("Ada")) };
+        assert!(matches!(hand_off.merge_starter(), Some(Starter::HandOff(id)) if id == "d1"));
+        assert!(matches!(TurnOpts::default().merge_starter(), Some(Starter::Chat)), "its chat says who asked");
+
+        let mut outsider = source(TurnSource::person());
+        crate::server::outsider_turns::outsider_opts(&mut outsider, "a guest", "guest");
+        for (what, opts) in [
+            ("a guest's", outsider),
+            ("a bot's chat-API message", source(TurnSource::sender(false))),
+            ("fresh eyes", TurnOpts { fresh_eyes: true, ..source(TurnSource::person()) }),
+            ("no tools", TurnOpts { no_tools: true, ..source(TurnSource::person()) }),
+            ("reading", TurnOpts { purpose: brief, ..source(TurnSource::person()) }),
+            ("every call asks", TurnOpts { every_call: true, ..source(TurnSource::person()) }),
+            ("kwnt's own", TurnOpts { always_ask: true, ..Default::default() }),
+        ] {
+            assert!(opts.merge_starter().is_none(), "{what}");
+        }
+    }
+
     /// #469 round 3, must-fix 3: a code-change plan needs a git project.
     #[test]
     fn a_change_plan_only_in_a_git_folder() {
@@ -9317,6 +9436,30 @@ mod tests {
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
     }
 
+    /// old-sign-in-ask-lets-go: a blocked job starts again with default options, so only a turn that
+    /// had no tighter ones may leave its job with the step.
+    #[test]
+    fn a_turn_with_tighter_rules_is_guarded() {
+        use super::TurnOpts;
+        assert!(!TurnOpts::default().guarded());
+        assert!(!TurnOpts { nav_prompt: Some("open it".into()), purpose: Some("Morning post".into()), ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts::always_asking("Watch").guarded(), "work kwnt started by itself");
+        let mut outsider = TurnOpts::default();
+        super::super::outsider_turns::outsider_opts(&mut outsider, "a customer", "customer");
+        assert!(outsider.guarded(), "an outside person's message");
+        assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { purpose: Some(super::super::dev::map::draw::MAP_PURPOSE.into()), ..TurnOpts::default() }.guarded());
+    }
+
+    /// old-sign-in-ask-lets-go: kwnt works ahead with otherwise ordinary options, but the person is
+    /// away and asked for none of it.
+    #[test]
+    fn a_work_ahead_turn_is_guarded() {
+        use super::TurnOpts;
+        assert!(TurnOpts { purpose: Some(super::super::work_ahead::PURPOSE.into()), ..TurnOpts::default() }.guarded());
+    }
+
     #[test]
     fn only_the_persons_own_message_can_open_a_link_before_a_turn() {
         use super::TurnOpts;
@@ -9386,6 +9529,32 @@ mod tests {
         assert_eq!(text, format!("⚠️ [Writer] Couldn't finish this reply: {plain}"));
         for internal in ["Driver execution error", "driver failed", "CLI exited", "no output", "status 1"] {
             assert!(!text.contains(internal), "{internal} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_cli_that_couldnt_be_started_reads_in_plain_words() {
+        use crate::drivers::DriverError;
+        let why = |m: &str| super::failed_step_why("claude", &DriverError::Execution(m.into()));
+        for name in ["Claude", "Codex", "Grok"] {
+            // In a container it isn't "this computer"
+            for place in [" on this computer", ""] {
+                let plain = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.");
+                assert_eq!(why(&plain), plain);
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_that_only_mentions_a_failed_start_keeps_its_words() {
+        use crate::drivers::DriverError;
+        for m in [
+            "kwant couldn't start Claude on this computer",
+            "kwant couldn't start Claude on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log. Then: 429",
+            "kwant couldn't start the browser on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.",
+        ] {
+            let why = super::failed_step_why("claude", &DriverError::Execution(m.into()));
+            assert_eq!(why, format!("the claude driver failed: {m}"));
         }
     }
 

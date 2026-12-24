@@ -485,10 +485,16 @@ def lower1(s):
     return s[0].lower() + s[1:]
 
 
+def merge_unless_allowed(n):
+    """The Coding pack's merge rule for the website: Always allow lets a bot merge, so the site names that exception. The
+    pack keeps its own words, because its bots read them."""
+    return n.replace("tags a release. You merge.", "tags a release unless you allow it.")
+
+
 def never_text(n):
     """A pack's "never" line for the website. The site says a draft waits for you to send it, not for "your OK"
     (Mira 1521-4), so the Agency line loses its " without your OK"; the pack itself is unchanged."""
-    return n.replace(" without your OK.", ".")
+    return merge_unless_allowed(n.replace(" without your OK.", "."))
 
 
 def pack_card(root, pid, h="h3"):
@@ -624,7 +630,7 @@ PERSONAS = {
         "crumb": "For developers", "role": "tech_lead", "demo": "d",
         "h1": "A self-hosted AI coding team. You merge.",
         "lede": "TechLead turns a request into a small plan, Frontend and Backend build it, and QA tests every change. "
-                "Dev mode watches one repo, and nothing reaches main without you.",
+                "Dev mode watches one repo, and nothing reaches main unless you allow it.",
         "small": "Free and open source. Works with the Claude Code, Codex or Grok logins you have.",
         "also": ("self-hosted-ai-agents.html", "Self-hosted AI agents, compared"),
         "still": ("thumb-v074-coding-agents-640.webp", "The coding team at work: a request split into tasks for TechLead, Frontend, Backend and QA."),
@@ -643,11 +649,13 @@ PERSONAS = {
         "safe_line": "On Ask only when risky, a git push, a network call, an unknown command or a change outside the bot’s "
                      "folder shows the exact command: Allow once, Always allow or Deny.",
         "safe_packs": ["coding"],
-        "safe_extra": "Pushes to main, deploys and other production steps always ask first.",
+        "safe_extra": "Pushes to main, deploys and other production steps ask first, unless you pressed Always allow "
+                      "for that kind of step.",
         "faq_h": "Developer questions",
         "faq": [("Which coding agents does it use?", "The Claude Code, Codex or Grok CLI logins you already have, or an API key. "
                  "Set a priority order; when one account runs out, the turn moves to the next."),
-                ("Can it push to main?", "No. The Coding pack never merges, pushes to main or tags a release. Production steps always ask first."),
+                ("Can it push to main?", "Not unless you allow it. You merge, and pushes to main ask first. "
+                 "Always allow for either one covers both, but not deploys or other production steps."),
                 ("Does it work with my framework?", "Yes, if it’s BMad Method, OpenSpec, Spec Kit or Superpowers. Each keeps its "
                  "files in your repo. kwant’s default method writes no extra files."),
                 ("Where does my code go?", "It stays on your computer or server. Your prompts go only to the AI accounts you "
@@ -1985,8 +1993,8 @@ Key facts:
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
   plain-words card for every merge, a review of every pull request or merge request by a bot that didn't write it
   (posted to GitHub only when you press Post to GitHub), and a production floor where pushes to main, deploys and
-  destructive data commands always ask. The Idea jar has a free bot write a take on each idea you
-  drop in; Do it makes a draft mission you approve.
+  destructive data commands ask first, unless you pressed Always allow for that kind of step. The Idea jar has a free bot
+  write a take on each idea you drop in; Do it makes a draft mission you approve.
 - Automatic model failover: when an account runs out of usage, bots move to the next account in your order, across
   Claude, Codex, Grok and Custom API, and go back after the reset.
 - Bots cite web facts with links that open the page at the exact quote; kwant checks the quote is on the page word for
