@@ -1,2 +1,2 @@
 ### Fixed
-- Typing into a button, link or tile now asks first wherever clicking it would (#2842)
+- Typing into a listed control now follows the same rules as clicking it (#2842)
