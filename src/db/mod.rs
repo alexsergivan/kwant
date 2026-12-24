@@ -126,12 +126,36 @@ use channel_archive::CHANNEL_SELECT;
 use models::*;
 use spaces::SpaceId;
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    Pool, Sqlite,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteTransactionManager},
+    Connection, Pool, Sqlite, SqliteConnection, TransactionManager,
 };
 use std::{path::Path, str::FromStr, time::Duration};
 use thiserror::Error;
 use uuid::Uuid;
+
+/// saves-work-again-after-a-full-disk: run on every connection that goes back to the pool. When
+/// SQLite ends a transaction itself (the disk is full at `COMMIT` or in the middle of a save),
+/// sqlx 0.8 still counts it as open. The next [`Database::begin_write`] on that connection then
+/// fails, and after a second such save, later ones say they are saved and are gone after a
+/// restart. This sets the count right and keeps the connection, because opening a new one fails
+/// while the disk is full; `false` closes it. sqlx 0.9.1 does this itself (their #4473).
+async fn end_lost_transaction(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    if !conn.is_in_transaction() {
+        return Ok(true);
+    }
+    // A dropped transaction's rollback may still be on its way: this waits for it
+    conn.ping().await?;
+    if !conn.is_in_transaction() {
+        return Ok(true);
+    }
+    // sqlx only counts down after a `ROLLBACK` that worked, so there has to be one to roll back.
+    // When one is open after all, `BEGIN` fails and the rollback ends that one
+    let _ = sqlx::query("BEGIN").execute(&mut *conn).await;
+    let _ = SqliteTransactionManager::rollback(conn).await;
+    let repaired = !conn.is_in_transaction();
+    tracing::warn!(repaired, "a save was cut off, as on a full disk; its database connection was put right or closed");
+    Ok(repaired)
+}
 
 #[derive(Error, Debug)]
 pub enum DbError {
@@ -476,6 +500,7 @@ impl Database {
         let pool = SqlitePoolOptions::new()
             .max_connections(10)
             .idle_timeout(POOL_IDLE_TIMEOUT)
+            .after_release(|conn, _| Box::pin(end_lost_transaction(conn)))
             .connect_with(options)
             .await?;
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
@@ -1759,6 +1784,138 @@ mod readme_starter_facts {
         let bots: Vec<&str> = starter_template().bots.iter().map(|b| b.name.as_str()).collect();
         let good = format!("A fresh install starts with @{}: {}. Make more.", starter_template().handle, bots.join(", "));
         assert_eq!(check(&good), Ok(()));
+    }
+}
+
+/// saves-work-again-after-a-full-disk: a save SQLite refused at `COMMIT` leaves nothing behind on
+/// its connection. A full disk is played by a commit hook that says no, and by a size limit on
+/// the one connection the saves use.
+#[cfg(test)]
+mod saves_after_a_full_disk {
+    use super::Database;
+    use sqlx::{pool::PoolConnection, Sqlite};
+    use std::time::Duration;
+
+    /// A database of which every save below uses the same connection: the others are held. A
+    /// writer waits 200 ms for the lock, so a lock nobody gives back fails the test soon.
+    async fn with_one_free_connection(dir: &std::path::Path) -> (Database, Vec<PoolConnection<Sqlite>>) {
+        let db = Database::init_with_busy_timeout(dir, Duration::from_millis(200)).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..db.pool.options().get_max_connections() {
+            held.push(db.pool.acquire().await.unwrap());
+        }
+        let mut free = held.pop().unwrap();
+        // Only this connection has it: a replaced one doesn't
+        sqlx::query("CREATE TEMP TABLE first_connection (x)").execute(&mut *free).await.unwrap();
+        drop(free);
+        (db, held)
+    }
+
+    async fn refuse_commits(db: &Database, refuse: bool) {
+        let mut conn = db.pool.acquire().await.unwrap();
+        let mut handle = conn.lock_handle().await.unwrap();
+        match refuse {
+            true => handle.set_commit_hook(|| false),
+            false => handle.remove_commit_hook(),
+        }
+    }
+
+    async fn save_in(mut tx: sqlx::Transaction<'static, Sqlite>, key: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'x')").bind(key).execute(&mut *tx).await?;
+        tx.commit().await
+    }
+
+    /// The names saved in these tests, as `conn` sees them.
+    async fn saved(conn: &mut sqlx::SqliteConnection) -> Vec<String> {
+        sqlx::query_scalar("SELECT key FROM settings WHERE key LIKE 'save-%' ORDER BY key").fetch_all(conn).await.unwrap()
+    }
+
+    /// Two saves refused while the disk was full, then space again.
+    async fn two_refused_saves(db: &Database) {
+        refuse_commits(db, true).await;
+        for key in ["save-refused-1", "save-refused-2"] {
+            save_in(db.pool.begin().await.unwrap(), key).await.expect_err("this commit is refused");
+        }
+        refuse_commits(db, false).await;
+    }
+
+    #[tokio::test]
+    async fn begin_write_works_again_after_a_refused_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, _held) = with_one_free_connection(tmp.path()).await;
+        refuse_commits(&db, true).await;
+        save_in(db.begin_write().await.unwrap(), "save-refused").await.expect_err("this commit is refused");
+        refuse_commits(&db, false).await;
+
+        let tx = db.begin_write().await.expect("a write starts again");
+        save_in(tx, "save-1").await.unwrap();
+        let mut conn = db.pool.acquire().await.unwrap();
+        assert_eq!(saved(&mut conn).await, ["save-1"]);
+        // Put right, not replaced: opening a new one fails while the disk is still full
+        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM first_connection").fetch_one(&mut *conn).await.expect("still the same connection");
+    }
+
+    #[tokio::test]
+    async fn saves_after_two_refused_commits_are_there_after_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, held) = with_one_free_connection(tmp.path()).await;
+        two_refused_saves(&db).await;
+        save_in(db.pool.begin().await.unwrap(), "save-1").await.unwrap();
+        db.set_setting("save-2", "x").await.unwrap();
+        drop(held);
+        db.pool.close().await;
+
+        let again = Database::init(tmp.path()).await.unwrap();
+        let mut conn = again.pool.acquire().await.unwrap();
+        assert_eq!(saved(&mut conn).await, ["save-1", "save-2"], "both said they were saved");
+    }
+
+    #[tokio::test]
+    async fn another_connection_sees_the_saves_and_can_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, mut held) = with_one_free_connection(tmp.path()).await;
+        two_refused_saves(&db).await;
+        save_in(db.pool.begin().await.unwrap(), "save-1").await.unwrap();
+        db.set_setting("save-2", "x").await.unwrap();
+
+        let other = &mut *held[0];
+        assert_eq!(saved(other).await, ["save-1", "save-2"]);
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('save-3', 'x')").execute(&mut *other).await.expect("nobody keeps the write lock");
+    }
+
+    /// SQLite ends the whole transaction itself when a statement in it runs out of room.
+    #[tokio::test]
+    async fn begin_write_works_again_after_the_disk_filled_up_inside_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, _held) = with_one_free_connection(tmp.path()).await;
+        // SQLite never goes below the size the file already has, so 1 means "no bigger than now"
+        let _: i64 = sqlx::query_scalar("PRAGMA max_page_count = 1").fetch_one(&db.pool).await.unwrap();
+        let mut tx = db.begin_write().await.unwrap();
+        let full = sqlx::query("INSERT INTO settings (key, value) VALUES ('save-too-big', hex(zeroblob(4000000)))").execute(&mut *tx).await;
+        assert!(full.unwrap_err().to_string().contains("database or disk is full"));
+        drop(tx);
+        let _: i64 = sqlx::query_scalar("PRAGMA max_page_count = 1000000").fetch_one(&db.pool).await.unwrap();
+
+        save_in(db.begin_write().await.expect("a write starts again"), "save-1").await.unwrap();
+        assert_eq!(saved(&mut db.pool.acquire().await.unwrap()).await, ["save-1"]);
+    }
+
+    /// The everyday failures keep working as they did: an error in a save, and a save given up.
+    #[tokio::test]
+    async fn a_failed_and_a_dropped_save_still_roll_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, _held) = with_one_free_connection(tmp.path()).await;
+        db.set_setting("save-1", "x").await.unwrap();
+
+        let mut tx = db.begin_write().await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('save-half', 'x')").execute(&mut *tx).await.unwrap();
+        save_in(tx, "save-1").await.expect_err("that key is taken");
+        let mut tx = db.begin_write().await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('save-dropped', 'x')").execute(&mut *tx).await.unwrap();
+        drop(tx);
+
+        save_in(db.begin_write().await.unwrap(), "save-2").await.unwrap();
+        assert_eq!(saved(&mut db.pool.acquire().await.unwrap()).await, ["save-1", "save-2"]);
     }
 }
 
