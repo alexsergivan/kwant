@@ -30,10 +30,17 @@ import { cardFromQuery, goalFromQuery, goalOfNotification, isNotificationOpen, p
 import { openGoalOnBoard } from './goals';
 import { keepStreamOpen } from './connection';
 import { requestSpendStopFocus } from './spendStop';
+import { isBusinessSpace, preloadBusiness } from './business/space';
 
 const INBOX_NEW: SpaceView = { kind: 'inbox', tab: 'new' };
 
 const POLL_MS = 15000;
+
+// Opening straight into a Business space: fetch the desk while the spaces load, not after.
+{
+  const last = lastSpace();
+  if (last && isBusinessSpace(last)) void preloadBusiness();
+}
 
 export const App: React.FC = () => {
   const [spaces, setSpaces] = useState<Space[] | null>(null);

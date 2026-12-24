@@ -13,7 +13,7 @@ test('1b: the sidebar folds from 768 to 1023, and from 1024 to 1279 only while a
   assert.match(app, /const bandFolded = shellBand === 'narrow' \|\| \(shellBand === 'mid' && isVmPaneOpen && page === 'chat'\)/);
   // new-look-layers 3 adds the person's own Hide sidebar on top of the band rule
   assert.match(app, /const sideFolded = !isPhone && \(bandFolded \|\| sideHidden\)/);
-  assert.match(app, /\{!sideFolded && sidebar\('all'\)\}/);
+  assert.match(app, /\{!sideFolded && !\(bizSpace && page === 'business'\) && sidebar\('all'\)\}/);
   assert.match(app, /\{sideFolded && sideDrawer && sidebar\('all', undefined, true\)\}/);
   assert.match(band, /width >= 1280\) return 'wide'/);
   assert.match(band, /width >= 1024\) return 'mid'/);

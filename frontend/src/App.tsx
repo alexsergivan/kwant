@@ -23,6 +23,7 @@ import { focusDevSettings } from './firstScreen';
 import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, shortNameList, showCard as showGetStarted, showSetupBanner, wasStarted as getStartedWasStarted } from './gettingStarted';
 import { useStartVersion } from './gettingStartedInstall';
 import { SpaceTile } from './components/Spaces';
+import { isBusinessSpace, preloadBusiness } from './business/space';
 import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, SendOptions } from './components/ChatView';
 import { DropPillHost } from './components/DropLayer';
 import { ReactResult, Reaction, optimisticReplyRef, reactionOf, saveReaction, senderLabel } from './reactReply';
@@ -276,6 +277,7 @@ const McpServersModal = lazyPreload('mcp', () => import('./components/McpServers
 const ChannelInstructionsModal = lazyPreload('channelInstructions', () =>
   import('./components/ChannelInstructionsModal').then((m) => ({ default: m.ChannelInstructionsModal })),
 );
+const BusinessView = lazyPreload('business', () => preloadBusiness().then((m) => ({ default: m.BusinessView })));
 const SearchModal = lazyPreload('search', () => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
 /** No composer starters (kwant Cloud first run: Pip's own starters are the one row). */
 const NO_SUGGESTIONS: never[] = [];
@@ -336,7 +338,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today' | 'plugins';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today' | 'plugins' | 'business';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -357,13 +359,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   onChatChange,
 }) => {
   const isPhone = useIsPhone();
+  // A Business space opens on Otto's desk, with no bot list beside it (business/space.ts).
+  const [bizSpace] = useState(() => isBusinessSpace(space.id));
   // Phones: the list (one tab of it) or the open chat.
   // A link to a page opens it as a tap does (showPage): the Inbox, the Mission board, Parallel Universe
   // and the Dev desk cover the list; the Idea jar is a tab of it. Otherwise a chat link opens the chat.
   const [phoneView, setPhoneView] = useState<'list' | 'chat'>(() =>
     initialView && initialView.kind !== 'settings'
       ? phoneViewForPage(initialView.kind)
-      : initialTarget?.channelId || initialTarget?.botId || initialTarget?.live
+      : initialTarget?.channelId || initialTarget?.botId || initialTarget?.live || bizSpace
         ? 'chat'
         : 'list',
   );
@@ -706,7 +710,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [page, setPage] = useState<'chat' | MainPage>(() =>
     initialView && initialView.kind !== 'settings'
       ? initialView.kind
-      : 'chat',
+      : bizSpace
+        ? 'business'
+        : 'chat',
   );
   const [inboxTab, setInboxTab] = useState<InboxTab>(() => (initialView?.kind === 'inbox' ? initialView.tab : 'new'));
   const showPage = (next: MainPage, tab: InboxTab = 'new') => {
@@ -5220,7 +5226,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // No bots *loaded* is not no bots: while the bot list failed (sidebar "Couldn't load bots. Retry"), never the
   // first-run "Get {space} ready / Add your bots" card under a header that says "4 bots".
   // Plugins & MCPs opens before there is a bot too, as it did in Settings.
-  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed && page !== 'plugins';
+  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed && page !== 'plugins' && !(bizSpace && page === 'business');
   const readyAccounts = space.counts?.ready_accounts ?? 0;
   // The space has bots but nothing can run them (a fresh install's starter bots): the checklist's
   // first step, kept above the chat until an account works.
@@ -5559,6 +5565,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         lifeOn
           ? () => {
               showPage('today');
+              playSfx('click');
+            }
+          : undefined
+      }
+      businessActive={page === 'business'}
+      onOpenBusiness={
+        bizSpace
+          ? () => {
+              showPage('business');
               playSfx('click');
             }
           : undefined
@@ -6267,7 +6282,28 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenRunCard={openRunCard}
     />
   );
-  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'routines' ? routinesPage : page === 'plugins' ? pluginsPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const businessPage = (
+    <Suspense fallback={<main className="flex-1 kw-main-sheet" aria-busy="true" aria-label="Opening Business" />}>
+      <BusinessView
+        key={space.id}
+        spaceId={space.id}
+        kwants={kwants}
+        phone={isPhone}
+        onBack={backToList}
+        onBotsAdded={(bots) => setKwants((prev) => [...prev, ...bots.filter((b) => !prev.some((k) => k.id === b.id))])}
+        onBotsChanged={(bots) => setKwants((prev) => prev.map((k) => ({ ...k, ...bots.find((b) => b.id === k.id) })))}
+        onOpenBot={(id) => {
+          const k = kwants.find((x) => x.id === id);
+          if (k) handleSelectKwant(k);
+          else pushToast('That bot no longer exists.');
+        }}
+        onOpenInbox={() => showPage('inbox')}
+        onOpenConnectors={() => openSpaceSettings('apps')}
+        onOpenRoutines={() => openSpaceSettings('routines')}
+      />
+    </Suspense>
+  );
+  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'business' ? businessPage : page === 'routines' ? routinesPage : page === 'plugins' ? pluginsPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
@@ -6439,7 +6475,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           </>
         ) : (
           <>
-            {!sideFolded && sidebar('all')}
+            {!sideFolded && !(bizSpace && page === 'business') && sidebar('all')}
             {/* new-look-layers 1a: a chat draws its own main sheet and Panel (ChatView, the status bar at the sheet's
                 bottom); any other view is one sheet here, with the collapsed status line (update chip) at its bottom. */}
             <main id="main-pane" tabIndex={-1} className={`relative flex-1 min-w-0 min-h-0 flex focus:outline-none ${chatShown ? '' : 'kw-main-sheet flex-col overflow-hidden'} ${devOn ? 'kw-blueprint' : ''}`} data-main-pane>
@@ -6450,7 +6486,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                   <div className="relative flex-1 min-h-0 flex">
                     {/* new-look-layers 5: a page with a PageHeader puts Show sidebar first in its title row; only the
                         pages without one (Pocket apps, Parallel, setup) keep 1b's 40 px strip. */}
-                    {sideToggle && !titledPage && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
+                    {sideToggle && !titledPage && !(bizSpace && page === 'business') && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
                     <SideToggleContext.Provider value={titledPage ? sideToggle : null}>{mainPane}</SideToggleContext.Provider>
                   </div>
                   {pageStatusBar}
