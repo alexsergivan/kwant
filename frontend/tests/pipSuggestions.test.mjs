@@ -329,11 +329,16 @@ test('a typed question that failed stays with Send again when you send something
     p.submit();
     assert.equal(p.sends[1].prompt, SECOND);
     assert.equal(p.field().value, '');
-    assert.ok(said(p).includes(`Send again sends “${FIRST}”.`), said(p));
+    // One line now: on a short page the full error leaves no room for the bubble and the answer.
+    const small = () => {
+      assert.equal(said(p), `Not sent: “${FIRST}”Send again`);
+      assert.equal(p.host.querySelector('[data-problem="pip-send"] details'), null, 'no Show details');
+    };
+    small();
     assert.equal(sendAgain(p).disabled, true, 'one send at a time');
     p.sends[1].accept();
     await until('the second is saved', () => !p.host.querySelector('[data-guide-pending]') && !sendAgain(p).disabled);
-    assert.ok(said(p).includes(`Send again sends “${FIRST}”.`), said(p));
+    small();
     m.flushSync(() => sendAgain(p).click());
     assert.equal(p.sends[2].prompt, FIRST);
     assert.equal(said(p), '');
@@ -350,6 +355,7 @@ test('both fail: one is in the box and the other behind Send again, whatever the
       p.sends[1].refuse(status);
       await until('the second is back in the box', () => p.field().value === SECOND);
       assert.ok(said(p).includes(`Send again sends “${FIRST}”.`), `${status}: ${said(p)}`);
+      assert.match(said(p), /^Not sent to Pip/, `${status}: the whole error again`);
       m.flushSync(() => sendAgain(p).click());
       assert.equal(p.sends[2].prompt, FIRST);
       assert.equal(p.field().value, SECOND);
@@ -368,7 +374,7 @@ test('two fail while you type a third: Send again sends them one after the other
       p.sends[1].refuse(status);
       await until('the second failed', () => !p.host.querySelector('[data-guide-pending]') && !sendAgain(p).disabled);
       for (const [i, q] of [FIRST, SECOND].entries()) {
-        assert.ok(said(p).includes(`Send again sends “${q}”.`), said(p));
+        assert.ok(said(p).includes(i ? `Not sent: “${q}”` : `Send again sends “${q}”.`), said(p));
         m.flushSync(() => sendAgain(p).click());
         assert.equal(p.sends[2 + i].prompt, q);
         p.sends[2 + i].accept();
