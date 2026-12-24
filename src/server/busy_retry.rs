@@ -714,6 +714,63 @@ mod tests {
         }
     }
 
+    /// The notice of a routine that stopped at a step which may have sent something, from the run's
+    /// real error: `why` the turn itself failed, or `None` when its reply just ended there.
+    async fn outward_notice(name: &str, why: Option<&str>, retries: i64) -> String {
+        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let outcome = match why {
+            Some(why) => drive_failing(send, why).await.0,
+            None => drive(send, &[true], None).await.0,
+        };
+        let recorded = super::super::routes::routine_turn_error(&outcome.unwrap_err());
+        super::super::scheduler::failed_body(name, Some(&recorded), retries)
+    }
+
+    const CHECK_FIRST: &str = "The routine \"Daily post\" stopped at a step that may have sent or posted something. \
+                               Check whether it went through before you run it again.";
+
+    #[tokio::test]
+    async fn a_routine_stopped_at_an_outward_step_says_check_first_then_why() {
+        for (why, said) in [
+            ("API Error: 500 Internal server error", "API Error: 500 Internal server error"),
+            ("The model sent nothing for 300 s, so this reply was stopped.", "The model sent nothing for 300 s, so this reply was stopped"),
+            ("⚠️ [Ben] It lost its connection.\nat line 12", "It lost its connection"),
+        ] {
+            assert_eq!(outward_notice("Daily post", Some(why), 0).await, format!("{CHECK_FIRST} Why it stopped: {said}."));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_routine_stopped_at_an_outward_step_without_a_reason_says_only_check_first() {
+        assert_eq!(outward_notice("Daily post", None, 0).await, CHECK_FIRST);
+        assert_eq!(outward_notice("Daily post", Some(" \n "), 0).await, CHECK_FIRST);
+    }
+
+    #[tokio::test]
+    async fn a_long_reason_is_cut_after_check_first_never_before() {
+        let body = outward_notice("Daily post", Some(&"x".repeat(500)), 0).await;
+        assert_eq!(body, format!("{CHECK_FIRST} Why it stopped: {}….", "x".repeat(160)));
+    }
+
+    #[tokio::test]
+    async fn a_retried_routine_stopped_at_an_outward_step_still_says_how_often() {
+        assert_eq!(outward_notice("Daily post", None, 1).await, format!("{CHECK_FIRST} It was retried once."));
+        assert_eq!(
+            outward_notice("Daily post", Some("it died"), 2).await,
+            format!("{CHECK_FIRST} Why it stopped: it died. It was retried twice.")
+        );
+    }
+
+    /// A phone shows 160 characters of a notice: what to check fits, whatever the name and reason.
+    #[tokio::test]
+    async fn a_phone_shows_check_first_whole_even_for_the_longest_name() {
+        for name in ["Daily post".to_string(), "é".repeat(100), "Post the weekly summary to every channel".into()] {
+            let body = outward_notice(&name, Some(&"x".repeat(500)), 1).await;
+            let shown = crate::server::push::Payload::new("routine_failed", "t", &body, None, None, "k".into()).body;
+            assert!(shown.contains("Check whether it went through before you run it again."), "{shown}");
+        }
+    }
+
     #[tokio::test]
     async fn a_run_that_failed_after_a_harmless_step_fails_as_it_did() {
         let why = "API Error: 500 Internal server error";
