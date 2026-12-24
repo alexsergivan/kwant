@@ -1488,6 +1488,8 @@ struct ClaudeStream {
     last_call: Option<String>,
     /// Tokens and calls last sent as [`RuntimeEvent::UsageDetail`], so a repeat isn't sent again.
     detail_sent: Option<(super::TurnUsage, u32)>,
+    /// The model of the bot's own newest message (a helper's messages aren't the bot's reply).
+    answered_by: Option<String>,
 }
 
 /// One model call of a claude run, beside its token counts in [`ClaudeStream::calls`].
@@ -1499,6 +1501,14 @@ struct ClaudeCall {
     /// When its first and newest usage arrived: how long it has been generating.
     first: Instant,
     last: Instant,
+}
+
+/// A model id as an engine printed it, when it can be one: it is saved with the reply and shown.
+/// `<synthetic>` (claude's own error messages) names no model.
+fn reported_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let fits = !id.is_empty() && id.len() <= 200 && !id.starts_with('<') && !id.chars().any(|c| c.is_whitespace() || c.is_control());
+    fits.then(|| id.to_string())
 }
 
 /// A `tool_result`'s text: a string, or the text blocks of an array.
@@ -1585,6 +1595,11 @@ impl ClaudeStream {
                 }
             }
             Some("assistant") => {
+                if v["parent_tool_use_id"].as_str().is_none_or(str::is_empty) {
+                    if let Some(id) = v["message"]["model"].as_str().and_then(reported_id) {
+                        self.answered_by = Some(id);
+                    }
+                }
                 events.extend(self.saw_usage(
                     v["message"]["id"].as_str().map(String::from),
                     v["message"]["model"].as_str(),
@@ -2462,6 +2477,7 @@ impl Driver for CliDriver {
                 let killed = cli_killed(&self.tool_kind, oom_before, exit);
                 // The account's windows, from a container run too (its stdout is the same stream)
                 let rate_limits = claude_stream.rate_limits.take();
+                let mut reported_model = claude_stream.answered_by.take();
                 let stdout = claude_stream.into_stdout();
                 if let Some(t) = isolated.take() {
                     if let Some(notice) = isolated_end(&t, &input, &stdout, exit) {
@@ -2509,6 +2525,8 @@ impl Driver for CliDriver {
                             tokens = result.tokens();
                             usage = result.split();
                             is_error = result.is_error;
+                            // No message named one (an older claude): the turn's main model
+                            reported_model = reported_model.or_else(|| result.main_model().as_deref().and_then(reported_id));
                             if let Some(u) = &usage {
                                 record_cli_usage(&input, result.main_model(), u, result.duration_api_ms).await;
                             }
@@ -2551,6 +2569,7 @@ impl Driver for CliDriver {
                     reasoning: Some(self.executed_via(effort)),
                     tokens_used: tokens,
                     usage,
+                    reported_model,
                     is_error,
                     usage_windows: rate_limits,
                     ..Default::default()
@@ -2829,6 +2848,27 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(shim_script(codex).as_deref(), Some("node_modules\\@openai\\codex\\bin\\codex.MJS"));
         assert_eq!(shim_script("@echo off\r\nC:\\tools\\thing.exe %*"), None);
         assert_eq!(shim_script("\"%dp0%\\node.exe\" \"%dp0%\\unterminated.js"), None);
+    }
+
+    /// The reply's model is the one that wrote the bot's own newest message: not a helper's, not
+    /// claude's own error message, and nothing that can't be a model id.
+    #[test]
+    fn claude_stream_keeps_the_model_that_answered() {
+        let mut stream = ClaudeStream::default();
+        let mut says = |model: serde_json::Value, parent: serde_json::Value| {
+            let line = serde_json::json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": "m", "model": model, "content": []}});
+            stream.line(&line.to_string(), Instant::now());
+            stream.answered_by.clone()
+        };
+        let none = serde_json::Value::Null;
+        assert_eq!(says(none.clone(), none.clone()), None, "a message that names no model");
+        let opus = Some("claude-opus-5-5".to_string());
+        assert_eq!(says("claude-opus-5-5".into(), none.clone()), opus);
+        assert_eq!(says("claude-haiku-5-5".into(), "toolu_1".into()), opus, "a helper's message");
+        for not_a_model in ["<synthetic>", "", "  ", "two words", "line\nbreak", "x".repeat(201).as_str()] {
+            assert_eq!(says(not_a_model.into(), none.clone()), opus, "{not_a_model:?}");
+        }
+        assert_eq!(says("claude-sonnet-5-5".into(), none), Some("claude-sonnet-5-5".into()), "the newest one");
     }
 
     #[test]
