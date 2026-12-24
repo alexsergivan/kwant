@@ -657,3 +657,203 @@ async fn a_revoked_token_stops_listening_and_says_so() {
     assert!(kwnt::server::telegram::customers::runner(&env.state, SPACE).is_none());
     assert_eq!(status(&env).await["error"], "token_rejected");
 }
+
+// --- A reply kwant doesn't run again by itself ----------------------------------------------
+
+/// The turn bot A runs now: its id and thread.
+async fn turn_now(env: &Env) -> (String, String) {
+    for _ in 0..1200 {
+        if let Some(t) = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a && t.state == "running") {
+            return (t.turn_id, t.thread_id.expect("it runs in a thread"));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("bot A never started a turn");
+}
+
+/// The record a restart finds of the turn bot A runs now.
+async fn record_now(env: &Env) -> kwnt::db::continuity::RunningTurn {
+    let (id, _) = turn_now(env).await;
+    for _ in 0..200 {
+        if let Some(r) = env.state.db.running_turn(&id).await.unwrap() {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the turn was never recorded");
+}
+
+async fn all_turns_over(env: &Env) {
+    wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+}
+
+/// kwant restarts with only `record` in progress: its turn was cut off.
+async fn restarts_with(env: &Env, record: &kwnt::db::continuity::RunningTurn) {
+    all_turns_over(env).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = env.state.db.take_running_turns().await;
+    env.state.db.add_running_turn(record).await.unwrap();
+    assert_eq!(kwnt::server::routes::interrupt_running_turns(&env.state).await, 1);
+}
+
+/// Ten minutes on, every turn that waited to run again has had its chance: how many did, how
+/// often the model saw `tag`, how many of bot A's calls went through without the person, and how
+/// many turns still wait in `thread`.
+async fn ten_minutes_on(env: &Env, thread: &str, tag: &str) -> (usize, usize, usize, usize) {
+    let before = invocations_with(tag).len();
+    let ran = kwnt::server::parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::minutes(10)).await;
+    if ran > 0 {
+        for _ in 0..200 {
+            if invocations_with(tag).len() > before && env.state.turns.active_turns().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let auto = env.state.db.list_approvals(&SpaceId::default_space(), Some("auto_allowed"), Some(&env.a)).await.unwrap().len();
+    let waiting = env.state.db.list_parked().await.unwrap().iter().filter(|p| p.thread_id.as_deref() == Some(thread) && p.status == "pending").count();
+    (ran, invocations_with(tag).len(), auto, waiting)
+}
+
+/// The call bot A's turn waits with, once the person allows it: its tool's name.
+async fn allow_the_waiting_call(env: &Env) -> String {
+    wait_for("the card", || async { !env.state.db.list_approvals(&SpaceId::default_space(), Some("pending"), Some(&env.a)).await.unwrap().is_empty() }).await;
+    let card = env.state.db.list_approvals(&SpaceId::default_space(), Some("pending"), Some(&env.a)).await.unwrap().remove(0);
+    let mut s = StatusCode::CONFLICT;
+    for _ in 0..100 {
+        s = call(&env.app, "POST", &format!("/api/approvals/{}/resolve", card.id), Some(json!({"decision": "allow_once"}))).await.0;
+        if s != StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(s, StatusCode::OK);
+    card.tool_name
+}
+
+/// A row an older kwant left in `thread`, due now.
+async fn older_row(env: &Env, thread: &str, prompt: &str, reason: &'static str) {
+    let row = kwnt::db::parked::NewParkedTurn {
+        kwant_id: env.a.clone(),
+        channel_id: None,
+        direct_kwant_id: None,
+        thread_id: Some(thread.to_string()),
+        delegation_id: None,
+        depth: 0,
+        prompt: prompt.to_string(),
+        retry_at: chrono::Utc::now(),
+        reason,
+    };
+    assert!(env.state.db.park_turn(&row).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_customers_message_a_usage_limit_stopped_goes_to_the_person_once() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    env.state.db.set_space_approvals(&SpaceId::default_space(), "off").await.unwrap();
+    let bot = customers_on(&env, tg, 120).await;
+    let marker = call_tool_marker("memory_search", json!({"query": "opening hours 120"}));
+    tg.text(&bot, &ANN, &format!("Please look this up {marker} ASKFIRST QUOTAONCE:lim120 REPLYTAG:lim120"));
+    tg.wait_send(&bot, |c| c.chat() == ANN.id && c.text() == copy::HANDED_OFF).await;
+    let row = chat_row(&env, &ANN).await;
+    assert!(row.handoff_at.is_some(), "the person has it in Needs you");
+
+    // The limit resets (after 2 s)
+    all_turns_over(&env).await;
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(ten_minutes_on(&env, &row.thread_id, "REPLYTAG:lim120").await, (0, 1, 0, 0), "it isn't run again by itself");
+    let said: Vec<String> = tg.sent(&bot).iter().map(|c| c.text().to_string()).collect();
+    assert_eq!(said, [copy::HANDED_OFF], "told once");
+
+    // The customer's next message is answered as ever. The limit came before the bot made its
+    // call, so with the first message in the chat it makes the call now, and that waits for the
+    // person as every call in a customer's turn does
+    tg.text(&bot, &ANN, "Are you open on Sunday? REPLYTAG:lim120b");
+    let tool = allow_the_waiting_call(&env).await;
+    assert!(tool.contains("memory_search"), "{tool}");
+    let reply = tg.wait_send(&bot, |c| c.text().contains("answer lim120b")).await;
+    assert_eq!(reply.chat(), ANN.id);
+    assert!(reply.text().contains("TOOL["), "the allowed call ran: {}", reply.text());
+}
+
+#[tokio::test]
+async fn a_customers_reply_that_ended_on_a_busy_browser_stands_as_it_is() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = customers_on(&env, tg, 130).await;
+    tg.text(&bot, &ANN, "Is it in stock? SLEEPONCE:busy130:4000 REPLYTAG:busy130");
+    let (turn, thread) = turn_now(&env).await;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+    tg.wait_send(&bot, |c| c.text().contains("answer busy130")).await;
+    all_turns_over(&env).await;
+    assert_eq!(ten_minutes_on(&env, &thread, "REPLYTAG:busy130").await, (0, 1, 0, 0), "it isn't run again by itself");
+}
+
+#[tokio::test]
+async fn a_customers_message_a_restart_cut_off_goes_to_the_person() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = customers_on(&env, tg, 140).await;
+    tg.text(&bot, &ANN, "When do you open? SLEEPONCE:cut140:3000 REPLYTAG:cut140");
+    let record = record_now(&env).await;
+    let thread = record.thread_id.clone().unwrap();
+    tg.wait_send(&bot, |c| c.text().contains("answer cut140")).await;
+
+    restarts_with(&env, &record).await;
+    assert_eq!(ten_minutes_on(&env, &thread, "REPLYTAG:cut140").await, (0, 1, 0, 0), "it isn't run again by itself");
+    tg.wait_send(&bot, |c| c.chat() == ANN.id && c.text() == copy::HANDED_OFF).await;
+    assert!(chat_row(&env, &ANN).await.handoff_at.is_some(), "the person has it in Needs you");
+}
+
+/// At startup the restart's leftovers are settled before customer chats run: the person has the
+/// chat at once, and the customer hears as soon as the chats are on.
+#[tokio::test]
+async fn a_customer_cut_off_by_a_restart_hears_once_customer_chats_run_again() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = customers_on(&env, tg, 150).await;
+    tg.text(&bot, &ANN, "When do you open? SLEEPONCE:cut150:3000 REPLYTAG:cut150");
+    let record = record_now(&env).await;
+    tg.wait_send(&bot, |c| c.text().contains("answer cut150")).await;
+    all_turns_over(&env).await;
+    let (s, v) = call(&env.app, "PATCH", BASE, Some(json!({"kwant_id": null}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    restarts_with(&env, &record).await;
+    assert!(chat_row(&env, &ANN).await.handoff_at.is_some(), "the person has it in Needs you");
+    assert!(tg.sent(&bot).iter().all(|c| c.text() != copy::HANDED_OFF));
+    let (s, v) = call(&env.app, "PATCH", BASE, Some(json!({"kwant_id": env.a}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tg.wait_send(&bot, |c| c.chat() == ANN.id && c.text() == copy::HANDED_OFF).await;
+}
+
+/// What an older kwant left behind: a turn waiting after a usage limit, one waiting after a
+/// restart, and a restart's record that still has its message.
+#[tokio::test]
+async fn a_customers_turn_an_older_kwant_left_waiting_is_over() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = customers_on(&env, tg, 160).await;
+    tg.text(&bot, &ANN, "Hello SLEEPONCE:old160:3000 REPLYTAG:old160");
+    let mut record = record_now(&env).await;
+    let thread = record.thread_id.clone().unwrap();
+    tg.wait_send(&bot, |c| c.text().contains("answer old160")).await;
+    all_turns_over(&env).await;
+    let handed_off = || tg.sent(&bot).iter().filter(|c| c.text() == copy::HANDED_OFF).count();
+
+    // After a limit the customer was already told, so nothing more is said
+    older_row(&env, &thread, &format!("Prices? REPLYTAG:row160\n\n{CUSTOMER_NOTE}"), "usage_limit").await;
+    assert_eq!(ten_minutes_on(&env, &thread, "REPLYTAG:row160").await, (0, 0, 0, 0), "it isn't run again by itself");
+    assert_eq!(handed_off(), 0);
+
+    // After a restart they weren't
+    older_row(&env, &thread, &format!("Prices? REPLYTAG:row161\n\n{CUSTOMER_NOTE}"), "restart").await;
+    assert_eq!(ten_minutes_on(&env, &thread, "REPLYTAG:row161").await, (0, 0, 0, 0), "it isn't run again by itself");
+    wait_for("the first hand-off", || async { handed_off() == 1 }).await;
+
+    record.prompt = Some(format!("Prices? REPLYTAG:row162\n\n{CUSTOMER_NOTE}"));
+    restarts_with(&env, &record).await;
+    assert_eq!(ten_minutes_on(&env, &thread, "REPLYTAG:row162").await, (0, 0, 0, 0), "it isn't run again by itself");
+    wait_for("the second hand-off", || async { handed_off() == 2 }).await;
+}
