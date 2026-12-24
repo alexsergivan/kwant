@@ -216,9 +216,15 @@ pub(super) async fn after_turn(
         }
         return;
     }
-    let line = ask_line(&kwant.name, step, &exit);
+    ask_person(scope, kwant, step, &exit).await;
+}
+
+/// The note and the one Needs-you ask for a busy step that isn't run again by itself.
+async fn ask_person(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, step: &Step, exit: &Exit) {
+    let state = &scope.state;
+    let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": exit == Exit::Outward}))).await;
+    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
     let place = super::stopped::Place::of_turn(scope, &kwant.id);
     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
 }
@@ -270,8 +276,7 @@ pub(super) fn may_have_sent(turn_id: &str) -> bool {
 /// own message, with its reason and Retry, is already in the chat. After any other step: nothing.
 pub(super) async fn ask_after_failure(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, turn_id: &str) {
     if let Some(step) = take_outward(turn_id) {
-        // An outward step is never run again by itself, so there's no request to keep for a retry
-        after_turn(scope, kwant, "", &step, 0).await;
+        ask_person(scope, kwant, &step, &Exit::Outward).await;
     }
 }
 
