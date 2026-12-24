@@ -8576,7 +8576,7 @@ pub async fn act_sandbox(
         ));
         return Ok(Json(page));
     }
-    act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller).await
+    act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -8707,11 +8707,13 @@ async fn sweep_upload_tmp(tmp_root: &std::path::Path) {
 }
 
 /// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<InteractPayload>,
     caller: UploadCaller<'_>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let _permit = ctrl.control.try_read().map_err(|_| browser_request_failed(crate::sandbox::BrowserError::HumanControl))?;
@@ -8733,6 +8735,7 @@ pub async fn act_sandbox_allowed(
         let mut page = page_state_from(&ctrl, before, "", false).await;
         page["stalled"] = json!(true);
         page["error"] = json!(stop);
+        end.never_ran();
         return Ok(Json(page));
     }
     let result: Result<String, String> = match (payload.action.as_str(), clicks) {
@@ -8740,7 +8743,7 @@ pub async fn act_sandbox_allowed(
             .click_target(&target)
             .await
             .map(|label| format!("clicked \"{}\"", label))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| end.failed(e)),
         // type with a ref: click that field first, then type into it
         ("type", _) => {
             let focus = match crate::sandbox::ClickTarget::from_args(&json!({"ref": payload.ref_})) {
@@ -8755,8 +8758,8 @@ pub async fn act_sandbox_allowed(
                         Some(f) => format!("typed {} chars into \"{f}\"", text.chars().count()),
                         None => format!("typed {} chars", text.chars().count()),
                     })
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
+                    .map_err(|e| end.failed(e)),
+                Err(e) => Err(end.failed(e)),
             }
         }
         ("key", _) => {
@@ -8764,13 +8767,13 @@ pub async fn act_sandbox_allowed(
             ctrl.interact_key(&key, payload.code.as_deref())
                 .await
                 .map(|_| format!("pressed {}", key))
-                .map_err(|e| e.to_string())
+                .map_err(|e| end.failed(e))
         }
         ("scroll", _) => ctrl
             .interact_scroll(640, 400, 0.0, payload.delta_y.unwrap_or(600.0))
             .await
             .map(|_| "scrolled".to_string())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| end.failed(e)),
         ("upload", _) => {
             let files = payload.files.clone().unwrap_or_default();
             if files.is_empty() {
@@ -8799,6 +8802,11 @@ pub async fn act_sandbox_allowed(
                                         }
                                     }
                                     message
+                                }).map_err(|e| {
+                                    if let Some(cause) = e.cause {
+                                        end.failed(*cause);
+                                    }
+                                    e.said
                                 })
                             }
                             Err(e) => Err(e),
@@ -8809,7 +8817,7 @@ pub async fn act_sandbox_allowed(
             }
         }
         // Shows what a page shows on hover (a tile's ⋮ menu) and says what appeared; clicks nothing
-        ("hover", Some(target)) => ctrl.hover_target(&target).await.map_err(|e| e.to_string()),
+        ("hover", Some(target)) => ctrl.hover_target(&target).await.map_err(|e| end.failed(e)),
         ("click_text" | "click", None) => Err("click needs ref (a number from the clickable list) or text (a label).".to_string()),
         ("hover", None) => Err("hover needs ref (a number from the clickable list) or text (a label).".to_string()),
         (other, _) => Err(format!(

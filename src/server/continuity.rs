@@ -5,6 +5,7 @@
 // Handler helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
 
+use super::busy_retry::Ended;
 use super::AppState;
 use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
@@ -1406,8 +1407,8 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
-        let (_, Json(body)) = super::routes::page_refused(state, *refusal);
-        super::busy_retry::step_ended(&state.db, &reader, name, args, super::busy_retry::is_busy(&body)).await;
+        let (status, Json(body)) = super::routes::page_refused(state, *refusal);
+        super::busy_retry::step_ended(&state.db, &reader, name, args, Ended::refused(name, status, &body)).await;
     }
     match opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),
@@ -1417,8 +1418,8 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
         Err(super::routes::PageRefusal::Unavailable) => {}
     }
     super::busy_retry::step_starts(&state.db, &reader, name, args).await;
-    let (text, is_error, busy) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
-    super::busy_retry::step_ended(&state.db, &reader, name, args, busy).await;
+    let (text, is_error, ended) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
+    super::busy_retry::step_ended(&state.db, &reader, name, args, ended).await;
     // A CAPTCHA wall: ask the person to solve it, then show the agent the page they left. Also
     // when the call itself failed: a click that stalled, was covered or timed out because a
     // check slid over the page is still a check for the person
@@ -1476,8 +1477,8 @@ async fn run_browser_tool(state: &AppState, target: &str, reader: &str, name: &s
     (text, is_error)
 }
 
-/// [`run_browser_tool`], plus whether the handler answered that the browser is busy (matched on
-/// the answer's `code`, see [`super::busy_retry::is_busy`]). `scope`: the calling turn, when one
+/// [`run_browser_tool`], plus how the step ended ([`Ended`]): from the answer's `code` and status
+/// and the error's type, never from its text. `scope`: the calling turn, when one
 /// is driving this call (always `browser_upload`'s caller, since it alone touches attachments);
 /// `None` for the scope-less re-reads this module does on its own (see [`run_browser_tool`]).
 async fn run_browser_tool_coded(
@@ -1487,7 +1488,7 @@ async fn run_browser_tool_coded(
     name: &str,
     args: &Value,
     scope: Option<&SelfScope>,
-) -> (String, bool, bool) {
+) -> (String, bool, Ended) {
     use super::routes::{
         act_sandbox_allowed, cite_sandbox, get_sandbox_page, navigate_sandbox, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
         PageQuery, UploadCaller,
@@ -1502,10 +1503,11 @@ async fn run_browser_tool_coded(
     };
     let state = State(state.clone());
     let target = Path(target.to_string());
+    let end = super::busy_retry::StepEnd::default();
     let result = match name {
         BROWSER_OPEN => {
             let Some(url) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) else {
-                return ("url is required".into(), true, false);
+                return ("url is required".into(), true, Ended::Answered);
             };
             navigate_sandbox(state, target, Json(NavigatePayload { url: url.to_string() })).await
         }
@@ -1521,7 +1523,7 @@ async fn run_browser_tool_coded(
         BROWSER_UPLOAD => {
             let files: Vec<String> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
             if files.is_empty() {
-                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, false);
+                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::Answered);
             }
             let payload = InteractPayload {
                 action: "upload".to_string(),
@@ -1535,11 +1537,11 @@ async fn run_browser_tool_coded(
                 ref_: None,
                 files: Some(files),
             };
-            act_sandbox_allowed(state, target, Json(payload), caller).await
+            act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
         _ => {
             let Some(action) = args["action"].as_str() else {
-                return ("action is required: click, type, key or scroll".into(), true, false);
+                return ("action is required: click, type, key or scroll".into(), true, Ended::Answered);
             };
             let payload = InteractPayload {
                 action: action.to_string(),
@@ -1554,7 +1556,7 @@ async fn run_browser_tool_coded(
                 files: None,
             };
             // SelfToolsApprover already gave a payment its card (browser_act_payment)
-            act_sandbox_allowed(state, target, Json(payload), caller).await
+            act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
     };
     match result {
@@ -1568,18 +1570,18 @@ async fn run_browser_tool_coded(
                 }
             }
             let is_error = page.get("error").is_some();
-            let busy = super::busy_retry::is_busy(&page);
-            (page.to_string(), is_error, busy)
+            let ended = if super::busy_retry::is_busy(&page) { Ended::Busy } else { end.ended() };
+            (page.to_string(), is_error, ended)
         }
         Err((StatusCode::CONFLICT, _)) => (
             "The user has taken control of the browser. Stop browser actions and wait until they hand it back.".into(),
             true,
-            false,
+            Ended::NeverRan,
         ),
         Err((status, Json(body))) => (
             body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Browser error (HTTP {}).", status.as_u16())),
             true,
-            super::busy_retry::is_busy(&body),
+            Ended::refused(name, status, &body),
         ),
     }
 }
