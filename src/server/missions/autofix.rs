@@ -385,7 +385,7 @@ const PASSWORD_FLAGS: [(&str, &str); 7] = [
 ];
 
 /// What a separator can be part of without ending the command: how it opens and how it closes.
-const NESTS: [(&str, char); 4] = [("\"", '"'), ("'", '\''), ("`", '`'), ("$(", ')')];
+const NESTS: [(&str, char); 5] = [("\"", '"'), ("'", '\''), ("`", '`'), ("(", ')'), ("${", '}')];
 
 /// The values [`mask_credentials`](crate::profiles::classify::mask_credentials) leaves: `key=x`,
 /// `"key": "x"`, `--key x` / `--key=x` (and `--…-key`), and the password flag of a tool in
@@ -1648,6 +1648,8 @@ mod tests {
             ("it's mysql -e 'a ; b' -ptulip7", "it's mysql -e 'a ; b' -p[redacted]"),
             ("mysql -u $(cat a | head) -ptulip7", "mysql -u $(cat a | head) -p[redacted]"),
             ("mysql -e 'a ; mysql ; b' -ptulip7", "mysql -e 'a ; mysql ; b' -p[redacted]"),
+            ("mysql --defaults-extra-file=<(cat a | head) -ptulip7", "mysql --defaults-extra-file=<(cat a | head) -p[redacted]"),
+            ("mysql -u ${U:-a ; b} -ptulip7", "mysql -u ${U:-a ; b} -p[redacted]"),
         ] {
             assert_eq!(redact(text), want, "{text}");
             assert_eq!(redact(want), want, "twice: {text}");
