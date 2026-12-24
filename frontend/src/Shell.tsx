@@ -29,13 +29,14 @@ import { NotifyEvent, TOAST_KINDS, browserNotifyEnabled, notificationPermission,
 import { cardFromQuery, goalFromQuery, goalOfNotification, isNotificationOpen, placeOfQuery, resyncPushOnLoad, showDeviceNotification, spaceTargetOfNotification, targetFromQuery } from './push';
 import { openGoalOnBoard } from './goals';
 import { keepStreamOpen } from './connection';
+import { READ_LIMIT_MS, readWithin } from './readWithin';
 import { requestSpendStopFocus } from './spendStop';
 
 const INBOX_NEW: SpaceView = { kind: 'inbox', tab: 'new' };
 
 const POLL_MS = 15000;
 
-export const App: React.FC = () => {
+export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_MS }) => {
   const [spaces, setSpaces] = useState<Space[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [currentId, setCurrentId] = useState<string | null>(null);
@@ -271,14 +272,21 @@ export const App: React.FC = () => {
     resyncPushOnLoad().catch(() => undefined);
   }, []);
 
+  // The read New space is waiting for. One at a time: a second one would open the window again after it was closed.
+  const opening = useRef<AbortController | null>(null);
+  useEffect(() => () => opening.current?.abort(), []);
   const openCreate = useCallback(() => {
     playSfx('click');
-    // Archived spaces keep their names and colours, so they count as taken.
-    spacesApi.archived().then(
-      (archived) => setCreating([...(spaces ?? []), ...archived]),
-      () => setCreating(spaces ?? []),
-    );
-  }, [spaces]);
+    if (opening.current) return;
+    const left = new AbortController();
+    opening.current = left;
+    const show = (archived: Space[]) => {
+      opening.current = null;
+      setCreating([...(spaces ?? []), ...archived]);
+    };
+    // Archived spaces keep their names and colours, so they count as taken. Without them the window still opens.
+    readWithin((...a) => fetch(...a), readLimit, left.signal, (send) => spacesApi.archived(send)).then(show, () => show([]));
+  }, [spaces, readLimit]);
 
   const current = spaces?.find((s) => s.id === currentId) ?? null;
 
