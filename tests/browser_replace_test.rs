@@ -201,7 +201,7 @@ async fn replace_types_over_what_a_text_field_holds() {
     // A filled one-line field; the page hears ordinary input events
     let page = replace(&e, &page, "City", "Hamburg").await;
     assert_eq!(field(&ctrl, "city").await, "Hamburg", "{page}");
-    assert_eq!(page["result"], "replaced the text in \"City\" with 7 chars", "{page}");
+    assert_eq!(page["result"], "replaced the text in \"City (field)\" with 7 chars", "{page}");
     assert_eq!(value(&ctrl, "seen.join()").await, "beforeinput,input");
 
     // Several lines
@@ -219,7 +219,7 @@ async fn replace_types_over_what_a_text_field_holds() {
     assert_eq!(field(&ctrl, "blank").await, "new", "{page}");
     let page = replace(&e, &page, "Blank", "").await;
     assert_eq!(field(&ctrl, "blank").await, "", "{page}");
-    assert_eq!(page["result"], "emptied \"Blank\"", "{page}");
+    assert_eq!(page["result"], "emptied \"Blank (field)\"", "{page}");
 
     // What a field held is never repeated back
     let page = replace(&e, &page, "Secret", "new-secret").await;
