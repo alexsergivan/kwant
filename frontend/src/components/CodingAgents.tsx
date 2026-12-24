@@ -9,6 +9,7 @@ import {
   limitText,
   NAME_MAX,
   NewConnection,
+  READ_LIMIT_MS,
   SETUP_TOOLS,
   SetupTool,
   TOKEN_WARNING,
@@ -19,6 +20,7 @@ import {
   createBody,
   lastUsed,
   nameError,
+  readWithin,
   serverUrl,
   setupSnippets,
   shortDate,
@@ -36,6 +38,8 @@ export interface ScopeSpace {
 }
 
 const errText = (e: unknown, fallback: string) => (e instanceof ConnectionError || e instanceof Error ? e.message : fallback);
+/** For a list: the server's sentence or ours, never the browser's ("The operation was aborted"). */
+const readErrText = (e: unknown, fallback: string) => (e instanceof ConnectionError ? e.message : fallback);
 
 const btn =
   'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50';
@@ -413,11 +417,16 @@ type Scope = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ready'; spaces:
 
 const SPACES_FAILED = 'Couldn’t load your spaces.';
 
-/** One space's bots, for its ScopeSpace. An error, a dropped request or an answer that isn't a list is "didn't load", never "none". */
-async function loadBots(send: typeof fetch, spaceId: string): Promise<Pick<ScopeSpace, 'bots' | 'botsState'>> {
+/** Runs one read with the page's time limit (`readWithin`). */
+type Read = <T>(read: (send: typeof fetch) => Promise<T>) => Promise<T>;
+
+/** One space's bots, for its ScopeSpace. An error, a dropped or unanswered request or an answer that isn't a list is "didn't load", never "none". */
+async function loadBots(read: Read, spaceId: string): Promise<Pick<ScopeSpace, 'bots' | 'botsState'>> {
   try {
-    const r = await send(`/api/kwants?space=${encodeURIComponent(spaceId)}`, { cache: 'no-store' });
-    const list: unknown = r.ok ? await r.json() : null;
+    const list: unknown = await read(async (send) => {
+      const r = await send(`/api/kwants?space=${encodeURIComponent(spaceId)}`, { cache: 'no-store' });
+      return r.ok ? r.json() : null;
+    });
     if (Array.isArray(list)) return { bots: list.filter((x) => x && typeof x.id === 'string').map((x) => ({ id: x.id, name: x.name })) };
   } catch {
     // Falls through to "didn't load".
@@ -425,20 +434,27 @@ async function loadBots(send: typeof fetch, spaceId: string): Promise<Pick<Scope
   return { bots: [], botsState: 'failed' };
 }
 
-async function loadScope(send: typeof fetch): Promise<ScopeSpace[]> {
-  const r = await send('/api/spaces', { cache: 'no-store' });
-  if (!r.ok) throw new Error(SPACES_FAILED);
-  const spaces = ((await r.json()) as Array<{ id: string; name: string; archived_at?: string | null }>).filter((s) => !s.archived_at);
-  return Promise.all(spaces.map(async (s) => ({ id: s.id, name: s.name, ...(await loadBots(send, s.id)) })));
+async function loadScope(read: Read): Promise<ScopeSpace[]> {
+  const all = await read(async (send) => {
+    const r = await send('/api/spaces', { cache: 'no-store' });
+    if (!r.ok) throw new Error(SPACES_FAILED);
+    return (await r.json()) as Array<{ id: string; name: string; archived_at?: string | null }>;
+  });
+  const spaces = all.filter((s) => !s.archived_at);
+  return Promise.all(spaces.map(async (s) => ({ id: s.id, name: s.name, ...(await loadBots(read, s.id)) })));
 }
 
 /** Settings → Coding agents. Self-contained: it saves at once, outside the Settings form. */
-export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string | null; origin?: string | null }> = ({
+export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string | null; origin?: string | null; readLimit?: number }> = ({
   send = (...a) => fetch(...a),
   currentSpace = null,
   origin = typeof window === 'undefined' ? null : window.location.origin,
+  readLimit = READ_LIMIT_MS,
 }) => {
   const api = useRef(agentConnectionsApi(send)).current;
+  // Made when the card opens and aborted when it goes, which stops the reads still waiting and their timers.
+  const left = useRef<AbortController | null>(null);
+  const read = useRef<Read>((r) => readWithin(send, readLimit, left.current!.signal, r)).current;
   const [list, setList] = useState<ListState>({ kind: 'loading' });
   const [scope, setScope] = useState<Scope>({ kind: 'loading' });
   // null until the archived spaces are here; also when they didn't load.
@@ -457,31 +473,32 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
 
   const load = useCallback(async () => {
     try {
-      const l = await api.list();
+      const l = await read((s) => agentConnectionsApi(s).list());
       setList({ kind: 'ready', ...l });
     } catch (e) {
-      setList({ kind: 'error', message: errText(e, 'Couldn’t load coding agents.') });
+      setList({ kind: 'error', message: readErrText(e, 'Couldn’t load coding agents.') });
     }
-  }, [api]);
+  }, [read]);
   const loadSpaces = useCallback(async () => {
     setScope({ kind: 'loading' });
     try {
-      setScope({ kind: 'ready', spaces: await loadScope(send) });
+      setScope({ kind: 'ready', spaces: await loadScope(read) });
     } catch {
       setScope({ kind: 'failed' });
     }
-    // `send` is stable for the card's life.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [read]);
   const retryBots = async (id: string) => {
     const put = (got: Pick<ScopeSpace, 'bots' | 'botsState'>) =>
       setScope((c) => (c.kind === 'ready' ? { ...c, spaces: c.spaces.map((s) => (s.id === id ? { id: s.id, name: s.name, ...got } : s)) } : c));
     put({ bots: [], botsState: 'loading' });
-    put(await loadBots(send, id));
+    put(await loadBots(read, id));
   };
   useEffect(() => {
+    const here = new AbortController();
+    left.current = here;
     load();
     loadSpaces();
+    return () => here.abort();
   }, [load, loadSpaces]);
   // Leaving the card (closing Settings) drops the token with the component's state.
   useEffect(() => () => setCreated(null), []);
@@ -494,25 +511,25 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
   useEffect(() => {
     if (!needsArchived) return;
     let open = true;
-    spacesApi.archived(send).then(
+    read((s) => spacesApi.archived(s)).then(
       (l) => open && setArchived(l),
       () => undefined, // The rows keep counting: "Work and 1 other space".
     );
     return () => {
       open = false;
     };
-    // `send` is stable for the card's life.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsArchived]);
+  }, [needsArchived, read]);
   const botName = (id: string) => spaces.flatMap((s) => s.bots).find((b) => b.id === id)?.name;
 
   const fetchActivity = async (id: string) => {
-    setActivity((a) => ({ ...a, [id]: { kind: 'loading' } }));
+    // Closed and opened again, the row waits for the new request: the old one's limit must not end it.
+    const asking: Activity = { kind: 'loading' };
+    const put = (got: Activity) => setActivity((a) => (a[id] === asking ? { ...a, [id]: got } : a));
+    setActivity((a) => ({ ...a, [id]: asking }));
     try {
-      const calls = await api.activity(id);
-      setActivity((a) => (a[id] ? { ...a, [id]: { kind: 'ready', calls } } : a));
+      put({ kind: 'ready', calls: await read((s) => agentConnectionsApi(s).activity(id)) });
     } catch (e) {
-      setActivity((a) => (a[id] ? { ...a, [id]: { kind: 'error', message: errText(e, 'Couldn’t load recent activity.') } } : a));
+      put({ kind: 'error', message: readErrText(e, 'Couldn’t load recent activity.') });
     }
   };
 
