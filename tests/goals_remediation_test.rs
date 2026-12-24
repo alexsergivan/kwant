@@ -5,6 +5,8 @@
 
 #[path = "common/exe.rs"]
 mod exe;
+#[path = "common/logs.rs"]
+mod logs;
 
 use axum::{
     body::{to_bytes, Body},
@@ -38,16 +40,22 @@ use tower::ServiceExt;
 const MIN: i64 = 60_000;
 
 /// A stand-in `claude`: a prompt with `MODELFAILS` in it ends in a provider error after three model
-/// calls (so it is the turn's result, not a refusal); any other gets a plain answer, with no tool used.
+/// calls (so it is the turn's result, not a refusal), and `LONGERROR` in one with a longer text; any other
+/// gets a plain answer, with no tool used.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, sys
 args = sys.argv[1:]
 if args[:1] == ["auth"]:
     print('{"loggedIn":true}')
     sys.exit(0)
-failed = "MODELFAILS" in (args[-1] if args else "")
+prompt = args[-1] if args else ""
+failed = "MODELFAILS" in prompt or "LONGERROR" in prompt
+error = "API Error: 500 Internal server error"
+if "LONGERROR" in prompt:
+    error = "API Error: 500 with %s for %s at %s" % ("sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX", "hunter2-tracker-value",
+                                                     "https://api.example.com/v1/messages?user=ann-private")
 print(json.dumps({"type": "result", "is_error": failed, "num_turns": 3 if failed else 1,
-                  "result": "API Error: 500 Internal server error" if failed else "Looks fine to me.",
+                  "result": error if failed else "Looks fine to me.",
                   "usage": {"input_tokens": 10, "output_tokens": 10}}))
 "#;
 
@@ -76,6 +84,7 @@ fn now() -> i64 {
 }
 
 async fn setup() -> Env {
+    logs::install();
     fake_cli();
     let tmp = tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
@@ -1219,6 +1228,48 @@ async fn g_d_08_a_draft_whose_model_failed_says_the_models_error() {
 #[tokio::test]
 async fn g_d_09_a_draft_that_only_answers_still_says_it_proposed_nothing() {
     assert_eq!(drafted_on_claude("the site answers").await, "it didn’t propose any checks");
+}
+
+// draft errors read like chat errors: a draft's reason reads the way a failed chat reply does
+
+#[tokio::test]
+async fn g_d_10_a_drafts_error_reads_like_a_chat_error() {
+    let reason = drafted_on_claude("LONGERROR while the site answers").await;
+    assert!(reason.starts_with("API Error: 500 with "), "{reason}");
+    assert!(reason.contains("https://api.example.com/…"), "{reason}");
+    assert!(!reason.contains("ABCDEFGH") && !reason.contains("ann-private"), "{reason}");
+}
+
+#[tokio::test]
+async fn g_d_11_a_long_draft_error_reads_the_same_shown_and_logged() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    let mut rx = e.state.event_sender.subscribe();
+    let logs = logs::capture();
+    // A long one, over the 200-character limit
+    let error = format!("{}at https://api.example.com/v1?user=ann-private with sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX", "word ".repeat(23));
+    assert!(error.find("ABCDEFGH").unwrap() < 200 && error.len() > 200, "{}", error.len());
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async { Err(error) }).await.unwrap();
+    let sent = draft_failures(&mut rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].2, reason);
+    let logged = logs.lines_with("goal draft turn");
+    assert_eq!(logged.len(), 2, "the turn's end and the draft's: {logged:?}");
+    for said in logged.iter().chain([&reason]) {
+        assert!(said.contains("https://api.example.com/…"), "{said}");
+        assert!(!said.contains("ABCDEFGH") && !said.contains("ann-private"), "{said}");
+    }
+}
+
+// A guard, green before the change too: an ordinary reason reads exactly as it did
+#[tokio::test]
+async fn g_d_12_an_ordinary_draft_error_reads_exactly_as_before() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    for why in ["the draft took longer than ten minutes", "check 1: spec.url must start with http:// or https://"] {
+        let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async { Err(why.to_string()) }).await;
+        assert_eq!(reason.as_deref(), Some(why));
+    }
 }
 
 // Post-0.6.5 (Rigel's remediation Minor 1): deleting a goal closes its open Restore mission
