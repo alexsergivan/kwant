@@ -155,6 +155,81 @@ test('"+" opens a menu: Attach files first, then New pocket app; arrows move, Es
   assert.equal(opened, 1);
 });
 
+// plus-menu-stays-on-the-phone: jsdom has no layout, so these say where "+" is, how wide the menu is and how wide the
+// window is, and read where the menu ends up. `render` renders the menu's parent again, as ChatView does on a fold.
+async function placedMenu({ plusRight, menuWidth = 300, windowWidth = 390 }) {
+  const at = { plusRight, windowWidth };
+  const saved = Object.getOwnPropertyDescriptor(dom.window.HTMLElement.prototype, 'offsetWidth');
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return this.getAttribute('role') === 'menu' ? menuWidth : 0; } });
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, get: () => at.windowWidth });
+  let render;
+  const Composer = () => {
+    render = React.useReducer((n) => n + 1, 0)[1];
+    return h(m.ComposerPlusMenu, { phone: true, toolClass: 'w-11 h-11', attachDisabled: false, attachTitle: 'Attach', onAttach: () => {}, onNewPocketApp: () => {}, teaser: 'Quiz' });
+  };
+  const v = await mount(h(Composer));
+  const plus = v.host.querySelector('[data-composer-plus]');
+  plus.getBoundingClientRect = () => ({ left: at.plusRight - 44, right: at.plusRight, top: 700, bottom: 744, width: 44, height: 44 });
+  await click(plus);
+  return {
+    at,
+    render: async () => (render(), await settle()),
+    resize: async () => (dom.window.dispatchEvent(new dom.window.Event('resize')), await settle()),
+    /** The menu's left and right edge in the window: its CSS `right` counts from "+"'s right edge. */
+    edges: () => {
+      const right = at.plusRight - (parseFloat(v.host.querySelector('[role="menu"]').style.right) || 0);
+      return [right - menuWidth, right];
+    },
+    done: () => {
+      if (saved) Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetWidth', saved);
+      delete document.documentElement.clientWidth;
+    },
+  };
+}
+
+test('"+" menu: when the composer folds and "+" moves, the menu follows and stays on the phone', async () => {
+  const p = await placedMenu({ plusRight: 60 }); // two rows: "+" is first in the tools row
+  try {
+    assert.deepEqual(p.edges(), [8, 308]);
+    p.at.plusRight = 258; // one row: "+" is right of the message box
+    await p.render();
+    assert.deepEqual(p.edges(), [8, 308]);
+    p.at.plusRight = 60; // and back
+    await p.render();
+    assert.deepEqual(p.edges(), [8, 308]);
+  } finally {
+    p.done();
+  }
+});
+
+test('"+" menu: a new window size (the phone is turned) works the place out again', async () => {
+  const p = await placedMenu({ plusRight: 258 });
+  try {
+    p.at.windowWidth = 700;
+    p.at.plusRight = 568;
+    await p.resize();
+    assert.deepEqual(p.edges(), [268, 568]); // room on both sides: right edge on "+"'s right edge
+    p.at.windowWidth = 390;
+    p.at.plusRight = 258;
+    await p.resize();
+    assert.deepEqual(p.edges(), [8, 308]);
+  } finally {
+    p.done();
+  }
+});
+
+test('"+" menu: never closer than 8 px to the right edge either; with room it sits on "+"\'s right edge', async () => {
+  const p = await placedMenu({ plusRight: 388 });
+  try {
+    assert.deepEqual(p.edges(), [82, 382]);
+    p.at.plusRight = 370;
+    await p.render();
+    assert.deepEqual(p.edges(), [70, 370]);
+  } finally {
+    p.done();
+  }
+});
+
 // --- the sheet ---------------------------------------------------------------------------------------------------
 
 const sheet = (over = {}) => h(m.PocketGallerySheet, { botName: 'Assistant', phone: true, now: NOW, send: async () => true, onClose: () => {}, ...over });
