@@ -17,7 +17,8 @@
 //! turn leaves its busy step in a [`Slot`] instead of parking a retry in a chat, its caller waits
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
 //! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
-//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason.
+//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason,
+//! and isn't run again by itself either (not at a limit's reset, on another account or after a stall).
 //!
 //! A reply in a person's own chat that failed after an outward step ([`may_have_sent`]) isn't run
 //! again by itself either (not at a limit's reset, on another account or after a stall), and its one
