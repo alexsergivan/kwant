@@ -200,7 +200,7 @@ mod tests {
         turn.used(8_710, None, true);
         turn.clean_up(None).await;
         {
-            let mut booking = Box::pin(turn.book());
+            let mut booking = std::pin::pin!(turn.book());
             // Started, and dropped before it ended
             assert!(futures::poll!(booking.as_mut()).is_pending());
         }

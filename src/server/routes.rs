@@ -6818,11 +6818,25 @@ pub async fn load_turn_limits(state: &AppState) {
 /// gets the reason and the person a 500 that names `what`, in the screen's words. Settings before it
 /// in the same save stay saved, so the sentence never says that nothing was.
 async fn keep_setting(state: &AppState, key: &str, value: &str, what: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    state.db.set_setting(key, value).await.map_err(|e| {
-        tracing::warn!("saving the setting {key} failed: {e}");
-        let error = format!("Could not save {what}. Check free disk space, then save again.");
-        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error })))
-    })
+    state.db.set_setting(key, value).await.map_err(|e| not_kept(key, what, e))
+}
+
+/// [`keep_setting`] for settings that only make sense together: when one can't be written, none is.
+pub(crate) async fn keep_settings_together(
+    state: &AppState,
+    settings: &[(&str, String)],
+    what: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let pairs: Vec<(&str, &str)> = settings.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
+    state.db.set_settings(&pairs).await.map_err(|e| not_kept(&keys.join(", "), what, e))
+}
+
+/// The log line and the answer for a setting that wasn't written. Never the value: it can be a secret.
+fn not_kept(key: &str, what: &str, e: crate::db::DbError) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::warn!("saving the setting {key} failed: {e}");
+    let error = format!("Could not save {what}. Check free disk space, then save again.");
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error })))
 }
 
 pub async fn save_settings(
@@ -6973,11 +6987,7 @@ pub async fn save_settings(
         },
         _ => None,
     };
-    if let Err(e) =
-        super::continuity::save_notify_settings(&state, payload.notify_webhook_url, payload.notify_on).await
-    {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e }))));
-    }
+    super::continuity::save_notify_settings(&state, payload.notify_webhook_url, payload.notify_on).await?;
     // A new key or Ollama URL is checked right away, in the background
     let typed = |key: Option<String>| key.filter(|k| !k.starts_with('•') && !k.is_empty());
     let mut engines_changed = false;
