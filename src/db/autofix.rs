@@ -15,6 +15,12 @@ use uuid::Uuid;
 
 pub const SOURCES: [&str; 6] = ["check", "turn", "lease", "budget", "routine", "handoff"];
 pub const CLASSES: [&str; 11] = ["transient", "stalled", "check_failed", "auth", "quota", "budget", "denied", "bad_spec", "needs_input", "unknown", "waited_too_long"];
+/// A turn or routine run the person stopped. `task_failures.class` has a CHECK that would need the
+/// table rebuilt for a new value, so the row says `needs_input` with [`STOPPED_SUMMARY`] (a real
+/// `needs_input` never has that summary) and every reader gets this class.
+pub const STOPPED_CLASS: &str = "stopped";
+pub const STOPPED_SUMMARY: &str = "stopped by the user";
+const STOPPED_AS: &str = "needs_input";
 /// `task_failures.class`'s CHECK before `waited_too_long`, and after (see `migrate_waiting_checks`).
 pub(super) const OLD_CLASS_CHECK: &str = "CHECK (class IN ('transient', 'stalled', 'check_failed', 'auth', 'quota', 'budget', 'denied', 'bad_spec', 'needs_input', 'unknown'))";
 pub(super) const NEW_CLASS_CHECK: &str = "CHECK (class IN ('transient', 'stalled', 'check_failed', 'auth', 'quota', 'budget', 'denied', 'bad_spec', 'needs_input', 'unknown', 'waited_too_long'))";
@@ -35,6 +41,16 @@ pub struct Failure {
     pub diagnostics_path: Option<String>,
     pub checkpoint_id: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+impl Failure {
+    /// The row with the class it stands for (see [`STOPPED_CLASS`]).
+    fn read(mut self) -> Self {
+        if self.class == STOPPED_AS && self.summary == STOPPED_SUMMARY {
+            self.class = STOPPED_CLASS.into();
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
@@ -192,7 +208,7 @@ impl Database {
         .bind(&f.task.id)
         .bind(f.task.attempts)
         .bind(f.source)
-        .bind(f.class)
+        .bind(if f.class == STOPPED_CLASS { STOPPED_AS } else { f.class })
         .bind(&f.summary)
         .bind(&f.excerpt)
         .bind(&f.diagnostics_path)
@@ -204,15 +220,16 @@ impl Database {
         insert_event(&mut tx, &f.task.id, f.task.mission_id.as_deref(), "failure", "kwant", None, None, &detail).await?;
         finish_running(&mut tx, &f.task.id, "failed", now).await?;
         tx.commit().await?;
-        Ok(sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE id = ?").bind(&id).fetch_one(&self.pool).await?)
+        Ok(sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE id = ?").bind(&id).fetch_one(&self.pool).await?.read())
     }
 
     pub async fn failures_of(&self, task_id: &str) -> Result<Vec<Failure>, DbError> {
-        Ok(sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE task_id = ? ORDER BY created_at, rowid").bind(task_id).fetch_all(&self.pool).await?)
+        let rows = sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE task_id = ? ORDER BY created_at, rowid").bind(task_id).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(Failure::read).collect())
     }
 
     pub async fn get_failure(&self, id: &str) -> Result<Option<Failure>, DbError> {
-        Ok(sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE id = ?").bind(id).fetch_optional(&self.pool).await?)
+        Ok(sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE id = ?").bind(id).fetch_optional(&self.pool).await?.map(Failure::read))
     }
 
     /// How many earlier failures of `class` the task had (before `failure_id`).
@@ -561,9 +578,13 @@ impl Database {
         .fetch_one(&self.pool)
         .await?;
         let classes: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT f.class, COUNT(*) FROM task_failures f JOIN tasks t ON t.id = f.task_id \
-             WHERE t.space_id = ? AND f.created_at >= ? GROUP BY f.class ORDER BY f.class",
+            "SELECT CASE WHEN f.class = ? AND f.summary = ? THEN ? ELSE f.class END AS shown, COUNT(*) \
+             FROM task_failures f JOIN tasks t ON t.id = f.task_id \
+             WHERE t.space_id = ? AND f.created_at >= ? GROUP BY shown ORDER BY shown",
         )
+        .bind(STOPPED_AS)
+        .bind(STOPPED_SUMMARY)
+        .bind(STOPPED_CLASS)
         .bind(space_id)
         .bind(since)
         .fetch_all(&self.pool)

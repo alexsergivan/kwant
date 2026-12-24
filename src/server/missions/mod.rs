@@ -267,8 +267,10 @@ async fn after_move(state: &AppState, task: &Task, to: &str, actor: Actor) {
         verifier::on_leave(state, task, to).await;
     }
     autofix::settle(state, task, to).await;
-    // A task parked for AutoFix isn't done failing: no "failed" line until it is
-    let to = if to == "failed" && autofix::parked(state, task).await { "parked" } else { to };
+    // A task parked for AutoFix isn't done failing: no "failed" line until it is. One the person
+    // stopped needs no telling either
+    let quiet = to == "failed" && (autofix::parked(state, task).await || stopped_by_person(state, task).await);
+    let to = if quiet { "parked" } else { to };
     // 0.9.5: a task kwnt stopped (budget, failure streak) says so in its chat, not only on the
     // board; one the person blocked needs no telling
     let to = if to == "blocked" && matches!(actor, Actor::Person) { "blocked_by_person" } else { to };
@@ -867,9 +869,18 @@ pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&s
 
 /// Why `task` last moved to failed: the reason of that move (a hand-off's error), if any.
 async fn failed_reason(state: &AppState, task: &Task) -> Option<String> {
+    failed_detail(state, task).await?["reason"].as_str().map(str::to_string)
+}
+
+/// Whether `task` last moved to failed because the person stopped its turn.
+async fn stopped_by_person(state: &AppState, task: &Task) -> bool {
+    failed_detail(state, task).await.is_some_and(|d| d["stopped"] == true)
+}
+
+/// The detail of `task`'s last move to failed.
+async fn failed_detail(state: &AppState, task: &Task) -> Option<serde_json::Value> {
     let events = state.db.task_events(&task.id, 50).await.ok()?;
-    let e = events.iter().rev().find(|e| e.to_state.as_deref() == Some("failed"))?;
-    e.detail_value()["reason"].as_str().map(str::to_string)
+    events.iter().rev().find(|e| e.to_state.as_deref() == Some("failed")).map(|e| e.detail_value())
 }
 
 /// Who gets `task`'s result: its mission's lead, else the lead of the hand-off it tracks.

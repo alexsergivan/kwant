@@ -611,7 +611,9 @@ pub async fn on_routine_run(state: &AppState, routine_id: &str, run_id: &str, st
         }
         (Some(t), "error" | "incomplete") => {
             let failed = finish(state, &t, "failed", "the routine run failed").await;
-            if failed {
+            if failed && state.turns.run_stopped(run_id) {
+                super::autofix::record(state, &t.id, "routine", "stopped", "", super::autofix::STOPPED).await;
+            } else if failed {
                 let err = state.db.routine_run_error(run_id).await.ok().flatten().unwrap_or_else(|| "the routine run failed".into());
                 super::autofix::record(state, &t.id, "routine", "error", &err, err.lines().next().unwrap_or("the routine run failed")).await;
             }

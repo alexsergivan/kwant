@@ -282,6 +282,10 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
         tracing::info!(task_id = %task.id, error = %e, "mission runner turn ended without a reply");
     }
     let err = reply.as_ref().err().map(ToString::to_string);
+    // The person pressed Stop: they know, so nothing notifies and nothing runs it again
+    if state.turns.stopped_by_person(&job.id) && after_stop(state, &task.id, started).await {
+        return;
+    }
     after_turn(state, &task.id, err.as_deref(), started).await;
     notify_outcome(state, &task.id, &bot.id, &context, err.as_deref(), job.token.is_cancelled()).await;
 }
@@ -354,6 +358,29 @@ fn tells(task_state: &str, err: Option<&str>, stopped: bool) -> bool {
 /// this mission's runner slot, which the caller still holds.
 async fn retry_coming(state: &AppState, task_id: &str) -> bool {
     super::autofix::retry_scheduled(state, task_id).await
+}
+
+/// After a runner turn of `task_id` that the person stopped: the task ends `failed` with class
+/// `stopped`, whatever AutoFix's mode and the attempts left, so only the person starts it again
+/// (Retry). `false` when the task was already handed in or let go: that stands.
+async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<chrono::Utc>) -> bool {
+    let Ok(Some(t)) = state.db.get_task(task_id).await else { return false };
+    if !matches!(t.state.as_str(), "working" | "needs_you") {
+        return false;
+    }
+    let change = TaskChange {
+        kind: "released".into(),
+        reason: Some(super::autofix::STOPPED.into()),
+        attempt: true,
+        detail: Some(serde_json::json!({"stopped": true})),
+        ..Default::default()
+    };
+    if transition(state, &t.id, &t.state, "failed", Actor::Kwant, "kwant", change).await.is_err() {
+        return false;
+    }
+    super::lessons::note_self_check(state, task_id, started).await;
+    super::autofix::record(state, task_id, "turn", "stopped", "", super::autofix::STOPPED).await;
+    true
 }
 
 /// After a runner turn of `task_id`: still `working` means the bot didn't finish or let go, so the
