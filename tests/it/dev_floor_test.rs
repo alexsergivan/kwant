@@ -376,3 +376,90 @@ async fn where_names_the_server_of_olekss_deploy() {
     assert!(blast.contains(&json!(["Where", "root@164.90.207.66"])), "{blast:?}");
     assert_eq!(details["prod_floor"]["migration"], "guess");
 }
+
+/// push-card-links-its-own-push: turns Dev mode on, asks for `req` with nobody answering, and
+/// returns the card's details.
+async fn card_of(env: &Env, req: ToolApprovalRequest) -> Value {
+    env.state.db.put_dev_mode(&space_of_a(env).await, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    assert_eq!(approver(env).decide(req).await, ApprovalOutcome::Unanswered);
+    let rows = env.state.db.list_approvals(&kwnt::db::spaces::SpaceId::default_space(), Some("waiting"), Some(&env.a)).await.unwrap();
+    assert_eq!(rows.len(), 1, "one card");
+    serde_json::from_str(&rows[0].parameters).unwrap()
+}
+
+fn mcp_request(env: &Env, server: &str, tool: &str, arguments: Value) -> ToolApprovalRequest {
+    ToolApprovalRequest { tool_name: format!("mcp__{server}__{tool}"), server: server.into(), tool: tool.into(), arguments, ..request(env, "") }
+}
+
+/// A folder for the bot, apart from kwant's own data.
+fn bot_folder(env: &Env) -> std::path::PathBuf {
+    let folder = env.tmp.path().join("bot-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// claude's own Bash, with the folder it runs in.
+fn bash_in(env: &Env, command: &str) -> ToolApprovalRequest {
+    let cwd = Some(bot_folder(env).to_string_lossy().into_owned());
+    ToolApprovalRequest { builtin: Some(kwnt::mcp::BuiltinCall { cwd, outside_folder: false }), ..request(env, command) }
+}
+
+#[tokio::test]
+async fn a_push_that_needs_the_floor_says_it_has_a_push() {
+    let env = setup().await;
+    let card = card_of(&env, bash_in(&env, "git push origin main")).await;
+    assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
+    assert_eq!(card["has_push"], true, "{card}");
+}
+
+/// The floor names these after the deploy, so its kind can't tell them from `fly deploy`.
+#[tokio::test]
+async fn a_push_the_floor_calls_a_deploy_says_it_has_a_push() {
+    for command in ["git push origin main && fly deploy", "git push heroku main", "cargo test && git push origin main && fly deploy"] {
+        let env = setup().await;
+        let card = card_of(&env, bash_in(&env, command)).await;
+        assert_eq!(card["prod_floor"]["kind"], "deploy_migration", "{command}: {card}");
+        assert_eq!(card["has_push"], true, "{command}: {card}");
+    }
+}
+
+#[tokio::test]
+async fn a_github_write_to_main_says_it_has_a_push() {
+    let env = setup().await;
+    let args = json!({"owner": "demo-org", "repo": "demo-app", "path": "a.txt", "content": "a", "message": "Add a", "branch": "main"});
+    let card = card_of(&env, mcp_request(&env, "github", "create_or_update_file", args)).await;
+    assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
+    assert_eq!(card["has_push"], true, "{card}");
+}
+
+/// Said out loud (`false`, not left out): the app reads a card without the field the old way.
+#[tokio::test]
+async fn a_deploy_a_deletion_and_a_payment_say_they_have_no_push() {
+    for command in ["fly deploy", "sqlite3 demo.db 'DROP TABLE demo'"] {
+        let env = setup().await;
+        let card = card_of(&env, bash_in(&env, command)).await;
+        assert!(card["prod_floor"].is_object(), "{command}: {card}");
+        assert_eq!(card["has_push"], false, "{command}: {card}");
+    }
+    let env = setup().await;
+    let card = card_of(&env, mcp_request(&env, "stripe", "create_charge", json!({"amount": 100}))).await;
+    assert!(card["payment_reason"].is_string(), "{card}");
+    assert_eq!(card["has_push"], false, "{card}");
+}
+
+/// A command kwant runs itself on the person's computer builds its own card.
+#[tokio::test]
+async fn a_local_shell_card_says_whether_it_has_a_push() {
+    for (command, has_push) in [("git push origin main && fly deploy", true), ("fly deploy", false)] {
+        let env = setup().await;
+        env.state.db.put_dev_mode(&space_of_a(&env).await, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+        let folder = bot_folder(&env);
+        let ask = kwnt::server::computer::approve_local_shell(&env.state, &env.a, command, &folder);
+        assert!(tokio::time::timeout(Duration::from_millis(300), ask).await.is_err(), "{command} waits for the person");
+        let rows = env.state.db.list_approvals(&kwnt::db::spaces::SpaceId::default_space(), None, Some(&env.a)).await.unwrap();
+        assert_eq!(rows.len(), 1, "{command}: one card");
+        let card: Value = serde_json::from_str(&rows[0].parameters).unwrap();
+        assert!(card["prod_floor"].is_object(), "{command}: {card}");
+        assert_eq!(card["has_push"], has_push, "{command}: {card}");
+    }
+}

@@ -1230,6 +1230,8 @@ pub async fn draft(State(state): State<AppState>, Json(body): Json<DraftBody>) -
                 Ok(scope) => {
                     let mut opts = TurnOpts::always_asking("Goal draft");
                     (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(DRAFT_PURPOSE.into()));
+                    // An engine result flagged as an error is the reason, not "it didn’t propose any checks"
+                    opts.error_result_fails = true;
                     tokio::time::timeout(DRAFT_TIMEOUT, turn_once(&scope, &bot, prompt, opts)).await.unwrap_or_else(|_| Err("the draft took longer than ten minutes".into()))
                 }
                 Err(e) => Err(e),

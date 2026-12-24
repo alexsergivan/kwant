@@ -258,19 +258,26 @@ async fn vaulted_key(state: &AppState) -> Option<String> {
 
 /// The header the gateway puts the month's state in (`normal`, `light`, `paused`; spec §7.2).
 pub const STATE_HEADER: &str = "x-kwant-ai-state";
+/// The header it adds while the switch for every kwant is on (`light`, `paused`).
+pub const FLEET_HEADER: &str = "x-kwant-ai-fleet";
 
-/// Whether the gateway's last answer said this month is on the light setting. A hosted kwant is
-/// one person's, so the whole process shares it; it starts normal and follows every answer.
+/// Whether the gateway's last answer said calls run on the light setting. A hosted kwant is one
+/// person's, so the whole process shares it; it starts normal and follows every answer.
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Notes the month's state from an answer of the gateway's, when it says one.
+/// Notes the setting from an answer of the gateway's, when it says one: light when this kwant's
+/// own month is, or everyone's. Only the prompt limit reads it; what is stored as the kwant's own
+/// month comes from [`STATE_HEADER`] alone.
 pub fn note_state(headers: &reqwest::header::HeaderMap) {
-    if let Some(state) = headers.get(STATE_HEADER).and_then(|v| v.to_str().ok()) {
-        LIGHT.store(state.trim().eq_ignore_ascii_case("light"), Ordering::Relaxed);
+    let light = |name: &str| Some(headers.get(name)?.to_str().ok()?.trim().eq_ignore_ascii_case("light"));
+    let (own, everyone) = (light(STATE_HEADER), light(FLEET_HEADER) == Some(true));
+    // A pause for everyone doesn't say how the kwant's own month is
+    if own.is_some() || everyone {
+        LIGHT.store(own == Some(true) || everyone, Ordering::Relaxed);
     }
 }
 
-/// Whether this month is on the light setting, as the gateway last said (spec §7.2: a 32k prompt cap).
+/// Whether calls run on the light setting, as the gateway last said (spec §7.2: a 32k prompt cap).
 pub fn light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
@@ -289,6 +296,17 @@ mod tests {
         note_state(&reqwest::header::HeaderMap::new());
         assert!(light());
         headers.insert(STATE_HEADER, "normal".parse().unwrap());
+        note_state(&headers);
+        assert!(!light());
+        // The switch for everyone counts too, whatever the kwant's own month says
+        headers.insert(FLEET_HEADER, "light".parse().unwrap());
+        note_state(&headers);
+        assert!(light());
+        let mut paused = reqwest::header::HeaderMap::new();
+        paused.insert(FLEET_HEADER, "paused".parse().unwrap());
+        note_state(&paused);
+        assert!(light(), "a pause for everyone says nothing about the setting");
+        headers.remove(FLEET_HEADER);
         note_state(&headers);
         assert!(!light());
     }
