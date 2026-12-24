@@ -386,21 +386,40 @@ async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<c
 /// Longest reason the chat line of a stopped task gives.
 const REASON_MAX: usize = 160;
 
+/// The lines of `text` with anything on them: colour codes, control and invisible characters gone,
+/// other whitespace as single spaces.
+fn clean_lines(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines()
+        .map(|line| {
+            let spaced: String = line.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+            let visible: String = crate::profiles::login::strip_ansi(&spaced).chars().filter(|c| !crate::import::is_hidden(*c)).collect();
+            visible.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|line| !line.is_empty())
+}
+
 /// Why a task is blocked after its last attempt, for the chat line and its card: what
-/// [`after_turn`] records as the failure, on one line, masked and cut short. A stall has nothing
-/// more to say. Nor does a usage limit (nothing broke), or a turn that was cut off with
-/// [`super::autofix::STOPPED`] though the person didn't stop it: the line would blame them.
+/// [`after_turn`] records as the failure, on one line, masked and cut short. An error gives its
+/// first line, and the next one too when the first ends in ":". A stall has nothing more to say. Nor
+/// does a usage limit (nothing broke), or a turn that was cut off with [`super::autofix::STOPPED`]
+/// though the person didn't stop it: the line would blame them.
 fn last_attempt_reason(err: Option<&str>, denied: Option<&str>) -> String {
-    use super::autofix::{classify, cut, redact, STOPPED};
+    use super::autofix::{classify, cut, redact_failure, STOPPED};
     let plain = "no review after its last attempt";
     let said = match (err, denied) {
         (Some(e), _) if e.trim() == STOPPED || classify("turn", "error", e) == "quota" => None,
-        (Some(e), _) => e.lines().map(str::trim).find(|l| !l.is_empty()).map(redact),
-        // Masked line by line, then put on one
-        (None, Some(what)) => Some(redact(&format!("denied: {what}")).split_whitespace().collect::<Vec<_>>().join(" ")),
+        (Some(e), _) => {
+            let mut lines = clean_lines(e);
+            lines.next().map(|first| match first.ends_with(':').then(|| lines.next()).flatten() {
+                Some(cause) => format!("{first}\n{cause}"),
+                None => first,
+            })
+        }
+        (None, Some(what)) => Some(clean_lines(&format!("denied: {what}")).collect::<Vec<_>>().join("\n")),
         (None, None) => None,
     };
-    let said = said.map(|s| cut(&s, REASON_MAX).trim_end_matches(['.', ' ']).to_string()).filter(|s| !s.is_empty());
+    // Masked line by line, then put on one, then cut
+    let said = said.map(|s| cut(&redact_failure(&s).replace('\n', " "), REASON_MAX).trim_end_matches(['.', ' ']).to_string()).filter(|s| !s.is_empty());
     said.unwrap_or_else(|| plain.into())
 }
 
