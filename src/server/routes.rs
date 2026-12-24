@@ -6944,7 +6944,7 @@ pub async fn save_settings(
     }
     kept?;
     if let Some(minutes) = payload.captcha_timeout_minutes {
-        keep_setting(&state, super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string(), "how long a CAPTCHA waits for you").await?;
+        keep_setting(&state, super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string(), "how long a bot waits for you to solve a CAPTCHA").await?;
     }
     if payload.max_turns_per_agent.is_some() || payload.max_turns_global.is_some() {
         let (per_agent, global) = state.turns.limiter.limits();
@@ -6994,40 +6994,40 @@ pub async fn save_settings(
         // In the order they are written. The first that fails ends the save, so a limit comes before the
         // switch it holds: work that costs something never starts under a limit the person just changed.
         for (key, value, what) in [
-            (decide::SETTING, payload.decide_first.map(flag), "whether bots decide reversible choices themselves"),
+            (decide::SETTING, payload.decide_first.map(flag), "the “Bots decide reversible choices themselves” switch"),
             (decide::WORK_AHEAD_CAP_SETTING, payload.work_ahead_daily_cap.map(|n| n.to_string()), "the daily limit on working ahead"),
-            (decide::WORK_AHEAD_SETTING, payload.work_ahead.map(flag), "whether bots work ahead while you're away"),
+            (decide::WORK_AHEAD_SETTING, payload.work_ahead.map(flag), "the “Bots work ahead while I’m away” switch"),
             (idea_jar::CAP_SETTING, payload.idea_jar_daily_cap.map(|n| n.to_string()), "how often free bots peek in the idea jar"),
             (missions::BUDGET_SETTING, payload.mission_default_budget_tokens.map(int), "the token limit for new missions"),
             (missions::TASK_BUDGET_SETTING, payload.mission_default_task_budget_tokens.map(int), "the token limit for new tasks"),
-            (missions::SETTING, payload.mission_board.map(flag), "whether to show the Mission board"),
-            (missions::LEASE_SETTING, payload.mission_lease_minutes.map(int), "how long a bot can hold a task"),
-            (watchdog::SETTING, payload.watchdog.map(flag), "whether the watchdog is on"),
-            (checkpoints::MAX_MB_SETTING, payload.checkpoint_max_mb.map(int), "the size limit on checkpoints"),
+            (missions::SETTING, payload.mission_board.map(flag), "the “Show the Mission board” switch"),
+            (missions::LEASE_SETTING, payload.mission_lease_minutes.map(int), "how long a quiet bot can hold a task"),
+            (watchdog::SETTING, payload.watchdog.map(flag), "the watchdog setting"),
+            (checkpoints::MAX_MB_SETTING, payload.checkpoint_max_mb.map(int), "the size limit for each checkpoint"),
             (checkpoints::KEEP_SETTING, payload.checkpoint_keep.map(int), "how many checkpoints each task keeps"),
-            (checkpoints::SETTING, payload.checkpoints.map(flag), "whether tasks get checkpoints"),
-            (lessons::SETTING, payload.lessons, "whether bots learn from earlier work"),
-            (memory_tidy::SETTING, payload.memory_tidy, "whether bots tidy their memory at night"),
+            (checkpoints::SETTING, payload.checkpoints.map(flag), "the automatic checkpoints setting"),
+            (lessons::SETTING, payload.lessons, "the “Learn from earlier work” switch"),
+            (memory_tidy::SETTING, payload.memory_tidy, "the “Bots tidy their memory at night” switch"),
             (autofix::PCT_SETTING, payload.recovery_budget_pct.map(int), "how much AutoFix retries may spend"),
             (autofix::SETTING, payload.autofix, "how AutoFix retries failed tasks"),
-            (flight_school::SETTING, payload.flight_school.map(flag), "whether Flight School is on"),
+            (flight_school::SETTING, payload.flight_school.map(flag), "the “Flight School” switch"),
             (flight_school::NEW_BOT_SETTING, payload.flight_school_new_bot_tier, "the Flight School tier for new bots"),
             (auditor::CAP_SETTING, payload.auditor_daily_cap.map(int), "the daily limit on audits"),
             (auditor::MODEL_SETTING, payload.auditor_model, "the audit model"),
-            (auditor::SETTING, payload.auditor, "whether important work gets an audit"),
+            (auditor::SETTING, payload.auditor, "the “Challenge important work with an audit” switch"),
             (verifier::CAP_SETTING, payload.verifier_daily_cap.map(int), "the daily limit for the checker"),
-            (verifier::SETTING, payload.verifier, "whether the checker is on"),
+            (verifier::SETTING, payload.verifier, "the checker setting"),
             (foundry::MODEL_SETTING, payload.skill_foundry_model, "the Skill Foundry model"),
             (foundry::DRAFTS_SETTING, payload.skill_foundry_daily_drafts.map(int), "the daily limit on Skill Foundry drafts"),
-            (foundry::REPLAYS_SETTING, payload.skill_foundry_replays.map(int), "the number of Skill Foundry replays"),
-            (foundry::REPLAY_TOKENS_SETTING, payload.skill_foundry_replay_tokens.map(int), "the token limit for Skill Foundry replays"),
-            (foundry::SETTING, payload.skill_foundry, "whether the Skill Foundry is on"),
+            (foundry::REPLAYS_SETTING, payload.skill_foundry_replays.map(int), "how many replays each Skill Foundry draft gets"),
+            (foundry::REPLAY_TOKENS_SETTING, payload.skill_foundry_replay_tokens.map(int), "the token limit for each Skill Foundry replay"),
+            (foundry::SETTING, payload.skill_foundry, "the Skill Foundry setting"),
             (discovery::CAP_SETTING, payload.automation_discovery_daily_cap.map(int), "the daily limit on suggested routines"),
-            (discovery::SETTING, payload.automation_discovery, "whether to suggest routines from repeated tasks"),
+            (discovery::SETTING, payload.automation_discovery, "the “Suggest routines from repeated tasks” switch"),
             (truth_ledger::SETTING, payload.truth_ledger, "the Truth Ledger setting"),
             (cloud_signin::SETTING, payload.allow_account_signin.map(on_off), "the kwant.si sign-in setting"),
-            (truth_ledger::SCAN_SETTING, payload.fact_dispute_scan.map(flag), "whether the Truth Ledger looks for contradictions"),
-            ("agent_tools", payload.agent_tools.map(on_off), "whether bots can use their own tools"),
+            (truth_ledger::SCAN_SETTING, payload.fact_dispute_scan.map(flag), "the Truth Ledger setting for notes that disagree"),
+            ("agent_tools", payload.agent_tools.map(on_off), "the “Bots can use their own tools” switch"),
             (bot_actions::TIMEZONE_SETTING, timezone, "your time zone"),
         ] {
             let Some(value) = value else { continue };

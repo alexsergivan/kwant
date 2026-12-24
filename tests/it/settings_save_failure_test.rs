@@ -223,7 +223,7 @@ async fn a_token_limit_that_wasnt_saved_says_so() {
 #[tokio::test]
 async fn agent_tools_that_werent_switched_off_say_so() {
     let env = quiet_setup().await;
-    none_is_saved(&env, &[("agent_tools", json!(false), "whether bots can use their own tools")]).await;
+    none_is_saved(&env, &[("agent_tools", json!(false), "the “Bots can use their own tools” switch")]).await;
 }
 
 /// The limits on work that bots start without being asked.
@@ -239,8 +239,8 @@ async fn a_limit_on_what_bots_do_alone_that_wasnt_saved_says_so() {
             ("auditor_daily_cap", json!(1), "the daily limit on audits"),
             ("verifier_daily_cap", json!(1), "the daily limit for the checker"),
             ("skill_foundry_daily_drafts", json!(1), "the daily limit on Skill Foundry drafts"),
-            ("skill_foundry_replays", json!(0), "the number of Skill Foundry replays"),
-            ("skill_foundry_replay_tokens", json!(5000), "the token limit for Skill Foundry replays"),
+            ("skill_foundry_replays", json!(0), "how many replays each Skill Foundry draft gets"),
+            ("skill_foundry_replay_tokens", json!(5000), "the token limit for each Skill Foundry replay"),
             ("automation_discovery_daily_cap", json!(0), "the daily limit on suggested routines"),
         ],
     )
@@ -253,29 +253,29 @@ async fn every_other_setting_that_wasnt_saved_says_so() {
     none_is_saved(
         &env,
         &[
-            ("captcha_timeout_minutes", json!(3), "how long a CAPTCHA waits for you"),
+            ("captcha_timeout_minutes", json!(3), "how long a bot waits for you to solve a CAPTCHA"),
             ("delegation_follow_up_minutes", json!(7), "when to check on delegated work"),
-            ("decide_first", json!(false), "whether bots decide reversible choices themselves"),
-            ("work_ahead", json!(false), "whether bots work ahead while you're away"),
-            ("mission_board", json!(false), "whether to show the Mission board"),
-            ("mission_lease_minutes", json!(45), "how long a bot can hold a task"),
-            ("watchdog", json!(false), "whether the watchdog is on"),
-            ("checkpoint_max_mb", json!(10), "the size limit on checkpoints"),
+            ("decide_first", json!(false), "the “Bots decide reversible choices themselves” switch"),
+            ("work_ahead", json!(false), "the “Bots work ahead while I’m away” switch"),
+            ("mission_board", json!(false), "the “Show the Mission board” switch"),
+            ("mission_lease_minutes", json!(45), "how long a quiet bot can hold a task"),
+            ("watchdog", json!(false), "the watchdog setting"),
+            ("checkpoint_max_mb", json!(10), "the size limit for each checkpoint"),
             ("checkpoint_keep", json!(1), "how many checkpoints each task keeps"),
-            ("checkpoints", json!(false), "whether tasks get checkpoints"),
-            ("lessons", json!("off"), "whether bots learn from earlier work"),
-            ("memory_tidy", json!("off"), "whether bots tidy their memory at night"),
+            ("checkpoints", json!(false), "the automatic checkpoints setting"),
+            ("lessons", json!("off"), "the “Learn from earlier work” switch"),
+            ("memory_tidy", json!("off"), "the “Bots tidy their memory at night” switch"),
             ("autofix", json!("off"), "how AutoFix retries failed tasks"),
-            ("flight_school", json!(false), "whether Flight School is on"),
+            ("flight_school", json!(false), "the “Flight School” switch"),
             ("flight_school_new_bot_tier", json!("observe"), "the Flight School tier for new bots"),
             ("auditor_model", json!("bot"), "the audit model"),
-            ("auditor", json!("off"), "whether important work gets an audit"),
-            ("verifier", json!("off"), "whether the checker is on"),
+            ("auditor", json!("off"), "the “Challenge important work with an audit” switch"),
+            ("verifier", json!("off"), "the checker setting"),
             ("skill_foundry_model", json!("fast"), "the Skill Foundry model"),
-            ("skill_foundry", json!("off"), "whether the Skill Foundry is on"),
-            ("automation_discovery", json!("off"), "whether to suggest routines from repeated tasks"),
+            ("skill_foundry", json!("off"), "the Skill Foundry setting"),
+            ("automation_discovery", json!("off"), "the “Suggest routines from repeated tasks” switch"),
             ("truth_ledger", json!("off"), "the Truth Ledger setting"),
-            ("fact_dispute_scan", json!(false), "whether the Truth Ledger looks for contradictions"),
+            ("fact_dispute_scan", json!(false), "the Truth Ledger setting for notes that disagree"),
             ("timezone", json!("Europe/Berlin"), "your time zone"),
             ("location", json!("Ljubljana"), "your city"),
         ],
@@ -291,7 +291,7 @@ async fn a_switch_isnt_turned_on_without_its_limit() {
     let pairs = [
         ("work_ahead", json!(false), json!(true), "work_ahead_daily_cap", json!(1), "the daily limit on working ahead"),
         ("mission_board", json!(false), json!(true), "mission_default_budget_tokens", json!(50_000), "the token limit for new missions"),
-        ("checkpoints", json!(false), json!(true), "checkpoint_max_mb", json!(10), "the size limit on checkpoints"),
+        ("checkpoints", json!(false), json!(true), "checkpoint_max_mb", json!(10), "the size limit for each checkpoint"),
         ("autofix", json!("off"), json!("on"), "recovery_budget_pct", json!(0), "how much AutoFix retries may spend"),
         ("auditor", json!("off"), json!("on"), "auditor_daily_cap", json!(1), "the daily limit on audits"),
         ("verifier", json!("off"), json!("on"), "verifier_daily_cap", json!(1), "the daily limit for the checker"),
