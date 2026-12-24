@@ -1,6 +1,7 @@
 // cloud-hides-the-internal-model-name: on kwant Cloud the AI is called "kwant AI" wherever a reply's model was named.
 // "kwant-ai/everyday" and "kwant-ai/hard" are our own names and never reach the page. Your own kwant keeps every word.
-// The places: the bar, a reply's Details, the hover on a bot at rest and while it replies, and the bar's drawer.
+// The places: the bar, a reply's Details, the hover on a bot at rest and while it replies, the bar's drawer, and who
+// checked a task on its review card.
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -35,6 +36,9 @@ const m = await loadBundled(`
   export { ReplyMeta } from './src/components/ReplyMeta';
   export { Sidebar } from './src/components/Sidebar';
   export { StatusBar } from './src/components/StatusBar';
+  export { ReviewItemView } from './src/components/ReviewItemView';
+  export { checkerMeta } from './src/reviewItem';
+  export { FIXTURE_REVIEW_ITEMS } from './src/api/inbox';
 `);
 const { React } = m;
 const h = React.createElement;
@@ -338,4 +342,70 @@ test('own kwant: Performance keeps "By bot / By model", and by model names the m
   await settle();
   assert.equal(p.asked.at(-1), 'model');
   assert.match(p.host.querySelector('[data-perf-row]').textContent, /acme\/fast-1/);
+});
+
+// ---- The review card: who checked it (cloud-review-card-says-kwant-ai) ----
+
+/** A finished task checked by `engine` today at 12:10 AM, 4 of 6 steps. `size`: the same AI in another size checked it. */
+const checkedBy = (engine, size = false) => {
+  const t = new Date();
+  const item = m.FIXTURE_REVIEW_ITEMS.needsYou;
+  const checked_at = new Date(t.getFullYear(), t.getMonth(), t.getDate(), 0, 10).toISOString();
+  return { ...item, verdict: { ...item.verdict, checker: { engine, model: engine, tier_note: size ? 'different_tier' : null }, checked_at, steps_run: 4, steps_total: 6 } };
+};
+const card = (item) => mount(h(m.ReviewItemView, { item, entry: 'inbox', onDone: noop }));
+/** The line on the card, with the narrow space some clocks put before AM as a plain one. */
+const line = (host) => host.querySelector('[data-checker-meta]').textContent.replace(/\s/g, ' ');
+const AT = '(?:12:10 AM|0?0:10)';
+
+test('Cloud, review card: "Checked by fresh eyes on kwant AI", for both of our models', async () => {
+  as(true);
+  for (const model of MODELS) {
+    const host = await card(checkedBy(model));
+    assert.match(line(host), new RegExp(`^Checked by fresh eyes on kwant AI at ${AT} · 4 of 6 steps$`));
+    assert.doesNotMatch(words(host), INTERNAL);
+  }
+});
+
+test('Cloud, review card: another size of our AI checked it, and nothing about setting up another AI', async () => {
+  as(true);
+  for (const model of MODELS) {
+    const host = await card(checkedBy(model, true));
+    assert.equal(line(host), 'Checked by a different size of kwant AI · 4 of 6 steps');
+    assert.doesNotMatch(words(host), INTERNAL);
+  }
+});
+
+test('Cloud, review card: a check that came along from an own kwant keeps the AI that did it', async () => {
+  as(true);
+  for (const engine of ['Codex', 'Claude', 'glm-4.6']) {
+    assert.match(line(await card(checkedBy(engine))), new RegExp(`^Checked by fresh eyes on ${engine} at ${AT} · 4 of 6 steps$`));
+    assert.equal(line(await card(checkedBy(engine, true))), `Checked by a different size of ${engine} · 4 of 6 steps`);
+  }
+});
+
+test('Cloud, review card: the line corrects itself when the app learns late that it is on Cloud', async () => {
+  as(false);
+  const host = await card(checkedBy('kwant-ai/everyday'));
+  assert.match(line(host), /on kwant-ai\/everyday at/);
+  m.flushSync(() => as(true));
+  await settle();
+  assert.match(line(host), /^Checked by fresh eyes on kwant AI at/);
+});
+
+test('Own kwant, review card: every word stays, whatever checked it', async () => {
+  as(false);
+  for (const engine of ['Codex', 'Claude', 'glm-4.6', ...MODELS]) {
+    assert.match(line(await card(checkedBy(engine))), new RegExp(`^Checked by fresh eyes on ${engine} at ${AT} · 4 of 6 steps$`));
+    assert.equal(line(await card(checkedBy(engine, true))), `Checked by a different size of ${engine} (no other AI is set up) · 4 of 6 steps`);
+  }
+});
+
+test('Review card: no checker, no line, on Cloud and on an own kwant', () => {
+  const item = checkedBy('kwant-ai/everyday');
+  for (const hosted of [true, false]) {
+    as(hosted);
+    assert.equal(m.checkerMeta({ ...item, verdict: { ...item.verdict, checker: null } }), null);
+    assert.equal(m.checkerMeta({ ...item, verdict: { ...item.verdict, result: 'none' } }), null);
+  }
 });
