@@ -10,7 +10,7 @@
 
 use crate::db::models::{Kwant, Message};
 use crate::db::questions::Question;
-use crate::drivers::from_routine;
+use crate::drivers::{from_routine, ROUTINE_RUN_KEY};
 use chrono::{DateTime, Utc};
 
 /// The bot among `members` a saved message is from. Replies are saved under the bot's name and some
@@ -21,6 +21,20 @@ pub fn speaker<'a>(members: &'a [Kwant], sender_id: &str) -> Option<&'a Kwant> {
     }
     let mut named = members.iter().filter(|k| k.name == sender_id);
     named.next().filter(|_| named.next().is_none())
+}
+
+/// The newest bot message in `recent` (oldest first) that isn't part of a routine's run: who spoke
+/// last in #general, where a routine's post says nothing about whom the person writes to next. A
+/// message is a run's when it carries the run's id, or when a routine's text is the last "user"
+/// line before it (a teammate the routine's bot handed on to) and it isn't a routed reply to the
+/// person that only finished after that text.
+pub fn last_speaker_outside_routines(recent: &[Message]) -> Option<&Message> {
+    let of_a_run = |i: usize| {
+        let meta = recent[i].meta.as_deref().and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok()).unwrap_or_default();
+        meta[ROUTINE_RUN_KEY].is_string()
+            || (meta["routing"].is_null() && recent[..i].iter().rev().find(|m| m.sender_role == "user").is_some_and(from_routine))
+    };
+    (0..recent.len()).rev().find(|&i| recent[i].sender_role == "kwant" && !of_a_run(i)).map(|i| &recent[i])
 }
 
 /// The bot waiting for the person's answer, and the open `ask_user` question it waits on (if it
@@ -488,6 +502,29 @@ mod tests {
         assert_eq!(after_a_routine(&[(30, "Printer", "Done."), (40, "Routine: Poster check", "Check again."), (50, "Painter", "Same.")]), None);
         // Printer's own question after the routine is the one waiting
         assert_eq!(after_a_routine(&[(30, "Printer", "Which paper should I use?")]), Some(("k-2".into(), None)));
+    }
+
+    #[test]
+    fn a_routines_run_doesnt_speak_last_outside_its_routine() {
+        let last = |chat: &[Message]| last_speaker_outside_routines(chat).map(|m| m.id.clone());
+        let with = |mut m: Message, meta: &str| {
+            m.meta = Some(meta.into());
+            m
+        };
+        let asked = msg(0, "user", "user", "make a poster");
+        let answer = msg(10, "kwant", "Painter", "Here it is.");
+        let routine = msg(20, "user", "Routine: Morning print", "Print the daily sheet.");
+        let run = with(msg(30, "kwant", "Printer", "Printed."), r#"{"routine_run":"r1"}"#);
+        assert_eq!(last(&[asked.clone(), answer.clone()]), Some("m10".into()));
+        assert_eq!(last(&[routine.clone(), run.clone()]), None);
+        assert_eq!(last(&[asked.clone(), answer.clone(), routine.clone(), run.clone()]), Some("m10".into()));
+        // A teammate the routine's bot handed on to is part of the run too
+        assert_eq!(last(&[asked.clone(), answer, routine.clone(), run.clone(), msg(40, "kwant", "Painter", "Checked.")]), Some("m10".into()));
+        // A reply to the person that finished after the routine's text is an ordinary one
+        let late = with(msg(40, "kwant", "Painter", "Here it is."), r#"{"routing":{"basis":"keywords"}}"#);
+        assert_eq!(last(&[asked.clone(), routine.clone(), run.clone(), late]), Some("m40".into()));
+        // The person wrote while the routine ran: its reply is still the run's
+        assert_eq!(last(&[routine, asked, run]), None);
     }
 
     #[test]

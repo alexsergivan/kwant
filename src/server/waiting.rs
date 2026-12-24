@@ -510,11 +510,11 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Path(id)
     }
 }
 
-fn refused_text(code: &str) -> &'static str {
+pub(super) fn refused_text(code: &str) -> &'static str {
     match code {
         "use_question_answer" => "Answer or cancel the question instead, so the bot knows.",
         "use_approval_decide" => "Allow or deny the approval instead, so the bot knows.",
-        "use_step_decline" => "Do or decline the browser step instead, so the bot knows.",
+        "use_step_decline" => "Do or skip the browser step instead, so the bot knows.",
         _ => "Decide it in its own card instead, so the bot knows.",
     }
 }

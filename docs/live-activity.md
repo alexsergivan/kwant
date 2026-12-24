@@ -6,7 +6,7 @@ Backend for two UI features on branch `live-activity` (the third, Connections, i
 1. **Live activity**: what a bot is doing while it works (thinking, each tool it runs, waits for
    approval or for the person), streamed over SSE and kept on the reply after a reload.
 2. **Human step**: a bot (or kwnt itself, on a CAPTCHA) asks the person to do one step in the
-   bot browser (sign in, solve a CAPTCHA, something else), then waits for Done or Decline.
+   bot browser (sign in, solve a CAPTCHA, something else), then waits for Done or Skip.
 
 All events arrive on the existing SSE stream as `{ "type": ..., "data": ... }`. Turn events are
 *scoped*: `turn_id`, `kwant_id`, `context_id` and (in threads) `thread_id` sit next to `type`.
@@ -243,7 +243,7 @@ kwnt also raises the step where no tool call can wait on it. It does not wait; t
     the browser.
   - The plain `/api/sandbox/:id/` address is the person's browser panel: a wall met there is asked
     in the newest turn on the browser, and while the step is open it answers **409** with
-    `HELD_FOR_PERSON` ("Take control in the browser panel … or press Done or Decline on the card").
+    `HELD_FOR_PERSON` ("Take control in the browser panel … or press Done or Skip on the card").
   - With no turn on the browser (someone curling it by hand), nobody is asked and the answer keeps
     the plain `blocked` notice.
 
@@ -349,7 +349,7 @@ Its `meta` holds:
 ```
 
 The card's `meta.status` is updated in place when the step closes. Render it as a card with
-**Done** and **Decline** buttons while `status == "open"`, plus "Open browser" (the panel for
+**Done** and **Skip** buttons while `status == "open"`, plus "Open browser" (the panel for
 `sandbox_target`). When the person answers, a user message `Done` / `Declined` is added with
 `meta: {"kind":"human_step_reply","human_step_id":"…","status":"done"}`.
 
@@ -361,7 +361,7 @@ chat, do it in the browser panel, then press Done." The body never includes the 
 
 A sign-in ask shows its card but sends no notification, push, webhook or Telegram message when the ask before
 it for the same site on the same browser page was let go (old-sign-in-ask-lets-go, above) and the person was
-last notified about that site there less than 12 hours ago (0.12.39). After a Done or a Decline the next ask
+last notified about that site there less than 12 hours ago (0.12.39). After a Done or a Skip the next ask
 notifies again. kwnt keeps the time in memory, so a restart can cost one extra notification.
 
 `human_step` was added to `NOTIFY_KINDS`. People who saved a custom notification list must turn it
@@ -388,7 +388,7 @@ Errors:
 - `409 {"error":"the step is already done"}` when it is no longer open
 - `400` for an unknown `status` in the list query
 
-Done and Decline hand the browser back to the bot (once no other step is open in it). Then
+Done and Skip (`/decline`) hand the browser back to the bot (once no other step is open in it). Then
 either the waiting turn continues with the outcome (`resumed: "turn"`), or a new turn starts in
 the same chat (`resumed: "new_turn"`).
 
