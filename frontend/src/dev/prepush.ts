@@ -498,7 +498,7 @@ function letGoChip(c: PrepushCard, story: Story | null): StatusChip {
   const step = (story ?? storyOf(c, [c], ''))?.step;
   if (step === 'asks') return { tone: 'warn', text: 'Needs you', led: null };
   // A push GitHub didn't answer in time may have gone, also after the 2 hours ran out: claim neither
-  if (c.push_failed?.kind === 'timeout') return plain('Push not confirmed');
+  if (c.push_failed?.kind === 'timeout') return plain('Maybe pushed');
   return plain(step === 'not_pushed' || step === 'expired' ? 'Not pushed' : 'Not pushed yet');
 }
 

@@ -580,9 +580,9 @@ test('chip after Push anyway: the 2 hours ran out, so it says Not pushed, plain'
 });
 
 test('chip after Push anyway: a push GitHub did not answer in time may have gone, so the chip claims neither', async () => {
-  assert.deepEqual(await chipOf(failedWith('timeout')), { step: 'pushing', text: 'Push not confirmed', warn: false, tinted: false });
+  assert.deepEqual(await chipOf(failedWith('timeout')), { step: 'pushing', text: 'Maybe pushed', warn: false, tinted: false });
   const late = await chipOf(failedWith('timeout'), { at: fx.PP_OVERRIDDEN_GRANT.grant.expires_at });
-  assert.deepEqual(late, { step: 'expired', text: 'Push not confirmed', warn: false, tinted: false }, 'it may still have gone after the 2 hours');
+  assert.deepEqual(late, { step: 'expired', text: 'Maybe pushed', warn: false, tinted: false }, 'it may still have gone after the 2 hours');
 });
 
 test('chip after Push anyway: once the push went it says Pushed, with or without a story', async () => {
@@ -599,7 +599,7 @@ test('chip without a story: the card reads its own step, and never says Pushed b
     [{ ...fx.PP_OVERRIDDEN_GRANT, grant: open }, 'Not pushed yet'],
     [{ ...fx.PP_OVERRIDDEN_GRANT, grant: over }, 'Not pushed'],
     [{ ...failedWith('rejected', false), grant: open }, 'Not pushed'],
-    [{ ...failedWith('timeout'), grant: open }, 'Push not confirmed'],
+    [{ ...failedWith('timeout'), grant: open }, 'Maybe pushed'],
   ]) {
     assert.equal((await chipOf(raw, { story: null })).text, want);
     assert.equal(m.statusChip(card(raw)).text, want, 'called with the card alone');
