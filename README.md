@@ -210,6 +210,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.34.** Smaller changes and fixes.
 - **New in 0.12.35.** Long answers reach your bot whole. Drafts stay in their own chat. Typing in Japanese, Chinese and Korean works properly.
 - **New in 0.12.36.** The chat tells you when an Ollama model reads too little, and what to change. What's new is easier to scan. Names with accents, like @José, find their bot. Search takes you to the question card an answer was given on.
+- **New in 0.12.37.** Bots waiting for a usage limit say so, with the time they're back.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
@@ -356,7 +357,7 @@ The first start needs `huggingface.co`. Behind a proxy that blocks it, start kwa
 
 ## Hosted mode
 
-kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. Leave all three unset on a kwant you run yourself: nothing changes there.
+kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. `KWNT_CLOUD_HANDOFF_PUBKEY` is the public key kwant checks an "Open my kwant" ticket from the account page with. Leave all four unset on a kwant you run yourself: nothing changes there.
 
 ---
 

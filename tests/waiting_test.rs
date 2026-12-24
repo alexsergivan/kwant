@@ -482,3 +482,76 @@ async fn a_card_whose_wait_ended_does_not_silence_the_next_question() {
     assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
     assert_eq!(env.state.db.get_waiting(&asked).await.unwrap().unwrap().status, "reminded");
 }
+
+/// The texts of the reminders in `bot`'s direct chat, oldest first.
+async fn reminder_texts(env: &Env, bot: &str) -> Vec<String> {
+    messages(env, bot).await.into_iter().filter(|m| meta(m)["kind"] == "waiting_reminder").map(|m| m.text).collect()
+}
+
+/// later-question-gets-its-reminder: a card was reminded of and stays unanswered. What its bot asks
+/// after that in a reply still gets its own reminder, once, and isn't closed as replaced.
+#[tokio::test]
+async fn a_card_already_reminded_of_does_not_silence_a_later_question() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Later13").await;
+    let here = (None, Some(bot.as_str()));
+    // Due already and sent at the real now, so before the later question's `created_at`
+    let card = waits(&env, &bot, here, "Use the office printer?", true, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+
+    let asked = waits(&env, &bot, here, "Which week should I chart?", false, 1).await;
+    let (c, a) = (env.state.db.get_waiting(&card).await.unwrap().unwrap(), env.state.db.get_waiting(&asked).await.unwrap().unwrap());
+    assert!(c.status == "reminded" && c.reminded_at.unwrap() < a.created_at, "{c:?} {a:?}");
+    let mut events = env.state.event_sender.subscribe();
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(2)).await, 1, "the later question's own reminder");
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "one reminder, once");
+    let texts = reminder_texts(&env, &bot).await;
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Use the office printer?") && texts[1].contains("Which week should I chart?"), "{texts:?}");
+    assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
+    assert_eq!(env.state.db.get_waiting(&asked).await.unwrap().unwrap().status, "reminded");
+}
+
+/// later-question-gets-its-reminder: a reply and a card that come due in the same round, in either
+/// order, still send one reminder, the card's (both are marked reminded before the first is sent).
+#[tokio::test]
+async fn a_reply_and_a_card_due_in_the_same_round_send_one_reminder() {
+    let env = setup().await;
+    for (name, reply_due, card_due) in [("Round14", 1, 2), ("Round15", 2, 1)] {
+        let bot = add_bot(&env, name).await;
+        let here = (None, Some(bot.as_str()));
+        let reply = waits(&env, &bot, here, "Which printer should I use?", false, reply_due).await;
+        waits(&env, &bot, here, "Use the office printer?", true, card_due).await;
+        let mut events = env.state.event_sender.subscribe();
+        assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(3)).await, 1, "{name}");
+        assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "{name}");
+        let texts = reminder_texts(&env, &bot).await;
+        assert!(texts.len() == 1 && texts[0].contains("Use the office printer?"), "{name}: {texts:?}");
+        assert_eq!(reasons_for(&mut events, &reply), [json!(waiting::REASON_REPLACED)], "{name}");
+    }
+}
+
+/// later-question-gets-its-reminder: reminders were off for a while, so an open card lost its time
+/// and is never reminded of. What its bot asks once they are on again gets its reminder.
+#[tokio::test]
+async fn a_card_that_lost_its_reminder_does_not_silence_a_later_question() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Later16").await;
+    let here = (None, Some(bot.as_str()));
+    let card = waits(&env, &bot, here, "Use the office printer?", true, 1).await;
+    let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"waiting_follow_up_hours": 0})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 0);
+    let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"waiting_follow_up_hours": 24})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let card = env.state.db.get_waiting(&card).await.unwrap().unwrap();
+    assert!(card.status == "open" && card.due_at.is_none(), "{card:?}");
+
+    let asked = waits(&env, &bot, here, "Which week should I chart?", false, 1).await;
+    let mut events = env.state.event_sender.subscribe();
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(2)).await, 1);
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "one reminder, once");
+    let texts = reminder_texts(&env, &bot).await;
+    assert!(texts.len() == 1 && texts[0].contains("Which week should I chart?"), "{texts:?}");
+    assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
+}

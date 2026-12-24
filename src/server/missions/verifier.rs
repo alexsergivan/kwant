@@ -625,35 +625,55 @@ async fn round_for(state: &AppState, task_id: &str, check_id: &str) -> i64 {
     }
 }
 
+/// What [`recheck`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recheck {
+    /// kwant is checking the task again now (one already running counts).
+    Checking,
+    /// It isn't, and nothing was started.
+    No,
+    /// Nothing was started: a newer verdict landed since the caller read the stale one. Its id.
+    Superseded(String),
+}
+
 /// approve-clears-itself (Oleks, Dec 7): the work changed after its verdict, so the person's
 /// Approve was refused as stale (contract §9.5), or they pressed Check again. kwant takes a fresh
 /// `after_run` snapshot of the same run and runs the verifier on it in the background, so a new
 /// verdict the person can approve follows by itself. `why` is `approve` or `check_again`.
 ///
-/// Returns whether kwant is checking it again now (one already running counts). Never for a task
+/// `stale_verdict` is the verdict the caller found stale. The caller compared it before taking the
+/// lock, so a re-check may have saved its verdict meanwhile: then that newer one is the answer, and
+/// a second re-check would only cost a turn and replace it. Never starts one for a task
 /// that isn't in review, with the verifier or checkpoints off, for kwant's own Dev ticket task,
 /// or past [`MAX_RECHECKS`] re-checks since the run's `before_run`: it's bounded, never a loop.
-pub async fn recheck(state: &AppState, task_id: &str, why: &'static str) -> bool {
+pub async fn recheck(state: &AppState, task_id: &str, stale_verdict: &str, why: &'static str) -> Recheck {
     let _one = RECHECK.lock().await;
-    let Ok(Some(task)) = state.db.get_task(task_id).await else { return false };
+    // One running counts, but not one whose verdict is already in (it is only finishing up)
+    let running = match live_for_task(task_id) {
+        Some((hold, _)) => !state.db.verdicts_of(task_id).await.unwrap_or_default().iter().any(|v| v.check_id.as_deref() == Some(hold.as_str())),
+        None => false,
+    };
+    // Read after `running`: a verdict saved between the two is then seen here
+    match state.db.latest_verdict(task_id).await {
+        Ok(Some(v)) if v.id == stale_verdict => {}
+        Ok(Some(v)) => return Recheck::Superseded(v.id),
+        _ => return Recheck::No,
+    }
+    let Ok(Some(task)) = state.db.get_task(task_id).await else { return Recheck::No };
     if task.state != "review" || task.owner_kwant_id.is_none() || !enabled(state).await || !super::checkpoints::enabled(state).await {
-        return false;
+        return Recheck::No;
     }
     if task.source_id.as_deref().is_some_and(|s| s.starts_with("dev_ticket:")) {
-        return false;
+        return Recheck::No;
     }
-    // One running counts, but not one whose verdict is already in (it is only finishing up)
-    if let Some((hold, _)) = live_for_task(task_id) {
-        let settled = state.db.verdicts_of(task_id).await.unwrap_or_default().iter().any(|v| v.check_id.as_deref() == Some(hold.as_str()));
-        if !settled {
-            return true;
-        }
+    if running {
+        return Recheck::Checking;
     }
     let run_since = state.db.checkpoints_of(task_id).await.unwrap_or_default().iter().rev().find(|c| c.kind == "before_run").map(|c| c.created_at);
     let checks = state.db.list_checks(task_id).await.unwrap_or_default();
     let done = checks.iter().filter(|c| is_recheck(c) && run_since.is_none_or(|s| c.created_at >= s)).count();
     if done >= MAX_RECHECKS {
-        return false;
+        return Recheck::No;
     }
     for id in state.db.pending_verifier_holds(task_id).await.unwrap_or_default() {
         let _ = state.db.release_verifier_hold(&id, "kwant is checking it again").await;
@@ -671,7 +691,7 @@ pub async fn recheck(state: &AppState, task_id: &str, why: &'static str) -> bool
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(task_id, error = %e, "the re-check's hold wasn't added");
-            return false;
+            return Recheck::No;
         }
     };
     live_set(&check.id, Some(Live { task_id: task_id.to_string(), ..Default::default() }));
@@ -687,7 +707,7 @@ pub async fn recheck(state: &AppState, task_id: &str, why: &'static str) -> bool
             }
         }
     });
-    true
+    Recheck::Checking
 }
 
 /// `drive` behind a `Send` box: settling re-evaluates the task, which can move it to review again

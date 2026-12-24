@@ -6,6 +6,7 @@ mod common;
 
 use axum::http::StatusCode;
 use common::*;
+use kwnt::db::models::NewMessage;
 use kwnt::db::questions::QuestionPlace;
 use kwnt::server::continuity::SelfScope;
 use kwnt::RuntimeEvent;
@@ -451,6 +452,61 @@ async fn a_typed_reply_answers_the_open_question_in_a_team_chat() {
     assert!(reply.text.contains("The user answered: TYPED_TEAM free shipping over $35, please]"), "{}", reply.text);
     assert_eq!(question(&env, id).await["question"]["status"], "answered");
     assert!(invocations_with("TYPED_TEAM").is_empty(), "the team router started no turn");
+}
+
+/// Moves everything saved in the channel so far a minute back. Messages are saved with whole
+/// seconds and questions with fractions, so within one second a card counts as newer than the
+/// message after it.
+async fn a_minute_passes(env: &Env, channel: &str) {
+    for sql in [
+        "UPDATE messages SET created_at = datetime(created_at, '-60 seconds')",
+        "UPDATE questions SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', created_at, '-60 seconds')",
+    ] {
+        env.state.db.exec_raw_for_test(&format!("{sql} WHERE channel_id = '{channel}'")).await.unwrap();
+    }
+}
+
+/// answer-goes-to-the-asker: a routine of the asking bot that ran in the team chat in between (its
+/// text is saved as a "user" line) doesn't keep the typed reply from answering the open question.
+#[tokio::test]
+async fn a_typed_reply_in_a_team_chat_answers_after_the_askers_routine_ran() {
+    let env = setup().await;
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "fair", "lead_kwant_id": env.a, "member_kwants": [env.a, env.b]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let team = v["id"].as_str().or(v["team"]["id"].as_str()).unwrap().to_string();
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == "team-fair").unwrap()["id"].as_str().unwrap().to_string();
+
+    let a_name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let ask = format!("@{a_name} {} REPLYTAG:tt2", ask_marker("Which colour should the fair poster be?", &["Blue", "Green"]));
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": ask, "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let q = open_question(&env, &channel).await;
+    let id = q["id"].as_str().unwrap();
+    a_minute_passes(&env, &channel).await;
+    for (role, who, text) in [
+        ("user", "Routine: Poster check", "Check whether the poster can go on."),
+        ("kwant", a_name.as_str(), "Still waiting for the colour."),
+    ] {
+        let line = NewMessage {
+            channel_id: Some(channel.clone()),
+            direct_kwant_id: None,
+            sender_role: role.into(),
+            sender_id: who.into(),
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        env.state.db.insert_message(&line).await.unwrap();
+    }
+
+    let body = json!({"channel_id": channel, "team_id": team, "prompt": "TYPED_AFTER_ROUTINE dark blue, please", "sender_id": "user"});
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!((s, v["status"].as_str(), v["question_id"].as_str()), (StatusCode::OK, Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &channel, "answer tt2").await;
+    assert!(reply.text.contains("The user answered: TYPED_AFTER_ROUTINE dark blue, please]"), "{}", reply.text);
+    assert_eq!(question(&env, id).await["question"]["status"], "answered");
 }
 
 /// `chars` characters that start with `head` and end in `last`, most of them more than one byte.

@@ -52,3 +52,6 @@ mod limit_5_hour_wording_test;
 
 // Group 3: Settings
 mod settings_save_failure_test;
+
+// Group 4: signing in
+mod cloud_signin_test;

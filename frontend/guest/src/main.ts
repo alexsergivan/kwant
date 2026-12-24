@@ -145,7 +145,7 @@ async function main(): Promise<void> {
       app = new WallApp(root, { ...env, XHR, blobs, tg }, code);
     } else if (k === 'gather') {
       const { GatherApp } = await import('./gather/app');
-      app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b), tg }, code);
+      app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array<ArrayBuffer>) => w.crypto.getRandomValues(b), tg }, code);
     } else if (k === 'desk') {
       const { DeskApp } = await import('./desk/desk');
       app = new DeskApp(root, { ...env, store: store(), card: () => import('./desk/card'), tg }, code);

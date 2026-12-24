@@ -107,6 +107,7 @@ DOC_GROUPS = [
         ("flight-school", "Flight School"),
         ("smart-results", "Smart Results"),
         ("dev-mode", "Dev mode"),
+        ("frameworks", "Frameworks"),
     ]),
     ("Works on its own", [
         ("mission-board", "Mission board"),
@@ -632,7 +633,7 @@ PERSONAS = {
         "caption": "Your Claude Code and Codex logins, connected as coding agents.",
         "steps_h": "From request to merge in three steps.",
         "steps": [("thumb-v0102-frameworks-640.webp", "Pick a repo and a method",
-                   "Dev mode watches one repo. Use kwant’s own method, OpenSpec, Spec Kit or Superpowers."),
+                   "Dev mode watches one repo. Use kwant’s own method, BMad Method, OpenSpec, Spec Kit or Superpowers."),
                   ("thumb-v071-dev-on-640.webp", "Ask for a change",
                    "The team plans it, splits the work and builds it on a branch. The Dev desk shows what landed, in plain words."),
                   ("thumb-v090-review-inbox-640.webp", "Check and merge",
@@ -647,8 +648,8 @@ PERSONAS = {
         "faq": [("Which coding agents does it use?", "The Claude Code, Codex or Grok CLI logins you already have, or an API key. "
                  "Set a priority order; when one account runs out, the turn moves to the next."),
                 ("Can it push to main?", "No. The Coding pack never merges, pushes to main or tags a release. Production steps always ask first."),
-                ("Does it work with my framework?", "Pick kwant’s default method, OpenSpec, Spec Kit or Superpowers. Each one "
-                 "keeps its files in your repo."),
+                ("Does it work with my framework?", "Yes, if it’s BMad Method, OpenSpec, Spec Kit or Superpowers. Each keeps its "
+                 "files in your repo. kwant’s default method writes no extra files."),
                 ("Where does my code go?", "It stays on your computer or server. Your prompts go only to the AI accounts you "
                  "add. There is no telemetry.")],
     },
@@ -774,7 +775,8 @@ def persona(key, root):
                        f'{html.escape(b["title"])}</span></span>' for b in c["bots"])
         ticks = "".join(f'<li>{px_icon(IC["check"])}<span><b>{html.escape(b["name"])}</b>: {html.escape(b["line"])}</span></li>'
                         for b in c["bots"])
-        meths = [json.loads((ROOT / "packs/methods" / m / "method.json").read_text()) for m in ("kwant", "openspec", "spec-kit", "superpowers")]
+        mdir = ROOT / "packs/methods"
+        meths = [json.loads((mdir / m / "method.json").read_text()) for m in json.loads((mdir / "index.json").read_text())]
         mhtml = "".join(f'<li class="vcard px method"><h4>{html.escape(m["name"])}</h4><p>{html.escape(m["best_for"])}</p></li>' for m in meths)
         body = (f'<div class="packrow"><div class="vcard px pack-big">'
                 f'<div class="poster">{media_img(root, "thumb-v074-coding-agents-640.webp", "", "(max-width: 860px) calc(100vw - 52px), 640px")}</div>'

@@ -100,7 +100,7 @@ For a 👎, reconsider that message briefly: say what you'd change, or ask what 
 A 👍 or 👎 never approves an approval card, a payment, a human step or a decision card: those keep their own buttons, and only the person's click on them counts.
 ```
 
-Each excerpt is plain text, up to 120 characters. The note appears once: putting a reaction in a turn's note marks it `told`, and later notes leave told reactions out. This holds even when the reaction and the bot's reply were made in the same second, since timestamps have 1-second precision. A reaction made before the bot's last reply isn't listed either.
+Each excerpt is plain text, up to 120 characters. Its double quotes become single ones, as they do in the `(replying to …)` line below, so a message can't close its own quote. The note appears once: putting a reaction in a turn's note marks it `told`, and later notes leave told reactions out. This holds even when the reaction and the bot's reply were made in the same second, since timestamps have 1-second precision. A reaction made before the bot's last reply isn't listed either.
 
 In history, which covers every engine and the API drivers, a reacted bot message ends with `(The person reacted 👍 to this message.)`. Only the prompt changes; the stored text stays as it is.
 
@@ -135,6 +135,8 @@ How the quote is framed depends on who wrote it:
 - a bot through the chat API, a connected outside agent, or a customer: the frame their message has in the history, and the first line names them, such as "from bot Pip (not the person)";
 - the person: their text with frame markers neutralised;
 - a deleted message: "The person is replying to an earlier message that has since been deleted."
+
+When a bot sent the reply through the chat API, both openings name it instead: "Bot Pip (not the person) is replying to …". Its words after "Their message:" are in the `peer_message` frame, as is a bot's chat API message that replies to nothing.
 
 In later turns' history, the person's message reads `(replying to Ada: "Plan Deploy at 9:00 with the runbook") why 9?`. A reply to a message a bot sent through the chat API reads `(replying to bot Pip (not the person): "…")`.
 

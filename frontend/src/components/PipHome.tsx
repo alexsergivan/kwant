@@ -586,7 +586,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
             <ArrowUp size={16} aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual on this computer.</p>
+        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual{hosted ? '' : ' on this computer'}.</p>
       </form>
     </>
   );

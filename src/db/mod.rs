@@ -34,6 +34,7 @@ pub mod delivery_notes;
 pub mod plan_items;
 pub mod ideas;
 pub mod work_ahead;
+pub mod cloud_handoffs;
 pub mod api_context;
 pub mod usage;
 pub mod watchdog;
@@ -303,6 +304,7 @@ impl Database {
         db.migrate_delivery_notes().await?;
         db.migrate_plan_items().await?;
         db.migrate_work_ahead().await?;
+        db.migrate_cloud_handoffs().await?;
         db.migrate_ideas().await?;
         db.migrate_api_context().await?;
         db.migrate_usage().await?;

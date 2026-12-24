@@ -3392,6 +3392,11 @@ impl RanOn {
     }
 }
 
+/// The fresh tokens a finished turn used: its engine's split, else its total (an estimate).
+fn fresh_of(output: &crate::drivers::TurnOutput) -> u64 {
+    output.usage.map_or(output.tokens_used as u64, |u| u.fresh())
+}
+
 /// The `turn_runs_on` event for the attempt that is about to run on `r`; its model fields are the
 /// ones the saved reply's `meta.ran_on` gets.
 fn turn_runs_on(r: &RanOn, tag: &crate::drivers::events::TurnTag, picked_by: &str) -> RuntimeEvent {
@@ -3852,8 +3857,9 @@ async fn run_kwant_turn_inner(
             }
         }
 
-        // The message the person replies to, quoted above their words; and what they said with
-        // 👍/👎 about this bot's messages since its last reply here
+        // A bot's chat-API message in its frame; the message this one replies to, quoted above its
+        // words; and what the person said with 👍/👎 about this bot's messages since its last reply here
+        final_prompt = crate::drivers::frame_bots_words(final_prompt, current_message.as_ref());
         if let Some(block) = super::reactions::reply_block(&db, current_message.as_ref(), &target_kwant.name).await {
             final_prompt = format!("{block}{final_prompt}");
         }
@@ -3913,6 +3919,9 @@ async fn run_kwant_turn_inner(
         let stage = opts
             .stage_turn()
             .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
+        // A turn dropped before its end (a caller's time limit) stops its program and is cleaned up and
+        // booked by this
+        let mut cut_short = super::cut_short::CutShort::new(state, &target_kwant.id, &tag.turn_id);
         let TurnStarted { stage_step, mcp_turn, plan_lock } =
             turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
@@ -4386,6 +4395,7 @@ async fn run_kwant_turn_inner(
             let (driver_tx, mut driver_rx) = mpsc::channel(32);
             let driver_task =
                 tokio::spawn(async move { driver.stream_turn(input, driver_tx).await });
+            cut_short.runs(driver_task.abort_handle());
             // Stall watchdog: silence while no tool runs, for longer than the limit, stops the turn
             let mut stall_clock = super::turns::StallClock::new(stall_limit, tokio::time::Instant::now());
             let mut stalled = false;
@@ -4708,18 +4718,15 @@ async fn run_kwant_turn_inner(
             driver_result = Some(result);
             break;
         }
-        if let Some((_, token)) = &mcp_turn {
-            super::mcp_runtime::finish_turn(state, token).await;
+        // Every turn counts toward today's spending stop and the bot's monthly budget (G2), here and
+        // once: every engine's fresh tokens, dollars where reported or priced from the catalog (an API
+        // key). An engine without usage (Codex) books its estimate, as an unreported turn. A turn that
+        // ends without output books what its engine reported so far (see `CutShort::book`)
+        if let (Some(Ok(Ok(output))), false, None) = (&driver_result, cancelled, &gave_up) {
+            cut_short.used(fresh_of(output), output.cost_to_book(), output.usage.is_some());
         }
-        // A turn that ends without output still used what its engine reported so far (the Claude
-        // CLI and the API engines stream it as they go): it counts toward today's spending stop.
-        // Engines that report usage only at the end add nothing here.
-        if cancelled || gave_up.is_some() || !matches!(driver_result, Some(Ok(Ok(_)))) {
-            // (and toward the bot's monthly budget, G2; usage the engine streamed is reported usage).
-            // Its dollars are the last live cost: the engine's own, else the list price
-            let cost = state.turns.live_of(&tag.turn_id).and_then(|l| l.cost_usd);
-            super::spend_stop::book_turn(state, &target_kwant.id, state.turns.usage_seen(&tag.turn_id), cost, true).await;
-        }
+        cut_short.clean_up(mcp_turn.as_ref().map(|(_, token)| token.as_str())).await;
+        cut_short.book().await;
         // Failures still waiting for a retry are posted now, before the reply
         if let Some(w) = &failure_watch {
             w.0.finish().await;
@@ -4801,13 +4808,8 @@ async fn run_kwant_turn_inner(
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
             // Counts toward the chain's token budget (see `super::budget`)
-            let fresh = output.usage.map_or(output.tokens_used as u64, |u| u.fresh());
+            let fresh = fresh_of(&output);
             state.turns.add_job_tokens(&scope.job_id, fresh);
-            // …and toward today's spending stop: every engine's fresh tokens, dollars where reported
-            // or priced from the catalog (an API key), and the bot's monthly budget (G2; one booking,
-            // the same numbers). An engine without usage (Codex) books its estimate, as an
-            // unreported turn
-            super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.cost_to_book(), output.usage.is_some()).await;
             // cb5a: …and toward the watchdog's spend-spike rule (its own ledger; never a stop)
             super::watchdog::turn_spent(state, &target_kwant.id, &tag.turn_id, watch_place, output.usage.and_then(|u| u.cost_usd));
             // …and toward the task the bot holds, if any (see `super::missions`)
@@ -5463,9 +5465,11 @@ async fn send_chat_routed(
                     let left_out = not_routed(&state, &space, &all_kwants).await;
                     let members = routing_members(&channel, &all_kwants, &left_out);
                     if channel.routing_mode == "auto" && members.len() > 1 {
+                        let hints = super::rerouting::hints_for(&state, &space, &members).await;
+                        let (name, lead) = (&channel.name, &channel.lead_kwant_id);
                         let route = state
                             .router
-                            .route_channel_query_after(&payload.prompt, &channel.name, &channel.lead_kwant_id, &members, last_speaker.as_deref())
+                            .route_channel_query_hinted(&payload.prompt, name, lead, &members, last_speaker.as_deref(), &hints)
                             .await;
                         sticks = !crate::router::sticky::yields_to_route(&a, &route);
                         if !sticks {
@@ -5478,8 +5482,7 @@ async fn send_chat_routed(
             if sticks {
                 // The answer to a list that gathered several bots' questions: its lead passes it on
                 if a.question_id.is_none() {
-                    let tail_from = recent.iter().rposition(|m| m.sender_role == "user").map_or(0, |i| i + 1);
-                    gathered = super::asks::consolidated_in(&recent[tail_from..])
+                    gathered = super::asks::consolidated_in(&recent[a.from..])
                         .filter(|(_, link)| link["kwant_id"].as_str() == Some(a.kwant.id.as_str()))
                         .map(|(_, link)| link);
                 }
@@ -6558,6 +6561,8 @@ pub struct SettingsResponse {
     pub pocket_telegram: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
+    /// Whether "Open my kwant" on kwant.si may sign the person in here (see `super::cloud_signin`); on by default.
+    pub allow_account_signin: bool,
     /// Every kit this build has, for the Settings control.
     pub pocket_kits: Vec<&'static str>,
 }
@@ -6639,6 +6644,8 @@ pub struct SaveSettingsPayload {
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
+    /// Off: "Open my kwant" on kwant.si no longer signs anyone in here.
+    pub allow_account_signin: Option<bool>,
 }
 
 /// The Ollama address the settings show: the saved one, or Ollama's own default.
@@ -6731,6 +6738,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
             .flatten()
             .and_then(|u| crate::pocket::address::clean_public_url(&u))
             .unwrap_or_default(),
+        allow_account_signin: super::cloud_signin::allowed(&state).await.unwrap_or(false),
         // pa12 L2: `made` has its own switch (`pocket_make`), so Settings' kit list leaves it out
         pocket_kits: crate::pocket::kits::plain_kit_ids(),
     }))
@@ -7068,6 +7076,10 @@ pub async fn save_settings(
     }
     if let Some(m) = &payload.truth_ledger {
         let _ = state.db.set_setting(super::missions::truth_ledger::SETTING, m).await;
+    }
+    if let Some(on) = payload.allow_account_signin {
+        let v = if on { "on" } else { "off" };
+        keep_setting(&state, super::cloud_signin::SETTING, v, "the kwant.si sign-in setting").await?;
     }
     if let Some(on) = payload.fact_dispute_scan {
         let v = if on { "true" } else { "false" };
