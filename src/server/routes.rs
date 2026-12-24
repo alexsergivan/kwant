@@ -2608,7 +2608,8 @@ impl TurnOpts {
     }
 
     /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
-    /// retry already, a discussion round, a no-tools turn, or one with its own approval options
+    /// retry already, a discussion round, a no-tools turn, a work-ahead run (nobody asked for it,
+    /// and only its caller posts it), or one with its own approval options
     /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and its retry runs
     /// with default options, so a turn that needs its own is not run again by itself. Its caller
     /// gets the "out until" failure and says so, or retries itself.
@@ -2618,6 +2619,7 @@ impl TurnOpts {
             || self.no_tools
             || self.fresh_eyes
             || self.asks_its_own_way()
+            || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
             || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
