@@ -497,7 +497,7 @@ async fn a_rate_limit_wait_leaves_the_task_alone() {
 /// Why a send-back is refused after a step that may have gone out.
 const MAY_HAVE_SENT: &str = "the task's last step may already have gone through, so check it first";
 
-/// A mission watched by Rigel, with AutoFix set to `autofix`.
+/// A mission Rigel watches from its first [`Watched::task`] on, with AutoFix set to `autofix`.
 struct Watched {
     e: Env,
     m: Mission,
@@ -510,14 +510,15 @@ async fn watched(autofix: &str) -> Watched {
     let (lead, owner, rigel) = (bot(&e, "Ada", "Lead").await, bot(&e, "Pixel", "Frontend").await, bot(&e, "Rigel", "QA").await);
     let m = mission(&e, &lead).await;
     person(&e, "POST", "/api/settings", Some(json!({"autofix": autofix}))).await;
-    person(&e, "PUT", &format!("/api/missions/{}/watch", m.id), Some(json!({"kwant_id": rigel.id}))).await;
     Watched { e, m, owner, rigel }
 }
 
 impl Watched {
-    /// A ready task that has used `attempts` of its 3 attempts.
+    /// A ready task that has used `attempts` of its 3 attempts. Rigel is set to watch only now,
+    /// since a mission without tasks can't be watched; setting the same bot again changes nothing.
     async fn task(&self, title: &str, attempts: i64) -> Task {
         let t = task(&self.e, &self.m, &self.owner, title, "ready").await;
+        person(&self.e, "PUT", &format!("/api/missions/{}/watch", self.m.id), Some(json!({"kwant_id": self.rigel.id}))).await;
         self.e.state.db.exec_raw_for_test(&format!("UPDATE tasks SET attempts = {attempts} WHERE id = '{}'", t.id)).await.unwrap();
         t
     }
