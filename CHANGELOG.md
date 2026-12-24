@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- With Dev mode on, a bot that says an episode or a post is live is no longer sent back to prove a deploy (#NNNN)
+
 ## [Mac 0.12.38] - 2026-12-24
 
 kwant 0.12.38: Claude Opus 5.6 and Sonnet 5.6, time limits that really stop the work and @names with accents that reach their team.
