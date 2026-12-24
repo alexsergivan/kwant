@@ -582,6 +582,117 @@ mod tests {
         assert!(asked <= 152, "{asked}");
     }
 
+    /// `C:note.txt` is `note.txt` in the bot's folder when that is on `C:`.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_a_drive_and_no_slash_gets_the_character() {
+        let place = Place::new();
+        let folder = place.folder();
+        let Some(Component::Prefix(prefix)) = folder.components().next() else { panic!("{folder:?}") };
+        let (std::path::Prefix::Disk(d) | std::path::Prefix::VerbatimDisk(d)) = prefix.kind() else { panic!("{folder:?}") };
+        let (upper, lower) = (char::from(d).to_ascii_uppercase(), char::from(d).to_ascii_lowercase());
+        for name in [
+            format!("{upper}:note.txt"), format!("{lower}:note.txt"), format!("{upper}:note.txt,"), format!("{upper}:note.txt#L1"), format!("{upper}:app\\..\\note.txt"),
+            format!("{upper}:gone/../note.txt"), format!("\"{upper}:my note.txt\""),
+        ] {
+            let out = place.named(&format!("@{name} ok"));
+            assert!(out.starts_with(AT), "{name:?}: {out:?}");
+            assert_eq!(without(&out), format!("@{name} ok"));
+        }
+        let other = if upper == 'Q' { 'R' } else { 'Q' };
+        let same = format!("@{upper}:gone.txt @{other}:note.txt @{upper}:/note.txt");
+        assert_eq!(place.named(&same), same);
+    }
+
+    /// Other systems have no drives: there it is one name like any other.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_drive_is_one_name_where_there_are_no_drives() {
+        let place = Place::new();
+        assert_eq!(place.named("@C:note.txt ok"), "@C:note.txt ok");
+        std::fs::write(place.folder().join("C:note.txt"), "x").unwrap();
+        assert_eq!(place.named("@C:note.txt ok"), format!("{AT}C:note.txt ok"));
+    }
+
+    /// `text` with the bot's folder given as `link`, which leads to `real/folder` next to `up.txt`.
+    #[cfg(unix)]
+    fn by_link(text: &str) -> String {
+        let place = Place::new();
+        let dir = place.dir.path();
+        std::fs::create_dir_all(dir.join("real/folder/app")).unwrap();
+        for f in ["real/up.txt", "real/folder/note.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        std::os::unix::fs::symlink("real/folder", dir.join("link")).unwrap();
+        plain_at(text, Which::Named { folder: &dir.join("link"), home: None })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_leads_out_of_a_linked_folder_gets_the_character() {
+        for name in ["+/../../up.txt", "gone/../../up.txt", "\"gone /../../up.txt\"", "\"gone/x /../../../up.txt\"", "+/../../up.txt, ok", "gone/../../folder/note.txt"] {
+            let out = by_link(&format!("@{name}"));
+            assert!(out.starts_with(AT), "{name:?}: {out:?}");
+            assert_eq!(without(&out), format!("@{name}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_names_in_a_linked_folder_stay_as_they_were() {
+        assert_eq!(by_link("@note.txt @app/../note.txt @../up.txt"), format!("{AT}note.txt {AT}app/.\u{200b}./note.txt {AT}../up.txt"));
+        for text in ["@gone.txt @+/../../gone.txt @up.txt", "@\"gone /../../gone.txt\"", "import x from \"@/up\"", "@Pip @media bob@note.txt"] {
+            assert_eq!(by_link(text), text);
+        }
+    }
+
+    /// From a folder that is no link, the same names lead nowhere.
+    #[test]
+    fn a_name_that_leads_out_of_a_plain_folder_stays_as_it_was() {
+        let place = Place::new();
+        for text in ["@+/../../up.txt", "@\"gone /../../up.txt\"", "@+/../../gone/note.txt"] {
+            assert_eq!(place.named(text), text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_link_that_leads_nowhere_changes_nothing() {
+        let place = Place::new();
+        let link = place.dir.path().join("link");
+        std::os::unix::fs::symlink("gone", &link).unwrap();
+        let text = "@note.txt @+/../../up.txt @../gone.txt";
+        assert_eq!(plain_at(text, Which::Named { folder: &link, home: None }), text);
+        // Read from the link itself, as before
+        assert_eq!(plain_at("@x/../../home", Which::Named { folder: &link, home: None }), format!("{AT}x/.\u{200b}./.\u{200b}./home"));
+    }
+
+    /// In a linked folder only a name that leads out of it costs one more look-up.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_leaves_ordinary_text_its_200_look_ups() {
+        let place = Place::new();
+        let link = place.dir.path().join("link");
+        std::os::unix::fs::symlink("folder", &link).unwrap();
+        for piece in ["@gone", "@app/gone", "@/gone/x"] {
+            let text: String = (0..1000).map(|i| format!("{piece}{i} ")).collect();
+            let mut asked = 0;
+            let out = plain_at_with(&text, Which::Named { folder: &link, home: None }, |_| {
+                asked += 1;
+                false
+            });
+            assert_eq!((asked, out.matches(AT).count()), (MAX_LOOKUPS, 1000 - MAX_LOOKUPS), "{piece}");
+        }
+        let text: String = (0..1000).map(|i| format!("@x/../../gone{i} ")).collect();
+        let mut asked = 0;
+        let out = plain_at_with(&text, Which::Named { folder: &link, home: None }, |_| {
+            asked += 1;
+            false
+        });
+        assert_eq!(asked, MAX_LOOKUPS);
+        assert!(out.starts_with("@x/../../gone0 ") && out.contains(&format!("{AT}x/.\u{200b}./.\u{200b}./gone999 ")));
+    }
+
     #[test]
     fn a_windows_drive_written_the_unix_way_is_found() {
         for (name, want) in [("/c/notes/a.txt", Some("c:/notes/a.txt")), ("/cygdrive/D/a", Some("D:/a")), ("/mnt/c", Some("c:/")), ("/lib/utils", None), ("c/notes", None)] {
