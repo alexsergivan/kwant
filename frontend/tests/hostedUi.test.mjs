@@ -70,6 +70,7 @@ const m = await loadBundled(`
   export { questionsFor } from './src/guide';
   export { KwantToolsPicker } from './src/components/KwantToolsPicker';
   export { PanelTools } from './src/components/PanelTools';
+  export { StatusBar } from './src/components/StatusBar';
 `);
 const { React } = m;
 const h = React.createElement;
@@ -388,6 +389,53 @@ test('every question Pip suggests, on Cloud and on own kwant, has its line in th
   for (const hosted of [true, false])
     for (const id of ['settings/apps', 'chat/bot'])
       for (const question of m.questionsFor({ id, path: [] }, hosted)) assert.ok(lines.some((l) => l[0] === 'chips' && l[1] === question && l[3] === id), `${id}: ${question}`);
+});
+
+// ---------------------------------------------------------------------------------------------------- Pip's footer
+
+const pipFooter = async (phone, version) => {
+  const host = await mount(h(m.GuideLayer, { guide: { id: 'k_pip', name: 'Pip', removed: false }, phone, screen: { id: 'chat/bot', path: ['Here'] }, version, onOpenChat: noop, onRemove: async () => null }));
+  m.flushSync(() => m.openGuidePanel('help'));
+  await settle();
+  const line = qa('form p', host).map((p) => p.textContent).find((t) => t.startsWith('Answers come from'));
+  m.flushSync(() => m.closeGuidePanel());
+  return line;
+};
+
+test('Cloud: Pip’s footer ends after "manual", on a computer and on a phone', async () => {
+  as(CLOUD);
+  for (const phone of [false, true]) {
+    assert.equal(await pipFooter(phone, '0.12.36'), 'Answers come from the kwant 0.12.36 manual.', `phone: ${phone}`);
+    assert.equal(await pipFooter(phone, null), 'Answers come from the kwant manual.', `no version, phone: ${phone}`);
+  }
+});
+
+test('own kwant: Pip’s footer still says the manual is on this computer', async () => {
+  as(OWN);
+  for (const phone of [false, true]) assert.equal(await pipFooter(phone, '0.12.36'), 'Answers come from the kwant 0.12.36 manual on this computer.', `phone: ${phone}`);
+});
+
+// ---------------------------------------------------------------------------------------------------- the bar under a chat
+
+const barModel = async (over = {}) => {
+  const bot = { id: 'k_sandy', name: 'Sandy', avatar_sprite: 'architect', preferred_model: 'auto', ...over.bot };
+  const host = await mount(h(m.StatusBar, { bot, contextId: 'c1', turn: over.turn ?? null, action: over.turn ? 'working on it' : null, steps: null, engines: null }));
+  return q('[data-statusbar] .truncate.text-ink', host).textContent;
+};
+const TURN = { turn_id: 't1', since: new Date().toISOString() };
+
+test('Cloud: the bar under a chat says "kwant AI" where it said "Auto", at rest and as a reply starts', async () => {
+  as(CLOUD);
+  assert.equal(await barModel(), m.KWANT_AI_LABEL);
+  assert.equal(await barModel({ bot: { preferred_model: null } }), m.KWANT_AI_LABEL, 'nothing saved is Auto too');
+  assert.equal(await barModel({ turn: TURN }), m.KWANT_AI_LABEL, 'until the server says what it runs on');
+});
+
+test('own kwant: the bar under a chat still says "Auto"', async () => {
+  as(OWN);
+  assert.equal(await barModel(), 'Auto');
+  assert.equal(await barModel({ bot: { preferred_model: null } }), 'Auto');
+  assert.equal(await barModel({ turn: TURN }), 'Auto');
 });
 
 // ---------------------------------------------------------------------------------------------------- a bot's tools

@@ -11,6 +11,7 @@
 use super::AppState;
 use crate::db::custom_api::ProfileEndpoint;
 use crate::db::models::{LlmProfile, LlmProfilePatch, NewLlmProfile, ProfileKey};
+use crate::db::space_move::{SealedKeys, ACCOUNT_KEY};
 use crate::db::spaces::SpaceId;
 use crate::drivers::custom::{normalize_base, Protocol};
 use crate::drivers::engines::EngineId;
@@ -28,7 +29,12 @@ pub const DEFAULT_AI_URL: &str = "https://ai.kwant.si/v1";
 /// Whether `p` is the seeded "kwant AI" account of a hosted kwant. Hosted mode refuses making or
 /// renaming accounts (H1), and seeding points any account of that name at the gateway.
 pub fn is_hosted_account(state: &AppState, p: &LlmProfile) -> bool {
-    state.config.hosted && p.kind == "custom_api" && p.name.eq_ignore_ascii_case(ACCOUNT)
+    state.config.hosted && named_as_seeded(&p.kind, &p.name)
+}
+
+/// The kind and name seeding gives the account (names are unique per space whatever their case).
+fn named_as_seeded(kind: &str, name: &str) -> bool {
+    kind == "custom_api" && name.eq_ignore_ascii_case(ACCOUNT)
 }
 
 /// The pin a turn runs with: on a hosted kwant every bot runs on Custom API, whose account there
@@ -72,6 +78,71 @@ pub async fn seed(state: &AppState) {
     for space in spaces {
         seed_space(state, &SpaceId::new(&space.id)).await;
     }
+}
+
+/// Deletes the "kwant AI" accounts, with their keys and addresses, that a kwant brought back from
+/// Cloud in its data: the key stopped working when the person left. Called once at start, on a
+/// kwant run by its owner only. An account goes only when its kind, its name and its server are all
+/// the seeded one's, as a person may call an account of their own "kwant AI". Bots kept on it go
+/// back to their engine's accounts.
+pub async fn remove_left_over(state: &AppState) {
+    if state.config.hosted || !state.db.custom_api_ready().await {
+        return;
+    }
+    let gateway = state.config.ai_url.as_deref().unwrap_or(DEFAULT_AI_URL);
+    let spaces = match state.db.list_spaces().await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not list the spaces to look for kwant Cloud's kwant AI account in");
+            return;
+        }
+    };
+    for space in spaces {
+        let profiles = match state.db.list_profiles(&SpaceId::new(&space.id)).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(space = %space.id, error = %e, "could not look for kwant Cloud's kwant AI account");
+                continue;
+            }
+        };
+        for p in profiles.iter().filter(|p| named_as_seeded(&p.kind, &p.name)) {
+            let removed = match state.db.get_profile_endpoint(&p.id).await {
+                Ok(Some(e)) if same_server(&e.base_url, gateway) => state.db.delete_profile(&p.id).await,
+                Ok(_) => continue,
+                Err(e) => Err(e),
+            };
+            match removed {
+                Ok(_) => tracing::info!(space = %space.id, "removed the kwant AI account left from kwant Cloud"),
+                Err(e) => tracing::warn!(space = %space.id, error = %e, "could not remove the kwant AI account left from kwant Cloud"),
+            }
+        }
+    }
+}
+
+/// Whether two addresses are on the same server: the same host and port, whatever the path.
+fn same_server(a: &str, b: &str) -> bool {
+    let server = |raw: &str| {
+        let url = url::Url::parse(raw.trim()).ok()?;
+        Some((url.host_str()?.to_string(), url.port_or_known_default()?))
+    };
+    server(a).is_some_and(|a| server(b) == Some(a))
+}
+
+/// Takes "kwant AI" and its key out of what a space moved away from Cloud carries: they are
+/// Cloud's, and work nowhere else. On a kwant run by its owner every account goes along.
+pub fn leave_out_of_move(state: &AppState, keys: &mut SealedKeys) {
+    if !state.config.hosted {
+        return;
+    }
+    let SealedKeys { accounts, covers, .. } = keys;
+    accounts.retain(|a| {
+        let seeded = named_as_seeded(&a.kind, &a.name);
+        if seeded {
+            let label = format!("{} ({})", a.name, a.engine);
+            covers.retain(|c| c.kind != ACCOUNT_KEY || c.name != label);
+        }
+        !seeded
+    });
 }
 
 /// Makes sure `space` has exactly one "kwant AI" account on the gateway, with the key, that a turn
@@ -187,19 +258,26 @@ async fn vaulted_key(state: &AppState) -> Option<String> {
 
 /// The header the gateway puts the month's state in (`normal`, `light`, `paused`; spec §7.2).
 pub const STATE_HEADER: &str = "x-kwant-ai-state";
+/// The header it adds while the switch for every kwant is on (`light`, `paused`).
+pub const FLEET_HEADER: &str = "x-kwant-ai-fleet";
 
-/// Whether the gateway's last answer said this month is on the light setting. A hosted kwant is
-/// one person's, so the whole process shares it; it starts normal and follows every answer.
+/// Whether the gateway's last answer said calls run on the light setting. A hosted kwant is one
+/// person's, so the whole process shares it; it starts normal and follows every answer.
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
-/// Notes the month's state from an answer of the gateway's, when it says one.
+/// Notes the setting from an answer of the gateway's, when it says one: light when this kwant's
+/// own month is, or everyone's. Only the prompt limit reads it; what is stored as the kwant's own
+/// month comes from [`STATE_HEADER`] alone.
 pub fn note_state(headers: &reqwest::header::HeaderMap) {
-    if let Some(state) = headers.get(STATE_HEADER).and_then(|v| v.to_str().ok()) {
-        LIGHT.store(state.trim().eq_ignore_ascii_case("light"), Ordering::Relaxed);
+    let light = |name: &str| Some(headers.get(name)?.to_str().ok()?.trim().eq_ignore_ascii_case("light"));
+    let (own, everyone) = (light(STATE_HEADER), light(FLEET_HEADER) == Some(true));
+    // A pause for everyone doesn't say how the kwant's own month is
+    if own.is_some() || everyone {
+        LIGHT.store(own == Some(true) || everyone, Ordering::Relaxed);
     }
 }
 
-/// Whether this month is on the light setting, as the gateway last said (spec §7.2: a 32k prompt cap).
+/// Whether calls run on the light setting, as the gateway last said (spec §7.2: a 32k prompt cap).
 pub fn light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
@@ -220,5 +298,36 @@ mod tests {
         headers.insert(STATE_HEADER, "normal".parse().unwrap());
         note_state(&headers);
         assert!(!light());
+        // The switch for everyone counts too, whatever the kwant's own month says
+        headers.insert(FLEET_HEADER, "light".parse().unwrap());
+        note_state(&headers);
+        assert!(light());
+        let mut paused = reqwest::header::HeaderMap::new();
+        paused.insert(FLEET_HEADER, "paused".parse().unwrap());
+        note_state(&paused);
+        assert!(light(), "a pause for everyone says nothing about the setting");
+        headers.remove(FLEET_HEADER);
+        note_state(&headers);
+        assert!(!light());
+    }
+
+    /// Only the gateway's own host and port count as its server, whatever the path or the case.
+    #[test]
+    fn a_server_is_a_host_and_a_port() {
+        for same in ["https://ai.kwant.si/v1", "https://AI.kwant.si", "https://ai.kwant.si:443/other"] {
+            assert!(same_server(same, DEFAULT_AI_URL), "{same}");
+        }
+        for other in [
+            "https://ai.kwant.si:8443/v1",
+            "https://kwant.si/v1",
+            "https://ai.kwant.si.example.net/v1",
+            "https://example.net/ai.kwant.si/v1",
+            "http://127.0.0.1:4000/v1",
+            "ai.kwant.si",
+            "",
+        ] {
+            assert!(!same_server(other, DEFAULT_AI_URL), "{other}");
+        }
+        assert!(!same_server("", ""), "an address nobody can read is no server");
     }
 }

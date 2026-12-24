@@ -1,3 +1,4 @@
+use crate::db::models::{Kwant, Team};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +125,7 @@ fn without_accents(s: &str) -> String {
 }
 
 /// Whether two typed names are the same name, in any case and with either way to write an accent.
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || (!a.is_ascii() && !b.is_ascii() && without_accents(a) == without_accents(b))
 }
 
@@ -170,6 +171,49 @@ pub fn name_with_handle(name: &str) -> String {
 pub fn answers_to(name: &str, tag: &str) -> bool {
     let tag = tag.trim().trim_start_matches('@');
     !tag.is_empty() && (name.eq_ignore_ascii_case(tag) || is_handle_of(name, tag))
+}
+
+/// Whether `tag` names the team called `name`, in any case: its whole name, or, for a tag typed with
+/// accents, its name whatever the accents (`@équipe` for "Équipe"), like a bot's ([`is_handle_of`]).
+fn is_team_called(name: &str, tag: &str) -> bool {
+    name.eq_ignore_ascii_case(tag) || (!tag.is_ascii() && without_accents(name) == without_accents(tag))
+}
+
+/// How far `name` is from the `tag` that found it: 0 when written exactly so, 1 in another case, 2 when
+/// only its handle or its letters without accents match. What a tag can't have (spaces, symbols) is
+/// left out of both.
+pub(crate) fn distance(name: &str, tag: &str) -> u8 {
+    use unicode_normalization::UnicodeNormalization;
+    let typed = |s: &str| s.nfc().filter(|&c| is_name_char(c)).collect::<String>();
+    let (name, tag) = (typed(name), typed(tag));
+    if name == tag {
+        0
+    } else if name.to_lowercase() == tag.to_lowercase() {
+        1
+    } else {
+        2
+    }
+}
+
+/// The one of `items` that `tag` names, as `matches(name, tag)` says. When it names several (bots
+/// called Zoe and Zoë from before names-and-handles), the nearest by [`distance`], then the first.
+pub(crate) fn closest<T>(
+    items: impl IntoIterator<Item = T>,
+    name: impl Fn(&T) -> &str,
+    tag: &str,
+    matches: fn(&str, &str) -> bool,
+) -> Option<T> {
+    items.into_iter().filter(|i| matches(name(i), tag)).min_by_key(|i| distance(name(i), tag))
+}
+
+/// The bot `tag` names (see [`answers_to`] and [`closest`]).
+pub fn bot_called<'a>(bots: &'a [Kwant], tag: &str) -> Option<&'a Kwant> {
+    closest(bots, |k| k.name.as_str(), tag, answers_to)
+}
+
+/// The team `tag` names (see [`is_team_called`] and [`closest`]).
+pub fn team_called<'a>(teams: &'a [Team], tag: &str) -> Option<&'a Team> {
+    closest(teams, |t| t.name.as_str(), tag, is_team_called)
 }
 
 /// Parses @mentions in text and classifies them as Kwant or Team mentions.
@@ -316,7 +360,7 @@ pub struct HandoffMentions {
 /// Other inline code, ``` and ~~~ code blocks and email addresses hand nothing on; a teammate
 /// mentioned only there is listed in `in_code_block`, so the caller can say so.
 pub fn handoff_mentions(text: &str, names: &[&str]) -> HandoffMentions {
-    let is_name = |tag: &str| names.iter().position(|n| is_handle_of(n, tag));
+    let is_name = |tag: &str| closest(names.iter().enumerate(), |(_, n)| n, tag, is_handle_of).map(|(i, _)| i);
     let chars: Vec<char> = text.chars().collect();
     let find = |from: usize, pat: &[char]| (from..=chars.len().saturating_sub(pat.len())).find(|&j| chars[j..].starts_with(pat));
     let fences = [['`', '`', '`'], ['~', '~', '~']];
@@ -786,6 +830,36 @@ mod tests {
         // A letter of its own isn't dropped to make a name fit
         let m = handoff_mentions("@Øla can you look?", &["La"]);
         assert_eq!((m.targets, m.unknown), (vec![], vec!["Øla".to_string()]));
+    }
+
+    /// team-names-with-accents: two bots from before names-and-handles that answer to one handle. The
+    /// message went to whichever was first in the list.
+    #[test]
+    fn of_two_bots_a_name_finds_the_one_written_so() {
+        for (names, zoe, zoe_with_dots) in [(["Zoe", "Zoë"], 0, 1), (["Zoë", "Zoe"], 1, 0)] {
+            for (tag, bot) in [
+                ("@Zoë", zoe_with_dots),
+                ("@ZOË", zoe_with_dots),
+                ("@Zoe\u{308}", zoe_with_dots),
+                ("`@Zoë`", zoe_with_dots),
+                ("@Zoe", zoe),
+                ("@zoe", zoe),
+            ] {
+                assert_eq!(handoff_targets(&format!("ask {tag} please"), &names), vec![bot], "{tag:?} in {names:?}");
+            }
+        }
+        // In the same case before in another one
+        assert_eq!(handoff_targets("@ShopHelper", &["Shop helper", "ShopHelper"]), vec![1]);
+    }
+
+    /// Guard, the same before and after team-names-with-accents: with no name written like the tag, the
+    /// first bot that answers to it gets the message.
+    #[test]
+    fn a_name_nobody_has_exactly_still_finds_the_first_that_answers_to_it() {
+        assert_eq!(handoff_targets("@Zoé", &["Ann", "Zoë", "Zoe"]), vec![1]);
+        assert_eq!(handoff_targets("@Zoe", &["Ann", "Zoë"]), vec![1]);
+        assert_eq!(handoff_targets("@Zoë", &["Ann", "Zoe"]), vec![1]);
+        assert_eq!(handoff_targets("@shophelper", &["Shop helper", "ShopHelper"]), vec![0]);
     }
 
     #[test]

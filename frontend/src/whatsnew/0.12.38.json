@@ -1,0 +1,60 @@
+{
+  "version": "0.12.38",
+  "date": "2026-12-24",
+  "highlights": [
+    {
+      "id": "claude-5-6-models",
+      "title": "Claude Opus 5.6 and Sonnet 5.6",
+      "icon": "model",
+      "text": "Both are in the model picker, with price and context size. With Claude Code you need version 2.1.354 or later; an older one still runs 5.5, and kwant shows that.",
+      "image": "claude-5-6-models.webp",
+      "open": null
+    },
+    {
+      "id": "cut-off-turn-stops-its-program",
+      "title": "Time limits really stop the work",
+      "icon": "speed",
+      "text": "When a job hits its time limit, its program now stops too. What it used counts toward your daily spending stop and the bot's budget, so you may reach either a little sooner.",
+      "image": "cut-off-turn-stops-its-program.webp",
+      "open": null
+    },
+    {
+      "id": "team-names-with-accents",
+      "title": "Teams with accents get your message",
+      "icon": "bot",
+      "text": "Type @équipe just as the team Équipe is written, accent and all, and your message goes to that team. Two bots called Zoe and Zoë are told apart too.",
+      "image": "team-names-with-accents.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "Your answer in a channel goes to the bot that asked, even if its daily routine posted in between.",
+      "area": "bots"
+    },
+    {
+      "text": "A bot's next question gets its own reminder, even if you never answered the card it reminded you of.",
+      "area": "bots"
+    },
+    {
+      "text": "Type @José and the list stays open, the whole name is coloured, and the line below says who will answer.",
+      "area": "chat"
+    },
+    {
+      "text": "The \"N working\" count at the top of a chat leaves out bots that only wait for their usage limit.",
+      "area": "bots"
+    },
+    {
+      "text": "Pressing Approve just as kwant finishes a re-check no longer spends an extra AI turn on a second one.",
+      "area": "results"
+    },
+    {
+      "text": "Connecting a coding agent works right after you open Settings, with your current space already ticked.",
+      "area": "spaces"
+    },
+    {
+      "text": "A message that pretends to be from you now keeps its real writer's name in summaries and quoted replies.",
+      "area": "bots"
+    }
+  ]
+}

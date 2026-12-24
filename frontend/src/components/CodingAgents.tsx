@@ -30,6 +30,8 @@ export interface ScopeSpace {
   id: string;
   name: string;
   bots: Array<{ id: string; name: string }>;
+  /** Set while `bots` isn't the server's answer: they didn't load, or Retry is asking again. */
+  botsState?: 'loading' | 'failed';
 }
 
 const errText = (e: unknown, fallback: string) => (e instanceof ConnectionError || e instanceof Error ? e.message : fallback);
@@ -128,18 +130,42 @@ export const TokenReveal: React.FC<{ name: string; token: string; origin: string
   );
 };
 
+/** The form's line while a list loads. As high as the list's first row, so nothing jumps when it arrives. */
+const FormLoading: React.FC<{ text: string }> = ({ text }) => (
+  <p role="status" className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-500">
+    <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+    <span className="min-w-0 break-words">{text}</span>
+  </p>
+);
+
+/** The form's line for a list that didn't load. Retry leaves with it, so `onRetry` first puts focus somewhere that stays. */
+const FormFailed: React.FC<{ text: string; onRetry: (button: HTMLButtonElement) => void }> = ({ text, onRetry }) => (
+  <p role="alert" className="flex items-center gap-2 min-h-[32px] text-meta text-bad">
+    <span className="flex-1 min-w-0 break-words">{text}</span>
+    <button
+      type="button"
+      onClick={(e) => onRetry(e.currentTarget)}
+      className="inline-flex shrink-0 items-center gap-1 min-h-[24px] max-md:-my-1.5 text-zinc-300 underline underline-offset-2"
+    >
+      <RotateCcw size={11} aria-hidden="true" /> Retry
+    </button>
+  </p>
+);
+
 /** Name, spaces, and all of their bots or some. */
 export const NewConnectionForm: React.FC<{
   spaces: ScopeSpace[];
   /** Where the list of spaces is: still loading, failed to load, or here (and maybe empty). */
   spacesState?: Scope['kind'];
   onRetrySpaces?: () => void;
+  /** Asks again for one space's bots. */
+  onRetryBots?: (spaceId: string) => void;
   busy: boolean;
   error: string | null;
   onCreate: (body: NewConnection) => void;
   onCancel: () => void;
   initialSpace?: string | null;
-}> = ({ spaces, spacesState = 'ready', onRetrySpaces, busy, error, onCreate, onCancel, initialSpace }) => {
+}> = ({ spaces, spacesState = 'ready', onRetrySpaces, onRetryBots, busy, error, onCreate, onCancel, initialSpace }) => {
   const uid = useId();
   const [name, setName] = useState('');
   const [touched, setTouched] = useState(false);
@@ -196,24 +222,15 @@ export const NewConnectionForm: React.FC<{
       <fieldset ref={spacesRef} tabIndex={-1} className="min-w-0 space-y-1 focus:outline-none" data-agent-spaces={spacesState}>
         <legend className="text-meta font-medium text-zinc-300">Spaces it can reach</legend>
         {spacesState === 'loading' ? (
-          <p role="status" className="flex items-center gap-2 text-meta text-zinc-500">
-            <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading your spaces…
-          </p>
+          <FormLoading text="Loading your spaces…" />
         ) : spacesState === 'failed' ? (
-          <p role="alert" className="flex items-center gap-2 text-meta text-bad">
-            <span className="flex-1">{SPACES_FAILED}</span>
-            <button
-              type="button"
-              onClick={() => {
-                // Retry leaves with this line; the group stays, so focus keeps its place.
-                spacesRef.current?.focus();
-                onRetrySpaces?.();
-              }}
-              className="inline-flex items-center gap-1 text-zinc-300 underline underline-offset-2"
-            >
-              <RotateCcw size={11} aria-hidden="true" /> Retry
-            </button>
-          </p>
+          <FormFailed
+            text={SPACES_FAILED}
+            onRetry={() => {
+              spacesRef.current?.focus();
+              onRetrySpaces?.();
+            }}
+          />
         ) : spaces.length ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {spaces.map((s) => (
@@ -240,9 +257,19 @@ export const NewConnectionForm: React.FC<{
         {!allBots && (
           <div className="ml-6 space-y-2" data-agent-bot-picks>
             {inScope.map((s) => (
-              <div key={s.id} role="group" aria-label={`Bots in ${s.name}`}>
+              <div key={s.id} role="group" aria-label={`Bots in ${s.name}`} tabIndex={-1} className="focus:outline-none" data-agent-bots={s.botsState ?? 'ready'}>
                 {inScope.length > 1 && <p className="text-meta text-zinc-500">{s.name}</p>}
-                {s.bots.length ? (
+                {s.botsState === 'loading' ? (
+                  <FormLoading text={`Loading the bots in ${s.name}…`} />
+                ) : s.botsState === 'failed' ? (
+                  <FormFailed
+                    text={`Couldn’t load the bots in ${s.name}.`}
+                    onRetry={(button) => {
+                      button.closest<HTMLElement>('[role="group"]')?.focus();
+                      onRetryBots?.(s.id);
+                    }}
+                  />
+                ) : s.bots.length ? (
                   <div className="flex flex-wrap gap-x-4 gap-y-1">
                     {s.bots.map((b) => (
                       <label key={b.id} className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
@@ -382,17 +409,23 @@ type Scope = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ready'; spaces:
 
 const SPACES_FAILED = 'Couldn’t load your spaces.';
 
+/** One space's bots, for its ScopeSpace. An error, a dropped request or an answer that isn't a list is "didn't load", never "none". */
+async function loadBots(send: typeof fetch, spaceId: string): Promise<Pick<ScopeSpace, 'bots' | 'botsState'>> {
+  try {
+    const r = await send(`/api/kwants?space=${encodeURIComponent(spaceId)}`, { cache: 'no-store' });
+    const list: unknown = r.ok ? await r.json() : null;
+    if (Array.isArray(list)) return { bots: list.filter((x) => x && typeof x.id === 'string').map((x) => ({ id: x.id, name: x.name })) };
+  } catch {
+    // Falls through to "didn't load".
+  }
+  return { bots: [], botsState: 'failed' };
+}
+
 async function loadScope(send: typeof fetch): Promise<ScopeSpace[]> {
   const r = await send('/api/spaces', { cache: 'no-store' });
   if (!r.ok) throw new Error(SPACES_FAILED);
   const spaces = ((await r.json()) as Array<{ id: string; name: string; archived_at?: string | null }>).filter((s) => !s.archived_at);
-  return Promise.all(
-    spaces.map(async (s) => {
-      const b = await send(`/api/kwants?space=${encodeURIComponent(s.id)}`, { cache: 'no-store' }).catch(() => null);
-      const bots = b && b.ok ? ((await b.json()) as Array<{ id: string; name: string }>) : [];
-      return { id: s.id, name: s.name, bots: bots.filter((x) => x && typeof x.id === 'string').map((x) => ({ id: x.id, name: x.name })) };
-    }),
-  );
+  return Promise.all(spaces.map(async (s) => ({ id: s.id, name: s.name, ...(await loadBots(send, s.id)) })));
 }
 
 /** Settings → Coding agents. Self-contained: it saves at once, outside the Settings form. */
@@ -434,6 +467,12 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
     // `send` is stable for the card's life.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const retryBots = async (id: string) => {
+    const put = (got: Pick<ScopeSpace, 'bots' | 'botsState'>) =>
+      setScope((c) => (c.kind === 'ready' ? { ...c, spaces: c.spaces.map((s) => (s.id === id ? { id: s.id, name: s.name, ...got } : s)) } : c));
+    put({ bots: [], botsState: 'loading' });
+    put(await loadBots(send, id));
+  };
   useEffect(() => {
     load();
     loadSpaces();
@@ -480,6 +519,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
           spaces={spaces}
           spacesState={scope.kind}
           onRetrySpaces={loadSpaces}
+          onRetryBots={retryBots}
           busy={busy}
           error={formError}
           initialSpace={currentSpace}
