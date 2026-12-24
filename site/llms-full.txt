@@ -12,7 +12,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -30,8 +30,8 @@ Key facts:
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
   plain-words card for every merge, a review of every pull request or merge request by a bot that didn't write it
   (posted to GitHub only when you press Post to GitHub), and a production floor where pushes to main, deploys and
-  destructive data commands always ask. The Idea jar has a free bot write a take on each idea you
-  drop in; Do it makes a draft mission you approve.
+  destructive data commands ask first, unless you pressed Always allow for that kind of step. The Idea jar has a free bot
+  write a take on each idea you drop in; Do it makes a draft mission you approve.
 - Automatic model failover: when an account runs out of usage, bots move to the next account in your order, across
   Claude, Codex, Grok and Custom API, and go back after the reset.
 - Bots cite web facts with links that open the page at the exact quote; kwant checks the quote is on the page word for
@@ -49,7 +49,7 @@ Key facts:
 Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 [Watch the demo 1:07](https://kwant.si/assets/media/demo-h.mp4?v=8323d0e25c)
@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 742 on GitHub
+- ★ 743 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -203,16 +203,18 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.37
-[All changes in 0.12.37 →](https://kwant.si/changelog#new-01237)
+## Added in 0.12.38
+[All changes in 0.12.38 →](https://kwant.si/changelog#new-01238)
 
-- [Honest status while a bot waits A bot paused for its usage limit shows Standing by, and when it's back.](https://kwant.si/changelog#sidebar-parked-bot-standing-by)
+- [Claude Opus 5.6 and Sonnet 5.6 Pick them by name, with the price and context size next to them.](https://kwant.si/changelog#claude-5-6-models)
 
-- [Search takes you to the answer Since 0.12.36: pick an answer in search, and the chat opens at its question card, lit up.](https://kwant.si/changelog#sidebar-parked-bot-standing-by)
+- [Time limits really stop the work A job that hits its time limit stops its program too, and counts toward your daily spending stop.](https://kwant.si/changelog#cut-off-turn-stops-its-program)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01237). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+- [Teams with accents get your message Type @équipe as the team's name is written, and your message goes to that team.](https://kwant.si/changelog#team-names-with-accents)
 
-0.12.37 came out on Dec 23, one of [150 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01238). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+
+0.12.38 came out on Dec 24, one of [151 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
 ## Other AI tools say “done”. kwant shows it.
 
@@ -256,7 +258,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -491,7 +493,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -672,7 +674,7 @@ Your computer
 
 64-bit, a per-user install with no admin rights.
 
-[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe)
+[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
 
@@ -1248,7 +1250,7 @@ The Linux app is a beta. We've tested it in clean installs of Ubuntu 22.04, Ubun
 
 On 64-bit Windows there's an app too. It runs kwant on your PC with the same data folder as kwnt serve: .kwnt in your user folder.
 
-- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
+- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
 
 - Run it. It installs for your user only, so it needs no admin rights, and adds kwant to the Start menu.
 
@@ -1483,6 +1485,45 @@ For a home server, the repo's [deploy/](https://github.com/alexsergivan/kwant/tr
 
 These run kwnt alone, without Laya or the bots' private browser, so bots are picked by keyword and VM mode is off. The image has no AI CLIs inside: add an API key in the app.
 
+## Kubernetes (Helm)
+
+The Helm chart runs the released kwnt image with a 1 GB volume for its data. It needs Helm 3.8 or later:
+
+helm install kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant --create-namespace
+kubectl -n kwant port-forward svc/kwant 8799:8799 # then open http://127.0.0.1:8799
+
+Through the port-forward there is nothing to sign in to. Any other address asks for the token the chart made, which this prints:
+
+kubectl -n kwant get secret kwant -o jsonpath="{.data.KWNT_API_TOKEN}" | base64 -d; echo
+
+To reach kwant at your own address, put this in values.yaml, with your Ingress class, host and the TLS Secret for it:
+
+ingress:
+enabled: true
+className: nginx
+hosts:
+- host: kwant.example.com
+paths:
+- path: /
+pathType: Prefix
+tls:
+- hosts: [kwant.example.com]
+secretName: kwant-tls
+
+helm upgrade kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant -f values.yaml
+
+The chart sets KWNT_ALLOWED_ORIGINS to the first host, with https:// when tls is set and http:// when it isn't. If TLS ends in front of the Ingress (a load balancer or a tunnel), give the real address yourself in extraEnv.
+
+- Updates: run the helm upgrade line again (without -f it keeps your values).
+
+- Argo CD or helm template: set auth.token (16 characters or more) or auth.existingSecret. Without one of them the token changes on every render.
+
+- Memory: the pod is limited to 512 MB. Raise resources.limits.memory if it gets restarted.
+
+- Uninstalling deletes the volume and everything in it. To keep it, set persistence.annotations to helm.sh/resource-policy: keep first.
+
+Like the listings above, this is kwnt alone, without Laya or the bots' private browser, and the image has no AI CLIs inside: add an API key in the app.
+
 ## Without Docker: kwnt setup, then kwnt doctor
 
 kwnt setup installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own uv if there's no Python) and a CLI (claude unless you name others with --clis). It asks before each step (--yes skips the questions), never runs sudo itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass --docker, and is safe to run again.
@@ -1695,7 +1736,7 @@ The software is free under the AGPL-3.0, and commercial licenses are available. 
 OpenAI Dots now is, on Plus, Pro and Business plans. kwant is self-hosted, open source and on the accounts you already pay for.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.37/kwant_0.12.37_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.

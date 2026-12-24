@@ -8,6 +8,7 @@ pub mod events;
 pub mod grok;
 pub mod mac_local;
 pub mod model_catalog;
+pub mod plain_at;
 pub mod plan;
 #[cfg(windows)]
 pub(crate) mod win_job;
@@ -318,6 +319,9 @@ pub(crate) const ROUTINE_SENDER: &str = "Routine: ";
 pub(crate) fn from_routine(msg: &crate::db::models::Message) -> bool {
     msg.sender_role == "user" && msg.sender_id.starts_with(ROUTINE_SENDER)
 }
+
+/// The meta key of a routine run's id on each reply of its turn (see `server::routes::run_routine_turn`).
+pub(crate) const ROUTINE_RUN_KEY: &str = "routine_run";
 
 /// Whether `msg` is kwant's own notice, not something a bot or a person said: a "system" message,
 /// or the line kwant posts under a bot's name when its tools fail (`server::tool_failures`). That

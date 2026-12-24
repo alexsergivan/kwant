@@ -128,7 +128,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
+      # Only main saves this cache: a copy per pull request crowded main's out of the repository's
+      # cache storage, and main's is the only one every pull request can read.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build (every error, short)
         run: cargo check --all-targets --locked --keep-going --message-format short
       - name: Clippy
@@ -136,8 +140,18 @@ jobs:
       # The first full run on Windows (125fc52) hung in ask_user_test: most integration tests drive
       # fake `sh` CLIs and aren't ported yet (plan.md, "Tests not ported to Windows yet"). The gate is
       # the unit tests, less the modules listed there, plus the integration tests for Windows behaviour.
+      # Building them has its own step: it takes 11 to 18 minutes and would use up the tests' limit,
+      # which is there to stop a hung test.
+      - name: Compile the unit tests
+        run: cargo test --locked --lib --no-run
+      # Everything is compiled now, so a failing or hung test still saves the cache. Not earlier: a
+      # failed build would save half the dependencies under the full key, never to be replaced.
+      # (rust-cache reads this variable to decide whether to save after a failure.)
+      - name: Keep the cache if a later step fails
+        shell: bash
+        run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
       - name: Unit tests
-        timeout-minutes: 20
+        timeout-minutes: 10
         run: 'cargo test --locked --lib --no-fail-fast -- --skip server::dev:: --skip parallel::harness::'
       # Dev mode's git readers on Windows (0.7.7: #444 head_branch and its refusals, #447 the
       # freshness window, #448 diff sections matched by path). The rest of server::dev:: stays out
