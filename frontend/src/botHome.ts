@@ -3,6 +3,7 @@
 
 import { DESK_GUEST_SOURCE } from './deskThread';
 import { mentionHandle } from './mentionHandle';
+import { botsNamed, hasAccents, typedNames, whoIsTyped } from './atNames';
 
 export interface HomeBot {
   id: string;
@@ -156,7 +157,11 @@ export interface AnswerTarget {
   label: string;
   /** The full sentence for the tooltip and screen readers. */
   detail: string;
+  /** The bot or team a name typed with accents says, by its own name: a team can be called like a bot's handle. */
+  who?: { type: 'kwant' | 'team'; name: string };
 }
+
+const afterSpace = (text: string, at: number) => at === 0 || /\s/.test(text[at - 1]);
 
 /** Who will answer what's typed: a leading or inline @Name wins, otherwise the chat decides. */
 export function answerTarget(opts: {
@@ -164,12 +169,20 @@ export function answerTarget(opts: {
   text: string;
   botName?: string;
   teamName?: string;
+  /** What each bot and team is typed as: a bot's handle, a team's name. */
   names: string[];
+  /** The bots' own names, for one typed with its accents ("@Søren", whose handle is "Sren"). */
+  bots?: string[];
+  /** The teams' names again, on their own: in `names` one can look like a bot's handle. */
+  teams?: string[];
 }): AnswerTarget {
-  const m = opts.text.match(/(?:^|\s)@([a-zA-Z0-9_-]+)/);
-  if (m) {
-    const hit = opts.names.find((n) => n.toLowerCase() === m[1].toLowerCase());
-    if (hit) return { kind: 'mention', label: `@${hit}`, detail: `@${hit} will answer, because you mentioned them.` };
+  const typed = typedNames(opts.text).find((n) => afterSpace(opts.text, n.start))?.name;
+  if (typed) {
+    const who = hasAccents(typed) ? whoIsTyped(typed, opts.teams ?? [], opts.bots ?? []) : null;
+    const hit = hasAccents(typed)
+      ? who && (who.type === 'team' ? who.name : mentionHandle(who.name))
+      : opts.names.find((n) => n.toLowerCase() === typed.toLowerCase());
+    if (hit) return { kind: 'mention', label: `@${hit}`, detail: `@${hit} will answer, because you mentioned them.`, ...(who && { who }) };
   }
   if (opts.kind === 'bot') {
     return { kind: 'bot', label: `@${opts.botName ? mentionHandle(opts.botName) : 'bot'}`, detail: `${opts.botName ?? 'This bot'} answers in this chat.` };
@@ -220,14 +233,15 @@ export function ago(iso: string, now: number = Date.now()): string {
 
 /**
  * Which bots a message goes to as written: the bot whose own chat it is, plus every bot @mentioned
- * by name (case-insensitive, whole word). Laya's pick isn't known until she answers, so it isn't here.
+ * by name (case-insensitive, whole word, accents typed either way). Laya's pick isn't known until she
+ * answers, so it isn't here.
  */
 export function recipientsOf(text: string, bots: Array<{ id: string; name: string }>, directId?: string): string[] {
   const out = new Set<string>();
   if (directId) out.add(directId);
   for (const b of bots) {
     const esc = b.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (esc && new RegExp(`(?:^|\\s)@${esc}(?![\\w-])`, 'i').test(text)) out.add(b.id);
+    if (esc && botsNamed(text, [b.name], new RegExp(`@${esc}(?![\\w-])`, 'gi'), /\S/).length) out.add(b.id);
   }
   return [...out];
 }

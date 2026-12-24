@@ -970,9 +970,6 @@ fn take(left: &mut Vec<&str>, tool: &str) -> bool {
     }
 }
 
-/// The meta key of a routine run's id on each reply of its turn (see `run_routine_turn`).
-pub(super) const ROUTINE_RUN_KEY: &str = "routine_run";
-
 /// What a run's own replies show: their steps, the id of the last one, and the questions
 /// (`ask_user` ids) they left unanswered.
 struct OwnReplies {
@@ -1112,7 +1109,7 @@ fn labelled_block(label: &str, text: &str) -> String {
     format!("\n\n{label}\n<data>\n{body}\n</data>")
 }
 
-pub(super) use crate::drivers::from_routine;
+pub(super) use crate::drivers::{from_routine, ROUTINE_RUN_KEY};
 use crate::drivers::ROUTINE_SENDER;
 
 /// Posts the routine's instructions as a message from "Routine: <name>" and runs the kwant's turn.

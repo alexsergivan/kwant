@@ -218,6 +218,8 @@ pub async fn drive_draft(state: &AppState, run: &FoundryRun) {
         Ok(scope) => {
             let mut opts = TurnOpts::strict_asking("Skill Foundry");
             (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(DRAFT_PURPOSE.into()));
+            // An engine result flagged as an error is said in the run's reason
+            opts.error_result_fails = true;
             opts.tier = tier_of(model_mode(state).await);
             match tokio::time::timeout(DRAFT_TIMEOUT, turn_once(&scope, &owner, prompt, opts)).await {
                 Ok(r) => r,
