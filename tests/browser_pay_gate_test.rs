@@ -95,7 +95,7 @@ async fn serve() -> String {
                     "/press" => PRESS_PAGE,
                     "/text" => TEXT_PAGE,
                     "/checkout" => DELIVERY_PAGE,
-                    _ => PLAIN_PAGE,
+                    _ => address_page(&path).unwrap_or(PLAIN_PAGE),
                 };
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
@@ -529,4 +529,165 @@ async fn saucedemo_checkout_asks_before_finish() {
     let (_, page) = post_act(&e.app, &e.bot.id, json!({"action": "click_text", "text": "Finish"})).await;
     assert!(page["error"].as_str().unwrap_or("").starts_with("Not done"), "{page}");
     assert!(page["url"].as_str().unwrap().contains("checkout-step-two"), "{page}");
+}
+
+/// Forms that say where they send in different ways. A form with a field called `action`,
+/// `getAttribute` or the like answers with that field when a script asks the form itself.
+fn address_page(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "/named/action" => "<!doctype html><title>named</title><form action='/shop/checkout/confirm' method=post>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/named/getattribute" => "<!doctype html><title>named</title><form action='/shop/checkout/confirm' method=post>\
+            <input type=hidden name=getAttribute value=x><button>Continue</button></form>",
+        "/named/queryselectorall" => "<!doctype html><title>named</title><form action='/shop/checkout/confirm' method=post>\
+            <input type=hidden name=querySelectorAll value=x><button>Continue</button></form>",
+        "/named/base" => "<!doctype html><base href='/shop/checkout/'><title>named</title><form action=confirm method=post>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/same/none" => "<!doctype html><title>same</title><form method=post>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/same/empty" => "<!doctype html><title>same</title><form action='' method=post><button>Continue</button></form>",
+        "/same/named" => "<!doctype html><title>same</title><form action='/search'>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/same/button-elsewhere" => "<!doctype html><title>same</title><form action='/shop/checkout/confirm' method=post>\
+            <button formaction='/search'>Continue</button></form>",
+        "/same/button-checkout" => "<!doctype html><title>same</title><form action='/search'>\
+            <input type=hidden name=action value=x><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        // the page's own change to a built-in stops kwnt's script from reading it
+        "/unread" | "/checkout/unread" => "<!doctype html><title>unread</title><button>Continue</button>\
+            <script>Array.prototype.slice = function () { throw new Error('unreadable') }</script>",
+        "/fill/away" => "<!doctype html><title>form</title><form action='https://other.invalid/in' method=post>\
+            <input type=hidden name=action value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/away-base" => "<!doctype html><base href='https://other.invalid/'><title>form</title><form action=in method=post>\
+            <input type=hidden name=action value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/own-getattribute" => "<!doctype html><title>form</title><form action='/in' method=post>\
+            <input type=hidden name=getAttribute value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/own-named" => "<!doctype html><title>form</title><form action='/in' method=post>\
+            <input type=hidden name=action value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        // the shape of a WordPress sign-in form
+        "/fill/wordpress" => "<!doctype html><title>form</title><form name=loginform id=loginform action='/wp-login.php' method=post>\
+            <input type=text name=log id=user_login><input type=password name=pwd oninput=\"document.title='filled'\">\
+            <input type=submit name=wp-submit value='Log In'><input type=hidden name=redirect_to value='/wp-admin/'>\
+            <input type=hidden name=testcookie value=1></form>",
+        // the shape of a WooCommerce one, which has no address of its own
+        "/fill/woocommerce" => "<!doctype html><title>form</title><form class='woocommerce-form login' method=post>\
+            <input type=text name=username id=username><input type=password name=password oninput=\"document.title='filled'\">\
+            <input type=hidden name=woocommerce-login-nonce value=x><button name=login value='Log in'>Log in</button></form>",
+        "/fill/empty" => "<!doctype html><title>form</title><form action='' method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn a_click_reads_a_forms_address_from_the_form_itself() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for path in ["named/action", "named/getattribute", "named/queryselectorall", "named/base"] {
+        open(&e, &format!("{base}/{path}")).await;
+        let why = pay(&e, json!({"action": "click_text", "text": "Continue"})).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains("checkout")), "{path}: {why:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_forms_address_rules_stay_the_same() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for (path, asks) in [
+        ("same/none", false),
+        ("same/empty", false),
+        ("same/named", false),
+        ("same/button-elsewhere", false),
+        ("same/button-checkout", true),
+    ] {
+        open(&e, &format!("{base}/{path}")).await;
+        let why = pay(&e, json!({"action": "click_text", "text": "Continue"})).await;
+        assert_eq!(why.is_some(), asks, "{path}: {why:?}");
+    }
+}
+
+#[tokio::test]
+async fn typing_by_number_on_an_unread_page_follows_the_click_address_rule() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let click = json!({"action": "click", "ref": 1});
+    let typing = json!({"action": "type", "ref": 1, "text": "x"});
+
+    let ctrl = open(&e, &format!("{base}/unread")).await;
+    assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+    assert_eq!(pay(&e, click.clone()).await, None);
+    assert_eq!(pay(&e, typing.clone()).await, None);
+
+    let ctrl = open(&e, &format!("{base}/checkout/unread")).await;
+    assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+    let why = pay(&e, click).await.expect("a click asks");
+    assert_eq!(pay(&e, typing.clone()).await, Some(why));
+    // typing without a number clicks nothing
+    assert_eq!(pay(&e, json!({"action": "type", "text": "x"})).await, None);
+    let (status, page) = post_act(&e.app, &e.bot.id, typing).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
+}
+
+/// Opens each of `paths` with a saved sign-in for this site and returns the titles: "filled" once
+/// the password box got it.
+async fn titles_with_a_saved_sign_in(paths: &[&str]) -> Vec<(String, String)> {
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/plain")).await;
+    let data = tempdir().unwrap();
+    let store = kwnt::sandbox::credentials::open_store(data.path());
+    store.save("team-1", &base, "a@example.test", "DUMMY-PW").await.unwrap();
+    ctrl.attach_vault(store, "team-1").await;
+    let mut titles = Vec::new();
+    for path in paths {
+        ctrl.navigate(&format!("{base}/{path}")).await.unwrap();
+        // the fill is tried again for a form drawn late, the last time after 1.8 s
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        titles.push((path.to_string(), title(&ctrl).await));
+    }
+    titles
+}
+
+#[tokio::test]
+async fn a_fill_reads_a_forms_address_from_the_form_itself() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let titles = titles_with_a_saved_sign_in(&["fill/away", "fill/away-base", "fill/own-getattribute"]).await;
+    let titles: Vec<(&str, &str)> = titles.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    assert_eq!(titles, [("fill/away", "form"), ("fill/away-base", "form"), ("fill/own-getattribute", "filled")]);
+}
+
+#[tokio::test]
+async fn a_form_sending_to_its_own_site_is_still_filled() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let paths = ["fill/own-named", "fill/wordpress", "fill/woocommerce", "fill/empty"];
+    for (path, title) in titles_with_a_saved_sign_in(&paths).await {
+        assert_eq!(title, "filled", "{path}");
+    }
 }
