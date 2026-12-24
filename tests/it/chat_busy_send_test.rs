@@ -49,6 +49,7 @@ async fn note_busy_step(env: &Env, step: Value) -> String {
 /// How a reply ended: the chat, what is parked, and the open Needs-you lines.
 struct End {
     chat: Vec<Message>,
+    /// Still waiting to run: a turn that ran keeps its row (`run_by_itself` leaves one).
     parked: Vec<ParkedTurn>,
     asks: Vec<String>,
     /// Needs-you items opened since `rx` was made, also ones closed again since.
@@ -68,7 +69,7 @@ async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
     }
     End {
         chat: messages(env, &env.a).await,
-        parked: env.state.db.list_parked().await.unwrap(),
+        parked: env.state.db.list_parked().await.unwrap().into_iter().filter(|p| p.status == "pending").collect(),
         asks: items.into_iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).map(|i| i.question).collect(),
         opened,
     }
@@ -100,7 +101,7 @@ impl End {
     }
 }
 
-/// Nothing is parked, and nothing runs the message again.
+/// Nothing waits to run, and nothing runs the message again.
 async fn not_run_again(env: &Env, end: &End, tag: &str) {
     assert!(end.parked.is_empty(), "{:?}", end.parked);
     assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
