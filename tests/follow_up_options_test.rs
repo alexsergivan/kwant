@@ -695,6 +695,13 @@ fn hands_over(to: &str, n: u32, task: &str) -> String {
     call_tool_marker("delegate", json!({"to": to, "title": format!("Job {n}"), "task": task}))
 }
 
+/// [`hands_over`] in the owner's own words. A teammate's prompt ends with the first 2000 characters
+/// of what the owner asked, never what Ann did, and the fake claude goes by the last marker it
+/// reads: the markers come after that, so the teammate reads only those of its own task.
+fn owner_hands_over(to: &str, n: u32, task: &str) -> String {
+    format!("Ask your colleague. {}{}", "There is no hurry. ".repeat(120), hands_over(to, n, task))
+}
+
 /// Ann's message makes bot A hand `task` to bot B, once the owner allows it. Returns B's thread
 /// and how many messages Ann had heard before. `then_wait`: how long later cards wait.
 async fn ann_hands_over(chat: &Chat, n: u32, task: &str, then_wait: u64) -> (String, usize) {
@@ -931,7 +938,7 @@ async fn the_owners_own_hand_off_runs_as_before() {
     let chat = start(Kind::Customer, 29).await;
     let (env, before) = (&chat.env, chat.heard().await.len());
     let task = format!("Look this up {}", asks("mate29"));
-    send_direct(env, &env.a, &format!("Ask your colleague {} ASKFIRST REPLYTAG:lead29", hands_over(&env.b, 29, &task)), json!({})).await;
+    send_direct(env, &env.a, &format!("{} ASKFIRST REPLYTAG:lead29", owner_hands_over(&env.b, 29, &task)), json!({})).await;
     let thread = handed_over(env, &env.a).await;
     ran_at_once(env, &thread, "mate29").await;
     lead_goes_on(env, 29).await;
@@ -955,7 +962,7 @@ async fn the_owners_hand_off_in_a_customers_chat_stays_theirs() {
     let chat = start(Kind::Customer, 31).await;
     let (env, before) = (&chat.env, chat.heard().await.len());
     let task = format!("Look this up {}", asks("mate31"));
-    chat.owner_writes(31, &format!("Ask your colleague {} ASKFIRST", hands_over(&env.b, 31, &task))).await;
+    chat.owner_writes(31, &format!("{} ASKFIRST", owner_hands_over(&env.b, 31, &task))).await;
     let thread = handed_over(env, &env.a).await;
     ran_at_once(env, &thread, "mate31").await;
     lead_goes_on(env, 31).await;
