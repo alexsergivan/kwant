@@ -197,6 +197,34 @@ docker compose exec kwnt kwnt token --raw             <span class="c"># the toke
 </ul>
 <p>These run kwnt alone, without Laya or the bots' private browser, so bots are picked by keyword and VM mode is off. The image has no AI CLIs inside: add an API key in the app.</p>
 
+<h2 id="kubernetes">Kubernetes (Helm)</h2>
+<p>The Helm chart runs the released kwnt image with a 1 GB volume for its data. It needs Helm 3.8 or later:</p>
+<pre><code>helm install kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant --create-namespace
+kubectl -n kwant port-forward svc/kwant 8799:8799   <span class="c"># then open http://127.0.0.1:8799</span></code></pre>
+<p>Through the port-forward there is nothing to sign in to. Any other address asks for the token the chart made, which this prints:</p>
+<pre><code>kubectl -n kwant get secret kwant -o jsonpath="{.data.KWNT_API_TOKEN}" | base64 -d; echo</code></pre>
+<p>To reach kwant at your own address, put this in <code>values.yaml</code>, with your Ingress class, host and the TLS Secret for it:</p>
+<pre><code>ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: kwant.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - hosts: [kwant.example.com]
+      secretName: kwant-tls</code></pre>
+<pre><code>helm upgrade kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant -f values.yaml</code></pre>
+<p>The chart sets <code>KWNT_ALLOWED_ORIGINS</code> to the first host, with <code>https://</code> when <code>tls</code> is set and <code>http://</code> when it isn't. If TLS ends in front of the Ingress (a load balancer or a tunnel), give the real address yourself in <code>extraEnv</code>.</p>
+<ul>
+<li><strong>Updates:</strong> run the <code>helm upgrade</code> line again (without <code>-f</code> it keeps your values).</li>
+<li><strong>Argo CD or <code>helm template</code>:</strong> set <code>auth.token</code> (16 characters or more) or <code>auth.existingSecret</code>. Without one of them the token changes on every render.</li>
+<li><strong>Memory:</strong> the pod is limited to 512 MB. Raise <code>resources.limits.memory</code> if it gets restarted.</li>
+<li><strong>Uninstalling</strong> deletes the volume and everything in it. To keep it, set <code>persistence.annotations</code> to <code>helm.sh/resource-policy: keep</code> first.</li>
+</ul>
+<p>Like the listings above, this is kwnt alone, without Laya or the bots' private browser, and the image has no AI CLIs inside: add an API key in the app.</p>
+
 <h2 id="deps">Without Docker: <code>kwnt setup</code>, then <code>kwnt doctor</code></h2>
 <p><code>kwnt setup</code> installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own <code>uv</code> if there's no Python) and a CLI (<code>claude</code> unless you name others with <code>--clis</code>). It asks before each step (<code>--yes</code> skips the questions), never runs <code>sudo</code> itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass <code>--docker</code>, and is safe to run again.</p>
 <p><strong>No Node needed.</strong> Since 0.7.6, on a Mac or Linux computer without Node, kwant installs Codex from OpenAI's standalone release and checks its SHA-256 before unpacking anything. With no Chrome or Chromium on the computer, kwant downloads Chrome for Testing into its own folder the first time a bot needs the browser. If a download fails, Settings says why.</p>

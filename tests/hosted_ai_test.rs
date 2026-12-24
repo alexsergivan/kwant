@@ -32,7 +32,7 @@ use kwnt::{
     config::Config,
     db::{
         custom_api::ProfileEndpoint,
-        models::{Kwant as Bot, LlmProfile, McpServer, NewLlmProfile, ProfileKey},
+        models::{Kwant as Bot, LlmProfile, McpServer, NewLlmProfile, NewMessage, ProfileKey},
         spaces::{NewSpace, SpaceId},
         Database,
     },
@@ -63,6 +63,8 @@ const COST: f64 = 0.0042;
 const PAUSED: &str = "kwant's AI has reached this month's limit and pauses until January 1. Your kwant, files and automations stay; AI answers resume on January 1.";
 const TOO_LONG: &str = "This conversation got too long for one answer. Start a new thread, or ask me to summarise it first.";
 const UNAVAILABLE: &str = "kwant's AI provider is having trouble; kwant will try again";
+const NOT_ACTIVE: &str = "This kwant is suspended, so its AI is off.";
+const FLEET_PAUSE: &str = "kwant's AI is paused for everyone while we fix a problem. Your kwant, files and automations stay.";
 
 /// What a proxy answers when the gateway behind it is down.
 const PROXY_PAGE: &str = "<html><head><title>502 Bad Gateway</title></head><body>upstream ai-internal.example.net</body></html>";
@@ -81,6 +83,12 @@ enum Answer {
     Paused,
     TooLong,
     Unavailable,
+    /// 402: this kwant's AI is off.
+    NotActive,
+    /// 402 with a gateway code this kwant doesn't know.
+    NewCode,
+    /// 402 for every kwant at once, with no day it ends.
+    FleetPause,
     /// A drafted team ([`team`]) instead of the hello.
     Team,
     /// The key is refused, as by a server the account is signed out of.
@@ -185,6 +193,9 @@ async fn gateway() -> (String, Gateway) {
                     Answer::Paused => refusal(StatusCode::PAYMENT_REQUIRED, "kwant_ai_paused", PAUSED),
                     Answer::TooLong => refusal(StatusCode::PAYLOAD_TOO_LARGE, "kwant_ai_too_long", TOO_LONG),
                     Answer::Unavailable => refusal(StatusCode::SERVICE_UNAVAILABLE, "kwant_ai_unavailable", UNAVAILABLE),
+                    Answer::NotActive => refusal(StatusCode::PAYMENT_REQUIRED, "kwant_ai_not_active", NOT_ACTIVE),
+                    Answer::NewCode => refusal(StatusCode::PAYMENT_REQUIRED, "kwant_ai_something_new", NOT_ACTIVE),
+                    Answer::FleetPause => refusal(StatusCode::PAYMENT_REQUIRED, "kwant_ai_paused", FLEET_PAUSE),
                 }
             }),
         )
@@ -417,6 +428,71 @@ async fn the_gateways_refusals_reach_the_chat_as_its_own_sentence() {
     gw.forget();
     kwant.turn(&quill, "hi").await;
     assert_eq!(kwant.reply(&quill).await.0, format!("Hello from {EVERYDAY}"));
+}
+
+/// A kwant whose AI is off, and a 402 with a code this kwant doesn't know, say so in the gateway's
+/// sentence after one call, and are not remembered: the next turn asks again.
+#[tokio::test]
+async fn an_ai_that_is_off_says_so_after_one_call() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    for answer in [Answer::NotActive, Answer::NewCode] {
+        gw.answer(answer);
+        gw.forget();
+        kwant.turn(&quill, "hi").await;
+        assert_eq!(kwant.reply(&quill).await.0.trim(), NOT_ACTIVE);
+        assert_eq!(gw.calls().len(), 1, "the call was tried again");
+    }
+    gw.answer(Answer::Reply);
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await.0, format!("Hello from {EVERYDAY}"));
+}
+
+/// A pause for everyone reads as the gateway's sentence: kwant adds no day to it.
+#[tokio::test]
+async fn a_pause_for_everyone_reads_as_its_sentence_in_the_chat() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    gw.answer(Answer::FleetPause);
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await.0.trim(), FLEET_PAUSE);
+    assert_eq!(gw.calls().len(), 1, "the call was tried again");
+}
+
+/// In a chat long enough to be summarised first, the refusal of the summary call ends the turn:
+/// the reply isn't asked for as well.
+#[tokio::test]
+async fn a_refused_summary_ends_the_turn() {
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    // Past the 20 messages a turn sends as they are (`drivers/api.rs` `HISTORY_WINDOW`)
+    for i in 0..30 {
+        let (role, sender) = if i % 2 == 0 { ("user", "user") } else { ("kwant", "Quill") };
+        let m = NewMessage {
+            channel_id: None,
+            direct_kwant_id: Some(quill.clone()),
+            sender_role: role.into(),
+            sender_id: sender.into(),
+            text: format!("message {i}"),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        kwant.state.db.insert_message(&m).await.unwrap();
+    }
+    for (answer, sentence) in [(Answer::Paused, PAUSED), (Answer::NotActive, NOT_ACTIVE)] {
+        gw.answer(answer);
+        gw.forget();
+        kwant.turn(&quill, "hi").await;
+        assert_eq!(kwant.reply(&quill).await.0.trim(), sentence);
+        assert_eq!(gw.calls().len(), 1, "the refused turn asked again");
+    }
 }
 
 /// A code change asks for `kwant-ai/hard`; an ordinary chat turn for `kwant-ai/everyday`.

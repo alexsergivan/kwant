@@ -244,6 +244,13 @@ export function questionsFor(screen: GuideScreen, hosted = false): string[] {
   return ['What can kwant do?', 'How do I make a bot?', 'How do I make a pocket app?'];
 }
 
+const sameQuestion = (q: string) => q.trim().replace(/\s+/g, ' ').toLowerCase();
+/** The chips still worth offering: never a question already asked in the panel, or the one sitting in its box. */
+export function chipsLeft(questions: string[], asked: string[]): string[] {
+  const seen = new Set(asked.map(sameQuestion));
+  return questions.filter((q) => !seen.has(sameQuestion(q)));
+}
+
 // ---------- Show me (A.5) ----------
 
 export interface ShowMeStep {

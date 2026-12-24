@@ -5,6 +5,8 @@ A message in a channel without an @mention goes to the member that fits it best.
 
 ## Fit
 
+A bot that waits for the person's answer comes first, before the table below: see "Answers".
+
 Each pick has a `fit` from 0 to 1, saved on the reply as `meta.routing.fit`. Every routed reply
 also saves `meta.routing.message_id`, the person's message it answers (for an ask card, the
 message the card was for; for a hand-back, the message handed on), so "Wrong bot?" corrects that
@@ -14,7 +16,8 @@ message and not just the latest one.
 |---|---|
 | ≥ 0.6 | Routed to the best member |
 | 0.4–0.6, two candidates | The person is asked (basis `ask`), in any channel. Never for @mentions or DMs |
-| A question about kwant itself in #general | Pip, the guide, answers it (basis `guide`), before any scoring; see below |
+| A question about kwant itself in #general | Pip, the guide, answers it (basis `guide`), before any scoring, also when another bot just asked a plain question; see below |
+| A short follow-up in #general ("why?", "make it shorter") | The bot that spoke last keeps it (basis `last`); a routine's post doesn't count |
 | Anything else in #general | The Concierge answers (basis `concierge`), made on first need |
 | Anything else elsewhere | The channel's own members, as before (lead or last speaker) |
 
@@ -26,19 +29,30 @@ Laya's titles-only guess is a tiebreaker only; it no longer picks a bot on its o
 - A greeting, thank-you or go-ahead ("ok go ahead") stays with the bot that spoke last before any
   word matching (basis `last`). "go" is not a role word. The bot that spoke last is found by its
   name or its id, since replies are saved under the name; a name two bots share finds none.
+- In #general, where every bot of the space is, what a routine's run posted doesn't count as spoken
+  last: after it a follow-up goes to the bot that last answered before the routine, and when there
+  is none to the Concierge ("Why is my wifi so slow?" doesn't go to the bot whose daily routine just
+  posted). In other channels a routine's post counts, since a short comment under it is usually
+  meant for that bot.
+- A follow-up is a message of up to three words, or one that starts with a word like "why", "and",
+  "make" or "so". So a new question that starts like that and fits no one also stays with the bot
+  that just answered.
 - Everyday words ("only", "before", "right") match no one, even when just one bot's description has
   them (`GENERIC_WORDS`).
 - Bots that share a role word ("tiktok") are told apart by a word in just one of their names or
   titles ("hook" for the TikTok Scriptwriter & Hook Specialist); without one it is a close call.
-- `tests/router_eval/` holds 47 messages with their expected routing; `router_eval_must_pass` in
+- `tests/router_eval/` holds 48 messages with their expected routing; `router_eval_must_pass` in
   `tests/router_eval_test.rs` runs in CI.
 
 ## Answers
 
 A message with no @mention goes back to the bot waiting for an answer (basis `asked`;
 `src/router/sticky.rs`): the one with the newest open question card since the person's last
-message, else the one whose last line asked something. A card always keeps its answer. A plain
-question gives way to a clear match for another bot.
+message, else the one whose last line asked something. A card always keeps its answer,
+also in #general and also when the message would fit another bot; an @mention goes past it. A plain
+question (a reply that ends by asking, with no card) gives way to a clear match for another bot, and
+in #general also to Pip when the message is about kwant itself. Anything else after a plain question
+goes to the bot that asked, in #general too, also when a routine's run asked it.
 
 A routine's text is saved as a "user" message, but the person didn't write it, so a routine that ran
 in between doesn't end the wait. When a bot other than the asker has posted after that routine, the
@@ -124,7 +138,8 @@ Pip is kwant's own guide bot: it answers questions about kwant from the built-in
   "Rename the key column"); and "bot" counts only in a question about the space's bots ("how can I
   delete a bot", not "Remove bot traffic from the analytics"). Pip is never a scoring candidate
   (like the Concierge), so every other message routes exactly as before. `@Pip` (`@PipGuide` when
-  it is called Pip Guide) reaches it anywhere. Other channels route as before.
+  it is called Pip Guide) reaches it anywhere. Other channels route as before. An open question card
+  is the one thing that comes before Pip; another bot's plain question doesn't.
 - **Follow-ups**: Pip keeps a #general conversation only when the person replies to its message,
   @mentions it, or answers a question Pip asked. A follow-up like "and how do I turn it off?" is
   not a kwant question on its own, so it routes as any other message (usually the Concierge).

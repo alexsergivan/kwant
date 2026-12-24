@@ -259,6 +259,8 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
             busy_retry::unwatched(&scope, &bot.name, &p, |p, slot| {
                 let mut opts = TurnOpts::default();
                 (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
+                // An engine result flagged as an error is the task's failure, not "ended without a review"
+                opts.error_result_fails = true;
                 // One notification per task outcome, sent below, not one per attempt
                 opts.quiet_finish = true;
                 opts.task = hint.clone();
@@ -281,7 +283,7 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
     }
     let err = reply.as_ref().err().map(ToString::to_string);
     after_turn(state, &task.id, err.as_deref(), started).await;
-    notify_outcome(state, &task.id, &bot.id, &context, reply.is_ok()).await;
+    notify_outcome(state, &task.id, &bot.id, &context, err.as_deref(), job.token.is_cancelled()).await;
 }
 
 /// Why a busy browser step's retry didn't run: the task stopped being the runner's while it
@@ -323,17 +325,29 @@ async fn still_held(state: &AppState, task_id: &str, bot_id: &str) -> bool {
 
 /// The runner turn's one `turn_finished` notification: none while AutoFix has a retry of the task
 /// scheduled (that retry's turn notifies, or the one after it), so a failing task gives one for
-/// its final outcome. A turn that failed notifies only when the task ended `failed` or `blocked`.
-async fn notify_outcome(state: &AppState, task_id: &str, kwant_id: &str, context: &str, replied: bool) {
+/// its final outcome. [`tells`] says when a turn that failed (`err`) still notifies.
+async fn notify_outcome(state: &AppState, task_id: &str, kwant_id: &str, context: &str, err: Option<&str>, stopped: bool) {
     let Ok(Some(t)) = state.db.get_task(task_id).await else { return };
     if retry_coming(state, task_id).await {
         return;
     }
-    if !replied && !matches!(t.state.as_str(), "failed" | "blocked") {
+    if !tells(&t.state, err, stopped) {
         return;
     }
     let n = crate::server::continuity::turn_finished(state, kwant_id, Some(context)).await;
     crate::server::continuity::notify(state, n).await;
+}
+
+/// Whether a runner turn that ended with `err` notifies, its task now in `task_state`: always
+/// without an error; with one, when the task ended `failed` or `blocked`, or was handed in before
+/// the error (the work is done, whatever the model hit afterwards). Not for a hand-in when the
+/// turn was `stopped`, or when the task moved on while a busy step waited ([`MOVED_ON`]).
+fn tells(task_state: &str, err: Option<&str>, stopped: bool) -> bool {
+    match (err, task_state) {
+        (None, _) | (_, "failed" | "blocked") => true,
+        (Some(why), "review" | "verified") => !stopped && why != MOVED_ON,
+        _ => false,
+    }
 }
 
 /// Whether an AutoFix attempt of the task is scheduled. It can't have started yet: it waits for
@@ -453,6 +467,21 @@ mod tests {
         )
         .await;
         Ran { outcome, prompts: prompts.into_inner().unwrap(), waits: waits.into_inner().unwrap() }
+    }
+
+    #[test]
+    fn a_turn_that_failed_notifies_for_an_ended_or_handed_in_task_only() {
+        let error = Some("API Error: 500 Internal server error");
+        for state in ["ready", "working", "needs_you", "review", "verified", "failed", "blocked"] {
+            assert!(tells(state, None, false), "a turn that replied always notifies: {state}");
+        }
+        for (state, told) in [("failed", true), ("blocked", true), ("review", true), ("verified", true), ("ready", false), ("needs_you", false), ("cancelled", false)] {
+            assert_eq!(tells(state, error, false), told, "{state}");
+        }
+        // The person's Stop, and a task that moved on while a busy step waited, stay silent
+        assert!(!tells("review", Some("stopped by the user"), true));
+        assert!(!tells("review", Some(MOVED_ON), false));
+        assert!(tells("failed", Some("stopped by the user"), true), "as before");
     }
 
     #[tokio::test]
