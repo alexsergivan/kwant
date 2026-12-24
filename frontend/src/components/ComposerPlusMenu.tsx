@@ -31,6 +31,8 @@ export const ComposerPlusMenu: React.FC<{
   // "+" moves while the menu is open: on a phone the composer folds back to one row when the menu takes the focus from
   // the message box, and unfolds for text or a file. Each of those renders the composer, and this menu with it, so the
   // place is worked out on every render, before it is painted. A new window size may render nothing, so it is watched.
+  // `transition-none` here and on the phone's message box: under reduced motion look.css gives everything a 0.01ms
+  // transition, so a move without it is painted in the old place first.
   const place = () => {
     const r = btn.current?.getBoundingClientRect();
     const w = menu.current?.offsetWidth ?? 0;
@@ -101,7 +103,7 @@ export const ComposerPlusMenu: React.FC<{
           aria-label="Add"
           onKeyDown={onKey}
           style={shift ? { right: -shift } : undefined}
-          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[min(300px,calc(100vw-24px))] rounded-2xl border border-hairline-strong bg-surface-raised p-1.5 shadow-raised animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
+          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[min(300px,calc(100vw-24px))] rounded-2xl border border-hairline-strong bg-surface-raised p-1.5 shadow-raised transition-none animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
         >
           <button
             type="button"

@@ -4,6 +4,7 @@
 // errors keep the answers, Esc closes, and the Pocket apps page's running list and empty state.
 process.env.TZ = 'Europe/Berlin';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test, { afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
@@ -228,6 +229,21 @@ test('"+" menu: never closer than 8 px to the right edge either; with room it si
   } finally {
     p.done();
   }
+});
+
+// Under reduced motion look.css gives everything a 0.01ms transition: without transition-none the menu, and the message
+// box that moves "+", are painted in their old place first.
+test('"+" menu: neither the menu nor the phone message box has a transition, so nothing jumps under reduced motion', async () => {
+  const p = await placedMenu({ plusRight: 60 });
+  try {
+    assert.ok(document.querySelector('[role="menu"][aria-label="Add"]').classList.contains('transition-none'));
+  } finally {
+    p.done();
+  }
+  const chat = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  const box = chat.match(/<textarea\s+ref=\{textareaRef\}[\s\S]*?className=\{\s*phone\s*\? `([^`]*)`/);
+  assert.ok(box, 'the message box and its phone classes');
+  assert.match(box[1], /(^|\s)transition-none(\s|$)/);
 });
 
 // --- the sheet ---------------------------------------------------------------------------------------------------
