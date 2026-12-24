@@ -336,8 +336,8 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
       <div ref={startScreen} tabIndex={-1} className="h-[var(--kwnt-app-height,100dvh)] w-screen flex items-center justify-center p-4 bg-zinc-950 text-zinc-400 text-meta outline-none">
         {loadError ? (
           <div role="alert" className="flex flex-col items-center gap-3 min-w-0 max-w-md">
-            <p className="flex items-start gap-2 text-bad">
-              <AlertTriangle size={14} className="shrink-0 mt-[0.2em]" aria-hidden="true" /> <span className="min-w-0 break-words text-balance">{loadError}</span>
+            <p className="max-w-full break-words text-balance text-center text-bad">
+              <AlertTriangle size={14} className="mr-1 inline align-[-0.15em]" aria-hidden="true" /> {loadError}
             </p>
             <button type="button" onClick={tryAgain} className="px-3 py-1.5 max-md:min-h-[44px] rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700">
               Try again
