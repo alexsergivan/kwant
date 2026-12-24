@@ -383,6 +383,27 @@ async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<c
     true
 }
 
+/// Longest reason the chat line of a stopped task gives.
+const REASON_MAX: usize = 160;
+
+/// Why a task is blocked after its last attempt, for the chat line and its card: what
+/// [`after_turn`] records as the failure, on one line, masked and cut short. A stall has nothing
+/// more to say. Nor does a usage limit (nothing broke), or a turn that was cut off with
+/// [`super::autofix::STOPPED`] though the person didn't stop it: the line would blame them.
+fn last_attempt_reason(err: Option<&str>, denied: Option<&str>) -> String {
+    use super::autofix::{classify, cut, redact, STOPPED};
+    let plain = "no review after its last attempt";
+    let said = match (err, denied) {
+        (Some(e), _) if e.trim() == STOPPED || classify("turn", "error", e) == "quota" => None,
+        (Some(e), _) => e.lines().map(str::trim).find(|l| !l.is_empty()).map(redact),
+        // Masked line by line, then put on one
+        (None, Some(what)) => Some(redact(&format!("denied: {what}")).split_whitespace().collect::<Vec<_>>().join(" ")),
+        (None, None) => None,
+    };
+    let said = said.map(|s| cut(&s, REASON_MAX).trim_end_matches(['.', ' ']).to_string()).filter(|s| !s.is_empty());
+    said.unwrap_or_else(|| plain.into())
+}
+
 /// After a runner turn of `task_id`: still `working` means the bot didn't finish or let go, so the
 /// lease is released (one attempt used). With AutoFix on, a task with attempts left parks in
 /// `failed` for it (§13), and the failure is recorded: the turn's error, a denied action since
@@ -425,15 +446,15 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
     if transition(state, &t.id, "working", to, Actor::Kwant, "kwant", change).await.is_err() {
         return;
     }
+    let denied = state.db.denied_since(task_id, started).await.unwrap_or_default();
     if !park {
         if let Ok(Some(t)) = state.db.get_task(task_id).await {
             if t.attempts >= t.max_attempts && t.state == "ready" {
-                let change = TaskChange { reason: Some("no review after its last attempt".into()), ..Default::default() };
+                let change = TaskChange { reason: Some(last_attempt_reason(err, denied.as_deref())), ..Default::default() };
                 let _ = transition(state, &t.id, "ready", "blocked", Actor::Kwant, "kwant", change).await;
             }
         }
     }
-    let denied = state.db.denied_since(task_id, started).await.unwrap_or_default();
     match (err, denied) {
         (Some(e), _) => super::autofix::record(state, task_id, "turn", "error", e, e.lines().next().unwrap_or("the turn failed")).await,
         (None, Some(what)) => super::autofix::record(state, task_id, "turn", "denied", &what, &format!("denied: {what}")).await,
