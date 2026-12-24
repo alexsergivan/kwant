@@ -213,7 +213,7 @@ fn doc_names(docs: &Dir) -> Result<(Vec<(String, u64)>, bool), Response> {
 
 /// A PDF's page count from its structure (no text extraction), off the runtime and timed out:
 /// `None` for one that can't be parsed.
-async fn pdf_page_count(bytes: Vec<u8>) -> Option<usize> {
+pub(crate) async fn pdf_page_count(bytes: Vec<u8>) -> Option<usize> {
     let job = tokio::task::spawn_blocking(move || pdf_extract::Document::load_mem(&bytes).ok().map(|d| d.get_pages().len()));
     tokio::time::timeout(std::time::Duration::from_secs(PAGE_COUNT_SECS), job).await.ok()?.ok()?
 }

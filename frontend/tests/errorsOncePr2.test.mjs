@@ -53,7 +53,7 @@ test('PX-01: the chat composer gets the text and files back on a failed send, an
 test('PX-11: Pip keeps the text and offers one Send again instead of "Try again." with no button', () => {
   const pip = src('components/PipHome.tsx');
   assert.doesNotMatch(pip, /Couldn't send that\. Try again\./);
-  assert.match(pip, /notSentTo\(err, 'Pip'\)/);
+  assert.match(pip, /const problem = notSentTo\(err, 'Pip', draft \? q : undefined\);[\s\S]{0,300}setError\(problem\);/);
   assert.match(pip, /problem="pip-send"[\s\S]{0,300}label: 'Send again'/);
 });
 

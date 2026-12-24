@@ -211,6 +211,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.35.** Long answers reach your bot whole. Drafts stay in their own chat. Typing in Japanese, Chinese and Korean works properly.
 - **New in 0.12.36.** The chat tells you when an Ollama model reads too little, and what to change. What's new is easier to scan. Names with accents, like @José, find their bot. Search takes you to the question card an answer was given on.
 - **New in 0.12.37.** Bots waiting for a usage limit say so, with the time they're back.
+- **New in 0.12.38.** Claude Opus 5.6 and Sonnet 5.6 are in the model picker, with price and context size. A job that hits its time limit really stops, and its work counts toward your daily spending stop. Teams with accents in their name, like @équipe, get your message.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
