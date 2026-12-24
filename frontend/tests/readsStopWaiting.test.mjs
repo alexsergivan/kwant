@@ -320,6 +320,20 @@ for (const [how, broken] of [['never answer', never], ['fail at once', offline],
   });
 }
 
+test('Picking who answers: misses that aren’t in a row keep On, an answer starts the count again', async (t) => {
+  const seen = [];
+  const on = well().laya;
+  const next = inTurn(on, offline, offline, on, offline, offline, on);
+  openLaya(t, {
+    laya: (...a) => {
+      seen.push(document.querySelector('[role="status"]')?.textContent);
+      return next(...a);
+    },
+  });
+  await until('the seventh check', () => seen.length >= 7);
+  assert.deepEqual(seen.slice(0, 7), [CHECKING, ON, ON, ON, ON, ON, ON], 'what stood there when each check started');
+});
+
 test('Picking who answers: leaving the page stops the check and its timer', async (t) => {
   const timers = timersOf(t, 23_456);
   const { leave, pauses } = openLaya(t, { laya: never }, 23_456);
