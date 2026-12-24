@@ -836,8 +836,10 @@ export function pressedBefore(c: PrepushCard, cards: PrepushCard[]): PrepushCard
 /** An approval still waiting for this push (production floor, payment): the card links to it. */
 export interface PushApproval {
   id: string;
-  /** Why this kind of push always asks (the floor's why, or the payment reason); null when neither says. */
+  /** Why this push asks (the floor's why, or the payment reason); null when neither says. */
   reason: string | null;
+  /** The floor card offers Always allow for this kind of push, so "always ask" isn't true of it. Left out when it doesn't. */
+  always?: true;
 }
 
 export type StoryStep =
@@ -972,9 +974,16 @@ export const pushedLine = (at: number | null, now: number = Date.now()): string 
   const t = at === null ? null : localClock(at, now);
   return t ? `Pushed · ${t}` : 'Pushed';
 };
-/** Mira FIX 3: "still" and "always ask" say the press covered the usual OK, not this kind. */
+/**
+ * Mira FIX 3: "still" and "always ask" say the press covered the usual OK, not this kind. "Always ask" only where it's
+ * true (a payment, a strict or customer turn, an older server): an approval with Always allow leaves that sentence out.
+ */
 export const asksLine = (bot: string, a: PushApproval): string =>
-  a.reason ? `${bot}'s push still needs your OK. ${a.reason.charAt(0).toUpperCase()}${a.reason.slice(1)}. Pushes like this always ask, every time.` : `${bot}'s push still needs your OK. Pushes like this always ask, every time.`;
+  [
+    `${bot}'s push still needs your OK.`,
+    a.reason && `${a.reason.charAt(0).toUpperCase()}${a.reason.slice(1)}.`,
+    !a.always && 'Pushes like this always ask, every time.',
+  ].filter(Boolean).join(' ');
 
 /** A follow-up card's own lead line, so the two cards read as one story. */
 export const afterRetryLine = (c: PrepushCard, now: number = Date.now(), from: PrepushCard | null = null): string => {
@@ -1098,7 +1107,11 @@ export function pushApproval(
     const pay = str(a.details.payment_reason, 300);
     if (!floor && !pay) continue;
     const reason = ((floor && str(floor.why, 300)) || pay || '').replace(/[.\s]+$/, '');
-    return { id: a.id, reason: reason || null };
+    // The floor card's own test for its Always allow (ModernApprovalCard's grantOf; read here so this file stays free
+    // of components, and a test keeps the two the same). A payment never has one.
+    const g = isObj(a.details.grant) ? a.details.grant : null;
+    const always = !!floor && !pay && g?.kind === 'prod_floor' && !!(str(g.target) ?? str(g.value));
+    return { id: a.id, reason: reason || null, ...(always ? { always: true as const } : {}) };
   }
   return null;
 }
