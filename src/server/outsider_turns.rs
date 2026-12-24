@@ -118,8 +118,259 @@ pub(in crate::server) fn resume_as_outsider(chat: &Value, opts: &mut TurnOpts) {
         Some(super::desk_turns::PURPOSE) => super::desk_turns::guest_opts(opts),
         // A resumed maker turn has no guest registered: kwnt's endpoint gives it no tool at all
         Some(super::santa_desk::MAKER_PURPOSE) => super::santa_desk::maker_opts(opts),
+        // A teammate's turn on such a chat's work ([`Follow::Ask`]): it asks, and answers nobody outside
+        _ if chat["every_call"] == true => ask_only(opts, chat["started_by"].as_str()),
         _ => {}
     }
+}
+
+/// The three "ask" options of an outsider's turn without its purpose: every call asks the person,
+/// and nothing the turn says is anyone's reply outside kwant.
+fn ask_only(opts: &mut TurnOpts, started_by: Option<&str>) {
+    opts.every_call = true;
+    opts.always_ask = true;
+    opts.strict_ask = true;
+    opts.started_by = started_by.map(str::to_string);
+}
+
+/// follow-ups-keep-the-chats-settings: whose turn some later work goes on from (a late answer, a
+/// browser step, a connection that works again, a teammate's task and its result), so the new
+/// turn starts with that turn's options.
+#[derive(Clone, Debug)]
+pub(in crate::server) enum Follow {
+    /// The person's own: default options, as always.
+    Own,
+    /// A customer's or a guest's: `{"thread_id", "purpose"}`, as on their cards. The new turn has
+    /// their turn's options and note, and its reply goes to them.
+    Theirs(Value),
+    /// Work for a customer's or a guest's chat in a teammate's thread, or a turn in their thread
+    /// nobody can say the start of: every call asks the person, and its text goes to nobody
+    /// outside. Holds what the cards say started it.
+    Ask(Option<String>),
+}
+
+impl Follow {
+    pub(in crate::server) fn is_theirs(&self) -> bool {
+        matches!(self, Follow::Theirs(_))
+    }
+
+    pub(in crate::server) fn is_own(&self) -> bool {
+        matches!(self, Follow::Own)
+    }
+
+    pub(in crate::server) fn only_asks(&self) -> bool {
+        matches!(self, Follow::Ask(_))
+    }
+
+    /// The same options without the outsider's purpose, for a turn beside theirs that answers
+    /// nobody outside (a lead's card review).
+    pub(in crate::server) fn asking(&self) -> Follow {
+        match self {
+            Follow::Theirs(chat) => Follow::Ask(chat["purpose"].as_str().and_then(started_by).map(str::to_string)),
+            other => other.clone(),
+        }
+    }
+
+    /// Gives the new turn the options of the one it goes on from.
+    pub(in crate::server) fn apply(&self, opts: &mut TurnOpts) {
+        match self {
+            Follow::Own => {}
+            Follow::Theirs(chat) => resume_as_outsider(chat, opts),
+            Follow::Ask(started_by) => ask_only(opts, started_by.as_deref()),
+        }
+    }
+
+    /// The new turn's prompt, with the outsider's note when its reply goes to them.
+    pub(in crate::server) async fn prompt(&self, state: &AppState, kwant: &Kwant, prompt: String) -> String {
+        match self {
+            Follow::Theirs(chat) => with_resumed_note(state, chat, kwant, prompt).await,
+            _ => prompt,
+        }
+    }
+
+    /// Sends the new turn's reply (or, when it failed, the usual line) to the outsider it is for;
+    /// nothing for any other turn.
+    pub(in crate::server) async fn deliver(&self, state: &AppState, kwant: &Kwant, result: Result<String, String>) {
+        if let Follow::Theirs(chat) = self {
+            deliver_resumed(state, chat, kwant, result).await;
+        }
+    }
+}
+
+/// How many hand-offs [`climb`] goes up; hand-offs of hand-offs are capped far below it.
+const MAX_UP: usize = 16;
+
+/// Whose turn work in `thread_id` goes on from. `turn_id` is the turn that asked, when known.
+pub(in crate::server) async fn follow_up_of(state: &AppState, thread_id: Option<&str>, turn_id: Option<&str>) -> Follow {
+    climb(state, thread_id.map(str::to_string), turn_id.map(str::to_string), false).await
+}
+
+/// [`follow_up_of`] for work several turns of one chat stopped on: a customer's or a guest's
+/// when any of them was.
+pub(in crate::server) async fn follow_up_of_any(state: &AppState, thread_id: Option<&str>, turn_ids: &[String]) -> Follow {
+    if turn_ids.is_empty() {
+        return follow_up_of(state, thread_id, None).await;
+    }
+    let mut out = Follow::Own;
+    for turn in turn_ids {
+        match follow_up_of(state, thread_id, Some(turn)).await {
+            theirs @ Follow::Theirs(_) => return theirs,
+            ask @ Follow::Ask(_) => out = ask,
+            Follow::Own => {}
+        }
+    }
+    out
+}
+
+/// The options of a teammate's turn on hand-off `d`: those of the chat the task came from. Its
+/// text is the lead's to read, never the outsider's.
+pub(in crate::server) async fn follow_hand_off(state: &AppState, d: &crate::db::threads::Delegation) -> Follow {
+    climb(state, d.origin_thread_id.clone(), d.lead_turn_id.clone(), true).await
+}
+
+/// Whose turn the lead's follow-up on `batch` (hand-offs of one lead and chat) goes on from. An
+/// outsider's only when the whole batch is ([`split_batch`] sees to that): results of the
+/// person's own hand-offs are not theirs to read.
+pub(in crate::server) async fn follow_batch(state: &AppState, batch: &[crate::db::threads::Delegation]) -> Follow {
+    let mut out: Option<Follow> = None;
+    for d in batch {
+        let f = follow_up_of(state, d.origin_thread_id.as_deref(), d.lead_turn_id.as_deref()).await;
+        out = Some(match (out, f) {
+            (None, f) => f,
+            (Some(Follow::Own), Follow::Own) => Follow::Own,
+            (Some(theirs @ Follow::Theirs(_)), Follow::Theirs(_)) => theirs,
+            (Some(Follow::Ask(by)), _) | (_, Follow::Ask(by)) => Follow::Ask(by),
+            (Some(Follow::Theirs(chat)), Follow::Own) | (Some(Follow::Own), Follow::Theirs(chat)) => {
+                Follow::Ask(chat["purpose"].as_str().and_then(started_by).map(str::to_string))
+            }
+        });
+    }
+    out.unwrap_or(Follow::Own)
+}
+
+/// `batch` as the lead hears it: the hand-offs of an outsider's turns apart from the others in
+/// the same chat, so each follow-up answers whoever asked. One part for any other batch.
+pub(in crate::server) async fn split_batch(state: &AppState, batch: Vec<crate::db::threads::Delegation>) -> Vec<Vec<crate::db::threads::Delegation>> {
+    let (mut theirs, mut others) = (Vec::new(), Vec::new());
+    for d in batch {
+        match follow_up_of(state, d.origin_thread_id.as_deref(), d.lead_turn_id.as_deref()).await {
+            Follow::Theirs(_) => theirs.push(d),
+            _ => others.push(d),
+        }
+    }
+    [theirs, others].into_iter().filter(|p| !p.is_empty()).collect()
+}
+
+/// What the cards of a turn with this purpose say started it.
+fn started_by(purpose: &str) -> Option<&'static str> {
+    match purpose {
+        super::telegram::customers::PURPOSE => Some(super::telegram::customers::STARTED_BY),
+        super::desk_turns::PURPOSE | super::santa_desk::MAKER_PURPOSE => Some(super::desk_turns::STARTED_BY),
+        _ => None,
+    }
+}
+
+/// The turn `turn` in `thread`, then the turn that handed the thread's task over, and so on up to
+/// the chat it all started in. The turn's own record decides ([`note_turn`]); an outsider's thread
+/// without one, a thread that is gone and a failed read all ask. `above`: already in a teammate's
+/// work, whose text never goes outside.
+async fn climb(state: &AppState, mut thread: Option<String>, mut turn: Option<String>, mut above: bool) -> Follow {
+    for _ in 0..MAX_UP {
+        let Some(id) = thread else { return Follow::Own };
+        if let Some(t) = &turn {
+            match state.db.outsider_thread_turn(t).await {
+                Ok(Some((at, purpose))) if at == id => {
+                    return match started_by(&purpose) {
+                        None if purpose.is_empty() => Follow::Own,
+                        Some(_) if !above => Follow::Theirs(serde_json::json!({ "thread_id": id, "purpose": purpose })),
+                        by => Follow::Ask(by.map(str::to_string)),
+                    };
+                }
+                Ok(_) => {}
+                Err(_) => return Follow::Ask(None),
+            }
+        }
+        match state.db.get_thread(&id).await {
+            Ok(Some(t)) if t.created_by == super::telegram::customers::SOURCE => {
+                return Follow::Ask(Some(super::telegram::customers::STARTED_BY.into()));
+            }
+            Ok(Some(t)) if t.created_by == super::desk_turns::SOURCE => return Follow::Ask(Some(super::desk_turns::STARTED_BY.into())),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return Follow::Ask(None),
+        }
+        match state.db.delegation_for_thread(&id).await {
+            Ok(Some(d)) => (thread, turn, above) = (d.origin_thread_id, d.lead_turn_id, true),
+            Ok(None) => return Follow::Own,
+            Err(_) => return Follow::Ask(None),
+        }
+    }
+    Follow::Ask(None)
+}
+
+/// Records whose message a turn in an outsider's thread answers, for [`climb`]: `purpose` for
+/// theirs, the person's own otherwise. A turn that only asks ([`Follow::Ask`]) is recorded as
+/// neither, so work after it asks too.
+pub(in crate::server) async fn note_turn(state: &AppState, turn_id: &str, thread_id: Option<&str>, purpose: Option<&str>, asks_only: bool) {
+    let Some(thread_id) = thread_id else { return };
+    let theirs = purpose.filter(|p| started_by(p).is_some());
+    if theirs.is_none() {
+        if asks_only {
+            return;
+        }
+        // Read here, not through `is_outsiders_thread`: a failed read is no reason to call it the person's
+        match state.db.get_thread(thread_id).await {
+            Ok(Some(t)) if t.created_by == super::telegram::customers::SOURCE || t.created_by == super::desk_turns::SOURCE => {}
+            _ => return,
+        }
+    }
+    if let Err(e) = state.db.note_outsider_thread_turn(turn_id, thread_id, theirs.unwrap_or("")).await {
+        tracing::warn!(turn_id, error = %e, "couldn't record whose turn this is: work after it asks about every call");
+    }
+}
+
+/// The person said No to a card of an outsider's turn after that turn ended, or the card expired:
+/// the outsider hears what they hear when the bot can't answer ([`no_answer`]). Not while the turn
+/// or something else it asked for is still open, nor when the chat was handed to the person or
+/// they wrote there since the card. `told` holds the threads one sweep already told.
+pub(in crate::server) async fn card_closed(
+    state: &AppState,
+    approval: &crate::db::models::Approval,
+    chat: &Value,
+    told: &mut std::collections::HashSet<String>,
+) {
+    let (Some(thread_id), Some(_)) = (chat["thread_id"].as_str(), chat["purpose"].as_str().and_then(started_by)) else { return };
+    let turn = &approval.turn_id;
+    if told.contains(thread_id)
+        || state.turns.has_turn(turn)
+        || state.db.turn_has_waiting_approval(turn).await.unwrap_or(false)
+        || state.db.open_human_steps_for_turn(turn).await.is_ok_and(|s| !s.is_empty())
+        || state.db.list_questions(Some("open"), Some(thread_id), None).await.is_ok_and(|q| q.iter().any(|q| q.turn_id.as_deref() == Some(turn.as_str())))
+    {
+        return;
+    }
+    let Ok(Some(kwant)) = state.db.get_kwant(&approval.kwant_id).await else { return };
+    if super::spaces::ensure_active(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await.is_err() {
+        return;
+    }
+    if let Some(since) = approval.created_at {
+        if person_has_it(state, &kwant, thread_id, since).await {
+            return;
+        }
+    }
+    told.insert(thread_id.to_string());
+    no_answer(state, &approval.kwant_id, Some(thread_id), None).await;
+}
+
+/// Whether the outsider's chat was handed to the person, or they replied in it, since `since`.
+async fn person_has_it(state: &AppState, kwant: &Kwant, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    if super::telegram::customers::handed_over_since(state, kwant, thread_id, since).await || super::desk_turns::handed_over_since(state, thread_id, since).await {
+        return true;
+    }
+    state.db.list_messages(thread_id, 100).await.unwrap_or_default().iter().any(|m| {
+        m.sender_id == "user"
+            && m.created_at.is_some_and(|at| at >= since)
+            && m.meta.as_deref().and_then(|v| serde_json::from_str::<Value>(v).ok()).is_some_and(|v| !v["to_customer"].is_null() || !v["to_guest"].is_null())
+    })
 }
 
 /// late-approval-reaches-outsider: the reply of a turn resumed as an outsider's
@@ -165,7 +416,8 @@ pub(in crate::server) async fn is_outsiders_thread(state: &AppState, thread_id: 
 
 /// A restart cut this turn off and it isn't continued: an outsider who waited for it hears what
 /// they hear when the bot can't answer ([`no_answer`]). Not while a card or a browser step of it
-/// still waits on the person: answering that resumes the turn and its reply reaches the outsider.
+/// still waits on the person: answering either goes on as the outsider's turn ([`Follow::Theirs`])
+/// and its reply reaches them.
 pub(in crate::server) async fn cut_off(state: &AppState, t: &crate::db::continuity::RunningTurn) {
     if !is_outsiders_thread(state, t.thread_id.as_deref()).await {
         return;

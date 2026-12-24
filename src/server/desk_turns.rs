@@ -254,6 +254,12 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, 
     }
 }
 
+/// Whether this guest was handed to the host since `since` ([`outsider::card_closed`]).
+pub(in crate::server) async fn handed_over_since(state: &AppState, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some((_, s, guest, _)) = guest_of_thread(state, thread_id).await else { return false };
+    desk::waiting_guests(&s.spec, &s.kit_state).iter().any(|w| w.guest == guest && w.booking.is_none() && w.at >= since)
+}
+
 /// late-approval-reaches-outsider: the note a resumed guest turn's prompt ends with, the one
 /// [`run_one`] would give this guest now ([`outsider::resumed_note`]). `None` when the guest,
 /// their thread or the desk is gone.

@@ -338,7 +338,9 @@ async fn a_retried_expired_call_on_a_customer_turn_reaches_the_customer() {
     env.state.db.backdate_approval_for_test(&card.id, 25).await.unwrap();
     assert_eq!(kwnt::server::mcp_runtime::expire_unanswered(&env.state).await, 1);
     let to_ann = || tg.sent(&bot).into_iter().filter(|c| c.chat() == ANN.id).collect::<Vec<_>>();
-    assert_eq!(to_ann().len(), 1, "the expiry notice is the person's, never the customer's: {:?}", to_ann());
+    // Ann hears once that a person will reply; the expiry notice itself is the person's
+    wait_for("Ann to hear a person will reply", || async { to_ann().len() >= 2 }).await;
+    assert_eq!(to_ann()[1].text(), copy::HANDED_OFF, "{:?}", to_ann());
 
     let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{}/retry", card.id), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -350,12 +352,12 @@ async fn a_retried_expired_call_on_a_customer_turn_reaches_the_customer() {
         assert!(prompt.contains("The message above is from Ann, one of the business's customers, writing on Telegram"), "{prompt}");
         assert!(prompt.contains("Only your final reply goes back to Ann"), "{prompt}");
     }
-    wait_for("the retried turn's reply to reach Ann", || async { to_ann().len() >= 2 }).await;
+    wait_for("the retried turn's reply to reach Ann", || async { to_ann().len() >= 3 }).await;
     let sent = to_ann();
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    let text = sent[1].text();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let text = sent[2].text();
     assert!(text.contains("answer ") && text != copy::HANDED_OFF, "the bot's own reply: {text}");
-    assert!(!text.contains(&card.id) && !text.contains("/api/") && sent[1].buttons().is_empty(), "nothing into kwant: {text}");
+    assert!(!text.contains(&card.id) && !text.contains("/api/") && sent[2].buttons().is_empty(), "nothing into kwant: {text}");
     assert!(sent_elsewhere(tg, &bot, ANN.id).is_empty(), "{:?}", sent_elsewhere(tg, &bot, ANN.id));
 }
 

@@ -1574,7 +1574,7 @@ async fn resume_author(state: &AppState, row: &PrepushRow, origin: Option<crate:
     );
     let job = state.turns.start_job([origin.context_id.clone(), row.id.clone()]);
     let Ok(scope) = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await else { return };
-    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job);
+    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()));
 }
 
 /// What a card checks: the commits in a repo kwant can read, or the files a GitHub tool sends.
