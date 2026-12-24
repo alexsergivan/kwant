@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- With Dev mode on, a bot that says an episode or a post is live is no longer sent back to prove a deploy (#NNNN)
+- With Dev mode on, a bot that says an episode or a post is live is no longer sent back to prove a deploy (#2839)
 
 ## [Mac 0.12.38] - 2026-12-24
 
