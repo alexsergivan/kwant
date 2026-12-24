@@ -367,11 +367,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
       ? 'This one clears when you answer it on its card.'
       : switched === 'decide'
         ? 'This one clears when you Allow or Deny it on its card.'
-        : switched === 'browser'
-          ? `This one clears when you finish or decline it in ${bot}’s browser.`
-          : switched === 'tools'
-            ? 'This one clears when you press Done or Skip on its card in the chat.'
-            : null;
+        : switched === 'browser' || switched === 'tools'
+          ? 'This one clears when you press Done or Skip on its card in the chat.'
+          : null;
   const hint = gone ? 'Its card isn’t in this chat anymore.' : sent ? (action === 'run_again' ? 'Started.' : `Sent. This clears once ${bot} answers.`) : skipped ? RUN_AGAIN_SKIPPED : switchedHint ?? askHint(item, action, bot, clearable);
   const stepBtn =
     'kws-hit inline-flex items-center justify-center w-7 h-7 rounded-lg border border-hairline-strong text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-40 disabled:cursor-default kw-focus';

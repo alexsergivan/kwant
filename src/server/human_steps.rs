@@ -2191,5 +2191,8 @@ mod tests {
         for text in [HELD_FOR_PERSON, DESCRIPTION, &rules[0], &rules[1]] {
             assert_eq!(buttons_named(text), ["Done", "Skip"], "{text}");
         }
+        // The refusal to clear a step from Needs you names what the card does, not its buttons
+        let refused = crate::server::waiting::refused_text("use_step_decline");
+        assert_eq!(refused, "Do or skip the browser step instead, so the bot knows.");
     }
 }
