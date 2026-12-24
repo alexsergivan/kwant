@@ -1,0 +1,85 @@
+# Package deploy/helm/kwant and push it to GHCR as an OCI Helm chart:
+#   oci://ghcr.io/alexsergivan/charts/kwant
+#
+# mac.yml calls this for every full release, after its `image` job, so the chart's version and the
+# image it runs are the release's own. Run workflow publishes the chart for one released version again.
+name: helm-chart-oci
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Released version the chart gets and runs (for example 0.12.36)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version the chart gets and runs (for example 0.12.36)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: helm-chart-oci-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  push:
+    name: push Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The release is already out when this runs: a failed push must not fail the tagged run, which
+    # our release automation reads as a failed release. It can't sit on the calling job in mac.yml.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.16.4
+
+      - name: Lint and package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "not a release version: $VERSION" >&2
+            exit 1
+          fi
+          # never publish a chart whose image isn't there
+          docker buildx imagetools inspect "ghcr.io/alexsergivan/kwnt:${VERSION}" >/dev/null
+          helm lint deploy/helm/kwant
+          helm package deploy/helm/kwant --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP"
+          ls -l "$RUNNER_TEMP"
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Push the chart
+        # a step timeout is a failure; the job's own timeout cancels, which continue-on-error may not cover
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          helm push "$RUNNER_TEMP/kwant-${VERSION}.tgz" oci://ghcr.io/alexsergivan/charts
+
+      - name: Say that the chart was not published
+        if: failure()
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          msg="The Helm chart ${VERSION} was not published. The release itself is not affected; run the helm-chart-oci workflow to publish it again."
+          echo "::warning::${msg}"
+          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"
