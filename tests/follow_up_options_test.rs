@@ -23,7 +23,7 @@ use common::{call, call_tool_marker, call_with, invocations_with, send_direct, s
 use kwnt::db::human_steps::HumanStepPlace;
 use kwnt::db::mcp_suggestions::NewMcpSuggestion;
 use kwnt::db::models::{Approval, MessageExtra, NewApproval, NewMessage};
-use kwnt::db::questions::QuestionPlace;
+use kwnt::db::questions::{Question, QuestionPlace, QuestionReason};
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::CUSTOMER_NOTE;
 use kwnt::mcp::oauth_mock;
@@ -816,6 +816,55 @@ async fn a_teammates_work_goes_on_asking_after_a_late_allow() {
     assert!(heard.iter().all(|t| !t.contains("answer mate23") && !t.contains("answer more23")), "{heard:?}");
 }
 
+/// Bot A's kept-going turns in this chat, and kwant's open cards about them.
+async fn kept_going(env: &Env, chat: &str) -> (usize, Vec<String>) {
+    let turns = common::messages(env, chat).await.iter().filter(|m| m.meta.as_deref().is_some_and(|v| v.contains("\"keep_going\""))).count();
+    let open = env.state.db.list_questions(Some("open"), Some(chat), None).await.unwrap();
+    (turns, open.into_iter().map(|q| q.id).collect())
+}
+
+/// A task from a customer's chat that no turn is known to have handed over: after the lead's
+/// reply about it, nothing more starts by itself there.
+#[tokio::test]
+async fn a_task_from_a_customers_chat_is_not_kept_going_by_itself() {
+    let chat = start(Kind::Customer, 32).await;
+    let (env, before) = (&chat.env, chat.heard().await.len());
+    env.state.db.set_setting("keep_going_turns", "1").await.unwrap();
+    let task = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "thread_id": chat.thread, "title": "Job 32", "task": "Look this up REPLYTAG:mate32"});
+    ok(env, "POST", "/api/delegations", task).await;
+    lead_goes_on(env, 32).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    all_turns_over(env).await;
+    assert_eq!(kept_going(env, &chat.thread).await, (0, vec![]));
+    chat.hears(before).await;
+}
+
+/// A "Keep going?" card in a customer's chat with no record of whose work it was about.
+#[tokio::test]
+async fn an_older_keep_going_card_in_a_customers_chat_asks_first() {
+    let chat = start(Kind::Customer, 33).await;
+    let (env, before) = (&chat.env, chat.heard().await.len());
+    let place = QuestionPlace { kwant_id: env.a.clone(), channel_id: None, direct_kwant_id: None, thread_id: Some(chat.thread.clone()), turn_id: None };
+    let card = |q: &Question| {
+        let message = NewMessage {
+            channel_id: None,
+            direct_kwant_id: None,
+            sender_role: "kwant".into(),
+            sender_id: q.kwant_id.clone(),
+            text: q.question.clone(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        Some((message, MessageExtra { thread_id: q.thread_id.clone(), meta: Some(json!({"keep_going_card": true})) }))
+    };
+    let (q, _) = env.state.db.create_question_with_card(&place, "Keep going?", &[], QuestionReason::default(), card).await.unwrap();
+    ok(env, "POST", &format!("/api/questions/{}/answer", q.id), json!({"text": format!("Keep going {}", asks("again33"))})).await;
+    asked_first(env, &env.a, &chat.thread, "again33").await;
+    all_turns_over(env).await;
+    chat.hears(before).await;
+}
+
 // ---- the owner's own work stays as it is --------------------------------------------------------
 
 #[tokio::test]
@@ -912,5 +961,22 @@ async fn the_owners_hand_off_in_a_customers_chat_stays_theirs() {
     lead_goes_on(env, 31).await;
     no_cards(env).await;
     assert!(replies(env, &chat.thread).await.iter().any(|t| t.contains("answer owner31")));
+    chat.hears(before).await;
+}
+
+/// The owner's own work in a customer's chat stops halfway: it is kept going, and "Keep going?"
+/// answered, as before.
+#[tokio::test]
+async fn the_owners_keep_going_card_in_a_customers_chat_stays_theirs() {
+    let chat = start(Kind::Customer, 34).await;
+    let (env, before) = (&chat.env, chat.heard().await.len());
+    env.state.db.set_setting("keep_going_turns", "1").await.unwrap();
+    chat.owner_writes(34, &format!("Ask your colleague {} ASKFIRST", hands_over(&env.b, 34, "Look this up REPLYTAG:mate34"))).await;
+    lead_goes_on(env, 34).await;
+    wait_for("the card", || async { !kept_going(env, &chat.thread).await.1.is_empty() }).await;
+    let (turns, open) = kept_going(env, &chat.thread).await;
+    assert_eq!((turns, open.len()), (1, 1));
+    ok(env, "POST", &format!("/api/questions/{}/answer", open[0]), json!({"text": format!("Keep going {}", asks("again34"))})).await;
+    ran_at_once(env, &chat.thread, "again34").await;
     chat.hears(before).await;
 }

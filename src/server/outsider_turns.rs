@@ -154,6 +154,14 @@ impl Follow {
         matches!(self, Follow::Theirs(_))
     }
 
+    pub(in crate::server) fn is_own(&self) -> bool {
+        matches!(self, Follow::Own)
+    }
+
+    pub(in crate::server) fn only_asks(&self) -> bool {
+        matches!(self, Follow::Ask(_))
+    }
+
     /// The same options without the outsider's purpose, for a turn beside theirs that answers
     /// nobody outside (a lead's card review).
     pub(in crate::server) fn asking(&self) -> Follow {

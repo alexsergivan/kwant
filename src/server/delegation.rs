@@ -1629,6 +1629,11 @@ async fn continue_lead(
         super::routes::run_handoffs_boxed(&scope, &spoken, &[(lead.clone(), reply.clone())], &user_prompt).await;
         // The chain may be over now: several open questions for the person become one list
         super::asks::consolidate(&scope).await;
+        // Work for someone outside goes no further by itself: what kwant starts from here on has
+        // the person's own options
+        if follow.only_asks() {
+            return;
+        }
         // Nothing handed on, asked or marked done: the lead goes on (after the review above, so
         // a review line isn't where the chat stops)
         super::keep_going::after_lead_turn(&scope, &lead, before, reply).await;
