@@ -70,6 +70,7 @@ pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
+pub mod outsider_turns;
 pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
@@ -393,6 +394,8 @@ impl Database {
         // 0.7.8: Telegram bridge (add-only)
         db.migrate_telegram().await?;
         db.migrate_telegram_customers().await?;
+        // 0.12.39: whose message a turn in a customer's or guest's thread answered (add-only)
+        db.migrate_outsider_turns().await?;
         // 0.7.9: Show it once recordings (add-only). After every step that can rebuild `kwants`
         // or `skills`, which would drop its delete triggers
         db.migrate_show_once().await?;
