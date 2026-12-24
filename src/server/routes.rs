@@ -5538,6 +5538,8 @@ async fn send_chat_routed(
     // Set when that is the lead of a gathered list of questions (see `super::asks`)
     let mut gathered: Option<serde_json::Value> = None;
     let mut last_speaker: Option<String> = None;
+    // Another bot's plain question is open and the message doesn't really ask about kwant: not Pip's
+    let mut not_for_pip = false;
     // The channel route worked out while deciding that, reused below instead of asking Laya twice
     let mut pre_route: Option<crate::router::team::ChannelRoute> = None;
     if let (None, None, None, None, Some(cid)) =
@@ -5548,8 +5550,11 @@ async fn send_chat_routed(
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
         let channel = state.db.get_channel(cid).await.ok().flatten();
         let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
-        // #general has every bot in the space, so a new question there isn't about a routine's post
-        last_speaker = if general {
+        // #general has every bot in the space, so a new question there isn't about a routine's post;
+        // a bare "yes" may well be
+        last_speaker = if general && crate::router::team::is_go_ahead(&payload.prompt) {
+            crate::router::sticky::last_speaker_for_a_go_ahead(&recent, &all_kwants)
+        } else if general {
             crate::router::sticky::last_speaker_outside_routines(&recent)
         } else {
             recent.iter().rev().find(|m| m.sender_role == "kwant")
@@ -5559,14 +5564,17 @@ async fn send_chat_routed(
             let mut sticks = true;
             // A plain "…?" reply gives way when the message clearly belongs to another bot
             if let Some(channel) = channel.as_ref().filter(|_| !a.card) {
-                // In #general a message about kwant itself is Pip's (routed there below)
+                // In #general a real question about kwant itself is Pip's (routed there below). One that
+                // only looks like it may be the answer, so it stays with the bot that asked
                 let pip = if general {
                     super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
                 } else {
                     None
                 };
-                if let Some(pip) = pip {
-                    sticks = pip.id == a.kwant.id;
+                let pip_asked = pip.as_ref().is_some_and(|p| p.id == a.kwant.id);
+                not_for_pip = pip.is_some() && !pip_asked && !super::guide::asks_about_the_app(&payload.prompt);
+                if pip.is_some() && !not_for_pip {
+                    sticks = pip_asked;
                 } else {
                     let left_out = not_routed(&state, &space, &all_kwants).await;
                     let members = routing_members(channel, &all_kwants, &left_out);
@@ -6012,7 +6020,7 @@ async fn send_chat_routed(
                 let general = channel.name == "general";
                 // kg4: a question about kwant itself in #general goes to Pip, the guide, before
                 // any routing; everything else routes as before (Pip is never a candidate)
-                let guide = if general && channel.routing_mode == "auto" {
+                let guide = if general && channel.routing_mode == "auto" && !not_for_pip {
                     super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
                 } else {
                     None
