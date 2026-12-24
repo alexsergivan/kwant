@@ -689,9 +689,22 @@ fn start_failure(tool_kind: &str, here: bool) -> String {
     format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
 }
 
+/// Every sentence [`start_failure`] can write.
+fn start_failures() -> impl Iterator<Item = String> {
+    ["claude", "codex", "grok"].into_iter().flat_map(|kind| [true, false].map(|here| start_failure(kind, here)))
+}
+
 /// Whether a driver error is exactly [`start_failure`]'s words, which are shown as they are.
 pub(crate) fn is_start_failure(m: &str) -> bool {
-    ["claude", "codex", "grok"].iter().any(|kind| [true, false].iter().any(|here| m == start_failure(kind, *here)))
+    start_failures().any(|s| m == s)
+}
+
+/// Whether a failed run's error (any case) ends with [`start_failure`]'s whole sentence, possibly
+/// with text in front ("the bot's turn failed: …"). Text after it, or a part of it, isn't kwant's
+/// own failed start.
+pub(crate) fn ends_with_start_failure(error: &str) -> bool {
+    let t = error.trim_end().to_lowercase();
+    start_failures().any(|s| t.ends_with(&s.to_lowercase()))
 }
 
 pub fn codex_feature_args() -> Vec<String> {
