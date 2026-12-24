@@ -1784,6 +1784,10 @@ impl BrowserController {
         }
     }
 
+    /// Whether a live view has the browser now ([`Self::take_control`]). A step's own hold
+    /// ([`Self::hold_for_person`]) is not the person being there.
+    pub fn person_has_control(&self) -> bool { self.view_leases.load(Ordering::SeqCst) > 0 }
+
     /// Locks the browser to the person until [`Self::release_person_hold`]. Waits briefly for a
     /// bot action in flight; `false` if it couldn't (the person already has control, say).
     pub async fn hold_for_person(&self) -> bool {

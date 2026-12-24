@@ -30,11 +30,26 @@
 //! is gone in Ben's browser"), its bot carries on, and its same-site siblings close as after a Done
 //! ([`close_gone_sign_ins`]). A bot's own ask closes that way only once kwnt has seen the wall on
 //! its page since it asked: an email-first sign-in shows no password field ([`may_close_when_gone`]).
+//!
+//! old-sign-in-ask-lets-go: the person may answer by typing in the chat and leave the card open, and
+//! the bot's page then stayed held for days. When the bot that asked calls its browser again and
+//! every step open on that page is a sign-in it asked for at least [`LET_GO_AFTER_MINUTES`] ago that
+//! no turn waits on, with the person not on the page ([`may_let_go`]), those steps close as
+//! `resolved_auto` with why and the call runs ([`make_way`]). No turn starts: the bot is already in
+//! one, and its tool result says the ask was closed. Any other step still refuses the call, and the
+//! refusal names it ([`held_text`]). So does any step when the call comes from a guarded turn
+//! ([`SelfScope::guarded`]): an outside person's message, or kwnt working ahead while the person is
+//! away, never closes a card that waits for them. A site that stays signed out gets a new card each time its bot
+//! asks again, but the phone hears of it once in [`SIGN_IN_REASK_HOURS`] ([`HumanStepHub::ask_pushes`]).
+//!
+//! An open step also remembers the newest job it blocked ([`remember_blocked_job`]): a card asked for
+//! job A may be answered days later, when the bot is stuck on job B. The turn its answer starts
+//! carries on with B, not with what the card was opened for ([`resume`]).
 
 use super::continuity::{notify, Notification, SelfScope};
-use super::routes::{scope_for, try_kwant_turn, TurnOpts};
+use super::routes::{scope_for, truncate_chars, try_kwant_turn, TurnOpts, CONTINUE_PROMPT};
 use super::AppState;
-use crate::db::human_steps::{clean_request, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES};
+use crate::db::human_steps::{clean_request, BlockedJob, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES, LET_GO_ENDING};
 use crate::db::models::{McpServer, MessageExtra, NewMessage};
 use crate::drivers::events::RuntimeEvent;
 use crate::sandbox::browser::{detect_bot_wall, BrowserController, CaptchaHit};
@@ -44,6 +59,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -99,6 +115,18 @@ struct Waiter {
     chat: Option<(String, String)>,
 }
 
+/// The newest sign-in ask for one site on one browser page ([`HumanStepHub::ask_pushes`]).
+struct LastAsk {
+    step: String,
+    /// When the person was last pushed about this site on this page: by this ask, or by an earlier
+    /// one when this ask is `quiet`.
+    pushed_at: DateTime<Utc>,
+    /// kwnt closed it because its bot came back ([`make_way`]).
+    let_go: bool,
+    /// It showed its card without a push.
+    quiet: bool,
+}
+
 /// The turns waiting on a human step, by step id. Empty (no cost) when unused.
 pub struct HumanStepHub {
     waiters: Mutex<HashMap<String, Waiter>>,
@@ -116,6 +144,10 @@ pub struct HumanStepHub {
     /// show the sign-in wall on their site since they were asked ([`may_close_when_gone`]). Kept
     /// in memory only: after a restart such a step waits for its wall to be seen again.
     walls_seen: Mutex<HashSet<String>>,
+    /// old-sign-in-ask-lets-go: the newest sign-in ask by browser page and site. Kept in memory
+    /// only: a restart costs one extra push. Entries last pushed about [`SIGN_IN_REASK_HOURS`] ago
+    /// go when the next ask is made.
+    last_asks: Mutex<HashMap<(String, String), LastAsk>>,
 }
 
 impl Default for HumanStepHub {
@@ -129,6 +161,7 @@ impl Default for HumanStepHub {
             turns: Mutex::default(),
             next_turn: AtomicU64::new(1),
             walls_seen: Mutex::default(),
+            last_asks: Mutex::default(),
         }
     }
 }
@@ -198,6 +231,35 @@ impl HumanStepHub {
     /// Step `id` closed: nothing to remember about its page any more.
     pub fn forget_wall(&self, id: &str) {
         self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+
+    /// Records the new sign-in or code ask `step` for `site` on browser page `page`, and whether to
+    /// push it to the person. Quiet only for a sign-in when the ask before it was let go
+    /// ([`Self::let_go`]) and the last push about this site on this page is under
+    /// [`SIGN_IN_REASK_HOURS`] old. The push's age counts, not the last ask's: asks half an hour
+    /// apart would otherwise keep each other quiet for good.
+    pub fn ask_pushes(&self, page: &str, site: &str, step: &HumanStep, now: DateTime<Utc>) -> bool {
+        // a clock that was set back makes no push "recent"
+        let recent = |a: &LastAsk| (0..SIGN_IN_REASK_HOURS * 3600).contains(&(now - a.pushed_at).num_seconds());
+        let mut asks = self.last_asks.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (page.to_string(), site.to_string());
+        let heard = asks.get(&key).filter(|a| step.kind == "sign_in" && a.let_go && recent(a)).map(|a| a.pushed_at);
+        asks.retain(|_, a| recent(a));
+        asks.insert(key, LastAsk { step: step.id.clone(), pushed_at: heard.unwrap_or(now), let_go: false, quiet: heard.is_some() });
+        heard.is_none()
+    }
+
+    /// kwnt closed ask `id` because its bot came back to the browser.
+    pub fn let_go(&self, id: &str) {
+        for a in self.last_asks.lock().unwrap_or_else(|e| e.into_inner()).values_mut().filter(|a| a.step == id) {
+            a.let_go = true;
+        }
+    }
+
+    /// Whether ask `id` shows its card without a push ([`Self::ask_pushes`]). Telegram's own
+    /// message about a new step follows it too.
+    pub fn is_quiet(&self, id: &str) -> bool {
+        self.last_asks.lock().unwrap_or_else(|e| e.into_inner()).values().any(|a| a.quiet && a.step == id)
     }
 
     /// Whether a live turn is waiting on this step.
@@ -437,6 +499,182 @@ pub async fn browser_is_held(state: &AppState, page: &str) -> bool {
     state.db.human_step_open_on(page).await.unwrap_or(false)
 }
 
+/// How old a sign-in ask is before the bot that asked may have its browser back without a Done.
+pub const LET_GO_AFTER_MINUTES: i64 = 30;
+
+/// Whether an open step gives way to a browser call by bot `by`: a sign-in (never a CAPTCHA, a code,
+/// a tools step or anything else) that this bot asked for at least [`LET_GO_AFTER_MINUTES`] ago, that
+/// no turn waits on (`waiting`), while the person isn't on its page (`person_there`).
+pub fn may_let_go(s: &HumanStep, by: &str, waiting: bool, person_there: bool, now: DateTime<Utc>) -> bool {
+    s.kind == "sign_in"
+        && !is_tools_step(s)
+        && s.kwant_id == by
+        && !waiting
+        && !person_there
+        && now - s.created_at >= chrono::Duration::minutes(LET_GO_AFTER_MINUTES)
+}
+
+/// Bot `by` is about to use browser page `page`. `Ok(None)`: nothing holds it. `Ok(Some(note))`:
+/// only old sign-in asks of its own did ([`may_let_go`]); they are closed, and `note` goes with the
+/// call's result. `Err(text)`: a step still holds it, and the call is refused with `text`. All or
+/// nothing: one step that stays keeps every step on the page open. A guarded turn
+/// ([`SelfScope::guarded`]) closes none and is always refused. Starts and wakes no turn: `turn`,
+/// the bot's turn that made the call, just goes on. Refused, its job is what the answer to the steps
+/// carries on with ([`remember_blocked_job`]).
+pub async fn make_way(state: &AppState, page: &str, by: &str, turn: Option<&SelfScope>) -> Result<Option<String>, String> {
+    let open = state.db.open_human_steps_on(page).await.unwrap_or_default();
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let ctrl = state.browser_controllers.lock().await.get(page).cloned();
+    let person_there = ctrl.is_some_and(|c| c.watchers() > 0 || c.person_has_control());
+    let now = Utc::now();
+    let guarded = turn.is_some_and(|t| t.guarded);
+    if guarded || !open.iter().all(|s| may_let_go(s, by, state.human_steps.is_waiting(&s.id), person_there, now)) {
+        remember_blocked_job(state, turn, &open).await;
+        return Err(held_text(&open, by, now));
+    }
+    let reason = let_go_reason(&bot_name(state, by).await);
+    let mut closed = Vec::new();
+    for s in &open {
+        // `None`: the person answered it in the meantime, or another call of this bot closed it
+        let Some(s) = close_with(state, &s.id, "resolved_auto", Some(&reason)).await else { continue };
+        state.human_steps.let_go(&s.id);
+        say_closed(state, &s, &reason, None).await;
+        tracing::info!(human_step_id = %s.id, kwant_id = %by, page, "an old sign-in ask without a Done was closed: its bot uses the browser again");
+        closed.push(s);
+    }
+    let left = state.db.open_human_steps_on(page).await.unwrap_or_default();
+    if !left.is_empty() {
+        remember_blocked_job(state, turn, &left).await;
+        return Err(held_text(&left, by, now));
+    }
+    Ok((!closed.is_empty()).then(|| let_go_note(&closed, now)))
+}
+
+/// The most of a blocked job's request kept with a step, in bytes. The chat has all of it.
+const MAX_BLOCKED_REQUEST: usize = 4000;
+
+/// What stands before the request in the prompt of a turn that carries on with a blocked job
+/// ([`with_blocked_job`]). The request is the last thing there, so [`request_in`] can take it out again.
+const BLOCKED_JOB_MARK: &str = "\n\nThe job to carry on with, as it was asked:\n";
+
+/// `steps` keep `turn` from its browser page: each one the same bot asked for in the same chat, in an
+/// earlier turn, remembers this turn's job as the one its answer carries on with. The newest wins.
+///
+/// Never a guarded turn's ([`SelfScope::guarded`]): an outside person's message, or work kwnt started by
+/// itself, asks about every call, and [`resume`] starts an ordinary turn that doesn't. And what kwnt
+/// does ahead while the person is away is no job of theirs, so it never replaces the one they asked for.
+async fn remember_blocked_job(state: &AppState, turn: Option<&SelfScope>, steps: &[HumanStep]) {
+    let Some((turn, turn_id)) = turn.and_then(|t| Some((t, t.turn_id.as_deref()?))) else { return };
+    let mine: Vec<&HumanStep> = steps.iter().filter(|s| blocks_job_of(s, turn)).collect();
+    if mine.is_empty() {
+        return;
+    }
+    let prompt = state.db.running_turn(turn_id).await.ok().flatten().and_then(|t| t.prompt);
+    let job = BlockedJob { turn_id: turn_id.into(), request: prompt.as_deref().and_then(request_in) };
+    for s in mine {
+        if state.db.set_blocked_job(&s.id, &job).await.unwrap_or(false) {
+            tracing::info!(human_step_id = %s.id, turn_id, "this step blocks a newer job: its answer carries on with that one");
+        }
+    }
+}
+
+/// Whether the answer to `s` may carry on with the job of `turn` ([`remember_blocked_job`]).
+fn blocks_job_of(s: &HumanStep, turn: &SelfScope) -> bool {
+    let chat = s.thread_id.as_ref().or(s.channel_id.as_ref()).or(s.direct_kwant_id.as_ref());
+    !turn.guarded && s.kwant_id == turn.kwant_id && s.turn_id != turn.turn_id && !is_tools_step(s) && chat.is_some() && chat == chat_key(turn).as_ref()
+}
+
+/// What a turn with this prompt was asked. A turn that itself carries on with a blocked job has that
+/// job's request; kwnt's "pick up where you left off" says nothing of the job, so `None`.
+fn request_in(prompt: &str) -> Option<String> {
+    let request = prompt.split_once(BLOCKED_JOB_MARK).map_or(prompt, |(_, r)| r).trim();
+    if request.is_empty() || request == CONTINUE_PROMPT {
+        return None;
+    }
+    let kept = truncate_chars(request, MAX_BLOCKED_REQUEST);
+    Some(if kept.len() < request.len() { format!("{kept}…") } else { kept.to_string() })
+}
+
+/// `prompt`, the news of a step's answer, for a turn that carries on with `job` rather than with what
+/// the step was asked for.
+fn with_blocked_job(prompt: &str, job: &BlockedJob) -> String {
+    let which = "Which task: this step was asked for in an older one, and it has blocked a newer job since. Carry on with the \
+                 newer job. Read the chat first: if it is already done, say so instead of doing it again. Don't start the \
+                 older task again; if it isn't done either, say so in one line.";
+    match &job.request {
+        Some(request) => format!("{prompt}\n\n{which}{BLOCKED_JOB_MARK}{request}"),
+        None => format!("{prompt}\n\n{which} The newer job is the newest request in this chat."),
+    }
+}
+
+/// The line an old sign-in ask closed by [`make_way`] carries on its card and in its chat. It ends
+/// in [`LET_GO_ENDING`] whatever the bot's name, and doesn't start with the name: the card puts
+/// "Closed:" before it and lowercases its first word.
+pub fn let_go_reason(bot: &str) -> String {
+    let bot: String = bot.chars().take(100).collect();
+    format!("Nobody pressed Done on the sign-in, and {bot}{LET_GO_ENDING}")
+}
+
+/// What the bot is told with its call's result when [`make_way`] closed its old asks. The person may
+/// have signed in and said so in the chat, so it says only that nobody pressed Done.
+fn let_go_note(closed: &[HumanStep], now: DateTime<Utc>) -> String {
+    let (asks, them) = if closed.len() == 1 { ("ask", "it") } else { ("asks", "them") };
+    let which: Vec<String> = closed.iter().map(|s| format!("{}asked {}", on_site(s), asked_ago(s.created_at, now))).collect();
+    format!(
+        "Note from kwnt: nobody pressed Done on your earlier sign-in {asks} ({}), so kwnt closed {them} now that you use the browser again. \
+         The sign-in may already be done: look at the page first, and ask again with {TOOL} only if it still asks you to sign in.",
+        which.join("; "),
+    )
+}
+
+/// What a bot (`by`) is told when its browser call is refused because `open` steps hold the page:
+/// what each one is, its site and when it was asked, and what frees the browser. Never the full
+/// address or the reason a bot wrote. Both ways a bot reaches the browser (its tools and its HTTP
+/// address) say this.
+pub fn held_text(open: &[HumanStep], by: &str, now: DateTime<Utc>) -> String {
+    let steps: Vec<String> = open
+        .iter()
+        .map(|s| {
+            let what = match s.kind.as_str() {
+                "sign_in" => "a sign-in",
+                "captcha" => "a human check",
+                "two_factor" => "a sign-in code",
+                _ => "a step only they can do",
+            };
+            format!("{what} {}asked {} ({})", on_site(s), asked_ago(s.created_at, now), s.created_at.format("%b %-d, %H:%M UTC"))
+        })
+        .collect();
+    let waiting = if steps.is_empty() { String::new() } else { format!(": {}", steps.join("; ")) };
+    let card = if steps.len() > 1 { "each card" } else { "that card" };
+    // only the bot that asked is started again by the answer
+    let next = if open.iter().any(|s| s.kwant_id == by) {
+        "Stop browser actions and end your turn with a short note on what you're waiting for; you get a new turn when they answer."
+    } else {
+        "Stop browser actions and finish your turn without the browser."
+    };
+    format!("The browser is waiting on the person{waiting}. Done or Skip on {card} frees the browser. {next}")
+}
+
+/// `"for example.com, "`: the step's site as its host, or nothing when the step names no address.
+fn on_site(s: &HumanStep) -> String {
+    let host = s.url.as_deref().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()));
+    host.map(|h| format!("for {h}, ")).unwrap_or_default()
+}
+
+/// How long ago, in words: "just now", "5 minutes ago", "1 hour ago", "3 days ago".
+fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let minutes = (now - at).num_minutes();
+    let (n, unit) = match minutes {
+        ..=0 => return "just now".into(),
+        1..=59 => (minutes, "minute"),
+        60..=2879 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 // Agent tool
 
 pub const DESCRIPTION: &str = "Ask the person to do one step in the bot browser that only they can do: sign in \
@@ -612,6 +850,9 @@ async fn raise_step(
             });
         }
     };
+    if !is_new {
+        remember_blocked_job(state, Some(scope), std::slice::from_ref(&step)).await;
+    }
     // Another turn of this bot asked for the same sign-in and still waits on it: one card and one
     // waiter, and this turn steps aside instead of the person being asked twice
     if !is_new && step.turn_id != place.turn_id && hub.is_waiting(&step.id) {
@@ -654,35 +895,39 @@ async fn raise_step(
             }
             let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
         }
+        // Before anyone hears of the step: Telegram's message goes out on `changed`
+        let push = pushes(state, &step).await;
         changed(state, &step).await;
         // A turn that doesn't wait on the step isn't shown as waiting
         if let Some(turn) = step.turn_id.as_deref().and_then(super::activity::TurnActivity::find).filter(|_| wait_for_it) {
             let title = format!("Waiting for you: {}", step.reason);
             turn.wait("human_step", &step.id, &title, Some(TOOL));
         }
-        notify(
-            state,
-            Notification {
-                kind: "human_step",
-                kwant_id: scope.kwant_id.clone(),
-                kwant_name: scope.kwant_name.clone(),
-                channel_id: origin.channel_id.clone(),
-                title: if is_tools_step(&step) {
-                    format!("{} needs you in Tools", scope.kwant_name)
-                } else {
-                    format!("{} needs you in the browser", scope.kwant_name)
+        if push {
+            notify(
+                state,
+                Notification {
+                    kind: "human_step",
+                    kwant_id: scope.kwant_id.clone(),
+                    kwant_name: scope.kwant_name.clone(),
+                    channel_id: origin.channel_id.clone(),
+                    title: if is_tools_step(&step) {
+                        format!("{} needs you in Tools", scope.kwant_name)
+                    } else {
+                        format!("{} needs you in the browser", scope.kwant_name)
+                    },
+                    body: if is_tools_step(&step) {
+                        step.reason.clone()
+                    } else {
+                        format!("{}. Open the chat, do it in the browser panel, then press Done.", kind_label(&step.kind))
+                    },
+                    thread_id: step.thread_id.clone(),
+                    card_id: None,
                 },
-                body: if is_tools_step(&step) {
-                    step.reason.clone()
-                } else {
-                    format!("{}. Open the chat, do it in the browser panel, then press Done.", kind_label(&step.kind))
-                },
-                thread_id: step.thread_id.clone(),
-                card_id: None,
-            },
-        )
-        .await;
-        tracing::info!(human_step_id = %step.id, kwant_id = %scope.kwant_id, source, wait_for_it, "agent asked the person for a browser step");
+            )
+            .await;
+        }
+        tracing::info!(human_step_id = %step.id, kwant_id = %scope.kwant_id, source, wait_for_it, push, "agent asked the person for a browser step");
     }
 
     let Some(mut rx) = rx else { return Ok(None) };
@@ -717,6 +962,29 @@ async fn raise_step(
             Ok(None)
         }
     }
+}
+
+/// Whether the person gets a push for the new step: always, except a sign-in
+/// [`HumanStepHub::ask_pushes`] keeps quiet. Its site is the step's address, or the page's own when
+/// the bot named none, compared like two sign-ins are ([`crate::db::human_steps::registrable_domain`]):
+/// a bot may write the address another way each time.
+async fn pushes(state: &AppState, step: &HumanStep) -> bool {
+    if is_tools_step(step) || !matches!(step.kind.as_str(), "sign_in" | "two_factor") {
+        return true;
+    }
+    let Some(page) = step.page() else { return true };
+    let address = match &step.url {
+        Some(u) => Some(u.clone()),
+        None => {
+            let ctrl = state.browser_controllers.lock().await.get(page).cloned();
+            match ctrl {
+                Some(c) => c.current_url.lock().await.clone(),
+                None => None,
+            }
+        }
+    };
+    let Some(site) = address.as_deref().and_then(crate::db::human_steps::registrable_domain) else { return true };
+    state.human_steps.ask_pushes(page, &site, step, Utc::now())
 }
 
 /// Raised by kwnt when a browser tool lands on a CAPTCHA: the turn waits for the person like
@@ -754,7 +1022,8 @@ pub async fn ask_for_bot_wall(state: &AppState, scope: &SelfScope, on: &str, pag
     }
 }
 
-/// How long kwnt waits before asking again about a sign-in wall it already asked about on a page.
+/// How long kwnt waits before asking again about a sign-in wall it already asked about on a page, and
+/// before pushing again about a site whose last ask it let go ([`HumanStepHub::ask_pushes`]).
 pub const SIGN_IN_REASK_HOURS: i64 = 12;
 
 /// The step's line for a sign-in wall kwnt found: who needs what, where, and what happens next.
@@ -1255,7 +1524,8 @@ pub async fn heal_left_behind_sign_ins(state: &AppState) -> usize {
 
 /// A late answer: a new turn in the step's chat, queued like any other turn. In an ended
 /// delegation's thread the specialist's new result also goes back to the lead, as for a late
-/// answer to a question ([`super::delegation::resume_after_answer`]).
+/// answer to a question ([`super::delegation::resume_after_answer`]). The turn carries on with the
+/// newest job the step blocked, when there is one ([`remember_blocked_job`]).
 async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(Some(kwant)) = state.db.get_kwant(&s.kwant_id).await else {
         return;
@@ -1312,6 +1582,17 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         // Not an answer: nothing to tell a new turn. A message's own turn reads the message.
         Outcome::AlreadyAsked | Outcome::Message => return,
     };
+    let blocked = state.db.blocked_job(&s.id).await.ok().flatten();
+    let prompt = match &blocked {
+        Some(job) => with_blocked_job(&prompt, job),
+        None => prompt,
+    };
+    // Two steps can have blocked the same job (two addresses of one site, both closed by one Done):
+    // it is started once
+    let once = blocked.map(|job| format!("blocked-job:{}", job.turn_id)).unwrap_or_default();
+    if state.turns.has_job(&once) {
+        return;
+    }
     // The specialist of an ended delegation asked for the step: its new result goes back to the
     // lead (a late Done in the thread used to end there, so the task just stalled for the person)
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
@@ -1320,7 +1601,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         }
     }
     let depth = delegation.map(|d| d.depth).unwrap_or(0);
-    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
+    let job = state.turns.start_job([s.context_id(), s.id.clone(), once]);
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
@@ -1546,6 +1827,7 @@ mod tests {
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: false,
         }
     }
 
@@ -1643,6 +1925,155 @@ mod tests {
             tools_server: None,
             tools_server_id: None,
             closed_reason: None,
+        }
+    }
+
+    /// old-sign-in-ask-lets-go: every part of the rule, one at a time.
+    #[test]
+    fn only_an_old_sign_in_of_the_same_bot_nobody_is_busy_with_is_let_go() {
+        let now = Utc::now();
+        let aged = |kind: &str, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", kind, Some("team"), None) };
+        let old = aged("sign_in", LET_GO_AFTER_MINUTES);
+        assert!(may_let_go(&old, "k", false, false, now));
+        assert!(!may_let_go(&aged("sign_in", LET_GO_AFTER_MINUTES - 1), "k", false, false, now), "too recent");
+        assert!(!may_let_go(&aged("sign_in", -60), "k", false, false, now), "a clock that was set back");
+        assert!(!may_let_go(&old, "k", true, false, now), "a turn waits on it");
+        assert!(!may_let_go(&old, "k", false, true, now), "the person is on the page");
+        assert!(!may_let_go(&old, "someone-else", false, false, now), "another bot's ask");
+        assert!(!may_let_go(&HumanStep { fix_in: Some("tools".into()), ..old.clone() }, "k", false, false, now), "a tools step");
+        for kind in ["captcha", "two_factor", "other"] {
+            assert!(!may_let_go(&aged(kind, 5000), "k", false, false, now), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_each_step_its_site_and_when_and_nothing_else() {
+        let now = "2026-03-04T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let at = |kind: &str, url: Option<&str>, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", kind, Some("team"), url) };
+        let sign_in = at("sign_in", Some("https://www.example.com/quiet/login"), 3 * 1440);
+        assert_eq!(
+            held_text(std::slice::from_ref(&sign_in), "k", now),
+            "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC). \
+             Done or Skip on that card frees the browser. Stop browser actions and end your turn with a short note on what you're waiting for; \
+             you get a new turn when they answer."
+        );
+        assert_eq!(
+            held_text(&[sign_in, at("other", None, 5)], "someone-else", now),
+            "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC); \
+             a step only they can do asked 5 minutes ago (Mar 4, 11:55 UTC). \
+             Done or Skip on each card frees the browser. Stop browser actions and finish your turn without the browser."
+        );
+    }
+
+    #[test]
+    fn how_long_ago_reads_in_whole_units() {
+        let now = Utc::now();
+        for (minutes, want) in [
+            (-5, "just now"), (0, "just now"), (1, "1 minute ago"), (59, "59 minutes ago"), (60, "1 hour ago"),
+            (119, "1 hour ago"), (2879, "47 hours ago"), (2880, "2 days ago"), (4321, "3 days ago"),
+        ] {
+            assert_eq!(asked_ago(now - chrono::Duration::minutes(minutes), now), want, "{minutes}");
+        }
+    }
+
+    #[test]
+    fn the_note_says_nobody_pressed_done_and_sends_the_bot_to_look_first() {
+        let now = Utc::now();
+        let at = |url: Option<&str>, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", "sign_in", Some("team"), url) };
+        let first = at(Some("https://www.example.com/quiet/login"), 3 * 1440);
+        assert_eq!(
+            let_go_note(std::slice::from_ref(&first), now),
+            "Note from kwnt: nobody pressed Done on your earlier sign-in ask (for example.com, asked 3 days ago), so kwnt closed it now that \
+             you use the browser again. The sign-in may already be done: look at the page first, and ask again with request_human_step only if \
+             it still asks you to sign in."
+        );
+        let two = let_go_note(&[first, at(None, 45)], now);
+        assert!(two.contains("sign-in asks (for example.com, asked 3 days ago; asked 45 minutes ago), so kwnt closed them now"), "{two}");
+    }
+
+    /// Whose job a step's answer may carry on with, one part at a time.
+    #[test]
+    fn a_step_remembers_only_a_newer_job_of_its_own_bot_in_its_own_chat() {
+        let s = HumanStep { turn_id: Some("older".into()), ..step("a", "sign_in", Some("team"), None) };
+        let dm = || SelfScope { origin: Some(super::super::continuity::TurnOrigin { direct_kwant_id: Some("k".into()), ..Default::default() }), ..turn("k") };
+        assert!(blocks_job_of(&s, &dm()));
+        assert!(!blocks_job_of(&s, &SelfScope { guarded: true, ..dm() }), "a turn that asks about every call");
+        assert!(!blocks_job_of(&s, &SelfScope { kwant_id: "someone-else".into(), ..dm() }), "another bot");
+        assert!(!blocks_job_of(&s, &SelfScope { turn_id: Some("older".into()), ..dm() }), "the turn that asked");
+        assert!(!blocks_job_of(&s, &turn_in("k", "thread")), "another chat of the bot");
+        assert!(!blocks_job_of(&s, &turn("k")), "a turn with no chat");
+        assert!(!blocks_job_of(&HumanStep { fix_in: Some("tools".into()), ..s.clone() }, &dm()), "a tools step holds no page");
+        assert!(blocks_job_of(&HumanStep { thread_id: Some("thread".into()), ..s }, &turn_in("k", "thread")));
+    }
+
+    /// A job blocked again while kwnt carries on with it keeps its own words, not kwnt's around them.
+    #[test]
+    fn a_blocked_job_keeps_the_words_it_was_asked_in() {
+        let job = |request: Option<&str>| BlockedJob { turn_id: "t".into(), request: request.map(String::from) };
+        let news = "[The person did the browser step you asked for earlier]\nStep: Sign in";
+        let prompt = with_blocked_job(news, &job(Some("publish part two\n\nwith the new cover")));
+        assert!(prompt.starts_with(news) && prompt.ends_with("as it was asked:\npublish part two\n\nwith the new cover"), "{prompt}");
+        assert_eq!(request_in(&prompt).as_deref(), Some("publish part two\n\nwith the new cover"));
+        assert_eq!(request_in(" publish part two ").as_deref(), Some("publish part two"));
+        assert_eq!(request_in(CONTINUE_PROMPT), None);
+        assert_eq!(request_in("  "), None);
+        assert!(with_blocked_job(news, &job(None)).ends_with("The newer job is the newest request in this chat."));
+        let long = request_in(&"é".repeat(MAX_BLOCKED_REQUEST)).unwrap();
+        assert!(long.ends_with("é…") && long.len() <= MAX_BLOCKED_REQUEST + '…'.len_utf8());
+    }
+
+    /// A bot back every half hour on a site that stays signed out: one push in 12 hours, and it
+    /// isn't quiet for good.
+    #[test]
+    fn asks_let_go_one_after_another_push_once_in_12_hours() {
+        let hub = HumanStepHub::default();
+        let start = Utc::now();
+        let mut pushed = Vec::new();
+        for n in 0..=50 {
+            let ask = step(&format!("s{n}"), "sign_in", Some("team"), None);
+            let push = hub.ask_pushes("team", "example.com", &ask, start + chrono::Duration::minutes(30 * n));
+            assert_eq!(hub.is_quiet(&ask.id), !push, "ask {n}");
+            if push {
+                pushed.push(n / 2);
+            }
+            hub.let_go(&ask.id);
+        }
+        assert_eq!(pushed, [0, 12, 24], "hours");
+        assert_eq!(hub.last_asks.lock().unwrap().len(), 1);
+    }
+
+    /// Quiet only right after an ask that was let go, for the same site on the same page.
+    #[test]
+    fn only_a_sign_in_after_one_that_was_let_go_is_quiet() {
+        let hub = HumanStepHub::default();
+        let start = Utc::now();
+        let ask = |id: &str, kind: &str, page: &str, site: &str, minutes: i64| {
+            hub.ask_pushes(page, site, &step(id, kind, Some(page), None), start + chrono::Duration::minutes(minutes))
+        };
+        assert!(ask("a", "sign_in", "team", "example.com", 0));
+        assert!(ask("b", "sign_in", "team", "example.com", 40), "the one before ended some other way (Done, Decline)");
+        hub.let_go("a");
+        assert!(ask("c", "sign_in", "team", "example.com", 80), "only the newest ask counts");
+        hub.let_go("c");
+        assert!(ask("d", "sign_in", "team", "example.org", 90), "another site");
+        assert!(ask("e", "sign_in", "team#bot#chat", "example.com", 90), "another page");
+        assert!(!ask("f", "sign_in", "team", "example.com", 120));
+        assert!(hub.is_quiet("f") && !hub.is_quiet("e"));
+        assert!(ask("g", "sign_in", "team", "example.com", 160), "f was answered: pushed again");
+        hub.let_go("g");
+        assert!(ask("h", "two_factor", "team", "example.com", 200), "a code always pushes");
+        assert!(ask("i", "sign_in", "team", "example.com", 240), "and a sign-in after a code does");
+        hub.let_go("i");
+        assert!(ask("j", "sign_in", "team", "example.com", -600), "a clock that was set back");
+    }
+
+    /// `sign_in_asked_since` finds let-go asks by this ending.
+    #[test]
+    fn a_let_go_reason_keeps_its_ending_and_fits_whatever_the_name() {
+        for name in ["Ben".to_string(), "é".repeat(400)] {
+            let reason = let_go_reason(&name);
+            assert!(reason.ends_with(LET_GO_ENDING), "{reason}");
+            assert!(reason.chars().count() <= crate::db::human_steps::MAX_REASON_CHARS);
         }
     }
 
