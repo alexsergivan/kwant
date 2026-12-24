@@ -204,8 +204,15 @@ export function botsLine(bots: BotScope, nameOf: (id: string) => string | undefi
   return listJoin(names);
 }
 
-export function spacesLine(ids: string[], nameOf: (id: string) => string | undefined): string {
-  const names = ids.map((id) => nameOf(id) ?? 'a removed space');
+/**
+ * "Work and Home". `nameOf` is null while the spaces are loading or didn't load: then only the count, "2 spaces".
+ * Once they are here, one without a name is gone: "Work and a removed space", "Work and 2 removed spaces".
+ */
+export function spacesLine(ids: string[], nameOf: ((id: string) => string | undefined) | null): string {
+  if (!nameOf) return ids.length === 1 ? '1 space' : `${ids.length} spaces`;
+  const names = ids.map((id) => nameOf(id)).filter((n): n is string => !!n);
+  const removed = ids.length - names.length;
+  if (removed) names.push(removed === 1 ? 'a removed space' : `${removed} removed spaces`);
   return listJoin(names);
 }
 
