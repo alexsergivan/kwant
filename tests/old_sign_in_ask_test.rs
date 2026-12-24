@@ -5,6 +5,9 @@
 //! still wants it. No new turn starts. Anything else still refuses the call, and the refusal names
 //! the step's kind, site and time. Asked again, the person gets a new card but no second push.
 //!
+//! A card asked for one job may be answered when the bot is stuck on a newer one: the turn its Done
+//! starts carries on with the newest job the card blocked.
+//!
 //! A bot reaches its browser two ways, its own tools and the browser address in its prompt (curl);
 //! both are here. The parts that open a page run a windowless Chrome and are skipped when none is
 //! installed. A fake claude CLI on PATH counts its runs, so a turn kwnt started would show. Its own
@@ -29,6 +32,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
+        continuity::RunningTurn,
         human_steps::{HumanStep, HumanStepPlace},
         Database,
     },
@@ -51,8 +55,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
-/// Adds a line to `$KWNT_TEST_BEHAVE/<bot>.runs`; with `<bot>.curl` holding a page address, opens it
-/// through the browser address in its prompt and keeps the answer (`.status`, `.body`).
+/// Adds a line to `$KWNT_TEST_BEHAVE/<bot>.runs` and keeps its arguments (`.prompt`); with
+/// `<bot>.curl` holding a page address, opens it through the browser address in its prompt and
+/// keeps the answer (`.status`, `.body`).
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
@@ -60,6 +65,7 @@ esac
 me=$(printf '%s\n' "$@" | sed -n 's/.*You are \([A-Za-z0-9]*\), .*/\1/p' | head -n 1)
 dir="$KWNT_TEST_BEHAVE"
 echo run >> "$dir/$me.runs"
+printf '%s\n' "$@" > "$dir/$me.prompt"
 if [ -f "$dir/$me.curl" ]; then
   api=$(printf '%s\n' "$@" | sed -n 's/^Browser API: \(http[^ ]*\).*/\1/p' | head -n 1)
   url=$(cat "$dir/$me.curl")
@@ -236,25 +242,65 @@ async fn tool(app: &Router, token: &str, name: &str, args: Value) -> (String, bo
 
 /// A step `bot` asked for on `page` of its own browser, in its own chat, by a turn that is over.
 async fn asked(env: &Env, bot: &str, page: &str, kind: &str) -> HumanStep {
+    asked_at(env, bot, page, kind, ASK_URL).await
+}
+
+async fn asked_at(env: &Env, bot: &str, page: &str, kind: &str, url: &str) -> HumanStep {
     let place = HumanStepPlace {
         kwant_id: bot.into(),
         direct_kwant_id: Some(bot.into()),
-        turn_id: Some(format!("ended-{kind}")),
+        // a turn has one open step at most, so every ask here has its own
+        turn_id: Some(format!("ended-{bot}-{kind}-{url}")),
         sandbox_target: Some(kwnt::server::browser_pages::page_team(page).into()),
         page_key: Some(page.into()),
         ..Default::default()
     };
-    let (step, created, _) = env.state.db.create_human_step_with_card(&place, kind, ASK_WORDS, Some(ASK_URL), None, "bot", |_| None).await.unwrap();
+    let (step, created, _) = env.state.db.create_human_step_with_card(&place, kind, ASK_WORDS, Some(url), None, "bot", |_| None).await.unwrap();
     assert!(created);
     step
 }
 
+async fn database(env: &Env) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect(&format!("sqlite://{}", env.data.join("kwnt.db").display())).await.unwrap()
+}
+
 /// Moves the ask `ago` into the past.
 async fn make_old(env: &Env, step: &str, ago: Ago) {
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.data.join("kwnt.db").display())).await.unwrap();
+    let pool = database(env).await;
     let done = sqlx::query("UPDATE human_steps SET created_at = ? WHERE id = ?").bind(Utc::now() - ago).bind(step).execute(&pool).await.unwrap();
     assert_eq!(done.rows_affected(), 1);
     pool.close().await;
+}
+
+/// Bots without kwnt's tools use the browser address in their prompt.
+async fn no_agent_tools(env: &Env) {
+    let (s, v) = request(env, "POST", "/api/settings", json!({"agent_tools": false})).await;
+    assert!(s.is_success(), "{s} {v}");
+}
+
+/// The person answers the card (`done` or `decline`), and the turn that starts ends.
+async fn answers(env: &Env, step: &str, how: &str) -> Value {
+    let (s, v) = request(env, "POST", &format!("/api/human-steps/{step}/{how}"), json!({})).await;
+    assert_eq!((s, v["resumed"].as_str()), (StatusCode::OK, Some("new_turn")), "{v}");
+    settle(env).await;
+    v
+}
+
+/// The person asks `bot` for `job`, and its browser call is refused.
+async fn asks_for_a_blocked_job(env: &Env, bot: &str, name: &str, job: &str) {
+    let page = behave_dir().join(format!("{name}.curl"));
+    std::fs::write(&page, "https://example.org/").unwrap();
+    person_writes(env, bot, job).await;
+    assert_eq!(read(name, "status"), "409", "the card holds the page: {}", read(name, "body"));
+    std::fs::remove_file(page).unwrap();
+}
+
+/// What the last turn of `bot` was told to carry on with, from there to the end of its prompt.
+fn told_to_carry_on_with(bot: &str) -> String {
+    let prompt = read(bot, "prompt");
+    let (news, job) = prompt.split_once("The job to carry on with, as it was asked:\n").unwrap_or_else(|| panic!("names no newer job: {prompt}"));
+    assert!(news.contains(ASK_WORDS), "the card's own words come first: {news}");
+    job.to_string()
 }
 
 async fn get_step(env: &Env, id: &str) -> HumanStep {
@@ -408,40 +454,110 @@ async fn an_ask_after_a_done_pushes_again() {
         assert!(!failed && text.contains("hasn't done the step yet"), "{text}");
         assert_eq!(cards_and_pushes(&mut events), (1, 1), "ask {n}");
         let step = open_steps(&env, &bot).await.remove(0);
-        let (s, v) = request(&env, "POST", &format!("/api/human-steps/{}/done", step.id), json!({})).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        settle(&env).await;
+        answers(&env, &step.id, "done").await;
+        let prompt = read("Mo", "prompt");
+        assert!(prompt.contains(&format!("Step: {ASK_WORDS}")) && !prompt.contains("Which task:"), "it blocked no newer job: {prompt}");
     }
 }
 
-/// The browser address in the bot's prompt does the same, in real turns: one turn per message.
+/// The report: a card was opened for one job, and a newer job is blocked by it days later. Done
+/// starts one turn, and it carries on with the newer job.
+#[tokio::test]
+async fn done_on_an_old_card_carries_on_with_the_newer_job_it_blocked() {
+    let env = setup(false).await.unwrap();
+    no_agent_tools(&env).await;
+    let bot = add_bot(&env, "Nia").await;
+    person_writes(&env, &bot, "publish part one").await;
+    let card = asked(&env, &bot, &job_page_key(&bot, &bot, &bot).unwrap(), "sign_in").await;
+
+    asks_for_a_blocked_job(&env, &bot, "Nia", "publish part two").await;
+    assert_eq!(get_step(&env, &card.id).await.status, "open");
+    answers(&env, &card.id, "done").await;
+    assert_eq!(runs("Nia"), 3, "one turn for each message and one for Done");
+    assert!(told_to_carry_on_with("Nia").starts_with("publish part two"), "{}", read("Nia", "prompt"));
+}
+
+/// Two jobs were blocked: the newest one wins. Declining the card carries on with it as well.
+#[tokio::test]
+async fn the_newest_of_two_blocked_jobs_wins() {
+    let env = setup(false).await.unwrap();
+    no_agent_tools(&env).await;
+    let bot = add_bot(&env, "Ola").await;
+    let card = asked(&env, &bot, &job_page_key(&bot, &bot, &bot).unwrap(), "sign_in").await;
+    asks_for_a_blocked_job(&env, &bot, "Ola", "publish part two").await;
+    asks_for_a_blocked_job(&env, &bot, "Ola", "publish part three").await;
+    answers(&env, &card.id, "decline").await;
+    assert_eq!(runs("Ola"), 3);
+    assert!(told_to_carry_on_with("Ola").starts_with("publish part three"), "{}", read("Ola", "prompt"));
+}
+
+/// Two cards for one site hold the page. One Done closes both, and the job they both blocked is
+/// started once.
+#[tokio::test]
+async fn one_done_on_two_cards_starts_the_blocked_job_once() {
+    let env = setup(false).await.unwrap();
+    no_agent_tools(&env).await;
+    let bot = add_bot(&env, "Pia").await;
+    let page = job_page_key(&bot, &bot, &bot).unwrap();
+    let card = asked(&env, &bot, &page, "sign_in").await;
+    let other = asked_at(&env, &bot, &page, "sign_in", "https://login.example.com/").await;
+    asks_for_a_blocked_job(&env, &bot, "Pia", "publish part two").await;
+    let v = answers(&env, &card.id, "done").await;
+    assert_eq!(v["closed_siblings"], json!([other.id]));
+    assert_eq!(runs("Pia"), 2, "one for the message, one for Done");
+    assert!(told_to_carry_on_with("Pia").starts_with("publish part two"), "{}", read("Pia", "prompt"));
+}
+
+/// A newer turn asks for the same sign-in, gets the old card back and gives up waiting: its job is
+/// blocked by the card too.
+#[tokio::test]
+async fn a_newer_turn_that_asks_for_the_same_sign_in_is_blocked_by_the_old_card() {
+    let env = setup(false).await.unwrap();
+    let bot = add_bot(&env, "Quin").await;
+    env.state.human_steps.set_wait(Duration::from_millis(200));
+    for (request, want) in [(Some("publish part two"), "publish part two"), (None, "")] {
+        let card = asked(&env, &bot, &job_page_key(&bot, &bot, &bot).unwrap(), "sign_in").await;
+        let turn_id = format!("newer-{}", request.is_some());
+        let row = RunningTurn { turn_id: turn_id.clone(), kwant_id: bot.clone(), direct_kwant_id: Some(bot.clone()), started_at: Utc::now(), prompt: request.map(String::from), ..Default::default() };
+        env.state.db.add_running_turn(&row).await.unwrap();
+        let token = turn(&env, &bot, &turn_id, direct(&bot)).await;
+        let (text, failed) = tool(&env.app, &token, "request_human_step", json!({"kind": "sign_in", "reason": "Please sign in", "url": ASK_URL})).await;
+        assert!(!failed && text.contains("hasn't done the step yet"), "{text}");
+        assert_eq!(open_steps(&env, &bot).await.len(), 1, "no second card");
+        env.state.db.remove_running_turn(&turn_id).await.unwrap();
+        answers(&env, &card.id, "done").await;
+        if request.is_some() {
+            assert!(told_to_carry_on_with("Quin").starts_with(want), "{}", read("Quin", "prompt"));
+        } else {
+            let prompt = read("Quin", "prompt");
+            assert!(prompt.contains("The newer job is the newest request in this chat."), "{prompt}");
+        }
+    }
+}
+
+/// The browser address in the bot's prompt does the same, in real turns: one turn per message. The
+/// job the ask blocked before is the one the bot is in, so closing it starts no turn.
 #[tokio::test]
 async fn the_bots_own_browser_address_closes_its_old_ask_too() {
     let Some(env) = setup(true).await else { return };
-    let (s, v) = request(&env, "POST", "/api/settings", json!({"agent_tools": false})).await;
-    assert!(s.is_success(), "{s} {v}");
+    no_agent_tools(&env).await;
     let bot = add_bot(&env, "Dora").await;
-    let goes_to = |path: &str| std::fs::write(behave_dir().join("Dora.curl"), format!("{}{path}", env.site)).unwrap();
-
-    // the turn ends on the form, so kwnt asks
-    goes_to("/account");
+    std::fs::write(behave_dir().join("Dora.curl"), format!("{}/plain", env.site)).unwrap();
+    let step = asked(&env, &bot, &job_page_key(&bot, &bot, &bot).unwrap(), "sign_in").await;
     person_writes(&env, &bot, "publish it").await;
-    let step = open_steps(&env, &bot).await.pop().expect("kwnt asked for the sign-in");
-    goes_to("/plain");
-    person_writes(&env, &bot, "try again").await;
     assert_eq!(read("Dora", "status"), "409", "a new ask holds the page");
-    names_the_step(&read("Dora", "body"), "a sign-in for 127.0.0.1, asked ");
+    names_the_step(&read("Dora", "body"), "a sign-in for example.com, asked ");
 
     make_old(&env, &step.id, Ago::hours(2)).await;
     person_writes(&env, &bot, "and again").await;
     assert_eq!(read("Dora", "status"), "200", "{}", read("Dora", "body"));
     let body: Value = serde_json::from_str(&read("Dora", "body")).unwrap();
     assert_eq!(body["title"], "Prices");
-    assert!(body["notice"].as_str().unwrap_or_default().contains("for 127.0.0.1, asked 2 hours ago"), "{body}");
+    assert!(body["notice"].as_str().unwrap_or_default().contains("for example.com, asked 2 hours ago"), "{body}");
     assert_eq!(get_step(&env, &step.id).await.closed_reason.as_deref(), Some("The ask was old and Dora is using its browser again"));
     assert_eq!(closed_lines(&env, &bot, &step.id).await.len(), 1);
     settle(&env).await;
-    assert_eq!(runs("Dora"), 3, "one turn for each message, none for the closed ask");
+    assert_eq!(runs("Dora"), 2, "one turn for each message, none for the closed ask");
 }
 
 /// kwnt asks about a sign-in page it finds once in 12 hours. An ask it let go doesn't count: the
@@ -449,8 +565,7 @@ async fn the_bots_own_browser_address_closes_its_old_ask_too() {
 #[tokio::test]
 async fn a_turn_that_ends_on_the_form_again_asks_again() {
     let Some(env) = setup(true).await else { return };
-    let (s, v) = request(&env, "POST", "/api/settings", json!({"agent_tools": false})).await;
-    assert!(s.is_success(), "{s} {v}");
+    no_agent_tools(&env).await;
     let bot = add_bot(&env, "Eve").await;
     std::fs::write(behave_dir().join("Eve.curl"), format!("{}/account", env.site)).unwrap();
     let mut events = env.state.event_sender.subscribe();
@@ -459,6 +574,11 @@ async fn a_turn_that_ends_on_the_form_again_asks_again() {
     assert_eq!(old.source, "auto");
     assert_eq!(cards_and_pushes(&mut events), (1, 1));
     make_old(&env, &old.id, Ago::hours(1)).await;
+    // typing closes an ask kwnt raised itself; as the bot's own it stays, like it does for a turn
+    // the person didn't start
+    let pool = database(&env).await;
+    sqlx::query("UPDATE human_steps SET source = 'bot' WHERE id = ?").bind(&old.id).execute(&pool).await.unwrap();
+    pool.close().await;
 
     person_writes(&env, &bot, "try again").await;
     assert_eq!(read("Eve", "status"), "200", "{}", read("Eve", "body"));
