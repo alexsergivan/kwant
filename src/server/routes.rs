@@ -9442,7 +9442,7 @@ mod tests {
         for name in ["Claude", "Codex", "Grok"] {
             // In a container it isn't "this computer"
             for place in [" on this computer", ""] {
-                let plain = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again.");
+                let plain = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.");
                 assert_eq!(why(&plain), plain);
             }
         }
@@ -9453,8 +9453,8 @@ mod tests {
         use crate::drivers::DriverError;
         for m in [
             "kwant couldn't start Claude on this computer",
-            "kwant couldn't start Claude on this computer. Check that it's installed, then try again. Then: 429",
-            "kwant couldn't start the browser on this computer. Check that it's installed, then try again.",
+            "kwant couldn't start Claude on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log. Then: 429",
+            "kwant couldn't start the browser on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.",
         ] {
             let why = super::failed_step_why("claude", &DriverError::Execution(m.into()));
             assert_eq!(why, format!("the claude driver failed: {m}"));

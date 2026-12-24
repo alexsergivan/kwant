@@ -686,7 +686,7 @@ fn start_failure(tool_kind: &str, here: bool) -> String {
         _ => "Claude",
     };
     let place = if here { " on this computer" } else { "" };
-    format!("kwant couldn't start {name}{place}. Check that it's installed, then try again.")
+    format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
 }
 
 /// Whether a driver error is exactly [`start_failure`]'s words, which are shown as they are.
@@ -4555,7 +4555,7 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
                 crate::doctor::Platform::Docker => "",
                 _ => " on this computer",
             };
-            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again.")
+            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
         }
 
         const CLIS: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("grok", "Grok")];

@@ -46,7 +46,7 @@ fn couldnt_start() -> String {
         kwnt::doctor::Platform::Docker => "",
         _ => " on this computer",
     };
-    format!("kwant couldn't start Claude{place}. Check that it's installed, then try again.")
+    format!("kwant couldn't start Claude{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
 }
 
 /// Nothing of the system's error or kwant's inner layers.
