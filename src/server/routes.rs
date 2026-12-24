@@ -7,7 +7,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::drivers::{find_cli_binary, RoutingCandidate, RuntimeEvent, TurnInput};
 use crate::router::{parse_mentions_with_lookup, TagMention, TeamDecision};
-use crate::router::tags::{answers_to, mention_tags, shared_handle};
+use crate::router::tags::{answers_to, bot_called, distance, mention_tags, same_name, shared_handle, team_called};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -174,6 +174,11 @@ async fn check_team_name(
         name_fits("team", name)?;
     }
     Ok(())
+}
+
+/// The team a request names by its id, or by its name as an @mention does.
+fn team_by_id_or_name<'a>(teams: &'a [Team], id_or_name: &str) -> Option<&'a Team> {
+    teams.iter().find(|t| t.id == id_or_name).or_else(|| team_called(teams, id_or_name))
 }
 
 fn team_clash(name: &str) -> String {
@@ -1305,7 +1310,7 @@ fn execute_single_turn(
         if let Some(reply) = reply {
             // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
             let repeated = crate::router::handoff_mentions(&reply, &[]).unknown;
-            nobody.retain(|(name, _)| !repeated.iter().any(|r| r.eq_ignore_ascii_case(name)));
+            nobody.retain(|(name, _)| !repeated.iter().any(|r| same_name(r, name)));
             report_skipped(&scope, nobody).await;
             let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
             if let Some(gate) = gate {
@@ -1791,7 +1796,7 @@ async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
     // (reason, names), in order of first mention
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for (name, why) in skipped {
-        if said.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        if said.iter().any(|n| same_name(n, &name)) {
             continue;
         }
         said.push(name.clone());
@@ -2582,6 +2587,20 @@ impl TurnOpts {
     /// no-tools turn must not have.
     pub(super) fn delivery_checked(&self) -> bool {
         self.discussion.is_none() && !self.fresh_eyes && !self.no_tools
+    }
+
+    /// The turn runs under tighter rules than default options give: it asks about every call, or
+    /// sees or uses less. Or kwnt works ahead in it while the person is away, which nobody asked for.
+    /// Its job is never started again as an ordinary turn, and it closes no card that waits for the
+    /// person (see [`super::continuity::SelfScope::guarded`]).
+    fn guarded(&self) -> bool {
+        let purpose = self.purpose.as_deref();
+        self.always_ask
+            || self.strict_ask
+            || self.every_call
+            || !self.delivery_checked()
+            || super::dev::reading_purpose(purpose)
+            || purpose == Some(super::work_ahead::PURPOSE)
     }
 
     /// The slot the save step leaves the delivery check's one continuation in: none for the
@@ -3387,6 +3406,11 @@ impl RanOn {
     }
 }
 
+/// The fresh tokens a finished turn used: its engine's split, else its total (an estimate).
+fn fresh_of(output: &crate::drivers::TurnOutput) -> u64 {
+    output.usage.map_or(output.tokens_used as u64, |u| u.fresh())
+}
+
 /// The `turn_runs_on` event for the attempt that is about to run on `r`; its model fields are the
 /// ones the saved reply's `meta.ran_on` gets.
 fn turn_runs_on(r: &RanOn, tag: &crate::drivers::events::TurnTag, picked_by: &str) -> RuntimeEvent {
@@ -3710,6 +3734,7 @@ async fn run_kwant_turn_inner(
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: opts.guarded(),
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3909,6 +3934,9 @@ async fn run_kwant_turn_inner(
         let stage = opts
             .stage_turn()
             .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
+        // A turn dropped before its end (a caller's time limit) stops its program and is cleaned up and
+        // booked by this
+        let mut cut_short = super::cut_short::CutShort::new(state, &target_kwant.id, &tag.turn_id);
         let TurnStarted { stage_step, mcp_turn, plan_lock } =
             turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
@@ -4382,6 +4410,7 @@ async fn run_kwant_turn_inner(
             let (driver_tx, mut driver_rx) = mpsc::channel(32);
             let driver_task =
                 tokio::spawn(async move { driver.stream_turn(input, driver_tx).await });
+            cut_short.runs(driver_task.abort_handle());
             // Stall watchdog: silence while no tool runs, for longer than the limit, stops the turn
             let mut stall_clock = super::turns::StallClock::new(stall_limit, tokio::time::Instant::now());
             let mut stalled = false;
@@ -4704,18 +4733,15 @@ async fn run_kwant_turn_inner(
             driver_result = Some(result);
             break;
         }
-        if let Some((_, token)) = &mcp_turn {
-            super::mcp_runtime::finish_turn(state, token).await;
+        // Every turn counts toward today's spending stop and the bot's monthly budget (G2), here and
+        // once: every engine's fresh tokens, dollars where reported or priced from the catalog (an API
+        // key). An engine without usage (Codex) books its estimate, as an unreported turn. A turn that
+        // ends without output books what its engine reported so far (see `CutShort::book`)
+        if let (Some(Ok(Ok(output))), false, None) = (&driver_result, cancelled, &gave_up) {
+            cut_short.used(fresh_of(output), output.cost_to_book(), output.usage.is_some());
         }
-        // A turn that ends without output still used what its engine reported so far (the Claude
-        // CLI and the API engines stream it as they go): it counts toward today's spending stop.
-        // Engines that report usage only at the end add nothing here.
-        if cancelled || gave_up.is_some() || !matches!(driver_result, Some(Ok(Ok(_)))) {
-            // (and toward the bot's monthly budget, G2; usage the engine streamed is reported usage).
-            // Its dollars are the last live cost: the engine's own, else the list price
-            let cost = state.turns.live_of(&tag.turn_id).and_then(|l| l.cost_usd);
-            super::spend_stop::book_turn(state, &target_kwant.id, state.turns.usage_seen(&tag.turn_id), cost, true).await;
-        }
+        cut_short.clean_up(mcp_turn.as_ref().map(|(_, token)| token.as_str())).await;
+        cut_short.book().await;
         // Failures still waiting for a retry are posted now, before the reply
         if let Some(w) = &failure_watch {
             w.0.finish().await;
@@ -4797,13 +4823,8 @@ async fn run_kwant_turn_inner(
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
             // Counts toward the chain's token budget (see `super::budget`)
-            let fresh = output.usage.map_or(output.tokens_used as u64, |u| u.fresh());
+            let fresh = fresh_of(&output);
             state.turns.add_job_tokens(&scope.job_id, fresh);
-            // …and toward today's spending stop: every engine's fresh tokens, dollars where reported
-            // or priced from the catalog (an API key), and the bot's monthly budget (G2; one booking,
-            // the same numbers). An engine without usage (Codex) books its estimate, as an
-            // unreported turn
-            super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.cost_to_book(), output.usage.is_some()).await;
             // cb5a: …and toward the watchdog's spend-spike rule (its own ledger; never a stop)
             super::watchdog::turn_spent(state, &target_kwant.id, &tag.turn_id, watch_place, output.usage.and_then(|u| u.cost_usd));
             // …and toward the task the bot holds, if any (see `super::missions`)
@@ -5396,14 +5417,12 @@ async fn send_chat_routed(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Parse @mentions from prompt with team/kwant lookup
-    let who = |tag: &str| {
-        if all_teams.iter().any(|t| t.name.eq_ignore_ascii_case(tag)) {
-            Some(true)
-        } else if all_kwants.iter().any(|k| answers_to(&k.name, tag)) {
-            Some(false)
-        } else {
-            None
-        }
+    let who = |tag: &str| match (team_called(&all_teams, tag), bot_called(&all_kwants, tag)) {
+        // A team goes first, but not one found without its accents before a bot whose name is nearer
+        (Some(t), Some(k)) => Some(t.name.eq_ignore_ascii_case(tag) || distance(&t.name, tag) <= distance(&k.name, tag)),
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
     };
     let mut mentions = parse_mentions_with_lookup(&payload.prompt, who);
     // An @name nobody here has (`npm i @types/node`, "ask @nobody") is plain text: somebody answers
@@ -5517,7 +5536,7 @@ async fn send_chat_routed(
     if let (None, None) = (kwant_mention, team_mention) {
         let chat: Option<(&str, Vec<Kwant>)> = match (payload.kwant_id.as_deref(), payload.team_id.as_deref(), payload.channel_id.as_deref()) {
             (Some(kid), None, None) => all_kwants.iter().find(|k| k.id == kid).map(|k| (kid, vec![k.clone()])),
-            (None, Some(tid), Some(cid)) => all_teams.iter().find(|t| t.id == tid || t.name.eq_ignore_ascii_case(tid)).map(|t| {
+            (None, Some(tid), Some(cid)) => team_by_id_or_name(&all_teams, tid).map(|t| {
                 let ids: Vec<String> = serde_json::from_str(&t.member_kwants).unwrap_or_default();
                 (cid, all_kwants.iter().filter(|k| ids.contains(&k.id)).cloned().collect())
             }),
@@ -5542,15 +5561,9 @@ async fn send_chat_routed(
 
     // Detect if a team is targeted
     let target_team = if let Some(tid) = payload.team_id.as_ref().filter(|_| reply_bot.is_none()) {
-        all_teams
-            .iter()
-            .find(|t| &t.id == tid || t.name.eq_ignore_ascii_case(tid))
-            .cloned()
+        team_by_id_or_name(&all_teams, tid).cloned()
     } else if let Some(tname) = team_mention {
-        all_teams
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(tname))
-            .cloned()
+        team_called(&all_teams, tname).cloned()
     } else if kwant_mention.is_none() && payload.kwant_id.is_none() && awaiting.is_none() {
         if let Some(cid) = &payload.channel_id {
             if let Ok(Some(channel)) = state.db.get_channel(cid).await {
@@ -5577,10 +5590,7 @@ async fn send_chat_routed(
     let active_team = if let Some(ref t) = target_team {
         Some(t.clone())
     } else if let Some(tid) = &payload.team_id {
-        all_teams
-            .iter()
-            .find(|t| &t.id == tid || t.name.eq_ignore_ascii_case(tid))
-            .cloned()
+        team_by_id_or_name(&all_teams, tid).cloned()
     } else if let Some(cid) = &payload.channel_id {
         if let Ok(Some(channel)) = state.db.get_channel(cid).await {
             if channel.name.starts_with("team-") {
@@ -5899,14 +5909,12 @@ async fn send_chat_routed(
         // A close call the person settles on a card: (channel, the two bots offered, why)
         let mut asking: Option<(crate::db::models::Channel, Vec<Kwant>, String)> = None;
         let target_kwant = if let Some(kname) = kwant_mention {
-            all_kwants
-                .iter()
-                .find(|k| answers_to(&k.name, kname))
-                .cloned()
+            bot_called(&all_kwants, kname).cloned()
         } else if let Some(kid) = &payload.kwant_id {
             all_kwants
                 .iter()
-                .find(|k| &k.id == kid || answers_to(&k.name, kid))
+                .find(|k| &k.id == kid)
+                .or_else(|| bot_called(&all_kwants, kid))
                 .cloned()
         } else if let Some((asker, _)) = awaiting.clone() {
             let reason = format!("{} asked you a question here, so your reply goes back to {}", asker.name, asker.name);
@@ -6592,6 +6600,8 @@ pub struct SettingsResponse {
     pub pocket_telegram: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
+    /// Whether "Open my kwant" on kwant.si may sign the person in here (see `super::cloud_signin`); on by default.
+    pub allow_account_signin: bool,
     /// Every kit this build has, for the Settings control.
     pub pocket_kits: Vec<&'static str>,
 }
@@ -6673,6 +6683,8 @@ pub struct SaveSettingsPayload {
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
+    /// Off: "Open my kwant" on kwant.si no longer signs anyone in here.
+    pub allow_account_signin: Option<bool>,
 }
 
 /// The Ollama address the settings show: the saved one, or Ollama's own default.
@@ -6765,6 +6777,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
             .flatten()
             .and_then(|u| crate::pocket::address::clean_public_url(&u))
             .unwrap_or_default(),
+        allow_account_signin: super::cloud_signin::allowed(&state).await.unwrap_or(false),
         // pa12 L2: `made` has its own switch (`pocket_make`), so Settings' kit list leaves it out
         pocket_kits: crate::pocket::kits::plain_kit_ids(),
     }))
@@ -7102,6 +7115,10 @@ pub async fn save_settings(
     }
     if let Some(m) = &payload.truth_ledger {
         let _ = state.db.set_setting(super::missions::truth_ledger::SETTING, m).await;
+    }
+    if let Some(on) = payload.allow_account_signin {
+        let v = if on { "on" } else { "off" };
+        keep_setting(&state, super::cloud_signin::SETTING, v, "the kwant.si sign-in setting").await?;
     }
     if let Some(on) = payload.fact_dispute_scan {
         let v = if on { "true" } else { "false" };
@@ -8240,9 +8257,9 @@ async fn navigate_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let result = navigate_sandbox(State(state.clone()), Path(page.clone()), payload).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
 async fn page_as(
@@ -8273,19 +8290,18 @@ async fn act_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let caller = match &by {
         Some(b) => UploadCaller::Bot { kwant: &b.kwant, chat: b.chat.as_deref() },
         None => UploadCaller::None,
     };
     let result = act_sandbox(State(state.clone()), Path(page.clone()), payload, caller).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
-/// What a browser call is told while the browser is held for the person's step: a bot (its own
-/// route) is told to stop and end its turn; the plain route is the person's panel, so it says
-/// where their step is instead.
-pub const HELD_FOR_BOT: &str = "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions and end your turn; you get a new one when they finish.";
+/// What the plain route is told while the browser is held for the person's step: it is the
+/// person's panel, so it says where their step is. A bot (its own route) is told which step it is
+/// and to stop ([`super::human_steps::held_text`]).
 pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
 
 /// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
@@ -8298,12 +8314,41 @@ async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (Status
 }
 
 /// A bot action on a browser page the person was handed for a step waits until they finish it.
-/// `team_id`: the page key (only that page is held; the team's other pages aren't).
-async fn refuse_while_held(state: &AppState, team_id: &str, bot: bool) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if super::human_steps::browser_is_held(state, team_id).await {
-        return Err((StatusCode::CONFLICT, Json(json!({"error": if bot { HELD_FOR_BOT } else { HELD_FOR_PERSON }}))));
+/// `team_id`: the page key (only that page is held; the team's other pages aren't). A bot's own
+/// call (`by`) first closes old sign-in asks of its own ([`super::human_steps::make_way`]); the note
+/// that says so goes with the answer ([`with_note`]). The plain route never closes a step.
+async fn refuse_while_held(state: &AppState, team_id: &str, by: Option<&BotCall>) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
+    let held = match by {
+        Some(bot) => {
+            let turn = state.human_steps.turn_of(super::browser_pages::page_team(team_id), Some(bot.caller()));
+            super::human_steps::make_way(state, team_id, &bot.kwant, turn.as_ref()).await
+        }
+        None if super::human_steps::browser_is_held(state, team_id).await => Err(HELD_FOR_PERSON.to_string()),
+        None => Ok(None),
+    };
+    held.map_err(|text| (StatusCode::CONFLICT, Json(json!({"error": text}))))
+}
+
+/// Adds `note` to a browser answer's `notice`, after the one it may already carry.
+fn with_note(
+    result: Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>,
+    note: Option<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(note) = note else { return result };
+    let add = |Json(mut body): Json<serde_json::Value>| {
+        if let Some(obj) = body.as_object_mut() {
+            let notice = match obj.get("notice").and_then(|n| n.as_str()) {
+                Some(had) => format!("{had} {note}"),
+                None => note.clone(),
+            };
+            obj.insert("notice".into(), json!(notice));
+        }
+        Json(body)
+    };
+    match result {
+        Ok(body) => Ok(add(body)),
+        Err((status, body)) => Err((status, add(body))),
     }
-    Ok(())
 }
 
 /// Asks the person when the answer shows a CAPTCHA, or when a failed request left one on the
@@ -9381,6 +9426,30 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    /// old-sign-in-ask-lets-go: a blocked job starts again with default options, so only a turn that
+    /// had no tighter ones may leave its job with the step.
+    #[test]
+    fn a_turn_with_tighter_rules_is_guarded() {
+        use super::TurnOpts;
+        assert!(!TurnOpts::default().guarded());
+        assert!(!TurnOpts { nav_prompt: Some("open it".into()), purpose: Some("Morning post".into()), ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts::always_asking("Watch").guarded(), "work kwnt started by itself");
+        let mut outsider = TurnOpts::default();
+        super::super::outsider_turns::outsider_opts(&mut outsider, "a customer", "customer");
+        assert!(outsider.guarded(), "an outside person's message");
+        assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { purpose: Some(super::super::dev::map::draw::MAP_PURPOSE.into()), ..TurnOpts::default() }.guarded());
+    }
+
+    /// old-sign-in-ask-lets-go: kwnt works ahead with otherwise ordinary options, but the person is
+    /// away and asked for none of it.
+    #[test]
+    fn a_work_ahead_turn_is_guarded() {
+        use super::TurnOpts;
+        assert!(TurnOpts { purpose: Some(super::super::work_ahead::PURPOSE.into()), ..TurnOpts::default() }.guarded());
     }
 
     #[test]

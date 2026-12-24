@@ -1,0 +1,66 @@
+name: deploy
+
+# Checks what people install kwant with from deploy/ and what a release publishes for it: the Helm
+# chart, the workflows themselves, and that the Docker Hub mirror skips cleanly without its secrets.
+# Nothing here publishes anything.
+on:
+  pull_request:
+    paths:
+      - "deploy/helm/**"
+      - "scripts/helm_check.sh"
+      - ".github/workflows/deploy.yml"
+      - ".github/workflows/dockerhub-mirror.yml"
+      - ".github/workflows/helm-chart-oci.yml"
+      - ".github/workflows/mac.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chart:
+    name: helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.16.4
+      - name: Lint and render
+        run: scripts/helm_check.sh
+
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get actionlint
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+      - name: actionlint
+        env:
+          SHELLCHECK_OPTS: --severity=warning
+        run: |
+          "$RUNNER_TEMP/actionlint" .github/workflows/mac.yml .github/workflows/deploy.yml \
+            .github/workflows/dockerhub-mirror.yml .github/workflows/helm-chart-oci.yml
+
+  # No secrets passed: the mirror must end green without touching Docker Hub.
+  mirror-without-secrets:
+    name: mirror skips without secrets
+    uses: ./.github/workflows/dockerhub-mirror.yml
+    with:
+      tag: 0.0.0

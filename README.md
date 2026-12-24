@@ -6,7 +6,7 @@
 
 <p align="center">A team of AI bots on your laptop or server. The lead bot hands work to the others,<br>risky steps wait for your OK, and “done” means a check passed, not a bot’s word.</p>
 
-<p align="center"><b>One ~40 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
+<p align="center"><b>One ~50 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
 
 ```sh
 curl -fsSL https://kwant.si/install.sh | sh
@@ -210,6 +210,8 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.34.** Smaller changes and fixes.
 - **New in 0.12.35.** Long answers reach your bot whole. Drafts stay in their own chat. Typing in Japanese, Chinese and Korean works properly.
 - **New in 0.12.36.** The chat tells you when an Ollama model reads too little, and what to change. What's new is easier to scan. Names with accents, like @José, find their bot. Search takes you to the question card an answer was given on.
+- **New in 0.12.37.** Bots waiting for a usage limit say so, with the time they're back.
+- **New in 0.12.38.** Claude Opus 5.6 and Sonnet 5.6 are in the model picker, with price and context size. A job that hits its time limit really stops, and its work counts toward your daily spending stop. Teams with accents in their name, like @équipe, get your message.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
@@ -321,6 +323,8 @@ The Railway button builds the same `docker/render.Dockerfile` with a volume on `
 
 For home servers, [`deploy/`](deploy) has a listing for each store, pinned to the release: [CasaOS](deploy/casaos/Kwnt/docker-compose.yml) (sign in with `kwnt token --raw` from the app's **Terminal**), [Umbrel](deploy/umbrel/kwant) (sign in with the password Umbrel shows for kwant) and [Coolify](deploy/coolify/kwnt.yaml) (sign in with `SERVICE_PASSWORD_64_KWNT` from the service's environment variables). Until a store lists kwant, CasaOS can import the file under **Custom Install** and Coolify can run it as a **Docker Compose** resource; Umbrel needs the listing. These run kwnt alone, without Laya or the bots' browser; see [docs/self-host-stores.md](docs/self-host-stores.md).
 
+**Kubernetes:** `helm install kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant --create-namespace` ([docs](https://kwant.si/docs/install#kubernetes)).
+
 ### Without Docker: `kwnt setup`
 
 `kwnt setup` installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own `uv` if you have no Python), and a CLI (`claude` unless you name others with `--clis`). It asks before each step (`--yes` skips the questions), never runs `sudo` itself (it prints the command for you instead), installs into your home folder where it can, skips Docker unless you pass `--docker`, and running it again changes nothing. `--dry-run` shows the plan. The app has the same checklist under **Setup**.
@@ -356,7 +360,7 @@ The first start needs `huggingface.co`. Behind a proxy that blocks it, start kwa
 
 ## Hosted mode
 
-kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. Leave all three unset on a kwant you run yourself: nothing changes there.
+kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. `KWNT_CLOUD_HANDOFF_PUBKEY` is the public key kwant checks an "Open my kwant" ticket from the account page with. Leave all four unset on a kwant you run yourself: nothing changes there.
 
 ---
 

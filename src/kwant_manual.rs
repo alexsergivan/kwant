@@ -794,7 +794,7 @@ mod tests {
         let misses: Vec<String> = lines.iter().filter(|l| !l.right).map(|l| format!("{}\t{}\t-> {} (want {})", l.group, l.question, l.got, l.expected)).collect();
         let report = misses.join("\n");
         let (chips, n) = eval::tally(&lines, "chips");
-        assert_eq!((chips, n), (42, 42), "suggested questions:\n{report}");
+        assert_eq!((chips, n), (46, 46), "suggested questions:\n{report}");
         let (everyday, n) = eval::tally(&lines, "everyday");
         assert!(n == 50 && everyday >= 45, "everyday {everyday}/{n}:\n{report}");
         let (lacks, n) = eval::tally(&lines, "not-in-kwant");

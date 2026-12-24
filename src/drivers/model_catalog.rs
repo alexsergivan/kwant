@@ -10,20 +10,26 @@ use super::engines::EngineId;
 use super::TurnUsage;
 use serde::Serialize;
 
-/// The day every row below was checked against its sources.
+/// The day the rows below were checked against their sources; a row added later has its own day.
 pub const CHECKED_ON: &str = "2026-12-03";
 
-/// Where Claude Code's own model aliases point (`opus` → Opus 5.5 …).
+/// Where Claude Code's own model aliases point (`opus` → Opus 5.6 …).
 pub const CLAUDE_CODE_ALIASES_SOURCE: &str = "https://code.claude.com/docs/en/model-config.md";
 
 /// Claude Code's aliases and the model each one runs, per [`CLAUDE_CODE_ALIASES_SOURCE`].
 /// `default` is missing on purpose: it depends on the account.
 const CLAUDE_CODE_ALIASES: [(&str, &str); 4] = [
-    ("opus", "claude-opus-5-5"),
-    ("sonnet", "claude-sonnet-5-5"),
+    ("opus", "claude-opus-5-6"),
+    ("sonnet", "claude-sonnet-5-6"),
     ("haiku", "claude-haiku-5-5"),
     ("fable", "claude-fable-5-2"),
 ];
+
+/// The first Claude Code whose `opus` and `sonnet` run 5.6 (same source, its version history).
+const ALIASES_RUN_5_6_FROM: [u32; 3] = [2, 1, 354];
+
+/// What those two aliases run on an older Claude Code. Versions before 5.5 aren't kept.
+const OLDER_CLAUDE_CODE_ALIASES: [(&str, &str); 2] = [("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5")];
 
 /// What a model can do. `None` when its sources don't say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -126,6 +132,23 @@ pub static ROWS: &[CatalogRow] = &[
         checked_on: CHECKED_ON,
     },
     CatalogRow {
+        id: "claude-opus-5-6",
+        aliases: &[],
+        provider: "anthropic",
+        name: "Claude Opus 5.6",
+        context_window: Some(1_000_000),
+        max_output: Some(128_000),
+        price_in: Some(4.0),
+        price_out: Some(20.0),
+        price_cache_read: Some(0.2),
+        price_cache_write: Some(5.0),
+        long_context: None,
+        abilities: Abilities { vision: Some(true), tools: Some(true), reasoning: Some(true), web: Some(true) },
+        deprecated: false,
+        sources: &["https://platform.claude.com/docs/en/about-claude/models/overview.md", "https://platform.claude.com/docs/en/about-claude/pricing.md"],
+        checked_on: "2026-12-23",
+    },
+    CatalogRow {
         id: "claude-opus-5-5",
         aliases: &[],
         provider: "anthropic",
@@ -226,6 +249,23 @@ pub static ROWS: &[CatalogRow] = &[
         deprecated: false,
         sources: &["https://platform.claude.com/docs/en/about-claude/models/overview.md", "https://platform.claude.com/docs/en/about-claude/pricing.md"],
         checked_on: CHECKED_ON,
+    },
+    CatalogRow {
+        id: "claude-sonnet-5-6",
+        aliases: &[],
+        provider: "anthropic",
+        name: "Claude Sonnet 5.6",
+        context_window: Some(1_000_000),
+        max_output: Some(128_000),
+        price_in: Some(2.0),
+        price_out: Some(10.0),
+        price_cache_read: Some(0.1),
+        price_cache_write: Some(2.5),
+        long_context: None,
+        abilities: Abilities { vision: Some(true), tools: Some(true), reasoning: Some(true), web: Some(true) },
+        deprecated: false,
+        sources: &["https://platform.claude.com/docs/en/about-claude/models/overview.md", "https://platform.claude.com/docs/en/about-claude/pricing.md"],
+        checked_on: "2026-12-23",
     },
     CatalogRow {
         id: "claude-sonnet-5-5",
@@ -893,7 +933,7 @@ impl Prices {
 pub struct ModelFacts {
     /// A catalog row matched.
     pub known: bool,
-    /// The row's id (`opus` → `claude-opus-5-5`).
+    /// The row's id (`opus` → `claude-opus-5-6`).
     pub catalog_id: Option<&'static str>,
     pub provider: Option<&'static str>,
     pub name: Option<&'static str>,
@@ -998,6 +1038,25 @@ pub fn facts(engine: Option<EngineId>, id: &str) -> ModelFacts {
     }
 }
 
+/// [`facts`] for a model an installed CLI offers, at the version kwant's check read: a Claude Code
+/// older than 2.1.354 still runs 5.5 under `opus` and `sonnet`, so it must not read as 5.6. An
+/// unread version counts as current.
+pub fn facts_on_version(engine: EngineId, version: Option<&str>, id: &str) -> ModelFacts {
+    if engine == EngineId::Claude && version.and_then(release).is_some_and(|v| v < ALIASES_RUN_5_6_FROM) {
+        let n = normalize(id);
+        if let Some((_, older)) = OLDER_CLAUDE_CODE_ALIASES.iter().find(|(a, _)| *a == n) {
+            return facts(Some(engine), older);
+        }
+    }
+    facts(Some(engine), id)
+}
+
+/// "2.1.354" as numbers, so 2.1.99 is older than 2.1.354; a suffix ("2.1.354-beta.1") is ignored.
+fn release(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.trim().split(['.', '-', '+']).map(|p| p.parse().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
+}
+
 /// The provider's own API host for a catalog provider: only there do list prices apply.
 fn provider_host(provider: &str) -> Option<&'static str> {
     match provider {
@@ -1059,7 +1118,7 @@ fn is_local_v4(ip: std::net::Ipv4Addr) -> bool {
 }
 
 /// The key a usage row's model groups under for speed: the catalog id when the model has a row
-/// (`opus` and `claude-opus-5-5` are one model), else the id as recorded.
+/// (`opus` and `claude-opus-5-6` are one model), else the id as recorded.
 pub fn speed_key(model: &str) -> String {
     row_on(None, model).map(|r| r.id.to_string()).unwrap_or_else(|| model.trim().to_string())
 }
@@ -1152,7 +1211,7 @@ mod tests {
     fn listed_provider_models_get_a_row_or_an_explicit_unknown() {
         let body = |ids: &[&str]| serde_json::json!({ "data": ids.iter().map(|i| serde_json::json!({ "id": i })).collect::<Vec<_>>() });
         let cases: [(EngineId, &[&str]); 3] = [
-            (EngineId::AnthropicApi, &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-next-9"]),
+            (EngineId::AnthropicApi, &["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-4-5-20251001", "claude-next-9"]),
             (EngineId::OpenaiApi, &["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-5.5", "o3", "gpt-7-mini"]),
             (EngineId::XaiApi, &["grok-4.7", "grok-4.7-latest", "grok-4.20-0309-non-reasoning", "grok-5-preview"]),
         ];
@@ -1195,11 +1254,30 @@ mod tests {
 
     #[test]
     fn claude_code_aliases_resolve_only_on_claude() {
-        assert_eq!(facts(Some(EngineId::Claude), "opus").catalog_id, Some("claude-opus-5-5"));
+        assert_eq!(facts(Some(EngineId::Claude), "opus").catalog_id, Some("claude-opus-5-6"));
+        assert_eq!(facts(Some(EngineId::Claude), "opus").name, Some("Claude Opus 5.6"));
         assert_eq!(facts(Some(EngineId::Claude), "fable").catalog_id, Some("claude-fable-5-2"));
-        assert_eq!(facts(Some(EngineId::Claude), "sonnet[1m]").catalog_id, Some("claude-sonnet-5-5"));
+        assert_eq!(facts(Some(EngineId::Claude), "sonnet[1m]").catalog_id, Some("claude-sonnet-5-6"));
         assert!(!facts(Some(EngineId::OpenaiApi), "opus").known);
         assert!(!facts(Some(EngineId::AnthropicApi), "haiku").known);
+    }
+
+    /// Prices and sizes from the two pages each row names, read Dec 23 2026.
+    #[test]
+    fn opus_and_sonnet_5_6_have_their_published_facts() {
+        for (id, name, [pin, pout, read, write]) in [
+            ("claude-opus-5-6", "Claude Opus 5.6", [4.0, 20.0, 0.2, 5.0]),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6", [2.0, 10.0, 0.1, 2.5]),
+        ] {
+            let f = facts(Some(EngineId::AnthropicApi), id);
+            assert_eq!((f.name, f.context_window, f.max_output), (Some(name), Some(1_000_000), Some(128_000)), "{id}");
+            let p = &f.prices;
+            assert!(close(p.price_in, pin) && close(p.price_out, pout), "{id}: {p:?}");
+            assert!(close(p.price_cache_read, read) && close(p.price_cache_write, write), "{id}: {p:?}");
+            let older = facts(Some(EngineId::AnthropicApi), &id.replace("5-6", "5-5"));
+            assert_eq!(f.abilities, older.abilities, "{id}: the abilities of its 5.5");
+            assert_eq!((f.checked_on, f.sources), (Some("2026-12-23"), older.sources), "{id}");
+        }
     }
 
     #[test]
@@ -1325,7 +1403,7 @@ mod tests {
 
     #[test]
     fn speed_groups_one_model_under_one_key() {
-        assert_eq!(speed_key("opus"), "claude-opus-5-5");
+        assert_eq!(speed_key("opus"), "claude-opus-5-6");
         assert_eq!(speed_key("claude-opus-5-5"), "claude-opus-5-5");
         assert_eq!(speed_key("claude-haiku-4-5-20251001"), "claude-haiku-4-5");
         assert_eq!(speed_key(" llama3.2 "), "llama3.2");

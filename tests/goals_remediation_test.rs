@@ -3,6 +3,9 @@
 //! budgets, quiet by default. The cases are numbered after qa/test-plan.md 5.12 (G-R), 5.18 (G-P),
 //! 5.19 (G-D/G-K) and 5.20 (G-Q). The tick is driven by hand (`tick_at`), never by a timer.
 
+#[path = "common/exe.rs"]
+mod exe;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -34,6 +37,32 @@ use tower::ServiceExt;
 
 const MIN: i64 = 60_000;
 
+/// A stand-in `claude`: a prompt with `MODELFAILS` in it ends in a provider error after three model
+/// calls (so it is the turn's result, not a refusal); any other gets a plain answer, with no tool used.
+const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:1] == ["auth"]:
+    print('{"loggedIn":true}')
+    sys.exit(0)
+failed = "MODELFAILS" in (args[-1] if args else "")
+print(json.dumps({"type": "result", "is_error": failed, "num_turns": 3 if failed else 1,
+                  "result": "API Error: 500 Internal server error" if failed else "Looks fine to me.",
+                  "usage": {"input_tokens": 10, "output_tokens": 10}}))
+"#;
+
+/// Puts the stand-in first on PATH, once, before any test here can look `claude` up (the lookup is
+/// cached for the whole process).
+fn fake_cli() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let bin = tempdir().unwrap().keep().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        exe::write_executable(bin.join("claude"), FAKE_CLAUDE);
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    });
+}
+
 struct Env {
     app: Router,
     state: AppState,
@@ -47,6 +76,7 @@ fn now() -> i64 {
 }
 
 async fn setup() -> Env {
+    fake_cli();
     let tmp = tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
     let config = Config { data_dir: tmp.path().to_path_buf(), host: "127.0.0.1".into(), port: 0, laya_url: "http://127.0.0.1:9".into(), browser_cdp_url: Some("http://127.0.0.1:9".into()), ..Config::default() };
@@ -1155,6 +1185,40 @@ async fn g_d_07_the_failure_stays_in_its_space_and_other_bots_calls_dont_count()
     assert_eq!(wire["kwant_id"], json!(e.bot));
     assert!(kwnt::server::sse::in_space(&wire, Some(&space)));
     assert!(!kwnt::server::sse::in_space(&wire, Some("spc_elsewhere")), "never on another space's stream");
+}
+
+// background-turns-keep-the-model-error: the draft turn itself, on a stand-in engine
+
+/// Asks a new bot on the stand-in claude to draft `text`; returns why it saved no draft.
+async fn drafted_on_claude(text: &str) -> String {
+    let e = setup().await;
+    let space = SpaceId::default_space();
+    e.state.db.set_space_approvals(&space, "off").await.unwrap();
+    let bot = json!({"name": "Ann", "title": "Ann the tester", "persona_prompt": "Test persona",
+                     "avatar_sprite": "s", "driver_type": "cli", "preferred_model": "claude"});
+    let (s, v) = send(&e, "POST", "/api/kwants", None, Some(bot), None).await;
+    assert!(s.is_success(), "{s} {v}");
+    let mut rx = e.state.event_sender.subscribe();
+    let (s, v) = send(&e, "POST", "/api/goals/draft", None, Some(json!({"space_id": space.as_str(), "kwant_id": v["id"], "text": text})), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    for _ in 0..600 {
+        if let Some((_, _, reason)) = draft_failures(&mut rx).pop() {
+            return reason;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the draft turn never said why");
+}
+
+#[tokio::test]
+async fn g_d_08_a_draft_whose_model_failed_says_the_models_error() {
+    assert_eq!(drafted_on_claude("MODELFAILS while the site answers").await, "API Error: 500 Internal server error");
+}
+
+// A guard, green before the change too
+#[tokio::test]
+async fn g_d_09_a_draft_that_only_answers_still_says_it_proposed_nothing() {
+    assert_eq!(drafted_on_claude("the site answers").await, "it didn’t propose any checks");
 }
 
 // Post-0.6.5 (Rigel's remediation Minor 1): deleting a goal closes its open Restore mission

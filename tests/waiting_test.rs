@@ -482,3 +482,242 @@ async fn a_card_whose_wait_ended_does_not_silence_the_next_question() {
     assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
     assert_eq!(env.state.db.get_waiting(&asked).await.unwrap().unwrap().status, "reminded");
 }
+
+/// The texts of the reminders in `bot`'s direct chat, oldest first.
+async fn reminder_texts(env: &Env, bot: &str) -> Vec<String> {
+    messages(env, bot).await.into_iter().filter(|m| meta(m)["kind"] == "waiting_reminder").map(|m| m.text).collect()
+}
+
+/// later-question-gets-its-reminder: a card was reminded of and stays unanswered. What its bot asks
+/// after that in a reply still gets its own reminder, once, and isn't closed as replaced.
+#[tokio::test]
+async fn a_card_already_reminded_of_does_not_silence_a_later_question() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Later13").await;
+    let here = (None, Some(bot.as_str()));
+    // Due already and sent at the real now, so before the later question's `created_at`
+    let card = waits(&env, &bot, here, "Use the office printer?", true, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+
+    let asked = waits(&env, &bot, here, "Which week should I chart?", false, 1).await;
+    let (c, a) = (env.state.db.get_waiting(&card).await.unwrap().unwrap(), env.state.db.get_waiting(&asked).await.unwrap().unwrap());
+    assert!(c.status == "reminded" && c.reminded_at.unwrap() < a.created_at, "{c:?} {a:?}");
+    let mut events = env.state.event_sender.subscribe();
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(2)).await, 1, "the later question's own reminder");
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "one reminder, once");
+    let texts = reminder_texts(&env, &bot).await;
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Use the office printer?") && texts[1].contains("Which week should I chart?"), "{texts:?}");
+    assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
+    assert_eq!(env.state.db.get_waiting(&asked).await.unwrap().unwrap().status, "reminded");
+}
+
+/// later-question-gets-its-reminder: a reply and a card that come due in the same round, in either
+/// order, still send one reminder, the card's (both are marked reminded before the first is sent).
+#[tokio::test]
+async fn a_reply_and_a_card_due_in_the_same_round_send_one_reminder() {
+    let env = setup().await;
+    for (name, reply_due, card_due) in [("Round14", 1, 2), ("Round15", 2, 1)] {
+        let bot = add_bot(&env, name).await;
+        let here = (None, Some(bot.as_str()));
+        let reply = waits(&env, &bot, here, "Which printer should I use?", false, reply_due).await;
+        waits(&env, &bot, here, "Use the office printer?", true, card_due).await;
+        let mut events = env.state.event_sender.subscribe();
+        assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(3)).await, 1, "{name}");
+        assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "{name}");
+        let texts = reminder_texts(&env, &bot).await;
+        assert!(texts.len() == 1 && texts[0].contains("Use the office printer?"), "{name}: {texts:?}");
+        assert_eq!(reasons_for(&mut events, &reply), [json!(waiting::REASON_REPLACED)], "{name}");
+    }
+}
+
+/// later-question-gets-its-reminder: reminders were off for a while, so an open card lost its time
+/// and is never reminded of. What its bot asks once they are on again gets its reminder.
+#[tokio::test]
+async fn a_card_that_lost_its_reminder_does_not_silence_a_later_question() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Later16").await;
+    let here = (None, Some(bot.as_str()));
+    let card = waits(&env, &bot, here, "Use the office printer?", true, 1).await;
+    let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"waiting_follow_up_hours": 0})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 0);
+    let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"waiting_follow_up_hours": 24})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let card = env.state.db.get_waiting(&card).await.unwrap().unwrap();
+    assert!(card.status == "open" && card.due_at.is_none(), "{card:?}");
+
+    let asked = waits(&env, &bot, here, "Which week should I chart?", false, 1).await;
+    let mut events = env.state.event_sender.subscribe();
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(2)).await, 1);
+    assert_eq!(waiting::run_due(&env.state, Utc::now() + Hours::hours(9)).await, 0, "one reminder, once");
+    let texts = reminder_texts(&env, &bot).await;
+    assert!(texts.len() == 1 && texts[0].contains("Which week should I chart?"), "{texts:?}");
+    assert!(reasons_for(&mut events, &asked).is_empty(), "it wasn't closed as replaced");
+}
+
+/// `bot` asks `text` at the end of a routine's run in `chat` (a channel, else its direct chat), so
+/// the person has not written there.
+async fn routine_asks(env: &Env, (bot, name): (&str, &str), channel: Option<&str>, text: &str) {
+    behave(name, text);
+    let routine = json!({"kwant_id": bot, "channel_id": channel, "name": "Daily", "instructions": "Do today's work.",
+        "schedule": {"type": "daily", "time": "03:00", "tz": "UTC"}});
+    let (s, r) = call(&env.app, "POST", "/api/routines", Some(routine), None).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let id = r["id"].as_str().unwrap();
+    let (s, run) = call(&env.app, "POST", &format!("/api/routines/{id}/run"), None, None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{run}");
+    for _ in 0..400 {
+        let runs = env.state.db.list_routine_runs(id, 1).await.unwrap();
+        if runs.first().is_some_and(|r| r.status != "running") {
+            settle(env).await;
+            let said = messages(env, channel.unwrap_or(bot)).await;
+            assert!(said.iter().any(|m| m.sender_role == "kwant" && m.text.contains(text)), "{runs:?} {said:?}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the routine's run never ended");
+}
+
+/// a-new-question-replaces-the-reminded-one: the person was reminded of a bot's question and didn't
+/// answer. A different one from the bot takes its place, live and in the list, and gets its own
+/// reminder, once.
+#[tokio::test]
+async fn a_different_question_replaces_the_one_already_reminded_of() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Daily17").await;
+    let first = waits(&env, &bot, (None, Some(&bot)), "Which printer should I use?", false, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+
+    let mut events = env.state.event_sender.subscribe();
+    routine_asks(&env, (&bot, "Daily17"), None, "Which week should I chart?").await;
+    let items = waiting_list(&env).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["text"], "Which week should I chart?");
+    assert!(!items[0]["follow_up_at"].is_null() && items[0]["reminded_at"].is_null(), "{items:?}");
+    assert_eq!(reasons_for(&mut events, &first), [json!(waiting::REASON_REPLACED)]);
+    assert_eq!(env.state.db.get_waiting(&first).await.unwrap().unwrap().status, "closed");
+
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 0, "not before its own time");
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 1);
+    assert_eq!(waiting::run_due(&env.state, tomorrow() + Hours::hours(48)).await, 0, "one reminder, once");
+    let texts = reminder_texts(&env, &bot).await;
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Which printer should I use?") && texts[1].contains("Which week should I chart?"), "{texts:?}");
+}
+
+/// a-new-question-replaces-the-reminded-one: a bot that goes back and forth between two questions
+/// brings one reminder for each, until the person writes.
+#[tokio::test]
+async fn going_back_to_an_earlier_question_brings_no_second_reminder() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Daily18").await;
+    waits(&env, &bot, (None, Some(&bot)), "Which printer should I use?", false, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+    waits(&env, &bot, (None, Some(&bot)), "Which week should I chart?", false, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+
+    routine_asks(&env, (&bot, "Daily18"), None, "Which printer should I use?").await;
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 0);
+    assert_eq!(reminder_texts(&env, &bot).await.len(), 2);
+    let items = waiting_list(&env).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["text"], "Which week should I chart?");
+}
+
+/// a-new-question-replaces-the-reminded-one: the same question again, word for word or with another
+/// date, changes nothing and brings no reminder.
+#[tokio::test]
+async fn the_same_question_again_brings_no_second_reminder() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Daily19").await;
+    let first = waits(&env, &bot, (None, Some(&bot)), "Post the draft for Dec 23?", false, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+    for again in ["Post the draft for Dec 23?", "Post the draft for Dec 24?"] {
+        routine_asks(&env, (&bot, "Daily19"), None, again).await;
+        let items = waiting_list(&env).await;
+        assert_eq!(items.len(), 1, "{again}: {items:?}");
+        assert_eq!((items[0]["id"].as_str(), items[0]["text"].as_str()), (Some(first.as_str()), Some("Post the draft for Dec 23?")), "{again}");
+        assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 0, "{again}");
+    }
+    assert_eq!(reminder_texts(&env, &bot).await.len(), 1);
+}
+
+/// a-new-question-replaces-the-reminded-one: a question whose reminder is still to come keeps its
+/// text and its time, whatever its bot asks next.
+#[tokio::test]
+async fn a_question_not_yet_reminded_of_is_not_replaced() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Daily20").await;
+    let first = waits(&env, &bot, (None, Some(&bot)), "Which printer should I use?", false, 1).await;
+    let before = env.state.db.get_waiting(&first).await.unwrap();
+    routine_asks(&env, (&bot, "Daily20"), None, "Which week should I chart?").await;
+    assert_eq!(env.state.db.get_waiting(&first).await.unwrap(), before);
+    assert_eq!(waiting_list(&env).await.len(), 1);
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 1);
+    let texts = reminder_texts(&env, &bot).await;
+    assert!(texts.len() == 1 && texts[0].contains("Which printer should I use?"), "{texts:?}");
+}
+
+/// a-new-question-replaces-the-reminded-one: what a bot asks in a channel leaves alone what the
+/// person was reminded of there by another bot, in a thread of that channel and in its direct chat.
+#[tokio::test]
+async fn a_new_question_leaves_other_bots_chats_and_threads_alone() {
+    let env = setup().await;
+    let (a, b) = (add_bot(&env, "Lead21").await, add_bot(&env, "Mate21").await);
+    let (s, c) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "studio", "lead_kwant_id": a, "member_kwants": [b]})), None).await;
+    assert!(s.is_success(), "{s} {c}");
+    let channel = c["id"].as_str().unwrap();
+    let mate = waits(&env, &b, (Some(channel), None), "Which font should I use?", false, -1).await;
+    let direct = waits(&env, &a, (None, Some(&a)), "Which color should I use?", false, -1).await;
+    let in_thread = NewWaitingItem {
+        kwant_id: a.clone(),
+        channel_id: Some(channel.into()),
+        direct_kwant_id: None,
+        thread_id: Some("t21".into()),
+        question_id: None,
+        message_id: None,
+        question: "Which size should I use?".into(),
+        due_at: Some(Utc::now() - Hours::hours(1)),
+    };
+    let thread = env.state.db.add_waiting(&in_thread).await.unwrap().expect("a new item").id;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 3);
+
+    let mut events = env.state.event_sender.subscribe();
+    routine_asks(&env, (&a, "Lead21"), Some(channel), "Which week should I chart?").await;
+    let texts: Vec<String> = waiting_list(&env).await.iter().map(|i| i["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Which week should I chart?"), "{texts:?}");
+    for id in [&mate, &direct, &thread] {
+        assert_eq!(env.state.db.get_waiting(id).await.unwrap().unwrap().status, "reminded");
+    }
+    assert!(reasons_for(&mut events, &mate).is_empty());
+}
+
+/// a-new-question-replaces-the-reminded-one: the person was reminded of a `Blocked: …` line, which
+/// Needs you lists. What its bot asks next is not listed there, so it doesn't take the row away;
+/// a new `Blocked: …` line takes its place.
+#[tokio::test]
+async fn a_blocked_line_stays_in_needs_you_when_its_bot_asks_something_else() {
+    let env = setup().await;
+    let bot = add_bot(&env, "Daily22").await;
+    let password = "Blocked: I need the shop's password. Send it and I'll go on.";
+    let blocked = waits(&env, &bot, (None, Some(&bot)), password, false, -1).await;
+    assert_eq!(waiting::run_due(&env.state, Utc::now()).await, 1);
+
+    let mut events = env.state.event_sender.subscribe();
+    routine_asks(&env, (&bot, "Daily22"), None, "Which week should I chart?").await;
+    let rows = away_rows(&env, &bot).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0]["id"].as_str(), rows[0]["title"].as_str()), (Some(blocked.as_str()), Some(password)));
+    assert_eq!(waiting_list(&env).await.len(), 1);
+    assert!(reasons_for(&mut events, &blocked).is_empty());
+    assert_eq!(waiting::run_due(&env.state, tomorrow()).await, 0, "no second reminder");
+
+    let drive = "Blocked: the backup drive isn't mounted. Plug it in and tell me to try again.";
+    routine_asks(&env, (&bot, "Daily22"), None, drive).await;
+    let rows = away_rows(&env, &bot).await;
+    assert_eq!(rows.iter().map(|r| r["title"].as_str()).collect::<Vec<_>>(), [Some(drive)], "{rows:?}");
+    assert_eq!(reasons_for(&mut events, &blocked), [json!(waiting::REASON_REPLACED)]);
+}

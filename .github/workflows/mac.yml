@@ -24,6 +24,8 @@ name: mac
 # site/install.sh downloads; the release carries kwnt-linux-<arch>.tar.gz with a .sha256 each (and
 # kwant_universal.app.tar.gz.sha256 for the installer's Mac path), and once the release exists the
 # image job pushes the same binaries as ghcr.io/<owner>/kwnt:<version> (and :latest for a full release).
+# After the image: it is mirrored to Docker Hub (dockerhub-mirror.yml, skipped without its secrets), and
+# a full release publishes the Helm chart at its own version (helm-chart-oci.yml).
 on:
   workflow_dispatch:
   pull_request:
@@ -763,3 +765,29 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
+
+  # Both run after the image, from here: a release made with GITHUB_TOKEN starts no other workflow.
+  dockerhub:
+    name: dockerhub
+    needs: [version, image]
+    if: startsWith(github.ref, 'refs/tags/mac-v')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dockerhub-mirror.yml
+    with:
+      tag: ${{ needs.version.outputs.version }}
+      latest: ${{ needs.version.outputs.prerelease != 'true' }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  helm-chart:
+    name: helm-chart
+    needs: [version, image]
+    if: startsWith(github.ref, 'refs/tags/mac-v') && needs.version.outputs.prerelease != 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/helm-chart-oci.yml
+    with:
+      version: ${{ needs.version.outputs.version }}

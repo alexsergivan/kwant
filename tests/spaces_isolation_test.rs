@@ -328,6 +328,7 @@ async fn delegation_without_a_member_list_stays_in_the_leads_space() {
         repeats: Default::default(),
         folder_tools: Default::default(),
         guide_screen: None,
+        guarded: false,
     };
     let (text, is_error) = delegation::tool_delegate(&env.state, &scope, &json!({"to": "Remy", "task": "help"})).await;
     assert!(is_error, "{text}");
@@ -506,6 +507,7 @@ async fn the_search_tool_only_finds_messages_in_the_agents_space() {
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: false,
         },
     );
     let resp = env
