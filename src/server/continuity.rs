@@ -306,7 +306,7 @@ pub fn browser_sign_in_rule(composio: super::connection_suggest::ComposioReady) 
         sign-in page with `{BROWSER_OPEN}`; if the page shows they're already signed in, carry on. Otherwise call `{step}` \
         with kind sign_in and a one-line reason. They sign in themselves in the live browser (a password they saved in kwant for \
         that exact site is filled in by the browser, never shown to you), and the sign-in is kept for next time. After Done, \
-        look at the page again and carry on with the task; after Decline, say what you couldn't do. {extra}\n",
+        look at the page again and carry on with the task; after Skip, say what you couldn't do. {extra}\n",
         step = super::human_steps::TOOL,
     )
 }

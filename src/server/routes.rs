@@ -8270,7 +8270,7 @@ async fn act_as(
 /// What the plain route is told while the browser is held for the person's step: it is the
 /// person's panel, so it says where their step is. A bot (its own route) is told which step it is
 /// and to stop ([`super::human_steps::held_text`]).
-pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
+pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Skip on the card in the chat first.";
 
 /// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
 /// (the shell route its prompt no longer names). The person's plain route is never checked.

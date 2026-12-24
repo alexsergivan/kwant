@@ -680,7 +680,7 @@ fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 pub const DESCRIPTION: &str = "Ask the person to do one step in the bot browser that only they can do: sign in \
     (kind sign_in), solve a CAPTCHA or human check (kind captcha), enter a one-time code or approve a 2FA prompt \
     (kind two_factor), or something else that needs them (kind other). Never ask for passwords or codes in chat; use this instead. The browser is handed to \
-    them and your turn waits (a few minutes at most) until they press Done or Decline; the tool returns which. \
+    them and your turn waits (a few minutes at most) until they press Done or Skip; the tool returns which. \
     After Done, look at the page again before you continue.";
 
 pub fn tools() -> Vec<Value> {
@@ -2156,5 +2156,40 @@ mod tests {
         assert!(message.contains("sent a file") && message.contains("End this turn now") && message.contains("next turn"), "{message}");
         assert!(!message.contains("is done and"), "never says the step is done");
         assert_eq!(Outcome::Message.status(), "left_for_message");
+    }
+
+    /// The buttons `text` tells someone to press: the capitalised words after "press" or "after", as in
+    /// "press Done or Skip" and "After Done, look".
+    fn buttons_named(text: &str) -> Vec<&str> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let name = |i: usize| words.get(i).map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| w.starts_with(char::is_uppercase));
+        let mut named = Vec::new();
+        for i in 0..words.len() {
+            if ["press", "after"].contains(&words[i].to_lowercase().as_str()) {
+                if let Some(first) = name(i + 1) {
+                    named.push(first);
+                    named.extend(name(i + 3).filter(|_| words[i + 2] == "or"));
+                }
+            }
+        }
+        named.sort_unstable();
+        named.dedup();
+        named
+    }
+
+    /// What the person and the bot read about a browser step names only the buttons its card has.
+    #[test]
+    fn step_texts_name_only_the_cards_buttons() {
+        use crate::server::{connection_suggest::ComposioReady, continuity::browser_sign_in_rule, routes::HELD_FOR_PERSON};
+        let card = include_str!("../../frontend/src/components/HumanStepCard.tsx");
+        let labels = include_str!("../../frontend/src/humanSteps.ts");
+        // Every kind's own label for the first button starts with Done ("Done, I'm signed in")
+        let done: Vec<&str> = labels.split("done: '").skip(1).filter_map(|l| l.split([',', '\'']).next()).collect();
+        assert!(done.len() >= 5 && done.iter().all(|d| *d == "Done"), "{done:?}");
+        assert!(card.contains("{text.done}") && card.contains(": 'Skip'}"), "the card's buttons changed: change these texts too");
+        let rules = [ComposioReady::Ready, ComposioReady::Off].map(browser_sign_in_rule);
+        for text in [HELD_FOR_PERSON, DESCRIPTION, &rules[0], &rules[1]] {
+            assert_eq!(buttons_named(text), ["Done", "Skip"], "{text}");
+        }
     }
 }
