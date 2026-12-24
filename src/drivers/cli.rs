@@ -677,6 +677,23 @@ fn no_tools_broken(tool_kind: &str, what: &str) -> DriverError {
     ))
 }
 
+/// What the person reads when a turn's CLI couldn't be started at all: nothing ran. `here`: it was
+/// to run on the computer the person has kwnt on, not in a container.
+fn start_failure(tool_kind: &str, here: bool) -> String {
+    let name = match tool_kind {
+        "codex" => "Codex",
+        "grok" => "Grok",
+        _ => "Claude",
+    };
+    let place = if here { " on this computer" } else { "" };
+    format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
+}
+
+/// Whether a driver error is exactly [`start_failure`]'s words, which are shown as they are.
+pub(crate) fn is_start_failure(m: &str) -> bool {
+    ["claude", "codex", "grok"].iter().any(|kind| [true, false].iter().any(|here| m == start_failure(kind, *here)))
+}
+
 pub fn codex_feature_args() -> Vec<String> {
     CODEX_DISABLED_FEATURES.iter().flat_map(|f| ["-c".to_string(), format!("features.{f}=false")]).collect()
 }
@@ -699,11 +716,12 @@ pub const CODEX_SHELL_POLICY: [&str; 4] = [
 /// Names of the MCP servers codex would load for this turn, as codex itself resolves them:
 /// `$CODEX_HOME`/`~/.codex` config, its active profile, a trusted project's `.codex/config.toml`
 /// for `cwd`, and system config. The listing holds server env values, so it is never logged.
+/// The outer error: codex itself couldn't be started.
 pub async fn codex_user_mcp_servers(
     bin: &str,
     cwd: Option<&Path>,
     profile_env: Option<&crate::profiles::CliEnv>,
-) -> Result<Vec<String>, String> {
+) -> std::io::Result<Result<Vec<String>, String>> {
     let mut cmd = cli_command(bin);
     cmd.args(["mcp", "list", "--json"]);
     if let Some(env) = profile_env {
@@ -714,15 +732,19 @@ pub async fn codex_user_mcp_servers(
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let output = match tokio::time::timeout(CODEX_MCP_LIST_TIMEOUT, cmd.output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("could not run `codex mcp list`: {e}")),
-        Err(_) => return Err("`codex mcp list` timed out".into()),
+        Ok(o) => o?,
+        Err(_) => return Ok(Err("`codex mcp list` timed out".into())),
     };
     if !output.status.success() {
-        return Err(format!("`codex mcp list` failed ({})", output.status));
+        return Ok(Err(format!("`codex mcp list` failed ({})", output.status)));
     }
+    Ok(codex_server_names(&output.stdout))
+}
+
+/// The names in `codex mcp list --json`'s output.
+fn codex_server_names(json: &[u8]) -> Result<Vec<String>, String> {
     let listed: Vec<serde_json::Value> =
-        serde_json::from_slice(&output.stdout).map_err(|_| "`codex mcp list --json` returned unexpected output".to_string())?;
+        serde_json::from_slice(json).map_err(|_| "`codex mcp list --json` returned unexpected output".to_string())?;
     listed
         .iter()
         .map(|s| s["name"].as_str().map(str::to_string).ok_or_else(|| "`codex mcp list --json` entry has no name".to_string()))
@@ -915,6 +937,13 @@ impl CliDriver {
         self
     }
 
+    /// The turn's error when its CLI couldn't be started ([`start_failure`]). `outside_vm`: it
+    /// wasn't to run in the bot's own container.
+    fn couldnt_start(&self, outside_vm: bool) -> DriverError {
+        let here = outside_vm && crate::doctor::Platform::detect() != crate::doctor::Platform::Docker;
+        DriverError::Execution(start_failure(&self.tool_kind, here))
+    }
+
     /// The turn's reasoning line: CLI, account and effort, never the binary's path.
     fn executed_via(&self, effort: &str) -> String {
         let account = self.account.as_deref().unwrap_or("This machine");
@@ -950,6 +979,12 @@ impl CliDriver {
 /// Longest stderr tail kept from a grok run.
 const GROK_STDERR_MAX: usize = 16 * 1024;
 
+/// Prompts this long get `--verbatim`. Above about 100,000 bytes grok 1.0.62 otherwise sends the
+/// model an excerpt and tells it to read the rest with `read_file`, which a no-tools turn doesn't
+/// have. Half of that, in case another version cuts sooner. Shorter prompts go as they always
+/// did: the flag also drops grok's `<user_query>` tags.
+const GROK_VERBATIM_FROM: usize = 50_000;
+
 /// How a grok run gets the user's login.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GrokAuth {
@@ -964,6 +999,8 @@ struct GrokLaunch<'a> {
     bin_path: &'a str,
     input: &'a TurnInput,
     args: Vec<String>,
+    /// Goes in a file in the temp home, never in `args`: Linux refuses one of 131,072 bytes.
+    prompt: &'a str,
     /// The temp home's `config.toml`.
     config: toml::Table,
     /// The user's grok login file, if they have one.
@@ -1118,6 +1155,10 @@ impl CliDriver {
             None => cmd.env_remove(crate::mcp::GATEWAY_TOKEN_ENV),
         };
         cmd.args(&launch.args);
+        cmd.arg("--prompt-file").arg(home.write_prompt(launch.prompt)?);
+        if launch.prompt.len() >= GROK_VERBATIM_FROM {
+            cmd.arg("--verbatim");
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1233,6 +1274,7 @@ impl CliDriver {
         bin_path: &str,
         input: &TurnInput,
         mut args: Vec<String>,
+        prompt: &str,
         event_tx: &mpsc::Sender<RuntimeEvent>,
     ) -> std::io::Result<GrokRun> {
         let user_home = self.grok_home.clone().or_else(super::grok::user_grok_home);
@@ -1274,6 +1316,7 @@ impl CliDriver {
             bin_path,
             input,
             args,
+            prompt,
             config,
             auth_file,
             gateway_token,
@@ -1983,25 +2026,8 @@ impl Driver for CliDriver {
             // The container has its own claude; this computer's is never run
             None if isolated.is_some() => "claude".into(),
             None => {
-                let msg = format!(
-                    "⚠️ [{}] Local CLI for `{}` was not found on this system.",
-                    input.kwant.name, self.tool_kind
-                );
-                let _ = event_tx.send(RuntimeEvent::TextDelta(msg.clone())).await;
-                let _ = event_tx
-                    .send(RuntimeEvent::TurnComplete {
-                        tokens: 10,
-                        duration_ms: 10,
-                        kwant_id: None,
-                        profile_id: None,
-                    })
-                    .await;
-                return Ok(TurnOutput {
-                    text: msg,
-                    reasoning: None,
-                    tokens_used: 10,
-                    ..Default::default()
-                });
+                tracing::warn!(cli = %self.tool_kind, "no CLI binary found for this turn");
+                return Err(self.couldnt_start(true));
             }
         };
 
@@ -2063,6 +2089,10 @@ impl Driver for CliDriver {
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
                 let listed = codex_user_mcp_servers(&bin_path, input.workspace_dir.as_deref(), self.profile_env.as_ref()).await.map_err(|e| {
+                    tracing::warn!(error = %e, binary = %bin_path, "codex could not be started to list its MCP servers");
+                    self.couldnt_start(true)
+                })?;
+                let listed = listed.map_err(|e| {
                     tracing::warn!(error = %e, "could not list codex's own MCP servers; not running codex");
                     format!(
                         "kwnt couldn't check which MCP servers your codex config would start ({e}), so it didn't run codex. Check that `codex mcp list` works."
@@ -2156,13 +2186,8 @@ impl Driver for CliDriver {
                 } else {
                     args.extend(grok_disallowed_args());
                 }
-                args.extend([
-                    "--rules".into(),
-                    system_prompt.clone(),
-                    "-p".into(),
-                    effective_prompt.clone(),
-                ]);
-                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &event_tx).await {
+                args.extend(["--rules".into(), system_prompt.clone()]);
+                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &effective_prompt, &event_tx).await {
                     Ok(run) if input.no_tools && run.no_tools_problem().is_some() => {
                         let what = run.no_tools_problem().unwrap_or_default();
                         tracing::warn!(cli = "grok", %what, "no-tools grok run stopped");
@@ -2191,12 +2216,8 @@ impl Driver for CliDriver {
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, binary = %bin_path, "grok run failed");
-                        let msg = format!(
-                            "⚠️ [{}] Execution error for {} CLI: {}",
-                            input.kwant.name, self.tool_kind, e
-                        );
-                        let _ = event_tx.send(RuntimeEvent::TextDelta(msg.clone())).await;
-                        (msg, 15)
+                        // Nothing was shown: once grok has started, a run is always an `Ok`
+                        return Err(self.couldnt_start(true));
                     }
                 };
                 let _ = event_tx
@@ -2524,26 +2545,7 @@ impl Driver for CliDriver {
             }
             Err(e) => {
                 tracing::warn!(error = %e, binary = %bin_path, "CLI binary execution failed");
-                let msg = format!(
-                    "⚠️ [{}] Execution error for {} CLI: {}",
-                    input.kwant.name, self.tool_kind, e
-                );
-                let _ = event_tx.send(RuntimeEvent::TextDelta(msg.clone())).await;
-                let _ = event_tx
-                    .send(RuntimeEvent::TurnComplete {
-                        tokens: 15,
-                        duration_ms: start.elapsed().as_millis() as u64,
-                        kwant_id: None,
-                        profile_id: None,
-                    })
-                    .await;
-
-                Ok(TurnOutput {
-                    text: msg,
-                    reasoning: None,
-                    tokens_used: 15,
-                    ..Default::default()
-                })
+                Err(self.couldnt_start(isolated.is_none()))
             }
         }
     }
@@ -4240,20 +4242,21 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             }
         }
 
-        /// The prompt the fake `kind` CLI is given for `input`. Grok's follows its `-p`.
+        /// The prompt the fake `kind` CLI is given for `input`. Grok's is in its `--prompt-file`,
+        /// which is gone after the run, so the fake saves it.
         async fn prompt_given_to(kind: &'static str, input: TurnInput) -> String {
             let fake = match kind {
                 "claude" => Fake::new("claude", &format!("{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'")),
-                "grok" => Fake::new("grok", &format!("{RECORD}\n{}\n{GROK_TEXT}", grok_tools("[]"))),
+                "grok" => grok_reading_its_prompt(""),
                 _ => fake_codex(""),
             };
             fake.run(input).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
             if kind != "grok" {
                 return fake.prompt();
             }
-            let argv = fake.argv();
-            let flag = argv.iter().position(|a| a == "-p").unwrap_or_else(|| panic!("no prompt in {argv:?}"));
-            argv[flag + 1].clone()
+            let got = grok_prompt(&fake);
+            assert!(!got.is_empty(), "no prompt in {:?}", fake.argv());
+            got
         }
 
         /// `text` with the character on both sides of each `@note.txt`, and nowhere else.
@@ -4558,6 +4561,139 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
 
         const GROK_TEXT: &str = r#"echo '{"type":"text","data":"The card."}'"#;
 
+        /// Saves what a grok run was given as its prompt, from `--prompt-file` or `-p`, as
+        /// `{dir}/prompt`. Adds the file's path to `{dir}/prompt-files`, its mode to
+        /// `{dir}/prompt-modes` and its checksum to `{dir}/prompt-sums`.
+        const GROK_PROMPT: &str = r#"prev=''
+for a in "$@"; do
+  case "$prev" in
+    --prompt-file)
+      cat "$a" > {dir}/prompt
+      printf '%s\n' "$a" >> {dir}/prompt-files
+      ls -l "$a" | cut -c1-10 >> {dir}/prompt-modes
+      cksum < "$a" >> {dir}/prompt-sums ;;
+    -p) printf '%s' "$a" > {dir}/prompt ;;
+  esac
+  prev="$a"
+done"#;
+
+        /// A grok with no servers and no tools that saves its arguments and prompt, runs `body`
+        /// and answers.
+        fn grok_reading_its_prompt(body: &str) -> Fake {
+            Fake::new("grok", &format!("{GROK_NO_SERVERS}\n{RECORD}\n{GROK_PROMPT}\n{body}\n{}\n{GROK_TEXT}", grok_tools("[]")))
+        }
+
+        fn grok_prompt(fake: &Fake) -> String {
+            String::from_utf8(std::fs::read(fake.path("prompt")).unwrap_or_default()).expect("the prompt is UTF-8")
+        }
+
+        fn grok_prompt_files(fake: &Fake) -> Vec<PathBuf> {
+            std::fs::read_to_string(fake.path("prompt-files")).unwrap_or_default().lines().map(PathBuf::from).collect()
+        }
+
+        /// `--verbatim` keeps grok itself from cutting the middle out of a long prompt.
+        async fn a_very_long_prompt_reaches_grok(no_tools: bool) {
+            let fake = grok_reading_its_prompt("");
+            let input = TurnInput { no_tools, ..long_turn(200_000) };
+            let request = request_of(&input.prompt);
+            let out = fake.run(input).await.expect("the turn runs");
+            assert_eq!(out.text, "The card.");
+            let got = grok_prompt(&fake);
+            assert!(got.starts_with("[Current date]") && got.ends_with(&request), "{} bytes arrived", got.len());
+            assert!(fake.argv().iter().any(|a| a == "--verbatim"), "grok would cut it");
+        }
+
+        /// grok-prompt-goes-by-file: the prompt was one argument, and Linux refuses one of
+        /// 131,072 bytes or more
+        #[tokio::test]
+        async fn a_very_long_prompt_reaches_grok_whole() {
+            a_very_long_prompt_reaches_grok(false).await;
+        }
+
+        #[tokio::test]
+        async fn a_very_long_prompt_reaches_a_no_tools_grok_whole() {
+            a_very_long_prompt_reaches_grok(true).await;
+        }
+
+        #[tokio::test]
+        async fn a_short_prompt_reaches_grok_byte_for_byte() {
+            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please"] {
+                for no_tools in [false, true] {
+                    let fake = grok_reading_its_prompt("");
+                    fake.run(TurnInput { prompt: text.into(), ..turn(no_tools) }).await.unwrap();
+                    let got = grok_prompt(&fake);
+                    assert!(got.ends_with(&request_of(text)), "{got:?}");
+                    assert!(!fake.argv().iter().any(|a| a == "--verbatim"), "short prompts go as before");
+                }
+            }
+        }
+
+        /// Also for a bot that runs in its own folder
+        #[tokio::test]
+        async fn groks_prompt_is_in_a_private_file_and_no_argument() {
+            let fake = grok_reading_its_prompt("pwd -P > {dir}/cwd\nprintf '%s' \"$GROK_HOME\" > {dir}/home");
+            let folder = tempfile::tempdir().unwrap();
+            let input = TurnInput { prompt: "PROMPT-MARKER".into(), workspace_dir: Some(folder.path().to_path_buf()), ..turn(false) };
+            fake.run(input).await.unwrap();
+            let read = |name: &str| std::fs::read_to_string(fake.path(name)).unwrap_or_default();
+            assert_eq!(PathBuf::from(read("cwd").trim_end()), folder.path().canonicalize().unwrap());
+            assert!(grok_prompt(&fake).contains("PROMPT-MARKER"));
+            let argv = fake.argv();
+            assert!(!argv.iter().any(|a| a.contains("PROMPT-MARKER")), "{argv:?}");
+            let files = grok_prompt_files(&fake);
+            assert_eq!(files.len(), 1, "{argv:?}");
+            assert!(files[0].is_absolute() && files[0].starts_with(read("home")), "{files:?}");
+            assert_eq!(read("prompt-modes").trim(), "-rw-------");
+            assert!(!files[0].exists(), "the prompt was left behind");
+        }
+
+        /// A grok that ignores `GROK_AUTH_PATH` is started again, in a new home
+        #[tokio::test]
+        async fn each_start_of_grok_gets_its_own_prompt_file() {
+            let fake = grok_reading_its_prompt(
+                "[ -z \"$GROK_AUTH_PATH\" ] || { echo 'Not signed in. To authenticate without a browser, run: grok login --device-code' >&2; exit 1; }",
+            );
+            let input = long_turn(200_000);
+            let request = request_of(&input.prompt);
+            assert_eq!(fake.run(input).await.unwrap().text, "The card.");
+            let files = grok_prompt_files(&fake);
+            assert_eq!(files.len(), 2, "{files:?}");
+            assert_ne!(files[0], files[1]);
+            assert!(files.iter().all(|f| !f.exists()), "a prompt was left behind: {files:?}");
+            assert!(grok_prompt(&fake).ends_with(&request));
+            let sums = std::fs::read_to_string(fake.path("prompt-sums")).unwrap();
+            let sums: Vec<&str> = sums.lines().collect();
+            assert_eq!(sums[0], sums[1], "both starts got the same prompt");
+        }
+
+        #[tokio::test]
+        async fn a_stopped_grok_turn_leaves_no_prompt_behind() {
+            let fake = grok_reading_its_prompt("touch {dir}/ready\nexec sleep 60");
+            let (driver, ready) = (fake.driver(), fake.path("ready"));
+            let (tx, mut rx) = mpsc::channel(256);
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let task = tokio::spawn(async move { driver.stream_turn(turn(false), tx).await });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !ready.exists() {
+                assert!(Instant::now() < deadline && !task.is_finished(), "grok didn't start");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let files = grok_prompt_files(&fake);
+            assert!(files.len() == 1 && files[0].exists(), "{files:?}");
+            task.abort();
+            let _ = task.await;
+            assert!(!files[0].exists(), "the prompt was left behind");
+        }
+
+        /// A folder where the file should go stands in for a full disk: grok never starts
+        #[tokio::test]
+        async fn a_grok_prompt_that_cant_be_written_fails_the_turn() {
+            let fake = Fake::new("grok", &format!("if [ \"$1\" = mcp ]; then mkdir \"$GROK_HOME/prompt.txt\"; echo '[]'; exit 0; fi\ntouch {{dir}}/ran\n{}\n{GROK_TEXT}", grok_tools("[]")));
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.starts_with("kwant couldn't start Grok"), "{why}");
+            assert!(!fake.path("ran").exists(), "grok ran without its prompt");
+        }
+
         #[tokio::test]
         async fn no_tools_grok_denies_every_tool() {
             let fake = Fake::new("grok", &format!("{RECORD}\n{}\n{GROK_TEXT}", grok_tools("[]")));
@@ -4679,6 +4815,66 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
             let out = fake.run(turn(false)).await.unwrap();
             assert!(out.text.contains("grok exited with code 3 without a reply"), "{}", out.text);
             assert!(!out.text.contains("killed"), "{}", out.text);
+        }
+
+        /// How a turn on `kind` ends when its program is `bin`, in words, and whether anything was
+        /// shown as a reply or as its end.
+        async fn unstarted(kind: &str, bin: Option<String>) -> (String, bool) {
+            let home = tempfile::tempdir().unwrap();
+            let mut driver = CliDriver::new(Some("unused".into()), Some(kind.into())).with_grok_home(home.path().to_path_buf());
+            driver.cli_binary = bin;
+            let (tx, mut rx) = mpsc::channel(256);
+            let end = match driver.stream_turn(turn(false), tx).await {
+                Err(DriverError::Execution(why)) => why,
+                Err(other) => format!("another error: {other}"),
+                Ok(out) => format!("a reply: {}", out.text),
+            };
+            let mut shown = false;
+            while let Ok(event) = rx.try_recv() {
+                shown |= matches!(event, RuntimeEvent::TextDelta(_) | RuntimeEvent::TurnComplete { .. });
+            }
+            (end, shown)
+        }
+
+        /// The sentence for a CLI that couldn't be started where the tests run.
+        fn couldnt_start(name: &str) -> String {
+            let place = match crate::doctor::Platform::detect() {
+                crate::doctor::Platform::Docker => "",
+                _ => " on this computer",
+            };
+            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
+        }
+
+        const CLIS: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("grok", "Grok")];
+
+        /// cli-start-failure-is-a-failure: the system's error was the bot's reply, and the turn
+        /// counted as done
+        #[tokio::test]
+        async fn a_cli_whose_program_is_gone_fails_the_turn() {
+            let gone = tempfile::tempdir().unwrap();
+            let mut ends = Vec::new();
+            for (kind, _) in CLIS {
+                let bin = gone.path().join(kind).to_string_lossy().into_owned();
+                ends.push(unstarted(kind, Some(bin)).await);
+            }
+            assert_eq!(ends, CLIS.map(|(_, name)| (couldnt_start(name), false)));
+        }
+
+        #[tokio::test]
+        async fn a_cli_that_was_never_found_fails_the_turn() {
+            let mut ends = Vec::new();
+            for (kind, _) in CLIS {
+                ends.push(unstarted(kind, None).await);
+            }
+            assert_eq!(ends, CLIS.map(|(_, name)| (couldnt_start(name), false)));
+        }
+
+        /// A codex that starts but can't list its servers isn't a failed start: its words stay
+        #[tokio::test]
+        async fn a_codex_that_cant_list_its_servers_keeps_todays_words() {
+            let fake = Fake::new("codex", "exit 3");
+            let out = fake.run(turn(false)).await.unwrap();
+            assert!(out.text.contains("couldn't check which MCP servers your codex config would start (`codex mcp list` failed"), "{}", out.text);
         }
 
         #[tokio::test]

@@ -386,8 +386,8 @@ async function json<T>(res: Response, fallback: string): Promise<T> {
 
 export const spacesApi = {
   list: (): Promise<Space[]> => fetch('/api/spaces', { cache: 'no-store' }).then((r) => json<Space[]>(r, 'Couldn’t load spaces')),
-  archived: (): Promise<Space[]> =>
-    fetch('/api/spaces?archived=1', { cache: 'no-store' })
+  archived: (send: typeof fetch = fetch): Promise<Space[]> =>
+    send('/api/spaces?archived=1', { cache: 'no-store' })
       .then((r) => json<Space[]>(r, 'Couldn’t load archived spaces'))
       .then((all) => all.filter((s) => !!s.archived_at)),
   create: (body: NewSpace): Promise<Space> =>

@@ -2,6 +2,7 @@ import type { StatusKind } from '../statusLine';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { HardHat, useDevModeOn } from './DevModeSwitch';
 import { isKwantWorking, lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
+import { aiNameHere, hostedStore } from '../hosted';
 import { badgeUsageFor, modelBadgeFor, modelBadgeSize, type BadgeNames, type ModelBadge } from '../engines';
 import { badgeBotOf, badgeEngines, badgeProfiles, badgeSpace, subscribeBadgeData } from '../modelBadgeData';
 import { badgeNames, catalogRowsOf, engineRows, subscribeCatalogRows } from '../modelPick';
@@ -84,10 +85,12 @@ export const useModelBadge = (kwantId: string | undefined): ModelBadge | null =>
       const a = subscribeKwant(kwantId, onChange);
       const b = subscribeBadgeData(onChange);
       const c = subscribeCatalogRows(onChange);
+      const d = hostedStore.subscribe(onChange);
       return () => {
         a();
         b();
         c();
+        d();
       };
     },
     [kwantId],
@@ -99,10 +102,11 @@ export const useModelBadge = (kwantId: string | undefined): ModelBadge | null =>
   const engines = useSyncExternalStore(subscribe, badgeEngines, () => null);
   const profiles = useSyncExternalStore(subscribe, badgeProfiles, () => null);
   const catalog = useSyncExternalStore(subscribe, () => catalogRowsOf(badgeSpace()), () => null);
+  const here = useSyncExternalStore(subscribe, () => aiNameHere(), () => null);
   const names = useMemo(() => (bot ? badgeNames(catalog, engineRows(engines, profiles)) : null), [bot, catalog, engines, profiles]);
   return useMemo(
-    () => (bot ? modelBadgeFor(last ? { ...bot, last_ran_on: last } : bot, working ? live : null, engines, names) : null),
-    [bot, last, working, live, engines, names],
+    () => (bot ? modelBadgeFor(last ? { ...bot, last_ran_on: last } : bot, working ? live : null, engines, names, here) : null),
+    [bot, last, working, live, engines, names, here],
   );
 };
 
