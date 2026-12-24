@@ -736,7 +736,7 @@ mod tests {
         super::super::scheduler::failed_body(name, Some(&recorded), retries)
     }
 
-    const CHECK_FIRST: &str = "The routine \"Daily post\" stopped at a step that may have sent or posted something. \
+    const CHECK_FIRST: &str = "It stopped at a step that may have sent, posted or paid for something. \
                                Check whether it went through before you run it again.";
 
     #[tokio::test]

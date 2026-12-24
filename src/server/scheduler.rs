@@ -751,9 +751,6 @@ pub async fn start_run_with_event(
 
 /// Longest reason a failed routine's notice quotes.
 const MAX_WHY_CHARS: usize = 160;
-/// Longest routine name in [`check_first_body`], then "…". A phone shows 160 characters of a notice
-/// (`push.rs`), and what to check must be among them; the title has the whole name.
-const MAX_CHECK_FIRST_NAME_CHARS: usize = 31;
 
 /// The notification for a routine run that failed (0.9.5): what stopped, why (the error's first
 /// line, clipped) and what to do about it; then, when AutoFix ran it again first, how often.
@@ -761,7 +758,7 @@ const MAX_CHECK_FIRST_NAME_CHARS: usize = 31;
 pub fn failed_body(name: &str, err: Option<&str>, retries: i64) -> String {
     use super::busy_retry::{gave_up, outward_reason, Exit};
     let body = match err {
-        Some(e) if gave_up(e) == Some(Exit::Outward) => check_first_body(name, short_why(outward_reason(e))),
+        Some(e) if gave_up(e) == Some(Exit::Outward) => check_first_body(short_why(outward_reason(e))),
         _ => match short_why(err) {
             Some(why) => format!("The routine \"{name}\" did not finish: {why}. Open the routine to see the run or run it again."),
             None => format!("The routine \"{name}\" did not finish. Open the routine to see the run or run it again."),
@@ -778,29 +775,23 @@ pub fn failed_body(name: &str, err: Option<&str>, retries: i64) -> String {
 /// An error's first line without its last full stop, clipped; `None` when it says nothing.
 fn short_why(err: Option<&str>) -> Option<String> {
     let line = err.map(super::stopped::short_line).filter(|w| !w.is_empty())?;
-    Some(clip_end(line.trim_end_matches('.'), MAX_WHY_CHARS))
+    let why = line.trim_end_matches('.');
+    if why.chars().count() <= MAX_WHY_CHARS {
+        return Some(why.to_string());
+    }
+    Some(format!("{}…", why.chars().take(MAX_WHY_CHARS).collect::<String>().trim_end()))
 }
 
 /// [`failed_body`] for a run that stopped at a step which may have sent something: running it
-/// again could send it twice, so what to check comes before the reason.
-fn check_first_body(name: &str, why: Option<String>) -> String {
-    let name = clip_end(name, MAX_CHECK_FIRST_NAME_CHARS);
-    let body = format!(
-        "The routine \"{name}\" stopped at a step that may have sent or posted something. \
-         Check whether it went through before you run it again."
-    );
+/// again could send it twice, so what to check comes before the reason. The routine's name is only
+/// in the title: a phone shows 160 characters of a notice (`push.rs`), and what to check must fit.
+fn check_first_body(why: Option<String>) -> String {
+    let body = "It stopped at a step that may have sent, posted or paid for something. \
+                Check whether it went through before you run it again.";
     match why.filter(|w| !w.is_empty()) {
         Some(why) => format!("{body} Why it stopped: {why}."),
-        None => body,
+        None => body.to_string(),
     }
-}
-
-/// At most `max` characters of `text`, then "…" when it was longer.
-fn clip_end(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    format!("{}…", text.chars().take(max).collect::<String>().trim_end())
 }
 
 fn send_run_event(state: &AppState, run: &RoutineRun) {
