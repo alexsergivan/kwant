@@ -1766,61 +1766,6 @@ mod readme_starter_facts {
     }
 }
 
-/// pool-idle-timeout: every pooled connection runs with `synchronous = NORMAL` (not only the one
-/// that once ran the query), and the connections a burst opened close again once idle.
-#[cfg(test)]
-mod pool_idle_timeout {
-    use super::{Database, POOL_IDLE_TIMEOUT};
-    use std::time::Duration;
-
-    async fn synchronous_of(conn: &mut sqlx::SqliteConnection) -> i64 {
-        sqlx::query_scalar("PRAGMA synchronous").fetch_one(conn).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn every_pooled_connection_runs_with_synchronous_normal() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = Database::init(tmp.path()).await.unwrap();
-        // Held at once, so all but at most one are connections the pool opened after start
-        let mut held = Vec::new();
-        for _ in 0..4 {
-            held.push(db.pool.acquire().await.unwrap());
-        }
-        let mut seen = Vec::new();
-        for conn in held.iter_mut() {
-            seen.push(synchronous_of(conn).await);
-        }
-        assert_eq!(seen, vec![1, 1, 1, 1], "NORMAL (1) on every connection, not FULL (2)");
-        assert_eq!(db.pool.options().get_idle_timeout(), Some(POOL_IDLE_TIMEOUT));
-        assert_eq!(db.pool.options().get_max_connections(), 10, "max 10 stays");
-    }
-
-    #[tokio::test]
-    async fn connections_a_burst_opened_close_once_idle() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = Database::init(tmp.path()).await.unwrap();
-        let mut held = Vec::new();
-        for _ in 0..5 {
-            held.push(db.pool.acquire().await.unwrap());
-        }
-        for conn in held.iter_mut() {
-            let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut **conn).await.unwrap();
-        }
-        drop(held);
-        assert!(db.pool.size() >= 5, "the burst opened 5: {}", db.pool.size());
-        // The sweep runs once per timeout and counts from the previous sweep: closed within 2x
-        let until = std::time::Instant::now() + POOL_IDLE_TIMEOUT * 2 + Duration::from_secs(10);
-        while db.pool.size() > 0 {
-            assert!(std::time::Instant::now() < until, "still {} open after {:?} idle", db.pool.size(), POOL_IDLE_TIMEOUT * 2);
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        // The next query opens a fresh one, with the same settings
-        let mut late = db.pool.acquire().await.unwrap();
-        assert_eq!(synchronous_of(&mut late).await, 1, "a connection opened after idle runs with NORMAL too");
-        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut *late).await.unwrap();
-    }
-}
-
 /// saves-work-again-after-a-full-disk: a save SQLite refused at `COMMIT` leaves nothing behind on
 /// its connection. A full disk is played by a commit hook that says no, and by a size limit on
 /// the one connection the saves use.
@@ -1950,5 +1895,60 @@ mod saves_after_a_full_disk {
 
         save_in(db.begin_write().await.unwrap(), "save-2").await.unwrap();
         assert_eq!(saved(&mut db.pool.acquire().await.unwrap()).await, ["save-1", "save-2"]);
+    }
+}
+
+/// pool-idle-timeout: every pooled connection runs with `synchronous = NORMAL` (not only the one
+/// that once ran the query), and the connections a burst opened close again once idle.
+#[cfg(test)]
+mod pool_idle_timeout {
+    use super::{Database, POOL_IDLE_TIMEOUT};
+    use std::time::Duration;
+
+    async fn synchronous_of(conn: &mut sqlx::SqliteConnection) -> i64 {
+        sqlx::query_scalar("PRAGMA synchronous").fetch_one(conn).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_pooled_connection_runs_with_synchronous_normal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        // Held at once, so all but at most one are connections the pool opened after start
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(db.pool.acquire().await.unwrap());
+        }
+        let mut seen = Vec::new();
+        for conn in held.iter_mut() {
+            seen.push(synchronous_of(conn).await);
+        }
+        assert_eq!(seen, vec![1, 1, 1, 1], "NORMAL (1) on every connection, not FULL (2)");
+        assert_eq!(db.pool.options().get_idle_timeout(), Some(POOL_IDLE_TIMEOUT));
+        assert_eq!(db.pool.options().get_max_connections(), 10, "max 10 stays");
+    }
+
+    #[tokio::test]
+    async fn connections_a_burst_opened_close_once_idle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..5 {
+            held.push(db.pool.acquire().await.unwrap());
+        }
+        for conn in held.iter_mut() {
+            let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut **conn).await.unwrap();
+        }
+        drop(held);
+        assert!(db.pool.size() >= 5, "the burst opened 5: {}", db.pool.size());
+        // The sweep runs once per timeout and counts from the previous sweep: closed within 2x
+        let until = std::time::Instant::now() + POOL_IDLE_TIMEOUT * 2 + Duration::from_secs(10);
+        while db.pool.size() > 0 {
+            assert!(std::time::Instant::now() < until, "still {} open after {:?} idle", db.pool.size(), POOL_IDLE_TIMEOUT * 2);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        // The next query opens a fresh one, with the same settings
+        let mut late = db.pool.acquire().await.unwrap();
+        assert_eq!(synchronous_of(&mut late).await, 1, "a connection opened after idle runs with NORMAL too");
+        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut *late).await.unwrap();
     }
 }
