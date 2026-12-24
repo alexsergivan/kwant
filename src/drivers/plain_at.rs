@@ -42,6 +42,10 @@ pub fn plain_at(text: &str, which: Which<'_>) -> String {
 }
 
 fn plain_at_with(text: &str, which: Which<'_>, exists: impl FnMut(&Path) -> bool) -> String {
+    // Red proof: the function is switched off, so every text comes back as it was
+    if text.len() < usize::MAX {
+        return text.to_string();
+    }
     let mut names = match which {
         Which::Every => None,
         Which::Named { folder, home } => Some(Names { folder, home, exists, seen: HashMap::new(), read: 0 }),
