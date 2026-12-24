@@ -386,17 +386,25 @@ pub(super) async fn after_turn(
         }
         return;
     }
-    ask_person(scope, kwant, step, &exit).await;
+    // This reply is about to finish, which closes what stopped in its chat before: not this
+    if let Some(item) = ask_person(scope, kwant, step, &exit).await {
+        state.turns.keep_ask(&scope.job_id, &kwant.id, &item.id);
+    }
 }
 
 /// The note and the one Needs-you ask for a busy step that isn't run again by itself.
-async fn ask_person(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, step: &Step, exit: &Exit) {
+async fn ask_person(
+    scope: &super::routes::TurnScope,
+    kwant: &crate::db::models::Kwant,
+    step: &Step,
+    exit: &Exit,
+) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
     let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
     let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
     let place = super::stopped::Place::of_turn(scope, &kwant.id);
-    super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
+    super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await
 }
 
 /// Where a turn nobody watches (a routine run, a hand-off) leaves the busy browser step it ended

@@ -61,10 +61,13 @@ fn last_line(text: &str) -> &str {
 /// (33f), without handing on to a teammate.
 pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, reply: &str) {
     let state = &scope.state;
-    // A reply finished here: what stopped in this chat before has moved on (0.9.5)
-    super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id)).await;
+    let archived = super::channel_archive::is_archived(state, scope.channel_id.as_deref()).await;
+    // A reply finished here: what stopped in this chat before has moved on (0.9.5), but not what
+    // this reply itself asks the person to check
+    let own_ask = state.turns.take_ask(&scope.job_id, &kwant.id).filter(|_| !archived);
+    super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id), own_ask.as_deref()).await;
     // Nobody is asked anything in an archived channel
-    if super::channel_archive::is_archived(state, scope.channel_id.as_deref()).await {
+    if archived {
         return;
     }
     let hours = follow_up_hours(state).await;
@@ -90,7 +93,8 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
         state.scheduler_wake.notify_one();
         return;
     }
-    if scope.delegation_depth > 0 {
+    // One ask per reply: the step to check says more than the reply's own last line
+    if scope.delegation_depth > 0 || own_ask.is_some() {
         return;
     }
     // 33f: a reply that ends `Blocked: …` waits on the person too, as a lead's becomes a card
