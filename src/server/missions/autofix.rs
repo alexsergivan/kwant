@@ -1495,6 +1495,23 @@ mod tests {
     }
 
     #[test]
+    fn a_label_at_the_end_of_a_line_reads_with_the_line_below() {
+        for (text, want) in [
+            ("password:\n  tulip7 was refused", "password:\n  [redacted] was refused"),
+            ("DB_PASSWORD=\n\n'two words' ok", "DB_PASSWORD=\n\n'[redacted]' ok"),
+            ("Authorization:\nBearer t1", "Authorization:\nBearer [redacted]"),
+            ("{\"token\":\n  \"t1\", \"a\": 1}", "{\"token\":\n  \"[redacted]\", \"a\": 1}"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+        for text in ["password: \nuser: bob", "TOKEN=\nPORT=80", "all tests pass:\nfirst", "the error:\ntulip7", "the password\ntulip7", "exit code:\n1"] {
+            assert_eq!(redact(text), text);
+        }
+        assert_eq!(redact("docker run -p3306:3306 mysql"), "docker run -p3306:3306 mysql");
+    }
+
+    #[test]
     fn masking_twice_changes_nothing() {
         // eval 10: a stored (masked) excerpt was masked again and showed `[redacted]]`
         for text in [
