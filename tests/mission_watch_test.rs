@@ -447,10 +447,13 @@ async fn a_watcher_leaves_a_task_you_stopped_alone() {
     let (lead, owner, rigel) = (bot(&e, "Ada", "Lead").await, bot(&e, "Pixel", "Frontend").await, bot(&e, "Rigel", "QA").await);
     let m = mission(&e, &lead).await;
     let base = format!("/api/missions/{}/watch", m.id);
-    let stopped = task(&e, &m, &owner, "Export API", "working").await;
-    let broke = task(&e, &m, &owner, "Export docs", "working").await;
+    let stopped = task(&e, &m, &owner, "Export API", "ready").await;
+    let broke = task(&e, &m, &owner, "Export docs", "ready").await;
+    // Or a fresh failure counts as "a retry is already coming"
+    person(&e, "POST", "/api/settings", Some(json!({"autofix": "off"}))).await;
     person(&e, "PUT", &base, Some(json!({"kwant_id": rigel.id}))).await;
     for (t, detail) in [(&stopped, Some(json!({"stopped": true}))), (&broke, None)] {
+        e.state.db.claim_task(&t.id, &owner.id, None, None, 60_000, false, &owner.id).await.unwrap().unwrap();
         let change = TaskChange { kind: "released".into(), reason: Some("stopped by the user".into()), attempt: true, detail, ..Default::default() };
         assert!(e.state.db.move_task(&t.id, "working", "failed", "kwant", &change).await.unwrap());
     }
