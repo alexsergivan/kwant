@@ -1,5 +1,5 @@
-// Dev mode (0.7): the switch's safety cover, the detected repos (0.7.1), the per-space store and the
-// API client. Person-only on the server: a bot's token gets 403, so the switch shows disabled.
+// Dev mode (0.7): the setup sheet's repository field, the detected repos (0.7.1), the per-space store
+// and the API client. Person-only on the server: a bot's token gets 403.
 // Contract: dev-mode/plan/plan.md §3.2 and §3.6, the route JSON in dev-mode/impl/lin.md.
 
 import { personFetch } from './auth';
@@ -464,7 +464,6 @@ export const TOO_BIG_SENTENCE = 'This repo is too big for Dev mode to read.';
 const tooBigNote = (r: DevRepo) => safeError(r.poll_error)?.trim() || TOO_BIG_SENTENCE;
 /** §1d `no_repo` row: the repo address points at this server, or isn't a git address. */
 export const CANT_USE = 'Can’t use this repo address';
-export const CANT_USE_SUB = 'Can’t use the repo address';
 export const cantUseTip = (team: string | null) =>
   `Dev mode only reads https, ssh or git addresses on another computer. This one points at this server, or isn’t a git address. Change it in ${team ?? 'the team'}’s settings or in the folder’s git remote.`;
 /** A row's quiet second line (Mira's tooltip text, shown so keyboard, touch and screen readers get it too). */
@@ -789,284 +788,14 @@ export function normaliseRepo(input: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// The switch: a safety cover over a launch switch (design §1)
+// What Dev mode does, as the Dev desk says it.
 
-/** How long a lifted cover waits before it drops back with nothing changed. */
-export const RECOVER_MS = 5000;
-/** After a flip the cover drops back at 450 ms (150 ms drop), and presses are ignored until then. */
-export const SETTLE_MS = 450;
-export const DROP_MS = 150;
-
-export type SwitchPhase = 'covered' | 'lifted' | 'settling';
-
-export interface SwitchState {
-  /** The committed value, as the server last said (or as just pressed, while saving). */
-  on: boolean;
-  phase: SwitchPhase;
-  /** When the cover was lifted, for the 5 s re-cover. */
-  liftedAt: number | null;
-  /** Presses are ignored until this time (the settle after a flip). */
-  settleUntil: number;
-  /** Not the person (403), or the server doesn't have Dev mode. */
-  disabled: boolean;
-  /** Under prefers-reduced-motion every change is instant, so there is nothing to settle. */
-  reduced: boolean;
-  /** What the polite live region says next; seq changes on every announcement. */
-  announce: { text: string; seq: number } | null;
-  /** A save is in flight (the press already flipped the switch). */
-  saving: boolean;
-  error: string | null;
-}
-
-export type SwitchAction =
-  | { type: 'press'; now: number }
-  | { type: 'recover'; now: number }
-  | { type: 'escape' }
-  | { type: 'blur' }
-  | { type: 'settled'; now: number }
-  | { type: 'saved'; on: boolean }
-  | { type: 'save_failed'; error: string }
-  | { type: 'server'; state: DevModeState | null; disabled?: boolean }
-  | { type: 'reduced'; reduced: boolean };
-
-export const initialSwitch = (over: Partial<SwitchState> = {}): SwitchState => ({
-  on: false,
-  phase: 'covered',
-  liftedAt: null,
-  settleUntil: 0,
-  disabled: false,
-  reduced: false,
-  announce: null,
-  saving: false,
-  error: null,
-  ...over,
-});
-
-const say = (s: SwitchState, text: string) => ({ text, seq: (s.announce?.seq ?? 0) + 1 });
-
-export const onText = (space: string) => `Dev mode on for ${space}.`;
-export const offText = (space: string) => `Dev mode off for ${space}. Reviews, the ship gate and the production floor stopped.`;
-/** Flow copy §2: the armed line, announced politely when the cover lifts. Only "on" can arm (F2). */
-export const ARMED_TEXT = 'Press again to turn Dev mode off, or Escape to keep it on.';
-/** Flow copy §2: the 5 s run out, Esc, or focus left. */
-export const STAYS_ON_TEXT = 'Dev mode stays on.';
-/** @deprecated kept for callers; arming only happens while on. */
-export const liftText = (_on: boolean) => ARMED_TEXT;
-
-/**
- * The switch's state machine. Pure: time comes in on the actions, and the component runs the timers
- * (re-cover at liftedAt + 5 s, settled at settleUntil). `space` names the space in announcements.
- */
-export function switchReducer(s: SwitchState, a: SwitchAction, space = 'this space'): SwitchState {
-  switch (a.type) {
-    case 'press': {
-      if (s.disabled || s.saving) return s;
-      // A fast double-click: the second press lands while the cover settles, and is ignored.
-      if (s.phase === 'settling' || a.now < s.settleUntil) return s;
-      // Flow F1: on only adds guards, so off has no cover and one press turns it on.
-      if (!s.on) return flip(s, true, a.now, space);
-      // F2: off removes the guards, so it takes two presses: arm, then confirm within 5 s.
-      if (s.phase === 'covered') return { ...s, phase: 'lifted', liftedAt: a.now, error: null, announce: say(s, ARMED_TEXT) };
-      return flip(s, false, a.now, space);
-    }
-    case 'recover':
-      // a.now before liftedAt: the clock stepped back, so the 5 s can't be measured; drop the cover.
-      if (s.phase !== 'lifted' || s.liftedAt === null || (a.now - s.liftedAt < RECOVER_MS && a.now >= s.liftedAt)) return s;
-      return { ...s, phase: 'covered', liftedAt: null, announce: say(s, STAYS_ON_TEXT) };
-    case 'escape':
-    case 'blur':
-      if (s.phase !== 'lifted') return s;
-      return { ...s, phase: 'covered', liftedAt: null, announce: say(s, STAYS_ON_TEXT) };
-    case 'settled':
-      // Further than SETTLE_MS short: the clock stepped back, and waiting for it would leave presses ignored.
-      if (s.phase !== 'settling' || (a.now < s.settleUntil && s.settleUntil - a.now <= SETTLE_MS)) return s;
-      // settleUntil goes back to 0, so a clock that stepped back can't keep ignoring presses after this.
-      return { ...s, phase: 'covered', settleUntil: 0 };
-    case 'saved':
-      return { ...s, saving: false, on: a.on };
-    case 'save_failed':
-      // The press didn't take: back to what it was, covered, with the reason.
-      return { ...s, saving: false, on: !s.on, phase: 'covered', liftedAt: null, settleUntil: 0, error: a.error, announce: say(s, a.error) };
-    case 'server': {
-      const disabled = a.disabled ?? s.disabled;
-      if (!a.state) return { ...s, disabled };
-      // A save in flight, or a cover the person is holding open, keeps what they see.
-      if (s.saving) return { ...s, disabled };
-      return { ...s, disabled, on: a.state.on, phase: s.phase === 'lifted' && a.state.on !== s.on ? 'covered' : s.phase };
-    }
-    case 'reduced':
-      return { ...s, reduced: a.reduced };
-  }
-}
-
-function flip(s: SwitchState, on: boolean, now: number, space: string): SwitchState {
-  return {
-    ...s,
-    on,
-    saving: true,
-    liftedAt: null,
-    // Reduced motion: no hinge to settle, it locks at once. Still two presses to the next flip.
-    phase: s.reduced ? 'covered' : 'settling',
-    settleUntil: s.reduced ? 0 : now + SETTLE_MS,
-    error: null,
-    announce: say(s, on ? onText(space) : offText(space)),
-  };
-}
-
-/** The visual state the switch draws: off, armed (first press), on, disabled. 0.7.1: no pending
- * look, since there is no setup sheet. Styles key off this (data-look), so a new look is CSS plus the glyph map. */
-export type SwitchLookName = 'off' | 'armed' | 'on' | 'disabled';
-/** The icon in the knob: the code mark at rest, an open lock when armed, a closed lock when disabled. */
-export type SwitchGlyph = 'code' | 'unlocked' | 'locked';
-
-export interface SwitchLook {
-  look: SwitchLookName;
-  glyph: SwitchGlyph;
-  coverOpen: boolean;
-  knobRight: boolean;
-  fill: number;
-  ring: boolean;
-  hint: string | null;
-  /** aria-label: role="switch" carries on/off in aria-checked, so this is just the name. */
-  label: string;
-  /** aria-describedby text (flow copy §1). */
-  describe: string;
-  tooltip: string;
-}
-
-export const OFF_TOOLTIP = 'Dev mode: plain-words merges, code reviews, production floor';
-export const ON_TOOLTIP = 'Dev mode is on. Press twice to turn it off.';
-export const OWNER_TOOLTIP = 'Only the space owner can turn Dev mode on or off.';
-/** Explainer spec §2: the off sub-line, also the switch's description when it stands alone. */
-export const OFF_DESCRIBE = 'For bots that write code';
-export const ON_DESCRIBE = 'Press twice to turn off.';
-export const ARMED_HINT = 'Press again to turn Dev mode off';
-
-export function switchLook(s: SwitchState): SwitchLook {
-  const base = switchParts(s);
-  const look: SwitchLookName = s.disabled ? 'disabled' : s.phase === 'lifted' ? 'armed' : s.on ? 'on' : 'off';
-  // The lock: shut while on and covered (guards locked in) or not the owner, open while armed.
-  const glyph: SwitchGlyph = s.disabled ? 'locked' : s.phase === 'lifted' ? 'unlocked' : s.on ? 'locked' : 'code';
-  return { look, glyph, ...base };
-}
-
-function switchParts(s: SwitchState): Omit<SwitchLook, 'look' | 'glyph'> {
-  const tooltip = s.disabled ? OWNER_TOOLTIP : s.on ? ON_TOOLTIP : OFF_TOOLTIP;
-  const describe = s.disabled ? OWNER_TOOLTIP : s.on ? ON_DESCRIBE : OFF_DESCRIBE;
-  const common = { label: 'Dev mode', describe, tooltip };
-  switch (s.phase) {
-    case 'lifted':
-      return { coverOpen: true, knobRight: true, fill: 1, ring: true, hint: ARMED_HINT, ...common };
-    case 'settling':
-      return { coverOpen: !s.on, knobRight: s.on, fill: s.on ? 1 : 0, ring: false, hint: null, ...common };
-    default:
-      return { coverOpen: false, knobRight: s.on, fill: s.on ? 1 : 0, ring: s.on && !s.disabled, hint: null, ...common };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Space controls (explainer spec §2, §4): the Dev mode row's sub-line and the explainer's copy.
-
-/** What Dev mode does, in three lines: the explainer card and the Dev desk's first-run block share it. */
+/** What Dev mode does, in three lines: the Dev desk's first-run block. */
 export const DEV_FEATURES = [
   { key: 'landed', n: '01', title: 'What landed.', line: 'Every merge to main in plain words, and when main is ready to ship.' },
   { key: 'reviews', n: '02', title: 'Reviews.', line: 'A second bot reads each pull request before you merge it.' },
   { key: 'floor', n: '03', title: 'Production floor.', line: 'Pushes to main, deploys and deleting data ask first, even with approvals off. You can choose Always allow for each kind of step.' },
 ] as const;
-
-export const DEV_GUIDE_URL = 'https://kwant.si/docs/dev-mode.html';
-
-/** Explainer spec §4, final copy. The kicker is upper-cased by CSS, so screen readers read words. */
-export const EXPLAINER = {
-  title: 'Dev mode: when your bots write code',
-  kickerOff: 'For spaces that build software',
-  kickerOn: (space: string) => `On in ${space}`,
-  leadOff: 'Turn it on in a space where your teams work on code. Dev mode watches each team’s repo. Everywhere else, leave it off.',
-  leadOn: 'It’s on in this space. Dev mode watches each team’s repo and shows what changed on the Dev desk.',
-  trustLead: 'Bots only read your repo. Nothing is posted to it unless you press ',
-  trustPost: 'Post',
-  turnOn: 'Turn on Dev mode',
-  openDesk: 'Open Dev desk',
-  guide: 'Read the guide',
-  noteOn: 'To turn it off, press the switch twice.',
-  notOwner: 'Only the space owner can turn on Dev mode.',
-} as const;
-
-export type DevSubState = 'loading' | 'off' | 'disabled' | 'watching' | 'several' | 'partial' | 'no_repo' | 'not_connected' | 'no_git' | 'no_address' | 'other_host' | 'error' | 'armed';
-export type DevSubAction = 'repos' | 'link' | 'connect';
-
-export interface DevSub {
-  state: DevSubState;
-  /** null: no LED (off, armed). 'off' is the hollow ring. */
-  led: 'ok' | 'warn' | 'bad' | 'off' | null;
-  /** The text in pieces: `repo` truncates first, `branch` never does. */
-  parts: Array<{ text: string; repo?: boolean; branch?: boolean }>;
-  /** warn: the armed line. */
-  tone: 'warn' | null;
-  action: DevSubAction | null;
-}
-
-export const SUB_ACTION_TEXT: Record<DevSubAction, { text: string; label: string }> = {
-  repos: { text: 'See repos', label: 'See repos on the Dev desk' },
-  link: { text: 'Link a repo', label: 'Link a repo on the Dev desk' },
-  connect: { text: 'Connect', label: 'Connect GitHub' },
-};
-
-export const ARMED_SUB = 'Press again to turn off';
-
-const sub = (state: DevSubState, led: DevSub['led'], text: string | DevSub['parts'], action: DevSubAction | null = null, tone: DevSub['tone'] = null): DevSub => ({
-  state,
-  led,
-  parts: typeof text === 'string' ? [{ text }] : text,
-  tone,
-  action,
-});
-
-/** The repo list hasn't come yet (addendum 3): no state, a press on still saving, or on with no status and no repos. */
-export const devListPending = (s: DevModeState | null, o: { loading?: boolean; turningOn?: boolean } = {}): boolean =>
-  s ? (!!o.turningOn && !s.on) || (s.on && !s.status && s.repos.length === 0) : !!o.loading;
-
-/**
- * The Dev mode row's one line under the label (spec §2). Which state wins: armed, then if any
- * repo is watched several / partial / watching, else error, not_connected, no_git, a refused address
- * (no_address), other_host, no_repo. Counts
- * come straight from repos[]; nothing is added up beyond counting rows.
- */
-export function devSubLine(s: DevModeState | null, o: { armed?: boolean; disabled?: boolean; turningOn?: boolean; loading?: boolean } = {}): DevSub {
-  if (o.armed) return sub('armed', null, ARMED_SUB, null, 'warn');
-  // Not the owner (403) never brings a state: say so rather than wait on a list.
-  if (o.disabled && !s?.on) return sub('disabled', null, OFF_DESCRIBE);
-  // Ada's addendum 3 (0.7.2): until the first repo list arrives the line is a skeleton, never "No repo
-  // yet" (or the off line) for a moment: the first load still in flight, the switch already flipped on,
-  // or an on state that carries neither a status nor a repo. A failed load falls back to the off line.
-  if (devListPending(s, o)) return sub('loading', null, []);
-  if (!s?.on) return sub(o.disabled ? 'disabled' : 'off', null, OFF_DESCRIBE);
-  // No "checking" line (Ada's answer 1, 0.7.2): the PUT reply already carries the repos, so there is no
-  // in-between state; only the switch shows a spinner, while its request is in flight.
-  const repos = s.repos;
-  const watching = repos.filter((r) => r.status === 'watching');
-  if (watching.length) {
-    if (repos.length === 1) {
-      const r = watching[0];
-      // copy-073 §3.2: a git row with no branch name shows none, never "main".
-      if (r.provider === 'git' && !r.branch) return sub('watching', 'ok', [{ text: 'Watching ' }, { text: r.repo, repo: true }]);
-      return sub('watching', 'ok', [{ text: 'Watching ' }, { text: r.repo, repo: true }, { text: ' · ' }, { text: r.branch ?? 'main', branch: true }]);
-    }
-    if (watching.length === repos.length) return sub('several', 'ok', `Watching ${watching.length} repos`, 'repos');
-    return sub('partial', 'warn', `${watching.length} of ${repos.length} watched`, 'repos');
-  }
-  const failed = repos.filter((r) => r.status === 'error').length;
-  if (failed) return sub('error', 'bad', failed === 1 ? 'Can’t read a repo' : `Can’t read ${failed} repos`, 'repos');
-  if (repos.some((r) => r.status === 'not_connected')) return sub('not_connected', 'warn', 'Needs GitHub', 'connect');
-  if (repos.some((r) => r.status === 'no_git') || s.status === 'no_git') return sub('no_git', 'warn', NEEDS_GIT, 'repos');
-  if (repos.some((r) => r.status === 'no_repo')) return sub('no_address', 'warn', CANT_USE_SUB, 'repos');
-  const other = repos.find((r) => r.status === 'other_host');
-  if (other) {
-    if (other.from === 'local' || !other.host) return sub('other_host', 'off', 'Local folder, no remote');
-    return sub('other_host', 'off', [{ text: other.host, repo: true }, { text: ' isn’t read yet' }]);
-  }
-  return sub('no_repo', 'off', 'No repo yet', 'link');
-}
 
 // ---------------------------------------------------------------------------
 // Setup sheet: the Repository field (design §3 table)
@@ -1261,8 +990,8 @@ export const devApi = {
 
 export const _call = call;
 
-/** One press from outside the switch (the toast's Undo, the off note's Turn back on): save, then the
- * store tells the switch, the desk and the badge. */
+/** One press outside Settings (the toast's Undo, the off note's Turn back on): save, then the
+ * store tells Settings, the desk and the badge. */
 export async function turnDevMode(space: string, on: boolean, put: typeof devApi.put = devApi.put): Promise<DevModeState> {
   const s = await put(space, { on });
   devStore.set(space, s);
