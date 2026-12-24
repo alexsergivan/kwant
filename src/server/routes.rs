@@ -5471,14 +5471,30 @@ async fn send_chat_routed(
         let recent = state.db.list_messages(cid, 30).await.unwrap_or_default();
         let open = state.db.list_questions(Some("open"), Some(cid), None).await.unwrap_or_default();
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
-        last_speaker = recent.iter().rev().find(|m| m.sender_role == "kwant").map(|m| m.sender_id.clone());
+        let channel = state.db.get_channel(cid).await.ok().flatten();
+        let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
+        // #general has every bot in the space, so a new question there isn't about a routine's post
+        last_speaker = if general {
+            crate::router::sticky::last_speaker_outside_routines(&recent)
+        } else {
+            recent.iter().rev().find(|m| m.sender_role == "kwant")
+        }
+        .map(|m| m.sender_id.clone());
         if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &all_kwants) {
             let mut sticks = true;
             // A plain "…?" reply gives way when the message clearly belongs to another bot
-            if !a.card {
-                if let Ok(Some(channel)) = state.db.get_channel(cid).await {
+            if let Some(channel) = channel.as_ref().filter(|_| !a.card) {
+                // In #general a message about kwant itself is Pip's (routed there below)
+                let pip = if general {
+                    super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
+                } else {
+                    None
+                };
+                if let Some(pip) = pip {
+                    sticks = pip.id == a.kwant.id;
+                } else {
                     let left_out = not_routed(&state, &space, &all_kwants).await;
-                    let members = routing_members(&channel, &all_kwants, &left_out);
+                    let members = routing_members(channel, &all_kwants, &left_out);
                     if channel.routing_mode == "auto" && members.len() > 1 {
                         let hints = super::rerouting::hints_for(&state, &space, &members).await;
                         let (name, lead) = (&channel.name, &channel.lead_kwant_id);
