@@ -384,23 +384,44 @@ const PASSWORD_FLAGS: [(&str, &str); 7] = [
     ("redis-cli", "-a"),
 ];
 
+/// What a separator can be part of without ending the command: how it opens and how it closes.
+const NESTS: [(&str, char); 4] = [("\"", '"'), ("'", '\''), ("`", '`'), ("$(", ')')];
+
 /// The values [`mask_credentials`](crate::profiles::classify::mask_credentials) leaves: `key=x`,
 /// `"key": "x"`, `--key x` / `--key=x` (and `--…-key`), and the password flag of a tool in
 /// [`PASSWORD_FLAGS`] after that tool, up to the next command, glued (`-phunter2`) or not. A value
-/// already masked is left as it is.
+/// already masked is left as it is. A separator with one of [`NESTS`] opened between the tool and it,
+/// and a matching close anywhere after it, doesn't end the command. Quotes are not paired up, as an
+/// escaped one or an apostrophe would throw the count off.
 fn mask_flags(line: &str) -> String {
     let tokens: Vec<&str> = line.split(' ').collect();
     let program = |t: &str| t.rsplit(['/', '"', '\'', '(', '`', '=']).next().unwrap_or(t).to_string();
     let mut flags: Vec<&str> = Vec::new();
+    let closes = NESTS.map(|(_, close)| line.rfind(close).unwrap_or(0));
+    let mut opened = [false; NESTS.len()];
+    let mut next_at = 0;
     let is_key_flag = |t: &str| t.starts_with("--") && (t == "--key" || t.ends_with("-key")) && !t.starts_with("--no-");
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut hide_next = false;
     for t in &tokens {
-        if matches!(*t, "&&" | "||" | "|" | ";") {
+        let at = next_at;
+        next_at += t.len() + 1;
+        if matches!(*t, "&&" | "||" | "|" | ";") && !opened.iter().zip(closes).any(|(open, close)| *open && close > at) {
             flags.clear();
+            opened = [false; NESTS.len()];
             hide_next = false;
         }
-        flags.extend(PASSWORD_FLAGS.iter().filter(|(tool, _)| program(t) == *tool).map(|(_, f)| *f));
+        if !flags.is_empty() {
+            for (open, (mark, _)) in opened.iter_mut().zip(NESTS) {
+                *open = *open || t.contains(mark);
+            }
+        }
+        let name = program(t);
+        for (_, flag) in PASSWORD_FLAGS.iter().filter(|(tool, _)| name == *tool) {
+            if !flags.contains(flag) {
+                flags.push(flag);
+            }
+        }
         if hide_next && !t.is_empty() && !t.starts_with('-') {
             out.push(mask_word(t));
             hide_next = false;
@@ -1613,6 +1634,35 @@ mod tests {
             assert_eq!(redact(text), text);
         }
         assert_eq!(redact("docker run -p3306:3306 mysql"), "docker run -p3306:3306 mysql");
+    }
+
+    #[test]
+    fn a_separator_inside_quotes_does_not_end_the_command() {
+        for (text, want) in [
+            (r#"mysql -e "a ; b" -ptulip7"#, r#"mysql -e "a ; b" -p[redacted]"#),
+            ("mysql -e 'select 1 || 2' -ptulip7", "mysql -e 'select 1 || 2' -p[redacted]"),
+            (r#"mysql -u root -e "a ; b" -p tulip7 db"#, r#"mysql -u root -e "a ; b" -p [redacted] db"#),
+            (r#"redis-cli -h "a | b" -a tulip7"#, r#"redis-cli -h "a | b" -a [redacted]"#),
+            // an escaped quote, an apostrophe, a command inside the command, the tool's name in the text
+            (r#"mysql -e "say \"a ; b\"" -ptulip7"#, r#"mysql -e "say \"a ; b\"" -p[redacted]"#),
+            ("it's mysql -e 'a ; b' -ptulip7", "it's mysql -e 'a ; b' -p[redacted]"),
+            ("mysql -u $(cat a | head) -ptulip7", "mysql -u $(cat a | head) -p[redacted]"),
+            ("mysql -e 'a ; mysql ; b' -ptulip7", "mysql -e 'a ; mysql ; b' -p[redacted]"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+        for text in [
+            "mkdir -p out && mysql db",
+            "mysql db && mkdir -p out",
+            "mysql db | tee -a out.log",
+            "docker run -p3306:3306 mysql",
+            // here the separator does end the command, inside quotes or after them
+            r#"bash -c "mysql db && mkdir -p out""#,
+            r#"mysql -e "select 1" && mkdir -p out"#,
+        ] {
+            assert_eq!(redact(text), text);
+        }
     }
 
     #[test]
