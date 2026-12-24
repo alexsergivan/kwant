@@ -29,7 +29,7 @@ use kwnt::{
         browser_pages::{self, job_page_key, MAX_JOB_PAGES_PER_TEAM},
         continuity::{SelfScope, TurnOrigin},
         create_router, mcp_runtime,
-        routes::{get_or_create_browser_controller, PageRefusal, BROWSER_FULL, HELD_FOR_BOT, PAGES_FULL},
+        routes::{get_or_create_browser_controller, PageRefusal, BROWSER_FULL, PAGES_FULL},
         AppState,
     },
     tools::ToolRunner,
@@ -246,7 +246,8 @@ async fn a_sign_in_on_one_jobs_page_holds_only_that_page_and_the_teams_sign_ins_
     let a_route = format!("/api/sandbox/{team}/bot/{}/chat/{chat_a}", bot.id);
     let (status, body) = request(&app, "POST", &format!("{a_route}/navigate"), Some(json!({"url": format!("{base}/plain")}))).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"], HELD_FOR_BOT);
+    let held = body["error"].as_str().unwrap_or_default();
+    assert!(held.starts_with("The browser is waiting on the person: a sign-in ") && held.contains("end your turn"), "{body}");
 
     // Job B, same team, other chat: opens another site and acts on it meanwhile
     let b_route = format!("/api/sandbox/{team}/bot/{}/chat/{chat_b}", bot.id);
