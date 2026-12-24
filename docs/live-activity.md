@@ -205,6 +205,14 @@ fragment.
 - Open steps **never expire** on their own. When the person answers later, Done or Skip starts a
   **new turn** in the same chat with the outcome (`resumed: "new_turn"`), so the bot carries on
   from where it stopped.
+- An open step remembers the **newest job it blocked** (0.12.39, `human_steps.blocked_job`): a later
+  turn of the same bot in the same chat whose browser call was refused because of it, or that asked
+  for the same sign-in and got this card back. The new turn then carries on with that job, not with
+  the one the card was opened for, and is told to check first that it isn't already done. This holds
+  however the step closes, except when an old ask gives way to its bot (below): that turn is the
+  newest job. A turn under tighter rules (an outside person's message, work kwnt started by itself)
+  is never remembered, because the new turn is an ordinary one. Nor is a work-ahead turn: the person
+  didn't ask for it, so it never replaces the job they did ask for.
 - "Skip" in the UI is `POST /api/human-steps/:id/decline`: the bot is told the person skipped the
   step and continues without it.
 
@@ -228,9 +236,9 @@ kwnt also raises the step where no tool call can wait on it. It does not wait; t
   and `POST /act` there raise the step in the chat of that bot's turn in that thread, even when
   other bots, or the same bot in another thread, run newer turns on the same team browser. The
   answer gets `"human_step": "asked"` and a `notice` telling the bot to end its turn. While the
-  step is open, `navigate` and `act` answer **409** with `HELD_FOR_BOT` ("The browser is waiting
-  on the person … end your turn"). An address that matches no live turn there asks nobody, never
-  another chat.
+  step is open, `navigate` and `act` answer **409** with the text of `human_steps::held_text`
+  ("The browser is waiting on the person: a sign-in for example.com, asked 3 days ago … end your
+  turn"). An address that matches no live turn there asks nobody, never another chat.
   - The older address without `/chat/:chat_id` still works and asks in that bot's newest turn on
     the browser.
   - The plain `/api/sandbox/:id/` address is the person's browser panel: a wall met there is asked
@@ -260,7 +268,17 @@ title. An article or a search about CAPTCHAs is not a wall.
 
 While a step is open in a bot browser:
 
-- the bot's browser tools are refused ("The browser is waiting on the person …")
+- the bot's browser tools are refused ("The browser is waiting on the person: a sign-in for
+  example.com, asked 3 days ago …"); the text names each step's kind, its site and when it was asked,
+  never the full address or the reason. The bot's own HTTP browser address answers the same text as a `409`
+- unless every step open on that page is an old sign-in ask of the calling bot's own (0.12.39,
+  old-sign-in-ask-lets-go): asked at least 30 minutes ago, with no turn waiting on it and nobody in the
+  live view of that page. Then the steps close as `resolved_auto` with a `closed_reason` ("Nobody
+  pressed Done on the sign-in, and Ben is using its browser again"), the chat gets that line, the call
+  runs, and its result tells the bot that nobody pressed Done, to look at the page first, and to ask
+  again only if it still asks for a sign-in. No new turn starts. A CAPTCHA, a sign-in code or any other step never closes this way.
+  Neither does any step when the call comes from a work-ahead turn or a turn under tighter rules
+  (above): the call is refused and the card stays for the person. A routine's turn is an ordinary one here
 - the browser controller is held for the person, so live-view input goes through even without `take_control` (and `take_control` answers `{"type":"control","active":true}`)
 
 The person can use the live view freely.
@@ -340,6 +358,11 @@ The card's `meta.status` is updated in place when the step closes. Render it as 
 The standard `Notify` event and webhook use `kind: "human_step"`. The title is "<Bot> needs you in
 the browser". The body is "<Sign in needed | Human check needed | Sign-in code needed | Your help is needed>. Open the
 chat, do it in the browser panel, then press Done." The body never includes the reason or URL.
+
+A sign-in ask shows its card but sends no notification, push, webhook or Telegram message when the ask before
+it for the same site on the same browser page was let go (old-sign-in-ask-lets-go, above) and the person was
+last notified about that site there less than 12 hours ago (0.12.39). After a Done or a Decline the next ask
+notifies again. kwnt keeps the time in memory, so a restart can cost one extra notification.
 
 `human_step` was added to `NOTIFY_KINDS`. People who saved a custom notification list must turn it
 on, so the settings UI needs a label for it, e.g. "A bot needs you in the browser".

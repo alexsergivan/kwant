@@ -211,6 +211,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.35.** Long answers reach your bot whole. Drafts stay in their own chat. Typing in Japanese, Chinese and Korean works properly.
 - **New in 0.12.36.** The chat tells you when an Ollama model reads too little, and what to change. What's new is easier to scan. Names with accents, like @José, find their bot. Search takes you to the question card an answer was given on.
 - **New in 0.12.37.** Bots waiting for a usage limit say so, with the time they're back.
+- **New in 0.12.38.** Claude Opus 5.6 and Sonnet 5.6 are in the model picker, with price and context size. A job that hits its time limit really stops, and its work counts toward your daily spending stop. Teams with accents in their name, like @équipe, get your message.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
@@ -321,6 +322,8 @@ The button reads [`render.yaml`](render.yaml): one web service from the released
 The Railway button builds the same `docker/render.Dockerfile` with a volume on `/data`, plus the bots' private browser from `docker/browser.Dockerfile` on Railway's private network, without Laya: kwant then uses keyword routing. Deploy kwant + Laya also runs the Laya message router from `docker/laya.Dockerfile`, for smarter routing, and uses about 2 GB more RAM. Railway makes the sign-in token: copy `KWNT_API_TOKEN` from the kwant service's **Variables** tab.
 
 For home servers, [`deploy/`](deploy) has a listing for each store, pinned to the release: [CasaOS](deploy/casaos/Kwnt/docker-compose.yml) (sign in with `kwnt token --raw` from the app's **Terminal**), [Umbrel](deploy/umbrel/kwant) (sign in with the password Umbrel shows for kwant) and [Coolify](deploy/coolify/kwnt.yaml) (sign in with `SERVICE_PASSWORD_64_KWNT` from the service's environment variables). Until a store lists kwant, CasaOS can import the file under **Custom Install** and Coolify can run it as a **Docker Compose** resource; Umbrel needs the listing. These run kwnt alone, without Laya or the bots' browser; see [docs/self-host-stores.md](docs/self-host-stores.md).
+
+**Kubernetes:** `helm install kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant --create-namespace` ([docs](https://kwant.si/docs/install#kubernetes)).
 
 ### Without Docker: `kwnt setup`
 

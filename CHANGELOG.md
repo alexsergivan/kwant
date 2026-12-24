@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.38] - 2026-12-24
+
+kwant 0.12.38: Claude Opus 5.6 and Sonnet 5.6, time limits that really stop the work and @names with accents that reach their team.
+
+### Added
+- Claude Opus 5.6 and Sonnet 5.6, with their names, context sizes and prices, in the model picker, the model chip and Settings. "Opus" and "Sonnet" read as 5.6 with Claude Code 2.1.354 or later (5.5 before that, because that is what older Claude Code runs). With a Claude API key and no model picked, high-effort turns now run Opus 5.6, or the newest Opus the account can use (#2743)
+- **kwant Cloud only: "Open my kwant".** A signed-in kwant.si account can open its own kwant with a ticket that works once, for a minute. A browser that is already signed in stays one entry in the list of signed-in devices. It needs `KWNT_CLOUD_HANDOFF_PUBKEY`; without it nothing changes (#2693)
+
+### Changed
+- On kwant Cloud, Pip suggests questions about apps and skills instead of AI accounts and models, and a bot's tools list no longer talks about AI engines (#2737)
+- On kwant Cloud, the bar at the bottom of a chat says "kwant AI" instead of "Auto", and Pip no longer says the manual is on your computer (#2754)
+
+### Fixed
+- When a job runs into its time limit, the bot's program now stops too. Before, it went on in the background, used your AI account and could still change files. Work that hits a limit now counts toward the daily spending stop and the bot's budget, so either can be reached a little earlier (#2731)
+- A team whose name has accents, like Équipe, now gets the message when you type @équipe, and of two bots called Zoe and Zoë, the one you name answers (#2681)
+- The "N working" count at the top of a chat now leaves out bots that are only waiting for their usage limit to reset (#2589)
+- A message from another bot, an outside agent or a customer can no longer pass off its own words as yours in a long chat's summary or in a quoted reply (#2668)
+- When you type @José with the accent, the list of bots stays open, the whole name is coloured, and the line under the message box names the bot or team that will answer (#2679)
+- On kwant Cloud, a large photo of a letter is made smaller so kwant AI can read it, and when the AI is off or paused for everyone, kwant says exactly that (#2691)
+- After you leave kwant Cloud, your own kwant no longer keeps a "kwant AI" account that can't answer, and a space moved away from Cloud no longer takes it along (#2735)
+- Pressing Approve or Check again just as kwant finishes re-checking a changed result no longer starts a second re-check: the fresh result stays, and no extra AI turn is spent (#2740)
+- Your answer in a channel goes to the bot that asked you, also when that bot's daily routine posted something in between. "Ok, go ahead" goes to the bot that spoke last, and an everyday word like "only" no longer picks a bot (#2748)
+- A bot's next question in a chat now gets its own reminder, even if you never answered the question card it last reminded you of there. Before, that open card kept the new question quiet (#2756)
+- Connecting a coding agent right after opening Settings works: the form says your spaces are loading, ticks the current one when they arrive, and offers Retry if they can't be loaded (#2758)
+
 ## [Mac 0.12.37] - 2026-12-23
 
 kwant 0.12.37: honest status while a bot waits.
