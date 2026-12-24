@@ -2755,19 +2755,29 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
     Some((space.id.as_str().to_string(), space.name, several))
 }
 
-/// `title` as the webhook's `Title` header.
-// Header values can't hold line breaks or most non-ASCII; ntfy accepts RFC 2047 too, keep it simple
+/// The most UTF-8 bytes one RFC 2047 word holds: 60 characters of base64, and 12 for `=?UTF-8?B?` and
+/// `?=`. A word may have 75.
+const TITLE_WORD_BYTES: usize = 45;
+
+/// `title` as the webhook's `Title` header. A header holds plain ASCII only, so any other title goes as
+/// RFC 2047 words, which ntfy decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does
+/// one with `=?` in it, which the receiver would decode. Line breaks and other control characters
+/// become a space.
 fn webhook_title(title: &str) -> String {
-    title
-        .chars()
-        .map(|c| {
-            if c.is_ascii() && !c.is_ascii_control() {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect()
+    if title.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !title.contains("=?") {
+        return title.to_string();
+    }
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let line = title.split(breaks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut words: Vec<String> = Vec::new();
+    for c in line.chars() {
+        match words.last_mut() {
+            Some(word) if word.len() + c.len_utf8() <= TITLE_WORD_BYTES => word.push(c),
+            _ => words.push(c.to_string()),
+        }
+    }
+    let encode = |word: &String| format!("=?UTF-8?B?{}?=", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, word));
+    words.iter().map(encode).collect::<Vec<_>>().join(" ")
 }
 
 /// The request [`post_webhook`] sends.
