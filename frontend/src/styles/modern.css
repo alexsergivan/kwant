@@ -972,7 +972,7 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
 .kw-dvx-actions { margin-top: 14px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .kw-dvx-primary {
   display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border-radius: 10px;
-  background: linear-gradient(135deg, rgb(var(--kw-sky-600)), rgb(var(--kw-sky-700))); color: rgb(var(--kw-zinc-50)); font-size: var(--kw-fs-ui); font-weight: 600;
+  background: linear-gradient(135deg, rgb(var(--kw-sky-600)), rgb(var(--kw-sky-700))); color: theme('colors.white'); font-size: var(--kw-fs-ui); font-weight: 600;
 }
 /* Hover deepens like kw-btn-primary (26g): brightness(1.08) put white text near 3.9:1. The longhand beats the base
    rule's background shorthand by specificity (.kw-dvx-primary:hover is 0,2,0). */
