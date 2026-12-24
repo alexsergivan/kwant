@@ -320,6 +320,9 @@ pub(crate) fn from_routine(msg: &crate::db::models::Message) -> bool {
     msg.sender_role == "user" && msg.sender_id.starts_with(ROUTINE_SENDER)
 }
 
+/// The meta key of a routine run's id on each reply of its turn (see `server::routes::run_routine_turn`).
+pub(crate) const ROUTINE_RUN_KEY: &str = "routine_run";
+
 /// Whether `msg` is kwant's own notice, not something a bot or a person said: a "system" message,
 /// or the line kwant posts under a bot's name when its tools fail (`server::tool_failures`). That
 /// line's text is worded by kwant; the error it met is only in its meta. The meta counts on a
