@@ -855,7 +855,13 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
         // by the words next to it may be a button in all but name, so it is judged either way
         let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
-        return (clicked.then(|| page_reason("click", None, &signals)).flatten(), None);
+        if !clicked {
+            return (None, None);
+        }
+        // The address rule, then the page's, as for a click. Only the action goes in: the typed
+        // words are not the label of the click
+        let as_click = serde_json::json!({ "action": "click" });
+        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
