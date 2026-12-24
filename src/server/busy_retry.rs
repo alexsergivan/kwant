@@ -1064,6 +1064,34 @@ mod tests {
         let _ = take(&turn);
     }
 
+    /// What is noted and saved after a busy scroll and then `args`, which ended as `ended`.
+    async fn left_after_a_busy_scroll(args: Value, ended: Ended) -> (Option<Step>, Option<String>) {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        let scroll = json!({"action": "scroll"});
+        step_starts(&db, &turn, "browser_act", &scroll).await;
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Busy).await;
+        assert!(noted(&turn).is_some(), "the busy scroll is noted");
+        step_starts(&db, &turn, "browser_act", &args).await;
+        step_ended(&db, &turn, "browser_act", &args, ended).await;
+        (take(&turn), saved(&db, &turn).await)
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_that_never_ran_clears_a_harmless_busy_one() {
+        assert_eq!(left_after_a_busy_scroll(json!({"action": "scroll"}), Ended::NeverRan).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn an_outward_step_that_never_ran_clears_a_harmless_busy_one() {
+        assert_eq!(left_after_a_busy_scroll(json!({"action": "click", "text": "Send"}), Ended::NeverRan).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_whose_browser_went_away_clears_a_harmless_busy_one() {
+        assert_eq!(left_after_a_busy_scroll(json!({"action": "scroll"}), Ended::Gone).await, (None, None));
+    }
+
     /// A save that fails is only logged: both calls return, so the step runs, and the note in
     /// memory is still kept.
     #[tokio::test]
