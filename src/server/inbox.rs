@@ -1646,6 +1646,20 @@ mod tests {
         assert!(!worked_later_any_run("failed", "The page said the episode title is missing"), "unknown");
     }
 
+    /// failed-start-waits-before-retry: AutoFix waits and retries a board task whose program
+    /// couldn't be started, but a hand-off nothing ran of isn't answered by another job's finish.
+    #[test]
+    fn a_hand_off_that_couldnt_start_needs_its_own_work_done() {
+        for name in ["Claude", "Codex", "Grok"] {
+            for place in [" on this computer", ""] {
+                let s = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.");
+                assert!(crate::drivers::cli::is_start_failure(&s), "{s}");
+                assert!(!worked_later_any_run("failed", &s), "{s}");
+                assert!(!worked_later_any_run("failed", &format!("the bot's turn failed: {s}")), "{s}");
+            }
+        }
+    }
+
     fn check(kind: &str, required: bool, by: &str, status: &str, spec: Value, at: DateTime<Utc>) -> OutcomeCheck {
         OutcomeCheck {
             id: format!("c-{kind}-{by}-{status}"),
