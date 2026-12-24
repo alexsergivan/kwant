@@ -14,11 +14,16 @@ card_art: avatar:devops
 </figure>
 
 <h2 id="turn-on">Turn it on</h2>
-<p>Dev mode is a card in <strong>Settings › This space › General</strong>. On a computer, the gear beside the space's name opens it; on a phone, press <strong>More</strong>, then <strong>Space settings</strong>. When a team already has a repo, a strip above #general offers it too: <strong>Turn on Dev mode</strong> there only opens the card. On the card, one press on <strong>Turn on Dev mode</strong> turns it on, and the Dev desk appears in the sidebar.</p>
+<ol>
+  <li>Open <strong>Settings › This space › General</strong>. On a computer, the gear beside the space's name opens it; on a phone, press <strong>More</strong>, then <strong>Space settings</strong>.</li>
+  <li>On the <strong>Dev mode</strong> card, one press on <strong>Turn on Dev mode</strong> turns it on.</li>
+  <li>The Dev desk then appears under <strong>Pinned</strong>: in the sidebar on a computer, in the <strong>Pinned</strong> tab on a phone.</li>
+</ol>
 <figure>
-  <div class="frame">{{shot:v01238-dev-card-off|Settings, This space, General in the Trailhead Outfitters space. The Dev mode card at the top reads Off and says Found demo-org/demo-app in Shop team, with the button Turn on Dev mode, a Details button, and the line You can turn it off any time.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v01238-dev-mode-off-card|A close-up of General in the settings of the Trailhead Outfitters space. The Dev mode card reads Off and says: Found demo-org/demo-app in Shop team. Turn it on and your bots review pull requests, show what landed and guard deploys. Below that are the button Turn on Dev mode, a Details button, and the line You can turn it off any time.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>The card names the repo it found. One press turns Dev mode on.</figcaption>
 </figure>
+<p>When a team already has a repo, a strip above #general offers Dev mode too. <strong>Turn on Dev mode</strong> there only opens the card.</p>
 <p>kwant finds each team's repo: the team's repo link, or its folder when that folder is a git checkout. It watches all of them, up to 10 per space. It reads this on your machine, with no network. A sign-in token inside a remote address is dropped and never logged or stored.</p>
 <ul>
   <li><strong>No repo found?</strong> The card asks for one. Paste <code>owner/name</code> or its URL, then press <strong>Turn on Dev mode</strong>.</li>
@@ -56,7 +61,7 @@ card_art: avatar:devops
 <div class="note"><strong>Where the token is kept.</strong> When some bots run commands without asking (new installs start on <strong>Ask only when risky</strong>), one of them could read a token saved on this server. The card <strong>Before you save the token</strong> says so and offers <strong>Save it on this server</strong>, <strong>Use Bitwarden</strong> or <strong>Make every bot ask first</strong>. A read-only token limited to the repos you need keeps the risk small. See <a href="approvals.html#passwords">Approvals &amp; passwords</a>.</div>
 
 <h2 id="landed">What landed</h2>
-<p>The <strong>Dev desk</strong> sits at the top of the sidebar. Its first tab, <strong>What landed</strong>, has one card per commit that reaches the watched branch: what changed in plain words, how risky it is, the commit, the pull request it came from (or "Direct push"), a diffstat for each file, and whether tests passed.</p>
+<p>The <strong>Dev desk</strong> is under <strong>Pinned</strong>. Its first tab, <strong>What landed</strong>, has one card per commit that reaches the watched branch: what changed in plain words, how risky it is, the commit, the pull request it came from (or "Direct push"), a diffstat for each file, and whether tests passed.</p>
 <figure>
   <div class="frame">{{shot:v07-dev-landed|The Dev desk watching 3 repos: demo-org/demo-app on GitHub, and trail-shop and trail-blog, which have no remote and show landed changes only. Below, the What landed (6), Reviews (8) and Worktrees (6) tabs, a chip for each repo, and today's landed cards, each with its commit, Direct push, a Low risk badge, What changes for you and Under the hood.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Every change that lands on main as a card, for each watched repo.</figcaption>
@@ -179,13 +184,13 @@ card_art: avatar:devops
 <h2 id="turn-off">Turn it off</h2>
 <p>On the same card, in <strong>Settings › This space › General</strong>, press <strong>Turn off Dev mode</strong>. One press turns it off. To turn it back on, press <strong>Turn on Dev mode</strong> in the same place.</p>
 <figure>
-  <div class="frame">{{shot:v01238-dev-card-on|The same Dev mode card, now reading On. It shows the repository demo-org/demo-app, the branch main and an empty backup command, with the button Turn off Dev mode below them. Work from Jira and Frameworks are the next cards.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="phone">{{shot:phone-v01238-dev-mode-on|The Dev mode card on a phone, in Settings, This space, General, now reading On. It shows the repository demo-org/demo-app, the branch to watch, main, and an optional backup command, with the buttons Turn off Dev mode and Save below them. The next card is Work from Jira, which is off.|300px}}</div>
   <figcaption>On, with the repo and the branch it watches. Turn off Dev mode is at the bottom of the card.</figcaption>
 </figure>
-<p>Off stops the checks, the reviews and the production floor, and the Dev desk leaves the sidebar. Its cards are kept: they are back when you turn Dev mode on again. Your approval settings stay as they were.</p>
+<p>Off stops the checks, the reviews and the production floor, and the Dev desk leaves <strong>Pinned</strong>. Its cards are kept: they are back when you turn Dev mode on again. Your approval settings stay as they were.</p>
 
 <h2 id="phone">On your phone</h2>
-<p>The Dev desk works on a phone too. Its row in the sidebar counts the reviews that are ready since you last opened the desk, and the count is the same on the phone and the desktop.</p>
+<p>The Dev desk works on a phone too. Open it from the <strong>Pinned</strong> tab.</p>
 <figure>
   <div class="phone">{{shot:phone-v071-dev-desk|The Dev desk on a phone: the watched repos, the What landed, Reviews and Worktrees tabs, and the summary 6 changes landed on main, 2 need you, with main is green.|300px}}</div>
   <figcaption>The desk on a phone.</figcaption>
