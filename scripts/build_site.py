@@ -2099,6 +2099,9 @@ def html_to_readable(page_html, page_path):
     text = re.sub(r"<(script|style|svg|noscript|video|canvas|dialog|button)\b[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
     text = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
     text = re.sub(r"<img\b[^>]*\balt=\"([^\"]*)\"[^>]*>", lambda m: f" {html.unescape(m[1])} ", text)
+    # indentation means something in a code block (YAML), so it is held as \0 while the other spaces are tidied
+    text = re.sub(r"<pre\b.*?</pre>", lambda m: re.sub(
+        r"^((?:<[^>]+>)*)([ \t]+)", lambda i: i[1] + i[2].expandtabs(4).replace(" ", "\0"), m[0], flags=re.M), text, flags=re.S | re.I)
     # cells, label and value pairs, step numbers and tags with nothing between them would run together as one word
     text = re.sub(r"</t[hd]>\s*(?=<t[hd]\b)", " | ", text, flags=re.I)
     text = re.sub(r"(</(?:a|b|strong|small|span|h[1-6]|p)>)(?=<[a-z])", r"\1 ", text, flags=re.I)
@@ -2127,6 +2130,7 @@ def html_to_readable(page_html, page_path):
     text = html.unescape(text)
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     lines = [line for line in lines if line != "-"]  # a list item that starts with a heading
+    lines = [line.replace("\0", " ").rstrip() for line in lines]
     out, blank = [], False
     for line in lines:
         if not line:

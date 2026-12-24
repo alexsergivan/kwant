@@ -35,6 +35,15 @@ class LlmsFullText(unittest.TestCase):
         html = '<main><div class="cmd"><code>make run</code><button type="button">copy</button></div></main>'
         self.assertEqual(build_site.html_to_readable(html, "deploy.html").strip(), "make run")
 
+    def test_code_blocks_keep_their_indentation(self):
+        html = ('<main>\n    <p>Set   the host:</p>\n    <pre><code>ingress:\n  enabled: true\n  hosts:\n'
+                '    <span class="c">- host: kwant.example.com</span>\n<span>      paths: [/]</span>\n  \nimage: x</code></pre>\n  <p>Done.</p></main>')
+        text = build_site.html_to_readable(html, "docs/install.html")
+        self.assertIn("\ningress:\n  enabled: true\n  hosts:\n    - host: kwant.example.com\n      paths: [/]\n\nimage: x\n", text)
+        self.assertIn("Set the host:", text)
+        self.assertIn("\nDone.", text)
+        self.assertNotIn("\0", text)
+
     def test_faq_questions_become_links(self):
         path = build_site.OUT / "faq.html"
         self.assertTrue(path.is_file(), "site/faq.html is missing; run python3 scripts/build_site.py")
