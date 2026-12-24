@@ -394,7 +394,7 @@ async fn signed_in(state: &AppState, server: &McpServer, first: bool) {
             continue;
         }
         let label = if s.connection.is_empty() { server.name.clone() } else { s.connection.clone() };
-        carry_on(state, &s.kwant_id, s.channel_id, s.thread_id, context_id, signed_in_prompt(&label)).await;
+        carry_on(state, &s.kwant_id, s.channel_id, s.thread_id, context_id, signed_in_prompt(&label), s.turn_ids).await;
     }
 }
 

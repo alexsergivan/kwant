@@ -569,6 +569,13 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, 
     deliver(state, &runner, &chat, kwant, result).await;
 }
 
+/// Whether this customer's chat was handed to the person since `since`
+/// ([`crate::server::outsider_turns::card_closed`]).
+pub(in crate::server) async fn handed_over_since(state: &AppState, kwant: &Kwant, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    let chats = state.db.customer_chats(&kwant.space_id).await.unwrap_or_default();
+    chats.iter().any(|c| c.thread_id == thread_id && c.handoff_at.is_some_and(|at| at >= since))
+}
+
 /// late-approval-reaches-outsider: the note a resumed customer turn's prompt ends with, the one
 /// [`run_turn`] gives this customer ([`crate::server::outsider_turns::resumed_note`]). `None` when
 /// the chat is gone or stopped.

@@ -1484,6 +1484,32 @@ pub(super) async fn continue_once_if_capped_into(
     busy_slot: Option<&super::busy_retry::Slot>,
     extra_meta: Option<serde_json::Value>,
 ) -> Result<String, String> {
+    let opts = TurnOpts { always_ask: started_by.is_some(), started_by: started_by.map(str::to_string), extra_meta, ..Default::default() };
+    continue_capped(scope, kwant, first, busy_slot, opts).await
+}
+
+/// [`continue_once_if_capped_into`] for a teammate's turn on a hand-off: the continuation has the
+/// options of the chat the task came from, as the first turn had.
+pub(super) async fn continue_once_if_capped_as(
+    scope: &TurnScope,
+    kwant: &Kwant,
+    first: Result<String, String>,
+    busy_slot: Option<&super::busy_retry::Slot>,
+    follow: &super::outsider_turns::Follow,
+) -> Result<String, String> {
+    let mut opts = TurnOpts::default();
+    follow.apply(&mut opts);
+    continue_capped(scope, kwant, first, busy_slot, opts).await
+}
+
+/// The one continuation both run; `opts` are its options besides the label and the busy slot.
+async fn continue_capped(
+    scope: &TurnScope,
+    kwant: &Kwant,
+    first: Result<String, String>,
+    busy_slot: Option<&super::busy_retry::Slot>,
+    opts: TurnOpts,
+) -> Result<String, String> {
     let Ok(text) = &first else {
         return first;
     };
@@ -1496,11 +1522,8 @@ pub(super) async fn continue_once_if_capped_into(
     }
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
-        always_ask: started_by.is_some(),
-        started_by: started_by.map(str::to_string),
         busy_slot: busy_slot.cloned(),
-        extra_meta,
-        ..Default::default()
+        ..opts
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
@@ -2644,13 +2667,14 @@ impl TurnOpts {
     /// and only its caller posts it), or one with its own approval options
     /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and its retry runs
     /// with default options, so a turn that needs its own is not run again by itself. Its caller
-    /// gets the "out until" failure and says so, or retries itself.
+    /// gets the "out until" failure and says so, or retries itself. A hand-off's turn does park:
+    /// its retry starts from the hand-off, which works its options out again.
     pub(super) fn no_park(&self) -> bool {
         self.retried
             || self.discussion.is_some()
             || self.no_tools
             || self.fresh_eyes
-            || self.asks_its_own_way()
+            || (self.asks_its_own_way() && self.delegation_id.is_none())
             || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
             || super::dev::reading_purpose(self.purpose.as_deref())
     }
@@ -9466,6 +9490,8 @@ mod tests {
         assert!(TurnOpts { always_ask: true, ..TurnOpts::default() }.no_park());
         assert!(TurnOpts { strict_ask: true, ..TurnOpts::default() }.no_park());
         assert!(TurnOpts { every_call: true, ..TurnOpts::default() }.no_park());
+        // A hand-off's retry starts from the hand-off and works its options out again
+        assert!(!TurnOpts { every_call: true, delegation_id: Some("d".into()), ..TurnOpts::default() }.no_park());
         assert!(TurnOpts::always_asking("x").no_park());
         assert!(TurnOpts::strict_asking("x").no_park());
         for set in [super::super::telegram::customers::customer_opts, super::super::desk_turns::guest_opts, super::super::santa_desk::maker_opts] {
