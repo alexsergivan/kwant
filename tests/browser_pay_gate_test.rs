@@ -67,6 +67,13 @@ const TEXT_PAGE: &str = "<!doctype html><title>text</title><form onsubmit='retur
 <input aria-label='Pay to'><input aria-label=Amount onclick='this.select()'>\
 <textarea aria-label='Send to' onclick='this.select()'></textarea>\
 <p><label for=ref>Pay reference</label><input id=ref aria-label=Reference></p></form>";
+/// A checkout step without card fields: a box listed by the words next to it, an ordinary button
+/// and two text boxes, one with a click handler.
+const DELIVERY_PAGE: &str = "<!doctype html><title>checkout</title>\
+<div><label>Delivery</label><div id=box style='cursor:pointer;width:300px;height:36px;border:1px solid'></div></div>\
+<p><button onclick=\"document.title='went on'\">Continue</button></p>\
+<input aria-label='Full name'><input aria-label=Notes onclick='this.select()'>\
+<script>box.addEventListener('click', () => { document.title = 'picked' })</script>";
 
 /// A small HTTP server for the pages above on 127.0.0.1, so the test needs no network.
 async fn serve() -> String {
@@ -87,6 +94,7 @@ async fn serve() -> String {
                     "/checkout-step-two.html" => FINISH_PAGE,
                     "/press" => PRESS_PAGE,
                     "/text" => TEXT_PAGE,
+                    "/checkout" => DELIVERY_PAGE,
                     _ => PLAIN_PAGE,
                 };
                 let reply = format!(
@@ -315,9 +323,9 @@ fn ref_of(page: &Value, needle: &str) -> u64 {
     line[1..line.find(']').unwrap()].parse().unwrap()
 }
 
-/// `type` with the ref of the control on [`PRESS_PAGE`] listed as `line` asks as a click on it
-/// does, and the shell bots' API, which can't ask, leaves the control alone.
-async fn typing_asks_like_a_click(line: &str) {
+/// `type` with the ref of the control listed as `line` on the page at `/{path}` (its title too)
+/// asks as a click on it does, and the shell bots' API, which can't ask, leaves the control alone.
+async fn typing_asks_like_a_click(path: &str, line: &str) {
     if computer::local_chrome_path().is_none() {
         skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
         return;
@@ -325,7 +333,7 @@ async fn typing_asks_like_a_click(line: &str) {
     let e = setup().await;
     let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
     let base = serve().await;
-    let ctrl = open(&e, &format!("{base}/press")).await;
+    let ctrl = open(&e, &format!("{base}/{path}")).await;
     let r = ref_of(&listed(&e).await, line);
     let click = pay(&e, json!({"action": "click", "ref": r})).await.expect("a click asks");
     let typing = json!({"action": "type", "ref": r, "text": "x"});
@@ -333,22 +341,22 @@ async fn typing_asks_like_a_click(line: &str) {
     let (status, page) = post_act(&e.app, &e.bot.id, typing).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
-    assert_eq!(title(&ctrl).await, "press", "{line} was not clicked");
+    assert_eq!(title(&ctrl).await, path, "{line} was not clicked");
 }
 
 #[tokio::test]
 async fn typing_into_a_listed_button_follows_the_click_rules() {
-    typing_asks_like_a_click(r#"button "Pay now""#).await;
+    typing_asks_like_a_click("press", r#"button "Pay now""#).await;
 }
 
 #[tokio::test]
 async fn typing_into_a_listed_link_follows_the_click_rules() {
-    typing_asks_like_a_click(r#"link "Pay now""#).await;
+    typing_asks_like_a_click("press", r#"link "Pay now""#).await;
 }
 
 #[tokio::test]
 async fn typing_into_a_listed_card_follows_the_click_rules() {
-    typing_asks_like_a_click(r#"card "Buy now""#).await;
+    typing_asks_like_a_click("press", r#"card "Buy now""#).await;
 }
 
 #[tokio::test]
@@ -379,6 +387,50 @@ async fn typing_into_a_text_box_asks_nothing_new() {
     open(&e, &format!("{base}/press")).await;
     let r = ref_of(&listed(&e).await, r#"button "Continue""#);
     assert_eq!(pay(&e, json!({"action": "type", "ref": r, "text": "x"})).await, None);
+}
+
+#[tokio::test]
+async fn typing_into_a_listed_box_on_a_checkout_page_follows_the_click_rules() {
+    typing_asks_like_a_click("checkout", r#"combobox "Delivery""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_button_on_a_checkout_page_follows_the_click_rules() {
+    typing_asks_like_a_click("checkout", r#"button "Continue""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_text_box_on_a_checkout_page_asks_nothing_new() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    open(&e, &format!("{base}/checkout")).await;
+    let page = listed(&e).await;
+    for line in [r#""Full name""#, r#""Notes""#] {
+        let typing = json!({"action": "type", "ref": ref_of(&page, line), "text": "x"});
+        assert_eq!(pay(&e, typing).await, None, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn typed_words_are_not_read_as_the_clicked_label() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    // A text box on a checkout page, and an ordinary button on a page that isn't one
+    for (path, line) in [("checkout", r#""Full name""#), ("press", r#"button "Continue""#)] {
+        open(&e, &format!("{base}/{path}")).await;
+        let typing = json!({"action": "type", "ref": ref_of(&listed(&e).await, line), "text": "Pay rent"});
+        assert_eq!(pay(&e, typing).await, None, "{line} on /{path}");
+    }
 }
 
 #[tokio::test]
