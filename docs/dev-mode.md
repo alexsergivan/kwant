@@ -165,10 +165,16 @@ ssh keeps a user name (`ssh://deploy@host/x.git`, `deploy@host:x.git`) and never
 and openssh-client. Without git 2.31+, the status is `no_git`, and a repo that was already watched
 reads "Needs git on the server" until git is back.
 
-The team's repo link itself is kept as typed. A link like `https://user:token@host/…` is stored that
-way, and `GET /api/teams` returns it with the token in it, as 0.7.2 did for GitHub links. Git never
-gets that token, since the userinfo is stripped before the fetch, so it is better left out: use the
-server's SSH key or a git credential helper instead. A later release will strip it when it's saved.
+A team's repo link is kept as typed, because the first clone of the repo uses it. Wherever kwant shows
+the link (the team's settings, `GET /api/teams`, a bot's instructions, the note of a space move) it
+leaves out the sign-in part of a link like `https://user:token@host/…`; an ssh link keeps its user
+name (`git@host:…`). Saving a team with the link as it's shown keeps the stored one. The clone's own
+`.git/config` has the link as it was typed, though, and a bot that works in that folder can read it;
+kwant's backups carry the stored link too, and a space's move file can. So it is better to leave the sign-in
+part out: use the server's SSH key or a git credential helper instead. To remove one that is stored,
+clear the link and save, then enter it again without the sign-in part. A clone that is already there
+keeps its own copy: in its folder, run `git remote set-url origin` with the link without the sign-in
+part.
 
 A remote read from a team's folder or repo link is fetched only over https, http, ssh or git, and
 never from this machine or a link-local address (`localhost`, `127.0.0.0/8`, `::1`, `169.254.0.0/16`,
