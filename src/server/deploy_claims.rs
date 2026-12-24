@@ -209,4 +209,67 @@ mod tests {
             assert_eq!(claimed_deploy(reply), None, "{reply}");
         }
     }
+
+    /// An episode, a post or a video that is live is not a deploy, and neither is a "Live check".
+    #[test]
+    fn published_or_only_called_live_is_no_deploy() {
+        for reply in [
+            "The episode is live.",
+            "Episode 3 went live on Thursday.",
+            "**Episode 3 is live:** the title",
+            "The post is live.",
+            "The video went live at 10:27.",
+            "Episode 3 about the app is live.",
+            "The new version of the post is published and now live.",
+            // a bare name or number
+            "**The Example Show is live.**",
+            "Number 12 is now live.",
+            // "it" is the episode the reply just spoke of
+            "I uploaded episode 3. It's live at https://example.com/3",
+            "The post is out, and it's live now.",
+            "The episode is up.\n\nNow live at https://example.com/3",
+            // what "live" describes
+            "**Live check (Task 7):**",
+            "Live check",
+            "Live preview: the new footer shows.",
+            "Now live tests run on every push.",
+        ] {
+            assert_eq!(claimed_deploy(reply), None, "{reply}");
+        }
+        // ...and it hides no claim after it
+        assert_eq!(claimed_deploy("The episode is live. The site is live too.").as_deref(), Some("The site is live too."));
+        assert_eq!(claimed_deploy("The episode is live. I also deployed it.").as_deref(), Some("I also deployed it."));
+    }
+
+    /// What one deploys still counts, however it is said to be live.
+    #[test]
+    fn something_deployed_that_is_live_still_counts() {
+        for (reply, first) in [
+            ("The page for episode 3 is live.", "The page for episode 3 is live."),
+            ("The episode page is live.", "The episode page is live."),
+            ("The fix for the footer is now live.", "The fix for the footer is now live."),
+            ("The page I built is live.", "The page I built is live."),
+            ("I checked that the site is live.", "I checked that the site is live."),
+            ("The tests pass and the app is live.", "The tests pass and the app is live."),
+            ("The app (v1.4) is live.", "The app (v1.4) is live."),
+            ("v1.4 is live.", "v1.4 is live."),
+            ("Version 1.4 is live.", "Version 1.4 is live."),
+            ("https://example.com/pricing is live.", "https://example.com/pricing is live."),
+            ("example.com is now live.", "example.com is now live."),
+            ("Everything is live.", "Everything is live."),
+            ("Merged and now live.", "Merged and now live."),
+            ("The site's live.", "The site's live."),
+            ("Live now!", "Live now!"),
+            ("Live!", "Live!"),
+            ("Live at https://example.com", "Live at https://example.com"),
+            ("Live on production.", "Live on production."),
+            ("Live and tested at https://example.com", "Live and tested at https://example.com"),
+            // "it" is not the episode, the post or the video
+            ("I added the episode to the page. It's live now.", "It's live now."),
+            ("Fixed the video player. It's live now.", "It's live now."),
+            ("Fixed the post list. It's live now.", "It's live now."),
+        ] {
+            assert_eq!(claimed_deploy(reply).as_deref(), Some(first), "{reply}");
+        }
+    }
 }

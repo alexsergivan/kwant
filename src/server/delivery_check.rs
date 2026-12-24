@@ -2916,6 +2916,18 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
         }
     }
 
+    /// An episode or a post that is live is no deploy, unless a deploy ran in the turn and failed.
+    #[test]
+    fn a_post_that_is_live_continues_only_after_a_failed_deploy() {
+        for reply in ["The post is live.", "**Episode 3 is live:** the title", "**Live check (Task 7):** it saves."] {
+            let v = check(reply, None, false, &shipped(json!([]), &[]));
+            assert!(v.missing.is_empty() && v.continue_with.is_none(), "{reply}: {v:?}");
+        }
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]);
+        assert_eq!(check("The post is live.", None, false, &failed).missing, [Missing::DeployClaim]);
+        assert!(check("The post isn't live yet.", None, false, &failed).missing.is_empty());
+    }
+
     #[test]
     fn a_continuation_that_still_claims_the_deploy_gets_kwants_line() {
         let seen = shipped(json!([]), &[]);
