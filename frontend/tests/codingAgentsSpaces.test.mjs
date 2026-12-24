@@ -1,7 +1,8 @@
 // Settings → Coding agents: the Connect form opened before the spaces have loaded. It says they are loading,
 // ticks the current space when they arrive, offers Retry when they don't, and never overrides the person's choice.
 // The same for one space's bots under "Only the bots I pick": "No bots in" is only for a space that really has none.
-// And for the rows of the connections: "a removed space" is only for one that isn't in the list once it is here.
+// And for the rows of the connections: an archived space is "Home (archived)", and "a removed space" is only for one
+// that is in neither list once both are here.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -67,12 +68,16 @@ function mount(t, element) {
   return render;
 }
 
-/** The whole card with its form open. Every ask for the spaces waits until the test answers it; `bots(spaceId)` answers for the bots. */
+/** The whole card with its form open. Every ask for the spaces, or for the archived ones, waits until the test answers it; `bots(spaceId)` answers for the bots. */
 async function openCard(t, currentSpace, bots = () => [200, [{ id: 'kw_1', name: 'Vega' }]], connections = []) {
   const waiting = [];
+  const waitingArchived = [];
+  const asked = [];
   const posted = [];
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const send = async (url, init = {}) => {
+    asked.push(url);
+    if (url === '/api/spaces?archived=1') return new Promise((resolve, reject) => waitingArchived.push({ resolve, reject }));
     if (url === '/api/spaces') return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
     if (url.startsWith('/api/kwants')) return reply(...(await bots(new URL(url, 'https://kwant.example').searchParams.get('space'))));
     if (init.method === 'POST') {
@@ -85,8 +90,13 @@ async function openCard(t, currentSpace, bots = () => [200, [{ id: 'kw_1', name:
   click(await until('the button that adds one', () => $('[data-agent-add]:not(:disabled)')));
   await until('the form', form);
   const next = () => until('a request for the spaces', () => waiting.shift());
+  const nextArchived = () => until('a request for the archived spaces', () => waitingArchived.shift());
   return {
     posted,
+    askedArchived: () => asked.filter((url) => url.includes('archived')).length,
+    arriveArchived: async (spaces) => (await nextArchived()).resolve(reply(200, spaces)),
+    failArchived: async () => (await nextArchived()).resolve(reply(500, { error: 'busy' })),
+    dropArchived: async () => (await nextArchived()).reject(new TypeError('Failed to fetch')),
     arrive: async (spaces) => (await next()).resolve(reply(200, spaces)),
     fail: async () => (await next()).resolve(reply(500, { error: 'busy' })),
     drop: async () => (await next()).reject(new TypeError('Failed to fetch')),
@@ -275,7 +285,13 @@ for (const [how, breaks] of [['the server answers with an error', 'fail'], ['the
   });
 }
 
-test('a space that is really gone: "a removed space" once the list is here, and several are counted', async (t) => {
+const ARCHIVED_AT = '2026-12-02T00:00:00Z';
+const HOME_ARCHIVED = { ...HOME, archived_at: ARCHIVED_AT };
+const LAB_ARCHIVED = { id: 'spc_lab', name: 'Lab', archived_at: ARCHIVED_AT };
+/** Long enough for an answer to reach the rows, for a check that nothing changes. */
+const settle = () => new Promise((r) => setTimeout(r, 50));
+
+test('a space that is really gone: "a removed space" once both lists are here, and several are counted', async (t) => {
   const card = await openCard(t, null, undefined, [
     conn('agc_gone', ['spc_gone'], ['kw_9']),
     conn('agc_some', ['spc_gone', 'spc_default'], 'all'),
@@ -283,6 +299,66 @@ test('a space that is really gone: "a removed space" once the list is here, and 
   ]);
   assert.deepEqual(reaches(), ['1 space · 1 bot', '2 spaces · All bots', '3 spaces · All bots'], 'not while they load');
   await card.arrive([WORK]);
-  await until('the names', () => reaches()[1].includes('Work'));
+  await card.arriveArchived([]);
+  await until('the removed ones', () => reaches()[0].includes('removed'));
   assert.deepEqual(reaches(), ['a removed space · 1 bot', 'Work and a removed space · All bots', 'Work and 2 removed spaces · All bots']);
+});
+
+for (const [what, ids, line] of [
+  ['one archived space', ['spc_home'], 'Home (archived)'],
+  ['an active and an archived space', ['spc_home', 'spc_default'], 'Work and Home (archived)'],
+  ['one active, one archived and one removed space', ['spc_gone', 'spc_home', 'spc_default'], 'Work, Home (archived) and a removed space'],
+  ['two archived spaces', ['spc_home', 'spc_lab'], 'Home (archived) and Lab (archived)'],
+]) {
+  test(`${what}: "${line}"`, async (t) => {
+    const card = await openCard(t, null, undefined, [conn('agc_1', ids, 'all')]);
+    await card.arrive([WORK]);
+    await card.arriveArchived([HOME_ARCHIVED, LAB_ARCHIVED]);
+    await until('the archived name', () => reaches()[0].includes('(archived)'));
+    assert.deepEqual(reaches(), [`${line} · All bots`]);
+    assert.equal(card.askedArchived(), 1, 'asked once');
+  });
+}
+
+const SOME_ARCHIVED = [
+  conn('agc_one', ['spc_home'], 'all'),
+  conn('agc_two', ['spc_home', 'spc_lab'], 'all'),
+  conn('agc_mixed', ['spc_home', 'spc_default'], 'all'),
+  conn('agc_more', ['spc_home', 'spc_default', 'spc_lab'], 'all'),
+];
+const ARCHIVED_COUNTS = ['1 space · All bots', '2 spaces · All bots', 'Work and 1 other space · All bots', 'Work and 2 other spaces · All bots'];
+
+test('while the archived spaces load, a space without a name is counted, never called removed', async (t) => {
+  const card = await openCard(t, null, undefined, SOME_ARCHIVED);
+  await card.arrive([WORK]);
+  await until('the active name', () => reaches()[2].includes('Work'));
+  assert.deepEqual(reaches(), ARCHIVED_COUNTS);
+  await card.arriveArchived([HOME_ARCHIVED, LAB_ARCHIVED]);
+  await until('the archived names', () => reaches()[0].includes('Home'));
+  assert.deepEqual(reaches(), [
+    'Home (archived) · All bots',
+    'Home (archived) and Lab (archived) · All bots',
+    'Work and Home (archived) · All bots',
+    'Work, Home (archived) and Lab (archived) · All bots',
+  ]);
+});
+
+for (const [how, breaks] of [['the server answers with an error', 'failArchived'], ['the network drops', 'dropArchived']]) {
+  test(`the archived spaces fail to load (${how}): still counted, never called removed`, async (t) => {
+    const card = await openCard(t, null, undefined, SOME_ARCHIVED);
+    await card.arrive([WORK]);
+    await card[breaks]();
+    await settle();
+    assert.deepEqual(reaches(), ARCHIVED_COUNTS);
+    assert.equal(card.askedArchived(), 1, 'asked once');
+  });
+}
+
+test('every space is active: the archived ones are never asked for', async (t) => {
+  const card = await openCard(t, null, undefined, CONNECTIONS);
+  await card.arrive([WORK, HOME]);
+  await until('the names', () => reaches()[0] === NAMES[0]);
+  await settle();
+  assert.deepEqual(reaches(), NAMES);
+  assert.equal(card.askedArchived(), 0);
 });
