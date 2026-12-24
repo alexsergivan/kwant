@@ -124,17 +124,20 @@ struct Env {
     tmp: TempDir,
 }
 
+/// kwnt in Local mode, so the bot's browser is a real Chrome on this machine.
 async fn setup() -> Env {
     let tmp = tempdir().unwrap();
-    let config = Config { port: 0, data_dir: tmp.path().to_path_buf(), db_path: tmp.path().join("test.db"), ..Config::default() };
-    std::fs::create_dir_all(tmp.path().join("workspace")).unwrap();
-    let db = Database::open(&config.db_path).await.unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
     db.set_setting(computer::SETTING_KEY, "local").await.unwrap();
-    let tool_runner = ToolRunner::new(tmp.path().join("workspace"));
-    let state = AppState::new(config.clone(), db.clone(), tool_runner, PermissionBroker::new(), LayaRouter::new(config.laya_url));
-    let mut bot = Kwant::new("Kay", "", "", "", "", "", "", "");
-    bot.space_id = SpaceId::DEFAULT.into();
-    db.create_kwant(&bot).await.unwrap();
+    let config = Config { data_dir: tmp.path().to_path_buf(), ..Config::default() };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(tmp.path().join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    let bot = state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[0].clone();
     Env { app: create_router(state.clone()), state, bot, tmp }
 }
 
