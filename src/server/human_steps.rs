@@ -39,11 +39,15 @@
 //! one, and its tool result says the ask was closed. Any other step still refuses the call, and the
 //! refusal names it ([`held_text`]). A site that stays signed out gets a new card each time its bot
 //! asks again, but the phone hears of it once in [`SIGN_IN_REASK_HOURS`] ([`HumanStepHub::ask_pushes`]).
+//!
+//! An open step also remembers the newest job it blocked ([`remember_blocked_job`]): a card asked for
+//! job A may be answered days later, when the bot is stuck on job B. The turn its answer starts
+//! carries on with B, not with what the card was opened for ([`resume`]).
 
 use super::continuity::{notify, Notification, SelfScope};
-use super::routes::{scope_for, try_kwant_turn, TurnOpts};
+use super::routes::{scope_for, truncate_chars, try_kwant_turn, TurnOpts, CONTINUE_PROMPT};
 use super::AppState;
-use crate::db::human_steps::{clean_request, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES, LET_GO_ENDING};
+use crate::db::human_steps::{clean_request, BlockedJob, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES, LET_GO_ENDING};
 use crate::db::models::{McpServer, MessageExtra, NewMessage};
 use crate::drivers::events::RuntimeEvent;
 use crate::sandbox::browser::{detect_bot_wall, BrowserController, CaptchaHit};
@@ -511,8 +515,10 @@ pub fn may_let_go(s: &HumanStep, by: &str, waiting: bool, person_there: bool, no
 /// Bot `by` is about to use browser page `page`. `Ok(None)`: nothing holds it. `Ok(Some(note))`:
 /// only old sign-in asks of its own did ([`may_let_go`]); they are closed, and `note` goes with the
 /// call's result. `Err(text)`: a step still holds it, and the call is refused with `text`. All or
-/// nothing: one step that stays keeps every step on the page open. Starts and wakes no turn.
-pub async fn make_way(state: &AppState, page: &str, by: &str) -> Result<Option<String>, String> {
+/// nothing: one step that stays keeps every step on the page open. Starts and wakes no turn: `turn`,
+/// the bot's turn that made the call, just goes on. Refused, its job is what the answer to the steps
+/// carries on with ([`remember_blocked_job`]).
+pub async fn make_way(state: &AppState, page: &str, by: &str, turn: Option<&SelfScope>) -> Result<Option<String>, String> {
     let open = state.db.open_human_steps_on(page).await.unwrap_or_default();
     if open.is_empty() {
         return Ok(None);
@@ -521,6 +527,7 @@ pub async fn make_way(state: &AppState, page: &str, by: &str) -> Result<Option<S
     let person_there = ctrl.is_some_and(|c| c.watchers() > 0 || c.person_has_control());
     let now = Utc::now();
     if !open.iter().all(|s| may_let_go(s, by, state.human_steps.is_waiting(&s.id), person_there, now)) {
+        remember_blocked_job(state, turn, &open).await;
         return Err(held_text(&open, by, now));
     }
     let reason = let_go_reason(&bot_name(state, by).await);
@@ -535,9 +542,66 @@ pub async fn make_way(state: &AppState, page: &str, by: &str) -> Result<Option<S
     }
     let left = state.db.open_human_steps_on(page).await.unwrap_or_default();
     if !left.is_empty() {
+        remember_blocked_job(state, turn, &left).await;
         return Err(held_text(&left, by, now));
     }
     Ok((!closed.is_empty()).then(|| let_go_note(&closed, now)))
+}
+
+/// The most of a blocked job's request kept with a step, in bytes. The chat has all of it.
+const MAX_BLOCKED_REQUEST: usize = 4000;
+
+/// What stands before the request in the prompt of a turn that carries on with a blocked job
+/// ([`with_blocked_job`]). The request is the last thing there, so [`request_in`] can take it out again.
+const BLOCKED_JOB_MARK: &str = "\n\nThe job to carry on with, as it was asked:\n";
+
+/// `steps` keep `turn` from its browser page: each one the same bot asked for in the same chat, in an
+/// earlier turn, remembers this turn's job as the one its answer carries on with. The newest wins.
+///
+/// Never a guarded turn's ([`SelfScope::guarded`]): an outside person's message, or work kwnt started by
+/// itself, asks about every call, and [`resume`] starts an ordinary turn that doesn't.
+async fn remember_blocked_job(state: &AppState, turn: Option<&SelfScope>, steps: &[HumanStep]) {
+    let Some((turn, turn_id)) = turn.and_then(|t| Some((t, t.turn_id.as_deref()?))) else { return };
+    let mine: Vec<&HumanStep> = steps.iter().filter(|s| blocks_job_of(s, turn)).collect();
+    if mine.is_empty() {
+        return;
+    }
+    let prompt = state.db.running_turn(turn_id).await.ok().flatten().and_then(|t| t.prompt);
+    let job = BlockedJob { turn_id: turn_id.into(), request: prompt.as_deref().and_then(request_in) };
+    for s in mine {
+        if state.db.set_blocked_job(&s.id, &job).await.unwrap_or(false) {
+            tracing::info!(human_step_id = %s.id, turn_id, "this step blocks a newer job: its answer carries on with that one");
+        }
+    }
+}
+
+/// Whether the answer to `s` may carry on with the job of `turn` ([`remember_blocked_job`]).
+fn blocks_job_of(s: &HumanStep, turn: &SelfScope) -> bool {
+    let chat = s.thread_id.as_ref().or(s.channel_id.as_ref()).or(s.direct_kwant_id.as_ref());
+    !turn.guarded && s.kwant_id == turn.kwant_id && s.turn_id != turn.turn_id && !is_tools_step(s) && chat.is_some() && chat == chat_key(turn).as_ref()
+}
+
+/// What a turn with this prompt was asked. A turn that itself carries on with a blocked job has that
+/// job's request; kwnt's "pick up where you left off" says nothing of the job, so `None`.
+fn request_in(prompt: &str) -> Option<String> {
+    let request = prompt.split_once(BLOCKED_JOB_MARK).map_or(prompt, |(_, r)| r).trim();
+    if request.is_empty() || request == CONTINUE_PROMPT {
+        return None;
+    }
+    let kept = truncate_chars(request, MAX_BLOCKED_REQUEST);
+    Some(if kept.len() < request.len() { format!("{kept}…") } else { kept.to_string() })
+}
+
+/// `prompt`, the news of a step's answer, for a turn that carries on with `job` rather than with what
+/// the step was asked for.
+fn with_blocked_job(prompt: &str, job: &BlockedJob) -> String {
+    let which = "Which task: this step was asked for in an older one, and it has blocked a newer job since. Carry on with the \
+                 newer job. Read the chat first: if it is already done, say so instead of doing it again. Don't start the \
+                 older task again; if it isn't done either, say so in one line.";
+    match &job.request {
+        Some(request) => format!("{prompt}\n\n{which}{BLOCKED_JOB_MARK}{request}"),
+        None => format!("{prompt}\n\n{which} The newer job is the newest request in this chat."),
+    }
 }
 
 /// The line an old sign-in ask closed by [`make_way`] carries on its card and in its chat. It ends
@@ -781,6 +845,9 @@ async fn raise_step(
             });
         }
     };
+    if !is_new {
+        remember_blocked_job(state, Some(scope), std::slice::from_ref(&step)).await;
+    }
     // Another turn of this bot asked for the same sign-in and still waits on it: one card and one
     // waiter, and this turn steps aside instead of the person being asked twice
     if !is_new && step.turn_id != place.turn_id && hub.is_waiting(&step.id) {
@@ -1452,7 +1519,8 @@ pub async fn heal_left_behind_sign_ins(state: &AppState) -> usize {
 
 /// A late answer: a new turn in the step's chat, queued like any other turn. In an ended
 /// delegation's thread the specialist's new result also goes back to the lead, as for a late
-/// answer to a question ([`super::delegation::resume_after_answer`]).
+/// answer to a question ([`super::delegation::resume_after_answer`]). The turn carries on with the
+/// newest job the step blocked, when there is one ([`remember_blocked_job`]).
 async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(Some(kwant)) = state.db.get_kwant(&s.kwant_id).await else {
         return;
@@ -1509,6 +1577,17 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         // Not an answer: nothing to tell a new turn. A message's own turn reads the message.
         Outcome::AlreadyAsked | Outcome::Message => return,
     };
+    let blocked = state.db.blocked_job(&s.id).await.ok().flatten();
+    let prompt = match &blocked {
+        Some(job) => with_blocked_job(&prompt, job),
+        None => prompt,
+    };
+    // Two steps can have blocked the same job (two addresses of one site, both closed by one Done):
+    // it is started once
+    let once = blocked.map(|job| format!("blocked-job:{}", job.turn_id)).unwrap_or_default();
+    if state.turns.has_job(&once) {
+        return;
+    }
     // The specialist of an ended delegation asked for the step: its new result goes back to the
     // lead (a late Done in the thread used to end there, so the task just stalled for the person)
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
@@ -1517,7 +1596,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         }
     }
     let depth = delegation.map(|d| d.depth).unwrap_or(0);
-    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
+    let job = state.turns.start_job([s.context_id(), s.id.clone(), once]);
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
@@ -1743,6 +1822,7 @@ mod tests {
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: false,
         }
     }
 
@@ -1867,7 +1947,7 @@ mod tests {
         let at = |kind: &str, url: Option<&str>, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", kind, Some("team"), url) };
         let sign_in = at("sign_in", Some("https://www.example.com/quiet/login"), 3 * 1440);
         assert_eq!(
-            held_text(&[sign_in.clone()], "k", now),
+            held_text(std::slice::from_ref(&sign_in), "k", now),
             "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC). \
              Done or Decline on that card in the chat frees the browser. Stop browser actions and end your turn; you get a new one when they finish."
         );
@@ -1896,13 +1976,44 @@ mod tests {
         let at = |url: Option<&str>, minutes: i64| HumanStep { created_at: now - chrono::Duration::minutes(minutes), ..step("a", "sign_in", Some("team"), url) };
         let first = at(Some("https://www.example.com/quiet/login"), 3 * 1440);
         assert_eq!(
-            let_go_note(&[first.clone()], now),
+            let_go_note(std::slice::from_ref(&first), now),
             "Note from kwnt: nobody pressed Done on your earlier sign-in ask (for example.com, asked 3 days ago), so kwnt closed it now that \
              you use the browser again. The sign-in may already be done: look at the page first, and ask again with request_human_step only if \
              it still wants one."
         );
         let two = let_go_note(&[first, at(None, 45)], now);
         assert!(two.contains("sign-in asks (for example.com, asked 3 days ago; asked 45 minutes ago), so kwnt closed them now"), "{two}");
+    }
+
+    /// Whose job a step's answer may carry on with, one part at a time.
+    #[test]
+    fn a_step_remembers_only_a_newer_job_of_its_own_bot_in_its_own_chat() {
+        let s = HumanStep { turn_id: Some("older".into()), ..step("a", "sign_in", Some("team"), None) };
+        let dm = || SelfScope { origin: Some(super::super::continuity::TurnOrigin { direct_kwant_id: Some("k".into()), ..Default::default() }), ..turn("k") };
+        assert!(blocks_job_of(&s, &dm()));
+        assert!(!blocks_job_of(&s, &SelfScope { guarded: true, ..dm() }), "a turn that asks about every call");
+        assert!(!blocks_job_of(&s, &SelfScope { kwant_id: "someone-else".into(), ..dm() }), "another bot");
+        assert!(!blocks_job_of(&s, &SelfScope { turn_id: Some("older".into()), ..dm() }), "the turn that asked");
+        assert!(!blocks_job_of(&s, &turn_in("k", "thread")), "another chat of the bot");
+        assert!(!blocks_job_of(&s, &turn("k")), "a turn with no chat");
+        assert!(!blocks_job_of(&HumanStep { fix_in: Some("tools".into()), ..s.clone() }, &dm()), "a tools step holds no page");
+        assert!(blocks_job_of(&HumanStep { thread_id: Some("thread".into()), ..s }, &turn_in("k", "thread")));
+    }
+
+    /// A job blocked again while kwnt carries on with it keeps its own words, not kwnt's around them.
+    #[test]
+    fn a_blocked_job_keeps_the_words_it_was_asked_in() {
+        let job = |request: Option<&str>| BlockedJob { turn_id: "t".into(), request: request.map(String::from) };
+        let news = "[The person did the browser step you asked for earlier]\nStep: Sign in";
+        let prompt = with_blocked_job(news, &job(Some("publish part two\n\nwith the new cover")));
+        assert!(prompt.starts_with(news) && prompt.ends_with("as it was asked:\npublish part two\n\nwith the new cover"), "{prompt}");
+        assert_eq!(request_in(&prompt).as_deref(), Some("publish part two\n\nwith the new cover"));
+        assert_eq!(request_in(" publish part two ").as_deref(), Some("publish part two"));
+        assert_eq!(request_in(CONTINUE_PROMPT), None);
+        assert_eq!(request_in("  "), None);
+        assert!(with_blocked_job(news, &job(None)).ends_with("The newer job is the newest request in this chat."));
+        let long = request_in(&"é".repeat(MAX_BLOCKED_REQUEST)).unwrap();
+        assert!(long.ends_with("é…") && long.len() <= MAX_BLOCKED_REQUEST + '…'.len_utf8());
     }
 
     /// A bot back every half hour on a site that stays signed out: one push in 12 hours, and it

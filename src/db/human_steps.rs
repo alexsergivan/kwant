@@ -9,7 +9,7 @@
 use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -192,6 +192,16 @@ pub fn registrable_domain(url: &str) -> Option<String> {
     Some(labels[labels.len() - keep..].join("."))
 }
 
+/// old-sign-in-ask-lets-go: the newest job an open step blocked, which its answer carries on with
+/// (`server::human_steps::resume`). Kept beside the step and never sent to the app.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BlockedJob {
+    /// The turn that was refused.
+    pub turn_id: String,
+    /// What that turn was asked; `None` when kwnt doesn't have the words.
+    pub request: Option<String>,
+}
+
 /// Where a step is asked.
 #[derive(Debug, Clone, Default)]
 pub struct HumanStepPlace {
@@ -229,10 +239,10 @@ fn same_sign_in([kwant, channel, direct, thread, browser, site]: [&str; 6]) -> S
 }
 
 /// Every column of `human_steps`, as [`CREATE_HUMAN_STEPS`] makes it.
-const HUMAN_STEP_COLUMNS: [&str; 21] = [
+const HUMAN_STEP_COLUMNS: [&str; 22] = [
     "id", "kwant_id", "channel_id", "direct_kwant_id", "thread_id", "turn_id", "kind", "reason", "url", "sandbox_target",
     "target", "source", "status", "message_id", "created_at", "closed_at", "page_key", "fix_in", "tools_server", "tools_server_id",
-    "closed_reason",
+    "closed_reason", "blocked_job",
 ];
 
 const CREATE_HUMAN_STEPS: &str = "CREATE TABLE IF NOT EXISTS human_steps (
@@ -256,7 +266,8 @@ const CREATE_HUMAN_STEPS: &str = "CREATE TABLE IF NOT EXISTS human_steps (
     fix_in TEXT,
     tools_server TEXT,
     tools_server_id TEXT,
-    closed_reason TEXT
+    closed_reason TEXT,
+    blocked_job TEXT
 )";
 
 impl Database {
@@ -290,8 +301,9 @@ impl Database {
         }
         // 0.9.55 sign-in-wall-uses-tools: what a "fix it in Tools" step is about (additive; NULL
         // on every other step). signin-clears-siblings: why kwnt closed a step (additive; NULL
-        // on every step the person closed)
-        for column in ["fix_in", "tools_server", "tools_server_id", "closed_reason"] {
+        // on every step the person closed). old-sign-in-ask-lets-go: the newest job an open step
+        // blocked (additive; NULL when it blocked none)
+        for column in ["fix_in", "tools_server", "tools_server_id", "closed_reason", "blocked_job"] {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('human_steps') WHERE name = ?")
                 .bind(column)
                 .fetch_one(&self.pool)
@@ -508,6 +520,23 @@ impl Database {
             .bind(page)
             .fetch_all(&self.pool)
             .await?)
+    }
+
+    /// Open step `id` blocked `job`; it replaces an older one. `false` when the step isn't open.
+    pub async fn set_blocked_job(&self, id: &str, job: &BlockedJob) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE human_steps SET blocked_job = ? WHERE id = ? AND status = 'open'")
+            .bind(serde_json::to_string(job).unwrap_or_default())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// The newest job step `id` blocked while it was open.
+    pub async fn blocked_job(&self, id: &str) -> Result<Option<BlockedJob>, DbError> {
+        let job: Option<Option<String>> =
+            sqlx::query_scalar("SELECT blocked_job FROM human_steps WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
+        Ok(job.flatten().and_then(|j| serde_json::from_str(&j).ok()))
     }
 
     /// Moves an open step's CAPTCHA box (the widget showed up, or moved).
@@ -981,5 +1010,23 @@ mod tests {
         // migrating again changes nothing
         db.migrate_human_steps().await.unwrap();
         assert_eq!(db.get_human_step(&s.id).await.unwrap().unwrap().page_key.as_deref(), Some("t#k#chat"));
+    }
+
+    /// The newest job replaces the one before it, a closed step takes no more, and the job stays
+    /// readable after the close (that is when it is needed).
+    #[tokio::test]
+    async fn a_step_keeps_the_newest_job_it_blocked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let place = HumanStepPlace { kwant_id: "k".into(), direct_kwant_id: Some("k".into()), ..Default::default() };
+        let (s, _, _) = db.create_human_step_with_card(&place, "sign_in", "Sign in", None, None, "bot", |_| None).await.unwrap();
+        assert_eq!(db.blocked_job(&s.id).await.unwrap(), None);
+        let job = |turn: &str, request: Option<&str>| BlockedJob { turn_id: turn.into(), request: request.map(String::from) };
+        assert!(db.set_blocked_job(&s.id, &job("t1", Some("first"))).await.unwrap());
+        assert!(db.set_blocked_job(&s.id, &job("t2", Some("second"))).await.unwrap());
+        assert!(db.close_human_step_with_reason(&s.id, "done", None).await.unwrap());
+        assert!(!db.set_blocked_job(&s.id, &job("t3", None)).await.unwrap());
+        assert_eq!(db.blocked_job(&s.id).await.unwrap(), Some(job("t2", Some("second"))));
+        assert_eq!(db.blocked_job("no-such-step").await.unwrap(), None);
     }
 }

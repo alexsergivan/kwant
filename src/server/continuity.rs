@@ -569,6 +569,10 @@ pub struct SelfScope {
     /// `guide_screen`), set only for a turn of the space's Pip ([`super::guide::turn_screen`]).
     /// `kwant_help` reads it as its `screen` when the bot passes none.
     pub guide_screen: Option<crate::kwant_manual::Screen>,
+    /// old-sign-in-ask-lets-go: the turn runs under tighter rules than an ordinary one (it asks
+    /// about every call, or has only some tools), so kwnt never starts its job again as an
+    /// ordinary turn ([`super::human_steps::remember_blocked_job`]).
+    pub guarded: bool,
 }
 
 impl SelfScope {
@@ -1272,7 +1276,7 @@ pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope,
     let Some(target) = super::browser_pages::scope_page(scope) else {
         return (text(&format!("Unknown tool {BROWSER_SCREENSHOT}.")), true);
     };
-    let note = match super::human_steps::make_way(state, &target, &scope.kwant_id).await {
+    let note = match super::human_steps::make_way(state, &target, &scope.kwant_id, Some(scope)).await {
         Ok(note) => note,
         Err(held) => return (text(&held), true),
     };
@@ -1373,7 +1377,7 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
-    match super::human_steps::make_way(state, target, &scope.kwant_id).await {
+    match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
         Err(held) => (held, true),
         Ok(None) => use_browser(state, scope, target, name, args).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
@@ -3792,6 +3796,7 @@ mod tests {
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: false,
         }
     }
 

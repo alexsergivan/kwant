@@ -2589,6 +2589,13 @@ impl TurnOpts {
         self.discussion.is_none() && !self.fresh_eyes && !self.no_tools
     }
 
+    /// The turn runs under tighter rules than default options give: it asks about every call, or
+    /// sees or uses less. Its job is never started again as an ordinary turn (see
+    /// [`super::continuity::SelfScope::guarded`]).
+    fn guarded(&self) -> bool {
+        self.always_ask || self.strict_ask || self.every_call || !self.delivery_checked() || super::dev::reading_purpose(self.purpose.as_deref())
+    }
+
     /// The slot the save step leaves the delivery check's one continuation in: none for the
     /// continuation itself, so a turn is continued once at most.
     fn continuation_slot(&self) -> Option<DeliveryNext> {
@@ -3720,6 +3727,7 @@ async fn run_kwant_turn_inner(
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: opts.guarded(),
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -8280,7 +8288,10 @@ async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (Status
 /// that says so goes with the answer ([`with_note`]). The plain route never closes a step.
 async fn refuse_while_held(state: &AppState, team_id: &str, by: Option<&BotCall>) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
     let held = match by {
-        Some(bot) => super::human_steps::make_way(state, team_id, &bot.kwant).await,
+        Some(bot) => {
+            let turn = state.human_steps.turn_of(super::browser_pages::page_team(team_id), Some(bot.caller()));
+            super::human_steps::make_way(state, team_id, &bot.kwant, turn.as_ref()).await
+        }
         None if super::human_steps::browser_is_held(state, team_id).await => Err(HELD_FOR_PERSON.to_string()),
         None => Ok(None),
     };
@@ -9384,6 +9395,22 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    /// old-sign-in-ask-lets-go: a blocked job starts again with default options, so only a turn that
+    /// had no tighter ones may leave its job with the step.
+    #[test]
+    fn a_turn_with_tighter_rules_is_guarded() {
+        use super::TurnOpts;
+        assert!(!TurnOpts::default().guarded());
+        assert!(!TurnOpts { nav_prompt: Some("open it".into()), purpose: Some("Morning post".into()), ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts::always_asking("Watch").guarded(), "work kwnt started by itself");
+        let mut outsider = TurnOpts::default();
+        super::super::outsider_turns::outsider_opts(&mut outsider, "a customer", "customer");
+        assert!(outsider.guarded(), "an outside person's message");
+        assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { purpose: Some(super::super::dev::map::draw::MAP_PURPOSE.into()), ..TurnOpts::default() }.guarded());
     }
 
     #[test]

@@ -205,6 +205,13 @@ fragment.
 - Open steps **never expire** on their own. When the person answers later, Done or Skip starts a
   **new turn** in the same chat with the outcome (`resumed: "new_turn"`), so the bot carries on
   from where it stopped.
+- An open step remembers the **newest job it blocked** (0.12.39, `human_steps.blocked_job`): a later
+  turn of the same bot in the same chat whose browser call was refused because of it, or that asked
+  for the same sign-in and got this card back. The new turn then carries on with that job, not with
+  the one the card was opened for, and is told to check first that it isn't already done. This holds
+  however the step closes, except when an old ask gives way to its bot (below): that turn is the
+  newest job. A turn under tighter rules (an outside person's message, work kwnt started by itself)
+  is never remembered, because the new turn is an ordinary one.
 - "Skip" in the UI is `POST /api/human-steps/:id/decline`: the bot is told the person skipped the
   step and continues without it.
 
