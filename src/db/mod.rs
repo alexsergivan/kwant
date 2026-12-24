@@ -174,6 +174,20 @@ async fn setting_in<'e, E: sqlx::SqliteExecutor<'e>>(ex: E, key: &str) -> Result
     Ok(row.map(|r| r.0))
 }
 
+async fn set_setting_in<'e, E: sqlx::SqliteExecutor<'e>>(ex: E, key: &str, value: &str) -> Result<(), DbError> {
+    sqlx::query(
+        r#"
+        INSERT INTO settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        "#,
+    )
+    .bind(key)
+    .bind(value)
+    .execute(ex)
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct Database {
     pool: Pool<Sqlite>,
@@ -1027,16 +1041,19 @@ impl Database {
     }
 
     pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), DbError> {
-        sqlx::query(
-            r#"
-            INSERT INTO settings (key, value) VALUES (?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-            "#,
-        )
-        .bind(key)
-        .bind(value)
-        .execute(&self.pool)
-        .await?;
+        set_setting_in(&self.pool, key, value).await
+    }
+
+    /// Saves settings that only make sense together: all of them, or none when one can't be written.
+    pub async fn set_settings(&self, settings: &[(&str, &str)]) -> Result<(), DbError> {
+        let mut tx = self.begin_write().await?;
+        for (key, value) in settings {
+            if let Err(e) = set_setting_in(&mut *tx, key, value).await {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
