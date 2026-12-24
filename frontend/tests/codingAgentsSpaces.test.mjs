@@ -1,5 +1,6 @@
 // Settings → Coding agents: the Connect form opened before the spaces have loaded. It says they are loading,
 // ticks the current space when they arrive, offers Retry when they don't, and never overrides the person's choice.
+// The same for one space's bots under "Only the bots I pick": "No bots in" is only for a space that really has none.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -65,14 +66,14 @@ function mount(t, element) {
   return render;
 }
 
-/** The whole card with its form open. Every ask for the spaces waits until the test answers it with `answer`. */
-async function openCard(t, currentSpace) {
+/** The whole card with its form open. Every ask for the spaces waits until the test answers it; `bots(spaceId)` answers for the bots. */
+async function openCard(t, currentSpace, bots = () => [200, [{ id: 'kw_1', name: 'Vega' }]]) {
   const waiting = [];
   const posted = [];
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const send = async (url, init = {}) => {
     if (url === '/api/spaces') return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
-    if (url.startsWith('/api/kwants')) return reply(200, [{ id: 'kw_1', name: 'Vega' }]);
+    if (url.startsWith('/api/kwants')) return reply(...(await bots(new URL(url, 'https://kwant.example').searchParams.get('space'))));
     if (init.method === 'POST') {
       posted.push(JSON.parse(init.body));
       return reply(400, { error: 'Not in this test.' });
@@ -161,4 +162,84 @@ test('really no spaces: only then "No spaces to connect yet."', async (t) => {
   assert.ok(!says(LOADING) && !says(FAILED));
   assert.ok(!button('Retry'), 'nothing to retry');
   assert.ok(button('Create').disabled);
+});
+
+const NO_BOTS = 'No bots in';
+const BOTS_FAILED = 'Couldn’t load the bots in Work.';
+const BOTS_LOADING = 'Loading the bots in Work…';
+const PIP = [200, [{ id: 'kw_pip', name: 'Pip' }]];
+const VEGA = [200, [{ id: 'kw_vega', name: 'Vega' }]];
+const radio = (name) => [...form().querySelectorAll('input[type="radio"]')].find((i) => i.closest('label').textContent.trim() === name);
+
+for (const [how, broken] of [
+  ['the server answers with an error', async () => [500, { error: 'busy' }]],
+  ['the network drops', async () => { throw new TypeError('Failed to fetch'); }],
+  ['the answer is not a list', async () => [200, { error: 'busy' }]],
+]) {
+  test(`one space's bots fail to load (${how}): the sentence and Retry, which loads them and keeps the rest`, async (t) => {
+    const asked = [];
+    let work = broken;
+    const card = await openCard(t, 'spc_default', async (space) => {
+      asked.push(space);
+      return space === 'spc_default' ? work() : PIP;
+    });
+    type('Codex');
+    await card.arrive([WORK, HOME]);
+    await until('the spaces', () => box('Work'));
+    click(box('Home'));
+    click(radio('Only the bots I pick'));
+    assert.ok(says(BOTS_FAILED), 'says which bots didn’t load');
+    assert.ok(!says(NO_BOTS), 'not "no bots" when we don’t know');
+    click(box('Pip'));
+    assert.deepEqual(asked, ['spc_default', 'spc_home']);
+
+    // Retry that fails again: the sentence comes back.
+    click(button('Retry'));
+    await until('the sentence again', () => says(BOTS_FAILED) && button('Retry'));
+
+    let answer;
+    work = () => new Promise((resolve) => (answer = resolve));
+    const retry = button('Retry');
+    retry.focus();
+    click(retry);
+    await until('the loading line', () => says(BOTS_LOADING));
+    assert.ok(!says(NO_BOTS) && !says(BOTS_FAILED), 'only the loading line while it asks');
+    assert.equal(doc.activeElement?.getAttribute('aria-label'), 'Bots in Work', 'focus is on that space’s group');
+    await until('the request', () => answer);
+    answer(VEGA);
+    await until('the bots', () => box('Vega'));
+
+    assert.deepEqual(asked, ['spc_default', 'spc_home', 'spc_default', 'spc_default'], 'Retry asks for that space only');
+    assert.ok(!says(BOTS_LOADING) && !button('Retry'));
+    assert.equal(doc.activeElement?.getAttribute('aria-label'), 'Bots in Work', 'focus stays there');
+    assert.equal(nameInput().value, 'Codex', 'the typed name stays');
+    assert.ok(box('Work').checked && box('Home').checked, 'the ticked spaces stay');
+    assert.ok(radio('Only the bots I pick').checked);
+    assert.ok(box('Pip').checked, 'the bot ticked in the other space stays');
+    assert.ok(!box('Vega').checked, 'the new ones start unticked');
+    click(box('Vega'));
+    click(button('Create'));
+    await until('the create call', () => card.posted.length);
+    assert.deepEqual(card.posted, [{ name: 'Codex', space_ids: ['spc_default', 'spc_home'], bots: ['kw_pip', 'kw_vega'] }]);
+  });
+}
+
+test('a space that really has no bots says so, with nothing to retry', async (t) => {
+  const card = await openCard(t, 'spc_default', () => [200, []]);
+  await card.arrive([WORK]);
+  await until('the space', () => box('Work'));
+  click(radio('Only the bots I pick'));
+  assert.ok(says('No bots in Work yet.'));
+  assert.ok(!says(BOTS_FAILED) && !button('Retry'));
+});
+
+test('"All bots in these spaces" connects also when the list of bots didn’t load', async (t) => {
+  const card = await openCard(t, 'spc_default', () => [500, { error: 'busy' }]);
+  type('Cursor');
+  await card.arrive([WORK]);
+  await until('the space', () => box('Work'));
+  assert.ok(!says(BOTS_FAILED), 'nothing to say while the list isn’t needed');
+  click(button('Create'));
+  await until('the create call', () => card.posted.length);
+  assert.deepEqual(card.posted, [{ name: 'Cursor', space_ids: ['spc_default'], bots: 'all' }]);
 });
