@@ -7906,6 +7906,9 @@ pub struct InteractPayload {
     /// click (or type): a numbered ref from the page's clickable list instead of a label
     #[serde(default, rename = "ref")]
     pub ref_: Option<serde_json::Value>,
+    /// type: replace what the text field holds instead of adding to it
+    #[serde(default)]
+    pub replace: Option<bool>,
     /// upload: each a workspace-relative path under `downloads/` (or elsewhere in the bot's
     /// folder) or a chat attachment id, answering the currently open file picker.
     #[serde(default)]
@@ -8652,6 +8655,40 @@ async fn sweep_upload_tmp(tmp_root: &std::path::Path) {
     }
 }
 
+/// `type` with `replace`: types `text` over what the field `r` (or the focused one) holds. Returns
+/// what was done, never what the field held (it may be a password), and whether it changed.
+async fn type_over(
+    ctrl: &crate::sandbox::BrowserController,
+    r: Option<&serde_json::Value>,
+    text: Option<&str>,
+) -> Result<(String, bool), String> {
+    let Some(text) = text else {
+        return Err("replace needs text: the new text, or \"\" to empty the field.".to_string());
+    };
+    // A ref that can't be read must not turn into "whatever has the focus"
+    let r = match r.filter(|r| !r.is_null()) {
+        None => None,
+        Some(r) => match crate::sandbox::ClickTarget::from_args(&json!({"ref": r})) {
+            Some(crate::sandbox::ClickTarget::Ref(n)) => Some(n),
+            _ => return Err("ref has to be a number from the clickable list.".to_string()),
+        },
+    };
+    let field = match r {
+        Some(n) => {
+            ctrl.check_replace(n).await.map_err(|e| e.to_string())?;
+            Some(ctrl.click_ref(n).await.map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
+    let changed = ctrl.replace_text(r, text).await.map_err(|e| e.to_string())?;
+    let at = field.map_or_else(|| "the focused field".to_string(), |f| format!("\"{f}\""));
+    let done = match text.chars().count() {
+        0 => format!("emptied {at}"),
+        n => format!("replaced the text in {at} with {n} chars"),
+    };
+    Ok((done, changed))
+}
+
 /// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,
@@ -8672,7 +8709,10 @@ pub async fn act_sandbox_allowed(
         "type" => crate::sandbox::ClickTarget::from_args(&json!({"ref": payload.ref_})),
         _ => clicks.clone(),
     };
-    let key = progress::action_key(&payload.action, target.as_ref(), payload.text.as_deref());
+    // Replacing with a text and adding it are different actions to the loop stop
+    let replace = payload.action == "type" && payload.replace == Some(true);
+    let action = if replace { "replace" } else { payload.action.as_str() };
+    let key = progress::action_key(action, target.as_ref(), payload.text.as_deref());
     let here = before.as_ref().map(|b| b.url.clone()).unwrap_or_default();
     let repeat = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).before(&here, key.as_deref());
     if let Some(stop) = repeat {
@@ -8681,7 +8721,14 @@ pub async fn act_sandbox_allowed(
         page["error"] = json!(stop);
         return Ok(Json(page));
     }
+    let mut field_changed = false;
     let result: Result<String, String> = match (payload.action.as_str(), clicks) {
+        ("type", _) if replace => type_over(&ctrl, payload.ref_.as_ref(), payload.text.as_deref())
+            .await
+            .map(|(done, changed)| {
+                field_changed = changed;
+                done
+            }),
         ("click_text" | "click", Some(target)) => ctrl
             .click_target(&target)
             .await
@@ -8797,6 +8844,10 @@ pub async fn act_sandbox_allowed(
             ctrl.leave_refused_page().await;
             after = ctrl.snapshot().await;
         }
+    }
+    // The snapshot only counts a field's length, and only outside frames
+    if field_changed && changed.is_none() {
+        changed = Some("The field's text was replaced.".to_string());
     }
     let stall = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).after(changed.is_some());
     let mut page = page_state_from(&ctrl, after, "", false).await;
