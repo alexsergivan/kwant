@@ -603,7 +603,7 @@ async fn a_task_that_runs_out_of_credit_after_a_busy_send_says_to_check_it() {
 
 #[tokio::test]
 async fn a_task_that_hits_a_usage_limit_after_a_busy_send_says_to_check_it() {
-    a_busy_send_is_not_forgotten("SLOWBUSY HITSLIMIT", "5-hour limit").await;
+    a_busy_send_is_not_forgotten("SLOWBUSY HITSLIMIT", "is out of usage").await;
 }
 
 #[tokio::test]
