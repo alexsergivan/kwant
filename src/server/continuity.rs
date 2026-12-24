@@ -570,8 +570,10 @@ pub struct SelfScope {
     /// `kwant_help` reads it as its `screen` when the bot passes none.
     pub guide_screen: Option<crate::kwant_manual::Screen>,
     /// old-sign-in-ask-lets-go: the turn runs under tighter rules than an ordinary one (it asks
-    /// about every call, or has only some tools), so kwnt never starts its job again as an
-    /// ordinary turn ([`super::human_steps::remember_blocked_job`]).
+    /// about every call, or has only some tools), or kwnt works ahead in it while the person is away.
+    /// kwnt never starts its job again as an ordinary turn
+    /// ([`super::human_steps::remember_blocked_job`]), and it never closes a card that waits for the
+    /// person ([`super::human_steps::make_way`]).
     pub guarded: bool,
 }
 

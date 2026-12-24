@@ -8,6 +8,8 @@
 //! A card asked for one job may be answered when the bot is stuck on a newer one: the turn its Done
 //! starts carries on with the newest job the card blocked.
 //!
+//! What kwnt does ahead while the person is away changes neither: the card stays, and so does the job.
+//!
 //! A bot reaches its browser two ways, its own tools and the browser address in its prompt (curl);
 //! both are here. The parts that open a page run a windowless Chrome and are skipped when none is
 //! installed. A fake claude CLI on PATH counts its runs, so a turn kwnt started would show. Its own
@@ -34,6 +36,7 @@ use kwnt::{
     db::{
         continuity::RunningTurn,
         human_steps::{HumanStep, HumanStepPlace},
+        spaces::SpaceId,
         Database,
     },
     drivers::events::RuntimeEvent,
@@ -44,11 +47,13 @@ use kwnt::{
         continuity::{SelfScope, TurnOrigin},
         create_router, mcp_runtime,
         routes::HELD_FOR_PERSON,
+        work_ahead,
         AppState,
     },
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -57,7 +62,7 @@ use tower::ServiceExt;
 
 /// Adds a line to `$KWNT_TEST_BEHAVE/<bot>.runs` and keeps its arguments (`.prompt`); with
 /// `<bot>.curl` holding a page address, opens it through the browser address in its prompt and
-/// keeps the answer (`.status`, `.body`).
+/// keeps the answer (`.status`, `.body`). While `<bot>.hold` is there, it works on (2 minutes at most).
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
@@ -71,6 +76,8 @@ if [ -f "$dir/$me.curl" ]; then
   url=$(cat "$dir/$me.curl")
   curl -sS -o "$dir/$me.body" -w '%{http_code}' -X POST "$api/navigate" -H 'Content-Type: application/json' -d "{\"url\":\"$url\"}" > "$dir/$me.status"
 fi
+i=0
+while [ -f "$dir/$me.hold" ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done
 echo '{"type":"result","is_error":false,"num_turns":1,"result":"That is all for now."}'
 "#;
 
@@ -286,13 +293,45 @@ async fn answers(env: &Env, step: &str, how: &str) -> Value {
     v
 }
 
-/// The person asks `bot` for `job`, and its browser call is refused.
-async fn asks_for_a_blocked_job(env: &Env, bot: &str, name: &str, job: &str) {
+/// `name` uses its browser in `turn`, and the call is refused.
+async fn is_refused_in(name: &str, turn: impl Future<Output = ()>) {
     let page = behave_dir().join(format!("{name}.curl"));
     std::fs::write(&page, "https://example.org/").unwrap();
-    person_writes(env, bot, job).await;
+    // an earlier turn's answer doesn't count
+    let _ = std::fs::remove_file(behave_dir().join(format!("{name}.status")));
+    turn.await;
     assert_eq!(read(name, "status"), "409", "the card holds the page: {}", read(name, "body"));
     std::fs::remove_file(page).unwrap();
+}
+
+/// The person asks `bot` for `job`, and its browser call is refused.
+async fn asks_for_a_blocked_job(env: &Env, bot: &str, name: &str, job: &str) {
+    is_refused_in(name, person_writes(env, bot, job)).await;
+}
+
+/// kwnt lets `bot` work ahead in its own chat while the person is away, from start to end.
+async fn works_ahead(env: &Env, bot: &str) {
+    let lead = env.state.db.get_kwant(bot).await.unwrap().unwrap();
+    let space = SpaceId::new(&lead.space_id);
+    let row = env.state.db.start_work_ahead_run(&space, bot, bot, "2026-12-24").await.unwrap();
+    let chat = work_ahead::Candidate { context_id: bot.into(), channel_id: None, thread_id: None, lead, space, quiet_hours: 3 };
+    Box::pin(work_ahead::run(&env.state, chat, row)).await;
+}
+
+/// The token for kwnt's tools of the turn `bot` is in, once its CLI has started for the `run`th time.
+async fn token_in_run(env: &Env, bot: &str, name: &str, run: usize) -> String {
+    for _ in 0..300 {
+        if runs(name) == run {
+            let live: Vec<String> = env.state.turns.active_turns().into_iter().map(|t| t.turn_id).collect();
+            let of_turn = |s: &SelfScope| s.kwant_id == bot && s.turn_id.as_ref().is_some_and(|id| live.contains(id));
+            let found = env.state.self_tools.lock().await.iter().find(|(_, s)| of_turn(s)).map(|(token, _)| token.clone());
+            if let Some(token) = found {
+                return token;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{name}'s turn never started");
 }
 
 /// What the last turn of `bot` was told to carry on with, from there to the end of its prompt.
@@ -489,6 +528,58 @@ async fn the_newest_of_two_blocked_jobs_wins() {
     answers(&env, &card.id, "decline").await;
     assert_eq!(runs("Ola"), 3);
     assert!(told_to_carry_on_with("Ola").starts_with("publish part three"), "{}", read("Ola", "prompt"));
+}
+
+/// The person is away, their job waits on a sign-in card, and hours later kwnt works ahead in the
+/// chat. That turn doesn't get the browser, the card is still there when they come back, and Done
+/// carries on with their job.
+#[tokio::test]
+async fn a_work_ahead_turn_leaves_the_persons_sign_in_card_open() {
+    let env = setup(false).await.unwrap();
+    let bot = add_bot(&env, "Rae").await;
+    let card = asked(&env, &bot, &job_page_key(&bot, &bot, &bot).unwrap(), "sign_in").await;
+    no_agent_tools(&env).await;
+    asks_for_a_blocked_job(&env, &bot, "Rae", "publish part two").await;
+    make_old(&env, &card.id, Ago::hours(3)).await;
+
+    let (s, v) = request(&env, "POST", "/api/settings", json!({"agent_tools": true})).await;
+    assert!(s.is_success(), "{s} {v}");
+    let hold = behave_dir().join("Rae.hold");
+    std::fs::write(&hold, "").unwrap();
+    let opens_a_page = async {
+        let token = token_in_run(&env, &bot, "Rae", 2).await;
+        let answer = tool(&env.app, &token, "browser_open", json!({"url": "https://example.org/"})).await;
+        std::fs::remove_file(&hold).unwrap();
+        answer
+    };
+    let ((), (text, failed)) = tokio::join!(works_ahead(&env, &bot), opens_a_page);
+    assert!(read("Rae", "prompt").contains("[Work ahead]"), "the call came from the work-ahead turn");
+    assert!(failed, "{text}");
+    names_the_step(&text, "a sign-in for example.com, asked 3 hours ago");
+    assert_eq!(get_step(&env, &card.id).await.status, "open");
+    assert!(closed_lines(&env, &bot, &card.id).await.is_empty());
+
+    answers(&env, &card.id, "done").await;
+    assert_eq!(runs("Rae"), 3, "the message, the work-ahead turn and Done");
+    assert!(told_to_carry_on_with("Rae").starts_with("publish part two"), "{}", read("Rae", "prompt"));
+}
+
+/// A card of another kind refuses the work-ahead turn as well. The card still remembers the job the
+/// person asked for, not what kwnt tried by itself.
+#[tokio::test]
+async fn a_refused_work_ahead_turn_keeps_the_job_the_card_remembers() {
+    let env = setup(false).await.unwrap();
+    no_agent_tools(&env).await;
+    let bot = add_bot(&env, "Sia").await;
+    let card = asked(&env, &bot, &job_page_key(&bot, &bot, &bot).unwrap(), "other").await;
+    asks_for_a_blocked_job(&env, &bot, "Sia", "publish part two").await;
+    is_refused_in("Sia", works_ahead(&env, &bot)).await;
+    assert!(read("Sia", "prompt").contains("[Work ahead]"), "the call came from the work-ahead turn");
+    assert_eq!(get_step(&env, &card.id).await.status, "open");
+
+    answers(&env, &card.id, "done").await;
+    assert_eq!(runs("Sia"), 3, "the message, the work-ahead turn and Done");
+    assert!(told_to_carry_on_with("Sia").starts_with("publish part two"), "{}", read("Sia", "prompt"));
 }
 
 /// Two cards for one site hold the page. One Done closes both, and the job they both blocked is

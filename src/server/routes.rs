@@ -2590,10 +2590,17 @@ impl TurnOpts {
     }
 
     /// The turn runs under tighter rules than default options give: it asks about every call, or
-    /// sees or uses less. Its job is never started again as an ordinary turn (see
-    /// [`super::continuity::SelfScope::guarded`]).
+    /// sees or uses less. Or kwnt works ahead in it while the person is away, which nobody asked for.
+    /// Its job is never started again as an ordinary turn, and it closes no card that waits for the
+    /// person (see [`super::continuity::SelfScope::guarded`]).
     fn guarded(&self) -> bool {
-        self.always_ask || self.strict_ask || self.every_call || !self.delivery_checked() || super::dev::reading_purpose(self.purpose.as_deref())
+        let purpose = self.purpose.as_deref();
+        self.always_ask
+            || self.strict_ask
+            || self.every_call
+            || !self.delivery_checked()
+            || super::dev::reading_purpose(purpose)
+            || purpose == Some(super::work_ahead::PURPOSE)
     }
 
     /// The slot the save step leaves the delivery check's one continuation in: none for the
@@ -9411,6 +9418,14 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.guarded());
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.guarded());
         assert!(TurnOpts { purpose: Some(super::super::dev::map::draw::MAP_PURPOSE.into()), ..TurnOpts::default() }.guarded());
+    }
+
+    /// old-sign-in-ask-lets-go: kwnt works ahead with otherwise ordinary options, but the person is
+    /// away and asked for none of it.
+    #[test]
+    fn a_work_ahead_turn_is_guarded() {
+        use super::TurnOpts;
+        assert!(TurnOpts { purpose: Some(super::super::work_ahead::PURPOSE.into()), ..TurnOpts::default() }.guarded());
     }
 
     #[test]

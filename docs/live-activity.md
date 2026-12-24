@@ -211,7 +211,8 @@ fragment.
   the one the card was opened for, and is told to check first that it isn't already done. This holds
   however the step closes, except when an old ask gives way to its bot (below): that turn is the
   newest job. A turn under tighter rules (an outside person's message, work kwnt started by itself)
-  is never remembered, because the new turn is an ordinary one.
+  is never remembered, because the new turn is an ordinary one. Nor is a work-ahead turn: the person
+  didn't ask for it, so it never replaces the job they did ask for.
 - "Skip" in the UI is `POST /api/human-steps/:id/decline`: the bot is told the person skipped the
   step and continues without it.
 
@@ -275,7 +276,9 @@ While a step is open in a bot browser:
   live view of that page. Then the steps close as `resolved_auto` with a `closed_reason` ("Nobody
   pressed Done on the sign-in, and Ben is using its browser again"), the chat gets that line, the call
   runs, and its result tells the bot that nobody pressed Done, to look at the page first, and to ask
-  again only if it still asks for a sign-in. No new turn starts. A CAPTCHA, a sign-in code or any other step never closes this way
+  again only if it still asks for a sign-in. No new turn starts. A CAPTCHA, a sign-in code or any other step never closes this way.
+  Neither does any step when the call comes from a work-ahead turn or a turn under tighter rules
+  (above): the call is refused and the card stays for the person. A routine's turn is an ordinary one here
 - the browser controller is held for the person, so live-view input goes through even without `take_control` (and `take_control` answers `{"type":"control","active":true}`)
 
 The person can use the live view freely.

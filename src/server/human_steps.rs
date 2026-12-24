@@ -37,7 +37,9 @@
 //! no turn waits on, with the person not on the page ([`may_let_go`]), those steps close as
 //! `resolved_auto` with why and the call runs ([`make_way`]). No turn starts: the bot is already in
 //! one, and its tool result says the ask was closed. Any other step still refuses the call, and the
-//! refusal names it ([`held_text`]). A site that stays signed out gets a new card each time its bot
+//! refusal names it ([`held_text`]). So does any step when the call comes from a guarded turn
+//! ([`SelfScope::guarded`]): an outside person's message, or kwnt working ahead while the person is
+//! away, never closes a card that waits for them. A site that stays signed out gets a new card each time its bot
 //! asks again, but the phone hears of it once in [`SIGN_IN_REASK_HOURS`] ([`HumanStepHub::ask_pushes`]).
 //!
 //! An open step also remembers the newest job it blocked ([`remember_blocked_job`]): a card asked for
@@ -515,7 +517,8 @@ pub fn may_let_go(s: &HumanStep, by: &str, waiting: bool, person_there: bool, no
 /// Bot `by` is about to use browser page `page`. `Ok(None)`: nothing holds it. `Ok(Some(note))`:
 /// only old sign-in asks of its own did ([`may_let_go`]); they are closed, and `note` goes with the
 /// call's result. `Err(text)`: a step still holds it, and the call is refused with `text`. All or
-/// nothing: one step that stays keeps every step on the page open. Starts and wakes no turn: `turn`,
+/// nothing: one step that stays keeps every step on the page open. A guarded turn
+/// ([`SelfScope::guarded`]) closes none and is always refused. Starts and wakes no turn: `turn`,
 /// the bot's turn that made the call, just goes on. Refused, its job is what the answer to the steps
 /// carries on with ([`remember_blocked_job`]).
 pub async fn make_way(state: &AppState, page: &str, by: &str, turn: Option<&SelfScope>) -> Result<Option<String>, String> {
@@ -526,7 +529,8 @@ pub async fn make_way(state: &AppState, page: &str, by: &str, turn: Option<&Self
     let ctrl = state.browser_controllers.lock().await.get(page).cloned();
     let person_there = ctrl.is_some_and(|c| c.watchers() > 0 || c.person_has_control());
     let now = Utc::now();
-    if !open.iter().all(|s| may_let_go(s, by, state.human_steps.is_waiting(&s.id), person_there, now)) {
+    let guarded = turn.is_some_and(|t| t.guarded);
+    if guarded || !open.iter().all(|s| may_let_go(s, by, state.human_steps.is_waiting(&s.id), person_there, now)) {
         remember_blocked_job(state, turn, &open).await;
         return Err(held_text(&open, by, now));
     }
@@ -559,7 +563,8 @@ const BLOCKED_JOB_MARK: &str = "\n\nThe job to carry on with, as it was asked:\n
 /// earlier turn, remembers this turn's job as the one its answer carries on with. The newest wins.
 ///
 /// Never a guarded turn's ([`SelfScope::guarded`]): an outside person's message, or work kwnt started by
-/// itself, asks about every call, and [`resume`] starts an ordinary turn that doesn't.
+/// itself, asks about every call, and [`resume`] starts an ordinary turn that doesn't. And what kwnt
+/// does ahead while the person is away is no job of theirs, so it never replaces the one they asked for.
 async fn remember_blocked_job(state: &AppState, turn: Option<&SelfScope>, steps: &[HumanStep]) {
     let Some((turn, turn_id)) = turn.and_then(|t| Some((t, t.turn_id.as_deref()?))) else { return };
     let mine: Vec<&HumanStep> = steps.iter().filter(|s| blocks_job_of(s, turn)).collect();
