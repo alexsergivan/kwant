@@ -1605,7 +1605,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
-    spawn_turn(scope, kwant, prompt, job);
+    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone());
 }
 
 /// Starts a new turn of `kwant` in the background, holding `job` until it ends: Done on a step
@@ -1622,20 +1622,29 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// threads are one bot's own conversation. A late Done in an ended delegation's thread never gets
 /// here: [`resume`] hands it to [`super::delegation::resume_after_answer`], which posts the new
 /// result to the lead.
+///
+/// `asked_in` is the turn this one goes on from: in a customer's or a guest's thread it has that
+/// turn's options, and its reply goes to them ([`super::outsider_turns::Follow`]).
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
     prompt: String,
     job: super::turns::JobGuard,
+    asked_in: Option<String>,
 ) {
     tokio::spawn(async move {
         let _job = job;
-        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt.clone(), TurnOpts::default()).await else {
+        let follow = super::outsider_turns::follow_up_of(&scope.state, scope.thread_id.as_deref(), asked_in.as_deref()).await;
+        let mut opts = TurnOpts::default();
+        follow.apply(&mut opts);
+        let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
+        let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        if scope.thread_id.is_some() {
+            return follow.deliver(&scope.state, &kwant, result).await;
+        }
+        let Ok(reply) = result else {
             return;
         };
-        if scope.thread_id.is_some() {
-            return;
-        }
         let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
         let asked = asked_besides_steps(&msgs).unwrap_or_else(|| nothing_else_asked(&kwant.name));
         super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;

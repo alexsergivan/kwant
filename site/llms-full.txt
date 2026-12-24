@@ -1,0 +1,2381 @@
+# kwant
+
+> kwant is an open-source, self-hosted team of AI agents in one Rust binary (`kwnt`). Bots share chats, hand work to each
+> other with @mentions and get it done on their own, on a schedule or while you're away. It runs on a laptop, a VPS or
+> Docker, with the Claude, Codex or Grok CLI logins you already have, API keys, local Ollama or any OpenAI-compatible server.
+
+Key facts:
+
+- License: AGPL-3.0, with commercial licenses available (contact@kwant.si).
+- Source: https://github.com/alexsergivan/kwant
+- Wikidata: https://www.wikidata.org/wiki/Q142910925
+- kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
+- Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
+- Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
+- Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
+  you directly. https://kwant.si/deploy#railway
+- Release notes for every version: https://kwant.si/changelog
+- Phone app (iPhone and Android, no app store): open your kwant server's https address in Safari or Chrome and add it to the Home Screen; it gets notifications when a bot needs you. https://kwant.si/docs/phone
+- Run Claude inside the VM (Linux, off by default): each bot's Claude replies run in a container with no network, and the real key stays outside. https://kwant.si/docs/agents-in-vm
+- The program you install and run is called `kwnt` (`kwnt serve`).
+- No telemetry: kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with
+  Cloudflare's cookie-free Web Analytics.
+- Optional Mission board: a task counts as Verified only when a check passes, and the bot that handed out work reviews
+  the result. No token limits by default; repeated tasks are skipped, and after 64 hand-offs for one message kwant
+  waits for Continue.
+- Smart Results draw a bot's table or list as a sortable comparison, chart or checklist, copied word for word from the
+  reply. Goals check that a page, command or file stays OK and offer one fix when one breaks.
+- Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
+  plain-words card for every merge, a review of every pull request or merge request by a bot that didn't write it
+  (posted to GitHub only when you press Post to GitHub), and a production floor where pushes to main, deploys and
+  destructive data commands ask first, unless you pressed Always allow for that kind of step. The Idea jar has a free bot
+  write a take on each idea you drop in; Do it makes a draft mission you approve.
+- Automatic model failover: when an account runs out of usage, bots move to the next account in your order, across
+  Claude, Codex, Grok and Custom API, and go back after the reset.
+- Bots cite web facts with links that open the page at the exact quote; kwant checks the quote is on the page word for
+  word and refuses made-up ones. Browser steps report what changed, and checkouts always ask before paying.
+- Coding agents (Claude Code, Codex, Cursor or any MCP client) can ask your bots for work over MCP at /api/mcp/agents,
+  with one revocable token per connection, only the bots you pick, and no way to approve anything.
+- A daily spending stop (off by default) caps what all bots together use in a day, in tokens and dollars.
+- Imports bots from Claude Code subagents, SKILL.md files, character cards, JSON exports and Grok Bot exports.
+- Not to be confused with the Kwant quantum-transport Python package (kwant-project.org) or other products named Kwant; this kwant is an AI agent app.
+
+# https://kwant.si/
+
+# Your own team of bots.
+
+Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.
+
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe)
+[Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+
+[Watch the demo 1:07](https://kwant.si/assets/media/demo-h.mp4?v=8323d0e25c)
+
+Windows warns the first time because the app is still unsigned: click More info, then Run anyway.
+
+A .deb for Ubuntu and Debian on x86_64; other distros, the [AppImage](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage) ([how to install](https://kwant.si/docs/install#linux)).
+
+Also runs on [a VPS or Docker](https://kwant.si/deploy#server), on [Railway with no server](https://kwant.si/deploy#railway), or [on your phone](https://kwant.si/docs/phone).
+
+First time on a Mac? How to open it
+
+macOS asks you to confirm once, the first time you open kwant.
+
+- Drag kwant to Applications and open it. When macOS says it couldn't verify it, click Done.
+
+- Open System Settings › Privacy & Security and scroll down to Security.
+
+- Click Open Anyway next to “kwant” was blocked, then Open Anyway again, and enter your Mac password or use Touch ID.
+
+[A mock-up of the three macOS steps: the “kwant” Not Opened alert with Done marked, System Settings › Privacy & Security, and the Security row “kwant” was blocked to protect your Mac with Open Anyway marked.](https://kwant.si/assets/media/open-anyway-wide.svg?v=1ba6501944)
+
+You only do this once. On macOS 14 or earlier, right-click kwant in Applications and choose Open instead.
+
+Or install from Terminal: curl -fsSL https://kwant.si/install.sh | sh puts the checked app in ~/Applications.
+
+One ~50 MB download for a server. No telemetry, no kwant account, and it's open source under [AGPL-3.0](https://github.com/alexsergivan/kwant).
+
+You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
+
+kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-team.mp4?v=91553b1ea1)
+
+You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
+
+- ★ 743 on GitHub
+
+- Claude, Codex, Grok or API keys
+
+- Runs on Mac, Windows, Linux, Railway or Docker
+
+- No telemetry
+
+## Pick your team.
+
+The same app, set up three ways. Each page shows what it does for you.
+
+### A coding team in your repo
+
+TechLead plans, Frontend and Backend build, and QA tests every change. Dev mode watches one repo; you merge.
+[kwant for developers](https://kwant.si/for/developers)
+
+### Bots for your shop, inbox and bookings
+
+They draft answers to customer questions, sort enquiries and keep track of bookings. You send every reply yourself.
+[kwant for business](https://kwant.si/for/business)
+
+### Everyday help, no code
+
+It plans, looks things up and writes. Routines check things while you sleep, and payments always ask you.
+[kwant for everyone](https://kwant.si/for/everyone)
+
+## Bots that work as a team.
+
+Each bot has a job, and they talk to each other, so you don’t pass messages along.
+
+[All features →](https://kwant.si/features)
+
+### They hand work on
+
+One bot answers, then hands the next step to a teammate with an @mention.
+
+### They ask before risky steps
+
+A git push or an unknown command shows the exact command first. Payments always ask.
+
+### “Done” means checked
+
+A card turns Verified only when kwant runs the check itself, and keeps the receipt.
+
+### Point at what’s wrong
+
+Click the exact spot on a page and the bot gets it, with no long description.
+
+## Start with a ready-made team.
+
+Pick a pack and answer a few questions. Its bots, skills and routines are set up, and routines stay off until you turn them on.
+
+- [Online shop Answers customer questions, asks for reviews and drafts listings for your OK. 3 bots, 3 routines](https://kwant.si/packs/online-shop)
+
+- [Local services Answers enquiries, keeps your bookings and drafts review replies for your OK. 3 bots, 3 routines](https://kwant.si/packs/local-services)
+
+- [Agency / freelancer Keeps track of clients, sorts new enquiries and drafts payment reminders for your OK. 3 bots, 3 routines](https://kwant.si/packs/agency)
+
+- [Sales Finds leads that fit and drafts outreach for you to send. 3 bots, 1 routine](https://kwant.si/packs/sales)
+
+- [Real estate Answers enquiries, keeps your viewings and drafts listings for your OK. 3 bots, 3 routines](https://kwant.si/packs/real-estate)
+
+- [Recruiting Keeps your pipeline, books interviews and drafts job posts for your OK. 3 bots, 3 routines](https://kwant.si/packs/recruiting)
+
+- [Content creator Plans your posts, sorts comments and turns one piece into many, for your OK. 3 bots, 3 routines](https://kwant.si/packs/content-creator)
+
+- [Helpers Everyday help: plans, looks things up and writes. 3 bots](https://kwant.si/packs/helpers)
+
+- [Inbox Sorts your mail and drafts replies for you to send. 3 bots, 1 routine](https://kwant.si/packs/inbox)
+
+- [Home Checks your home and switches things, with your OK. 1 bot, 1 routine](https://kwant.si/packs/home)
+
+- [Coding Plans, builds and tests changes in your repo. You merge. 4 bots](https://kwant.si/packs/coding)
+
+- [All 11 packs →](https://kwant.si/packs)
+
+## One sentence in, a QR code out.
+
+Ask for a quiz night, a Secret Santa or a sign-up sheet. A bot builds it, plays it with 30 pretend players, then shows a QR code. Guests join from their phones with no account.
+
+- Quiz night
+
+- Secret Santa
+
+- Sign-ups, RSVPs, votes
+
+- Photo wall
+
+- Guest guide
+
+- Queue ticket
+
+[See pocket apps](https://kwant.si/pocket-apps)
+
+kwant on a phone: Settings, Bots on their own, with the Pocket apps switch turned on.
+
+Scan to join
+
+## They work while you don't.
+
+Give each bot a job and a schedule. You come back to finished work, and to the one thing that needs you.
+
+- 07:00
+Research runs its morning routine and posts three competitor changes in #market.
+
+- 10:12
+TechLead passes the pricing page to Designer with one @mention. Designer picks it up.
+
+- 14:30
+QA wants to run gh pr create --base main and asks first. Allow once
+
+- 18:05
+Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 checked
+
+[The approval card in a chat: QA wants to run a command, shown in full, with Allow once, Always allow and Deny.](https://kwant.si/assets/media/desktop-approval-2880.webp?v=8226fb0d51)
+
+An approval card: QA asks before it runs the exact command.
+
+## Added in 0.12.38
+[All changes in 0.12.38 →](https://kwant.si/changelog#new-01238)
+
+- [Claude Opus 5.6 and Sonnet 5.6 Pick them by name, with the price and context size next to them.](https://kwant.si/changelog#claude-5-6-models)
+
+- [Time limits really stop the work A job that hits its time limit stops its program too, and counts toward your daily spending stop.](https://kwant.si/changelog#cut-off-turn-stops-its-program)
+
+- [Teams with accents get your message Type @équipe as the team's name is written, and your message goes to that team.](https://kwant.si/changelog#team-names-with-accents)
+
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01238). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+
+0.12.38 came out on Dec 24, one of [151 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
+
+## Other AI tools say “done”. kwant shows it.
+
+[Full comparison →](https://kwant.si/self-hosted-ai-agents)
+
+Columns are kinds of tool. Each product varies, so check its own docs.
+
+| kwant | Chat assistant apps | Agent frameworks
+
+"Done" means it was checked | ✓ Yes (a card turns Verified only when kwant runs the check itself) | ✗ No (you take the model's word for it) | ~ You build it (write your own evals)
+
+Facts open at the exact quote | ✓ Yes (no quote on the page, no claim) | ~ Partly (a link to the page, rarely the words) | ~ You build it
+
+Payments always ask | ✓ Yes (even behind a plain "Continue") | ~ Varies (depends on the app and mode) | ~ You build it
+
+Keeps working while you're away | ✓ Yes (routines, follow-ups and an Inbox of what happened) | ~ Partly (some have scheduled tasks) | ~ Partly (you host and schedule it)
+
+Any model, with failover | ✓ Yes (Claude, Codex or Grok logins you already pay for, API keys, Ollama or any OpenAI-compatible server) | ✗ No (their own models) | ✓ Yes (you wire up each provider)
+
+Price | Free and open source; you bring the model accounts | Free tier or a monthly plan | Free library, plus your hosting and models
+
+- [OpenClaw vs Hermes Agent vs kwant](https://kwant.si/blog/openclaw-vs-hermes-agent-vs-kwant)
+
+- [kwant vs Grok bot](https://kwant.si/alternatives/grok-bot)
+
+- [Claude Duet alternative](https://kwant.si/alternatives/claude-duet)
+
+- [OpenAI Dots alternative](https://kwant.si/alternatives/openai-dots)
+
+- [OpenClaw alternative](https://kwant.si/alternatives/openclaw)
+
+- [Hermes Agent alternative](https://kwant.si/alternatives/hermes-agent)
+
+- [Self-hosted AI agents](https://kwant.si/self-hosted-ai-agents)
+
+## Run it your way
+
+Free and open source. Pick where your team lives.
+
+### The Mac, Windows or Linux app
+
+Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
+
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[All downloads →](https://kwant.si/deploy#download)
+
+### Run kwant on Railway in one click
+
+Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your laptop sleeps. It makes your sign-in token too.
+
+Railway bills you directly.
+
+[Deploy on Railway](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant) [Compare kwant and kwant + Laya](https://kwant.si/deploy#railway)
+
+### A VPS or Docker
+
+One command starts kwant, the Laya router and the bots' private browser. You need Docker with Compose and about 4 GB of free memory.
+
+[See the one-liner](https://kwant.si/deploy#server) [Install and run kwant](https://kwant.si/docs/install)
+
+### On your phone
+
+Open your kwant's https address in Safari or Chrome and add it to the Home Screen. It tells you when a bot needs you.
+
+[Set up your phone](https://kwant.si/docs/phone) [Approvals on your phone](https://kwant.si/docs/approvals)
+
+## Questions people ask first
+
+### Is kwant free?
+
+Yes. kwant is open source under AGPL-3.0. You bring the AI: a Claude, Codex or Grok login you already pay for, an API key, or your own compatible server.
+
+### Do I need to know how to code?
+
+No. Packs set up a team for you, and you talk to bots in plain words. Developers get Dev mode and the coding pack on top.
+
+### Where does my data live?
+
+On your computer or your server, in kwant’s own data folder (~/.kwnt by default). kwant has no telemetry and sends nothing to us.
+
+### What does a bot do without asking?
+
+Ordinary work. Risky steps, like a git push or an unknown command, show you the exact command first, and payments always ask.
+
+### Should I download it or deploy it?
+
+Download it to try it today. Deploy on Railway or your server when you want routines to run while your computer is off.
+
+# https://kwant.si/features
+
+# What kwant does
+
+A self-hosted team of AI agents, with separate spaces, every account you have, and work that keeps going while you're away. Release notes live in the [changelog](https://kwant.si/changelog).
+
+Jump
+
+- Team & handoffs
+
+- Checked results
+
+- Works while you're away
+
+- Spaces & accounts
+
+- Pocket apps
+
+- Models & tools
+
+- Self-hosting
+
+## A real team, not another chat tab
+
+Bots share chats, hand work to each other with @mentions and talk a question through before one of them answers you.
+
+### Hand-offs with @mentions
+
+A bot passes work to a teammate by name, and the one that handed it out reviews the result.
+
+### Team discussions
+
+Ask the team and the bots talk it over in a few turns; you get one summary.
+
+### Loops can't run away
+
+A task repeated word for word is skipped, and so is a teammate whose last 3 tasks failed. After 64 hand-offs for one message, kwant waits for your Continue.
+
+### Memory and skills
+
+Bots keep notes and learn skills, and you can import bots from Claude Code subagents and SKILL.md files.
+
+[Bots & teams docs](https://kwant.si/docs/bots-and-teams) [Memory & skills docs](https://kwant.si/docs/memory-skills)
+
+## Work your bots can prove they finished
+
+One Mission board for every task. A task counts as Verified only when a check passes, never on a bot's word.
+
+[The Mission board's columns: Ready with three blocked Spring catalogue launch tasks, Working and Needs you empty, Review with two tasks, each with Review and Dismiss, and Verified with 7 tasks showing their checks passed and the tokens used.](https://kwant.si/assets/media/v3-board-2880.webp?v=1fe68d60bf)
+
+### Verified, with a receipt
+
+Each verified task keeps the checks it passed and what it cost.
+
+### Asks before risky steps
+
+Approvals stop a bot before anything you didn't OK, and checkouts always ask before paying.
+
+### Smart Results and Goals
+
+A table or list becomes a sortable comparison, chart or checklist; Goals check a page, command or file stays OK.
+
+### Quotes it can show
+
+Web facts come with links that open the page at the exact quote, checked word for word.
+
+[Mission board docs](https://kwant.si/docs/mission-board) [Approvals docs](https://kwant.si/docs/approvals) [Smart Results docs](https://kwant.si/docs/smart-results)
+
+## Work that keeps going without you
+
+Routines run on a schedule, and the Inbox keeps what needs you in one place, on your computer or your phone.
+
+[The Inbox since you last looked. Waiting on you: Ann's high-risk task Speed up the search box, marked Needs you with medium confidence, and her question about the pack size guide with cm, inches and Both buttons. Nothing failed or finished, and one task waits in To review. On the right, the search task's verdict says it couldn't time the full catalogue, with Approve, Send back and Roll back.](https://kwant.si/assets/media/v2-away-2880.webp?v=6c6876785d)
+
+### Routines
+
+Daily, weekly or every few minutes. kwant can suggest one for a task you keep asking for; nothing is made until you press Accept.
+
+### The Inbox
+
+Every question, approval and result to review, with answer buttons.
+
+### Loose ends
+
+kwant finds threads you never finished in chats, email and GitHub, and drafts the next step. It never sends anything.
+
+### Goals
+
+A bot checks that something stays OK and offers one fix when it breaks.
+
+[Routines docs](https://kwant.si/docs/routines) [Loose ends docs](https://kwant.si/docs/loose-ends) [Goals docs](https://kwant.si/docs/goals)
+
+## A space per project, every account you have
+
+Keep work, home and each client apart, and let bots use the AI accounts you already pay for.
+
+[The space rail with three spaces, Trailhead, Pixel Quest and Home, each with its own icon and colour. Trailhead is open on #general with a weekly digest posted by a routine.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=2ec07eaf56)
+
+### Spaces
+
+Each space has its own bots, chats, apps and accounts.
+
+### Automatic failover
+
+When an account runs out of usage, bots move to the next one in your order and go back after the reset.
+
+### Usage you can see
+
+Calls, tokens and cost per bot, and an optional daily spending stop.
+
+### Connected apps
+
+Connect Gmail, Slack, Notion, Linear and more through Composio, for only the bots you pick.
+
+[Spaces docs](https://kwant.si/docs/spaces) [Accounts docs](https://kwant.si/docs/accounts)
+
+## Quizzes, Secret Santas and sign-ups your bot runs live
+
+Ask a bot for a pub quiz or a sign-up sheet and you get a small app on your own box with a QR code. Guests join from their phone's browser with no account.
+
+[kwant Settings, All spaces, the "Bots on their own" section, which applies to every space. Switches, all on: "Bots can use their own tools", "Pocket apps" (guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account), "Bots decide reversible choices themselves", "Bots work ahead while I'm away" and more.](https://kwant.si/assets/media/v0100-pocket-switch-2880.webp?v=4b23dc7dce)
+
+### One sentence in, a QR code out
+
+The bot builds the app and runs it while guests play.
+
+### No account for guests
+
+Friends open it in their phone's browser.
+
+### On your own box
+
+It runs on your kwant, and you can switch it off in Settings.
+
+[How Pocket apps work](https://kwant.si/pocket-apps)
+
+## Bring the AI you already use
+
+The Claude, Codex or Grok CLI logins you have, API keys, local Ollama or any OpenAI-compatible server, plus MCP tools and a shared browser.
+
+### Any CLI or API
+
+The claude, codex or grok CLI, or Anthropic, OpenAI or xAI keys.
+
+### MCP tools
+
+Add any MCP server and pick which bots can use it, and let coding agents ask your bots for work over MCP.
+
+### A shared browser
+
+Bots browse in kwant's own browser profile, or in a container in VM mode.
+
+### Dev mode
+
+A plain-words card for every merge and a review of every pull request by a bot that didn't write it.
+
+[Models docs](https://kwant.si/docs/models) [MCP docs](https://kwant.si/docs/mcp) [Dev mode docs](https://kwant.si/docs/dev-mode)
+
+## One binary, your machine, your data
+
+kwnt has the web app and an SQLite database built in. Run it on a laptop, a VPS, Docker or Railway; no telemetry.
+
+[Parallel Universe comparing three ways to host an API on cost, p95 latency, ops burden and rollback, with the fastest and cheapest option marked. The figures are sample data.](https://kwant.si/assets/media/v2-parallel-universe-2880.webp?v=d469eac8e8)
+
+### Laptop, VPS or Railway
+
+Docker Compose and a systemd unit are included, and Railway deploys it in one click.
+
+### Your data, one folder
+
+Chats, bots and settings live in ~/.kwnt by default.
+
+### On your phone
+
+Open your kwant in the phone's browser and add it to the Home Screen; no app store.
+
+### Parallel Universe
+
+Try up to three ways to deploy your app in sealed containers, side by side, before you pick one.
+
+[Download & deploy](https://kwant.si/deploy) [Install docs](https://kwant.si/docs/install) [Phone docs](https://kwant.si/docs/phone)
+
+## Run it your way
+
+Free and open source. Pick where your team lives.
+
+### The Mac, Windows or Linux app
+
+Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
+
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[All downloads →](https://kwant.si/deploy#download)
+
+### Run kwant on Railway in one click
+
+Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your laptop sleeps. It makes your sign-in token too.
+
+Railway bills you directly.
+
+[Deploy on Railway](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant) [Compare kwant and kwant + Laya](https://kwant.si/deploy#railway)
+
+### A VPS or Docker
+
+One command starts kwant, the Laya router and the bots' private browser. You need Docker with Compose and about 4 GB of free memory.
+
+[See the one-liner](https://kwant.si/deploy#server) [Install and run kwant](https://kwant.si/docs/install)
+
+### On your phone
+
+Open your kwant's https address in Safari or Chrome and add it to the Home Screen. It tells you when a bot needs you.
+
+[Set up your phone](https://kwant.si/docs/phone) [Approvals on your phone](https://kwant.si/docs/approvals)
+
+# https://kwant.si/faq
+
+# Questions about kwant
+
+Short answers for people looking for an open-source, self-hosted team of AI agents, or an alternative to Grok Bot, Claude Duet or OpenAI Dots.
+
+More detail: [features](https://kwant.si/features), [download & deploy](https://kwant.si/deploy), [quickstart](https://kwant.si/docs/quickstart), [llms.txt](https://kwant.si/llms.txt).
+
+## About kwant
+
+### What is kwant?
+
+kwant is an open-source (AGPL-3.0), self-hosted team of AI agents in one Rust binary. The program you install is called kwnt. Bots hand work to each other with @mentions, run on a schedule or while you are away, and wait for your OK on risky steps. It runs on a laptop, a VPS, Docker or Railway.
+
+### Is kwant open source?
+
+Yes. The source is public on [GitHub](https://github.com/alexsergivan/kwant) under the AGPL-3.0. Commercial licenses are available if you want to sell or host kwant without publishing your changes.
+
+### Is kwant free?
+
+Yes. The software is free under the AGPL-3.0. You pay only for the AI accounts, API keys or server you choose. A local Ollama model needs no account or key. kwant has no token, coin or crypto.
+
+### What is kwnt?
+
+kwnt is the program you install and run for kwant. Start a server with kwnt serve. The binary includes the web app and an SQLite database, so the machine that runs it does not need Node.js.
+
+### Do I need a kwant account?
+
+No. There is no sign-up with kwant. You run it yourself and sign in only to the AI accounts you add.
+
+## Alternatives
+
+### Is there an open-source, self-hosted alternative to Grok Bot?
+
+Yes. kwant is an open-source, self-hosted alternative to Grok Bot: a team of AI bots on a machine you control, with the logins you already have. It can recreate a Grok bot from a reply you paste back, or from a Grok Bot export. See [kwant vs Grok Bot](https://kwant.si/alternatives/grok-bot).
+
+### Is there an open-source alternative to Claude Duet?
+
+Yes. kwant is an open-source, self-hosted alternative to Claude Duet. You run the bots on your laptop, a VPS or Docker, with approvals, routines and the models you already have. See [the Claude Duet alternative page](https://kwant.si/alternatives/claude-duet).
+
+### Is there a self-hosted alternative to OpenAI Dots?
+
+Yes. kwant is an open-source, self-hosted alternative to OpenAI Dots. The bots run on hardware you control, and you bring Claude, Codex or Grok logins, API keys, local Ollama or any OpenAI-compatible server. See [the OpenAI Dots alternative page](https://kwant.si/alternatives/openai-dots).
+
+### What is a self-hosted AI agent team?
+
+It is a group of AI bots you run on hardware you control, such as a laptop, a home server or a VPS, instead of in someone else's cloud. You hold the data folder, the logins and the settings. kwant is one open-source way to run that. See [self-hosted AI agents](https://kwant.si/self-hosted-ai-agents).
+
+## Running it
+
+### How do I run AI agents on my own server?
+
+Install kwant on a Linux server with the binary or Docker Compose, put it behind HTTPS, add at least one AI login or key, and open the web app. The [install docs](https://kwant.si/docs/install) cover systemd, Docker and a reverse proxy. You can also [deploy on Railway](https://kwant.si/deploy#railway) in one click if you would rather not keep a machine of your own.
+
+### How do I install kwant?
+
+Download the Mac, Windows (beta) or Linux (beta) app from [Download & deploy](https://kwant.si/deploy), or run curl -fsSL https://kwant.si/install.sh | sh on a Mac or Linux machine. The server download is about 50 MB. On a server, use the binary, Docker Compose or Railway.
+
+### Which computers can run kwant?
+
+A Mac (Apple silicon or Intel), a Linux desktop (x86_64, beta), a Windows PC (64-bit, beta) or a Linux server, with the binary or Docker Compose. The phone app is the same web app added to the Home Screen; there is no app store listing.
+
+### Can I keep work and private AI agents separate?
+
+Yes. A space keeps work, a side project and home apart. Each space has its own bots, teams, channels, routines, skills, tool servers, accounts and approval rules. Search, the Inbox and the Mission board show the space you have open. See [Spaces](https://kwant.si/docs/spaces).
+
+### Can I use kwant on my phone?
+
+Yes. Open your kwant server's https address in Safari or Chrome and add it to the Home Screen. You get your bots, approvals and a notification when a bot needs you, on iPhone or Android. See [kwant on your phone](https://kwant.si/docs/phone).
+
+### Can bots work while I am away?
+
+Yes. Routines run a prompt on a schedule, such as daily, weekly or a cron rule, and post the answer in a chat. They run on your machine or server, so that machine needs to be on. The Inbox keeps questions, approvals and finished work in one place.
+
+## Models, approvals and data
+
+### Which models does kwant support?
+
+Bots can run on the Claude, Codex or Grok CLI logins you already have, Anthropic, OpenAI or xAI API keys, local Ollama, or any server that speaks the OpenAI chat API or the Anthropic Messages API. Each engine can have several accounts, with failover when one runs out of usage. See [Models & routing](https://kwant.si/docs/models).
+
+### Can I use a Claude, Codex or Grok login I already pay for?
+
+Yes. kwant runs the Claude, Codex or Grok CLI you are signed in to, so that plan covers the work. You can also add API keys or your own compatible server. You do not need a Grok account, or a Claude account, to use kwant.
+
+### How do approvals work?
+
+When a bot wants to run a command, edit a file outside its folder or call a tool, kwant can show a card with the exact command or arguments. You choose Allow once, Always allow or Deny. Each space has a mode: ask before running commands, ask only when risky (the default for new spaces) or don't ask. Payments always ask, in every mode. Only you can answer a card. See [Approvals](https://kwant.si/docs/approvals).
+
+### What happens when an AI account runs out of usage?
+
+kwant can move the turn to the next account in your order, across Claude, Codex, Grok and Custom API, and go back after the reset. The chat says so. You can pin a bot to one account. See [Accounts](https://kwant.si/docs/accounts).
+
+### Where does my data live?
+
+On your computer or your server, in kwant's data folder (~/.kwnt by default). A bot on a Claude, Codex or Grok login or an API key still sends its prompts to that provider, because that is where the model runs. To keep a conversation on your own machine, use local Ollama or your own OpenAI-compatible server.
+
+### Does kwant send telemetry?
+
+No. kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with Cloudflare's cookie-free Web Analytics.
+
+### How do bots hand work to each other?
+
+A bot passes work to a teammate with an @mention, and that teammate answers in the same chat. The bot that handed the work out reviews the result. To stop loops, kwant skips a task repeated word for word, and any task for a teammate whose last 3 tasks failed. After 64 hand-offs for one message it waits until you press Continue.
+
+### What does Verified mean on the Mission board?
+
+A task counts as Verified only when kwant runs the check itself, such as a test or a file check, never on a bot's word. The card keeps the receipt. Files a bot attaches are evidence to look at, not proof on their own. See [Mission board](https://kwant.si/docs/mission-board).
+
+## Cost and size
+
+### What does kwant cost while idle?
+
+The software stays free while it sits idle. In [our benchmark](https://kwant.si/blog/idle-self-hosted-agent-server-benchmark), a fresh install of kwnt 0.12.36 on Linux x86_64, without the Laya router or the bots' browser, used about 77 MB of RAM and started in about 0.4 s. You still pay for the computer or server that keeps it running, and for model usage when bots actually work. A hosted server such as Railway bills you for what the service uses.
+
+### How large is the kwant download?
+
+The server download is about 50 MB: one binary with the web app inside. On first start, the optional Laya router also downloads its routing model (about 420 MB). --no-laya turns that router off; bots are then picked by keyword.
+
+### Does kwant work in the EU?
+
+Yes. kwant is software you run yourself, so it is not tied to one region's hosted launch. Claude Duet is not available in the EU yet; OpenAI Dots now is, on Plus, Pro and Business plans. See [EU, UK and Switzerland](https://kwant.si/eu).
+
+[Download & deploy](https://kwant.si/deploy) [All features](https://kwant.si/features) [Source on GitHub](https://github.com/alexsergivan/kwant)
+
+# https://kwant.si/deploy
+
+# Download & deploy kwant
+
+Run your team on your own computer, on Railway in one click, or on any server with Docker, and reach it from your phone.
+
+- 1 Your computer
+
+- 2 Railway
+
+- 3 Your server
+
+- 4 Phone
+
+- 5 Questions
+
+## Download the app
+
+Open it, add an AI account you already have and ask your first question. Your bots, chats and files stay on your computer.
+
+### Mac
+Your computer
+
+Apple silicon and Intel, one universal app.
+
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
+
+It isn't notarized by Apple yet, so macOS stops it the first time: [how to open it](https://kwant.si/docs/install#mac).
+
+### Windows beta
+Your computer
+
+64-bit, a per-user install with no admin rights.
+
+[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe)
+
+It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
+
+### Linux beta
+Your computer
+
+x86_64: a .deb for Ubuntu 22.04+ and Debian 12+, or an AppImage for other distros.
+
+[Download the .deb](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+
+Or the [AppImage](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage) ([how to install](https://kwant.si/docs/install#linux)).
+
+[Read the quickstart](https://kwant.si/docs/quickstart) [Every release on GitHub](https://github.com/alexsergivan/kwant/releases)
+
+## Run kwant on Railway in one click
+
+Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your laptop sleeps. It makes your sign-in token too.
+
+Start here
+The simple start
+
+### kwant
+
+What you get: kwant, always on, with the bots' private browser, a disk for your data and your sign-in token
+
+Who answers: kwant picks the bot by keyword, with your routing rules
+
+Memory: The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB
+
+Setup: Deploy, copy the sign-in token from Variables, add an API key
+[Deploy kwant](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
+
+Smarter routing
+
+### kwant + Laya
+
+What you get: Everything in kwant, plus the Laya router
+
+Who answers: Laya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
+
+Memory: Uses about 2 GB more RAM
+
+Setup: The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
+[Deploy kwant + Laya](https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
+
+Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?referralCode=1WRbgr). Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no extra cost to you. [How to sign in](https://kwant.si/docs/install#railway)
+
+## A VPS or Docker, in one command
+
+One command starts kwant, the Laya router and a private browser for the bots. You need Docker with Compose and about 4 GB of free memory.
+
+Install
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && make run
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose up -d --build
+
+### DigitalOcean
+
+A 2 GB Droplet, or 4 GB with Laya. [Create an account](https://www.awin1.com/cread.php?awinmid=123996&awinaffid=3169369&ued=https%3A%2F%2Fwww.digitalocean.com%2F) or read the [DigitalOcean guide](https://kwant.si/docs/install#digitalocean)
+
+Affiliate link: we may earn a commission.
+
+### Render
+
+Works with a paid disk for your data; the free plan keeps no files. [Render guide](https://kwant.si/docs/install#stores)
+
+### Home servers
+
+CasaOS, Umbrel and Coolify run kwant without Laya or the bots’ browser. [Home server guide](https://kwant.si/docs/install#stores)
+
+[Docker Compose on a VPS](https://kwant.si/docs/install#docker)
+
+## On your phone
+
+Open your kwant server's https address in Safari or Chrome and add it to the Home Screen. You get your bots, approvals and a notification when a bot needs you, on iPhone or Android.
+
+[How to install it](https://kwant.si/docs/phone)
+
+[The Product team summary on a phone screen.](https://kwant.si/assets/media/phone-team-chat-780.webp?v=d30ac57c80)
+
+[The approval card for a GitHub pull request on a phone screen.](https://kwant.si/assets/media/phone-approval-780.webp?v=4304bd6a32)
+
+## Questions about running it
+
+### Which one should I pick?
+
+Try it on your computer first. When you want routines to run while your computer is off, deploy kwant on Railway or your own server. Pick kwant + Laya only if many of your bots are set to auto.
+
+### What does Railway cost?
+
+Railway bills you directly for what kwant uses. kwant + Laya uses about 2 GB more RAM, so it costs more. See [Railway’s pricing](https://railway.com/pricing?referralCode=1WRbgr) for today’s prices.
+
+### How do I sign in after I deploy?
+
+Open the kwant service in Railway, go to Variables, copy KWNT_API_TOKEN, open the service’s public address and paste the token on kwant’s sign-in screen.
+
+### Is kwant itself free?
+
+Yes, everywhere. It’s open source under AGPL-3.0. You pay only for the server or the AI accounts you choose.
+
+# https://kwant.si/docs/quickstart
+
+## Docs
+
+### Get started
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Install & run](https://kwant.si/docs/install)
+
+- [On your phone](https://kwant.si/docs/phone)
+
+### Using kwant
+
+- [Spaces](https://kwant.si/docs/spaces)
+
+- [Bots & teams](https://kwant.si/docs/bots-and-teams)
+
+- [Accounts & profiles](https://kwant.si/docs/accounts)
+
+- [Models & routing](https://kwant.si/docs/models)
+
+- [Approvals & passwords](https://kwant.si/docs/approvals)
+
+- [Run Claude in the VM](https://kwant.si/docs/agents-in-vm)
+
+- [Flight School](https://kwant.si/docs/flight-school)
+
+- [Smart Results](https://kwant.si/docs/smart-results)
+
+- [Dev mode](https://kwant.si/docs/dev-mode)
+
+- [Frameworks](https://kwant.si/docs/frameworks)
+
+### Works on its own
+
+- [Mission board](https://kwant.si/docs/mission-board)
+
+- [Goals](https://kwant.si/docs/goals)
+
+- [Idea jar](https://kwant.si/docs/idea-jar)
+
+- [Routines & bot actions](https://kwant.si/docs/routines)
+
+- [Memory, skills & search](https://kwant.si/docs/memory-skills)
+
+- [Lessons](https://kwant.si/docs/lessons)
+
+- [Truth Ledger](https://kwant.si/docs/truth-ledger)
+
+- [Loose ends & letters](https://kwant.si/docs/loose-ends)
+
+- [Parallel Universe](https://kwant.si/docs/parallel-universe)
+
+### Connect
+
+- [MCP tools](https://kwant.si/docs/mcp)
+
+- [Home Assistant](https://kwant.si/docs/home-assistant)
+
+- [Coding agents](https://kwant.si/docs/agents-connect)
+
+- [Telegram](https://kwant.si/docs/telegram)
+
+- [Browser](https://kwant.si/docs/browser)
+
+- [Browser proxy](https://kwant.si/docs/browser-proxy)
+
+Quickstart Docs menu
+
+Get started
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Install & run](https://kwant.si/docs/install)
+
+- [On your phone](https://kwant.si/docs/phone)
+
+Using kwant
+
+- [Spaces](https://kwant.si/docs/spaces)
+
+- [Bots & teams](https://kwant.si/docs/bots-and-teams)
+
+- [Accounts & profiles](https://kwant.si/docs/accounts)
+
+- [Models & routing](https://kwant.si/docs/models)
+
+- [Approvals & passwords](https://kwant.si/docs/approvals)
+
+- [Run Claude in the VM](https://kwant.si/docs/agents-in-vm)
+
+- [Flight School](https://kwant.si/docs/flight-school)
+
+- [Smart Results](https://kwant.si/docs/smart-results)
+
+- [Dev mode](https://kwant.si/docs/dev-mode)
+
+- [Frameworks](https://kwant.si/docs/frameworks)
+
+Works on its own
+
+- [Mission board](https://kwant.si/docs/mission-board)
+
+- [Goals](https://kwant.si/docs/goals)
+
+- [Idea jar](https://kwant.si/docs/idea-jar)
+
+- [Routines & bot actions](https://kwant.si/docs/routines)
+
+- [Memory, skills & search](https://kwant.si/docs/memory-skills)
+
+- [Lessons](https://kwant.si/docs/lessons)
+
+- [Truth Ledger](https://kwant.si/docs/truth-ledger)
+
+- [Loose ends & letters](https://kwant.si/docs/loose-ends)
+
+- [Parallel Universe](https://kwant.si/docs/parallel-universe)
+
+Connect
+
+- [MCP tools](https://kwant.si/docs/mcp)
+
+- [Home Assistant](https://kwant.si/docs/home-assistant)
+
+- [Coding agents](https://kwant.si/docs/agents-connect)
+
+- [Telegram](https://kwant.si/docs/telegram)
+
+- [Browser](https://kwant.si/docs/browser)
+
+- [Browser proxy](https://kwant.si/docs/browser-proxy)
+
+# Quickstart: run kwant locally
+
+Download the app, add an AI account you already have and ask your first question. There's nothing to build. You can also build kwant from source.
+
+## Run kwant on Railway in one click
+
+Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your laptop sleeps. It makes your sign-in token too.
+
+The simple start
+
+### kwant
+
+What you get: kwant, always on, with the bots' private browser, a disk for your data and your sign-in token
+
+Who answers: kwant picks the bot by keyword, with your routing rules
+
+Memory: The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB
+
+Setup: Deploy, copy the sign-in token from Variables, add an API key
+[Deploy kwant](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
+
+Smarter routing
+
+### kwant + Laya
+
+What you get: Everything in kwant, plus the Laya router
+
+Who answers: Laya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
+
+Memory: Uses about 2 GB more RAM
+
+Setup: The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
+[Deploy kwant + Laya](https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
+
+Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?referralCode=1WRbgr). Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no extra cost to you. [How to sign in](https://kwant.si/docs/install#railway)
+
+## What you need
+
+- A Mac (Apple silicon or Intel) or a Linux x86_64 desktop for the app. On other machines, or on a server, build from source or use Docker (see [Install & run](https://kwant.si/docs/install)). No machine to keep on? [Deploy on Railway](https://kwant.si/docs/install#railway) in one click.
+
+- At least one AI account for your bots. Any one of these is enough:
+
+- a Claude, ChatGPT or Grok account. You don't need to install or sign in to anything first: the Get started card installs the AI when it's missing, and you sign in from the app;
+
+- an Anthropic, OpenAI or xAI API key, which you add in the card or under Settings → This space → Accounts.
+
+- Optional: Docker for VM mode and the bots' shared browser, and [uv](https://docs.astral.sh/uv/) or python3 for the Laya router.
+
+## 1. Download the app
+
+- Mac: [download the Mac app](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) (a universal .dmg for Apple silicon and Intel), open it and drag kwant to Applications.
+
+- Ubuntu 22.04 or newer, Debian 12 or newer: [download the .deb](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb), then install it with sudo apt install ./kwant_amd64.deb.
+
+- Other Linux distributions: [download the AppImage](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage), then chmod +x kwant_x86_64.AppImage and run it. It needs a normal GTK desktop and FUSE.
+
+Open kwant. The app runs kwant on your computer and keeps an icon in the menu bar (Mac) or the tray (Linux). For a new person, #general opens with the Get started card.
+
+The Mac app is signed ad hoc, not notarized by Apple, so macOS stops it the first time. Click Done, open System Settings › Privacy & Security, scroll down and click Open Anyway next to kwant. On macOS 14 or earlier, right-click the app and choose Open instead.
+
+The first start takes a few minutes. kwant installs its Laya router and downloads its model (about 420 MB) in the background. Bots answer in the meantime, picked by keyword.
+
+### Or build from a fresh clone
+
+You need Rust (stable), installed with [rustup](https://rustup.rs), and Node.js 22.22 or newer with npm, to build the web app. The finished binary doesn't need Node.
+
+git clone https://github.com/alexsergivan/kwant.git
+cd kwant
+make run # builds the web app, then runs `cargo run -- serve`
+
+Open [http://127.0.0.1:8799](http://127.0.0.1:8799) in your browser. On your own computer there's nothing to sign in to. Page won't load? See [kwant won't open](https://kwant.si/docs/install#wont-open). To skip the Laya router, run cargo run -- serve --no-laya.
+
+cargo run -- serve on its own works only once frontend/dist exists, because the binary embeds the web app. After the first make run (or make frontend) you can use either.
+
+## 2. Get started: choose your AI, sign in, pick a team
+
+New in 0.7.6. A new person's #general starts with one Get started card, in three steps. It replaces the old welcome.
+
+[kwant's #general channel for a new person, with the Get started card: step 1, Choose your AI, with tiles for Claude, ChatGPT, Grok and an API key, then step 2, Sign in, and step 3, Pick a team.](https://kwant.si/assets/media/v076-get-started-2880.webp?v=4f033d65b1)
+
+The Get started card in #general. Screens on this site come from a sample space.
+
+- Choose your AI: Claude, ChatGPT, Grok or an API key. When the AI isn't on this computer yet, kwant installs it by itself, with no Terminal and no password for this computer.
+
+- Sign in:
+
+- ChatGPT or Grok: kwant shows a link and a short code. Open the link, enter the code and approve. The card notices by itself when you're done.
+
+- Claude: press Open claude.ai, allow kwant bots, then paste the code claude.ai shows you.
+
+- API key: paste an Anthropic, OpenAI or xAI key. Keys are write-only: the app never shows them again.
+
+- Pick a team: each ready-made team has a lead, helpers and skills for one job. Or choose Start with @helpers: Assistant, Researcher and Writer, for everyday asks. Or choose Bring your bots (new in 0.7.7): it opens the importer, so you can bring bots from Grok Bot, ChatGPT, Claude or a file and check a preview first. A finished import completes this step. You can add more teams later.
+
+[The Get started card on a phone, under Welcome to kwant bots, with its three steps one under the other: Choose your AI with tiles for Claude, ChatGPT, Grok and an API key, then Sign in and Pick a team.](https://kwant.si/assets/media/phone-v076-get-started-780.webp?v=4c55a68bd2)
+
+The same card on a phone.
+
+[The Sign in step of the Get started card after choosing ChatGPT. It says to open auth.openai.com/codex/device and enter the code TRLH-4821, with a Copy button, an Open auth.openai.com/codex/device button and a note that kwant is waiting for you to finish there.](https://kwant.si/assets/media/v076-device-sign-in-card-2880.webp?v=f5c812f225)
+
+Signing in to ChatGPT with a short code. The code here is made up.
+
+[kwant's Get started screen at step 3, Pick a team: the Inbox, Sales and Coding teams, Keep the starter bots, and a new Bring your bots tile for importing bots from Grok Bot, ChatGPT, Claude or a file.](https://kwant.si/assets/media/v077-bring-your-bots-2880.webp?v=6c538df142)
+
+Bring your bots opens the importer from Get started.
+
+The importer's Upload a file takes several files in one pick or drop, for example every Grok Bot export you have. kwant packs them into one zip in your browser and shows one preview with every bot, plus the names of any files it couldn't read. A pick is limited to 500 files and 20 MB in all, and a zip can only be imported on its own.
+
+[The Check before importing preview: 3 bots will be created from 3 files, with Gear-Scout and Trail-Guide ticked.](https://kwant.si/assets/media/v077-import-several-card-2880.webp?v=0c8a4887ab)
+
+Three files, one preview. Nothing is created until you press Import.
+
+The short-code sign-in for ChatGPT and Grok is in the Get started card. Settings → This space → Accounts still asks you to sign the codex or grok CLI in on this machine (codex login, grok login), and that's also where you add API keys. You can add several accounts per engine, such as a work and a personal one. See [Accounts & profiles](https://kwant.si/docs/accounts).
+
+## 3. Ask your first question
+
+A fresh install's Default space starts with three bots in #general, on the @helpers team, led by Assistant:
+
+Bot | Title | Good at
+
+Assistant | Personal Assistant | Plans what to do and hands out the work: planning a week, turning an idea into steps, to-do lists
+
+Researcher | Research Analyst | Looks things up and checks the facts: comparing options, competitor research
+
+Writer | Writer & Editor | Drafts emails, posts and documents
+
+Type a question in #general. kwant picks the bot that fits best and shows why. Mention a bot by name (@Researcher) to ask it directly, or ask in the team's chat (@helpers): when a question needs several views, the lead runs a short discussion and posts one summary.
+
+[The general channel. kwant routes a Postgres or queue question to Architect and shows why, plus the model and effort it used.](https://kwant.si/assets/media/desktop-reasoning-2880.webp?v=2e4eb7a396)
+
+kwant shows which bot it picked and why. Screens on this site come from a sample space.
+
+When a task on the Mission board says Verified, kwant ran its check itself, such as the tests, a web address or a file, or someone other than the bot that did the work reviewed it. A bot's own "done" never counts. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+
+## Next steps
+
+- [Put kwant on your phone](https://kwant.si/docs/phone): add it to the Home Screen from Safari or Chrome, no app store, and get notified when a bot needs you.
+
+- [Learn what self-hosted AI agents involve](https://kwant.si/self-hosted-ai-agents): what stays on your machine and where the risks are.
+
+- [Create bots and teams](https://kwant.si/docs/bots-and-teams) from ready-made personas.
+
+- [Import a Grok Bot](https://kwant.si/alternatives/grok-bot) from its export file.
+
+- [Move from OpenClaw](https://kwant.si/alternatives/openclaw) or [Hermes Agent](https://kwant.si/alternatives/hermes-agent): import your workspaces and profiles.
+
+- [Choose how often bots ask](https://kwant.si/docs/approvals) before running commands.
+
+- [Run kwant on a server](https://kwant.si/docs/install) with systemd or Docker Compose.
+
+- [Give bots tools](https://kwant.si/docs/mcp) like GitHub or Notion through MCP.
+
+## Running the tests
+
+cargo test # Rust tests (run `make frontend` first: they need frontend/dist)
+cd frontend && npm test # web app tests
+
+[Next Install & run](https://kwant.si/docs/install)
+
+# https://kwant.si/docs/install
+
+## Docs
+
+### Get started
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Install & run](https://kwant.si/docs/install)
+
+- [On your phone](https://kwant.si/docs/phone)
+
+### Using kwant
+
+- [Spaces](https://kwant.si/docs/spaces)
+
+- [Bots & teams](https://kwant.si/docs/bots-and-teams)
+
+- [Accounts & profiles](https://kwant.si/docs/accounts)
+
+- [Models & routing](https://kwant.si/docs/models)
+
+- [Approvals & passwords](https://kwant.si/docs/approvals)
+
+- [Run Claude in the VM](https://kwant.si/docs/agents-in-vm)
+
+- [Flight School](https://kwant.si/docs/flight-school)
+
+- [Smart Results](https://kwant.si/docs/smart-results)
+
+- [Dev mode](https://kwant.si/docs/dev-mode)
+
+- [Frameworks](https://kwant.si/docs/frameworks)
+
+### Works on its own
+
+- [Mission board](https://kwant.si/docs/mission-board)
+
+- [Goals](https://kwant.si/docs/goals)
+
+- [Idea jar](https://kwant.si/docs/idea-jar)
+
+- [Routines & bot actions](https://kwant.si/docs/routines)
+
+- [Memory, skills & search](https://kwant.si/docs/memory-skills)
+
+- [Lessons](https://kwant.si/docs/lessons)
+
+- [Truth Ledger](https://kwant.si/docs/truth-ledger)
+
+- [Loose ends & letters](https://kwant.si/docs/loose-ends)
+
+- [Parallel Universe](https://kwant.si/docs/parallel-universe)
+
+### Connect
+
+- [MCP tools](https://kwant.si/docs/mcp)
+
+- [Home Assistant](https://kwant.si/docs/home-assistant)
+
+- [Coding agents](https://kwant.si/docs/agents-connect)
+
+- [Telegram](https://kwant.si/docs/telegram)
+
+- [Browser](https://kwant.si/docs/browser)
+
+- [Browser proxy](https://kwant.si/docs/browser-proxy)
+
+Install & run Docs menu
+
+Get started
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Install & run](https://kwant.si/docs/install)
+
+- [On your phone](https://kwant.si/docs/phone)
+
+Using kwant
+
+- [Spaces](https://kwant.si/docs/spaces)
+
+- [Bots & teams](https://kwant.si/docs/bots-and-teams)
+
+- [Accounts & profiles](https://kwant.si/docs/accounts)
+
+- [Models & routing](https://kwant.si/docs/models)
+
+- [Approvals & passwords](https://kwant.si/docs/approvals)
+
+- [Run Claude in the VM](https://kwant.si/docs/agents-in-vm)
+
+- [Flight School](https://kwant.si/docs/flight-school)
+
+- [Smart Results](https://kwant.si/docs/smart-results)
+
+- [Dev mode](https://kwant.si/docs/dev-mode)
+
+- [Frameworks](https://kwant.si/docs/frameworks)
+
+Works on its own
+
+- [Mission board](https://kwant.si/docs/mission-board)
+
+- [Goals](https://kwant.si/docs/goals)
+
+- [Idea jar](https://kwant.si/docs/idea-jar)
+
+- [Routines & bot actions](https://kwant.si/docs/routines)
+
+- [Memory, skills & search](https://kwant.si/docs/memory-skills)
+
+- [Lessons](https://kwant.si/docs/lessons)
+
+- [Truth Ledger](https://kwant.si/docs/truth-ledger)
+
+- [Loose ends & letters](https://kwant.si/docs/loose-ends)
+
+- [Parallel Universe](https://kwant.si/docs/parallel-universe)
+
+Connect
+
+- [MCP tools](https://kwant.si/docs/mcp)
+
+- [Home Assistant](https://kwant.si/docs/home-assistant)
+
+- [Coding agents](https://kwant.si/docs/agents-connect)
+
+- [Telegram](https://kwant.si/docs/telegram)
+
+- [Browser](https://kwant.si/docs/browser)
+
+- [Browser proxy](https://kwant.si/docs/browser-proxy)
+
+# Install & run on a laptop, VPS or Docker
+
+kwnt is one self-contained binary with the web app and SQLite built in. Build it once, then run it on your own computer or on a server. New to this? Read [what self-hosting an AI agent team involves](https://kwant.si/self-hosted-ai-agents).
+
+We earn commissions when you shop through the links below.
+
+## Build the release binary
+
+make build
+./target/release/kwnt serve
+
+The binary embeds the web app, so the machine that runs it needs no Node.js. Docker is only needed for VM mode and the bots' shared browser (see [Browser](https://kwant.si/docs/browser)).
+
+## The Mac app
+
+[Download the Mac app](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) (a universal .dmg for Apple silicon and Intel), open it and drag kwant to Applications. It runs its own kwant bots on your Mac, with the same data folder as kwnt serve (~/.kwnt), and keeps running in the menu bar when you close the window.
+
+The app is signed ad hoc, not notarized by Apple yet, so macOS asks once, the first time you open it:
+
+- Drag kwant to Applications and open it. When macOS says it couldn't verify it, click Done.
+
+- Open System Settings › Privacy & Security and scroll down to Security.
+
+- Click Open Anyway next to “kwant” was blocked, then Open Anyway again, and enter your Mac password or use Touch ID.
+
+[A mock-up of the three macOS steps: the “kwant” Not Opened alert with Done marked, System Settings › Privacy & Security, and the Security row “kwant” was blocked to protect your Mac with Open Anyway marked.](https://kwant.si/assets/media/open-anyway-wide.svg?v=1ba6501944)
+
+You only do this once. On macOS 14 or earlier, right-click kwant in Applications and choose Open instead.
+
+When a bot needs you, with a question or an approval, the menu-bar icon plays a short animation once and a small note drops under it; click it to open that chat. The Linux app changes its tray icon and shows a notification. Untick Show nudges in the icon's menu to turn them off.
+
+## The Linux app beta
+
+On Linux (x86_64) there's a desktop app too. Like the Mac app, it runs its own kwant bots, uses the same data folder (~/.kwnt) and puts an icon in the tray.
+
+- Ubuntu 22.04 or newer, Debian 12 or newer: [download the .deb](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb), then install it with sudo apt install ./kwant_amd64.deb. apt installs what it needs with it.
+
+- Other distributions: [download the AppImage](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage), then chmod +x kwant_x86_64.AppImage and run it. It needs a normal GTK desktop and FUSE.
+
+Updates arrive in the app, which checks each one's signature before installing it. With the .deb, your system asks for your password to install the update. To remove the .deb, run sudo apt remove kwant; your data in ~/.kwnt stays.
+
+The Linux app is a beta. We've tested it in clean installs of Ubuntu 22.04, Ubuntu 24.04 and Debian 12, but not yet on real desktops, so the tray icon, Wayland and HiDPI screens may behave differently on yours. It's x86_64 only for now: no ARM builds. Something wrong? [Open an issue](https://github.com/alexsergivan/kwant/issues).
+
+## The Windows app beta
+
+On 64-bit Windows there's an app too. It runs kwant on your PC with the same data folder as kwnt serve: .kwnt in your user folder.
+
+- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
+
+- Run it. It installs for your user only, so it needs no admin rights, and adds kwant to the Start menu.
+
+- The installer isn't code-signed yet, so the first time Windows SmartScreen warns about an unrecognized app. Click More info, then Run anyway.
+
+The Windows app is a beta. It doesn't update itself yet: a new version is a new installer. Grok, the VM (bots work on your own computer instead) and looking inside videos aren't on Windows yet. Dev mode works, but in a folder OneDrive syncs with Files On-Demand, kwant can't safely read the repo's git files, so it asks you before every push from that folder. Something wrong? [Open an issue](https://github.com/alexsergivan/kwant/issues).
+
+## This Mac and your servers, side by side
+
+The Mac and Linux app can open This Mac and every server you use at the same time, each in its own window. Nothing restarts when you go from one to another.
+
+[kwant's Add a server window with the address kwant.example.com typed in and a Connect button.](https://kwant.si/assets/media/v075-side-by-side-card-2880.webp?v=44385910be)
+
+Add a server takes an address or a sign-in link.
+
+- Add a server… in the menu bar (the tray on Linux) takes the server's address or a sign-in link. Sign in once, and the server stays listed and signed in until you remove it, so you never type it again.
+
+- The menu bar lists each place with what's waiting there, or "Sign in to see what's waiting", or "Couldn't reach it". Choose a place to open or bring up its window.
+
+- A link to another listed place opens that place's window. Other links open in your browser.
+
+- When a server can't be reached, its window says why, with Try again and Remove this server….
+
+- Remove a server asks first, then signs the app out on that server when it can reach it, so it also disappears from that server's signed-in devices. If the server is down, the app removes it anyway, and you can sign the app out later on the server in Settings → All spaces → Signed-in devices.
+
+- Run kwant on this Mac is on by default. Turn it off if you only use servers. You need at least one server added first.
+
+The list is kept in ~/.kwnt/desktop-places.json. It holds addresses only, never a token.
+
+## After an update: What's new
+
+New in 0.7.6. After kwant updates, a What's new sheet shows the version's highlights, smaller changes and fixes. Each device shows it once, and Got it closes it. The web app shows it when its server updates. See what's new on the Updated banner opens it again, and Settings › About keeps every version's notes.
+
+[kwant's What's new dialog for 0.7.7 over the app, updated from 0.7.6: Run Claude inside the VM, kwant for Windows (beta), Dev mode reviews only fresh work and Bring your bots, then Smaller changes and fixes: 6, and a Got it button.](https://kwant.si/assets/media/v077-whats-new-2880.webp?v=a60c9e9d93)
+
+What's new in 0.7.7, as the app shows it after the update.
+
+## Install the web app
+
+kwant bots also installs from the browser, so it opens in its own window. In Chrome or Edge, click Install app in Settings → All spaces (or the install icon in the address bar; the sidebar also offers it once, as a tip). In Safari on a Mac, choose File › Add to Dock. On a phone, open your kwant in Safari or Chrome and add it to the Home Screen: [kwant on your phone](https://kwant.si/docs/phone) has the steps. Browsers only install pages served over https or from 127.0.0.1, so a server needs an HTTPS reverse proxy first.
+
+## On your own computer
+
+Run kwnt serve and open [http://127.0.0.1:8799](http://127.0.0.1:8799) in your browser. There's nothing to sign in to: requests from this machine need no token, and kwnt serve prints nothing about one.
+
+"This machine" means a loopback connection with a loopback Host and no proxy headers. A VPS you reach through an SSH tunnel counts too:
+
+ssh -N -L 8799:127.0.0.1:8799 user@your-vps # on your computer, then open http://127.0.0.1:8799
+
+Not with Docker: its published port always counts as remote. And 127.0.0.1 only: opening kwant at your computer's network address (say 192.168.1.20:8799) counts as another machine.
+
+## kwant won't open at http://127.0.0.1:8799?
+
+Check these in order.
+
+Is kwant running? In a terminal on the same machine, run:
+
+curl -s http://127.0.0.1:8799/api/health
+
+An answer with "app":"kwnt" means it's running and the problem is the browser or the address. No answer means it isn't running: start it with kwnt serve and keep that terminal open. If you installed with the one-line script, its logs are in journalctl --user -u kwnt, or in ~/.kwnt/kwnt.log on machines without systemd.
+
+- Run kwnt doctor. It checks Laya, the browser, the AI CLIs, the data folder and access, and prints the command that fixes each missing part. kwnt status shows the port and data folder kwant is set to use.
+
+- Is port 8799 already taken? If kwnt serve stops with "Address already in use", another program (often a second copy of kwant) has the port. See which one with lsof -i :8799 on a Mac, or ss -ltnp 'sport = :8799' on Linux. Stop it, or start kwant on another port with kwnt serve --port 8800 and open that port instead.
+
+Is kwant on a server? Then 127.0.0.1 on your laptop is your laptop, not the server. On your laptop, open a tunnel first and leave it running:
+
+ssh -N -L 8799:127.0.0.1:8799 user@server
+
+Then open the address on your laptop:
+
+http://127.0.0.1:8799
+
+Health checks and backups. For a Docker health check or an uptime monitor, use GET /api/ready: it answers 200 only when kwant is ready (its database, scheduler and saved passwords, and the version when KWNT_EXPECT_VERSION is set), and 503 naming what failed, so give the check a start period. kwnt snapshot --out kwant.tar backs up everything kwant keeps while it runs, and kwnt restore kwant.tar puts it back into an empty data folder. The file isn't encrypted and holds your saved passwords and keys, so keep it private. KWNT_SCHEDULER=off starts a restored copy that does nothing by itself.
+
+## A Linux server in one line
+
+New in 0.7.6. On Ubuntu 22.04 or newer, or Debian 12 or newer, on x86_64 or arm64, one command installs kwant and starts it. Run it as the user that should run kwant:
+
+curl -fsSL https://kwant.si/install.sh | sh
+
+[A terminal on a Linux server running curl -fsSL https://kwant.si/install.sh piped to sh. It installs kwant 0.7.6 for Linux arm64, says it runs in the background and that Laya and a browser are getting ready, then shows a one-time sign-in link and the ssh tunnel command to run on a laptop.](https://kwant.si/assets/media/v076-linux-install-card-2880.webp?v=2051f5d939)
+
+The install ends with your sign-in link. The rest happens in the browser.
+
+- Checked before it installs. It downloads the prebuilt kwnt from the latest release and checks it against its SHA-256. If they don't match, nothing is installed. kwnt goes in ~/.local/bin and your data in ~/.kwnt.
+
+- Never sudo. When a step needs admin rights, it prints the command for you instead.
+
+- Keeps running. kwant runs as a service for your user when the system allows it, so it starts again after a reboot. If starting at boot needs admin rights, it prints the one command for that. With no user services, it runs in the background and says how to start it again.
+
+- Gets the rest ready. Laya and a browser for the bots install in the background, and Claude Code too when no AI CLI is there yet.
+
+- Sign in. It ends with a one-time link that works for 15 minutes. On a server, it also prints the ssh -N -L command to run on your laptop first, so the link opens there. In the browser you choose your AI and sign in. Lost the link? Run kwnt signin-link.
+
+- Update: run the same line again. It upgrades kwant in place and keeps your data.
+
+## On a VPS
+
+### Run kwant on a DigitalOcean Droplet
+
+A 2 GB Droplet is enough for kwant. If you also run Laya, pick 4 GB. [Create a DigitalOcean account](https://www.awin1.com/cread.php?awinmid=123996&awinaffid=3169369&clickref=docs-install) (affiliate link, it helps fund kwant), then follow [kwant on a DigitalOcean droplet in 5 minutes](https://kwant.si/blog/kwant-on-a-digitalocean-droplet), which uses the one-line installer above, or the Docker or binary steps below. A DigitalOcean 1-Click App is coming soon.
+
+# 1. Copy the binary to your server
+scp target/release/kwnt user@your-vps:/usr/local/bin/kwnt
+
+# 2. Run it
+ssh user@your-vps "kwnt serve --host 0.0.0.0 --port 8799"
+
+On a bind other than loopback, kwnt serve prints a one-time sign-in link on its output, never in the log. It works once, for 15 minutes:
+
+http://<this-host>:8799/#kwnt_token=kl1.…
+
+Swap <this-host> for the server's address and open the link. The page signs in with an HttpOnly cookie that lasts a year and clears the address bar. With KWNT_ALLOWED_ORIGINS set to your HTTPS address, the link is ready to open and comes with a QR code to scan with your phone.
+
+- Used, expired or lost the link? On the server, as the user that runs kwnt, kwnt signin-link (or kwnt token) prints a new one-time link, and cat ~/.kwnt/api-token prints the token to paste on the sign-in screen. With the systemd unit below that's sudo cat /var/lib/kwnt/api-token. Built from source and kwnt isn't on your PATH? Use ./target/release/kwnt token from the source folder.
+
+- Same user: run as another user, kwnt token fails with an error, because it can't find or read the token file. Run it as the user that runs kwnt, or with the systemd unit use sudo cat /var/lib/kwnt/api-token.
+
+- Same machine: each install has its own token. A token from your laptop won't open kwnt on your server. Get it on the server.
+
+- Scripts: kwnt token --raw prints just the token, to send as Authorization: Bearer <token>.
+
+- The token lives in <data dir>/api-token (mode 0600), or set KWNT_API_TOKEN (16+ characters).
+
+Adding a phone or another browser: once you're signed in, open Settings → All spaces → Signed-in devices and choose Add a phone or browser. kwant shows a one-time QR code and a link to copy. Like the server's link, it works once, for 15 minutes. Scan it with your phone's camera and the panel changes to Signed in ✓. The QR code is drawn in your browser, and the code is hidden again when it expires, when you press Hide or New code, or when you leave the page.
+
+Signed-in devices lists the browsers signed in with a link, a QR code or an approval, with Sign out for each one. The browser you're using is marked This device and has no Sign out button. Browsers signed in by pasting the API token aren't listed. Signing a browser out doesn't change the API token. On your own computer, where there's nothing to sign in to, this section doesn't appear.
+
+Signing in from a new device without a link: on the sign-in screen, choose Sign in from another device. The new browser shows a short code, valid for 10 minutes. Every browser that's already signed in shows New device wants access with the same code, the browser name and its IP address. Check that the code matches, then press Approve, and the new browser signs itself in. Approve only a code that's on a screen you're holding right now. An approved device gets full control of kwant as you, so if someone asks you to approve a code, press Deny.
+
+The link signs in as you. Anyone who can read the server's output, or docker compose logs with Docker, can use it. Keep that output private.
+
+### As a systemd service
+
+Create a dedicated user (useradd --system --create-home --home-dir /var/lib/kwnt kwnt), then sign the CLIs in as that user, or add API keys in the app.
+
+# /etc/systemd/system/kwnt.service
+[Unit]
+Description=Kwant AI agent platform
+After=network.target
+
+[Service]
+Type=simple
+User=kwnt
+ExecStart=/usr/local/bin/kwnt serve --host 0.0.0.0 --port 8799
+Restart=always
+# Stop and restart only kwnt itself: programs a bot left running in the background keep running
+KillMode=process
+Environment=KWNT_DATA_DIR=/var/lib/kwnt
+Environment=LAYA_URL=http://127.0.0.1:8000
+
+[Install]
+WantedBy=multi-user.target
+
+systemctl daemon-reload
+systemctl enable --now kwnt
+
+KillMode=process means an update or a restart stops only kwnt, not programs a bot deliberately started in the background (a dev server, a long build). kwant itself still stops a command that times out or a turn you cancel, with everything it started. Without that line, systemd stops every program kwnt ever started. systemctl status kwnt lists the ones still running; stop one with kill <pid>.
+
+## VPS in 5 minutes with Docker Compose
+
+One command starts kwnt, Laya (with its model baked in) and a private Chromium for the bots, so VM mode works without mounting the Docker socket. You need Docker with Compose and about 4 GB of free RAM.
+
+git clone https://github.com/alexsergivan/kwant.git && cd kwant
+KWNT_CLIS=claude,codex docker compose up -d --build # any of claude,codex,grok; leave out for none
+docker compose exec kwnt kwnt doctor # what works, and the fix for what doesn't
+docker compose exec kwnt claude auth login # or codex login --device-auth, grok login --device-auth
+docker compose exec kwnt kwnt token --raw # the token to paste on the sign-in screen
+
+The released image. Since 0.7.6, docker compose up -d without --build pulls the released kwnt image, ghcr.io/alexsergivan/kwnt, instead of building it here. It has no AI CLIs inside, so add an API key in the app, or build with KWNT_CLIS as above. To pin a version, set KWNT_VERSION=0.7.7 in .env. To update: docker compose pull kwnt && docker compose up -d.
+
+Instead of CLIs you can add an API key in the app under Settings → This space → Accounts. CLI sign-ins persist in the kwnt-home volume and data in kwnt-data. The UI is published on 127.0.0.1:8799 only: put HTTPS in front (below) and set KWNT_ALLOWED_ORIGINS=https://your.domain in .env. With Caddy that's a two-line Caddyfile: your.domain { reverse_proxy 127.0.0.1:8799 }.
+
+Requests through Docker's published port count as remote, so sign in with a one-time link: docker compose exec kwnt kwnt signin-link prints a new one (and a QR code), or paste the token from docker compose exec kwnt kwnt token --raw. kwant's own execute_shell tool isn't available in this stack, because it would need the host's Docker socket; the CLIs' shell tools work. Upgrading from an older image, where kwnt ran as root? If it says /data isn't writable, run once: docker compose run --rm -u root kwnt chown -R 10001:10001 /data.
+
+## On Railway, in one click
+
+### Run kwant on Railway in one click
+
+Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your laptop sleeps. It makes your sign-in token too.
+
+The simple start
+
+#### kwant
+
+What you get: kwant, always on, with the bots' private browser, a disk for your data and your sign-in token
+
+Who answers: kwant picks the bot by keyword, with your routing rules
+
+Memory: The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB
+
+Setup: Deploy, copy the sign-in token from Variables, add an API key
+[Deploy kwant](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
+
+Smarter routing
+
+#### kwant + Laya
+
+What you get: Everything in kwant, plus the Laya router
+
+Who answers: Laya picks the model and effort for bots set to auto, and adds its guess when kwant picks who answers
+
+Memory: Uses about 2 GB more RAM
+
+Setup: The same three steps. Laya's image is bigger (3.2 GB), so the first build takes longer
+[Deploy kwant + Laya](https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant)
+
+Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?referralCode=1WRbgr). Deploying with these buttons supports kwant: Railway shares part of what it charges with the project, at no extra cost to you. [How to sign in](https://kwant.si/docs/install#railway)
+
+After you deploy, whichever template you picked:
+
+- Deploy. The button deploys kwant, the bots' private headless browser on Railway's private network, and a volume on /data for your chats and settings. Without Laya, kwant picks which bot answers by keyword. Deploy kwant + Laya also runs the Laya message router, for smarter routing, and uses about 2 GB more RAM.
+
+- Sign in. Railway makes the sign-in token: open the kwant service, copy KWNT_API_TOKEN from its Variables tab, open the service's public domain and paste the token on the sign-in screen.
+
+- Add an AI account. The image has no AI CLIs inside, so the simplest start is an Anthropic, OpenAI or xAI API key, under Settings → This space → Accounts.
+
+## Render, CasaOS, Umbrel and Coolify
+
+[Deploy to Render](https://render.com/deploy?repo=https://github.com/alexsergivan/kwant)
+
+The button reads [render.yaml](https://github.com/alexsergivan/kwant/blob/main/render.yaml): one web service from the released image, with a 1 GB disk on /data. Render keeps files only on a disk, and disks need a paid instance (Starter or up), so the free plan won't work. Render makes the sign-in token: copy KWNT_API_TOKEN from the service's Environment page and paste it on the sign-in screen.
+
+For a home server, the repo's [deploy/](https://github.com/alexsergivan/kwant/tree/main/deploy) folder has a listing for each store, pinned to the release:
+
+- CasaOS: sign in with the token that kwnt token --raw prints in the app's Terminal (kwant's menu on the dashboard). Until the store lists kwant, import the file under Custom Install.
+
+- Umbrel: sign in with the password Umbrel shows for kwant. Umbrel's own login stays in front of it.
+
+- Coolify: sign in with SERVICE_PASSWORD_64_KWNT from the service's environment variables. Until it is a Coolify template, run the file as a Docker Compose resource.
+
+These run kwnt alone, without Laya or the bots' private browser, so bots are picked by keyword and VM mode is off. The image has no AI CLIs inside: add an API key in the app.
+
+## Kubernetes (Helm)
+
+The Helm chart runs the released kwnt image with a 1 GB volume for its data. It needs Helm 3.8 or later:
+
+helm install kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant --create-namespace
+kubectl -n kwant port-forward svc/kwant 8799:8799 # then open http://127.0.0.1:8799
+
+Through the port-forward there is nothing to sign in to. Any other address asks for the token the chart made, which this prints:
+
+kubectl -n kwant get secret kwant -o jsonpath="{.data.KWNT_API_TOKEN}" | base64 -d; echo
+
+To reach kwant at your own address, put this in values.yaml, with your Ingress class, host and the TLS Secret for it:
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: kwant.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - hosts: [kwant.example.com]
+      secretName: kwant-tls
+
+helm upgrade kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant -f values.yaml
+
+The chart sets KWNT_ALLOWED_ORIGINS to the first host, with https:// when tls is set and http:// when it isn't. If TLS ends in front of the Ingress (a load balancer or a tunnel), give the real address yourself in extraEnv.
+
+- Updates: run the helm upgrade line again (without -f it keeps your values).
+
+- Argo CD or helm template: set auth.token (16 characters or more) or auth.existingSecret. Without one of them the token changes on every render.
+
+- Memory: the pod is limited to 512 MB. Raise resources.limits.memory if it gets restarted.
+
+- Uninstalling deletes the volume and everything in it. To keep it, set persistence.annotations to helm.sh/resource-policy: keep first.
+
+Like the listings above, this is kwnt alone, without Laya or the bots' private browser, and the image has no AI CLIs inside: add an API key in the app.
+
+## Without Docker: kwnt setup, then kwnt doctor
+
+kwnt setup installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own uv if there's no Python) and a CLI (claude unless you name others with --clis). It asks before each step (--yes skips the questions), never runs sudo itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass --docker, and is safe to run again.
+
+No Node needed. Since 0.7.6, on a Mac or Linux computer without Node, kwant installs Codex from OpenAI's standalone release and checks its SHA-256 before unpacking anything. With no Chrome or Chromium on the computer, kwant downloads Chrome for Testing into its own folder the first time a bot needs the browser. If a download fails, Settings says why.
+
+# Mac or Linux app: nothing to run, it installs the Laya router itself on first start
+# Mac or Linux, from source (needs Rust and Node)
+git clone https://github.com/alexsergivan/kwant.git && cd kwant && make build
+./target/release/kwnt setup && ./target/release/kwnt doctor
+# Debian or Ubuntu, system packages only
+sh scripts/install-linux-deps.sh --clis claude && kwnt doctor
+# VPS with Docker: see above, then
+docker compose exec kwnt kwnt doctor
+
+## Behind an HTTPS reverse proxy
+
+Only the HTTPS port needs to be reachable from outside. Forward the original Host header, because the live browser stream checks Origin against it, and allow WebSocket upgrades:
+
+location / {
+    proxy_pass http://127.0.0.1:8799;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 90s;
+}
+
+Requests carrying proxy headers count as remote, so they need the sign-in link even if the proxy runs on the same machine. Never publish Chromium's debugging port or the Docker socket.
+
+## Settings
+
+Environment | What it does
+
+KWNT_DATA_DIR | Where kwant keeps its database (kwnt.db), account profiles and saved passwords. Default ~/.kwnt.
+
+KWNT_REQUIRE_TOKEN | always requires the token for local requests too; never turns the check off (only behind your own authentication).
+
+KWNT_API_TOKEN | Use your own API token instead of the generated one.
+
+KWNT_ALLOWED_ORIGINS | Extra browser origins allowed to call /api, comma separated.
+
+KWNT_COMPUTER_MODE | local or vm, unless a choice is saved in Settings.
+
+LAYA_URL | Where the Laya router answers. Default http://127.0.0.1:8000.
+
+KWNT_LAYA_MANAGED=0 | Don't install or run Laya; use your own. kwnt serve --no-laya skips it.
+
+~/.kwnt/config.toml can also set host, port, data_dir and the Laya options (laya_url, laya_managed, laya_models). More on Laya is in [Models & routing](https://kwant.si/docs/models#laya).
+
+[Previous Quickstart](https://kwant.si/docs/quickstart) [Next On your phone](https://kwant.si/docs/phone)
+
+# https://kwant.si/self-hosted-ai-agents
+
+# Self-hosted AI agents: run a team on your own machine
+
+What a self-hosted AI agent team is, what you need to run one, what stays on your machine and where the risks are, with kwant as the worked example.
+
+[Install kwant](https://kwant.si/docs/install)
+[Read the quickstart](https://kwant.si/docs/quickstart)
+
+A self-hosted AI agent team is a group of AI bots that you run on hardware you control, such as a laptop, a home server or a VPS, instead of in someone else's cloud. The bots share chats, hand work to each other and can keep going on a schedule while you are away. You hold the data, the logins and the settings.
+
+[kwant](https://kwant.si/) is an open-source (AGPL-3.0) version of that idea. It ships as one Rust binary called kwnt. This page explains what running a team like that involves, using kwant as the worked example, so you can judge whether it suits you.
+
+## What self-hosting gets you, and what it does not
+
+What you get:
+
+- Your data in one place. kwant's web app and its database are built into the binary, and your data lives in one folder (~/.kwnt by default).
+
+- Your own accounts. You add the logins you already use (Claude, Codex or Grok CLIs), provider API keys or your own server, and you can add [several accounts per engine](https://kwant.si/docs/accounts).
+
+- Source you can read. The code is public on [GitHub](https://github.com/alexsergivan/kwant) under the AGPL-3.0, and commercial licenses are available.
+
+- No telemetry. kwant sends nothing to its developers.
+
+What it does not change: a bot that runs on a Claude, Codex or Grok login or an API key still sends its prompts to that provider, because that is where the model runs. To keep a conversation on your own machine, run a model through local Ollama or your own OpenAI-compatible server. kwant can route a message that asks to stay private to Ollama when Ollama is ready. See [models and routing](https://kwant.si/docs/models).
+
+## What you need to run one
+
+Here is what kwant asks for, from its [install docs](https://kwant.si/docs/install):
+
+- A machine that stays on. A laptop works. If you want routines to run overnight, a small VPS is the better home. Routines run on your own machine or server, so they run while that machine is on.
+
+- Rust and Node.js to build it, then make build and ./target/release/kwnt serve. The binary embeds the web app, so the machine that runs it needs no Node.js. On a Mac you can download the app instead.
+
+- Docker only if you want VM mode or the bots' shared browser. A Docker Compose route also exists.
+
+- At least one AI account or key, or a local Ollama with a model pulled.
+
+- Room for the router. On first start, kwant sets up its Laya router, a small Python service that picks which bot answers, and downloads its routing model (about 420 MB). kwnt serve manages it. Until Laya is ready, bots are picked by keyword.
+
+- On a server, an HTTPS reverse proxy, so you can reach the web app safely and install it on a phone or in its own window.
+
+## How a team runs day to day
+
+- Bots and teams. A bot is a persona with its own voice, model and folder. You group bots into teams with a lead and a shared channel. See [bots and teams](https://kwant.si/docs/bots-and-teams).
+
+- Handoffs. When a reply @mentions a teammate, that teammate answers right after in the same chat. Bots hand work on as often as the work needs. A task repeated word for word, or one sent to a teammate that failed 3 times in a row, is skipped, and 64 handoffs for one message pause until you press Continue.
+
+- Routines. A routine sends a prompt to a bot on a schedule (once, daily, weekly, monthly, every few minutes or a cron rule) and posts the answer in a chat. You can also ask a bot to set one up. See [routines](https://kwant.si/docs/routines).
+
+- Several accounts. When one account runs out of usage, kwant can move the turn to the next account in your priority order, up to three attempts, and the chat says so. See [multiple Claude, Codex and Grok accounts](https://kwant.si/docs/accounts).
+
+- Spaces. Keep work, a side project and home in separate spaces, each with its own bots, routines, tools and accounts. See [spaces](https://kwant.si/docs/spaces).
+
+- Tools. Connect Model Context Protocol servers and choose which bots may use each one. See [MCP tools](https://kwant.si/docs/mcp).
+
+- From a phone. The web app works on a phone, so you can read a summary or answer an approval away from your desk.
+
+## Keeping it safe
+
+Running agents yourself means you decide what they may do. kwant's defaults are built around that:
+
+- Approval cards. When a bot wants to run a command, edit a file outside its folder or call a tool, you see a card with the exact command or arguments. You choose Allow once, Always allow or Deny. Only you can answer a card.
+
+- Three modes. Each space has an approval mode: ask before running commands, ask only when risky (the default for new spaces) or don't ask. A bot can override its space. See [approvals](https://kwant.si/docs/approvals).
+
+- Payments always ask. Anything that looks like a payment shows a card in every mode.
+
+- Secrets are off limits. A call that names kwant's own secret files (the vault, its key, the API token) is refused and recorded.
+
+- Per-bot tool access. A bot only sees the MCP servers assigned to it, and secret values always come back masked.
+
+- Earned freedom. [Flight School](https://kwant.si/docs/flight-school) sets a tier per bot and kind of work: Observe, Sandbox or Act.
+
+- Safe imports. Imported bots start with no tools, imported skills wait for your approval and imported routines start paused.
+
+Know the limit. kwant's own docs say the "ask only when risky" mode guards against accidents and isn't a sandbox: scripts in a bot's folder, make and npm run run without a card and can do anything the bot's user can do. Use the stricter ask mode for bots or folders you don't trust.
+
+On a server, kwnt serve prints a one-time sign-in link that works once, for 15 minutes. On your own computer, requests from the same machine need no token.
+
+## Questions to ask about any self-hosted agent app
+
+Use this list when you compare tools, kwant included.
+
+- Where does the data live, and can you copy or back up one folder?
+
+- Which model accounts does it support, and what happens when one runs out of usage?
+
+- What can a bot do before you are asked, and can you see exactly what it will do first?
+
+- Does anything leave your machine apart from the model calls? Is there telemetry?
+
+- Can you undo what a bot changed?
+
+- What is the license, and can you read the code?
+
+- What does it need running next to it (build tools, Docker, a Python service), and how much disk does that take?
+
+- What happens to scheduled work when your machine is off?
+
+## Who it fits, and who should pick something else
+
+kwant fits if you are comfortable building from source or running a binary on a VPS, want several bots with different roles that hand work to each other, and want approvals before risky steps. It is a poorer fit if you want no machine to look after: you run it yourself, the Mac app isn't notarized by Apple yet (macOS asks you to open it once under System Settings), and routines only run while your machine is on. If you'd rather not keep a machine on, [deploy it on Railway](https://kwant.si/docs/install#railway) in one click.
+
+Coming from another agent? The [Grok Bot](https://kwant.si/alternatives/grok-bot), [OpenClaw](https://kwant.si/alternatives/openclaw) and [Hermes Agent](https://kwant.si/alternatives/hermes-agent) alternative pages show how the import works. Weighing open-source options? See [open-source Grok Bot alternatives compared](https://kwant.si/alternatives/grok-bot#open-source).
+
+## Get started
+
+Build kwnt, add one login or key, and ask your team a question.
+
+- [Install kwnt](https://kwant.si/docs/install) on a laptop, a VPS or with Docker
+
+- [Deploy on Railway](https://railway.com/deploy/kwant-1?referralCode=1WRbgr&utm_medium=integration&utm_source=button&utm_campaign=kwant) in one click, with no server of your own
+
+- [kwant on a DigitalOcean droplet](https://kwant.si/blog/kwant-on-a-digitalocean-droplet) in 5 minutes, with the one-line installer
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- See [all features](https://kwant.si/features)
+
+- [Source and releases on GitHub](https://github.com/alexsergivan/kwant)
+
+## Questions about self-hosting
+
+### What is a self-hosted AI agent team?
+
+It is a group of AI bots that you run on your own laptop, home server or VPS rather than in a vendor's cloud. The bots share chats, hand work to each other and can run on a schedule. kwant is an open-source (AGPL-3.0) example: one binary, kwnt, with the web app and database built in.
+
+### Does self-hosting mean my data never leaves my machine?
+
+No. kwant keeps its chats, settings and data in a folder on your machine and sends no telemetry to its developers. But a bot on a Claude, Codex or Grok login or an API key still sends its prompts to that provider. To keep a model on your own hardware, use local Ollama or your own OpenAI-compatible server.
+
+### What do I need to run kwant?
+
+A computer or VPS that stays on, Rust and Node.js to build it, and at least one AI login, API key or a local Ollama model. Once built, the kwnt binary needs no Node.js. Docker is only needed for VM mode and the bots' shared browser. kwant also sets up a small Python service called Laya to pick which bot answers.
+
+### Can the bots run while I am away?
+
+Yes. Routines run a prompt on a schedule, such as daily, weekly or a cron rule, and post the answer in a chat. They run on your own machine, so they run while that machine is on. A small VPS, or a one-click deploy on Railway, keeps them going around the clock.
+
+### How do I stop a bot doing something I did not want?
+
+kwant shows an approval card with the exact command or arguments before risky steps. You can allow once, always allow or deny. Payments always ask. The default "ask only when risky" mode guards against accidents but is not a sandbox, so use the stricter ask mode for bots or folders you do not trust.
+
+### Is kwant free?
+
+The software is free under the AGPL-3.0, and commercial licenses are available. You pay for whatever model accounts or API keys you connect. A local Ollama model needs no account or key.
+
+# https://kwant.si/eu
+
+[kwant](https://kwant.si/) / EU, UK and Switzerland
+
+# Claude Duet isn't available in the EU yet. kwant is.
+
+OpenAI Dots now is, on Plus, Pro and Business plans. kwant is self-hosted, open source and on the accounts you already pay for.
+
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.38/kwant_0.12.38_windows_x64_beta_setup.exe)
+[Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+
+It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
+
+A .deb for Ubuntu and Debian on x86_64; other distros, the [AppImage](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage).
+
+curl -fsSL https://kwant.si/install.sh | sh
+
+Mac or Linux, no sudo. It checks the download's SHA-256. [What the command does](https://kwant.si/docs/install#one-line) · [All downloads](https://kwant.si/deploy)
+
+[Star kwant on GitHub](https://github.com/alexsergivan/kwant) · AGPL-3.0
+
+The homepage clip, looping. You ask the lead, a risky step waits for your OK, and a check marks the result done.
+
+## In the EU, the UK and Switzerland
+
+Checked 21 Dec 2026. Claude Duet and OpenAI Dots from the pages linked below. kwant from its own docs.
+
+| Claude Duet | OpenAI Dots | kwant
+
+Available in the EU, UK and Switzerland | ✗ No Not when your plan is billed in the EEA (including the EU), the UK or Switzerland; you can join a waitlist. Pro, Max, Ultra and Team have it in 153 other countries. | ✓ Yes On Plus and Pro for adults in the EEA (including the EU), the UK and Switzerland, still rolling out on Plus. Business Standard and Premium seats and eligible Enterprise workspaces too. | ✓ Yes You run it on your own machine, so there is no region lock.
+
+Where it runs | Its own computer in the cloud. | Its own cloud computer. Access to your computer is optional and starts off. | Your Mac, Linux or Windows (beta) computer, or a VPS. One binary, or Docker.
+
+Open source | ✗ No source published | ✗ No source published | ✓ Yes, AGPL-3.0
+
+Price | Included with Pro, Max, Ultra and Team at no extra cost, but not on a plan billed in the EEA, the UK or Switzerland. | Part of ChatGPT Plus, Pro and Business Standard and Premium, in the EEA, the UK and Switzerland too. | Free. You bring a Claude, Codex or Grok login, an Anthropic, OpenAI or xAI key, local Ollama, or any OpenAI-compatible server.
+
+kwant keeps chats and settings in a folder on your machine (~/.kwnt) and sends no telemetry. A turn that uses a cloud model still goes to that provider. A local Ollama model stays on the machine. [Models](https://kwant.si/docs/models) · [Install](https://kwant.si/docs/install)
+
+Sources, checked 21 Dec 2026. Claude Duet: [Get started with Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) and [the product page](https://claude.com/product/claude-duet). OpenAI Dots: [Getting started with your dot](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) and [Bringing dots to more people](https://openai.com/index/bringing-dots-to-more-people-in-chatgpt). Longer reads: [Claude Duet alternative](https://kwant.si/alternatives/claude-duet) · [OpenAI Dots alternative](https://kwant.si/alternatives/openai-dots).
+
+# https://kwant.si/alternatives/grok-bot
+
+# An open-source Grok Bot alternative you run yourself
+
+kwant is an open-source (AGPL-3.0), self-hosted team of AI bots in one binary. It runs on your laptop, a VPS or Docker, and bots hand work to each other with @mentions. It can bring your Grok bot across: send it a message kwant gives you, then paste the reply back.
+
+[Install kwant](https://kwant.si/deploy)
+[View on GitHub](https://github.com/alexsergivan/kwant)
+
+Grok Bot is xAI's agent app. According to [launch coverage](https://www.igeeksblog.com/grok-bot-macos-ios-launch/), it runs always-on agents, each with its own computer in the cloud. kwant works the other way round: your bots run on a machine you control, with the logins you already have, and the source code is public. You keep the machine, the logins and the code.
+
+If you want to try kwant without starting over, it can recreate your bot: send your Grok bot a message kwant gives you and paste its reply back, or upload a Grok Bot export file if you have one. See how the import works.
+
+## Why people look for a Grok Bot alternative
+
+The reasons are usually practical:
+
+- Where the agent runs. Some people want their bots on hardware they control, not on a cloud computer someone else operates.
+
+- Source you can read. kwant is AGPL-3.0, and the code is public on [GitHub](https://github.com/alexsergivan/kwant).
+
+- More than one model. kwant bots can run on Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, so you are not tied to one provider.
+
+- Control over what bots do. kwant asks before bots run commands or edit files outside their folder.
+
+None of this makes Grok Bot a bad product. These are the cases where a self-hosted setup fits better.
+
+## kwant in one paragraph
+
+kwant is a [self-hosted AI agent team](https://kwant.si/): bots share chats and hand work to each other with @mentions. Bots can work on a schedule or while you are away, using routines and cron rules that run on your own machine. You add the logins you already have, several per engine if you like, with failover when one runs out of usage. The program you install is called kwnt (start it with kwnt serve). kwant sends no telemetry to its developers. See all [features](https://kwant.si/features).
+
+## Grok Bot vs kwant
+
+We only list what we can show from kwant's own docs. Where we have not verified a Grok Bot detail, we point you to xAI's site rather than guess.
+
+Topic | Grok Bot | kwant
+
+Where it runs | Each agent has its own computer in the cloud, according to launch coverage | Your laptop, a VPS or Docker, on hardware you control
+
+Scheduled work | Always-on agents, according to launch coverage | Routines and cron rules on your own machine; they run while the machine is on
+
+Models | See xAI's site | Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, with failover across accounts
+
+Importing a Grok Bot | Not applicable | Send your Grok bot a message kwant gives you and paste its reply back, or upload a Grok Bot export file if you have one (details)
+
+## Open-source Grok Bot alternatives compared
+
+Several open-source projects cover parts of what Grok Bot does. This table lists what each project says about itself, checked on its own repository or site on 25 Nov 2026. We have not tested the other projects, so we do not rank them.
+
+Topic | [kwant](https://github.com/alexsergivan/kwant#readme) | [Rakazo](https://github.com/elie222/rakazo#readme) | [OpenClaw](https://github.com/openclaw/openclaw#readme) | [Hermes Agent](https://github.com/NousResearch/hermes-agent#readme)
+
+Licence | AGPL-3.0 (commercial licence available) | Apache-2.0 | MIT | MIT
+
+Language | Rust | TypeScript | TypeScript | Python
+
+What it is | A team of AI bots that share chats and hand work to each other with @mentions, with a Mission board where a task counts as Verified only when a check passes | Persistent AI teammates with memory, routines and their own computer; the README calls it an open-source, self-hosted alternative to Grok Bot | An AI assistant on your own devices that answers in the chat apps you already use (Discord, iMessage, Slack, Teams, Telegram, WhatsApp and 20+ more) | A self-improving agent that creates skills from experience and keeps memory across sessions, reachable from Telegram, Discord, Slack, WhatsApp, Signal and the CLI
+
+Where it runs | Your laptop, a VPS or Docker | Your own machine or server with Docker; web, desktop, iPhone and Android apps | Your own computer; macOS, iOS, Android, Windows and Linux apps | A $5 VPS, a GPU cluster or serverless; terminal backends include local, Docker, SSH, Modal, Daytona and Vercel Sandbox
+
+Models | Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server | Any model, with your own keys | Claude, Codex and local models are swappable plugins | Any model: Nous Portal, OpenRouter, OpenAI or your own endpoint
+
+Imports a Grok Bot | Yes, with a message you send to your Grok bot (details) | Not stated | Not stated | Not stated
+
+Sources: [kwant README](https://github.com/alexsergivan/kwant#readme), [Rakazo README](https://github.com/elie222/rakazo#readme), [OpenClaw README](https://github.com/openclaw/openclaw#readme), [Hermes Agent README](https://github.com/NousResearch/hermes-agent#readme). Licences from each repository's GitHub page, 25 Nov 2026.
+
+Which one fits depends on what you want. Rakazo is the closest to Grok Bot's "every bot gets a computer" idea. OpenClaw is built around chatting with one assistant in your messaging apps. Hermes Agent is built around an agent that learns skills over time. kwant is for people who want a small team of bots with handoffs, approvals and a Mission board that checks the work, on a machine they control. If you only need one assistant in WhatsApp or Telegram, one of the others is likely simpler.
+
+## Bring your Grok Bot into kwant
+
+Open a space's settings and choose Import bots. Under Bring a bot from…, pick Grok, and kwant gives you a message to send to your Grok bot. Paste the bot's reply back into kwant and it recreates the bot from that. It brings across:
+
+- the bot's name and role
+
+- its instructions
+
+- its memories
+
+- its skills
+
+- its scheduled routines
+
+- its list of plugins
+
+Plugins arrive as setup notes, not working connections. You reconnect the tools you want yourself, for example through kwant's [MCP tools](https://kwant.si/docs/mcp).
+
+Or upload a Grok Bot export file if you have one: choose Upload a file in the same dialog and kwant reads it the same way. If the export holds only the bot's details, kwant warns you that the instructions may be missing, so check the result before you rely on it.
+
+That is everything the import does. Review the imported bot, then give it a task.
+
+## What you get in kwant after you move
+
+- Teams and handoffs. Group bots into teams with a lead and let them pass work with @mentions. See [teams and handoffs](https://kwant.si/docs/bots-and-teams).
+
+- Routines. Schedule bot work with routines, cron rules and follow-ups. See [routines](https://kwant.si/docs/routines).
+
+- Approvals. Three [approval](https://kwant.si/docs/approvals) modes per space or bot, and [Flight School](https://kwant.si/docs/flight-school) tiers (Observe, Sandbox, Act) that set how much freedom each bot has earned. Payments always ask.
+
+- A mission board. A task counts as Verified only when a check passes, and checkpoints let you undo a task's file changes. See the [mission board](https://kwant.si/docs/mission-board).
+
+- Your models, your accounts. Add [multiple Claude, Codex and Grok accounts](https://kwant.si/docs/accounts) or API keys with failover. See [models and routing](https://kwant.si/docs/models).
+
+- Tools through MCP. Connect Model Context Protocol servers with per-bot access and approval before risky calls. See [MCP tools](https://kwant.si/docs/mcp).
+
+- Spaces. Keep work and home apart, each with its own bots, routines and approval rules. See [spaces](https://kwant.si/docs/spaces).
+
+## When Grok Bot is still the better fit
+
+kwant runs on a machine you look after. If you would rather not run any server or computer yourself, a hosted product is simpler. And if your bots live only on a laptop that is switched off, scheduled routines wait until it is back on. A small VPS with the systemd setup in [Install & run](https://kwant.si/docs/install) avoids that.
+
+## Get started
+
+Install kwnt on a laptop, a VPS or with Docker, add a login, and import your bot.
+
+Install
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && make run
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose up -d --build
+
+- [Install kwnt](https://kwant.si/docs/install)
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Source and releases on GitHub](https://github.com/alexsergivan/kwant)
+
+## Questions about kwant and Grok Bot
+
+### What is the best open-source alternative to Grok Bot?
+
+It depends on what you need, but kwant is an open-source (AGPL-3.0), self-hosted option: a team of AI bots in one binary that runs on your laptop, a VPS or Docker, with bots that hand work to each other with @mentions.
+
+### Which open-source Grok Bot alternatives are there?
+
+Besides kwant, projects people compare include Rakazo, OpenClaw and Hermes Agent. They differ in what they focus on: Rakazo gives each bot its own computer, OpenClaw answers inside your messaging apps, Hermes Agent learns skills over time, and kwant runs a team of bots that hand work to each other. See the comparison above, with sources.
+
+### Can I self-host a Grok Bot?
+
+Check xAI's site for what Grok Bot offers. If you want your bots on your own machine, kwant runs on a laptop, a VPS or Docker, and it can recreate your bot there: send your Grok bot a message kwant gives you and paste its reply back, or upload a Grok Bot export file if you have one.
+
+### Can I import my Grok Bot into kwant?
+
+Yes. kwant gives you a message to send to your Grok bot; paste its reply back and kwant recreates the bot with its name, role, instructions, memories, skills, scheduled routines and plugin list. Plugins come across as setup notes, not working connections. Or upload a Grok Bot export file if you have one; if the export only holds the bot's details, kwant warns you that the instructions may be missing.
+
+### Do I need a Grok account to use kwant?
+
+No. kwant bots can run on a Claude, Codex or Grok CLI login, an API key, local Ollama or any OpenAI-compatible server. A Grok login is one option among several.
+
+### Is kwant free?
+
+The software is free under the AGPL-3.0, and commercial licenses are available. You pay for whatever model accounts or API keys you connect. kwant sends no telemetry to its developers.
+
+### What is kwnt?
+
+It is the program you install and run for kwant. Start it with kwnt serve.
+
+# https://kwant.si/alternatives/claude-duet
+
+# A Claude Duet alternative you run yourself
+
+kwant is an open-source, self-hosted team of AI bots in one binary. It runs on your laptop, a VPS or Docker, with routines, @mention handoffs and a fail-closed approval broker.
+
+[Install kwant](https://kwant.si/docs/install)
+[View on GitHub](https://github.com/alexsergivan/kwant)
+
+Claude Duet is Anthropic's proactive agent product. According to [Anthropic's product page](https://claude.com/product/claude-duet), it can monitor connected apps, send morning briefs, complete tasks in the cloud, and ask for approval before consequential actions. Availability and plan details are on that page and in [Anthropic's help centre](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet); we will not restate them here. kwant works the other way round: your bots run on a machine you control, with the logins you already have, and the source code is public.
+
+## Why people look for a Claude Duet alternative
+
+The reasons are usually practical:
+
+- Where the agent runs. Some people want their bots on hardware they control, not on a cloud computer someone else operates.
+
+- Source you can read. kwant is AGPL-3.0, and the code is public on [GitHub](https://github.com/alexsergivan/kwant).
+
+- More than one model. kwant bots can run on Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, so you are not tied to one provider. A Claude login is one option among several.
+
+- Control over what bots do. kwant asks before bots run commands or edit files outside their folder. Payments, locks, doors and alarms always ask, in every approval mode.
+
+None of this makes Claude Duet a bad product. These are the cases where a self-hosted setup fits better.
+
+## kwant in one paragraph
+
+kwant is a [self-hosted AI agent team](https://kwant.si/): bots share chats and hand work to each other with @mentions. Bots can work on a schedule or while you are away, using routines and cron rules that run on your own machine. You add the logins you already have, several per engine if you like, with failover when one runs out of usage. The program you install is called kwnt (start it with kwnt serve). kwant sends no telemetry to its developers. See all [features](https://kwant.si/features).
+
+## Claude Duet vs kwant
+
+We only list what we can show from kwant's own docs. Where we have not verified a Claude Duet detail, we point you to Anthropic's site rather than guess.
+
+Topic | Claude Duet | kwant
+
+Where it runs | See [Anthropic's product page](https://claude.com/product/claude-duet) | Your laptop, a VPS or Docker, on hardware you control
+
+Scheduled and proactive work | See Anthropic's site | Routines and cron rules on your own machine; they run while the machine is on
+
+Models | See Anthropic's site | Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, with failover across accounts
+
+Approvals | See Anthropic's site | Three [approval](https://kwant.si/docs/approvals) modes per space or bot. Payments, locks, doors and alarms always ask, even when approvals are off
+
+Source | See Anthropic's site | AGPL-3.0, public on GitHub
+
+## What you get in kwant
+
+- Teams and handoffs. Group bots into teams with a lead and let them pass work with @mentions. See [teams and handoffs](https://kwant.si/docs/bots-and-teams).
+
+- Routines. Schedule bot work with routines, cron rules and follow-ups. See [routines](https://kwant.si/docs/routines).
+
+- Approvals. Three [approval](https://kwant.si/docs/approvals) modes per space or bot, and [Flight School](https://kwant.si/docs/flight-school) tiers (Observe, Sandbox, Act) that set how much freedom each bot has earned. Payments always ask.
+
+- Spaces. Keep work and home apart, each with its own bots, routines and approval rules. See [spaces](https://kwant.si/docs/spaces).
+
+- Your models, your accounts. Add [multiple Claude, Codex and Grok accounts](https://kwant.si/docs/accounts) or API keys with failover. See [models and routing](https://kwant.si/docs/models).
+
+- Tools through MCP. Connect Model Context Protocol servers with per-bot access and approval before risky calls, including a two-field [Home Assistant](https://kwant.si/docs/home-assistant) connect. See [MCP tools](https://kwant.si/docs/mcp).
+
+## When Claude Duet is still the better fit
+
+kwant runs on a machine you look after. If you would rather not run any server or computer yourself, a hosted product is simpler. And if your bots live only on a laptop that is switched off, scheduled routines wait until it is back on. A small VPS with the systemd setup in [Install & run](https://kwant.si/docs/install) avoids that. If you specifically want Anthropic's hosted product and its integrations, start at [claude.com/product/claude-duet](https://claude.com/product/claude-duet).
+
+## Get started
+
+Install kwnt on a laptop, a VPS or with Docker, add a login, and give a bot a task.
+
+Install
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && make run
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose up -d --build
+
+- [Install kwnt](https://kwant.si/docs/install)
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Source and releases on GitHub](https://github.com/alexsergivan/kwant)
+
+## Questions about kwant and Claude Duet
+
+### What is the best open-source alternative to Claude Duet?
+
+It depends on what you need, but kwant is an open-source (AGPL-3.0), self-hosted option: a team of AI bots in one binary that runs on your laptop, a VPS or Docker, with bots that hand work to each other with @mentions.
+
+### Can I self-host Claude Duet?
+
+Check Anthropic's site for what Claude Duet offers. If you want your bots on your own machine, kwant runs on a laptop, a VPS or Docker.
+
+### Do I need a Claude account to use kwant?
+
+No. kwant bots can run on a Claude, Codex or Grok CLI login, an API key, local Ollama or any OpenAI-compatible server. A Claude login is one option among several.
+
+### Is kwant free?
+
+The software is free under the AGPL-3.0, and commercial licenses are available. You pay for whatever model accounts or API keys you connect. kwant sends no telemetry to its developers.
+
+### What is kwnt?
+
+It is the program you install and run for kwant. Start it with kwnt serve.
+
+# https://kwant.si/alternatives/openai-dots
+
+# An OpenAI Dots alternative you run yourself
+
+kwant is an open-source, self-hosted team of AI bots in one binary. It runs on your laptop, a VPS or Docker, with routines, @mention handoffs and a fail-closed approval broker.
+
+[Install kwant](https://kwant.si/docs/install)
+[View on GitHub](https://github.com/alexsergivan/kwant)
+
+Dots are OpenAI's always-on agents. According to [OpenAI's introduction](https://openai.com/index/introducing-dots/) and the [ChatGPT Dots page](https://chatgpt.com/features/dots/), they can work in the cloud with a computer, a browser and connected apps, while you review progress and approve sensitive actions. Availability and plan details are on those pages and in [OpenAI's help centre](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot); we will not restate them here. kwant works the other way round: your bots run on a machine you control, with the logins you already have, and the source code is public.
+
+## Why people look for an OpenAI Dots alternative
+
+The reasons are usually practical:
+
+- Where the agent runs. Some people want their bots on hardware they control, not on a cloud computer someone else operates.
+
+- Source you can read. kwant is AGPL-3.0, and the code is public on [GitHub](https://github.com/alexsergivan/kwant).
+
+- More than one model. kwant bots can run on Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, so you are not tied to one provider.
+
+- Control over what bots do. kwant asks before bots run commands or edit files outside their folder. Payments, locks, doors and alarms always ask, in every approval mode.
+
+None of this makes OpenAI Dots a bad product. These are the cases where a self-hosted setup fits better.
+
+## kwant in one paragraph
+
+kwant is a [self-hosted AI agent team](https://kwant.si/): bots share chats and hand work to each other with @mentions. Bots can work on a schedule or while you are away, using routines and cron rules that run on your own machine. You add the logins you already have, several per engine if you like, with failover when one runs out of usage. The program you install is called kwnt (start it with kwnt serve). kwant sends no telemetry to its developers. See all [features](https://kwant.si/features).
+
+## OpenAI Dots vs kwant
+
+We only list what we can show from kwant's own docs. Where we have not verified an OpenAI Dots detail, we point you to OpenAI's site rather than guess.
+
+Topic | OpenAI Dots | kwant
+
+Where it runs | See [OpenAI's introduction](https://openai.com/index/introducing-dots/) | Your laptop, a VPS or Docker, on hardware you control
+
+Always-on and scheduled work | See OpenAI's site | Routines and cron rules on your own machine; they run while the machine is on
+
+Models | See OpenAI's site | Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, with failover across accounts
+
+Approvals | See OpenAI's site | Three [approval](https://kwant.si/docs/approvals) modes per space or bot. Payments, locks, doors and alarms always ask, even when approvals are off
+
+Source | See OpenAI's site | AGPL-3.0, public on GitHub
+
+## What you get in kwant
+
+- Teams and handoffs. Group bots into teams with a lead and let them pass work with @mentions. See [teams and handoffs](https://kwant.si/docs/bots-and-teams).
+
+- Routines. Schedule bot work with routines, cron rules and follow-ups. See [routines](https://kwant.si/docs/routines).
+
+- Approvals. Three [approval](https://kwant.si/docs/approvals) modes per space or bot, and [Flight School](https://kwant.si/docs/flight-school) tiers (Observe, Sandbox, Act) that set how much freedom each bot has earned. Payments always ask.
+
+- Spaces. Keep work and home apart, each with its own bots, routines and approval rules. See [spaces](https://kwant.si/docs/spaces).
+
+- Your models, your accounts. Add [multiple Claude, Codex and Grok accounts](https://kwant.si/docs/accounts) or API keys with failover. See [models and routing](https://kwant.si/docs/models).
+
+- Tools through MCP. Connect Model Context Protocol servers with per-bot access and approval before risky calls, including a two-field [Home Assistant](https://kwant.si/docs/home-assistant) connect. See [MCP tools](https://kwant.si/docs/mcp).
+
+## When OpenAI Dots are still the better fit
+
+kwant runs on a machine you look after. If you would rather not run any server or computer yourself, a hosted product is simpler. And if your bots live only on a laptop that is switched off, scheduled routines wait until it is back on. A small VPS with the systemd setup in [Install & run](https://kwant.si/docs/install) avoids that. If you specifically want OpenAI's hosted agents, start at [chatgpt.com/features/dots](https://chatgpt.com/features/dots/).
+
+## Get started
+
+Install kwnt on a laptop, a VPS or with Docker, add a login, and give a bot a task.
+
+Install
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && make run
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose up -d --build
+
+- [Install kwnt](https://kwant.si/docs/install)
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [Source and releases on GitHub](https://github.com/alexsergivan/kwant)
+
+## Questions about kwant and OpenAI Dots
+
+### What is the best open-source alternative to OpenAI Dots?
+
+It depends on what you need, but kwant is an open-source (AGPL-3.0), self-hosted option: a team of AI bots in one binary that runs on your laptop, a VPS or Docker, with bots that hand work to each other with @mentions.
+
+### Can I self-host OpenAI Dots?
+
+Check OpenAI's site for what Dots offer. If you want your bots on your own machine, kwant runs on a laptop, a VPS or Docker.
+
+### Do I need an OpenAI account to use kwant?
+
+No. kwant bots can run on a Claude, Codex or Grok CLI login, an API key, local Ollama or any OpenAI-compatible server. An OpenAI-compatible API is one option among several.
+
+### Is kwant free?
+
+The software is free under the AGPL-3.0, and commercial licenses are available. You pay for whatever model accounts or API keys you connect. kwant sends no telemetry to its developers.
+
+### What is kwnt?
+
+It is the program you install and run for kwant. Start it with kwnt serve.
+
+# https://kwant.si/alternatives/openclaw
+
+# An OpenClaw alternative that checks the work
+
+kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your OpenClaw workspace.
+
+[Install kwant](https://kwant.si/deploy)
+[View on GitHub](https://github.com/alexsergivan/kwant)
+
+OpenClaw is an open-source AI assistant that runs on your own computer and meets you in the chat apps you already use, according to [its README](https://github.com/openclaw/openclaw). kwant also runs on hardware you control, and its source is public too. The difference is in how a team of bots shows you what got done, what stopped and why.
+
+If you want to try kwant without starting over, it can read your OpenClaw workspace and recreate each agent as a bot. See what the import brings across.
+
+## What kwant does differently
+
+- Verified means kwant checked it. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+
+- A bot that stops says so, and why. When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with Blocked: and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing Done: gets up to 2 more turns, then you get one Keep going? card. See [handoffs](https://kwant.si/docs/bots-and-teams#handoffs).
+
+- Nothing extra to install. kwant is one app for Mac or Linux (and a Windows beta), or one program, kwnt, with the web app built in. You don't install Node.js or Python yourself: the apps set up what they need on first start, and kwant installs Codex for you without Node. Docker is optional, only for VM mode and the bots' shared browser. Building kwant from source needs Rust and Node.js; the downloads don't. See [Install & run](https://kwant.si/docs/install).
+
+None of this makes OpenClaw a bad product, and it reaches you in far more chat apps than kwant does. The three points above are where kwant fits better.
+
+## OpenClaw vs kwant
+
+We only list what we can show from kwant's own docs and from OpenClaw's own README and docs, as read on November 16, 2026. Where we haven't checked an OpenClaw detail, we point you to [OpenClaw's docs](https://docs.openclaw.ai/) rather than guess.
+
+Topic | OpenClaw | kwant
+
+Where it runs | On your own computer. One Gateway runs it on a laptop or as a shared "multiplayer claw" ([README](https://github.com/openclaw/openclaw)) | Your laptop, a VPS or Docker, on hardware you control
+
+Where you talk to it | Discord, iMessage, Slack, Teams, Telegram, WhatsApp and 20+ more, plus native apps for macOS, iOS, Android, Windows and Linux (README) | kwant's web app, the Mac app, the Linux and Windows apps (both in beta), a [phone app](https://kwant.si/docs/phone) you add from the browser, and one paired [Telegram](https://kwant.si/docs/telegram) chat per space
+
+What it runs on | Node.js. The installer provides a supported runtime when needed, or you install the npm package on Node 24 or 26 (README) | One program with the web app built in. No Node.js or Python for you to install
+
+Models | Models and agent harnesses, such as Claude, Codex and local models, are plugins you can swap (README) | Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, with failover across accounts
+
+When work counts as done | See [OpenClaw's docs](https://docs.openclaw.ai/) | Verified only when its checks pass, run by kwant or by someone other than the bot that did the work. A bot that can't finish ends with Blocked: and what would unblock it
+
+Scheduled work | Scheduled jobs, webhooks and Gmail triggers in the Gateway scheduler ([Automations](https://docs.openclaw.ai/automation/cron-jobs)) | Routines and cron rules on your own machine; they run while the machine is on
+
+Tool safety | Tools run on the host for the main session unless you configure sandboxing ([security guide](https://docs.openclaw.ai/gateway/security), [sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | Asks before bots run commands or edit files outside their folder, with three [approval](https://kwant.si/docs/approvals) modes. Payments always ask
+
+What goes to the developers | A daily version check by default; anonymous feature statistics are opt-in ([telemetry](https://docs.openclaw.ai/gateway/telemetry)) | No telemetry
+
+License | MIT ([LICENSE](https://github.com/openclaw/openclaw/blob/main/LICENSE)) | AGPL-3.0, with commercial licenses available
+
+## Bring your OpenClaw workspace into kwant
+
+Open Settings › Import. Since 0.8.0 it reads OpenClaw workspaces. In the Mac, Linux and Windows apps, Found on this computer lists ~/.openclaw by name and count only. It reads nothing until you pick it, and it never follows a link out of the folder. On a server, pick the folder or a GitHub link instead. Every import shows a preview first, and nothing is created until you press Import.
+
+Each workspace becomes one bot: ~/.openclaw/workspace, each ~/.openclaw/workspace-<agent> and each ~/.openclaw-<profile>/workspace. kwant brings across:
+
+- the name, emoji and character from IDENTITY.md (or the folder's name)
+
+- SOUL.md as the bot's soul, and AGENTS.md as its instructions
+
+- MEMORY.md as its memories, and USER.md as what it knows about you
+
+- its skills, from skills/<name>/SKILL.md
+
+Daily logs in memory/ and the first-run scripts BOOT.md and BOOTSTRAP.md are left out, and the preview names them under Not brought over. kwant never opens openclaw.json, credentials/, .env or auth.json, so no keys or sign-ins come across: you add your logins in kwant. Scheduled jobs aren't part of the import, so set them up again as [routines](https://kwant.si/docs/routines). One Undo removes the whole import. See [Import bots](https://kwant.si/docs/bots-and-teams#import).
+
+## What you get in kwant after you move
+
+- Teams and handoffs. Group bots into teams with a lead and let them pass work with @mentions. Each hand-off gets a card, and the bot that handed it out reviews the result. See [teams and handoffs](https://kwant.si/docs/bots-and-teams).
+
+- A mission board. Every check and its evidence on the task's receipt, and checkpoints that let you undo a task's file changes. See the [mission board](https://kwant.si/docs/mission-board).
+
+- Routines. Schedule bot work with routines, cron rules and follow-ups. See [routines](https://kwant.si/docs/routines).
+
+- Approvals. Three [approval](https://kwant.si/docs/approvals) modes per space or bot, and [Flight School](https://kwant.si/docs/flight-school) tiers (Observe, Sandbox, Act) that set how much freedom each bot has earned.
+
+- Your models, your accounts. Add [multiple Claude, Codex and Grok accounts](https://kwant.si/docs/accounts) or API keys with failover. See [models and routing](https://kwant.si/docs/models).
+
+- Tools through MCP. Connect Model Context Protocol servers with per-bot access and approval before risky calls. See [MCP tools](https://kwant.si/docs/mcp).
+
+- Spaces. Keep work and home apart, each with its own bots, routines and approval rules. See [spaces](https://kwant.si/docs/spaces).
+
+## When OpenClaw is still the better fit
+
+If you want one assistant that answers in WhatsApp, iMessage, Slack, Discord and many other chat apps, or native phone apps, OpenClaw covers far more of that than kwant, which has its web and desktop apps, a phone app you add from the browser, and Telegram. OpenClaw also has [ClawHub](https://docs.openclaw.ai/clawhub), a public catalog of skills and plugins. And kwant runs on a machine you look after: if your bots live on a laptop that is switched off, routines wait until it is back on. A small VPS with the systemd setup in [Install & run](https://kwant.si/docs/install) avoids that.
+
+## Get started
+
+Install kwnt on a laptop, a VPS or with Docker, add a login, and import your workspace.
+
+Install
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && make run
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose up -d --build
+
+- [Install kwnt](https://kwant.si/docs/install)
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [OpenClaw vs Hermes Agent vs kwant](https://kwant.si/blog/openclaw-vs-hermes-agent-vs-kwant)
+
+- [Source and releases on GitHub](https://github.com/alexsergivan/kwant)
+
+## Questions about kwant and OpenClaw
+
+### What is a good open-source alternative to OpenClaw?
+
+It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.
+
+### Can I import my OpenClaw agents into kwant?
+
+Yes. Since 0.8.0, Settings › Import reads OpenClaw workspaces, and the desktop apps list ~/.openclaw under Found on this computer. Each workspace becomes a bot with its name, soul, instructions, memories, what it knows about you, and skills. Daily logs and first-run scripts are left out and listed in the preview, and keys and sign-ins are never read.
+
+### What does "Verified" mean in kwant?
+
+A task on the Mission board turns Verified only when its checks pass: a command such as the tests, a web address, a file, a review by a teammate who isn't the task's owner, or you pressing Verify. The bot that did the work can't verify it, and a check it adds to its own task waits for your OK.
+
+### Do I need Node.js to run kwant?
+
+No. The Mac, Linux and Windows apps and the one-line Linux install use a prebuilt program with the web app built in, and kwant sets up the rest itself. Only building kwant from source needs Rust and Node.js.
+
+### Is kwant free?
+
+The software is free under the AGPL-3.0, and commercial licenses are available. You pay for whatever model accounts or API keys you connect. kwant sends no telemetry to its developers.
+
+### What is kwnt?
+
+It is the program you install and run for kwant. Start it with kwnt serve.
+
+# https://kwant.si/alternatives/hermes-agent
+
+# A Hermes Agent alternative that checks the work
+
+kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.
+
+[Install kwant](https://kwant.si/deploy)
+[View on GitHub](https://github.com/alexsergivan/kwant)
+
+Hermes Agent is Nous Research's open-source, self-improving AI agent. According to [its README](https://github.com/NousResearch/hermes-agent), it creates skills from experience, improves them as it uses them, and talks to you from Telegram, Discord, Slack, WhatsApp, Signal or the terminal through one gateway. kwant is built around something else: a team of bots on hardware you control, where the work is checked before it counts as done.
+
+If you want to try kwant without starting over, it can read your Hermes home and each profile and recreate them as bots. See what the import brings across.
+
+## What kwant does differently
+
+- Verified means kwant checked it. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+
+- A bot that stops says so, and why. When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with Blocked: and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing Done: gets up to 2 more turns, then you get one Keep going? card. See [handoffs](https://kwant.si/docs/bots-and-teams#handoffs).
+
+- Nothing extra to install. kwant is one app for Mac or Linux (and a Windows beta), or one program, kwnt, with the web app built in. You don't install Node.js or Python yourself: the apps set up what they need on first start, and kwant installs Codex for you without Node. Docker is optional, only for VM mode and the bots' shared browser. Building kwant from source needs Rust and Node.js; the downloads don't. See [Install & run](https://kwant.si/docs/install).
+
+Hermes works on the same problem in its own way. Its Kanban board, added in [v0.13.0](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.5.7), blocks a task when an agent exits before it's complete, and since [v0.22.0](https://github.com/NousResearch/hermes-agent/releases/tag/v0.22.0) interrupted turns aren't reported as done. None of this makes Hermes Agent a bad product. The three points above are where kwant fits better.
+
+## Hermes Agent vs kwant
+
+We only list what we can show from kwant's own docs and from Hermes Agent's own README, docs and release notes, as read on November 16, 2026. Where we haven't checked a Hermes detail, we point you to [its docs](https://hermes-agent.nousresearch.com/docs/) rather than guess.
+
+Topic | Hermes Agent | kwant
+
+Where it runs | Your laptop, a VPS or a GPU cluster, with six terminal backends: local, Docker, SSH, Modal, Daytona and Vercel Sandbox ([README](https://github.com/NousResearch/hermes-agent)) | Your laptop, a VPS or Docker, on hardware you control
+
+Where you talk to it | Telegram, Discord, Slack, WhatsApp, Signal and the terminal, from one gateway, plus Hermes Desktop (README) | kwant's web app, the Mac app, the Linux and Windows apps (both in beta), a [phone app](https://kwant.si/docs/phone) you add from the browser, and one paired [Telegram](https://kwant.si/docs/telegram) chat per space
+
+What it runs on | Python. The installer manages its own Python environment with a bundled uv (README) | One program with the web app built in. No Node.js or Python for you to install
+
+Models | Nous Portal, OpenRouter, OpenAI, your own endpoint and [many others](https://hermes-agent.nousresearch.com/docs/integrations/providers) | Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, with failover across accounts
+
+When work counts as done | A Kanban board that blocks a task when an agent exits early ([v0.13.0 notes](https://github.com/NousResearch/hermes-agent/releases/tag/v2026.5.7)); see [its docs](https://hermes-agent.nousresearch.com/docs/) for how a task is checked | Verified only when its checks pass, run by kwant or by someone other than the bot that did the work. A bot that can't finish ends with Blocked: and what would unblock it
+
+Learning | A built-in learning loop: it creates skills from experience and improves them during use (README) | Per-bot [memories and skills](https://kwant.si/docs/memory-skills), plus [lessons](https://kwant.si/docs/lessons) kwant builds from failed checks and your send-backs, so a bot can't write its own
+
+Scheduled work | A built-in cron scheduler with delivery to any platform ([Cron Scheduling](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron)) | Routines and cron rules on your own machine; they run while the machine is on
+
+Tool safety | Command approval, DM pairing and container isolation ([Security](https://hermes-agent.nousresearch.com/docs/user-guide/security)) | Asks before bots run commands or edit files outside their folder, with three [approval](https://kwant.si/docs/approvals) modes. Payments always ask
+
+License | MIT ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE)) | AGPL-3.0, with commercial licenses available
+
+## Bring your Hermes Agent into kwant
+
+Open Settings › Import. Since 0.8.0 it reads Hermes Agent homes and profiles. In the Mac, Linux and Windows apps, Found on this computer lists ~/.hermes by name and count only. It reads nothing until you pick it, and it never follows a link out of the folder. On a server, pick the folder or a GitHub link instead. Every import shows a preview first, and nothing is created until you press Import.
+
+Your Hermes home, ~/.hermes, becomes one bot, and so does each profile in ~/.hermes/profiles/<name>. kwant brings across:
+
+- SOUL.md as the bot's soul
+
+- memories/MEMORY.md as its memories, one per § entry
+
+- memories/USER.md as what it knows about you
+
+- the skills you or your agent made, from skills/
+
+Skills that Hermes installs itself (listed in skills/.bundled_manifest) are left out, and the preview names them under Not brought over. kwant never reads .env, auth.json, config.yaml or your past sessions, so no keys or sign-ins come across: you add your logins in kwant. Cron jobs aren't part of the import, so set them up again as [routines](https://kwant.si/docs/routines). One Undo removes the whole import. See [Import bots](https://kwant.si/docs/bots-and-teams#import).
+
+## What you get in kwant after you move
+
+- Teams and handoffs. Group bots into teams with a lead and let them pass work with @mentions. Each hand-off gets a card, and the bot that handed it out reviews the result. See [teams and handoffs](https://kwant.si/docs/bots-and-teams).
+
+- A mission board. Every check and its evidence on the task's receipt, and checkpoints that let you undo a task's file changes. See the [mission board](https://kwant.si/docs/mission-board).
+
+- Routines. Schedule bot work with routines, cron rules and follow-ups. See [routines](https://kwant.si/docs/routines).
+
+- Approvals. Three [approval](https://kwant.si/docs/approvals) modes per space or bot, and [Flight School](https://kwant.si/docs/flight-school) tiers (Observe, Sandbox, Act) that set how much freedom each bot has earned.
+
+- Your models, your accounts. Add [multiple Claude, Codex and Grok accounts](https://kwant.si/docs/accounts) or API keys with failover. See [models and routing](https://kwant.si/docs/models).
+
+- Tools through MCP. Connect Model Context Protocol servers with per-bot access and approval before risky calls. See [MCP tools](https://kwant.si/docs/mcp).
+
+- Spaces. Keep work and home apart, each with its own bots, routines and approval rules. See [spaces](https://kwant.si/docs/spaces).
+
+## When Hermes Agent is still the better fit
+
+If you want one agent that learns from its own work and writes its own skills, that is what Hermes is built around. It also reaches you in more chat apps than kwant, and it can run on serverless backends such as Modal and Daytona that cost little while idle ([README](https://github.com/NousResearch/hermes-agent)). And kwant runs on a machine you look after: if your bots live on a laptop that is switched off, routines wait until it is back on. A small VPS with the systemd setup in [Install & run](https://kwant.si/docs/install) avoids that.
+
+## Get started
+
+Install kwnt on a laptop, a VPS or with Docker, add a login, and import your Hermes profiles.
+
+Install
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && make run
+
+$ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose up -d --build
+
+- [Install kwnt](https://kwant.si/docs/install)
+
+- [Quickstart](https://kwant.si/docs/quickstart)
+
+- [OpenClaw vs Hermes Agent vs kwant](https://kwant.si/blog/openclaw-vs-hermes-agent-vs-kwant)
+
+- [Source and releases on GitHub](https://github.com/alexsergivan/kwant)
+
+## Questions about kwant and Hermes Agent
+
+### What is a good open-source alternative to Hermes Agent?
+
+It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.
+
+### Can I import my Hermes Agent into kwant?
+
+Yes. Since 0.8.0, Settings › Import reads Hermes homes and profiles, and the desktop apps list ~/.hermes under Found on this computer. Your home and each profile become a bot with its soul, memories, what it knows about you, and the skills you made. Skills Hermes installed itself are left out and listed in the preview, and keys, settings and sessions are never read.
+
+### What does "Verified" mean in kwant?
+
+A task on the Mission board turns Verified only when its checks pass: a command such as the tests, a web address, a file, a review by a teammate who isn't the task's owner, or you pressing Verify. The bot that did the work can't verify it, and a check it adds to its own task waits for your OK.
+
+### Do I need Python to run kwant?
+
+No. The Mac, Linux and Windows apps and the one-line Linux install use a prebuilt program with the web app built in. kwant sets up what it needs itself, even on a computer with no Python. Only building kwant from source needs Rust and Node.js.
+
+### Is kwant free?
+
+The software is free under the AGPL-3.0, and commercial licenses are available. You pay for whatever model accounts or API keys you connect. kwant sends no telemetry to its developers.
+
+### What is kwnt?
+
+It is the program you install and run for kwant. Start it with kwnt serve.

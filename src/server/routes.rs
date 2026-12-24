@@ -1484,6 +1484,32 @@ pub(super) async fn continue_once_if_capped_into(
     busy_slot: Option<&super::busy_retry::Slot>,
     extra_meta: Option<serde_json::Value>,
 ) -> Result<String, String> {
+    let opts = TurnOpts { always_ask: started_by.is_some(), started_by: started_by.map(str::to_string), extra_meta, ..Default::default() };
+    continue_capped(scope, kwant, first, busy_slot, opts).await
+}
+
+/// [`continue_once_if_capped_into`] for a teammate's turn on a hand-off: the continuation has the
+/// options of the chat the task came from, as the first turn had.
+pub(super) async fn continue_once_if_capped_as(
+    scope: &TurnScope,
+    kwant: &Kwant,
+    first: Result<String, String>,
+    busy_slot: Option<&super::busy_retry::Slot>,
+    follow: &super::outsider_turns::Follow,
+) -> Result<String, String> {
+    let mut opts = TurnOpts::default();
+    follow.apply(&mut opts);
+    continue_capped(scope, kwant, first, busy_slot, opts).await
+}
+
+/// The one continuation both run; `opts` are its options besides the label and the busy slot.
+async fn continue_capped(
+    scope: &TurnScope,
+    kwant: &Kwant,
+    first: Result<String, String>,
+    busy_slot: Option<&super::busy_retry::Slot>,
+    opts: TurnOpts,
+) -> Result<String, String> {
     let Ok(text) = &first else {
         return first;
     };
@@ -1496,11 +1522,8 @@ pub(super) async fn continue_once_if_capped_into(
     }
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
-        always_ask: started_by.is_some(),
-        started_by: started_by.map(str::to_string),
         busy_slot: busy_slot.cloned(),
-        extra_meta,
-        ..Default::default()
+        ..opts
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
@@ -2611,14 +2634,16 @@ impl TurnOpts {
         (!self.delivery_continued && self.delivery_checked()).then(DeliveryNext::default)
     }
 
-    /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
-    /// retry already, a discussion round, or a no-tools turn. The parked row keeps only the prompt
-    /// and its retry runs with default options, so a no-tools turn would come back with tools over
-    /// the same untrusted text. Its caller gets the "out until" failure and retries itself.
     /// df3a: whether the stage engine reads this turn: a reply in the chat, not a fresh-eyes
     /// review, a discussion round, a replay, an audit, a purpose turn or an unsaved view.
     pub(super) fn stage_turn(&self) -> bool {
         !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
+    }
+
+    /// Whether the turn was started with an approval option of its own: its calls ask the person
+    /// more often than the space's setting says.
+    pub(super) fn asks_its_own_way(&self) -> bool {
+        self.always_ask || self.strict_ask || self.every_call
     }
 
     /// always-merge-in-every-turn: who this turn works for, for its "[Merging]" block; `None` when it
@@ -2637,8 +2662,21 @@ impl TurnOpts {
         }
     }
 
+    /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
+    /// retry already, a discussion round, a no-tools turn, a work-ahead run (nobody asked for it,
+    /// and only its caller posts it), or one with its own approval options
+    /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and its retry runs
+    /// with default options, so a turn that needs its own is not run again by itself. Its caller
+    /// gets the "out until" failure and says so, or retries itself. A hand-off's turn does park:
+    /// its retry starts from the hand-off, which works its options out again.
     pub(super) fn no_park(&self) -> bool {
-        self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || super::dev::reading_purpose(self.purpose.as_deref())
+        self.retried
+            || self.discussion.is_some()
+            || self.no_tools
+            || self.fresh_eyes
+            || (self.asks_its_own_way() && self.delegation_id.is_none())
+            || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
+            || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -3117,8 +3155,9 @@ pub(super) async fn turn_once(
         thread_id: scope.thread_id.clone(),
         started_at: chrono::Utc::now(),
         asks: Some(stop_asks(scope, &opts)),
-        // What a restart needs to continue it (0.9.5); steps are added as they run
-        prompt: Some(truncate_chars(&prompt, 64 * 1024).to_string()),
+        // What a restart needs to continue it (0.9.5); steps are added as they run. A turn with
+        // its own approval options isn't continued (the row doesn't keep them), so it has none
+        prompt: (!opts.asks_its_own_way()).then(|| truncate_chars(&prompt, 64 * 1024).to_string()),
         steps: None,
         resumed: Some(opts.resumed_after_restart),
     };
@@ -3247,6 +3286,8 @@ pub async fn interrupt_running_turns(state: &AppState) -> usize {
             };
             super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
         }
+        // An outside person who waited for that reply is told a person will answer
+        Box::pin(super::outsider_turns::cut_off(state, t)).await;
     }
     if !turns.is_empty() {
         tracing::info!(count = turns.len(), "marked chat replies cut short by a restart as interrupted");
@@ -3268,10 +3309,14 @@ pub(super) async fn restart_asks(state: &AppState, t: &crate::db::continuity::Ru
 
 /// Continues a reply in a person's own chat that a restart cut off, once, by parking it to run
 /// right away with a note on what was cut off (see [`super::restart_resume`]). False when it
-/// isn't continued: not a person's chat, already a continuation, no message recorded, or a card
+/// isn't continued: not a person's chat, already a continuation, no message recorded, an outside
+/// person's thread (its turns have options of their own, which the record doesn't keep), or a card
 /// or browser step of that turn still waits on the person (answering it resumes the work).
 async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::RunningTurn) -> bool {
     if !restart_asks(state, t).await || super::channel_archive::is_archived(state, t.channel_id.as_deref()).await {
+        return false;
+    }
+    if super::outsider_turns::is_outsiders_thread(state, t.thread_id.as_deref()).await {
         return false;
     }
     let Some(prompt) = super::restart_resume::prompt(t) else {
@@ -5156,7 +5201,7 @@ async fn run_kwant_turn_inner(
                 slot.put(step.clone());
             } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts)) {
                 // boxed: inline, its state made this turn's future overflow a test thread's stack
-                Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries)).await;
+                Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries, !opts.asks_its_own_way())).await;
             } else if !continues && !opts.no_tools && stop_asks(scope, &opts) {
                 // Boxed: a covered wall tests MCP servers and may start a turn, and that state
                 // inline made this turn's future overflow a test thread's stack (#1262 round 6)
@@ -5493,6 +5538,8 @@ async fn send_chat_routed(
     // Set when that is the lead of a gathered list of questions (see `super::asks`)
     let mut gathered: Option<serde_json::Value> = None;
     let mut last_speaker: Option<String> = None;
+    // Another bot's plain question is open and the message doesn't really ask about kwant: not Pip's
+    let mut not_for_pip = false;
     // The channel route worked out while deciding that, reused below instead of asking Laya twice
     let mut pre_route: Option<crate::router::team::ChannelRoute> = None;
     if let (None, None, None, None, Some(cid)) =
@@ -5503,8 +5550,11 @@ async fn send_chat_routed(
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
         let channel = state.db.get_channel(cid).await.ok().flatten();
         let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
-        // #general has every bot in the space, so a new question there isn't about a routine's post
-        last_speaker = if general {
+        // #general has every bot in the space, so a new question there isn't about a routine's post;
+        // a bare "yes" may well be
+        last_speaker = if general && crate::router::team::is_go_ahead(&payload.prompt) {
+            crate::router::sticky::last_speaker_for_a_go_ahead(&recent, &all_kwants)
+        } else if general {
             crate::router::sticky::last_speaker_outside_routines(&recent)
         } else {
             recent.iter().rev().find(|m| m.sender_role == "kwant")
@@ -5514,14 +5564,17 @@ async fn send_chat_routed(
             let mut sticks = true;
             // A plain "…?" reply gives way when the message clearly belongs to another bot
             if let Some(channel) = channel.as_ref().filter(|_| !a.card) {
-                // In #general a message about kwant itself is Pip's (routed there below)
+                // In #general a real question about kwant itself is Pip's (routed there below). One that
+                // only looks like it may be the answer, so it stays with the bot that asked
                 let pip = if general {
                     super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
                 } else {
                     None
                 };
-                if let Some(pip) = pip {
-                    sticks = pip.id == a.kwant.id;
+                let pip_asked = pip.as_ref().is_some_and(|p| p.id == a.kwant.id);
+                not_for_pip = pip.is_some() && !pip_asked && !super::guide::asks_about_the_app(&payload.prompt);
+                if pip.is_some() && !not_for_pip {
+                    sticks = pip_asked;
                 } else {
                     let left_out = not_routed(&state, &space, &all_kwants).await;
                     let members = routing_members(channel, &all_kwants, &left_out);
@@ -5967,7 +6020,7 @@ async fn send_chat_routed(
                 let general = channel.name == "general";
                 // kg4: a question about kwant itself in #general goes to Pip, the guide, before
                 // any routing; everything else routes as before (Pip is never a candidate)
-                let guide = if general && channel.routing_mode == "auto" {
+                let guide = if general && channel.routing_mode == "auto" && !not_for_pip {
                     super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
                 } else {
                     None
@@ -6818,11 +6871,25 @@ pub async fn load_turn_limits(state: &AppState) {
 /// gets the reason and the person a 500 that names `what`, in the screen's words. Settings before it
 /// in the same save stay saved, so the sentence never says that nothing was.
 async fn keep_setting(state: &AppState, key: &str, value: &str, what: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    state.db.set_setting(key, value).await.map_err(|e| {
-        tracing::warn!("saving the setting {key} failed: {e}");
-        let error = format!("Could not save {what}. Check free disk space, then save again.");
-        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error })))
-    })
+    state.db.set_setting(key, value).await.map_err(|e| not_kept(key, what, e))
+}
+
+/// [`keep_setting`] for settings that only make sense together: when one can't be written, none is.
+pub(crate) async fn keep_settings_together(
+    state: &AppState,
+    settings: &[(&str, String)],
+    what: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let pairs: Vec<(&str, &str)> = settings.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
+    state.db.set_settings(&pairs).await.map_err(|e| not_kept(&keys.join(", "), what, e))
+}
+
+/// The log line and the answer for a setting that wasn't written. Never the value: it can be a secret.
+fn not_kept(key: &str, what: &str, e: crate::db::DbError) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::warn!("saving the setting {key} failed: {e}");
+    let error = format!("Could not save {what}. Check free disk space, then save again.");
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error })))
 }
 
 pub async fn save_settings(
@@ -6973,11 +7040,7 @@ pub async fn save_settings(
         },
         _ => None,
     };
-    if let Err(e) =
-        super::continuity::save_notify_settings(&state, payload.notify_webhook_url, payload.notify_on).await
-    {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e }))));
-    }
+    super::continuity::save_notify_settings(&state, payload.notify_webhook_url, payload.notify_on).await?;
     // A new key or Ollama URL is checked right away, in the background
     let typed = |key: Option<String>| key.filter(|k| !k.starts_with('•') && !k.is_empty());
     let mut engines_changed = false;
@@ -9424,6 +9487,30 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    /// The parked row keeps only the prompt, so a turn with its own approval options is not
+    /// parked: each option on its own, and every place that sets them.
+    #[test]
+    fn a_turn_with_its_own_approval_options_never_parks() {
+        use super::TurnOpts;
+        assert!(!TurnOpts::default().asks_its_own_way());
+        assert!(TurnOpts { always_ask: true, ..TurnOpts::default() }.no_park());
+        assert!(TurnOpts { strict_ask: true, ..TurnOpts::default() }.no_park());
+        assert!(TurnOpts { every_call: true, ..TurnOpts::default() }.no_park());
+        // A hand-off's retry starts from the hand-off and works its options out again
+        assert!(!TurnOpts { every_call: true, delegation_id: Some("d".into()), ..TurnOpts::default() }.no_park());
+        assert!(TurnOpts::always_asking("x").no_park());
+        assert!(TurnOpts::strict_asking("x").no_park());
+        for set in [super::super::telegram::customers::customer_opts, super::super::desk_turns::guest_opts, super::super::santa_desk::maker_opts] {
+            let mut opts = TurnOpts::default();
+            set(&mut opts);
+            assert!(opts.no_park());
+            // A paused bot's budget hold parks only turns without a purpose, and never these
+            assert!(opts.purpose.is_some());
+        }
+        // A routine's and a person's own turn keep the space's setting, so they still park
+        assert!(!TurnOpts { started_by: Some("Morning brief".into()), ..TurnOpts::default() }.no_park());
     }
 
     /// old-sign-in-ask-lets-go: a blocked job starts again with default options, so only a turn that

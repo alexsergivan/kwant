@@ -2,7 +2,7 @@
 //! specialist that runs in its own thread in the background and reports back to the chat it came
 //! from. See `design-A.md` (batch 2) for the API and SSE contract.
 
-use super::routes::{continue_once_if_capped, continue_once_if_capped_into, scope_for, try_kwant_turn, TurnOpts};
+use super::routes::{continue_once_if_capped_as, scope_for, try_kwant_turn, TurnOpts};
 use super::AppState;
 use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use crate::db::spaces::SpaceId;
@@ -846,6 +846,8 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
     // 0.9.5: nobody watches a hand-off, so a busy browser step it ends on is retried here, bounded
     // (see [`super::busy_retry::unwatched`]); one that still ends busy fails back to its lead
     let mut on_started: Option<futures::future::BoxFuture<'static, ()>> = Some(on_started);
+    // A task from a customer's or a guest's chat keeps that chat's options, a retry included
+    let follow = super::outsider_turns::follow_hand_off(&state, &d).await;
     let outcome = super::busy_retry::unwatched(&scope, &specialist.name, &prompt, |p, slot| {
         let mut opts = TurnOpts::default();
         // marks the hand-off running once, when its first turn gets its slot
@@ -858,11 +860,12 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
         // never `completed` with the error as its result
         opts.error_result_fails = true;
-        let (scope, specialist) = (&scope, &specialist);
+        follow.apply(&mut opts);
+        let (scope, specialist, follow) = (&scope, &specialist, &follow);
         // boxed, so the retry loop around the turn adds no stack to it
         async move {
             let outcome = Box::pin(try_kwant_turn(scope, specialist, p, opts)).await;
-            Box::pin(continue_once_if_capped_into(scope, specialist, outcome, None, Some(&slot), None)).await
+            Box::pin(continue_once_if_capped_as(scope, specialist, outcome, Some(&slot), follow)).await
         }
     })
     .await;
@@ -1182,7 +1185,11 @@ async fn report_to_lead(state: &AppState, d: &Delegation, opening: Option<String
         return;
     }
     if let Some(batch) = finished_batch(state, d).await {
-        continue_lead(state, d, &batch, opening, stop).await;
+        // A customer's or a guest's hand-offs are answered to them, the person's own to the person
+        for part in super::outsider_turns::split_batch(state, batch).await {
+            let of = part.iter().find(|b| b.id == d.id).unwrap_or(&part[0]).clone();
+            continue_lead(state, &of, &part, opening.clone(), stop).await;
+        }
     }
 }
 
@@ -1283,8 +1290,11 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
         // turn, so it's posted as "Couldn't finish … after your reply", never as the result
         opts.error_result_fails = true;
+        // As in `run`: the options of the chat the task came from
+        let follow = super::outsider_turns::follow_hand_off(&state, &d).await;
+        follow.apply(&mut opts);
         let outcome = try_kwant_turn(&scope, &specialist, prompt, opts).await;
-        let outcome = continue_once_if_capped(&scope, &specialist, outcome, None).await;
+        let outcome = continue_once_if_capped_as(&scope, &specialist, outcome, None, &follow).await;
         let stopped = job.token.is_cancelled();
         // Busy until the result is posted and the lead's own job took over, as in `run`
         let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&d.lead_kwant_id).to_string()]);
@@ -1484,8 +1494,10 @@ async fn continue_lead(
     // 30i-b: a Stop on the chat from here on cancels this job; one before it cancelled only the
     // job that held the chat while the result was reported, so the person stopped the lead's
     // resume before it began. The results stay posted and the cards stay as they are.
+    let follow = super::outsider_turns::follow_batch(state, batch).await;
     if stop.is_some_and(CancellationToken::is_cancelled) {
         stop_reviews(state, batch).await;
+        follow.deliver(state, &lead, Err("stopped".into())).await;
         return tracing::info!(delegation = %d.id, "the chat was stopped while its hand-off reported: the lead isn't resumed");
     }
     // The lead hears these results now (a hand-off sent back and finished again): an earlier Stop
@@ -1513,6 +1525,14 @@ async fn continue_lead(
                 "({who} got this task because {}'s result @mentioned it; you didn't send it yourself.)\n",
                 name_of(state, &from.specialist_kwant_id).await
             ));
+        }
+        if follow.is_theirs() {
+            // The follow-up answers someone outside: nothing here is for them to act on
+            if b.status != "completed" || open_question(state, b).await.is_some() {
+                results.push_str("(This part isn't done. Don't start it again and don't say it is done.)\n");
+            }
+            results.push('\n');
+            continue;
         }
         if let Some(q) = open_question(state, b).await {
             results.push_str(&format!(
@@ -1550,7 +1570,15 @@ async fn continue_lead(
         ),
         (None, _) => format!("All {} tasks you delegated have ended.", batch.len()),
     };
-    let prompt = format!(
+    let prompt = if follow.is_theirs() {
+        format!(
+            "{opening} The results are quoted here:\n\n{results}\
+            Check each result against what was asked in this chat, then answer the person who wrote here, in your own words: \
+            only what they asked for, nothing about teammates, tasks or how you work. If something they asked for is missing, \
+            don't pretend it is done."
+        )
+    } else {
+        format!(
         "{opening} The results are in the chat above, quoted here:\n\n{results}\
         Check each result against what the user asked. If something is missing or wrong, hand that teammate a concrete \
         correction by @mention (below). If a task failed, was stopped or was cut short, say so plainly. Don't repeat the \
@@ -1559,7 +1587,9 @@ async fn continue_lead(
         changes).\n\n\
         {rules}",
         rules = handoff_rules(),
-    );
+        )
+    };
+    let prompt = follow.prompt(state, &lead, prompt).await;
     // The follow-up may hand on by @mention, like any lead reply: to the next teammate, or back to
     // one that just reported with a correction (not a mention that only credits it), within the
     // usual limits.
@@ -1569,9 +1599,16 @@ async fn continue_lead(
     let mut opts = TurnOpts::default();
     opts.beside_running = beside_running;
     opts.lead_resume = true;
+    follow.apply(&mut opts);
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let before = super::keep_going::snapshot(state, &context, &lead).await;
-    let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
+    let mut outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
+    // A customer's or a guest's answer goes to them, once, and hands nothing on from here
+    let reviewed_as = if outcome.is_ok() { ReviewKind::AfterResults } else { ReviewKind::Missed };
+    if follow.is_theirs() {
+        let result = std::mem::replace(&mut outcome, Err("answered outside".into()));
+        follow.deliver(state, &lead, result).await;
+    }
     // 32h: the person stopped the lead's turn: nothing runs after it, no review turn either (it
     // posted "Both pass: …" under the stopped summary). The cards wait in Review for the person
     if scope.cancel_token.is_cancelled() {
@@ -1584,8 +1621,7 @@ async fn continue_lead(
     // the reminder ran straight after and the lead posted the same reply twice or three times).
     // A results turn that failed left no summary in the chat, so its review line is the only word
     // there and is kept whole, as for a missed card (#2440 QA F2)
-    let kind = if outcome.is_ok() { ReviewKind::AfterResults } else { ReviewKind::Missed };
-    review_turn_as(state, batch, kind).await;
+    review_turn_as(state, batch, reviewed_as).await;
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -1593,6 +1629,11 @@ async fn continue_lead(
         super::routes::run_handoffs_boxed(&scope, &spoken, &[(lead.clone(), reply.clone())], &user_prompt).await;
         // The chain may be over now: several open questions for the person become one list
         super::asks::consolidate(&scope).await;
+        // Work for someone outside goes no further by itself: what kwant starts from here on has
+        // the person's own options
+        if follow.only_asks() {
+            return;
+        }
         // Nothing handed on, asked or marked done: the lead goes on (after the review above, so
         // a review line isn't where the chat stops)
         super::keep_going::after_lead_turn(&scope, &lead, before, reply).await;
@@ -1716,6 +1757,10 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
     opts.quiet_finish = true;
     // Like the lead's report turn: past the hold limit it doesn't wait for the turn that handed out
     opts.beside_running = lead_turn_runs(state, batch.iter());
+    // The review is the lead's own note on the card: it asks like the chat's turns, and its line
+    // is sent to nobody outside
+    let from_outside = super::outsider_turns::follow_batch(state, batch).await;
+    from_outside.asking().apply(&mut opts);
     if kind == ReviewKind::AfterResults {
         opts.after_results_review = Some(AfterResults { delegation_ids: asked, since: Utc::now() });
     }

@@ -1,0 +1,2 @@
+### Fixed
+- A late answer in a Telegram customer's or a front desk guest's chat now reaches them, and so does the reply after a browser step or a sign-in you finish later, or after a teammate's work. If nobody answers a card there, or the answer is a late No, they're told once that a person will reply. Work that goes on from such a chat, a teammate's too, keeps that chat's approval settings (#2814)
