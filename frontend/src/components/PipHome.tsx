@@ -13,7 +13,7 @@ import { useShellBand } from '../shellBand';
 import { useHosted } from '../hosted';
 import { ScrollRow } from './ScrollRow';
 import { Message } from './Message';
-import { notSentTo } from '../plainWords';
+import { notSentTo, stillNotSent } from '../plainWords';
 import {
   type GuideInfo,
   type GuideScreen,
@@ -482,6 +482,8 @@ interface FailedSend {
   held: string[];
   /** Sending again can't work and the box was taken, so a suggested question is only left in the strip. */
   inStrip?: boolean;
+  /** Something else was sent since: one line, so on a short page the new bubble and its answer still have room. */
+  small?: boolean;
 }
 
 const answering = (mood: string) => mood === 'thinking' || mood === 'working';
@@ -497,6 +499,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   // PX-11: a failed send keeps the text and says so once, with one "Send again".
   const [failed, setFailed] = useState<FailedSend | null>(null);
   const problem = failed && notSentTo(failed.err, 'Pip', failed.held[0]);
+  const oneLine = failed?.small ? stillNotSent(failed.held[0]) : null;
   const [pending, setPending] = useState<PendingQuestion | null>(null);
   // Sent, and Pip's turn hasn't started yet.
   const [waiting, setWaiting] = useState(false);
@@ -525,7 +528,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
     setSending(true);
     // Sending something else leaves the questions that are still held, and their error, where they are.
     const others = failed?.held.filter((h) => h !== q) ?? [];
-    setFailed(failed && others.length ? { ...failed, held: others } : null);
+    setFailed(failed && others.length ? { ...failed, held: others, small: true } : null);
     setPending({ text: q, seen: new Set((msgs ?? []).map((m) => m.id)) });
     // A chip leaves a draft in the box alone.
     setText((now) => (now.trim() === q ? '' : now));
@@ -669,11 +672,12 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
           <Message
             tone={problem.tone}
             problem="pip-send"
-            head={problem.head}
-            why={problem.why}
-            details={problem.raw}
-            className="mb-2"
+            head={oneLine ?? problem.head}
+            why={oneLine ? undefined : problem.why}
+            details={oneLine ? undefined : problem.raw}
             action={problem.retry ? { label: 'Send again', busy: sending, busyLabel: 'Send again', onClick: sendAgain } : undefined}
+            // The button sits beside the words, on the phone too, and a long question stops at three lines.
+            className={oneLine ? 'mb-2 !flex-nowrap [overflow-wrap:anywhere] [&>.kw-msg-act]:!w-auto [&_.kw-msg-head]:line-clamp-3' : 'mb-2'}
           />
         )}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">
