@@ -4,7 +4,7 @@
 //! An `@` after an ASCII letter or digit (a mail address) is no shorthand and is never touched.
 
 use std::collections::HashMap;
-use std::path::{is_separator as is_folder_separator, Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// What keeps an `@` plain text: a zero-width space.
 pub const PLAIN: char = '\u{200B}';
@@ -22,10 +22,6 @@ const MAX_READ: usize = 1024 * 1024;
 /// Windows' answer for a name no file can have there, like one with a `"` in it.
 const ERROR_INVALID_NAME: i32 = 123;
 
-/// Rust counts this character as white space, JavaScript doesn't. (U+FEFF is the other way round;
-/// no other character differs.)
-const NEXT_LINE: char = '\u{85}';
-
 /// Which `@` get the character.
 pub enum Which<'a> {
     Every,
@@ -41,7 +37,7 @@ pub fn plain_at(text: &str, which: Which<'_>) -> String {
     plain_at_with(text, which, |path| match std::fs::metadata(path) {
         Ok(_) => true,
         // No permission, say, still means something is there
-        Err(e) => !(e.kind() == std::io::ErrorKind::NotFound || (cfg!(windows) && e.raw_os_error() == Some(ERROR_INVALID_NAME))) || differs_by_program(path),
+        Err(e) => !(e.kind() == std::io::ErrorKind::NotFound || (cfg!(windows) && e.raw_os_error() == Some(ERROR_INVALID_NAME))),
     })
 }
 
@@ -86,15 +82,6 @@ fn is_separator(c: char) -> bool {
     matches!(c, '/' | '\\')
 }
 
-/// White space to each of the CLIs.
-fn is_space(c: char) -> bool {
-    c.is_whitespace() && c != NEXT_LINE
-}
-
-fn is_letter(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
@@ -113,20 +100,11 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
         if self.seen.len() >= MAX_LOOKUPS || self.read >= MAX_READ {
             return true;
         }
-        // A U+0085 in front is part of the name to one program and space to another
-        let (after, later) = (after.trim_start_matches(is_space), after.trim_start());
-        self.starts(after) || (later.len() < after.len() && self.starts(later))
-    }
-
-    /// Whether `text` starts with a name, in quotes or not.
-    fn starts(&mut self, text: &str) -> bool {
-        let Some(quoted) = text.strip_prefix('"') else { return self.word(text) };
-        if self.quote(quoted) || self.word(quoted) {
-            return true;
+        let after = after.trim_start();
+        if let Some(quoted) = after.strip_prefix('"') {
+            return self.quote(quoted) || self.word(quoted);
         }
-        // The quote can also be part of a name of signs only
-        let Some(word) = self.up_to(text, is_space) else { return true };
-        !word.contains(is_letter) && self.signs(word)
+        self.word(after)
     }
 
     /// The start of `text` up to the first character `ends` picks, or all of it; `None` when that
@@ -143,26 +121,21 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
         if inner.len() == text.len() {
             return false; // no closing quote
         }
-        // As JavaScript trims it
-        let inner = inner.trim_matches(|c| is_space(c) || c == '\u{feff}');
+        let inner = inner.trim();
         self.path(inner) || inner.match_indices('#').any(|(i, _)| self.path(&inner[..i]))
-    }
-
-    /// The word up to the next space, and that cut at the first U+0085.
-    fn word(&mut self, text: &str) -> bool {
-        // Before the word's end is looked for, so a long run of these stays cheap
-        if starts_like_a_share(text) {
-            return true;
-        }
-        let Some(word) = self.up_to(text, is_space) else { return true };
-        self.name(word) || word.split_once(NEXT_LINE).is_some_and(|(start, _)| self.name(start))
     }
 
     /// The word, the word without the punctuation it ends in, and the word cut before each
     /// character a name rarely has. A `.`, `-`, `/` or `\` inside the word is part of the name
     /// (`app.route` is not `app`).
-    fn name(&mut self, word: &str) -> bool {
-        let Some(first) = word.find(is_letter) else { return self.signs(word) };
+    fn word(&mut self, text: &str) -> bool {
+        // Before the word's end is looked for, so a long run of these stays cheap
+        if starts_like_a_share(text) {
+            return true;
+        }
+        let Some(word) = self.up_to(text, char::is_whitespace) else { return true };
+        // Dots and slashes alone name no file
+        let Some(first) = word.find(|c: char| c.is_alphanumeric() || c == '_') else { return false };
         if self.path(word) || self.path(word.trim_end_matches(|c| !is_word(c))) {
             return true;
         }
@@ -172,27 +145,8 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
             if i > first && !is_word(c) && !inside && self.path(&word[..i]) {
                 return true;
             }
-            // Signs with only a line range behind them: `---#L1`, `---:1-1`
-            if i < first && matches!(c, '#' | ':') && self.signs(&word[..i]) {
-                return true;
-            }
         }
         false
-    }
-
-    /// A word without a letter or digit (`---`, an emoji) is a name only as a whole, so a line of
-    /// signs costs one look-up.
-    fn signs(&mut self, word: &str) -> bool {
-        // Windows leaves out dots at the end of a name, so there `...` is the folder itself
-        let is_folder = |part: &str| matches!(part, "" | "." | "..") || (cfg!(windows) && part.chars().all(|c| c == '.'));
-        if word.split(is_folder_separator).all(is_folder) {
-            return false;
-        }
-        if word.split(is_separator).all(|part| part == "~" || is_folder(part)) {
-            // Not the home folder, which is no file, but something with that name
-            return self.either(self.folder.join(word));
-        }
-        self.path(word)
     }
 
     /// Whether `name` exists, read the way the CLIs read it.
@@ -203,20 +157,15 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
         if starts_like_a_share(name) {
             return true;
         }
-        if let (Some(rest), Some(home)) = (name.strip_prefix('~'), self.home) {
-            if (rest.is_empty() || rest.starts_with(is_separator)) && self.either(home.join(rest.trim_start_matches(is_separator))) {
-                return true;
+        let path = match (name.strip_prefix('~'), self.home) {
+            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(is_separator) => {
+                home.join(rest.trim_start_matches(is_separator))
             }
-        }
-        // Also after a `~`, which not every program reads as the home folder
-        self.either(self.folder.join(name)) || (cfg!(windows) && drive_path(name).is_some_and(|p| self.look_up(p)))
-    }
-
-    /// Whether `path` exists, as written or shortened: `gone/../note.txt` is `note.txt` to a
-    /// program that shortens a path before it opens it.
-    fn either(&mut self, path: PathBuf) -> bool {
+            _ => self.folder.join(name),
+        };
+        // `gone/../note.txt` is `note.txt` to a program that shortens a path before it opens it
         let short = shortened(&path);
-        (short != path && self.look_up(short)) || self.look_up(path)
+        (short != path && self.look_up(short)) || self.look_up(path) || (cfg!(windows) && drive_path(name).is_some_and(|p| self.look_up(p)))
     }
 
     fn look_up(&mut self, path: PathBuf) -> bool {
@@ -237,58 +186,6 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
 fn starts_like_a_share(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(is_separator) && chars.next().is_some_and(is_separator)
-}
-
-/// Whether `path` goes through a folder each program has its own of, like `/proc/self` or
-/// `/dev/fd`, by name or by a link. That kwant finds nothing there says nothing about the CLI.
-/// The rest of `/proc` and `/dev` is the same for both, so `"@/dev/utils"` in code stays as it is.
-#[cfg(unix)]
-fn differs_by_program(path: &Path) -> bool {
-    let parts = |p: &Path| p.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect::<Vec<_>>();
-    let (mut at, mut rest, mut links) = (PathBuf::new(), parts(path), 0);
-    while let Some(part) = rest.pop() {
-        match part.components().next() {
-            Some(Component::ParentDir) => {
-                at.pop();
-                continue;
-            }
-            Some(Component::Normal(_)) => at.push(&part),
-            Some(Component::RootDir) => {
-                at = part;
-                continue;
-            }
-            _ => continue,
-        }
-        if is_own_folder(&at) {
-            return true;
-        }
-        match std::fs::read_link(&at) {
-            // The same limit as Linux has
-            Ok(_) if links == 40 => return true,
-            Ok(target) => {
-                links += 1;
-                at.pop();
-                rest.extend(parts(&target));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-            Err(_) => {} // no link
-        }
-    }
-    false
-}
-
-#[cfg(not(unix))]
-fn differs_by_program(_: &Path) -> bool {
-    false
-}
-
-/// `/proc/self`, `/proc/thread-self`, `/proc/<number>` or `/dev/fd`.
-#[cfg(unix)]
-fn is_own_folder(path: &Path) -> bool {
-    path == Path::new("/dev/fd")
-        || path.strip_prefix("/proc").ok().and_then(Path::to_str).is_some_and(|p| {
-            matches!(p, "self" | "thread-self") || (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        })
 }
 
 /// `path` with each `..` taking away the part before it, without asking the disk.
