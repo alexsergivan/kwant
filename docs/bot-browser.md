@@ -24,8 +24,9 @@ check needed" card goes to the chat of exactly that turn ([live-activity.md](liv
 - `/api/sandbox/:id/{navigate,page,act,cite}` (no bot) is the person's browser panel. A CAPTCHA
   met there is asked in the newest turn on that browser. While the browser is held for a person's
   step it answers 409 with `HELD_FOR_PERSON` ("Take control in the browser panel … or press Done
-  or Decline on the card"), where a bot's address gets `HELD_FOR_BOT` ("Stop browser actions and
-  end your turn").
+  or Decline on the card"), where a bot's address gets the text of
+  `human_steps::held_text` (each step's kind, site and when it was asked, then "Stop browser actions
+  and end your turn").
 - If a bot's address matches no live turn on that browser (its turn ended, or a wrong id), nobody
   is asked: the card never goes to another bot or another thread.
 - Known limit: the `kwant_id` and `chat_id` in the path are trusted. Any caller that can already
