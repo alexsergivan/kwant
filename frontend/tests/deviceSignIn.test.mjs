@@ -208,6 +208,7 @@ test('sessions API: list uncached, revoke by id, an already-gone session is fine
 test('words for how a session was made, and how long ago', () => {
   assert.equal(m.viaLabel('link'), 'Signed in with a link');
   assert.equal(m.viaLabel('device'), 'Approved from another device');
+  assert.equal(m.viaLabel('account'), 'Signed in from your kwant.si account');
   assert.equal(m.viaLabel('token'), 'Signed in with the token');
   assert.equal(m.ago('2026-10-25T11:59:50Z', NOW), 'just now');
   assert.equal(m.ago('2026-10-25T11:55:00Z', NOW), '5 min ago');

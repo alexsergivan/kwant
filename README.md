@@ -6,7 +6,7 @@
 
 <p align="center">A team of AI bots on your laptop or server. The lead bot hands work to the others,<br>risky steps wait for your OK, and “done” means a check passed, not a bot’s word.</p>
 
-<p align="center"><b>One ~40 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
+<p align="center"><b>One ~50 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
 
 ```sh
 curl -fsSL https://kwant.si/install.sh | sh
@@ -357,7 +357,7 @@ The first start needs `huggingface.co`. Behind a proxy that blocks it, start kwa
 
 ## Hosted mode
 
-kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. Leave all three unset on a kwant you run yourself: nothing changes there.
+kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. `KWNT_CLOUD_HANDOFF_PUBKEY` is the public key kwant checks an "Open my kwant" ticket from the account page with. Leave all four unset on a kwant you run yourself: nothing changes there.
 
 ---
 

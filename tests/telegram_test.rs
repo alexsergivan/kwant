@@ -67,6 +67,26 @@ async fn paired(env: &Env, tg: &MockTelegram, n: u32) -> Bot {
     bot
 }
 
+/// team-names-with-accents: "@équipe" from Telegram for a team called "Équipe" was answered with
+/// "There's no bot called équipe".
+#[tokio::test]
+async fn a_team_with_accents_typed_in_telegram_is_known() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 23).await;
+    let team = json!({"name": "Équipe", "lead_kwant_id": env.a, "member_kwants": [env.a]});
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(team)).await;
+    assert!(s.is_success(), "{s} {v}");
+    tg.text(&bot, &PERSON, "@équipe are you there");
+    // Taken in order: the line for a later message shows the first one had time for its own
+    tg.text(&bot, &PERSON, "@Nobodyhere are you there");
+    let told = tg.wait_send(&bot, |c| c.text().starts_with("There's no bot called ")).await;
+    assert!(told.text().starts_with("There's no bot called Nobodyhere in "), "{}", told.text());
+    let general = general(&env).await;
+    let msgs = env.state.db.list_messages(&general, 100).await.unwrap();
+    assert!(msgs.iter().any(|m| m.text == "@équipe are you there"), "the @ stays: {msgs:?}");
+}
+
 async fn first_name(env: &Env, kwant: &str) -> String {
     let k = env.state.db.get_kwant(kwant).await.unwrap().unwrap();
     k.name.split_whitespace().next().unwrap().to_string()

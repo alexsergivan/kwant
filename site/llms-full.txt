@@ -626,7 +626,7 @@ A task counts as Verified only when kwant runs the check itself, such as a test 
 
 ### What does kwant cost while idle?
 
-The software stays free while it sits idle. On kwnt 0.12.36, Linux x86_64, idle use was about 77 MB of RAM and a cold start took about 0.4 s. You still pay for the computer or server that keeps it running, and for model usage when bots actually work. A hosted server such as Railway bills you for what the service uses.
+The software stays free while it sits idle. In [our benchmark](https://kwant.si/blog/idle-self-hosted-agent-server-benchmark), a fresh install of kwnt 0.12.36 on Linux x86_64, without the Laya router or the bots' browser, used about 77 MB of RAM and started in about 0.4 s. You still pay for the computer or server that keeps it running, and for model usage when bots actually work. A hosted server such as Railway bills you for what the service uses.
 
 ### How large is the kwant download?
 

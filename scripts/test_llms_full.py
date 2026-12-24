@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""llms-full.txt copies page text, keeps words apart and rewrites a ~40 MB download figure to ~50 MB."""
+"""llms-full.txt copies page text and keeps words apart."""
 import pathlib
 import sys
 import unittest
@@ -10,13 +10,6 @@ import build_site  # noqa: E402
 
 
 class LlmsFullText(unittest.TestCase):
-    def test_download_size_is_rewritten(self):
-        html = '<main><p>One ~40 MB download for a server.</p></main>'
-        text = build_site.html_to_readable(html, "index.html")
-        self.assertIn("~50 MB", text)
-        self.assertNotIn("~40 MB", text)
-        self.assertNotIn("40 MB", text)
-
     def test_cells_and_card_labels_stay_apart(self):
         html = ('<main><table><tr><th>Topic</th><th>kwant</th></tr>\n<tr><th scope="row">Price</th><td>Free</td></tr></table>'
                 '<ul><li><a href="/packs/sales"><b>Sales</b><span>Finds leads.</span></a></li>'

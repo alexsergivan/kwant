@@ -2117,7 +2117,6 @@ def html_to_readable(page_html, page_path):
     text = re.sub(r"</(p|div|section|article|tr|blockquote|pre|ul|ol|table|figure|figcaption|details|summary|li)>", "\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", "", text)
     text = html.unescape(text)
-    text = text.replace("~40 MB", "~50 MB")
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     lines = [line for line in lines if line != "-"]  # a list item that starts with a heading
     out, blank = [], False
