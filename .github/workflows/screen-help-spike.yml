@@ -27,7 +27,8 @@ jobs:
       - name: Install VS Code and Slack
         run: |
           brew install --cask visual-studio-code slack || true
-          xattr -dr com.apple.quarantine "/Applications/Visual Studio Code.app" /Applications/Slack.app || true
+          # the "downloaded from the Internet" prompt sat over the first run's measurements, Chrome's too
+          sudo xattr -dr com.apple.quarantine "/Applications/Visual Studio Code.app" /Applications/Slack.app "/Applications/Google Chrome.app" || true
       - name: A test mail account in Mail
         continue-on-error: true
         timeout-minutes: 10

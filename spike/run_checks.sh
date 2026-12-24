@@ -6,7 +6,8 @@ source spike/common.sh
 FX="$HOME/spike-fixtures"
 [ -f "$FX/doc.txt" ] || python3 spike/fixtures.py "$FX"
 build_checks || exit 1
-one() { echo "::group::$1"; checks "$1" "$OUT" "$FX" 320; screencapture -x "$OUT/$1-screen.png" || true; echo "::endgroup::"; }
+dev="$(xcode-select -p)"; echo "${dev%/Contents/Developer}" > "$FX/xcode-path"
+one() { killall "System Settings" 2>/dev/null; echo "::group::$1"; checks "$1" "$OUT" "$FX" 320; screencapture -x "$OUT/$1-screen.png" || true; echo "::endgroup::"; }
 one share
 one saved; pkill -x TextEdit || true
 one mailsender

@@ -472,7 +472,7 @@ func launch() -> NSRunningApplication? {
     switch mode {
     case "textedit": lsopen(["-a", "TextEdit", txt])
     case "safari": lsopen(["-a", "Safari", html])
-    case "chrome": lsopen(["-na", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check", "--user-data-dir=/tmp/spike-chrome", "file://\(html)"])
+    case "chrome": lsopen(["-na", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--user-data-dir=/tmp/spike-chrome", "file://\(html)"])
     case "notes": lsopen(["-a", "Notes"])
     case "mail": lsopen(FileManager.default.fileExists(atPath: "\(fixtureDir)/mail-account") ? ["-a", "Mail"] : ["-a", "Mail", "\(fixtureDir)/mail.eml"])
     case "vscode": lsopen(["-na", "Visual Studio Code", "--args", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-telemetry", "--new-window", txt])
@@ -501,6 +501,48 @@ func launch() -> NSRunningApplication? {
     return a
 }
 
+// MARK: - system prompts that would sit on top of what is measured
+
+let dialogMarks = ["bypass the system", "find devices", "downloaded from"]
+
+func screenText() -> [(String, CGRect)] {
+    guard let c = shareable(), let d = c.displays.first else { return [] }
+    let b = CGDisplayBounds(d.displayID)
+    guard let img = capture(SCContentFilter(display: d, excludingWindows: []), CGRect(origin: .zero, size: b.size), 1) else { return [] }
+    var out: [(String, CGRect)] = []
+    for (t, r) in ocr(img, fast: false) {
+        let origin = CGPoint(x: b.minX + r.minX * b.width, y: b.minY + r.minY * b.height)
+        out.append((t, CGRect(origin: origin, size: CGSize(width: r.width * b.width, height: r.height * b.height))))
+    }
+    return out
+}
+func dialogsShowing(_ text: [(String, CGRect)]) -> [String] {
+    let all = text.map { $0.0 }.joined(separator: " ")
+    return dialogMarks.filter { all.contains($0) }
+}
+func clickAt(_ p: CGPoint) {
+    for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(150_000)
+    }
+}
+/// Answers "Allow" on a throwaway runner, and reports what is still on screen afterwards.
+func clearSystemDialogs() -> [String: Any] {
+    _ = screenText() // the first capture is what raises the screen recording prompt
+    sleep(5)
+    var clicked: [String] = []
+    for _ in 0..<6 {
+        let text = screenText()
+        let showing = dialogsShowing(text)
+        if showing.isEmpty { break }
+        guard let allow = text.first(where: { $0.0.trimmingCharacters(in: .whitespaces) == "Allow" }) else { break }
+        clicked.append(showing.joined(separator: ", "))
+        clickAt(CGPoint(x: allow.1.midX, y: allow.1.midY))
+        sleep(2)
+    }
+    return ["clicked": clicked, "left": dialogsShowing(screenText())]
+}
+
 // MARK: - the measurement
 
 func measure() {
@@ -510,6 +552,7 @@ func measure() {
     let disp = CGDisplayBounds(CGMainDisplayID())
     report["display"] = rectList(disp)
     report["scale"] = Double(CGDisplayCopyDisplayMode(CGMainDisplayID())!.pixelWidth) / Double(disp.width)
+    report["dialogs_before"] = clearSystemDialogs()
     guard let running = launch() else { report["error"] = "app didn't start"; return }
     let pid = running.processIdentifier
     if let b = running.bundleURL.flatMap({ Bundle(url: $0) }) { report["app_version"] = b.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
@@ -737,6 +780,7 @@ func measure() {
     if let fresh = capture(filter, winRect, 1) { annotate(fresh, winRect.origin, marks, "\(outDir)/\(mode)-marks.png") }
     saveReport()
 
+    report["dialogs_after"] = dialogsShowing(screenText())
     measureDriver(pid, win, points, app)
     if mode == "safari" || mode == "chrome" { privateWindows(pid, app) }
 }

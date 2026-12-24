@@ -175,7 +175,7 @@ func checkMailSetup() {
     var steps: [String] = []
     for step in 0..<18 {
         sleep(4)
-        let nodes = tree(mailWindows(app), 600)
+        let nodes = tree(mailWindows(app), 600, false)
         dumpTree(mailWindows(app), "mail-setup-\(step).txt")
         screenShot("mail-setup-\(step)")
         let inputs = fields(nodes)
@@ -185,8 +185,13 @@ func checkMailSetup() {
             FileManager.default.createFile(atPath: "\(fixtureDir)/mail-account", contents: nil)
             break
         }
+        if let link = nodes.first(where: { $0.role == "AXLink" && allText($0).contains("choose from a list") }) {
+            press(link.el); steps.append("\(step): opened the provider list")
+            report["steps"] = steps
+            continue
+        }
         if let other = nodes.first(where: { ($0.role == "AXRadioButton" || $0.role == "AXCheckBox") && allText($0).contains("Other Mail") }) {
-            press(other.el); steps.append("\(step): chose Other Mail Account"); sleep(1)
+            press(other.el); clickAt(CGPoint(x: other.frame.midX, y: other.frame.midY)); steps.append("\(step): chose Other Mail Account"); sleep(1)
         }
         var filled: [String] = []
         for f in inputs {
@@ -548,8 +553,10 @@ func checkIDE(_ xcode: Bool) {
     let big = "\(fixtureDir)/big"
     if xcode {
         // opening the folder opens the package as a project
-        lsopen(["-a", "Xcode", big]); sleep(45)
-        lsopen(["-a", "Xcode", "\(big)/Sources/Big/File1500.swift"]); sleep(10)
+        let xcodeApp = (try? String(contentsOfFile: "\(fixtureDir)/xcode-path", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Xcode"
+        report["xcode_app"] = xcodeApp
+        lsopen(["-a", xcodeApp, big]); sleep(45)
+        lsopen(["-a", xcodeApp, "\(big)/Sources/Big/File1500.swift"]); sleep(10)
         chord(38, [.maskCommand, .maskShift]); sleep(6)
     } else {
         lsopen(["-na", "Visual Studio Code", "--args", "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-telemetry", "--new-window", "\(big)/Sources/Big"]); sleep(20)
@@ -568,7 +575,7 @@ func checkIDE(_ xcode: Bool) {
     points.append(CGPoint(x: b.midX, y: b.midY))
     boundedWalk(app, pid, xcode ? "xcode_3000_files" : "vscode_3000_files", points)
     dumpTree([focusWindow(app) ?? app], "\(mode).txt")
-    run("/usr/bin/pkill", ["-f", xcode ? "Xcode.app" : "Visual Studio Code.app"])
+    run("/usr/bin/pkill", ["-f", xcode ? "/Xcode[^/]*[.]app/" : "Visual Studio Code.app"])
 }
 
 // MARK: - 5. two displays
@@ -643,6 +650,7 @@ if mode == "window" || mode == "table" {
     DispatchQueue.global().asyncAfter(deadline: .now() + 240) { exit(0) }
 } else {
     DispatchQueue.global(qos: .userInteractive).async {
+        report["dialogs_before"] = clearSystemDialogs()
         switch mode {
         case "share": checkShare()
         case "saved": checkSaved()
