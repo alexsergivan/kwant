@@ -143,14 +143,25 @@ export function plainLine(p: Pick<PlainError, 'head' | 'why'>): string {
   return p.why ? `${p.head} ${p.why}` : p.head;
 }
 
+/** At most 60 characters of what someone wrote, for quoting it in a line. */
+const shortQuote = (text: string) => {
+  const c = [...text];
+  return c.length > 60 ? `${c.slice(0, 59).join('').trimEnd()}…` : text;
+};
+
 /**
  * A message that didn't go (errors-said-once PX-01/11/13): "Not sent to Pike" + why + "Your text is kept.".
  * The composer keeps the text, so the words say so; the one action is "Send again" (only when `retry`).
+ * `question`: it isn't in the box, because other text is there. Then "Send again" is the only place it's kept, so the
+ * words name what it sends, and a restart has the button too.
  */
-export function notSentTo(err: unknown, to: string): PlainError {
-  const kept = 'Your text is kept.';
+export function notSentTo(err: unknown, to: string, question?: string): PlainError {
+  const kept = question === undefined ? 'Your text is kept.' : `Send again sends “${shortQuote(question)}”.`;
   const p = plainError(err, { what: `send to ${to}`, unchanged: kept });
-  if (p.kind === 'restarting') return { ...p, why: `This comes back by itself. ${kept}` };
+  if (p.kind === 'restarting') {
+    if (question === undefined) return { ...p, why: `This comes back by itself. ${kept}` };
+    return { ...p, tone: 'bad', head: `Not sent to ${to}`, why: `kwant is restarting. ${kept}`, retry: true };
+  }
   if (p.kind === 'already-answered' || p.kind === 'gone') return p;
   if (p.kind === 'disk-full') return { ...p, head: `Not sent to ${to}`, why: `The disk kwant runs on is full. ${kept}` };
   return { ...p, head: `Not sent to ${to}`, why: p.why ?? kept };

@@ -488,7 +488,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   // PX-11: a failed send keeps the text and says so once, with one "Send again".
   const [error, setError] = useState<PlainError | null>(null);
   // The question "Send again" sends when it couldn't go back in the box, because a draft was there. The button is
-  // then the only place it's kept, so it shows for every error (a restart too, which has no button otherwise).
+  // then the only place it's kept, so the error names it.
   const [unsent, setUnsent] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingQuestion | null>(null);
   // Sent, and Pip's turn hasn't started yet.
@@ -545,9 +545,11 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
       await refresh();
     } catch (err) {
       setPending(null);
-      if (fieldRef.current?.value.trim()) setUnsent(q);
-      else setText(q);
-      setError(notSentTo(err, 'Pip'));
+      const draft = !!fieldRef.current?.value.trim();
+      const problem = notSentTo(err, 'Pip', draft ? q : undefined);
+      if (!draft) setText(q);
+      else if (problem.retry) setUnsent(q);
+      setError(problem);
     } finally {
       setSending(false);
     }
@@ -568,7 +570,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   const { hosted } = useHosted();
   // Next to the box, never in the conversation. Not while Pip answers, nor while it waits for the person: a tapped
   // question would be taken as their answer.
-  const asked = [...recent.filter((m) => m.sender_role === 'user').map((m) => m.text), coming?.text ?? '', text];
+  const asked = [...recent.filter((m) => m.sender_role === 'user').map((m) => m.text), coming?.text ?? '', text, unsent ?? ''];
   const chips = msgs === null || reading || mood === 'needs_you' ? [] : chipsLeft(questionsFor(screen, hosted), asked);
   const hasChips = chips.length > 0;
   const newest = coming ? coming.text : last ? `${last.id}:${last.text.length}` : '';
@@ -647,13 +649,13 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
         )}
         {error && (
           <Message
-            tone={unsent !== null ? 'bad' : error.tone}
+            tone={error.tone}
             problem="pip-send"
             head={error.head}
             why={error.why}
             details={error.raw}
             className="mb-2"
-            action={error.retry || unsent !== null ? { label: 'Send again', busy: sending, busyLabel: 'Sending…', onClick: () => void send(unsent ?? text) } : undefined}
+            action={error.retry ? { label: 'Send again', busy: sending, busyLabel: 'Sending…', onClick: () => void send(unsent ?? text) } : undefined}
           />
         )}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">

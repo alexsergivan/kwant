@@ -201,7 +201,11 @@ test('a failed send takes the bubble back, puts the question in the box, and Sen
   }
 });
 
-for (const [status, why] of [[500, 'fails'], [503, 'meets a restarting kwant']])
+const DRAFT_CASES = [
+  [500, 'fails', 'kwant hit an error. Show details has the log line.'],
+  [503, 'meets a restarting kwant', 'kwant is restarting.'],
+];
+for (const [status, why, cause] of DRAFT_CASES)
   test(`a tap leaves your draft in the box, also when the send ${why}; Send again sends the question`, async () => {
     const p = await panel([pips('Hi, I am Pip.')]);
     try {
@@ -211,6 +215,11 @@ for (const [status, why] of [[500, 'fails'], [503, 'meets a restarting kwant']])
       p.sends[0].refuse(status);
       const again = await until('Send again', () => [...p.host.querySelectorAll('button')].find((b) => b.textContent === 'Send again'));
       assert.equal(p.field().value, 'Can Pip read my');
+      const said = p.host.querySelector('[data-problem="pip-send"]').textContent;
+      assert.ok(said.includes('Not sent to Pip'), said);
+      assert.ok(said.includes(`${cause} Send again sends “${ONE}”.`), said);
+      assert.doesNotMatch(said, /Your text is kept|comes back by itself/);
+      assert.deepEqual(p.chips(), [WHO, MAKE], 'the one behind Send again is not offered twice');
       m.flushSync(() => again.click());
       assert.equal(p.sends[1].prompt, ONE);
       p.sends[1].accept();
@@ -220,3 +229,37 @@ for (const [status, why] of [[500, 'fails'], [503, 'meets a restarting kwant']])
       p.close();
     }
   });
+
+test('when sending again cannot work, there is no button, and the question is a suggestion again', async () => {
+  const p = await panel([pips('Hi, I am Pip.')]);
+  try {
+    p.type('Can Pip read my');
+    p.tap(ONE);
+    p.sends[0].refuse(404);
+    const said = await until('the error', () => p.host.querySelector('[data-problem="pip-send"]'));
+    assert.ok(said.textContent.includes('This one is gone.'), said.textContent);
+    assert.doesNotMatch(p.host.textContent, /Send again/);
+    assert.equal(p.field().value, 'Can Pip read my');
+    assert.deepEqual(p.chips(), [WHO, MAKE, ONE]);
+  } finally {
+    p.close();
+  }
+});
+
+test('a long question is cut at 60 characters where the error names it, and sent whole', async () => {
+  const long = 'Can a routine that runs every weekday morning also send its result to two channels?';
+  const p = await panel([pips('Hi, I am Pip.')]);
+  try {
+    p.type(long);
+    m.flushSync(() => p.host.querySelector('[aria-label="Send"]').click());
+    p.type('Can Pip read my');
+    p.sends[0].refuse();
+    const again = await until('Send again', () => [...p.host.querySelectorAll('button')].find((b) => b.textContent === 'Send again'));
+    const quoted = /Send again sends “(.*?)”/.exec(p.host.querySelector('[data-problem="pip-send"]').textContent)?.[1] ?? '';
+    assert.ok(quoted.endsWith('…') && quoted.length <= 60 && long.startsWith(quoted.slice(0, -1)), quoted);
+    m.flushSync(() => again.click());
+    assert.equal(p.sends[1].prompt, long);
+  } finally {
+    p.close();
+  }
+});
