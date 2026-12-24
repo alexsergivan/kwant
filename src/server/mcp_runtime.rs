@@ -518,6 +518,12 @@ impl BrokerApprover {
         if let Some((_, card)) = &floor {
             details["prod_floor"] = card.clone();
         }
+        // push-card-links-its-own-push: always yes or no here, so the app can tell "not a push"
+        // from a card made before this field
+        if floor.is_some() || payment.is_some() {
+            let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(std::path::Path::new);
+            details["has_push"] = json!(super::dev::prepush::call_has_push(&req.server, &req.tool, &req.arguments, cwd));
+        }
         // Its own field: `always_ask` means a turn kwnt started on its own (Ada, Nov 16)
         if home {
             details["home_always_ask"] = json!(true);
