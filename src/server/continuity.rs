@@ -3773,6 +3773,87 @@ mod tests {
         assert_eq!(loggable_url("not a url"), "<invalid url>");
     }
 
+    /// What a receiver that knows RFC 2047 shows for the `Title` header `value`, read by the mail parser.
+    fn title_read_back(value: &str) -> String {
+        let mail = format!("Subject: {value}\r\n\r\n");
+        let mail = mail_parser::MessageParser::default().parse(mail.as_bytes()).expect("a mail");
+        mail.subject().expect("a subject").to_string()
+    }
+
+    #[test]
+    fn a_plain_webhook_title_is_sent_as_it_is() {
+        for title in ["Routine \"Daily report\" failed", "Writer needs your approval", "100% = done? (yes) ~ #1_a\\b", ""] {
+            assert_eq!(webhook_title(title), title);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_keeps_letters_and_emoji() {
+        for title in [
+            "Routine \"Щоденний звіт\" failed",
+            "Routine \"Tägliche Grüße\" failed",
+            "Routine \"🌻 Garden 👩‍🌾\" failed",
+            "Home · Writer needs your approval",
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.starts_with("=?UTF-8?B?") && sent.is_ascii(), "{sent}");
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_long_webhook_title_is_split_between_characters() {
+        let long = format!("Routine \"{}\" failed", "Щоденний звіт про сад і город ".repeat(4).chars().take(100).collect::<String>());
+        // One to four plain letters first, so the four-byte emoji meet the end of a word at every offset
+        let shifted = (1..=4).map(|n| format!("{}{}", "a".repeat(n), "🌻".repeat(40)));
+        for title in std::iter::once(long).chain(shifted) {
+            let sent = webhook_title(&title);
+            let words: Vec<&str> = sent.split(' ').collect();
+            assert!(words.len() > 1, "{sent}");
+            for word in words {
+                assert!(word.len() <= 75, "{} characters: {word}", word.len());
+                // Each word is whole characters by itself
+                let bytes = word.strip_prefix("=?UTF-8?B?").and_then(|w| w.strip_suffix("?=")).expect(word);
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bytes).expect(word);
+                assert!(std::str::from_utf8(&bytes).is_ok(), "{word}");
+            }
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_a_webhook_title_becomes_a_space() {
+        for (title, shown) in [
+            ("Routine \"Daily\r\nX-Extra: 1\" failed", "Routine \"Daily X-Extra: 1\" failed"),
+            ("Routine \"Щоденний\nзвіт\" failed", "Routine \"Щоденний звіт\" failed"),
+            ("Tägliche\u{2028}Grüße\u{85}\t\u{7}!", "Tägliche Grüße !"),
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
+            assert_eq!(title_read_back(&sent), shown);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_that_looks_encoded_is_read_as_typed() {
+        for title in ["Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "=?UTF-8?Q?Hello?="] {
+            assert_eq!(title_read_back(&webhook_title(title)), title);
+        }
+    }
+
+    /// The request itself; it isn't sent, since a webhook must be https.
+    #[test]
+    fn the_webhook_request_carries_the_encoded_title() {
+        let title = "Routine \"Щоденний звіт\" failed";
+        let request = webhook_request(&reqwest::Client::new(), "https://ntfy.sh/my-topic", title, "Сад: 1 ✓".into()).build().unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().as_str(), "https://ntfy.sh/my-topic");
+        assert_eq!(request.headers()[reqwest::header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(request.body().and_then(|b| b.as_bytes()), Some("Сад: 1 ✓".as_bytes()));
+        assert_eq!(request.headers().get_all("Title").iter().count(), 1);
+        assert_eq!(title_read_back(request.headers()["Title"].to_str().unwrap()), title);
+    }
+
     #[test]
     fn clip_flattens_and_limits() {
         assert_eq!(clip("a\n b", 10), "a b");
