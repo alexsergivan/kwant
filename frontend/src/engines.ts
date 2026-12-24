@@ -1,5 +1,6 @@
 // Engines: whether each way of running a model (a CLI, an API key, Ollama) can run right now, from
 // GET /api/engines, and the shared Engine → Model choice stored in a kwant's preferred_model.
+import { aiNameHere } from './hosted';
 import { hasUsageLimits, isMistralModel, usageSummary, type Profile } from './profiles';
 
 export type EngineId = 'claude' | 'codex' | 'grok' | 'anthropic_api' | 'openai_api' | 'xai_api' | 'mistral_api' | 'ollama' | 'custom_api';
@@ -279,8 +280,8 @@ export function pickLabel(value: string, engines: EngineInfo[] | null = null): s
 }
 
 /** A bot's engine in words, for its tooltip in the bot list: "Laya picks the model", "Runs on Claude · Sonnet". */
-export function engineTip(value: string, engines: EngineInfo[] | null = null): string {
-  return parsePick(value).family === 'auto' ? 'kwant picks the AI' : `Runs on ${pickLabel(value, engines)}`;
+export function engineTip(value: string, engines: EngineInfo[] | null = null, here: string | null = aiNameHere()): string {
+  return parsePick(value).family === 'auto' ? 'kwant picks the AI' : `Runs on ${here ?? pickLabel(value, engines)}`;
 }
 
 /** "Claude Haiku (latest)" → "Haiku" when shown after the family name. */
@@ -470,12 +471,14 @@ export interface BadgeNames {
  * The badge for a bot: its pinned engine, or (auto) Laya's pick for the reply it's working on, else
  * the engine of its last reply. `liveTurn` is the running turn's `turn_runs_on`, null when resting.
  * null when there's nothing to show (no bot, or a pick this app can't read).
+ * `here`: the one name the AI has on kwant Cloud (hosted.ts aiNameHere); the tip then never names a model.
  */
 export function modelBadgeFor(
   kwant: { preferred_model?: string | null; profile_id?: string | null; last_ran_on?: RunsOn | null } | null | undefined,
   liveTurn: RunsOn | null | undefined,
   engines: EngineInfo[] | null = null,
   names: BadgeNames | null = null,
+  here: string | null = aiNameHere(),
 ): ModelBadge | null {
   if (!kwant) return null;
   const pick = parsePick(kwant.preferred_model);
@@ -484,11 +487,13 @@ export function modelBadgeFor(
     const family = familyOfRun(liveTurn);
     if (!family) return null;
     const what = names ? names.run(liveTurn) : runsOnLabel(liveTurn, engines);
-    const label = liveTurn.picked_by === 'fallback'
-      ? `Moved to ${what} for this reply`
-      : auto
-        ? `kwant picked ${what} for this reply`
-        : `Runs on ${what}`;
+    const label = here
+      ? `Runs on ${here}`
+      : liveTurn.picked_by === 'fallback'
+        ? `Moved to ${what} for this reply`
+        : auto
+          ? `kwant picked ${what} for this reply`
+          : `Runs on ${what}`;
     return { mark: family, resting: false, auto, cantRun: null, label, key: `${family}:${liveTurn.model ?? ''}` };
   }
   if (auto) {
@@ -500,7 +505,7 @@ export function modelBadgeFor(
       resting: true,
       auto,
       cantRun: null,
-      label: `kwant picks the AI. Last reply: ${names ? names.run(last) : runsOnLabel(last, engines)}`,
+      label: here ? 'kwant picks the AI' : `kwant picks the AI. Last reply: ${names ? names.run(last) : runsOnLabel(last, engines)}`,
       key: `${family}:${last.model ?? ''}:rest`,
     };
   }
@@ -513,7 +518,8 @@ export function modelBadgeFor(
     resting: false,
     auto,
     cantRun,
-    label: `Runs on ${names ? names.pick(kwant) : shortPickLabel(kwant.preferred_model ?? '', engines)}${suffix}`,
+    // On Cloud a saved engine isn't what runs, so whether it is signed in says nothing either.
+    label: here ? `Runs on ${here}` : `Runs on ${names ? names.pick(kwant) : shortPickLabel(kwant.preferred_model ?? '', engines)}${suffix}`,
     key: `${family}:${pick.model ?? ''}`,
   };
 }
@@ -522,14 +528,16 @@ export function modelBadgeFor(
  * Why a bot pinned to one engine can't run now, or null when it can (or it isn't pinned). Only with failover
  * off: with failover on, a signed-out engine's turn moves on and really runs, so the dot stays green.
  * The words are the badge's own tip, "Runs on Grok · signed out" (0.9.7 model-badge QA).
+ * Null on kwant Cloud (`here`): every bot runs on kwant AI there, whatever engine it has saved.
  */
 export function pinnedCantRun(
   kwant: { preferred_model?: string | null; profile_id?: string | null; profile_failover?: boolean } | null | undefined,
   engines: EngineInfo[] | null | undefined,
   names: BadgeNames | null = null,
+  here: string | null = aiNameHere(),
 ): string | null {
-  if (!kwant || kwant.profile_failover !== false) return null;
-  const badge = modelBadgeFor({ preferred_model: kwant.preferred_model, profile_id: kwant.profile_id }, null, engines ?? null, names);
+  if (here || !kwant || kwant.profile_failover !== false) return null;
+  const badge = modelBadgeFor({ preferred_model: kwant.preferred_model, profile_id: kwant.profile_id }, null, engines ?? null, names, null);
   return badge && !badge.auto && badge.cantRun ? badge.label : null;
 }
 

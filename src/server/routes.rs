@@ -2591,6 +2591,20 @@ impl TurnOpts {
         self.discussion.is_none() && !self.fresh_eyes && !self.no_tools
     }
 
+    /// The turn runs under tighter rules than default options give: it asks about every call, or
+    /// sees or uses less. Or kwnt works ahead in it while the person is away, which nobody asked for.
+    /// Its job is never started again as an ordinary turn, and it closes no card that waits for the
+    /// person (see [`super::continuity::SelfScope::guarded`]).
+    fn guarded(&self) -> bool {
+        let purpose = self.purpose.as_deref();
+        self.always_ask
+            || self.strict_ask
+            || self.every_call
+            || !self.delivery_checked()
+            || super::dev::reading_purpose(purpose)
+            || purpose == Some(super::work_ahead::PURPOSE)
+    }
+
     /// The slot the save step leaves the delivery check's one continuation in: none for the
     /// continuation itself, so a turn is continued once at most.
     fn continuation_slot(&self) -> Option<DeliveryNext> {
@@ -2605,6 +2619,22 @@ impl TurnOpts {
     /// review, a discussion round, a replay, an audit, a purpose turn or an unsaved view.
     pub(super) fn stage_turn(&self) -> bool {
         !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
+    }
+
+    /// always-merge-in-every-turn: who this turn works for, for its "[Merging]" block; `None` when it
+    /// never gets one: a turn the stage engine doesn't read, one with no tools, one kwnt started on
+    /// its own or where every call asks (an outsider's), or a bot's chat-API message.
+    fn merge_starter(&self) -> Option<super::stage_engine::Starter> {
+        use super::stage_engine::Starter;
+        if !self.stage_turn() || self.no_tools || self.every_call || self.always_ask || self.strict_ask {
+            return None;
+        }
+        match (&self.delegation_id, self.source.as_ref().map(|s| s.kind)) {
+            (Some(id), _) => Some(Starter::HandOff(id.clone())),
+            (None, Some("person" | "routine")) => Some(Starter::Person),
+            (None, Some(_)) => None,
+            (None, None) => Some(Starter::Chat),
+        }
     }
 
     pub(super) fn no_park(&self) -> bool {
@@ -2712,6 +2742,7 @@ pub(crate) fn is_persons(m: &Message) -> bool {
 /// What [`turn_start_boxed`] hands the turn: the stage step's text, the permission session, and
 /// the turn's plan lock, read before a turn with no session drops it (#1880 F1).
 struct TurnStarted {
+    /// The "[Framework step]" block, or an ordinary turn's "[Merging]" one; empty for neither.
     stage_step: Option<String>,
     mcp_turn: Option<(crate::mcp::McpTurnContext, String)>,
     plan_lock: Option<super::plan_lock::PlanLock>,
@@ -2737,6 +2768,7 @@ fn turn_start_boxed<'a>(
     scope: &'a TurnScope,
     target_kwant: &'a Kwant,
     stage: Option<(Option<&'a Message>, bool)>,
+    merge: Option<super::stage_engine::Starter>,
     with_tools: bool,
     turn_id: &'a str,
     cwd: Option<std::path::PathBuf>,
@@ -2756,6 +2788,7 @@ fn turn_start_boxed<'a>(
                 None
             }
         };
+        let merge = merge.filter(|_| with_tools && cwd.as_deref().is_some_and(crate::router::delivery::in_git_repo));
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): its future
         // (now with the chat's media sink) is large
         let mcp_turn = if with_tools {
@@ -2766,6 +2799,14 @@ fn turn_start_boxed<'a>(
         // No permission session to end the turn and drop the lock: drop it here, once the turn
         // has it, so a locked codex or grok turn with no session still starts locked (#1880 F1)
         let plan_lock = take_plan_lock(turn_id, mcp_turn.is_some());
+        // always-merge-in-every-turn: a turn with no step text says the person's Always allow on
+        // merging itself, here for the same reason (#2005)
+        let step = match (step, merge) {
+            (Some(s), Some(starter)) if s.is_empty() && plan_lock.is_none() => {
+                Some(super::stage_engine::merge_block(scope, target_kwant, starter).await)
+            }
+            (s, _) => s,
+        };
         TurnStarted { stage_step: step, mcp_turn, plan_lock }
     })
 }
@@ -3722,6 +3763,7 @@ async fn run_kwant_turn_inner(
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: opts.guarded(),
         };
         // A replay works in its own scratch browser and asks nobody
         let _turn_on_browser = opts.rehearse.is_none().then(|| state.human_steps.track_turn(&sandbox_target, turn_scope.clone()));
@@ -3925,7 +3967,8 @@ async fn run_kwant_turn_inner(
         // booked by this
         let mut cut_short = super::cut_short::CutShort::new(state, &target_kwant.id, &tag.turn_id);
         let TurnStarted { stage_step, mcp_turn, plan_lock } =
-            turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
+            turn_start_boxed(scope, target_kwant, stage, opts.merge_starter(), !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts)
+                .await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
                 session.linked = linked_dirs.clone();
@@ -5458,14 +5501,30 @@ async fn send_chat_routed(
         let recent = state.db.list_messages(cid, 30).await.unwrap_or_default();
         let open = state.db.list_questions(Some("open"), Some(cid), None).await.unwrap_or_default();
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
-        last_speaker = recent.iter().rev().find(|m| m.sender_role == "kwant").map(|m| m.sender_id.clone());
+        let channel = state.db.get_channel(cid).await.ok().flatten();
+        let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
+        // #general has every bot in the space, so a new question there isn't about a routine's post
+        last_speaker = if general {
+            crate::router::sticky::last_speaker_outside_routines(&recent)
+        } else {
+            recent.iter().rev().find(|m| m.sender_role == "kwant")
+        }
+        .map(|m| m.sender_id.clone());
         if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &all_kwants) {
             let mut sticks = true;
             // A plain "…?" reply gives way when the message clearly belongs to another bot
-            if !a.card {
-                if let Ok(Some(channel)) = state.db.get_channel(cid).await {
+            if let Some(channel) = channel.as_ref().filter(|_| !a.card) {
+                // In #general a message about kwant itself is Pip's (routed there below)
+                let pip = if general {
+                    super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
+                } else {
+                    None
+                };
+                if let Some(pip) = pip {
+                    sticks = pip.id == a.kwant.id;
+                } else {
                     let left_out = not_routed(&state, &space, &all_kwants).await;
-                    let members = routing_members(&channel, &all_kwants, &left_out);
+                    let members = routing_members(channel, &all_kwants, &left_out);
                     if channel.routing_mode == "auto" && members.len() > 1 {
                         let hints = super::rerouting::hints_for(&state, &space, &members).await;
                         let (name, lead) = (&channel.name, &channel.lead_kwant_id);
@@ -6946,7 +7005,7 @@ pub async fn save_settings(
     }
     kept?;
     if let Some(minutes) = payload.captcha_timeout_minutes {
-        let _ = state.db.set_setting(super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string()).await;
+        keep_setting(&state, super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string(), "how long a bot waits for you to solve a CAPTCHA").await?;
     }
     if payload.max_turns_per_agent.is_some() || payload.max_turns_global.is_some() {
         let (per_agent, global) = state.turns.limiter.limits();
@@ -6981,123 +7040,69 @@ pub async fn save_settings(
         kept?;
     }
     if let Some(m) = payload.delegation_follow_up_minutes {
-        let _ = state.db.set_setting(super::delegation::FOLLOW_UP_SETTING, &m.to_string()).await;
+        keep_setting(&state, super::delegation::FOLLOW_UP_SETTING, &m.to_string(), "when to check on delegated work").await?;
     }
     if let Some(h) = payload.waiting_follow_up_hours {
         let _ = state.db.set_setting(super::waiting::HOURS_SETTING, &h.to_string()).await;
         state.scheduler_wake.notify_one();
     }
-    if let Some(on) = payload.decide_first {
-        let _ = state.db.set_setting(super::decide::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(on) = payload.work_ahead {
-        let _ = state.db.set_setting(super::decide::WORK_AHEAD_SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(n) = payload.work_ahead_daily_cap {
-        let _ = state.db.set_setting(super::decide::WORK_AHEAD_CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(n) = payload.idea_jar_daily_cap {
-        let _ = state.db.set_setting(super::idea_jar::CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(on) = payload.mission_board {
-        let _ = state.db.set_setting(super::missions::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(m) = payload.mission_lease_minutes {
-        let _ = state.db.set_setting(super::missions::LEASE_SETTING, &m.to_string()).await;
-    }
-    if let Some(n) = payload.mission_default_budget_tokens {
-        let _ = state.db.set_setting(super::missions::BUDGET_SETTING, &n.to_string()).await;
-    }
-    if let Some(n) = payload.mission_default_task_budget_tokens {
-        let _ = state.db.set_setting(super::missions::TASK_BUDGET_SETTING, &n.to_string()).await;
-    }
-    if let Some(on) = payload.watchdog {
-        let _ = state.db.set_setting(super::watchdog::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(on) = payload.checkpoints {
-        let _ = state.db.set_setting(super::missions::checkpoints::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(n) = payload.checkpoint_max_mb {
-        let _ = state.db.set_setting(super::missions::checkpoints::MAX_MB_SETTING, &n.to_string()).await;
-    }
-    if let Some(n) = payload.checkpoint_keep {
-        let _ = state.db.set_setting(super::missions::checkpoints::KEEP_SETTING, &n.to_string()).await;
-    }
-    if let Some(m) = &payload.lessons {
-        let _ = state.db.set_setting(super::missions::lessons::SETTING, m).await;
-    }
-    if let Some(m) = &payload.memory_tidy {
-        let _ = state.db.set_setting(super::memory_tidy::SETTING, m).await;
-    }
-    if let Some(m) = &payload.autofix {
-        let _ = state.db.set_setting(super::missions::autofix::SETTING, m).await;
-    }
-    if let Some(n) = payload.recovery_budget_pct {
-        let _ = state.db.set_setting(super::missions::autofix::PCT_SETTING, &n.to_string()).await;
-    }
-    if let Some(on) = payload.flight_school {
-        let _ = state.db.set_setting(super::missions::flight_school::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(t) = &payload.flight_school_new_bot_tier {
-        let _ = state.db.set_setting(super::missions::flight_school::NEW_BOT_SETTING, t).await;
-    }
-    if let Some(m) = &payload.auditor {
-        let _ = state.db.set_setting(super::missions::auditor::SETTING, m).await;
-    }
-    if let Some(n) = payload.auditor_daily_cap {
-        let _ = state.db.set_setting(super::missions::auditor::CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(m) = &payload.auditor_model {
-        let _ = state.db.set_setting(super::missions::auditor::MODEL_SETTING, m).await;
-    }
-    if let Some(m) = &payload.verifier {
-        let _ = state.db.set_setting(super::missions::verifier::SETTING, m).await;
-    }
-    if let Some(n) = payload.verifier_daily_cap {
-        let _ = state.db.set_setting(super::missions::verifier::CAP_SETTING, &n.to_string()).await;
-    }
     {
-        use super::missions::foundry as f;
-        if let Some(m) = &payload.skill_foundry {
-            let _ = state.db.set_setting(f::SETTING, m).await;
+        use super::{bot_actions, cloud_signin, decide, idea_jar, memory_tidy, missions, watchdog};
+        use super::missions::{auditor, autofix, checkpoints, discovery, flight_school, foundry, lessons, truth_ledger, verifier};
+        let flag = |on: bool| on.to_string();
+        let on_off = |on: bool| String::from(if on { "on" } else { "off" });
+        let int = |n: i64| n.to_string();
+        // In the order they are written. The first that fails ends the save, so a limit comes before the
+        // switch it holds: work that costs something never starts under a limit the person just changed.
+        for (key, value, what) in [
+            (decide::SETTING, payload.decide_first.map(flag), "the “Bots decide reversible choices themselves” switch"),
+            (decide::WORK_AHEAD_CAP_SETTING, payload.work_ahead_daily_cap.map(|n| n.to_string()), "the daily limit on working ahead"),
+            (decide::WORK_AHEAD_SETTING, payload.work_ahead.map(flag), "the “Bots work ahead while I’m away” switch"),
+            (idea_jar::CAP_SETTING, payload.idea_jar_daily_cap.map(|n| n.to_string()), "how often free bots peek in the idea jar"),
+            (missions::BUDGET_SETTING, payload.mission_default_budget_tokens.map(int), "the token limit for new missions"),
+            (missions::TASK_BUDGET_SETTING, payload.mission_default_task_budget_tokens.map(int), "the token limit for new tasks"),
+            (missions::SETTING, payload.mission_board.map(flag), "the “Show the Mission board” switch"),
+            (missions::LEASE_SETTING, payload.mission_lease_minutes.map(int), "how long a quiet bot can hold a task"),
+            (watchdog::SETTING, payload.watchdog.map(flag), "the watchdog setting"),
+            (checkpoints::MAX_MB_SETTING, payload.checkpoint_max_mb.map(int), "the size limit for each checkpoint"),
+            (checkpoints::KEEP_SETTING, payload.checkpoint_keep.map(int), "how many checkpoints each task keeps"),
+            (checkpoints::SETTING, payload.checkpoints.map(flag), "the automatic checkpoints setting"),
+            (lessons::SETTING, payload.lessons, "the “Learn from earlier work” switch"),
+            (memory_tidy::SETTING, payload.memory_tidy, "the “Bots tidy their memory at night” switch"),
+            (autofix::PCT_SETTING, payload.recovery_budget_pct.map(int), "how much AutoFix retries may spend"),
+            (autofix::SETTING, payload.autofix, "how AutoFix retries failed tasks"),
+            (flight_school::SETTING, payload.flight_school.map(flag), "the “Flight School” switch"),
+            (flight_school::NEW_BOT_SETTING, payload.flight_school_new_bot_tier, "the Flight School tier for new bots"),
+            (auditor::CAP_SETTING, payload.auditor_daily_cap.map(int), "the daily limit on audits"),
+            (auditor::MODEL_SETTING, payload.auditor_model, "the audit model"),
+            (auditor::SETTING, payload.auditor, "the “Challenge important work with an audit” switch"),
+            (verifier::CAP_SETTING, payload.verifier_daily_cap.map(int), "the daily limit for the checker"),
+            (verifier::SETTING, payload.verifier, "the checker setting"),
+            (foundry::MODEL_SETTING, payload.skill_foundry_model, "the Skill Foundry model"),
+            (foundry::DRAFTS_SETTING, payload.skill_foundry_daily_drafts.map(int), "the daily limit on Skill Foundry drafts"),
+            (foundry::REPLAYS_SETTING, payload.skill_foundry_replays.map(int), "how many replays each Skill Foundry draft gets"),
+            (foundry::REPLAY_TOKENS_SETTING, payload.skill_foundry_replay_tokens.map(int), "the token limit for each Skill Foundry replay"),
+            (foundry::SETTING, payload.skill_foundry, "the Skill Foundry setting"),
+            (discovery::CAP_SETTING, payload.automation_discovery_daily_cap.map(int), "the daily limit on suggested routines"),
+            (discovery::SETTING, payload.automation_discovery, "the “Suggest routines from repeated tasks” switch"),
+            (truth_ledger::SETTING, payload.truth_ledger, "the Truth Ledger setting"),
+            (cloud_signin::SETTING, payload.allow_account_signin.map(on_off), "the kwant.si sign-in setting"),
+            (truth_ledger::SCAN_SETTING, payload.fact_dispute_scan.map(flag), "the Truth Ledger setting for notes that disagree"),
+            ("agent_tools", payload.agent_tools.map(on_off), "the “Bots can use their own tools” switch"),
+            (bot_actions::TIMEZONE_SETTING, timezone, "your time zone"),
+        ] {
+            let Some(value) = value else { continue };
+            keep_setting(&state, key, &value, what).await?;
         }
-        if let Some(m) = &payload.skill_foundry_model {
-            let _ = state.db.set_setting(f::MODEL_SETTING, m).await;
-        }
-        for (key, value) in [(f::DRAFTS_SETTING, payload.skill_foundry_daily_drafts), (f::REPLAYS_SETTING, payload.skill_foundry_replays), (f::REPLAY_TOKENS_SETTING, payload.skill_foundry_replay_tokens)] {
-            if let Some(n) = value {
-                let _ = state.db.set_setting(key, &n.to_string()).await;
-            }
-        }
-    }
-    if let Some(m) = &payload.automation_discovery {
-        let _ = state.db.set_setting(super::missions::discovery::SETTING, m).await;
-    }
-    if let Some(n) = payload.automation_discovery_daily_cap {
-        let _ = state.db.set_setting(super::missions::discovery::CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(m) = &payload.truth_ledger {
-        let _ = state.db.set_setting(super::missions::truth_ledger::SETTING, m).await;
-    }
-    if let Some(on) = payload.allow_account_signin {
-        let v = if on { "on" } else { "off" };
-        keep_setting(&state, super::cloud_signin::SETTING, v, "the kwant.si sign-in setting").await?;
-    }
-    if let Some(on) = payload.fact_dispute_scan {
-        let v = if on { "true" } else { "false" };
-        let _ = state.db.set_setting(super::missions::truth_ledger::SCAN_SETTING, v).await;
-    }
-    if let Some(on) = payload.agent_tools {
-        let _ = state.db.set_setting("agent_tools", if on { "on" } else { "off" }).await;
-    }
-    if let Some(tz) = timezone {
-        let _ = state.db.set_setting(super::bot_actions::TIMEZONE_SETTING, &tz).await;
     }
     if let Some(tz) = timezone_default {
-        let _ = state.db.set_setting_if_blank(super::bot_actions::TIMEZONE_SETTING, &tz).await;
+        // The browser's guess, not something the person saved: the app sends it again the next time it opens
+        if let Err(e) = state.db.set_setting_if_blank(super::bot_actions::TIMEZONE_SETTING, &tz).await {
+            tracing::warn!("saving the browser's time zone as the default failed: {e}");
+        }
     }
     if let Some(city) = location {
-        let _ = state.db.set_setting(super::bot_actions::LOCATION_SETTING, &city).await;
+        keep_setting(&state, super::bot_actions::LOCATION_SETTING, &city, "your city").await?;
     }
     if let Some(u) = pocket_public_url {
         if let Err(e) = state.db.set_setting(crate::pocket::address::PUBLIC_URL_SETTING, &u).await {
@@ -8220,9 +8225,9 @@ async fn navigate_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let result = navigate_sandbox(State(state.clone()), Path(page.clone()), payload).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
 async fn page_as(
@@ -8253,20 +8258,19 @@ async fn act_as(
         refuse_browser_off(&state, &b.kwant).await?;
     }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
-    refuse_while_held(&state, &page, by.is_some()).await?;
+    let note = refuse_while_held(&state, &page, by.as_ref()).await?;
     let caller = match &by {
         Some(b) => UploadCaller::Bot { kwant: &b.kwant, chat: b.chat.as_deref() },
         None => UploadCaller::None,
     };
     let result = act_sandbox(State(state.clone()), Path(page.clone()), payload, caller).await;
-    ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await
+    with_note(ask_on_wall(&state, &team_id, &page, by.as_ref().map(BotCall::caller), result).await, note)
 }
 
-/// What a browser call is told while the browser is held for the person's step: a bot (its own
-/// route) is told to stop and end its turn; the plain route is the person's panel, so it says
-/// where their step is instead.
-pub const HELD_FOR_BOT: &str = "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions and end your turn; you get a new one when they finish.";
-pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
+/// What the plain route is told while the browser is held for the person's step: it is the
+/// person's panel, so it says where their step is. A bot (its own route) is told which step it is
+/// and to stop ([`super::human_steps::held_text`]).
+pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Skip on the card in the chat first.";
 
 /// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
 /// (the shell route its prompt no longer names). The person's plain route is never checked.
@@ -8278,12 +8282,41 @@ async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (Status
 }
 
 /// A bot action on a browser page the person was handed for a step waits until they finish it.
-/// `team_id`: the page key (only that page is held; the team's other pages aren't).
-async fn refuse_while_held(state: &AppState, team_id: &str, bot: bool) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if super::human_steps::browser_is_held(state, team_id).await {
-        return Err((StatusCode::CONFLICT, Json(json!({"error": if bot { HELD_FOR_BOT } else { HELD_FOR_PERSON }}))));
+/// `team_id`: the page key (only that page is held; the team's other pages aren't). A bot's own
+/// call (`by`) first closes old sign-in asks of its own ([`super::human_steps::make_way`]); the note
+/// that says so goes with the answer ([`with_note`]). The plain route never closes a step.
+async fn refuse_while_held(state: &AppState, team_id: &str, by: Option<&BotCall>) -> Result<Option<String>, (StatusCode, Json<serde_json::Value>)> {
+    let held = match by {
+        Some(bot) => {
+            let turn = state.human_steps.turn_of(super::browser_pages::page_team(team_id), Some(bot.caller()));
+            super::human_steps::make_way(state, team_id, &bot.kwant, turn.as_ref()).await
+        }
+        None if super::human_steps::browser_is_held(state, team_id).await => Err(HELD_FOR_PERSON.to_string()),
+        None => Ok(None),
+    };
+    held.map_err(|text| (StatusCode::CONFLICT, Json(json!({"error": text}))))
+}
+
+/// Adds `note` to a browser answer's `notice`, after the one it may already carry.
+fn with_note(
+    result: Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>,
+    note: Option<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(note) = note else { return result };
+    let add = |Json(mut body): Json<serde_json::Value>| {
+        if let Some(obj) = body.as_object_mut() {
+            let notice = match obj.get("notice").and_then(|n| n.as_str()) {
+                Some(had) => format!("{had} {note}"),
+                None => note.clone(),
+            };
+            obj.insert("notice".into(), json!(notice));
+        }
+        Json(body)
+    };
+    match result {
+        Ok(body) => Ok(add(body)),
+        Err((status, body)) => Err((status, add(body))),
     }
-    Ok(())
 }
 
 /// Asks the person when the answer shows a CAPTCHA, or when a failed request left one on the
@@ -9239,6 +9272,36 @@ mod tests {
         assert!(check("Here it is.", None, false, &Seen::default()).outcome.is_none());
     }
 
+    /// always-merge-in-every-turn: whose turns may say the person's Always allow on merging. Never a
+    /// fresh-eyes, no-tools or reading turn, an outsider's, one kwnt started itself, or one a bot's
+    /// chat-API message started.
+    #[test]
+    fn only_the_persons_ordinary_turns_may_say_to_merge() {
+        use super::super::bot_status::TurnSource;
+        use super::super::stage_engine::Starter;
+        let source = |s: TurnSource| TurnOpts { source: Some(s), ..Default::default() };
+        let brief = Some(crate::server::dev::tickets::BRIEF_PURPOSE.to_string());
+        assert!(matches!(source(TurnSource::person()).merge_starter(), Some(Starter::Person)));
+        assert!(matches!(source(TurnSource::routine("Tidy")).merge_starter(), Some(Starter::Person)));
+        let hand_off = TurnOpts { delegation_id: Some("d1".into()), ..source(TurnSource::bot("Ada")) };
+        assert!(matches!(hand_off.merge_starter(), Some(Starter::HandOff(id)) if id == "d1"));
+        assert!(matches!(TurnOpts::default().merge_starter(), Some(Starter::Chat)), "its chat says who asked");
+
+        let mut outsider = source(TurnSource::person());
+        crate::server::outsider_turns::outsider_opts(&mut outsider, "a guest", "guest");
+        for (what, opts) in [
+            ("a guest's", outsider),
+            ("a bot's chat-API message", source(TurnSource::sender(false))),
+            ("fresh eyes", TurnOpts { fresh_eyes: true, ..source(TurnSource::person()) }),
+            ("no tools", TurnOpts { no_tools: true, ..source(TurnSource::person()) }),
+            ("reading", TurnOpts { purpose: brief, ..source(TurnSource::person()) }),
+            ("every call asks", TurnOpts { every_call: true, ..source(TurnSource::person()) }),
+            ("kwnt's own", TurnOpts { always_ask: true, ..Default::default() }),
+        ] {
+            assert!(opts.merge_starter().is_none(), "{what}");
+        }
+    }
+
     /// #469 round 3, must-fix 3: a code-change plan needs a git project.
     #[test]
     fn a_change_plan_only_in_a_git_folder() {
@@ -9361,6 +9424,30 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    /// old-sign-in-ask-lets-go: a blocked job starts again with default options, so only a turn that
+    /// had no tighter ones may leave its job with the step.
+    #[test]
+    fn a_turn_with_tighter_rules_is_guarded() {
+        use super::TurnOpts;
+        assert!(!TurnOpts::default().guarded());
+        assert!(!TurnOpts { nav_prompt: Some("open it".into()), purpose: Some("Morning post".into()), ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts::always_asking("Watch").guarded(), "work kwnt started by itself");
+        let mut outsider = TurnOpts::default();
+        super::super::outsider_turns::outsider_opts(&mut outsider, "a customer", "customer");
+        assert!(outsider.guarded(), "an outside person's message");
+        assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.guarded());
+        assert!(TurnOpts { purpose: Some(super::super::dev::map::draw::MAP_PURPOSE.into()), ..TurnOpts::default() }.guarded());
+    }
+
+    /// old-sign-in-ask-lets-go: kwnt works ahead with otherwise ordinary options, but the person is
+    /// away and asked for none of it.
+    #[test]
+    fn a_work_ahead_turn_is_guarded() {
+        use super::TurnOpts;
+        assert!(TurnOpts { purpose: Some(super::super::work_ahead::PURPOSE.into()), ..TurnOpts::default() }.guarded());
     }
 
     #[test]

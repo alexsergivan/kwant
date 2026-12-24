@@ -40,14 +40,26 @@ use tower::ServiceExt;
 /// On a Mission Control prompt: logs the prompt (with the task it holds) to prompts.log next to
 /// itself, streams its usage so far (10 input, 10 output), moves the task to review through its
 /// kwant tools, then reports the same final usage: 20 fresh tokens a turn, all known at hand-in.
-/// A task titled SLOWBUSY: works 3 s, then ends without handing it in.
+/// A task titled SLOWBUSY: works 3 s, then ends without handing it in. One titled with a key of
+/// MODEL_ERRORS: its model fails after a few steps with that error (three model calls, so it is the
+/// turn's result and not a refusal); with HANDSIN in the title too, only after handing the task in.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, os, re, sys, time, urllib.request
 args = sys.argv[1:]
+MODEL_ERRORS = {
+    "MODELFAILS": "API Error: 500 Internal server error",
+    "OUTOFCREDIT": "API Error: 400 Your credit balance is too low to run this model",
+    "SIGNEDOUT": "API Error: 401 Invalid authentication credentials",
+}
 if args[:1] == ["auth"]:
     print('{"loggedIn":true}')
     sys.exit(0)
 prompt = args[-1] if args else ""
+error = next((text for key, text in MODEL_ERRORS.items() if key in prompt), None)
+def model_error():
+    print(json.dumps({"type": "result", "is_error": True, "num_turns": 3, "result": error,
+                      "usage": {"input_tokens": 10, "output_tokens": 10}}))
+    sys.exit(0)
 held = re.search(r"You hold task (\S+) of", prompt)
 if held and "--mcp-config" in args:
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts.log"), "a") as f:
@@ -58,6 +70,8 @@ if held and "--mcp-config" in args:
         print(json.dumps({"type": "result", "is_error": False, "num_turns": 1, "result": "still on it",
                           "usage": {"input_tokens": 10, "output_tokens": 10}}))
         sys.exit(0)
+    if error and "HANDSIN" not in prompt:
+        model_error()
     start = {"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 10, "output_tokens": 1}}}
     print(json.dumps({"type": "stream_event", "event": start}), flush=True)
     print(json.dumps({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 10}}}), flush=True)
@@ -70,6 +84,8 @@ if held and "--mcp-config" in args:
             headers = dict(s.get("headers", {}), **{"content-type": "application/json"})
             req = urllib.request.Request(s["url"], data=json.dumps(call).encode(), headers=headers)
             urllib.request.urlopen(req, timeout=30).read()
+    if error:
+        model_error()
 print(json.dumps({"type": "result", "is_error": False, "num_turns": 1, "result": "done, sent for review",
                   "usage": {"input_tokens": 10, "output_tokens": 10}}))
 "#;
@@ -460,6 +476,91 @@ async fn a_failing_task_notifies_once_for_its_outcome_and_a_passing_one_still_no
     assert_eq!(got.len(), 2, "the passing task's turn notified once: {got:?}");
     assert!(attempts(&e, &t2).await.is_empty(), "no AutoFix attempt for a passing task");
     watch.abort();
+}
+
+/// A mission of one task titled `title` with `checks` for the stand-in CLI bot, run once;
+/// returns the bot's, the mission's and the task's ids.
+async fn run_titled(e: &Env, title: &str, checks: Value) -> (String, String, String) {
+    let ann = cli_bot(e).await;
+    let body = json!({"title": "Ship it", "goal": "a release", "lead_kwant_id": ann, "budget_tokens": 900_000,
+                      "channel_id": e.general, "tasks": [{"title": title, "owner": ann, "budget_tokens": 50_000, "checks": checks}]});
+    let mid = id(&person(e, "POST", "/api/missions", Some(body)).await);
+    let tid = id(&person(e, "GET", &format!("/api/missions/{mid}"), None).await["tasks"][0]);
+    let row = e.state.db.get_mission(&mid).await.unwrap().unwrap();
+    std::fs::create_dir_all(&row.workspace_path).unwrap();
+    (ann, mid, tid)
+}
+
+/// Runs `mid` once and waits for `tid`'s first failure and AutoFix's answer to it.
+async fn first_failure(e: &Env, mid: &str, tid: &str) -> (Value, kwnt::db::autofix::Attempt) {
+    person(e, "POST", &format!("/api/missions/{mid}/run"), Some(json!({"max_tasks": 1}))).await;
+    for _ in 0..600 {
+        if let (Some(f), Some(a)) = (failures(e, tid).await.first(), attempts(e, tid).await.first()) {
+            return (f.clone(), a.clone());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{tid} never failed: {}", task(e, tid).await);
+}
+
+// background-turns-keep-the-model-error: the model failed, so that is what the task's failure
+// says, and AutoFix waits before it tries again instead of calling the bot stalled
+#[tokio::test]
+async fn a_model_error_in_a_task_turn_is_the_tasks_failure_and_waits_to_retry() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (_, mid, tid) = run_titled(&e, "MODELFAILS", failing_check()).await;
+    let (f, a) = first_failure(&e, &mid, &tid).await;
+    assert_eq!(f["class"], "transient", "{f}");
+    assert!(f["summary"].as_str().unwrap().contains("API Error: 500"), "{f}");
+    assert_eq!((a.strategy.as_str(), a.status.as_str()), ("wait_and_retry", "scheduled"), "{a:?}");
+    runner_idle(&e.state, &mid).await;
+    assert_eq!(prompts(&tid).len(), 1, "it waits a minute first");
+}
+
+// ...and an empty balance or a lost sign-in keeps its own class: AutoFix never runs those again
+#[tokio::test]
+async fn a_task_turn_out_of_credit_or_signed_out_keeps_that_class_and_is_not_retried() {
+    for (title, class, says) in [("OUTOFCREDIT", "quota", "credit balance is too low"), ("SIGNEDOUT", "auth", "API Error: 401")] {
+        let e = setup().await;
+        autofix(&e, "on", 25).await;
+        let (_, mid, tid) = run_titled(&e, title, failing_check()).await;
+        let (f, a) = first_failure(&e, &mid, &tid).await;
+        assert_eq!(f["class"], class, "{title}: {f}");
+        assert!(f["summary"].as_str().unwrap().contains(says), "{title}: {f}");
+        assert_eq!((a.strategy.as_str(), a.status.as_str()), ("none", "skipped"), "{title}: {a:?}");
+        runner_idle(&e.state, &mid).await;
+        assert_eq!(prompts(&tid).len(), 1, "{title}: no second run");
+    }
+}
+
+// A guard, green before the change too: the work was handed in, so its one notification still
+// goes out when the model fails on the turn's last words
+#[tokio::test]
+async fn a_task_handed_in_before_the_model_error_still_notifies_once() {
+    let passing = json!([{"kind": "command", "spec": {"command": "echo fine"}}]);
+    for (checks, state) in [(passing, "verified"), (json!([]), "review")] {
+        let e = setup().await;
+        autofix(&e, "on", 25).await;
+        let (ann, mid, tid) = run_titled(&e, "HANDSIN then MODELFAILS", checks).await;
+        let (watch, notes) = finished_notes(&e.state, &ann);
+        person(&e, "POST", &format!("/api/missions/{mid}/run"), Some(json!({"max_tasks": 1}))).await;
+        wait_state(&e, &tid, state).await;
+        runner_idle(&e.state, &mid).await;
+        for _ in 0..40 {
+            if !notes.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // A second one would show up here
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let got = notes.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "{state}: one notification for the handed-in task: {got:?}");
+        assert!(failures(&e, &tid).await.is_empty(), "{state}: a handed-in task has no failure");
+        assert_eq!(prompts(&tid).len(), 1, "{state}: it ran once");
+        watch.abort();
+    }
 }
 
 // 0.9.6: nobody watches a runner turn, so one that ends on a busy browser step (by code) is

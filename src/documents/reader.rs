@@ -9,7 +9,9 @@
 //! [`crate::drivers::engines::server_reader_route`]. [`ApiReader::call`] and [`CliReader::call`]
 //! return the usage and cost with the text, refuse locally a request estimated over
 //! [`MAX_ESTIMATED_TOKENS`] (nothing is sent), and read kwant Cloud's gateway answers (402
-//! `kwant_ai_paused`, 413 `kwant_ai_too_long`, 503) into [`CallError`].
+//! `kwant_ai_paused` and `kwant_ai_not_active`, 413 `kwant_ai_too_long`, 503) into [`CallError`].
+//! A read that goes to the gateway ([`ApiReader::for_gateway`]) has its pictures made small enough
+//! for it first ([`super::shrink`]); every other read is sent as it is.
 
 use base64::Engine;
 use std::time::Duration;
@@ -23,8 +25,18 @@ const MAX_TOKENS: u32 = 4000;
 pub const MAX_ESTIMATED_TOKENS: u64 = 60_000;
 /// What one page image counts for in [`estimate_tokens`].
 pub const TOKENS_PER_PAGE: u64 = 1_600;
+/// What the hosted account's gateway counts for each page inside a PDF.
+const GATEWAY_TOKENS_PER_PDF_PAGE: u64 = 4_568;
 /// The sentence for a read refused by the 60k guard (or the gateway's 413).
 pub const TOO_LONG: &str = "This is too long for me to read";
+/// The largest request body sent to the hosted account's gateway, just under what it takes.
+const MAX_GATEWAY_BODY: usize = 1_900_000;
+/// What a page adds to the body besides its data (its block's fields), rounded up.
+const PAGE_FIELDS: usize = 200;
+/// The sentence for a page that can't be made small enough for the hosted account: a large PDF, a
+/// picture kwant can't open, or one with too many pixels.
+const TOO_BIG: &str =
+    "This file is too big for kwant AI, but photos of the pages that matter should work";
 
 /// Estimated input tokens of one read: characters ÷ 3, plus [`TOKENS_PER_PAGE`] per page.
 pub fn estimate_tokens(system: &str, prompt: &str, pages: &[Page]) -> u64 {
@@ -68,8 +80,12 @@ pub struct Reply {
 pub enum CallError {
     /// Over [`MAX_ESTIMATED_TOKENS`] (nothing was sent), or the gateway's 413.
     TooLong(String),
-    /// kwant Cloud's 402 `kwant_ai_paused`: its own sentence and, when it said, the reset time.
+    /// kwant Cloud's 402 `kwant_ai_paused`: its own sentence and, when it said, the reset time (a
+    /// pause for everyone has none).
     Paused { message: String, resets_at: Option<chrono::DateTime<chrono::Utc>> },
+    /// kwant Cloud's other 402s (`kwant_ai_not_active`: this kwant's AI is off): its own sentence.
+    /// Not a used-up month, so there is no day to wait for.
+    NotActive(String),
     /// A 503 or 529, or the model could not be reached: try again later.
     Unavailable(String),
     Other(String),
@@ -79,7 +95,7 @@ impl CallError {
     /// The reason as one string (what [`LetterReader::read`] returns).
     pub fn reason(&self) -> String {
         match self {
-            CallError::TooLong(m) | CallError::Unavailable(m) | CallError::Other(m) => m.clone(),
+            CallError::TooLong(m) | CallError::NotActive(m) | CallError::Unavailable(m) | CallError::Other(m) => m.clone(),
             CallError::Paused { message, .. } => message.clone(),
         }
     }
@@ -93,8 +109,10 @@ pub fn call_error(status: u16, body: &str) -> CallError {
     let kind = v["error"]["type"].as_str().unwrap_or_default();
     let own = kind.starts_with("kwant_ai_");
     let message = v["error"]["message"].as_str().filter(|m| own && !m.trim().is_empty()).map(|m| m.chars().take(400).collect::<String>());
+    // A 402 without one of the gateway's own codes reads as its pause, as it always has
+    let paused = kind == "kwant_ai_paused" || (status == 402 && !own);
     match (status, kind) {
-        (402, _) | (_, "kwant_ai_paused") => CallError::Paused {
+        _ if paused => CallError::Paused {
             message: message.unwrap_or_else(|| "kwant's AI has reached this month's limit".into()),
             resets_at: v["error"]["resets_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc)),
         },
@@ -102,6 +120,8 @@ pub fn call_error(status: u16, body: &str) -> CallError {
         (503 | 529, _) | (_, "kwant_ai_unavailable" | "kwant_ai_busy") => {
             CallError::Unavailable(message.unwrap_or_else(|| "kwant's AI provider is having trouble".into()))
         }
+        // Its AI is off, or a refusal this kwant doesn't know yet: never a used-up month
+        (402, _) => message.map_or_else(|| CallError::Other("the model API answered 402".into()), CallError::NotActive),
         _ => CallError::Other(format!("the model API answered {status}")),
     }
 }
@@ -150,6 +170,8 @@ pub struct ApiReader {
     key: zeroize::Zeroizing<String>,
     model: String,
     max_tokens: u32,
+    /// The hosted "kwant AI" account's gateway: pictures are made small enough for it.
+    gateway: bool,
 }
 
 impl ApiReader {
@@ -160,12 +182,18 @@ impl ApiReader {
             .build()
             .unwrap_or_default();
         let model = if model.trim().is_empty() || model == "claude" { DEFAULT_API_MODEL } else { model.trim() };
-        Self { http, url: messages_url(base), key: key.into(), model: model.into(), max_tokens: MAX_TOKENS }
+        Self { http, url: messages_url(base), key: key.into(), model: model.into(), max_tokens: MAX_TOKENS, gateway: false }
     }
 
     /// The answer's length cap (Life reads use 1,500; letters keep 4,000).
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
+        self
+    }
+
+    /// For the hosted "kwant AI" account: pictures are made small enough for its gateway.
+    pub fn for_gateway(mut self) -> Self {
+        self.gateway = true;
         self
     }
 
@@ -186,16 +214,46 @@ impl ApiReader {
 }
 
 impl ApiReader {
+    /// The body to send: [`ApiReader::body`], with the pictures made smaller when it goes to the
+    /// hosted account's gateway and wouldn't fit it.
+    async fn body_to_send(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<serde_json::Value, CallError> {
+        let body = self.body(system, prompt, pages);
+        let fits = |body: &serde_json::Value| body.to_string().len() <= MAX_GATEWAY_BODY;
+        if !self.gateway || pages.is_empty() || (fits(&body) && !pages.iter().any(super::shrink::oversized)) {
+            return Ok(body);
+        }
+        drop(body);
+        let words = self.body(system, prompt, &[]).to_string().len() + PAGE_FIELDS * pages.len();
+        let smaller = super::shrink::fit(pages, MAX_GATEWAY_BODY.saturating_sub(words)).await;
+        smaller.map(|pages| self.body(system, prompt, &pages)).ok_or_else(|| CallError::Other(TOO_BIG.into()))
+    }
+
+    /// [`guard`]; for the hosted account a PDF counts as its gateway counts it, by the pages
+    /// inside it. One whose pages kwant can't count is one page here: the gateway looks again.
+    async fn guard(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<(), CallError> {
+        guard(system, prompt, pages)?;
+        let mut tokens = estimate_tokens(system, prompt, pages);
+        for pdf in pages.iter().filter(|p| self.gateway && p.mime == "application/pdf") {
+            let inside = crate::server::space_docs::pdf_page_count(pdf.bytes.clone()).await.unwrap_or(1).max(1) as u64;
+            tokens += inside * GATEWAY_TOKENS_PER_PDF_PAGE - TOKENS_PER_PAGE;
+        }
+        if tokens > MAX_ESTIMATED_TOKENS {
+            return Err(CallError::TooLong(TOO_LONG.into()));
+        }
+        Ok(())
+    }
+
     /// One call: refused locally over the 60k guard; the usage, cost and allowance state with
     /// the text.
     pub async fn call(&self, system: &str, prompt: &str, pages: &[Page]) -> Result<Reply, CallError> {
-        guard(system, prompt, pages)?;
+        self.guard(system, prompt, pages).await?;
+        let body = self.body_to_send(system, prompt, pages).await?;
         let res = self
             .http
             .post(&self.url)
             .header("x-api-key", self.key.as_str())
             .header("anthropic-version", crate::drivers::api::ANTHROPIC_VERSION)
-            .json(&self.body(system, prompt, pages))
+            .json(&body)
             .send()
             .await
             .map_err(|e| CallError::Unavailable(format!("the model could not be reached: {}", e.without_url())))?;
@@ -389,7 +447,7 @@ pub async fn reader_for(state: &crate::server::AppState) -> Result<std::sync::Ar
     let model = if model.is_empty() || crate::profiles::Engine::from_model(model) != Some(crate::profiles::Engine::Claude) { "claude" } else { model };
     use crate::drivers::engines::ServerReaderRoute;
     match crate::drivers::engines::server_reader_route(state, model).await? {
-        ServerReaderRoute::Gateway { base, key, model } => Ok(std::sync::Arc::new(ApiReader::new(&base, key, &model))),
+        ServerReaderRoute::Gateway { base, key, model } => Ok(std::sync::Arc::new(ApiReader::new(&base, key, &model).for_gateway())),
         ServerReaderRoute::Api { key, model } => Ok(std::sync::Arc::new(ApiReader::new("https://api.anthropic.com", key, &model))),
         ServerReaderRoute::Cli { bin, model } => Ok(std::sync::Arc::new(CliReader::new(&bin, &model))),
         ServerReaderRoute::Ollama => Err("reading letters needs Claude, which can see images".into()),
@@ -460,6 +518,18 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
+        // Its other 402s are not a used-up month, a code kwant doesn't know yet included
+        for code in ["kwant_ai_not_active", "kwant_ai_something_new"] {
+            let off = format!(r#"{{"type":"error","error":{{"type":"{code}","message":"This kwant is suspended, so its AI is off."}}}}"#);
+            assert_eq!(call_error(402, &off), CallError::NotActive("This kwant is suspended, so its AI is off.".into()));
+            let bare = format!(r#"{{"error":{{"type":"{code}"}}}}"#);
+            assert_eq!(call_error(402, &bare), CallError::Other("the model API answered 402".into()));
+        }
+        // A pause for everyone names no day
+        let fleet = r#"{"type":"error","error":{"type":"kwant_ai_paused","reason":"fleet","message":"kwant's AI is paused for everyone."}}"#;
+        assert_eq!(call_error(402, fleet), CallError::Paused { message: "kwant's AI is paused for everyone.".into(), resets_at: None });
+        // A 402 that isn't the gateway's reads as before
+        assert!(matches!(call_error(402, r#"{"error":{"type":"billing_error"}}"#), CallError::Paused { resets_at: None, .. }));
         assert_eq!(call_error(413, "{}"), CallError::TooLong(TOO_LONG.into()));
         assert!(matches!(call_error(503, "{}"), CallError::Unavailable(_)));
         // Another provider's message is not passed on

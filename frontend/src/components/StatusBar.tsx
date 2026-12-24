@@ -13,7 +13,7 @@ import { budgetStore } from '../botBudget';
 import { lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
 import { RunsOn, EngineInfo } from '../engines';
 import { catalogRowsOf, engineRows, modelChipLabel, runModelName, subscribeCatalogRows } from '../modelPick';
-import { KWANT_AI_LABEL, useHosted } from '../hosted';
+import { aiNameHere, useHosted } from '../hosted';
 import type { Profile } from '../profiles';
 import { ActivityStep } from '../activity';
 import {
@@ -178,13 +178,13 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, statu
   // Running: what the turn really runs on, or the bot's choice until the server says (never the run before it).
   // Resting: the bot's choice; a last reply that ran on something else keeps its numbers for the drawer.
   // One name per model (settings-model-name-match): the chip's words for the choice, the run and the drawer.
-  const nameOf = (r: RunsOn) => runModelName(r, catalog, fallbackRows);
+  // On kwant Cloud nobody picks a model: the bar says "kwant AI" at rest and running, never our name for the model.
+  const oneName = aiNameHere(hosted);
+  const nameOf = (r: RunsOn) => oneName ?? runModelName(r, catalog, fallbackRows);
   const liveLabel = live ? nameOf(live) : null;
-  // On kwant Cloud nobody picks a model, so "Auto" is said as the bot's form says it: "kwant AI".
-  const picks = modelChipLabel(bot, catalog, fallbackRows);
-  const chip = hosted && picks === 'Auto' ? KWANT_AI_LABEL : picks;
-  const rest = bot && !running ? restingModel({ bot, chip, last: last ?? bot.last_ran_on ?? null, here: chatRunOf(contextId), usage, name: nameOf }) : null;
-  const model = rest ? rest.model : (liveLabel ?? usage?.model_name ?? chip);
+  const chip = oneName ?? modelChipLabel(bot, catalog, fallbackRows);
+  const rest = bot && !running ? restingModel({ bot, chip, last: last ?? bot.last_ran_on ?? null, here: chatRunOf(contextId), usage, name: nameOf, oneName }) : null;
+  const model = rest ? rest.model : (liveLabel ?? oneName ?? usage?.model_name ?? chip);
 
   const setAndSave = (next: boolean) => {
     setOpen(next);
@@ -237,7 +237,8 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, statu
               elapsedMs={elapsedMs}
               steps={steps}
               engine={(running ? live : ranOn)?.engine ?? null}
-              fallback={live?.picked_by === 'fallback' && running ? liveLabel : null}
+              // On Cloud there is only kwant AI to run on, so a reply never "moved" anywhere.
+              fallback={live?.picked_by === 'fallback' && running && !oneName ? liveLabel : null}
               other={rest?.other ? { ranOn: rest.ranOn } : null}
             />
           )}

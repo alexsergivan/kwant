@@ -843,6 +843,25 @@ pub fn build_cli_prompt(input: &TurnInput) -> String {
     parts.join("\n")
 }
 
+/// `prompt` as `tool_kind` gets it: an `@` in it is text, not the CLI's own shorthand for a file
+/// (see [`super::plain_at`]). Codex has no such shorthand, so its prompt stays as it is.
+///
+/// In the person's own turns only an `@` that names something is changed, so code they paste comes
+/// back as it was. In a turn with someone else's words, and one that runs in the bot's container
+/// (`isolated`), whose files can't be looked up from here, it's every `@`.
+fn plain_prompt(tool_kind: &str, prompt: String, input: &TurnInput, isolated: bool) -> String {
+    use super::plain_at::{plain_at, Which};
+    if tool_kind == "codex" {
+        return prompt;
+    }
+    if isolated || input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only) {
+        return plain_at(&prompt, Which::Every);
+    }
+    // Where the CLI starts: the turn's folder when it is there, else where kwant itself runs
+    let folder = input.workspace_dir.clone().filter(|d| d.exists()).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    plain_at(&prompt, Which::Named { folder: &folder, home: dirs::home_dir().as_deref() })
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CliDriver {
     pub cli_binary: Option<String>,
@@ -973,6 +992,12 @@ impl CliDriver {
 /// Longest stderr tail kept from a grok run.
 const GROK_STDERR_MAX: usize = 16 * 1024;
 
+/// Prompts this long get `--verbatim`. Above about 100,000 bytes grok 1.0.62 otherwise sends the
+/// model an excerpt and tells it to read the rest with `read_file`, which a no-tools turn doesn't
+/// have. Half of that, in case another version cuts sooner. Shorter prompts go as they always
+/// did: the flag also drops grok's `<user_query>` tags.
+const GROK_VERBATIM_FROM: usize = 50_000;
+
 /// How a grok run gets the user's login.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GrokAuth {
@@ -987,6 +1012,8 @@ struct GrokLaunch<'a> {
     bin_path: &'a str,
     input: &'a TurnInput,
     args: Vec<String>,
+    /// Goes in a file in the temp home, never in `args`: Linux refuses one of 131,072 bytes.
+    prompt: &'a str,
     /// The temp home's `config.toml`.
     config: toml::Table,
     /// The user's grok login file, if they have one.
@@ -1141,6 +1168,10 @@ impl CliDriver {
             None => cmd.env_remove(crate::mcp::GATEWAY_TOKEN_ENV),
         };
         cmd.args(&launch.args);
+        cmd.arg("--prompt-file").arg(home.write_prompt(launch.prompt)?);
+        if launch.prompt.len() >= GROK_VERBATIM_FROM {
+            cmd.arg("--verbatim");
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1256,6 +1287,7 @@ impl CliDriver {
         bin_path: &str,
         input: &TurnInput,
         mut args: Vec<String>,
+        prompt: &str,
         event_tx: &mpsc::Sender<RuntimeEvent>,
     ) -> std::io::Result<GrokRun> {
         let user_home = self.grok_home.clone().or_else(super::grok::user_grok_home);
@@ -1297,6 +1329,7 @@ impl CliDriver {
             bin_path,
             input,
             args,
+            prompt,
             config,
             auth_file,
             gateway_token,
@@ -2049,7 +2082,7 @@ impl Driver for CliDriver {
         );
 
         let mut system_prompt = input.format_system_prompt();
-        let effective_prompt = build_cli_prompt(&input);
+        let effective_prompt = plain_prompt(&self.tool_kind, build_cli_prompt(&input), &input, isolated.is_some());
 
         // Prevent CLI tools from spawning desktop browser windows on host
         cmd.env("BROWSER", "none");
@@ -2166,13 +2199,8 @@ impl Driver for CliDriver {
                 } else {
                     args.extend(grok_disallowed_args());
                 }
-                args.extend([
-                    "--rules".into(),
-                    system_prompt.clone(),
-                    "-p".into(),
-                    effective_prompt.clone(),
-                ]);
-                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &event_tx).await {
+                args.extend(["--rules".into(), system_prompt.clone()]);
+                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &effective_prompt, &event_tx).await {
                     Ok(run) if input.no_tools && run.no_tools_problem().is_some() => {
                         let what = run.no_tools_problem().unwrap_or_default();
                         tracing::warn!(cli = "grok", %what, "no-tools grok run stopped");
@@ -4227,6 +4255,132 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             }
         }
 
+        /// The prompt the fake `kind` CLI is given for `input`. Grok's is in its `--prompt-file`,
+        /// which is gone after the run, so the fake saves it.
+        async fn prompt_given_to(kind: &'static str, input: TurnInput) -> String {
+            let fake = match kind {
+                "claude" => Fake::new("claude", &format!("{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'")),
+                "grok" => grok_reading_its_prompt(""),
+                _ => fake_codex(""),
+            };
+            fake.run(input).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
+            if kind != "grok" {
+                return fake.prompt();
+            }
+            let got = grok_prompt(&fake);
+            assert!(!got.is_empty(), "no prompt in {:?}", fake.argv());
+            got
+        }
+
+        /// `text` with the character on both sides of each `@note.txt`, and nowhere else.
+        fn note_plain(text: &str) -> String {
+            text.replace("@note.txt", "\u{200b}@\u{200b}note.txt")
+        }
+
+        /// A folder for a turn, with `note.txt` and a folder `app`.
+        fn folder_with_a_note() -> tempfile::TempDir {
+            let folder = tempfile::tempdir().unwrap();
+            std::fs::write(folder.path().join("note.txt"), "x").unwrap();
+            std::fs::create_dir(folder.path().join("app")).unwrap();
+            folder
+        }
+
+        /// at-sign-stays-text: every `@` in a customer's or a guest's turn, whether it names
+        /// something or not; a mail address stays as it is
+        #[tokio::test]
+        async fn every_at_in_a_customers_or_guests_turn_reaches_the_cli_as_text() {
+            let tmp = tempfile::tempdir().unwrap();
+            let text = "see @note.txt, @gone.txt and bob@example.com";
+            for kind in ["claude", "grok"] {
+                for said in [crate::drivers::customer_message("Ann @home", text), crate::drivers::guest_message("Ann @home", text)] {
+                    let mcp = Some(crate::mcp::McpTurnContext { kwnt_only: true, ..mcp_context(tmp.path()) });
+                    let got = prompt_given_to(kind, TurnInput { prompt: said.clone(), mcp, ..turn(false) }).await;
+                    let want = said.replace(" @", " \u{200b}@\u{200b}");
+                    assert!(want.contains("bob@example.com"));
+                    assert!(got.ends_with(&request_of(&want)), "{kind}: {got:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_at_in_a_no_tools_turn_reaches_the_cli_as_text() {
+            for kind in ["claude", "grok"] {
+                let got = prompt_given_to(kind, TurnInput { prompt: "see @gone.txt".into(), ..turn(true) }).await;
+                assert!(got.ends_with(&request_of("see \u{200b}@\u{200b}gone.txt")), "{kind}: {got:?}");
+            }
+        }
+
+        /// The person's own turn also holds what others wrote before it
+        #[tokio::test]
+        async fn an_at_in_the_history_reaches_the_cli_as_text() {
+            use crate::drivers::tests::{customer_said, replied, said};
+            let folder = folder_with_a_note();
+            let mut named = customer_said("hello");
+            named.meta = Some(serde_json::json!({"source": "telegram_customer", "from_customer": "Ann @note.txt"}).to_string());
+            for kind in ["claude", "grok"] {
+                let input = TurnInput {
+                    prompt: "go on".into(),
+                    history: vec![customer_said("one @note.txt"), named.clone(), replied("Vega", "two @note.txt", None), said("user", "three @note.txt @Pip")],
+                    workspace_dir: Some(folder.path().to_path_buf()),
+                    ..turn(false)
+                };
+                let before = build_cli_prompt(&input);
+                let start = before.find("### Conversation History:").unwrap();
+                let end = before.find("three @note.txt @Pip").unwrap() + "three @note.txt @Pip".len();
+                let history = &before[start..end];
+                assert!(history.matches("@note.txt").count() >= 4, "{history}");
+                let got = prompt_given_to(kind, input).await;
+                assert!(got.contains(&note_plain(history)), "{kind}: {got:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_at_that_names_something_reaches_the_cli_as_text() {
+            let folder = folder_with_a_note();
+            let home = dirs::home_dir().unwrap();
+            let mut names = std::fs::read_dir(&home).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok());
+            let in_home = names.find(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')).expect("something in the home folder");
+            let full = folder.path().join("note.txt").display().to_string();
+            for kind in ["claude", "grok"] {
+                for name in ["note.txt", "./note.txt", &format!("~/{in_home}"), &full] {
+                    let input = TurnInput { prompt: format!("see @{name}, please"), workspace_dir: Some(folder.path().to_path_buf()), ..turn(false) };
+                    let got = prompt_given_to(kind, input).await;
+                    assert!(got.ends_with(&request_of(&format!("see \u{200b}@\u{200b}{name}, please"))), "{kind}: {got:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn other_text_with_an_at_reaches_the_cli_byte_for_byte() {
+            let folder = folder_with_a_note();
+            let text = "@app.route(\"/x\")\nimport { cn } from \"@/lib/utils\"\n@media print {}\nhi @Pip, mail bob@example.com";
+            for kind in ["claude", "grok"] {
+                for text in [text, "no at sign"] {
+                    let input = TurnInput { prompt: text.into(), workspace_dir: Some(folder.path().to_path_buf()), ..turn(false) };
+                    let got = prompt_given_to(kind, input).await;
+                    assert!(got.ends_with(&request_of(text)) && !got.contains('\u{200b}'), "{kind}: {got:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn codex_gets_every_at_as_it_was() {
+            let folder = folder_with_a_note();
+            for no_tools in [false, true] {
+                let input = TurnInput { prompt: "see @note.txt".into(), workspace_dir: Some(folder.path().to_path_buf()), ..turn(no_tools) };
+                let got = prompt_given_to("codex", input).await;
+                assert!(got.ends_with(&request_of("see @note.txt")) && !got.contains('\u{200b}'), "{got:?}");
+            }
+        }
+
+        /// The container's files can't be looked up from here
+        #[test]
+        fn every_at_is_text_when_claude_runs_in_the_container() {
+            let plain = |isolated| plain_prompt("claude", "see @gone.txt".into(), &turn(false), isolated);
+            assert_eq!(plain(true), "see \u{200b}@\u{200b}gone.txt");
+            assert_eq!(plain(false), "see @gone.txt");
+        }
+
         /// More than a pipe holds (64 KiB), less than Linux takes as one argument
         const MORE_THAN_A_PIPE: usize = 100_000;
 
@@ -4419,6 +4573,139 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
         const GROK_NO_SERVERS: &str = r#"if [ "$1" = mcp ]; then echo '[]'; exit 0; fi"#;
 
         const GROK_TEXT: &str = r#"echo '{"type":"text","data":"The card."}'"#;
+
+        /// Saves what a grok run was given as its prompt, from `--prompt-file` or `-p`, as
+        /// `{dir}/prompt`. Adds the file's path to `{dir}/prompt-files`, its mode to
+        /// `{dir}/prompt-modes` and its checksum to `{dir}/prompt-sums`.
+        const GROK_PROMPT: &str = r#"prev=''
+for a in "$@"; do
+  case "$prev" in
+    --prompt-file)
+      cat "$a" > {dir}/prompt
+      printf '%s\n' "$a" >> {dir}/prompt-files
+      ls -l "$a" | cut -c1-10 >> {dir}/prompt-modes
+      cksum < "$a" >> {dir}/prompt-sums ;;
+    -p) printf '%s' "$a" > {dir}/prompt ;;
+  esac
+  prev="$a"
+done"#;
+
+        /// A grok with no servers and no tools that saves its arguments and prompt, runs `body`
+        /// and answers.
+        fn grok_reading_its_prompt(body: &str) -> Fake {
+            Fake::new("grok", &format!("{GROK_NO_SERVERS}\n{RECORD}\n{GROK_PROMPT}\n{body}\n{}\n{GROK_TEXT}", grok_tools("[]")))
+        }
+
+        fn grok_prompt(fake: &Fake) -> String {
+            String::from_utf8(std::fs::read(fake.path("prompt")).unwrap_or_default()).expect("the prompt is UTF-8")
+        }
+
+        fn grok_prompt_files(fake: &Fake) -> Vec<PathBuf> {
+            std::fs::read_to_string(fake.path("prompt-files")).unwrap_or_default().lines().map(PathBuf::from).collect()
+        }
+
+        /// `--verbatim` keeps grok itself from cutting the middle out of a long prompt.
+        async fn a_very_long_prompt_reaches_grok(no_tools: bool) {
+            let fake = grok_reading_its_prompt("");
+            let input = TurnInput { no_tools, ..long_turn(200_000) };
+            let request = request_of(&input.prompt);
+            let out = fake.run(input).await.expect("the turn runs");
+            assert_eq!(out.text, "The card.");
+            let got = grok_prompt(&fake);
+            assert!(got.starts_with("[Current date]") && got.ends_with(&request), "{} bytes arrived", got.len());
+            assert!(fake.argv().iter().any(|a| a == "--verbatim"), "grok would cut it");
+        }
+
+        /// grok-prompt-goes-by-file: the prompt was one argument, and Linux refuses one of
+        /// 131,072 bytes or more
+        #[tokio::test]
+        async fn a_very_long_prompt_reaches_grok_whole() {
+            a_very_long_prompt_reaches_grok(false).await;
+        }
+
+        #[tokio::test]
+        async fn a_very_long_prompt_reaches_a_no_tools_grok_whole() {
+            a_very_long_prompt_reaches_grok(true).await;
+        }
+
+        #[tokio::test]
+        async fn a_short_prompt_reaches_grok_byte_for_byte() {
+            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please"] {
+                for no_tools in [false, true] {
+                    let fake = grok_reading_its_prompt("");
+                    fake.run(TurnInput { prompt: text.into(), ..turn(no_tools) }).await.unwrap();
+                    let got = grok_prompt(&fake);
+                    assert!(got.ends_with(&request_of(text)), "{got:?}");
+                    assert!(!fake.argv().iter().any(|a| a == "--verbatim"), "short prompts go as before");
+                }
+            }
+        }
+
+        /// Also for a bot that runs in its own folder
+        #[tokio::test]
+        async fn groks_prompt_is_in_a_private_file_and_no_argument() {
+            let fake = grok_reading_its_prompt("pwd -P > {dir}/cwd\nprintf '%s' \"$GROK_HOME\" > {dir}/home");
+            let folder = tempfile::tempdir().unwrap();
+            let input = TurnInput { prompt: "PROMPT-MARKER".into(), workspace_dir: Some(folder.path().to_path_buf()), ..turn(false) };
+            fake.run(input).await.unwrap();
+            let read = |name: &str| std::fs::read_to_string(fake.path(name)).unwrap_or_default();
+            assert_eq!(PathBuf::from(read("cwd").trim_end()), folder.path().canonicalize().unwrap());
+            assert!(grok_prompt(&fake).contains("PROMPT-MARKER"));
+            let argv = fake.argv();
+            assert!(!argv.iter().any(|a| a.contains("PROMPT-MARKER")), "{argv:?}");
+            let files = grok_prompt_files(&fake);
+            assert_eq!(files.len(), 1, "{argv:?}");
+            assert!(files[0].is_absolute() && files[0].starts_with(read("home")), "{files:?}");
+            assert_eq!(read("prompt-modes").trim(), "-rw-------");
+            assert!(!files[0].exists(), "the prompt was left behind");
+        }
+
+        /// A grok that ignores `GROK_AUTH_PATH` is started again, in a new home
+        #[tokio::test]
+        async fn each_start_of_grok_gets_its_own_prompt_file() {
+            let fake = grok_reading_its_prompt(
+                "[ -z \"$GROK_AUTH_PATH\" ] || { echo 'Not signed in. To authenticate without a browser, run: grok login --device-code' >&2; exit 1; }",
+            );
+            let input = long_turn(200_000);
+            let request = request_of(&input.prompt);
+            assert_eq!(fake.run(input).await.unwrap().text, "The card.");
+            let files = grok_prompt_files(&fake);
+            assert_eq!(files.len(), 2, "{files:?}");
+            assert_ne!(files[0], files[1]);
+            assert!(files.iter().all(|f| !f.exists()), "a prompt was left behind: {files:?}");
+            assert!(grok_prompt(&fake).ends_with(&request));
+            let sums = std::fs::read_to_string(fake.path("prompt-sums")).unwrap();
+            let sums: Vec<&str> = sums.lines().collect();
+            assert_eq!(sums[0], sums[1], "both starts got the same prompt");
+        }
+
+        #[tokio::test]
+        async fn a_stopped_grok_turn_leaves_no_prompt_behind() {
+            let fake = grok_reading_its_prompt("touch {dir}/ready\nexec sleep 60");
+            let (driver, ready) = (fake.driver(), fake.path("ready"));
+            let (tx, mut rx) = mpsc::channel(256);
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let task = tokio::spawn(async move { driver.stream_turn(turn(false), tx).await });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !ready.exists() {
+                assert!(Instant::now() < deadline && !task.is_finished(), "grok didn't start");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let files = grok_prompt_files(&fake);
+            assert!(files.len() == 1 && files[0].exists(), "{files:?}");
+            task.abort();
+            let _ = task.await;
+            assert!(!files[0].exists(), "the prompt was left behind");
+        }
+
+        /// A folder where the file should go stands in for a full disk: grok never starts
+        #[tokio::test]
+        async fn a_grok_prompt_that_cant_be_written_fails_the_turn() {
+            let fake = Fake::new("grok", &format!("if [ \"$1\" = mcp ]; then mkdir \"$GROK_HOME/prompt.txt\"; echo '[]'; exit 0; fi\ntouch {{dir}}/ran\n{}\n{GROK_TEXT}", grok_tools("[]")));
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.starts_with("kwant couldn't start Grok"), "{why}");
+            assert!(!fake.path("ran").exists(), "grok ran without its prompt");
+        }
 
         #[tokio::test]
         async fn no_tools_grok_denies_every_tool() {
