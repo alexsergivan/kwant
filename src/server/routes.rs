@@ -7005,7 +7005,7 @@ pub async fn save_settings(
     }
     kept?;
     if let Some(minutes) = payload.captcha_timeout_minutes {
-        let _ = state.db.set_setting(super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string()).await;
+        keep_setting(&state, super::human_steps::CAPTCHA_TIMEOUT_SETTING, &minutes.to_string(), "how long a bot waits for you to solve a CAPTCHA").await?;
     }
     if payload.max_turns_per_agent.is_some() || payload.max_turns_global.is_some() {
         let (per_agent, global) = state.turns.limiter.limits();
@@ -7040,123 +7040,69 @@ pub async fn save_settings(
         kept?;
     }
     if let Some(m) = payload.delegation_follow_up_minutes {
-        let _ = state.db.set_setting(super::delegation::FOLLOW_UP_SETTING, &m.to_string()).await;
+        keep_setting(&state, super::delegation::FOLLOW_UP_SETTING, &m.to_string(), "when to check on delegated work").await?;
     }
     if let Some(h) = payload.waiting_follow_up_hours {
         let _ = state.db.set_setting(super::waiting::HOURS_SETTING, &h.to_string()).await;
         state.scheduler_wake.notify_one();
     }
-    if let Some(on) = payload.decide_first {
-        let _ = state.db.set_setting(super::decide::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(on) = payload.work_ahead {
-        let _ = state.db.set_setting(super::decide::WORK_AHEAD_SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(n) = payload.work_ahead_daily_cap {
-        let _ = state.db.set_setting(super::decide::WORK_AHEAD_CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(n) = payload.idea_jar_daily_cap {
-        let _ = state.db.set_setting(super::idea_jar::CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(on) = payload.mission_board {
-        let _ = state.db.set_setting(super::missions::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(m) = payload.mission_lease_minutes {
-        let _ = state.db.set_setting(super::missions::LEASE_SETTING, &m.to_string()).await;
-    }
-    if let Some(n) = payload.mission_default_budget_tokens {
-        let _ = state.db.set_setting(super::missions::BUDGET_SETTING, &n.to_string()).await;
-    }
-    if let Some(n) = payload.mission_default_task_budget_tokens {
-        let _ = state.db.set_setting(super::missions::TASK_BUDGET_SETTING, &n.to_string()).await;
-    }
-    if let Some(on) = payload.watchdog {
-        let _ = state.db.set_setting(super::watchdog::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(on) = payload.checkpoints {
-        let _ = state.db.set_setting(super::missions::checkpoints::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(n) = payload.checkpoint_max_mb {
-        let _ = state.db.set_setting(super::missions::checkpoints::MAX_MB_SETTING, &n.to_string()).await;
-    }
-    if let Some(n) = payload.checkpoint_keep {
-        let _ = state.db.set_setting(super::missions::checkpoints::KEEP_SETTING, &n.to_string()).await;
-    }
-    if let Some(m) = &payload.lessons {
-        let _ = state.db.set_setting(super::missions::lessons::SETTING, m).await;
-    }
-    if let Some(m) = &payload.memory_tidy {
-        let _ = state.db.set_setting(super::memory_tidy::SETTING, m).await;
-    }
-    if let Some(m) = &payload.autofix {
-        let _ = state.db.set_setting(super::missions::autofix::SETTING, m).await;
-    }
-    if let Some(n) = payload.recovery_budget_pct {
-        let _ = state.db.set_setting(super::missions::autofix::PCT_SETTING, &n.to_string()).await;
-    }
-    if let Some(on) = payload.flight_school {
-        let _ = state.db.set_setting(super::missions::flight_school::SETTING, if on { "true" } else { "false" }).await;
-    }
-    if let Some(t) = &payload.flight_school_new_bot_tier {
-        let _ = state.db.set_setting(super::missions::flight_school::NEW_BOT_SETTING, t).await;
-    }
-    if let Some(m) = &payload.auditor {
-        let _ = state.db.set_setting(super::missions::auditor::SETTING, m).await;
-    }
-    if let Some(n) = payload.auditor_daily_cap {
-        let _ = state.db.set_setting(super::missions::auditor::CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(m) = &payload.auditor_model {
-        let _ = state.db.set_setting(super::missions::auditor::MODEL_SETTING, m).await;
-    }
-    if let Some(m) = &payload.verifier {
-        let _ = state.db.set_setting(super::missions::verifier::SETTING, m).await;
-    }
-    if let Some(n) = payload.verifier_daily_cap {
-        let _ = state.db.set_setting(super::missions::verifier::CAP_SETTING, &n.to_string()).await;
-    }
     {
-        use super::missions::foundry as f;
-        if let Some(m) = &payload.skill_foundry {
-            let _ = state.db.set_setting(f::SETTING, m).await;
+        use super::{bot_actions, cloud_signin, decide, idea_jar, memory_tidy, missions, watchdog};
+        use super::missions::{auditor, autofix, checkpoints, discovery, flight_school, foundry, lessons, truth_ledger, verifier};
+        let flag = |on: bool| on.to_string();
+        let on_off = |on: bool| String::from(if on { "on" } else { "off" });
+        let int = |n: i64| n.to_string();
+        // In the order they are written. The first that fails ends the save, so a limit comes before the
+        // switch it holds: work that costs something never starts under a limit the person just changed.
+        for (key, value, what) in [
+            (decide::SETTING, payload.decide_first.map(flag), "the “Bots decide reversible choices themselves” switch"),
+            (decide::WORK_AHEAD_CAP_SETTING, payload.work_ahead_daily_cap.map(|n| n.to_string()), "the daily limit on working ahead"),
+            (decide::WORK_AHEAD_SETTING, payload.work_ahead.map(flag), "the “Bots work ahead while I’m away” switch"),
+            (idea_jar::CAP_SETTING, payload.idea_jar_daily_cap.map(|n| n.to_string()), "how often free bots peek in the idea jar"),
+            (missions::BUDGET_SETTING, payload.mission_default_budget_tokens.map(int), "the token limit for new missions"),
+            (missions::TASK_BUDGET_SETTING, payload.mission_default_task_budget_tokens.map(int), "the token limit for new tasks"),
+            (missions::SETTING, payload.mission_board.map(flag), "the “Show the Mission board” switch"),
+            (missions::LEASE_SETTING, payload.mission_lease_minutes.map(int), "how long a quiet bot can hold a task"),
+            (watchdog::SETTING, payload.watchdog.map(flag), "the watchdog setting"),
+            (checkpoints::MAX_MB_SETTING, payload.checkpoint_max_mb.map(int), "the size limit for each checkpoint"),
+            (checkpoints::KEEP_SETTING, payload.checkpoint_keep.map(int), "how many checkpoints each task keeps"),
+            (checkpoints::SETTING, payload.checkpoints.map(flag), "the automatic checkpoints setting"),
+            (lessons::SETTING, payload.lessons, "the “Learn from earlier work” switch"),
+            (memory_tidy::SETTING, payload.memory_tidy, "the “Bots tidy their memory at night” switch"),
+            (autofix::PCT_SETTING, payload.recovery_budget_pct.map(int), "how much AutoFix retries may spend"),
+            (autofix::SETTING, payload.autofix, "how AutoFix retries failed tasks"),
+            (flight_school::SETTING, payload.flight_school.map(flag), "the “Flight School” switch"),
+            (flight_school::NEW_BOT_SETTING, payload.flight_school_new_bot_tier, "the Flight School tier for new bots"),
+            (auditor::CAP_SETTING, payload.auditor_daily_cap.map(int), "the daily limit on audits"),
+            (auditor::MODEL_SETTING, payload.auditor_model, "the audit model"),
+            (auditor::SETTING, payload.auditor, "the “Challenge important work with an audit” switch"),
+            (verifier::CAP_SETTING, payload.verifier_daily_cap.map(int), "the daily limit for the checker"),
+            (verifier::SETTING, payload.verifier, "the checker setting"),
+            (foundry::MODEL_SETTING, payload.skill_foundry_model, "the Skill Foundry model"),
+            (foundry::DRAFTS_SETTING, payload.skill_foundry_daily_drafts.map(int), "the daily limit on Skill Foundry drafts"),
+            (foundry::REPLAYS_SETTING, payload.skill_foundry_replays.map(int), "how many replays each Skill Foundry draft gets"),
+            (foundry::REPLAY_TOKENS_SETTING, payload.skill_foundry_replay_tokens.map(int), "the token limit for each Skill Foundry replay"),
+            (foundry::SETTING, payload.skill_foundry, "the Skill Foundry setting"),
+            (discovery::CAP_SETTING, payload.automation_discovery_daily_cap.map(int), "the daily limit on suggested routines"),
+            (discovery::SETTING, payload.automation_discovery, "the “Suggest routines from repeated tasks” switch"),
+            (truth_ledger::SETTING, payload.truth_ledger, "the Truth Ledger setting"),
+            (cloud_signin::SETTING, payload.allow_account_signin.map(on_off), "the kwant.si sign-in setting"),
+            (truth_ledger::SCAN_SETTING, payload.fact_dispute_scan.map(flag), "the Truth Ledger setting for notes that disagree"),
+            ("agent_tools", payload.agent_tools.map(on_off), "the “Bots can use their own tools” switch"),
+            (bot_actions::TIMEZONE_SETTING, timezone, "your time zone"),
+        ] {
+            let Some(value) = value else { continue };
+            keep_setting(&state, key, &value, what).await?;
         }
-        if let Some(m) = &payload.skill_foundry_model {
-            let _ = state.db.set_setting(f::MODEL_SETTING, m).await;
-        }
-        for (key, value) in [(f::DRAFTS_SETTING, payload.skill_foundry_daily_drafts), (f::REPLAYS_SETTING, payload.skill_foundry_replays), (f::REPLAY_TOKENS_SETTING, payload.skill_foundry_replay_tokens)] {
-            if let Some(n) = value {
-                let _ = state.db.set_setting(key, &n.to_string()).await;
-            }
-        }
-    }
-    if let Some(m) = &payload.automation_discovery {
-        let _ = state.db.set_setting(super::missions::discovery::SETTING, m).await;
-    }
-    if let Some(n) = payload.automation_discovery_daily_cap {
-        let _ = state.db.set_setting(super::missions::discovery::CAP_SETTING, &n.to_string()).await;
-    }
-    if let Some(m) = &payload.truth_ledger {
-        let _ = state.db.set_setting(super::missions::truth_ledger::SETTING, m).await;
-    }
-    if let Some(on) = payload.allow_account_signin {
-        let v = if on { "on" } else { "off" };
-        keep_setting(&state, super::cloud_signin::SETTING, v, "the kwant.si sign-in setting").await?;
-    }
-    if let Some(on) = payload.fact_dispute_scan {
-        let v = if on { "true" } else { "false" };
-        let _ = state.db.set_setting(super::missions::truth_ledger::SCAN_SETTING, v).await;
-    }
-    if let Some(on) = payload.agent_tools {
-        let _ = state.db.set_setting("agent_tools", if on { "on" } else { "off" }).await;
-    }
-    if let Some(tz) = timezone {
-        let _ = state.db.set_setting(super::bot_actions::TIMEZONE_SETTING, &tz).await;
     }
     if let Some(tz) = timezone_default {
-        let _ = state.db.set_setting_if_blank(super::bot_actions::TIMEZONE_SETTING, &tz).await;
+        // The browser's guess, not something the person saved: the app sends it again the next time it opens
+        if let Err(e) = state.db.set_setting_if_blank(super::bot_actions::TIMEZONE_SETTING, &tz).await {
+            tracing::warn!("saving the browser's time zone as the default failed: {e}");
+        }
     }
     if let Some(city) = location {
-        let _ = state.db.set_setting(super::bot_actions::LOCATION_SETTING, &city).await;
+        keep_setting(&state, super::bot_actions::LOCATION_SETTING, &city, "your city").await?;
     }
     if let Some(u) = pocket_public_url {
         if let Err(e) = state.db.set_setting(crate::pocket::address::PUBLIC_URL_SETTING, &u).await {
