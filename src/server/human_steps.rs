@@ -609,7 +609,7 @@ fn with_blocked_job(prompt: &str, job: &BlockedJob) -> String {
 /// "Closed:" before it and lowercases its first word.
 pub fn let_go_reason(bot: &str) -> String {
     let bot: String = bot.chars().take(100).collect();
-    format!("The ask was old and {bot}{LET_GO_ENDING}")
+    format!("Nobody pressed Done on the sign-in, and {bot}{LET_GO_ENDING}")
 }
 
 /// What the bot is told with its call's result when [`make_way`] closed its old asks. The person may
@@ -619,7 +619,7 @@ fn let_go_note(closed: &[HumanStep], now: DateTime<Utc>) -> String {
     let which: Vec<String> = closed.iter().map(|s| format!("{}asked {}", on_site(s), asked_ago(s.created_at, now))).collect();
     format!(
         "Note from kwnt: nobody pressed Done on your earlier sign-in {asks} ({}), so kwnt closed {them} now that you use the browser again. \
-         The sign-in may already be done: look at the page first, and ask again with {TOOL} only if it still wants one.",
+         The sign-in may already be done: look at the page first, and ask again with {TOOL} only if it still asks you to sign in.",
         which.join("; "),
     )
 }
@@ -645,11 +645,11 @@ pub fn held_text(open: &[HumanStep], by: &str, now: DateTime<Utc>) -> String {
     let card = if steps.len() > 1 { "each card" } else { "that card" };
     // only the bot that asked is started again by the answer
     let next = if open.iter().any(|s| s.kwant_id == by) {
-        "Stop browser actions and end your turn; you get a new one when they finish."
+        "Stop browser actions and end your turn with a short note on what you're waiting for; you get a new turn when they answer."
     } else {
         "Stop browser actions and finish your turn without the browser."
     };
-    format!("The browser is waiting on the person{waiting}. Done or Decline on {card} in the chat frees the browser. {next}")
+    format!("The browser is waiting on the person{waiting}. Done or Skip on {card} frees the browser. {next}")
 }
 
 /// `"for example.com, "`: the step's site as its host, or nothing when the step names no address.
@@ -1949,13 +1949,14 @@ mod tests {
         assert_eq!(
             held_text(std::slice::from_ref(&sign_in), "k", now),
             "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC). \
-             Done or Decline on that card in the chat frees the browser. Stop browser actions and end your turn; you get a new one when they finish."
+             Done or Skip on that card frees the browser. Stop browser actions and end your turn with a short note on what you're waiting for; \
+             you get a new turn when they answer."
         );
         assert_eq!(
             held_text(&[sign_in, at("other", None, 5)], "someone-else", now),
             "The browser is waiting on the person: a sign-in for example.com, asked 3 days ago (Mar 1, 12:00 UTC); \
              a step only they can do asked 5 minutes ago (Mar 4, 11:55 UTC). \
-             Done or Decline on each card in the chat frees the browser. Stop browser actions and finish your turn without the browser."
+             Done or Skip on each card frees the browser. Stop browser actions and finish your turn without the browser."
         );
     }
 
@@ -1979,7 +1980,7 @@ mod tests {
             let_go_note(std::slice::from_ref(&first), now),
             "Note from kwnt: nobody pressed Done on your earlier sign-in ask (for example.com, asked 3 days ago), so kwnt closed it now that \
              you use the browser again. The sign-in may already be done: look at the page first, and ask again with request_human_step only if \
-             it still wants one."
+             it still asks you to sign in."
         );
         let two = let_go_note(&[first, at(None, 45)], now);
         assert!(two.contains("sign-in asks (for example.com, asked 3 days ago; asked 45 minutes ago), so kwnt closed them now"), "{two}");

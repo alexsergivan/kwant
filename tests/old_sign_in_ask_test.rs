@@ -346,7 +346,7 @@ async fn controller(env: &Env, page: &str) -> BrowserController {
 /// The refusal says what the step is, where and when, and nothing the bot wrote.
 fn names_the_step(text: &str, what: &str) {
     assert!(text.contains(what), "{text}");
-    assert!(text.contains("Done or Decline"), "{text}");
+    assert!(text.contains("Done or Skip"), "{text}");
     for private in ["quiet-path", "Zebra", "login", "https:"] {
         assert!(!text.contains(private), "says {private:?}: {text}");
     }
@@ -393,8 +393,8 @@ async fn a_bot_gets_its_browser_back_from_an_old_sign_in_ask() {
     assert!(text.contains("nobody pressed Done on your earlier sign-in ask (for 127.0.0.1, asked 3 days ago)"), "{text}");
     assert!(text.contains("may already be done: look at the page first") && text.contains("ask again with request_human_step"), "{text}");
     let s = get_step(&env, &step.id).await;
-    assert_eq!((s.status.as_str(), s.closed_reason.as_deref()), ("resolved_auto", Some("The ask was old and Ben is using its browser again")));
-    assert_eq!(closed_lines(&env, &channel, &step.id).await, ["The ask was old and Ben is using its browser again"], "one line in its chat");
+    assert_eq!((s.status.as_str(), s.closed_reason.as_deref()), ("resolved_auto", Some("Nobody pressed Done on the sign-in, and Ben is using its browser again")));
+    assert_eq!(closed_lines(&env, &channel, &step.id).await, ["Nobody pressed Done on the sign-in, and Ben is using its browser again"], "one line in its chat");
     let card = env.state.db.get_message(s.message_id.as_deref().unwrap()).await.unwrap().unwrap();
     assert!(card.meta.unwrap().contains("\"status\":\"resolved_auto\""), "the card is closed too");
 
@@ -554,7 +554,7 @@ async fn the_bots_own_browser_address_closes_its_old_ask_too() {
     let body: Value = serde_json::from_str(&read("Dora", "body")).unwrap();
     assert_eq!(body["title"], "Prices");
     assert!(body["notice"].as_str().unwrap_or_default().contains("for example.com, asked 2 hours ago"), "{body}");
-    assert_eq!(get_step(&env, &step.id).await.closed_reason.as_deref(), Some("The ask was old and Dora is using its browser again"));
+    assert_eq!(get_step(&env, &step.id).await.closed_reason.as_deref(), Some("Nobody pressed Done on the sign-in, and Dora is using its browser again"));
     assert_eq!(closed_lines(&env, &bot, &step.id).await.len(), 1);
     settle(&env).await;
     assert_eq!(runs("Dora"), 2, "one turn for each message, none for the closed ask");
@@ -698,6 +698,6 @@ async fn another_bots_old_ask_keeps_the_shared_page() {
     assert_eq!(s, StatusCode::CONFLICT);
     let text = v["error"].as_str().unwrap();
     names_the_step(text, "a sign-in for example.com, asked 3 days ago");
-    assert!(!text.contains("you get a new one"), "Kai isn't the one started again: {text}");
+    assert!(text.contains("finish your turn without the browser") && !text.contains("you get a new turn"), "Kai isn't the one started again: {text}");
     assert_eq!(get_step(&env, &step.id).await.status, "open");
 }

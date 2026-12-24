@@ -272,10 +272,10 @@ While a step is open in a bot browser:
   never the full address or the reason. The bot's own HTTP browser address answers the same text as a `409`
 - unless every step open on that page is an old sign-in ask of the calling bot's own (0.12.39,
   old-sign-in-ask-lets-go): asked at least 30 minutes ago, with no turn waiting on it and nobody in the
-  live view of that page. Then the steps close as `resolved_auto` with a `closed_reason` ("The ask was
-  old and Ben is using its browser again"), the chat gets that line, the call runs, and its result tells
-  the bot that nobody pressed Done, to look at the page first, and to ask again only if it still wants a
-  sign-in. No new turn starts. A CAPTCHA, a sign-in code or any other step never closes this way
+  live view of that page. Then the steps close as `resolved_auto` with a `closed_reason` ("Nobody
+  pressed Done on the sign-in, and Ben is using its browser again"), the chat gets that line, the call
+  runs, and its result tells the bot that nobody pressed Done, to look at the page first, and to ask
+  again only if it still asks for a sign-in. No new turn starts. A CAPTCHA, a sign-in code or any other step never closes this way
 - the browser controller is held for the person, so live-view input goes through even without `take_control` (and `take_control` answers `{"type":"control","active":true}`)
 
 The person can use the live view freely.
