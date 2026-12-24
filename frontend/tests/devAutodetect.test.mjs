@@ -194,7 +194,7 @@ test('first-run block copy (flow copy §5): three numbered lines', () => {
     [
       '01 What landed. Every merge to main in plain words, and when main is ready to ship.',
       '02 Reviews. A second bot reads each pull request before you merge it.',
-      '03 Production floor. Pushes to main, deploys and deleting data always wait for your OK, even with approvals off.',
+      '03 Production floor. Pushes to main, deploys and deleting data ask first, even with approvals off. You can choose Always allow for each kind of step.',
     ],
   );
 });

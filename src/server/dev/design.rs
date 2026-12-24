@@ -427,7 +427,7 @@ mod tests {
     }
 
     /// The permission flag of the node on the PATH, when it is 22 or newer; else the test skips
-    /// (fails in CI, where the rust job sets up node 22).
+    /// (fails in CI, where the rust job sets up node).
     async fn node_22() -> Option<(PathBuf, &'static str)> {
         let found = pick_node(&node_candidates()).await.ok();
         if found.is_none() {
