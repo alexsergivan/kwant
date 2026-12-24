@@ -4537,6 +4537,66 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
             assert!(!out.text.contains("killed"), "{}", out.text);
         }
 
+        /// How a turn on `kind` ends when its program is `bin`, in words, and whether anything was
+        /// shown as a reply or as its end.
+        async fn unstarted(kind: &str, bin: Option<String>) -> (String, bool) {
+            let home = tempfile::tempdir().unwrap();
+            let mut driver = CliDriver::new(Some("unused".into()), Some(kind.into())).with_grok_home(home.path().to_path_buf());
+            driver.cli_binary = bin;
+            let (tx, mut rx) = mpsc::channel(256);
+            let end = match driver.stream_turn(turn(false), tx).await {
+                Err(DriverError::Execution(why)) => why,
+                Err(other) => format!("another error: {other}"),
+                Ok(out) => format!("a reply: {}", out.text),
+            };
+            let mut shown = false;
+            while let Ok(event) = rx.try_recv() {
+                shown |= matches!(event, RuntimeEvent::TextDelta(_) | RuntimeEvent::TurnComplete { .. });
+            }
+            (end, shown)
+        }
+
+        /// The sentence for a CLI that couldn't be started where the tests run.
+        fn couldnt_start(name: &str) -> String {
+            let place = match crate::doctor::Platform::detect() {
+                crate::doctor::Platform::Docker => "",
+                _ => " on this computer",
+            };
+            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again.")
+        }
+
+        const CLIS: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("grok", "Grok")];
+
+        /// cli-start-failure-is-a-failure: the system's error was the bot's reply, and the turn
+        /// counted as done
+        #[tokio::test]
+        async fn a_cli_whose_program_is_gone_fails_the_turn() {
+            let gone = tempfile::tempdir().unwrap();
+            let mut ends = Vec::new();
+            for (kind, _) in CLIS {
+                let bin = gone.path().join(kind).to_string_lossy().into_owned();
+                ends.push(unstarted(kind, Some(bin)).await);
+            }
+            assert_eq!(ends, CLIS.map(|(_, name)| (couldnt_start(name), false)));
+        }
+
+        #[tokio::test]
+        async fn a_cli_that_was_never_found_fails_the_turn() {
+            let mut ends = Vec::new();
+            for (kind, _) in CLIS {
+                ends.push(unstarted(kind, None).await);
+            }
+            assert_eq!(ends, CLIS.map(|(_, name)| (couldnt_start(name), false)));
+        }
+
+        /// A codex that starts but can't list its servers isn't a failed start: its words stay
+        #[tokio::test]
+        async fn a_codex_that_cant_list_its_servers_keeps_todays_words() {
+            let fake = Fake::new("codex", "exit 3");
+            let out = fake.run(turn(false)).await.unwrap();
+            assert!(out.text.contains("couldn't check which MCP servers your codex config would start (`codex mcp list` failed"), "{}", out.text);
+        }
+
         #[tokio::test]
         async fn no_tools_turn_on_another_cli_is_refused_before_it_starts() {
             let fake = Fake::new("gemini", "touch {dir}/ran\necho hi");

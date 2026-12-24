@@ -9434,6 +9434,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cli_that_couldnt_be_started_reads_in_plain_words() {
+        use crate::drivers::DriverError;
+        let why = |m: &str| super::failed_step_why("claude", &DriverError::Execution(m.into()));
+        for name in ["Claude", "Codex", "Grok"] {
+            // In a container it isn't "this computer"
+            for place in [" on this computer", ""] {
+                let plain = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again.");
+                assert_eq!(why(&plain), plain);
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_that_only_mentions_a_failed_start_keeps_its_words() {
+        use crate::drivers::DriverError;
+        for m in [
+            "kwant couldn't start Claude on this computer",
+            "kwant couldn't start Claude on this computer. Check that it's installed, then try again. Then: 429",
+            "kwant couldn't start the browser on this computer. Check that it's installed, then try again.",
+        ] {
+            let why = super::failed_step_why("claude", &DriverError::Execution(m.into()));
+            assert_eq!(why, format!("the claude driver failed: {m}"));
+        }
+    }
+
+    #[test]
     fn another_driver_error_keeps_its_words_without_the_execution_layer() {
         use crate::drivers::DriverError;
         let e = DriverError::Execution("401 key sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX was rejected".into());
