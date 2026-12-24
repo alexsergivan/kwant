@@ -1534,6 +1534,32 @@ async fn a_human_step_closed_on_its_way_gets_its_closing_line() {
     }
 }
 
+// old-sign-in-ask-lets-go: a bot that asks again for a site whose last ask kwnt let go shows a new
+// card in kwant, and Telegram stays quiet like the push does. A CAPTCHA after it still goes out
+#[tokio::test]
+async fn a_sign_in_asked_again_after_it_was_let_go_sends_no_second_message() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 69).await;
+    let hub = &env.state.human_steps;
+    for first in [true, false] {
+        let place = HumanStepPlace { kwant_id: env.a.clone(), channel_id: Some(general(&env).await), ..Default::default() };
+        let (step, _, _) = env.state.db.create_human_step_with_card(&place, "sign_in", "a step", None, None, "bot", |_| None).await.unwrap();
+        assert_eq!(hub.ask_pushes("team", "example.com", &step, chrono::Utc::now()), first);
+        let _ = env.state.event_sender.send(RuntimeEvent::HumanStepUpdated { step: serde_json::to_value(&step).unwrap() });
+        if first {
+            tg.wait_send(&bot, |c| c.text().contains("needs you to sign in")).await;
+        }
+        hub.let_go(&step.id);
+        close_step(&env, &step.id, "resolved_auto").await;
+    }
+    // Taken in order: the CAPTCHA's message shows the second sign-in had time for its own
+    human_step(&env, "captcha").await;
+    tg.wait_send(&bot, |c| c.text().contains("needs you to solve a CAPTCHA")).await;
+    let asked = tg.calls_of(&bot, "sendMessage").into_iter().filter(|c| c.text().contains("needs you to sign in")).count();
+    assert_eq!(asked, 1);
+}
+
 // 31j (Rigel's note on #918): Unpair and a new bot's token close every ask in the space at once
 // (db/telegram.rs telegram_unpair, telegram_save_bot), also a card still on its way to Telegram.
 // Once that card arrives no Allow once on it counts, even after the pairing comes back
