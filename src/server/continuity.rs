@@ -2565,29 +2565,30 @@ pub fn check_webhook_url(raw: &str) -> Result<(), String> {
 }
 
 /// Applies the notification fields of `POST /api/settings`. A masked value keeps the stored
-/// webhook, `""` removes it. Unknown kinds in `notify_on` are rejected.
+/// webhook, `""` removes it. Unknown kinds in `notify_on` are rejected (400). A failed write is a
+/// 500 and leaves all of them as they were: `notify_on` without its `notify_known` would turn a
+/// kind the person switched off back on, and the other way round would silence new kinds.
 pub async fn save_notify_settings(
     state: &AppState,
     webhook: Option<String>,
     on: Option<Vec<String>>,
-) -> Result<(), String> {
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let bad_input = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     if let Some(list) = &on {
         if let Some(bad) = list.iter().find(|k| !NOTIFY_KINDS.contains(&k.as_str())) {
-            return Err(format!("unknown notify_on kind '{bad}'"));
+            return Err(bad_input(format!("unknown notify_on kind '{bad}'")));
         }
     }
     let webhook = webhook
         .map(|w| w.trim().to_string())
         .filter(|w| !w.starts_with('•'));
     if let Some(url) = webhook.as_deref().filter(|u| !u.is_empty()) {
-        check_webhook_url(url)?;
+        check_webhook_url(url).map_err(bad_input)?;
     }
-    let db = &state.db;
+    let mut writes = Vec::new();
     // "" clears: notify() treats an empty URL as unset
-    if let Some(url) = webhook.as_deref() {
-        db.set_setting("notify_webhook_url", url)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
+    if let Some(url) = webhook {
+        writes.push(("notify_webhook_url", url));
     }
     if let Some(mut list) = on {
         // Kinds this server doesn't offer keep the person's earlier choice
@@ -2599,16 +2600,13 @@ pub async fn save_notify_settings(
             }
         }
         let list = effective_kinds(&list, &all_kinds());
-        let value = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
-        db.set_setting("notify_on", &value)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
-        let known = serde_json::to_string(&all_kinds()).unwrap_or_else(|_| "[]".into());
-        db.set_setting(NOTIFY_KNOWN_SETTING, &known)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
+        writes.push(("notify_on", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())));
+        writes.push((NOTIFY_KNOWN_SETTING, serde_json::to_string(&all_kinds()).unwrap_or_else(|_| "[]".into())));
     }
-    Ok(())
+    if writes.is_empty() {
+        return Ok(());
+    }
+    super::routes::keep_settings_together(state, &writes, "your notification settings").await
 }
 
 /// A URL for logs: scheme, host and non-default port only. The path is the secret on ntfy

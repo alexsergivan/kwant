@@ -974,7 +974,7 @@ The first start takes a few minutes. kwant installs its Laya router and download
 
 ### Or build from a fresh clone
 
-You need Rust (stable), installed with [rustup](https://rustup.rs), and Node.js 20 or newer with npm, to build the web app. The finished binary doesn't need Node.
+You need Rust (stable), installed with [rustup](https://rustup.rs), and Node.js 22.22 or newer with npm, to build the web app. The finished binary doesn't need Node.
 
 git clone https://github.com/alexsergivan/kwant.git
 cd kwant

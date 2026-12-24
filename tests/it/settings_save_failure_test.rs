@@ -2,11 +2,16 @@
 //! folder), `POST /api/settings` answered "saved" to a new key, address or limit and kept the old
 //! one. Now it answers 500 and names what wasn't saved, and nothing runs on a value that wasn't.
 //! other-settings-say-when-not-saved: the same for every other setting of that call.
+//! notification-settings-say-when-not-saved: and for the notification settings, which are saved
+//! together or not at all. A bot that could save only some of its changes says which.
 //! A SQLite trigger that raises stands in for the full disk.
 
 use crate::common::*;
 use axum::http::StatusCode;
+use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::engines::{EngineId, DISABLED_SETTING};
+use kwnt::server::continuity::{SelfScope, TurnOrigin, NOTIFY_KNOWN_SETTING};
+use kwnt::server::mcp_runtime;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -22,16 +27,21 @@ async fn quiet_setup() -> Env {
     env
 }
 
+/// Runs one statement on the test's database, past kwant.
+async fn run_sql(env: &Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
 /// From here on, writes to these settings fail, whether the row is new or not. No keys: every setting.
 async fn block_writes(env: &Env, keys: &[&str]) {
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data/kwnt.db").display())).await.unwrap();
     let list = keys.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
     let when = if keys.is_empty() { String::new() } else { format!("WHEN NEW.key IN ({list})") };
     for op in ["INSERT", "UPDATE"] {
         let sql = format!("CREATE TRIGGER block_{op} BEFORE {op} ON settings {when} BEGIN SELECT RAISE(ABORT, '{REASON}'); END");
-        sqlx::query(&sql).execute(&pool).await.unwrap();
+        run_sql(env, &sql).await;
     }
-    pool.close().await;
 }
 
 async fn save(env: &Env, body: Value) -> (StatusCode, Value) {
@@ -378,4 +388,260 @@ async fn a_masked_key_still_changes_nothing() {
     for key in keys {
         assert_eq!(env.state.db.get_setting(key).await.unwrap().as_deref(), Some("kept-key-1234"), "{key}");
     }
+}
+
+const NOTIFY_KEYS: [&str; 3] = ["notify_webhook_url", "notify_on", NOTIFY_KNOWN_SETTING];
+const OLD_WEBHOOK: &str = "https://ntfy.sh/Old-topic";
+
+/// A webhook and a list from before `notify_known` existed, so kinds that came later (`goal_alert`) are on.
+async fn with_old_notify_settings() -> Env {
+    let env = quiet_setup().await;
+    env.state.db.set_setting("notify_webhook_url", OLD_WEBHOOK).await.unwrap();
+    env.state.db.set_setting("notify_on", r#"["turn_finished"]"#).await.unwrap();
+    env
+}
+
+async fn stored(env: &Env, keys: &[&str]) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    for key in keys {
+        out.push(env.state.db.get_setting(key).await.unwrap());
+    }
+    out
+}
+
+/// The webhook address is a secret: it's in neither the answer nor the log.
+#[tokio::test]
+async fn notification_settings_that_werent_saved_say_so() {
+    for blocked in NOTIFY_KEYS {
+        let env = with_old_notify_settings().await;
+        block_writes(&env, &[blocked]).await;
+        let (log, guard) = capture_log();
+        // `not_saved` compares the whole answer
+        let body = json!({"notify_webhook_url": "https://ntfy.sh/Zq7-new-topic-WxTail", "notify_on": ["approval_needed"]});
+        not_saved(&env, body, "your notification settings").await;
+        drop(guard);
+
+        let log = log.text();
+        assert!(log.contains(REASON) && log.contains(blocked), "{blocked}: the reason is logged: {log}");
+        for part in ["Zq7", "new-topic", "WxTail", "Old-topic"] {
+            assert!(!log.contains(part), "{blocked}: {part} of the address is in the log: {log}");
+        }
+    }
+}
+
+/// A list without the kinds it was chosen from would turn a kind the person switched off back on.
+#[tokio::test]
+async fn notification_settings_are_saved_together_or_not_at_all() {
+    for blocked in NOTIFY_KEYS {
+        let env = with_old_notify_settings().await;
+        let before = (stored(&env, &NOTIFY_KEYS).await, read_back(&env).await["notify_on"].clone());
+        assert!(before.1.as_array().unwrap().contains(&json!("goal_alert")), "{}", before.1);
+        block_writes(&env, &[blocked]).await;
+
+        let (s, v) = save(&env, json!({"notify_webhook_url": "https://ntfy.sh/new", "notify_on": ["approval_needed"]})).await;
+        assert!(!s.is_success(), "{blocked}: {v}");
+        assert_eq!((stored(&env, &NOTIFY_KEYS).await, read_back(&env).await["notify_on"].clone()), before, "{blocked}");
+    }
+}
+
+/// Guard: what the person typed wrong stays a 400 in the old words, and nothing of that save is kept.
+#[tokio::test]
+async fn wrong_notification_settings_are_still_refused() {
+    let env = with_old_notify_settings().await;
+    let before = stored(&env, &NOTIFY_KEYS).await;
+    for (body, error) in [
+        (json!({"notify_webhook_url": "https://ntfy.sh/new", "notify_on": ["nonsense"]}), "unknown notify_on kind 'nonsense'"),
+        (json!({"notify_webhook_url": "http://ntfy.sh/new", "notify_on": ["approval_needed"]}), "notify_webhook_url must be an https:// URL"),
+        (json!({"notify_webhook_url": "nonsense", "notify_on": ["approval_needed"]}), "notify_webhook_url is not a valid URL"),
+    ] {
+        let (s, v) = save(&env, body).await;
+        assert_eq!((s, &v["error"]), (StatusCode::BAD_REQUEST, &json!(error)), "{v}");
+        assert_eq!(stored(&env, &NOTIFY_KEYS).await, before, "{error}");
+    }
+}
+
+/// Guard: a database that can write saves them, a masked address keeps the stored one, "" removes
+/// it, and a save without any of them writes none.
+#[tokio::test]
+async fn notification_settings_save_when_the_database_can_write() {
+    let env = with_old_notify_settings().await;
+    saved(&env, json!({"notify_webhook_url": "https://ntfy.sh/new", "notify_on": ["approval_needed"]})).await;
+    assert_eq!(stored(&env, &NOTIFY_KEYS[..1]).await, [Some("https://ntfy.sh/new".to_string())]);
+    let on = read_back(&env).await["notify_on"].clone();
+    let on = on.as_array().unwrap();
+    assert!(on.contains(&json!("approval_needed")) && !on.contains(&json!("turn_finished")), "{on:?}");
+    assert!(!on.contains(&json!("goal_alert")), "switched off with this save: {on:?}");
+
+    saved(&env, json!({"notify_webhook_url": "••••••••"})).await;
+    assert_eq!(stored(&env, &NOTIFY_KEYS[..1]).await, [Some("https://ntfy.sh/new".to_string())]);
+    saved(&env, json!({"notify_webhook_url": ""})).await;
+    assert_eq!(stored(&env, &NOTIFY_KEYS[..1]).await, [Some(String::new())]);
+
+    block_writes(&env, &NOTIFY_KEYS).await;
+    saved(&env, json!({"location": "Ljubljana", "notify_webhook_url": "••••••••"})).await;
+}
+
+/// The token of a bot's turn in #general.
+async fn bot_turn(env: &Env) -> String {
+    let space = SpaceId::default_space();
+    let bot = env.state.db.list_kwants(&space).await.unwrap().remove(0);
+    let general = env.state.db.list_channels(&space).await.unwrap().into_iter().find(|c| c.name == "general").unwrap();
+    let scope = SelfScope {
+        kwant_id: bot.id.clone(),
+        kwant_name: bot.name.clone(),
+        origin: Some(TurnOrigin { channel_id: Some(general.id), ..Default::default() }),
+        turn_id: Some("t-settings".into()),
+        ..Default::default()
+    };
+    mcp_runtime::prepare_turn_with_self(&env.state, &bot, Some("t-settings".into()), None, Some(scope)).await.unwrap().1
+}
+
+/// What the bot's own tool answers, and whether it says it failed.
+async fn bot_tool(env: &Env, turn: &str, name: &str, args: Value) -> (String, bool) {
+    let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let bearer = format!("Bearer {turn}");
+    let (s, v) = call_with(&env.app, "POST", "/api/mcp/self", Some(rpc), &[("authorization", bearer.as_str())]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let text = v["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text: {v}"));
+    (text.to_string(), v["result"]["isError"] == json!(true))
+}
+
+async fn bot_changes(env: &Env, settings: Value) -> (String, bool) {
+    let turn = bot_turn(env).await;
+    bot_tool(env, &turn, "settings_update", json!({ "settings": settings })).await
+}
+
+async fn cards(env: &Env) -> Vec<Value> {
+    let (s, v) = call(&env.app, "GET", "/api/bot-actions", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v.as_array().unwrap().clone()
+}
+
+/// The person's own request, with the app's token.
+async fn person(env: &Env, uri: &str) -> Value {
+    let bearer = format!("Bearer {}", env.state.api_token.reveal());
+    let (s, v) = call_with(&env.app, "POST", uri, None, &[("authorization", bearer.as_str())]).await;
+    assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+    v
+}
+
+const CITY_NOT_SAVED: &str = "Could not save your city. Check free disk space, then save again.";
+
+#[tokio::test]
+async fn a_bot_that_saved_only_some_settings_says_which_with_undo() {
+    let env = quiet_setup().await;
+    block_writes(&env, &["location"]).await;
+
+    let (text, failed) = bot_changes(&env, json!({"timezone": "Europe/Berlin", "location": "Berlin"})).await;
+    let kept = r#"Saved timezone = "Europe/Berlin" (for every space). The person sees a card with Undo. Tell them in one sentence what will happen."#;
+    assert_eq!((text, failed), (format!("{kept} Not everything was saved: {CITY_NOT_SAVED}"), true));
+    assert_eq!(read_back(&env).await["timezone"], json!("Europe/Berlin"));
+
+    let cards = cards(&env).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["summary"], json!(r#"changed settings: timezone = "Europe/Berlin""#), "only what was kept");
+    person(&env, &format!("/api/bot-actions/{}/undo", cards[0]["id"].as_str().unwrap())).await;
+    assert_eq!(read_back(&env).await["timezone"], json!(""), "Undo puts the old one back");
+}
+
+/// On a disk that is really full the card can't be stored either: every part of the answer still holds.
+#[tokio::test]
+async fn a_bot_says_what_it_saved_when_the_card_cant_be_stored() {
+    let env = quiet_setup().await;
+    block_writes(&env, &["location"]).await;
+    run_sql(&env, "CREATE TRIGGER no_card BEFORE INSERT ON bot_actions BEGIN SELECT RAISE(ABORT, 'no card'); END").await;
+
+    let (text, failed) = bot_changes(&env, json!({"timezone": "Europe/Berlin", "location": "Berlin"})).await;
+    let kept = r#"Saved timezone = "Europe/Berlin" (for every space). The change was made but could not be logged."#;
+    assert_eq!((text, failed), (format!("{kept} Not everything was saved: {CITY_NOT_SAVED}"), true));
+    assert_eq!(read_back(&env).await["timezone"], json!("Europe/Berlin"));
+    assert!(cards(&env).await.is_empty());
+}
+
+/// The notification choices are one setting to a bot, so half of them can't be left behind.
+#[tokio::test]
+async fn a_bots_notification_change_that_wasnt_saved_changed_nothing() {
+    let env = with_old_notify_settings().await;
+    let before = read_back(&env).await["notify_on"].clone();
+    block_writes(&env, &[NOTIFY_KNOWN_SETTING]).await;
+
+    let answer = bot_changes(&env, json!({"notify_on": ["approval_needed"]})).await;
+    let error = "Nothing was changed: Could not save your notification settings. Check free disk space, then save again.";
+    assert_eq!(answer, (error.to_string(), true));
+    assert_eq!(read_back(&env).await["notify_on"], before);
+    assert!(cards(&env).await.is_empty());
+}
+
+/// A time zone that can't be read again shows as "not set": that must not pass for "nothing was changed".
+#[tokio::test]
+async fn a_bot_that_cant_check_what_was_saved_says_so() {
+    let env = quiet_setup().await;
+    block_writes(&env, &["location"]).await;
+    // Not text, so reading it is an error
+    let garble = "CREATE TRIGGER garble AFTER INSERT ON settings WHEN NEW.key = 'timezone' BEGIN UPDATE settings SET value = x'ff' WHERE key = 'timezone'; END";
+    run_sql(&env, garble).await;
+
+    let turn = bot_turn(&env).await;
+    let settings = json!({"settings": {"timezone": "Europe/Berlin", "location": "Berlin"}});
+    let answer = bot_tool(&env, &turn, "settings_update", settings).await;
+    assert!(env.state.db.get_setting("timezone").await.is_err(), "the time zone can't be read");
+    assert_eq!(answer, (format!("It could not be checked whether any of this was saved: {CITY_NOT_SAVED}"), true));
+    assert!(cards(&env).await.is_empty());
+    let (text, failed) = bot_tool(&env, &turn, "settings_get", json!({})).await;
+    assert!(failed && !text.contains("timezone"), "no default in place of the real value: {text}");
+}
+
+/// The step's result carries what wasn't saved. It counts as done, and Undo all puts back what was kept.
+#[tokio::test]
+async fn a_plans_step_that_saved_only_some_settings_says_so() {
+    let env = quiet_setup().await;
+    // Only the space's guide may propose a plan
+    let space = SpaceId::default_space();
+    let bot = env.state.db.list_kwants(&space).await.unwrap().remove(0);
+    env.state.db.set_setting(&format!("guide:{}", space.as_str()), &bot.id).await.unwrap();
+    let turn = bot_turn(&env).await;
+    let steps = json!([{"tool": "settings_update", "args": {"settings": {"timezone": "Europe/Berlin", "location": "Berlin"}}}]);
+    let (text, failed) = bot_tool(&env, &turn, "plan_propose", json!({"summary": "We moved to Berlin", "steps": steps})).await;
+    assert!(!failed, "{text}");
+    let id = text.split("plan [").nth(1).and_then(|s| s.split(']').next()).unwrap_or_else(|| panic!("no plan id: {text}"));
+    block_writes(&env, &["location"]).await;
+
+    let v = person(&env, &format!("/api/bot-plans/{id}/apply")).await;
+    let step = &v["results"][0];
+    let reason = step["reason"].as_str().unwrap_or_else(|| panic!("no reason: {v}"));
+    assert!(reason.starts_with(r#"Saved timezone = "Europe/Berlin""#), "the result says what was saved: {reason}");
+    assert!(reason.ends_with(&format!("Not everything was saved: {CITY_NOT_SAVED}")), "and what wasn't: {reason}");
+    assert_eq!(step["status"], json!("applied"), "{v}");
+    assert_eq!(read_back(&env).await["timezone"], json!("Europe/Berlin"));
+
+    let v = person(&env, &format!("/api/bot-plans/{id}/undo")).await;
+    assert_eq!(v["results"][0]["status"], json!("undone"), "{v}");
+    assert_eq!(read_back(&env).await["timezone"], json!(""), "Undo all puts the old one back");
+}
+
+/// Guard: when none of it was saved, the answer is the old one and there is no card.
+#[tokio::test]
+async fn a_bot_that_saved_nothing_still_says_nothing_was_changed() {
+    let env = quiet_setup().await;
+    block_writes(&env, &["timezone", "location"]).await;
+    let answer = bot_changes(&env, json!({"timezone": "Europe/Berlin", "location": "Berlin"})).await;
+    let error = "Nothing was changed: Could not save your time zone. Check free disk space, then save again.";
+    assert_eq!(answer, (error.to_string(), true));
+    assert!(cards(&env).await.is_empty());
+}
+
+/// Guard: a database that can write gives the old answer and one card for all of it.
+#[tokio::test]
+async fn a_bots_change_that_was_saved_answers_as_before() {
+    let env = quiet_setup().await;
+    let (text, failed) = bot_changes(&env, json!({"timezone": "Europe/Berlin", "location": "Berlin"})).await;
+    assert!(!failed && text.starts_with("Saved ") && !text.contains("Not everything"), "{text}");
+    let all = cards(&env).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    let summary = all[0]["summary"].as_str().unwrap();
+    assert!(summary.contains(r#"timezone = "Europe/Berlin""#) && summary.contains(r#"location = "Berlin""#), "{summary}");
+
+    let again = bot_changes(&env, json!({"location": "Berlin"})).await;
+    assert_eq!(again, ("Those settings already had those values.".to_string(), false));
+    assert_eq!(cards(&env).await.len(), 1);
 }

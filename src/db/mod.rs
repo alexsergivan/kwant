@@ -1040,6 +1040,24 @@ impl Database {
         Ok(())
     }
 
+    /// Saves settings that only make sense together: all of them, or none when one can't be written.
+    ///
+    /// One statement rather than a transaction. A full disk fails a transaction at `COMMIT`; SQLite
+    /// then ends it by itself, sqlx still counts it as open, and the pooled connection refuses every
+    /// later `begin_write`, also once there is space again. A single statement leaves nothing open.
+    pub async fn set_settings(&self, settings: &[(&str, &str)]) -> Result<(), DbError> {
+        if settings.is_empty() {
+            return Ok(());
+        }
+        let mut insert = sqlx::QueryBuilder::<Sqlite>::new("INSERT INTO settings (key, value) ");
+        insert.push_values(settings, |mut row, (key, value)| {
+            row.push_bind(*key).push_bind(*value);
+        });
+        insert.push(" ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        insert.build().execute(&self.pool).await?;
+        Ok(())
+    }
+
     // Teams CRUD
     /// Fails with [`DbError::OtherSpace`] when the lead or a member is another space's kwant, and
     /// with [`DbError::Conflict`] when the space has a team of that name ignoring case.
@@ -1793,5 +1811,57 @@ mod pool_idle_timeout {
         let mut late = db.pool.acquire().await.unwrap();
         assert_eq!(synchronous_of(&mut late).await, 1, "a connection opened after idle runs with NORMAL too");
         let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut *late).await.unwrap();
+    }
+}
+
+/// notification-settings-say-when-not-saved: settings saved together are all kept or none, and a full
+/// disk, which fails the save only when it is committed, doesn't break the saves after it.
+#[cfg(test)]
+mod settings_saved_together {
+    use super::Database;
+
+    /// A database whose pool has one connection, so the save after a failed one gets the same one.
+    async fn one_connection(dir: &std::path::Path) -> Database {
+        let db = Database::init(dir).await.unwrap();
+        db.pool.close().await;
+        let url = format!("sqlite://{}", dir.join("kwnt.db").display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        Database { pool, ..db }
+    }
+
+    async fn stored(db: &Database, keys: [&str; 3]) -> [Option<String>; 3] {
+        let [a, b, c] = keys;
+        [db.get_setting(a).await.unwrap(), db.get_setting(b).await.unwrap(), db.get_setting(c).await.unwrap()]
+    }
+
+    #[tokio::test]
+    async fn saving_works_again_after_a_save_that_failed_at_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = one_connection(tmp.path()).await;
+        let keys = ["test_a", "test_b", "test_c"];
+        let some = |v: [&str; 3]| v.map(|v| Some(v.to_string()));
+        // "test_c" is new in the save that fails: neither a changed row nor a new one may stay
+        db.set_settings(&[("test_a", "old a"), ("test_b", "old b")]).await.unwrap();
+        let before = [Some("old a".to_string()), Some("old b".to_string()), None];
+
+        // Refuses every commit, as a full disk does
+        db.pool.acquire().await.unwrap().lock_handle().await.unwrap().set_commit_hook(|| false);
+        for _ in 0..2 {
+            let failed = db.set_settings(&[("test_a", "1"), ("test_b", "2"), ("test_c", "3")]).await;
+            assert!(failed.is_err(), "a save that can't be committed says so");
+        }
+        db.pool.acquire().await.unwrap().lock_handle().await.unwrap().remove_commit_hook();
+        assert_eq!(stored(&db, keys).await, before, "nothing of the failed save is kept");
+
+        let again = db.set_settings(&[("test_a", "4"), ("test_b", "5"), ("test_c", "6")]).await;
+        assert!(again.is_ok(), "with space again the next save works: {again:?}");
+        assert_eq!(stored(&db, keys).await, some(["4", "5", "6"]));
+    }
+
+    #[tokio::test]
+    async fn saving_no_settings_does_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = one_connection(tmp.path()).await;
+        db.set_settings(&[]).await.unwrap();
     }
 }
