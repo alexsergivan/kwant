@@ -1264,6 +1264,22 @@ async fn ten_minutes_on(env: &Env, thread: &str, tag: &str) -> (usize, usize, us
     (ran, invocations_with(tag).len(), auto, waiting)
 }
 
+/// The call bot A's turn waits with, once the person allows it: its tool's name.
+async fn allow_the_waiting_call(env: &Env) -> String {
+    common::wait_for("the card", || async { !env.state.db.list_approvals(&SpaceId::default_space(), Some("pending"), Some(&env.a)).await.unwrap().is_empty() }).await;
+    let card = env.state.db.list_approvals(&SpaceId::default_space(), Some("pending"), Some(&env.a)).await.unwrap().remove(0);
+    let mut s = StatusCode::CONFLICT;
+    for _ in 0..100 {
+        s = call(&env.app, "POST", &format!("/api/approvals/{}/resolve", card.id), Some(json!({"decision": "allow_once"}))).await.0;
+        if s != StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+    assert_eq!(s, StatusCode::OK);
+    card.tool_name
+}
+
 /// A row an older kwant left in `thread`, due now.
 async fn older_row(env: &Env, thread: &str, prompt: &str, reason: &'static str) {
     let row = kwnt::db::parked::NewParkedTurn {
@@ -1304,6 +1320,16 @@ async fn a_guests_message_a_usage_limit_stopped_goes_to_the_host_once() {
     tokio::time::sleep(StdDuration::from_millis(3500)).await;
     assert_eq!(ten_minutes_on(&d.env, &thread, "REPLYTAG:desklim").await, (0, 1, 0, 0), "it isn't run again by itself");
     assert_eq!(notes_of(&d, &code, &key).await, ["host_away"], "told once");
+
+    // The guest's next message is answered as ever. The limit came before the bot made its call,
+    // so with the first message in the chat it makes the call now, and that waits for the host
+    // as every call in a guest's turn does
+    let r = say(&d, &code, &key, "Is there a lift? REPLYTAG:desklimb").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let tool = allow_the_waiting_call(&d.env).await;
+    assert!(tool.contains("memory_search"), "{tool}");
+    let reply = wait_msg(&d, &code, &key, "bot", "answer desklimb").await;
+    assert!(reply["text"].as_str().unwrap().contains("TOOL["), "the allowed call ran: {reply}");
 }
 
 #[tokio::test]
