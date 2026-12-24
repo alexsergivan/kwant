@@ -92,9 +92,9 @@
   <figcaption>The card names the repo it found. One press turns Dev mode on.</figcaption>
 </figure>
 <p>When a team already has a repo, a strip above #general offers Dev mode too. <strong>Turn on Dev mode</strong> there only opens the card.</p>
-<p>kwant finds each team's repo: the team's repo link, or its folder when that folder is a git checkout. It watches all of them, up to 10 per space. It reads this on your machine, with no network. A sign-in token inside a remote address is dropped and never logged or stored.</p>
+<p>kwant finds each team's repo: the team's repo link, or its folder when that folder is a git checkout. It watches all of them, up to 10 per space. It reads this on your machine, with no network. A sign-in token inside a folder's git remote is dropped and never logged or stored. Don't put a token in a team's repo link: kwant keeps that link as you typed it. Use the server's SSH key or a git credential helper instead.</p>
 <ul>
-  <li><strong>No repo found?</strong> The card asks for one. Paste <code>owner/name</code> or its URL, then press <strong>Turn on Dev mode</strong>.</li>
+  <li><strong>No repo found?</strong> The card asks for one. Connect GitHub first: in <a href="/docs/loose-ends#sources">Loose ends</a>, press <strong>Add a source</strong> and pick <strong>GitHub</strong>. Then paste <code>owner/name</code> or its URL and press <strong>Turn on Dev mode</strong>. Without the connection, kwant doesn't keep the repo you paste.</li>
   <li><strong>A team with no repo</strong> shows as one quiet line on the Dev desk, with <strong>Link a repo</strong>. Linking a repo never turns Dev mode on by itself.</li>
   <li><strong>Connect GitHub</strong> shows when no GitHub connection can read the repo. It opens the GitHub form right where you pressed it, a popover on the desktop and a sheet on the phone, and Dev mode picks the repo up as soon as the connection is saved, without turning it off and on.</li>
 </ul>
