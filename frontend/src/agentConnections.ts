@@ -204,16 +204,29 @@ export function botsLine(bots: BotScope, nameOf: (id: string) => string | undefi
   return listJoin(names);
 }
 
+type NameOf = (id: string) => string | undefined;
+
 /**
- * "Work and Home". `nameOf` is null while the spaces are loading or didn't load: then only the count, "2 spaces".
- * Once they are here, one without a name is gone: "Work and a removed space", "Work and 2 removed spaces".
+ * "Work and Home", then archived spaces, then removed ones: "Work, Home (archived) and a removed space".
+ * A lookup is null while its list is loading or didn't load. Until both are here, a space without a name is only
+ * counted ("2 spaces", "Work and 1 other space"): it may be archived, so it is never called removed.
  */
-export function spacesLine(ids: string[], nameOf: ((id: string) => string | undefined) | null): string {
-  if (!nameOf) return ids.length === 1 ? '1 space' : `${ids.length} spaces`;
-  const names = ids.map((id) => nameOf(id)).filter((n): n is string => !!n);
-  const removed = ids.length - names.length;
-  if (removed) names.push(removed === 1 ? 'a removed space' : `${removed} removed spaces`);
-  return listJoin(names);
+export function spacesLine(ids: string[], nameOf: NameOf | null, archivedNameOf: NameOf | null): string {
+  const count = ids.length === 1 ? '1 space' : `${ids.length} spaces`;
+  if (!nameOf) return count;
+  const names: string[] = [];
+  const archived: string[] = [];
+  let unknown = 0;
+  for (const id of ids) {
+    const active = nameOf(id);
+    const kept = active ? undefined : archivedNameOf?.(id);
+    if (active) names.push(active);
+    else if (kept) archived.push(`${kept} (archived)`);
+    else unknown += 1;
+  }
+  if (!unknown) return listJoin([...names, ...archived]);
+  if (archivedNameOf) return listJoin([...names, ...archived, unknown === 1 ? 'a removed space' : `${unknown} removed spaces`]);
+  return names.length ? listJoin([...names, unknown === 1 ? '1 other space' : `${unknown} other spaces`]) : count;
 }
 
 export function listJoin(xs: string[]): string {

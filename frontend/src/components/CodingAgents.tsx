@@ -25,6 +25,7 @@ import {
   spacesLine,
 } from '../agentConnections';
 import { copyText } from '../copyText';
+import { spacesApi } from '../spaces';
 
 export interface ScopeSpace {
   id: string;
@@ -342,6 +343,8 @@ export const ConnectionRow: React.FC<{
   c: AgentConnection;
   /** null until the spaces have loaded: a name we can't look up yet is not a removed space. */
   spaceName: ((id: string) => string | undefined) | null;
+  /** The same for archived spaces, null until that list is here. */
+  archivedName: ((id: string) => string | undefined) | null;
   botName: (id: string) => string | undefined;
   confirming: boolean;
   revoking: boolean;
@@ -352,7 +355,7 @@ export const ConnectionRow: React.FC<{
   onToggleActivity: () => void;
   onRetryActivity: () => void;
   now?: number;
-}> = ({ c, spaceName, botName, confirming, revoking, onAskRevoke, onKeep, onRevoke, activity, onToggleActivity, onRetryActivity, now }) => {
+}> = ({ c, spaceName, archivedName, botName, confirming, revoking, onAskRevoke, onKeep, onRevoke, activity, onToggleActivity, onRetryActivity, now }) => {
   const actId = `agent-activity-${c.id}`;
   return (
     <li className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 space-y-2" data-agent-row={c.id}>
@@ -360,7 +363,7 @@ export const ConnectionRow: React.FC<{
         <div className="flex-1 min-w-[12rem]">
           <p className="text-meta font-medium text-zinc-100 break-words">{c.name}</p>
           <p className="text-meta text-zinc-400 break-words">
-            {spacesLine(c.space_ids, spaceName)} · {botsLine(c.bots, botName)}
+            {spacesLine(c.space_ids, spaceName, archivedName)} · {botsLine(c.bots, botName)}
           </p>
           <p className="text-meta text-zinc-500">
             Added {shortDate(c.created_at)} · Last used {lastUsed(c.last_used_at, now)}
@@ -438,6 +441,8 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
   const api = useRef(agentConnectionsApi(send)).current;
   const [list, setList] = useState<ListState>({ kind: 'loading' });
   const [scope, setScope] = useState<Scope>({ kind: 'loading' });
+  // null until the archived spaces are here; also when they didn't load.
+  const [archived, setArchived] = useState<Array<{ id: string; name: string }> | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -483,6 +488,22 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
 
   const spaces = scope.kind === 'ready' ? scope.spaces : [];
   const spaceName = scope.kind === 'ready' ? (id: string) => spaces.find((s) => s.id === id)?.name : null;
+  const archivedName = archived ? (id: string) => archived.find((s) => s.id === id)?.name : null;
+  // Only a connection with a space that isn't an active one needs the archived ones.
+  const needsArchived = list.kind === 'ready' && !!spaceName && list.connections.some((c) => c.space_ids.some((id) => !spaceName(id)));
+  useEffect(() => {
+    if (!needsArchived) return;
+    let open = true;
+    spacesApi.archived(send).then(
+      (l) => open && setArchived(l),
+      () => undefined, // The rows keep counting: "Work and 1 other space".
+    );
+    return () => {
+      open = false;
+    };
+    // `send` is stable for the card's life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsArchived]);
   const botName = (id: string) => spaces.flatMap((s) => s.bots).find((b) => b.id === id)?.name;
 
   const fetchActivity = async (id: string) => {
@@ -596,6 +617,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
               key={c.id}
               c={c}
               spaceName={spaceName}
+              archivedName={archivedName}
               botName={botName}
               confirming={confirm === c.id}
               revoking={revoking === c.id}
