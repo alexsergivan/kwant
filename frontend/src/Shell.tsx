@@ -36,6 +36,9 @@ const INBOX_NEW: SpaceView = { kind: 'inbox', tab: 'new' };
 
 const POLL_MS = 15000;
 
+/** What the start screen says when the spaces didn't come and the server gave no reason. POLL_MS is its "15 seconds". */
+const NO_ANSWER = 'kwant isn’t answering. It tries again by itself every 15 seconds.';
+
 export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_MS }) => {
   const [spaces, setSpaces] = useState<Space[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -57,18 +60,6 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
   const currentRef = useRef(currentId);
   currentRef.current = currentId;
 
-  const reload = useCallback(async () => {
-    try {
-      const list = await spacesApi.list();
-      setSpaces(list);
-      setLoadError(null);
-      return list;
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : 'Couldn’t load spaces.');
-      return null;
-    }
-  }, []);
-
   /** Opens a space: the request scope changes before the new space renders. */
   const open = useCallback((id: string, to?: SpaceTarget | null, replace = false, view: SpaceView | null = null) => {
     const t = to ?? lastChat(id) ?? null;
@@ -87,54 +78,104 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
     }
   }, []);
 
-  // First load: the space in the address, then the last one used, then Default.
-  useEffect(() => {
-    reload().then((list) => {
-      if (!list) return;
-      // A notification's `/?space=…&channel=…` link counts as the chat's own address.
-      const q = targetFromQuery(window.location.search);
-      // A notification about no bot (`?notify=<kind>`): the spending stop opens Needs you on it, any
-      // other kind opens home, in the last space used. The query goes from the address either way, so
-      // a reload doesn't open it again.
-      if (q?.notify) {
-        const s = pickSpace(list, q.spaceId, lastSpace());
-        const stop = placeOfQuery(q.notify) === 'spend_stop';
-        if (stop) requestSpendStopFocus();
-        if (s) open(s.id, null, true, stop ? INBOX_NEW : null);
-        if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
-        return;
-      }
-      // The chat's own address with `?live=1` opens its live panel too, as `/live` does (W-L11)
-      const routed = parseSpacePath(window.location.pathname);
-      const liveFlag = (routed.channelId || routed.botId) && new URLSearchParams(window.location.search).get('live') === '1';
-      const route = q
-        ? { spaceId: q.spaceId, channelId: q.channelId ?? undefined, botId: q.botId ?? undefined, live: q.live, threadId: q.threadId ?? undefined }
-        : liveFlag ? { ...routed, live: true } : routed;
-      const s = pickSpace(list, route.spaceId, lastSpace());
+  // The first good answer opens the space in the address, then the last one used, then Default. That can be a later
+  // answer than the first request's, and it happens once.
+  const opened = useRef(false);
+  const openFirst = useCallback((list: Space[]) => {
+    if (opened.current) return;
+    // A notification's `/?space=…&channel=…` link counts as the chat's own address.
+    const q = targetFromQuery(window.location.search);
+    // A notification about no bot (`?notify=<kind>`): the spending stop opens Needs you on it, any
+    // other kind opens home, in the last space used. The query goes from the address either way, so
+    // a reload doesn't open it again.
+    if (q?.notify) {
+      const s = pickSpace(list, q.spaceId, lastSpace());
       if (!s) return;
-      const here = route.spaceId === s.id;
-      // 0.8.1 F6: a notification's link names one of the bot's conversations and the card to show
-      const cardId = (q ? q.cardId : cardFromQuery(window.location.search)) || undefined;
-      const fromUrl =
-        here && (route.channelId || route.botId || route.live)
-          ? {
-              channelId: route.channelId,
-              botId: route.botId,
-              ...(route.live ? { live: true } : {}),
-              ...(route.botId && route.threadId ? { threadId: route.threadId } : {}),
-              ...(cardId ? { cardId } : {}),
-            }
-          : null;
-      // 34d: a goal notice's address (`?goal=<id>`) opens the space's Mission board with the goal's drawer. The bot's
-      // chat stays the target, so with the board off it opens as before; a goal that is gone says so on the board.
-      const goalId = here ? goalFromQuery(window.location.search) : null;
-      // An old address (/away, /loose-ends, /connections…) opens its new place, rewritten in place.
-      open(s.id, fromUrl, true, goalId ? { kind: 'board' } : here && 'view' in route ? route.view ?? null : null);
-      if (goalId) openGoalOnBoard(goalId);
-      // The card and the goal are shown once: a reload doesn't open them again
-      if ((cardId || goalId) && window.location.search) window.history.replaceState(null, '', window.location.pathname);
-    });
-  }, [reload, open]);
+      opened.current = true;
+      const stop = placeOfQuery(q.notify) === 'spend_stop';
+      if (stop) requestSpendStopFocus();
+      open(s.id, null, true, stop ? INBOX_NEW : null);
+      if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
+      return;
+    }
+    // The chat's own address with `?live=1` opens its live panel too, as `/live` does (W-L11)
+    const routed = parseSpacePath(window.location.pathname);
+    const liveFlag = (routed.channelId || routed.botId) && new URLSearchParams(window.location.search).get('live') === '1';
+    const route = q
+      ? { spaceId: q.spaceId, channelId: q.channelId ?? undefined, botId: q.botId ?? undefined, live: q.live, threadId: q.threadId ?? undefined }
+      : liveFlag ? { ...routed, live: true } : routed;
+    const s = pickSpace(list, route.spaceId, lastSpace());
+    if (!s) return;
+    opened.current = true;
+    const here = route.spaceId === s.id;
+    // 0.8.1 F6: a notification's link names one of the bot's conversations and the card to show
+    const cardId = (q ? q.cardId : cardFromQuery(window.location.search)) || undefined;
+    const fromUrl =
+      here && (route.channelId || route.botId || route.live)
+        ? {
+            channelId: route.channelId,
+            botId: route.botId,
+            ...(route.live ? { live: true } : {}),
+            ...(route.botId && route.threadId ? { threadId: route.threadId } : {}),
+            ...(cardId ? { cardId } : {}),
+          }
+        : null;
+    // 34d: a goal notice's address (`?goal=<id>`) opens the space's Mission board with the goal's drawer. The bot's
+    // chat stays the target, so with the board off it opens as before; a goal that is gone says so on the board.
+    const goalId = here ? goalFromQuery(window.location.search) : null;
+    // An old address (/away, /loose-ends, /connections…) opens its new place, rewritten in place.
+    open(s.id, fromUrl, true, goalId ? { kind: 'board' } : here && 'view' in route ? route.view ?? null : null);
+    if (goalId) openGoalOnBoard(goalId);
+    // The card and the goal are shown once: a reload doesn't open them again
+    if ((cardId || goalId) && window.location.search) window.history.replaceState(null, '', window.location.pathname);
+  }, [open]);
+
+  // Leaving the app stops every read of the spaces and its timer.
+  const leaving = useRef(new AbortController());
+  useEffect(() => {
+    const left = new AbortController();
+    leaving.current = left;
+    return () => left.abort();
+  }, []);
+
+  // Each read of the spaces has a number. `shown` is the newest one on screen: an older answer that comes late doesn't
+  // replace it. `waitingFor` is the one "Loading…" stands for: an older one that fails doesn't end it.
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const waitingFor = useRef(1);
+  const reload = useCallback(async () => {
+    const n = ++asked.current;
+    let got: Space[] | string;
+    try {
+      got = await readWithin((...a) => fetch(...a), readLimit, leaving.current.signal, (send) => spacesApi.list(send));
+    } catch {
+      got = NO_ANSWER;
+    }
+    if (typeof got === 'string') {
+      if (n >= waitingFor.current && n > shown.current) setLoadError(got);
+      return null;
+    }
+    if (n > shown.current) {
+      shown.current = n;
+      setSpaces(got);
+      setLoadError(null);
+      openFirst(got);
+    }
+    return got;
+  }, [readLimit, openFirst]);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  // "Try again" leaves with the message, so focus first goes to the screen, which stays.
+  const startScreen = useRef<HTMLDivElement | null>(null);
+  const tryAgain = () => {
+    startScreen.current?.focus();
+    waitingFor.current = asked.current + 1;
+    setLoadError(null);
+    reload();
+  };
 
   // Back and forward between spaces.
   useEffect(() => {
@@ -292,21 +333,21 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
 
   if (!spaces || !current) {
     return (
-      <div className="h-[var(--kwnt-app-height,100dvh)] w-screen flex items-center justify-center bg-zinc-950 text-zinc-400 text-meta">
+      <div ref={startScreen} tabIndex={-1} className="h-[var(--kwnt-app-height,100dvh)] w-screen flex items-center justify-center p-4 bg-zinc-950 text-zinc-400 text-meta outline-none">
         {loadError ? (
-          <div role="alert" className="flex flex-col items-center gap-3">
-            <p className="flex items-center gap-2 text-bad">
-              <AlertTriangle size={14} /> {loadError}
+          <div role="alert" className="flex flex-col items-center gap-3 min-w-0 max-w-md">
+            <p className="flex items-start gap-2 text-bad">
+              <AlertTriangle size={14} className="shrink-0 mt-[0.2em]" aria-hidden="true" /> <span className="min-w-0 break-words text-balance">{loadError}</span>
             </p>
-            <button type="button" onClick={() => window.location.reload()} className="px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700">
+            <button type="button" onClick={tryAgain} className="px-3 py-1.5 max-md:min-h-[44px] rounded-lg bg-zinc-800 text-zinc-200 hover:bg-zinc-700">
               Try again
             </button>
           </div>
         ) : spaces && spaces.length === 0 ? (
           <p>No spaces yet.</p>
         ) : (
-          <p className="flex items-center gap-2">
-            <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Loading…
+          <p role="status" className="flex items-center gap-2">
+            <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
           </p>
         )}
       </div>
