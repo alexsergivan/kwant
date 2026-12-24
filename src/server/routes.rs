@@ -1025,13 +1025,15 @@ fn turn_failed_text(name: &str, why: &str, activity: &super::activity::TurnActiv
 }
 
 /// What a failed driver run says in the chat and on a teammate's card (32k): a CLI that exited
-/// with no output says so in the person's words; any other error keeps its own message, without
-/// the "Driver execution error: " layer. The server log keeps the full driver text.
+/// with no output says so in the person's words, and one that couldn't be started already does;
+/// any other error keeps its own message, without the "Driver execution error: " layer. The
+/// server log keeps the full driver text.
 fn failed_step_why(model: &str, e: &crate::drivers::DriverError) -> String {
     match e {
         crate::drivers::DriverError::Execution(m) if is_silent_exit(m) => {
             "its model stopped without an answer. Try again, or switch its model.".into()
         }
+        crate::drivers::DriverError::Execution(m) if crate::drivers::cli::is_start_failure(m) => m.clone(),
         crate::drivers::DriverError::Execution(m) => format!("the {model} driver failed: {m}"),
         other => format!("the {model} driver failed: {other}"),
     }
@@ -9571,6 +9573,32 @@ mod tests {
         assert_eq!(text, format!("⚠️ [Writer] Couldn't finish this reply: {plain}"));
         for internal in ["Driver execution error", "driver failed", "CLI exited", "no output", "status 1"] {
             assert!(!text.contains(internal), "{internal} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_cli_that_couldnt_be_started_reads_in_plain_words() {
+        use crate::drivers::DriverError;
+        let why = |m: &str| super::failed_step_why("claude", &DriverError::Execution(m.into()));
+        for name in ["Claude", "Codex", "Grok"] {
+            // In a container it isn't "this computer"
+            for place in [" on this computer", ""] {
+                let plain = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.");
+                assert_eq!(why(&plain), plain);
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_that_only_mentions_a_failed_start_keeps_its_words() {
+        use crate::drivers::DriverError;
+        for m in [
+            "kwant couldn't start Claude on this computer",
+            "kwant couldn't start Claude on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log. Then: 429",
+            "kwant couldn't start the browser on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.",
+        ] {
+            let why = super::failed_step_why("claude", &DriverError::Execution(m.into()));
+            assert_eq!(why, format!("the claude driver failed: {m}"));
         }
     }
 

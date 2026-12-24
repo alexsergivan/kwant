@@ -677,6 +677,23 @@ fn no_tools_broken(tool_kind: &str, what: &str) -> DriverError {
     ))
 }
 
+/// What the person reads when a turn's CLI couldn't be started at all: nothing ran. `here`: it was
+/// to run on the computer the person has kwnt on, not in a container.
+fn start_failure(tool_kind: &str, here: bool) -> String {
+    let name = match tool_kind {
+        "codex" => "Codex",
+        "grok" => "Grok",
+        _ => "Claude",
+    };
+    let place = if here { " on this computer" } else { "" };
+    format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
+}
+
+/// Whether a driver error is exactly [`start_failure`]'s words, which are shown as they are.
+pub(crate) fn is_start_failure(m: &str) -> bool {
+    ["claude", "codex", "grok"].iter().any(|kind| [true, false].iter().any(|here| m == start_failure(kind, *here)))
+}
+
 pub fn codex_feature_args() -> Vec<String> {
     CODEX_DISABLED_FEATURES.iter().flat_map(|f| ["-c".to_string(), format!("features.{f}=false")]).collect()
 }
@@ -699,11 +716,12 @@ pub const CODEX_SHELL_POLICY: [&str; 4] = [
 /// Names of the MCP servers codex would load for this turn, as codex itself resolves them:
 /// `$CODEX_HOME`/`~/.codex` config, its active profile, a trusted project's `.codex/config.toml`
 /// for `cwd`, and system config. The listing holds server env values, so it is never logged.
+/// The outer error: codex itself couldn't be started.
 pub async fn codex_user_mcp_servers(
     bin: &str,
     cwd: Option<&Path>,
     profile_env: Option<&crate::profiles::CliEnv>,
-) -> Result<Vec<String>, String> {
+) -> std::io::Result<Result<Vec<String>, String>> {
     let mut cmd = cli_command(bin);
     cmd.args(["mcp", "list", "--json"]);
     if let Some(env) = profile_env {
@@ -714,15 +732,19 @@ pub async fn codex_user_mcp_servers(
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let output = match tokio::time::timeout(CODEX_MCP_LIST_TIMEOUT, cmd.output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("could not run `codex mcp list`: {e}")),
-        Err(_) => return Err("`codex mcp list` timed out".into()),
+        Ok(o) => o?,
+        Err(_) => return Ok(Err("`codex mcp list` timed out".into())),
     };
     if !output.status.success() {
-        return Err(format!("`codex mcp list` failed ({})", output.status));
+        return Ok(Err(format!("`codex mcp list` failed ({})", output.status)));
     }
+    Ok(codex_server_names(&output.stdout))
+}
+
+/// The names in `codex mcp list --json`'s output.
+fn codex_server_names(json: &[u8]) -> Result<Vec<String>, String> {
     let listed: Vec<serde_json::Value> =
-        serde_json::from_slice(&output.stdout).map_err(|_| "`codex mcp list --json` returned unexpected output".to_string())?;
+        serde_json::from_slice(json).map_err(|_| "`codex mcp list --json` returned unexpected output".to_string())?;
     listed
         .iter()
         .map(|s| s["name"].as_str().map(str::to_string).ok_or_else(|| "`codex mcp list --json` entry has no name".to_string()))
@@ -913,6 +935,13 @@ impl CliDriver {
     pub fn with_account(mut self, name: impl Into<String>) -> Self {
         self.account = Some(name.into());
         self
+    }
+
+    /// The turn's error when its CLI couldn't be started ([`start_failure`]). `outside_vm`: it
+    /// wasn't to run in the bot's own container.
+    fn couldnt_start(&self, outside_vm: bool) -> DriverError {
+        let here = outside_vm && crate::doctor::Platform::detect() != crate::doctor::Platform::Docker;
+        DriverError::Execution(start_failure(&self.tool_kind, here))
     }
 
     /// The turn's reasoning line: CLI, account and effort, never the binary's path.
@@ -1983,25 +2012,8 @@ impl Driver for CliDriver {
             // The container has its own claude; this computer's is never run
             None if isolated.is_some() => "claude".into(),
             None => {
-                let msg = format!(
-                    "⚠️ [{}] Local CLI for `{}` was not found on this system.",
-                    input.kwant.name, self.tool_kind
-                );
-                let _ = event_tx.send(RuntimeEvent::TextDelta(msg.clone())).await;
-                let _ = event_tx
-                    .send(RuntimeEvent::TurnComplete {
-                        tokens: 10,
-                        duration_ms: 10,
-                        kwant_id: None,
-                        profile_id: None,
-                    })
-                    .await;
-                return Ok(TurnOutput {
-                    text: msg,
-                    reasoning: None,
-                    tokens_used: 10,
-                    ..Default::default()
-                });
+                tracing::warn!(cli = %self.tool_kind, "no CLI binary found for this turn");
+                return Err(self.couldnt_start(true));
             }
         };
 
@@ -2063,6 +2075,10 @@ impl Driver for CliDriver {
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
                 let listed = codex_user_mcp_servers(&bin_path, input.workspace_dir.as_deref(), self.profile_env.as_ref()).await.map_err(|e| {
+                    tracing::warn!(error = %e, binary = %bin_path, "codex could not be started to list its MCP servers");
+                    self.couldnt_start(true)
+                })?;
+                let listed = listed.map_err(|e| {
                     tracing::warn!(error = %e, "could not list codex's own MCP servers; not running codex");
                     format!(
                         "kwnt couldn't check which MCP servers your codex config would start ({e}), so it didn't run codex. Check that `codex mcp list` works."
@@ -2191,12 +2207,8 @@ impl Driver for CliDriver {
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, binary = %bin_path, "grok run failed");
-                        let msg = format!(
-                            "⚠️ [{}] Execution error for {} CLI: {}",
-                            input.kwant.name, self.tool_kind, e
-                        );
-                        let _ = event_tx.send(RuntimeEvent::TextDelta(msg.clone())).await;
-                        (msg, 15)
+                        // Nothing was shown: once grok has started, a run is always an `Ok`
+                        return Err(self.couldnt_start(true));
                     }
                 };
                 let _ = event_tx
@@ -2524,26 +2536,7 @@ impl Driver for CliDriver {
             }
             Err(e) => {
                 tracing::warn!(error = %e, binary = %bin_path, "CLI binary execution failed");
-                let msg = format!(
-                    "⚠️ [{}] Execution error for {} CLI: {}",
-                    input.kwant.name, self.tool_kind, e
-                );
-                let _ = event_tx.send(RuntimeEvent::TextDelta(msg.clone())).await;
-                let _ = event_tx
-                    .send(RuntimeEvent::TurnComplete {
-                        tokens: 15,
-                        duration_ms: start.elapsed().as_millis() as u64,
-                        kwant_id: None,
-                        profile_id: None,
-                    })
-                    .await;
-
-                Ok(TurnOutput {
-                    text: msg,
-                    reasoning: None,
-                    tokens_used: 15,
-                    ..Default::default()
-                })
+                Err(self.couldnt_start(isolated.is_none()))
             }
         }
     }
@@ -4679,6 +4672,66 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
             let out = fake.run(turn(false)).await.unwrap();
             assert!(out.text.contains("grok exited with code 3 without a reply"), "{}", out.text);
             assert!(!out.text.contains("killed"), "{}", out.text);
+        }
+
+        /// How a turn on `kind` ends when its program is `bin`, in words, and whether anything was
+        /// shown as a reply or as its end.
+        async fn unstarted(kind: &str, bin: Option<String>) -> (String, bool) {
+            let home = tempfile::tempdir().unwrap();
+            let mut driver = CliDriver::new(Some("unused".into()), Some(kind.into())).with_grok_home(home.path().to_path_buf());
+            driver.cli_binary = bin;
+            let (tx, mut rx) = mpsc::channel(256);
+            let end = match driver.stream_turn(turn(false), tx).await {
+                Err(DriverError::Execution(why)) => why,
+                Err(other) => format!("another error: {other}"),
+                Ok(out) => format!("a reply: {}", out.text),
+            };
+            let mut shown = false;
+            while let Ok(event) = rx.try_recv() {
+                shown |= matches!(event, RuntimeEvent::TextDelta(_) | RuntimeEvent::TurnComplete { .. });
+            }
+            (end, shown)
+        }
+
+        /// The sentence for a CLI that couldn't be started where the tests run.
+        fn couldnt_start(name: &str) -> String {
+            let place = match crate::doctor::Platform::detect() {
+                crate::doctor::Platform::Docker => "",
+                _ => " on this computer",
+            };
+            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
+        }
+
+        const CLIS: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("grok", "Grok")];
+
+        /// cli-start-failure-is-a-failure: the system's error was the bot's reply, and the turn
+        /// counted as done
+        #[tokio::test]
+        async fn a_cli_whose_program_is_gone_fails_the_turn() {
+            let gone = tempfile::tempdir().unwrap();
+            let mut ends = Vec::new();
+            for (kind, _) in CLIS {
+                let bin = gone.path().join(kind).to_string_lossy().into_owned();
+                ends.push(unstarted(kind, Some(bin)).await);
+            }
+            assert_eq!(ends, CLIS.map(|(_, name)| (couldnt_start(name), false)));
+        }
+
+        #[tokio::test]
+        async fn a_cli_that_was_never_found_fails_the_turn() {
+            let mut ends = Vec::new();
+            for (kind, _) in CLIS {
+                ends.push(unstarted(kind, None).await);
+            }
+            assert_eq!(ends, CLIS.map(|(_, name)| (couldnt_start(name), false)));
+        }
+
+        /// A codex that starts but can't list its servers isn't a failed start: its words stay
+        #[tokio::test]
+        async fn a_codex_that_cant_list_its_servers_keeps_todays_words() {
+            let fake = Fake::new("codex", "exit 3");
+            let out = fake.run(turn(false)).await.unwrap();
+            assert!(out.text.contains("couldn't check which MCP servers your codex config would start (`codex mcp list` failed"), "{}", out.text);
         }
 
         #[tokio::test]
