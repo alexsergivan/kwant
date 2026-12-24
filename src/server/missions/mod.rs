@@ -877,10 +877,25 @@ async fn stopped_by_person(state: &AppState, task: &Task) -> bool {
     failed_detail(state, task).await.is_some_and(|d| d["stopped"] == true)
 }
 
+/// When the person stopped `task`'s turn (epoch ms), if that is why it is failed now; None once it
+/// was tried again or failed by itself.
+pub(crate) async fn stopped_at(state: &AppState, task: &Task) -> Option<i64> {
+    if task.state != "failed" {
+        return None;
+    }
+    let e = failed_event(state, task).await?;
+    (e.detail_value()["stopped"] == true).then(|| e.created_at.timestamp_millis())
+}
+
 /// The detail of `task`'s last move to failed.
 async fn failed_detail(state: &AppState, task: &Task) -> Option<serde_json::Value> {
+    failed_event(state, task).await.map(|e| e.detail_value())
+}
+
+/// `task`'s last move to failed.
+async fn failed_event(state: &AppState, task: &Task) -> Option<crate::db::missions::TaskEvent> {
     let events = state.db.task_events(&task.id, 50).await.ok()?;
-    events.iter().rev().find(|e| e.to_state.as_deref() == Some("failed")).map(|e| e.detail_value())
+    events.into_iter().rev().find(|e| e.to_state.as_deref() == Some("failed"))
 }
 
 /// Who gets `task`'s result: its mission's lead, else the lead of the hand-off it tracks.
