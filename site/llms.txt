@@ -28,8 +28,8 @@ Key facts:
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
   plain-words card for every merge, a review of every pull request or merge request by a bot that didn't write it
   (posted to GitHub only when you press Post to GitHub), and a production floor where pushes to main, deploys and
-  destructive data commands always ask. The Idea jar has a free bot write a take on each idea you
-  drop in; Do it makes a draft mission you approve.
+  destructive data commands ask first, unless you pressed Always allow for that kind of step. The Idea jar has a free bot
+  write a take on each idea you drop in; Do it makes a draft mission you approve.
 - Automatic model failover: when an account runs out of usage, bots move to the next account in your order, across
   Claude, Codex, Grok and Custom API, and go back after the reset.
 - Bots cite web facts with links that open the page at the exact quote; kwant checks the quote is on the page word for
@@ -46,7 +46,7 @@ Key facts:
 - [kwant Helpers: Your Self-Hosted AI Assistant Team](https://kwant.si/packs/helpers): A self-hosted AI assistant team for everyday tasks: one bot plans, one looks things up and checks the facts, one drafts emails, posts and documents.
 - [kwant Inbox: AI Agents for Email Triage & Replies](https://kwant.si/packs/inbox): AI agents that sort your mail, tell you what needs you today and draft replies in your voice. They never send, delete or unsubscribe; you do.
 - [kwant Sales: AI Agents for Follow-Up & Outreach](https://kwant.si/packs/sales): AI sales agents that find leads that fit, with a source for each, and draft first emails and follow-ups. They never send or message anyone; you do.
-- [kwant Coding: Self-Hosted AI Dev Agent Team](https://kwant.si/packs/coding): A self-hosted AI coding team for your repo: a tech lead plans, frontend and backend engineers build, QA tests every change. It never merges; you merge.
+- [kwant Coding: Self-Hosted AI Dev Agent Team](https://kwant.si/packs/coding): A self-hosted AI coding team for your repo: a tech lead plans, frontend and backend engineers build, QA tests every change. You merge.
 - [kwant Home: a Self-Hosted AI Agent for Home Assistant](https://kwant.si/packs/home): A self-hosted AI agent for Home Assistant: it checks your home and switches things when you ask. Unlocking a door or turning off the alarm always asks you.
 - [kwant Local Services: AI Agents for Trades & Shops](https://kwant.si/packs/local-services): AI agents for trades and local businesses: they draft replies to enquiries, keep your bookings, draft reminders and review replies. You send each one.
 - [kwant Real Estate: AI Agents for Listings & Leads](https://kwant.si/packs/real-estate): AI agents for estate and letting agents: they draft replies to enquiries, keep your viewings and draft listings from your notes. Offers and prices stay with you.

@@ -9,6 +9,7 @@ import {
   limitText,
   NAME_MAX,
   NewConnection,
+  READ_LIMIT_MS,
   SETUP_TOOLS,
   SetupTool,
   TOKEN_WARNING,
@@ -19,20 +20,26 @@ import {
   createBody,
   lastUsed,
   nameError,
+  readWithin,
   serverUrl,
   setupSnippets,
   shortDate,
   spacesLine,
 } from '../agentConnections';
 import { copyText } from '../copyText';
+import { spacesApi } from '../spaces';
 
 export interface ScopeSpace {
   id: string;
   name: string;
   bots: Array<{ id: string; name: string }>;
+  /** Set while `bots` isn't the server's answer: they didn't load, or Retry is asking again. */
+  botsState?: 'loading' | 'failed';
 }
 
 const errText = (e: unknown, fallback: string) => (e instanceof ConnectionError || e instanceof Error ? e.message : fallback);
+/** For a list: the server's sentence or ours, never the browser's ("The operation was aborted"). */
+const readErrText = (e: unknown, fallback: string) => (e instanceof ConnectionError ? e.message : fallback);
 
 const btn =
   'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50';
@@ -128,18 +135,42 @@ export const TokenReveal: React.FC<{ name: string; token: string; origin: string
   );
 };
 
+/** The form's line while a list loads. As high as the list's first row, so nothing jumps when it arrives. */
+const FormLoading: React.FC<{ text: string }> = ({ text }) => (
+  <p role="status" className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-500">
+    <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+    <span className="min-w-0 break-words">{text}</span>
+  </p>
+);
+
+/** The form's line for a list that didn't load. Retry leaves with it, so `onRetry` first puts focus somewhere that stays. */
+const FormFailed: React.FC<{ text: string; onRetry: (button: HTMLButtonElement) => void }> = ({ text, onRetry }) => (
+  <p role="alert" className="flex items-center gap-2 min-h-[32px] text-meta text-bad">
+    <span className="flex-1 min-w-0 break-words">{text}</span>
+    <button
+      type="button"
+      onClick={(e) => onRetry(e.currentTarget)}
+      className="inline-flex shrink-0 items-center gap-1 min-h-[24px] max-md:-my-1.5 text-zinc-300 underline underline-offset-2"
+    >
+      <RotateCcw size={11} aria-hidden="true" /> Retry
+    </button>
+  </p>
+);
+
 /** Name, spaces, and all of their bots or some. */
 export const NewConnectionForm: React.FC<{
   spaces: ScopeSpace[];
   /** Where the list of spaces is: still loading, failed to load, or here (and maybe empty). */
   spacesState?: Scope['kind'];
   onRetrySpaces?: () => void;
+  /** Asks again for one space's bots. */
+  onRetryBots?: (spaceId: string) => void;
   busy: boolean;
   error: string | null;
   onCreate: (body: NewConnection) => void;
   onCancel: () => void;
   initialSpace?: string | null;
-}> = ({ spaces, spacesState = 'ready', onRetrySpaces, busy, error, onCreate, onCancel, initialSpace }) => {
+}> = ({ spaces, spacesState = 'ready', onRetrySpaces, onRetryBots, busy, error, onCreate, onCancel, initialSpace }) => {
   const uid = useId();
   const [name, setName] = useState('');
   const [touched, setTouched] = useState(false);
@@ -196,24 +227,15 @@ export const NewConnectionForm: React.FC<{
       <fieldset ref={spacesRef} tabIndex={-1} className="min-w-0 space-y-1 focus:outline-none" data-agent-spaces={spacesState}>
         <legend className="text-meta font-medium text-zinc-300">Spaces it can reach</legend>
         {spacesState === 'loading' ? (
-          <p role="status" className="flex items-center gap-2 text-meta text-zinc-500">
-            <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading your spaces…
-          </p>
+          <FormLoading text="Loading your spaces…" />
         ) : spacesState === 'failed' ? (
-          <p role="alert" className="flex items-center gap-2 text-meta text-bad">
-            <span className="flex-1">{SPACES_FAILED}</span>
-            <button
-              type="button"
-              onClick={() => {
-                // Retry leaves with this line; the group stays, so focus keeps its place.
-                spacesRef.current?.focus();
-                onRetrySpaces?.();
-              }}
-              className="inline-flex items-center gap-1 text-zinc-300 underline underline-offset-2"
-            >
-              <RotateCcw size={11} aria-hidden="true" /> Retry
-            </button>
-          </p>
+          <FormFailed
+            text={SPACES_FAILED}
+            onRetry={() => {
+              spacesRef.current?.focus();
+              onRetrySpaces?.();
+            }}
+          />
         ) : spaces.length ? (
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {spaces.map((s) => (
@@ -240,9 +262,19 @@ export const NewConnectionForm: React.FC<{
         {!allBots && (
           <div className="ml-6 space-y-2" data-agent-bot-picks>
             {inScope.map((s) => (
-              <div key={s.id} role="group" aria-label={`Bots in ${s.name}`}>
+              <div key={s.id} role="group" aria-label={`Bots in ${s.name}`} tabIndex={-1} className="focus:outline-none" data-agent-bots={s.botsState ?? 'ready'}>
                 {inScope.length > 1 && <p className="text-meta text-zinc-500">{s.name}</p>}
-                {s.bots.length ? (
+                {s.botsState === 'loading' ? (
+                  <FormLoading text={`Loading the bots in ${s.name}…`} />
+                ) : s.botsState === 'failed' ? (
+                  <FormFailed
+                    text={`Couldn’t load the bots in ${s.name}.`}
+                    onRetry={(button) => {
+                      button.closest<HTMLElement>('[role="group"]')?.focus();
+                      onRetryBots?.(s.id);
+                    }}
+                  />
+                ) : s.bots.length ? (
                   <div className="flex flex-wrap gap-x-4 gap-y-1">
                     {s.bots.map((b) => (
                       <label key={b.id} className="flex items-center gap-2 min-h-[32px] text-meta text-zinc-200 cursor-pointer">
@@ -313,7 +345,10 @@ export const ActivityList: React.FC<{ state: Activity; onRetry: () => void; now?
 /** One live connection: what it reaches, when it was used, its activity, and Revoke with one confirm. */
 export const ConnectionRow: React.FC<{
   c: AgentConnection;
-  spaceName: (id: string) => string | undefined;
+  /** null until the spaces have loaded: a name we can't look up yet is not a removed space. */
+  spaceName: ((id: string) => string | undefined) | null;
+  /** The same for archived spaces, null until that list is here. */
+  archivedName: ((id: string) => string | undefined) | null;
   botName: (id: string) => string | undefined;
   confirming: boolean;
   revoking: boolean;
@@ -324,7 +359,7 @@ export const ConnectionRow: React.FC<{
   onToggleActivity: () => void;
   onRetryActivity: () => void;
   now?: number;
-}> = ({ c, spaceName, botName, confirming, revoking, onAskRevoke, onKeep, onRevoke, activity, onToggleActivity, onRetryActivity, now }) => {
+}> = ({ c, spaceName, archivedName, botName, confirming, revoking, onAskRevoke, onKeep, onRevoke, activity, onToggleActivity, onRetryActivity, now }) => {
   const actId = `agent-activity-${c.id}`;
   return (
     <li className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 space-y-2" data-agent-row={c.id}>
@@ -332,7 +367,7 @@ export const ConnectionRow: React.FC<{
         <div className="flex-1 min-w-[12rem]">
           <p className="text-meta font-medium text-zinc-100 break-words">{c.name}</p>
           <p className="text-meta text-zinc-400 break-words">
-            {spacesLine(c.space_ids, spaceName)} · {botsLine(c.bots, botName)}
+            {spacesLine(c.space_ids, spaceName, archivedName)} · {botsLine(c.bots, botName)}
           </p>
           <p className="text-meta text-zinc-500">
             Added {shortDate(c.created_at)} · Last used {lastUsed(c.last_used_at, now)}
@@ -382,28 +417,48 @@ type Scope = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ready'; spaces:
 
 const SPACES_FAILED = 'Couldn’t load your spaces.';
 
-async function loadScope(send: typeof fetch): Promise<ScopeSpace[]> {
-  const r = await send('/api/spaces', { cache: 'no-store' });
-  if (!r.ok) throw new Error(SPACES_FAILED);
-  const spaces = ((await r.json()) as Array<{ id: string; name: string; archived_at?: string | null }>).filter((s) => !s.archived_at);
-  return Promise.all(
-    spaces.map(async (s) => {
-      const b = await send(`/api/kwants?space=${encodeURIComponent(s.id)}`, { cache: 'no-store' }).catch(() => null);
-      const bots = b && b.ok ? ((await b.json()) as Array<{ id: string; name: string }>) : [];
-      return { id: s.id, name: s.name, bots: bots.filter((x) => x && typeof x.id === 'string').map((x) => ({ id: x.id, name: x.name })) };
-    }),
-  );
+/** Runs one read with the page's time limit (`readWithin`). */
+type Read = <T>(read: (send: typeof fetch) => Promise<T>) => Promise<T>;
+
+/** One space's bots, for its ScopeSpace. An error, a dropped or unanswered request or an answer that isn't a list is "didn't load", never "none". */
+async function loadBots(read: Read, spaceId: string): Promise<Pick<ScopeSpace, 'bots' | 'botsState'>> {
+  try {
+    const list: unknown = await read(async (send) => {
+      const r = await send(`/api/kwants?space=${encodeURIComponent(spaceId)}`, { cache: 'no-store' });
+      return r.ok ? r.json() : null;
+    });
+    if (Array.isArray(list)) return { bots: list.filter((x) => x && typeof x.id === 'string').map((x) => ({ id: x.id, name: x.name })) };
+  } catch {
+    // Falls through to "didn't load".
+  }
+  return { bots: [], botsState: 'failed' };
+}
+
+async function loadScope(read: Read): Promise<ScopeSpace[]> {
+  const all = await read(async (send) => {
+    const r = await send('/api/spaces', { cache: 'no-store' });
+    if (!r.ok) throw new Error(SPACES_FAILED);
+    return (await r.json()) as Array<{ id: string; name: string; archived_at?: string | null }>;
+  });
+  const spaces = all.filter((s) => !s.archived_at);
+  return Promise.all(spaces.map(async (s) => ({ id: s.id, name: s.name, ...(await loadBots(read, s.id)) })));
 }
 
 /** Settings → Coding agents. Self-contained: it saves at once, outside the Settings form. */
-export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string | null; origin?: string | null }> = ({
+export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string | null; origin?: string | null; readLimit?: number }> = ({
   send = (...a) => fetch(...a),
   currentSpace = null,
   origin = typeof window === 'undefined' ? null : window.location.origin,
+  readLimit = READ_LIMIT_MS,
 }) => {
   const api = useRef(agentConnectionsApi(send)).current;
+  // Made when the card opens and aborted when it goes, which stops the reads still waiting and their timers.
+  const left = useRef<AbortController | null>(null);
+  const read = useRef<Read>((r) => readWithin(send, readLimit, left.current!.signal, r)).current;
   const [list, setList] = useState<ListState>({ kind: 'loading' });
   const [scope, setScope] = useState<Scope>({ kind: 'loading' });
+  // null until the archived spaces are here; also when they didn't load.
+  const [archived, setArchived] = useState<Array<{ id: string; name: string }> | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -418,40 +473,63 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
 
   const load = useCallback(async () => {
     try {
-      const l = await api.list();
+      const l = await read((s) => agentConnectionsApi(s).list());
       setList({ kind: 'ready', ...l });
     } catch (e) {
-      setList({ kind: 'error', message: errText(e, 'Couldn’t load coding agents.') });
+      setList({ kind: 'error', message: readErrText(e, 'Couldn’t load coding agents.') });
     }
-  }, [api]);
+  }, [read]);
   const loadSpaces = useCallback(async () => {
     setScope({ kind: 'loading' });
     try {
-      setScope({ kind: 'ready', spaces: await loadScope(send) });
+      setScope({ kind: 'ready', spaces: await loadScope(read) });
     } catch {
       setScope({ kind: 'failed' });
     }
-    // `send` is stable for the card's life.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [read]);
+  const retryBots = async (id: string) => {
+    const put = (got: Pick<ScopeSpace, 'bots' | 'botsState'>) =>
+      setScope((c) => (c.kind === 'ready' ? { ...c, spaces: c.spaces.map((s) => (s.id === id ? { id: s.id, name: s.name, ...got } : s)) } : c));
+    put({ bots: [], botsState: 'loading' });
+    put(await loadBots(read, id));
+  };
   useEffect(() => {
+    const here = new AbortController();
+    left.current = here;
     load();
     loadSpaces();
+    return () => here.abort();
   }, [load, loadSpaces]);
   // Leaving the card (closing Settings) drops the token with the component's state.
   useEffect(() => () => setCreated(null), []);
 
   const spaces = scope.kind === 'ready' ? scope.spaces : [];
-  const spaceName = (id: string) => spaces.find((s) => s.id === id)?.name;
+  const spaceName = scope.kind === 'ready' ? (id: string) => spaces.find((s) => s.id === id)?.name : null;
+  const archivedName = archived ? (id: string) => archived.find((s) => s.id === id)?.name : null;
+  // Only a connection with a space that isn't an active one needs the archived ones.
+  const needsArchived = list.kind === 'ready' && !!spaceName && list.connections.some((c) => c.space_ids.some((id) => !spaceName(id)));
+  useEffect(() => {
+    if (!needsArchived) return;
+    let open = true;
+    read((s) => spacesApi.archived(s)).then(
+      (l) => open && setArchived(l),
+      () => undefined, // The rows keep counting: "Work and 1 other space".
+    );
+    return () => {
+      open = false;
+    };
+  }, [needsArchived, read]);
   const botName = (id: string) => spaces.flatMap((s) => s.bots).find((b) => b.id === id)?.name;
 
   const fetchActivity = async (id: string) => {
-    setActivity((a) => ({ ...a, [id]: { kind: 'loading' } }));
+    // Closed and opened again, the row waits for the new request: the old one's limit must not end it.
+    const asking: Activity = { kind: 'loading' };
+    const put = (got: Activity) => setActivity((a) => (a[id] === asking ? { ...a, [id]: got } : a));
+    setActivity((a) => ({ ...a, [id]: asking }));
     try {
-      const calls = await api.activity(id);
-      setActivity((a) => (a[id] ? { ...a, [id]: { kind: 'ready', calls } } : a));
+      put({ kind: 'ready', calls: await read((s) => agentConnectionsApi(s).activity(id)) });
     } catch (e) {
-      setActivity((a) => (a[id] ? { ...a, [id]: { kind: 'error', message: errText(e, 'Couldn’t load recent activity.') } } : a));
+      put({ kind: 'error', message: readErrText(e, 'Couldn’t load recent activity.') });
     }
   };
 
@@ -480,6 +558,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
           spaces={spaces}
           spacesState={scope.kind}
           onRetrySpaces={loadSpaces}
+          onRetryBots={retryBots}
           busy={busy}
           error={formError}
           initialSpace={currentSpace}
@@ -555,6 +634,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
               key={c.id}
               c={c}
               spaceName={spaceName}
+              archivedName={archivedName}
               botName={botName}
               confirming={confirm === c.id}
               revoking={revoking === c.id}

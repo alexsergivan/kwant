@@ -9,18 +9,23 @@
 use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
 pub const MAX_REASON_CHARS: usize = 300;
 pub const MAX_URL_CHARS: usize = 300;
+/// old-sign-in-ask-lets-go: how the `closed_reason` ends on an old sign-in ask kwnt closed because
+/// its bot came back to the browser (`server::human_steps::let_go_reason`). The sign-in may still be
+/// needed, so [`Database::sign_in_asked_since`] doesn't count such an ask.
+pub const LET_GO_ENDING: &str = " is using its browser again";
 /// Most open steps per agent; an agent can't flood the person.
 pub const MAX_OPEN_PER_KWANT: i64 = 5;
 
 pub const HUMAN_STEP_KINDS: [&str; 4] = ["sign_in", "captcha", "two_factor", "other"];
 /// "open", "done", "declined", "cancelled" (its turn was stopped), "resolved_auto" (the
-/// CAPTCHA went away on its own or the person solved it without pressing Done), "timed_out" or
+/// CAPTCHA went away on its own or the person solved it without pressing Done, or kwnt closed a
+/// sign-in: `closed_reason` says why), "timed_out" or
 /// "left_for_message" (22m: the person sent a file while a turn waited on it, so it ended).
 pub const HUMAN_STEP_STATUSES: [&str; 7] = ["open", "done", "declined", "cancelled", "resolved_auto", "timed_out", "left_for_message"];
 
@@ -187,6 +192,16 @@ pub fn registrable_domain(url: &str) -> Option<String> {
     Some(labels[labels.len() - keep..].join("."))
 }
 
+/// old-sign-in-ask-lets-go: the newest job an open step blocked, which its answer carries on with
+/// (`server::human_steps::resume`). Kept beside the step and never sent to the app.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BlockedJob {
+    /// The turn that was refused.
+    pub turn_id: String,
+    /// What that turn was asked; `None` when kwnt doesn't have the words.
+    pub request: Option<String>,
+}
+
 /// Where a step is asked.
 #[derive(Debug, Clone, Default)]
 pub struct HumanStepPlace {
@@ -224,10 +239,10 @@ fn same_sign_in([kwant, channel, direct, thread, browser, site]: [&str; 6]) -> S
 }
 
 /// Every column of `human_steps`, as [`CREATE_HUMAN_STEPS`] makes it.
-const HUMAN_STEP_COLUMNS: [&str; 21] = [
+const HUMAN_STEP_COLUMNS: [&str; 22] = [
     "id", "kwant_id", "channel_id", "direct_kwant_id", "thread_id", "turn_id", "kind", "reason", "url", "sandbox_target",
     "target", "source", "status", "message_id", "created_at", "closed_at", "page_key", "fix_in", "tools_server", "tools_server_id",
-    "closed_reason",
+    "closed_reason", "blocked_job",
 ];
 
 const CREATE_HUMAN_STEPS: &str = "CREATE TABLE IF NOT EXISTS human_steps (
@@ -251,7 +266,8 @@ const CREATE_HUMAN_STEPS: &str = "CREATE TABLE IF NOT EXISTS human_steps (
     fix_in TEXT,
     tools_server TEXT,
     tools_server_id TEXT,
-    closed_reason TEXT
+    closed_reason TEXT,
+    blocked_job TEXT
 )";
 
 impl Database {
@@ -285,8 +301,9 @@ impl Database {
         }
         // 0.9.55 sign-in-wall-uses-tools: what a "fix it in Tools" step is about (additive; NULL
         // on every other step). signin-clears-siblings: why kwnt closed a step (additive; NULL
-        // on every step the person closed)
-        for column in ["fix_in", "tools_server", "tools_server_id", "closed_reason"] {
+        // on every step the person closed). old-sign-in-ask-lets-go: the newest job an open step
+        // blocked (additive; NULL when it blocked none)
+        for column in ["fix_in", "tools_server", "tools_server_id", "closed_reason", "blocked_job"] {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('human_steps') WHERE name = ?")
                 .bind(column)
                 .fetch_one(&self.pool)
@@ -429,15 +446,19 @@ impl Database {
 
     /// Whether the person was already asked to sign in (or for a code) on `site` in this browser
     /// page since `since`, whatever they answered: kwnt asks for a wall it finds once, not every turn.
+    /// An ask kwnt let go because its bot came back ([`LET_GO_ENDING`]) doesn't count: its
+    /// card is closed without a Done or Decline, so a page that still wants the sign-in is asked about again.
     pub async fn sign_in_asked_since(&self, page: &str, site: &str, since: DateTime<Utc>) -> Result<bool, DbError> {
         let n: i64 = sqlx::query_scalar(
             // Numbered throughout: sqlx gives a bare `?` after `?2` the next unnumbered argument (the 2nd)
             "SELECT COUNT(*) FROM human_steps WHERE kind IN ('sign_in', 'two_factor') AND COALESCE(page_key, sandbox_target) = ?1 \
-             AND substr(url, 1, length(?2)) = ?2 AND created_at >= ?3",
+             AND substr(url, 1, length(?2)) = ?2 AND created_at >= ?3 \
+             AND NOT (status = 'resolved_auto' AND substr(COALESCE(closed_reason, ''), -length(?4)) = ?4)",
         )
         .bind(page)
         .bind(site)
         .bind(since)
+        .bind(LET_GO_ENDING)
         .fetch_one(&self.pool)
         .await?;
         Ok(n > 0)
@@ -491,6 +512,31 @@ impl Database {
             .fetch_one(&self.pool)
             .await?;
         Ok(n > 0)
+    }
+
+    /// The open steps that hold this browser page (as [`Self::human_step_open_on`]), oldest first.
+    pub async fn open_human_steps_on(&self, page: &str) -> Result<Vec<HumanStep>, DbError> {
+        Ok(sqlx::query_as::<_, HumanStep>("SELECT * FROM human_steps WHERE status = 'open' AND COALESCE(page_key, sandbox_target) = ? ORDER BY created_at")
+            .bind(page)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Open step `id` blocked `job`; it replaces an older one. `false` when the step isn't open.
+    pub async fn set_blocked_job(&self, id: &str, job: &BlockedJob) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE human_steps SET blocked_job = ? WHERE id = ? AND status = 'open'")
+            .bind(serde_json::to_string(job).unwrap_or_default())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// The newest job step `id` blocked while it was open.
+    pub async fn blocked_job(&self, id: &str) -> Result<Option<BlockedJob>, DbError> {
+        let job: Option<Option<String>> =
+            sqlx::query_scalar("SELECT blocked_job FROM human_steps WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
+        Ok(job.flatten().and_then(|j| serde_json::from_str(&j).ok()))
     }
 
     /// Moves an open step's CAPTCHA box (the widget showed up, or moved).
@@ -964,5 +1010,23 @@ mod tests {
         // migrating again changes nothing
         db.migrate_human_steps().await.unwrap();
         assert_eq!(db.get_human_step(&s.id).await.unwrap().unwrap().page_key.as_deref(), Some("t#k#chat"));
+    }
+
+    /// The newest job replaces the one before it, a closed step takes no more, and the job stays
+    /// readable after the close (that is when it is needed).
+    #[tokio::test]
+    async fn a_step_keeps_the_newest_job_it_blocked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let place = HumanStepPlace { kwant_id: "k".into(), direct_kwant_id: Some("k".into()), ..Default::default() };
+        let (s, _, _) = db.create_human_step_with_card(&place, "sign_in", "Sign in", None, None, "bot", |_| None).await.unwrap();
+        assert_eq!(db.blocked_job(&s.id).await.unwrap(), None);
+        let job = |turn: &str, request: Option<&str>| BlockedJob { turn_id: turn.into(), request: request.map(String::from) };
+        assert!(db.set_blocked_job(&s.id, &job("t1", Some("first"))).await.unwrap());
+        assert!(db.set_blocked_job(&s.id, &job("t2", Some("second"))).await.unwrap());
+        assert!(db.close_human_step_with_reason(&s.id, "done", None).await.unwrap());
+        assert!(!db.set_blocked_job(&s.id, &job("t3", None)).await.unwrap());
+        assert_eq!(db.blocked_job(&s.id).await.unwrap(), Some(job("t2", Some("second"))));
+        assert_eq!(db.blocked_job("no-such-step").await.unwrap(), None);
     }
 }

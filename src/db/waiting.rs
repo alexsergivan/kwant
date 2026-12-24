@@ -28,7 +28,8 @@ pub struct WaitingItem {
     pub reminded_at: Option<DateTime<Utc>>,
     /// `None`: a question or a reply that asked. `"stopped"`: the bot's work stopped without
     /// finishing and `question` says what stopped, why and what resumes it (0.9.5, see
-    /// `server::stopped`). Never reminded (`due_at` is `None`).
+    /// `server::stopped`). Never reminded (`due_at` is `None`). `"replaced"`: a closed reply that
+    /// asked, was reminded of and gave way to a different question ([`Database::add_ask`]).
     #[sqlx(default)]
     pub kind: Option<String>,
     /// Stopped items only: what Retry does, as JSON (`{"type":"approval","approval_id":…}`);
@@ -39,6 +40,16 @@ pub struct WaitingItem {
 
 /// The `kind` of an item that says a bot's work stopped.
 pub const STOPPED: &str = "stopped";
+
+/// The `kind` of a closed plain ask that a different question replaced after its reminder.
+const REPLACED: &str = "replaced";
+
+/// How a plain item from a reply's `Blocked: …` line starts (33f). Needs you lists such an item
+/// as a stopped row (`away::stopped_items`), as other plain items (prose questions) are not.
+pub const BLOCKED_PREFIX: &str = "Blocked: ";
+
+/// How far back a chat's replaced questions are read, newest first.
+const REPLACED_LOOKBACK: i64 = 100;
 
 pub struct NewWaitingItem {
     pub kwant_id: String,
@@ -54,6 +65,24 @@ pub struct NewWaitingItem {
 /// The same bot in the same chat, matched with NULLs as "".
 const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALESCE(direct_kwant_id, '') = ? \
      AND COALESCE(thread_id, '') = ?";
+
+/// The words of a question without what changes from day to day: lower case, only letters (of any
+/// language), single spaces.
+fn asked_words(question: &str) -> String {
+    let letters: String = question.to_lowercase().chars().filter(|c| c.is_alphabetic() || c.is_whitespace()).collect();
+    letters.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two plain asks are the same question, so a routine that asks about "Dec 23" and then
+/// "Dec 24" doesn't nag. With no letter in either, the texts themselves are compared.
+fn same_question(a: &str, b: &str) -> bool {
+    let (wa, wb) = (asked_words(a), asked_words(b));
+    if wa.is_empty() && wb.is_empty() {
+        a.trim() == b.trim()
+    } else {
+        wa == wb
+    }
+}
 
 impl Database {
     pub(super) async fn migrate_waiting(&self) -> Result<(), DbError> {
@@ -91,26 +120,58 @@ impl Database {
         Ok(())
     }
 
-    /// Records what a bot waits for. `None` when it is already recorded: the same question, or
-    /// for a plain ask, an earlier one of this bot in this chat still waiting (it keeps its time,
-    /// so asking again doesn't bring a second reminder).
+    /// [`Self::add_ask`] for a question card, which never replaces anything.
     pub async fn add_waiting(&self, w: &NewWaitingItem) -> Result<Option<WaitingItem>, DbError> {
+        Ok(self.add_ask(w).await?.map(|(row, _)| row))
+    }
+
+    /// Records what a bot waits for. `None` when there is nothing new: the card is already
+    /// recorded, or for a plain ask, an earlier one of this bot in this chat still waits and
+    /// - its reminder is still to come (it keeps its text and its time),
+    /// - the person was already reminded of this same question since they last ended the wait, or
+    /// - it is a `Blocked: …` line and this one isn't: its row stays in Needs you, which wouldn't
+    ///   list the question in its place.
+    ///
+    /// A plain ask that differs from the one reminded of closes it. Returns the new item and the
+    /// ones it replaced.
+    pub async fn add_ask(&self, w: &NewWaitingItem) -> Result<Option<(WaitingItem, Vec<WaitingItem>)>, DbError> {
         let mut tx = self.begin_write().await?;
-        let existing: Option<(String,)> = match &w.question_id {
-            Some(q) => sqlx::query_as("SELECT id FROM waiting_on_person WHERE question_id = ?").bind(q).fetch_optional(&mut *tx).await?,
+        let mut replaced = Vec::new();
+        let known = match &w.question_id {
+            Some(q) => sqlx::query("SELECT 1 FROM waiting_on_person WHERE question_id = ?").bind(q).fetch_optional(&mut *tx).await?.is_some(),
             None => {
-                sqlx::query_as(&format!(
-                    "SELECT id FROM waiting_on_person WHERE question_id IS NULL AND kind IS NULL AND status != 'closed' AND {SAME_CHAT}"
+                // The one still waiting first, then the closed ones, newest first
+                let asks = sqlx::query_as::<_, WaitingItem>(&format!(
+                    "SELECT * FROM waiting_on_person WHERE question_id IS NULL AND (kind IS NULL OR kind = '{REPLACED}') AND {SAME_CHAT} \
+                     ORDER BY status = 'closed', created_at DESC, rowid DESC LIMIT {REPLACED_LOOKBACK}"
                 ))
                 .bind(&w.kwant_id)
                 .bind(w.channel_id.as_deref().unwrap_or(""))
                 .bind(w.direct_kwant_id.as_deref().unwrap_or(""))
                 .bind(w.thread_id.as_deref().unwrap_or(""))
-                .fetch_optional(&mut *tx)
-                .await?
+                .fetch_all(&mut *tx)
+                .await?;
+                match asks.split_first() {
+                    Some((live, before)) if live.status != "closed" => {
+                        // What was replaced since the person last ended the wait was reminded of too
+                        let mut reminded = std::iter::once(live).chain(before.iter().take_while(|a| a.kind.as_deref() == Some(REPLACED)));
+                        let known = live.status == "open"
+                            || (live.question.starts_with(BLOCKED_PREFIX) && !w.question.starts_with(BLOCKED_PREFIX))
+                            || reminded.any(|a| same_question(&a.question, &w.question));
+                        if !known {
+                            replaced = sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed', kind = ? WHERE id = ? RETURNING *")
+                                .bind(REPLACED)
+                                .bind(&live.id)
+                                .fetch_all(&mut *tx)
+                                .await?;
+                        }
+                        known
+                    }
+                    _ => false,
+                }
             }
         };
-        if existing.is_some() {
+        if known {
             tx.rollback().await?;
             return Ok(None);
         }
@@ -131,7 +192,7 @@ impl Database {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Some(row))
+        Ok(Some((row, replaced)))
     }
 
     pub async fn get_waiting(&self, id: &str) -> Result<Option<WaitingItem>, DbError> {
@@ -461,6 +522,74 @@ mod tests {
         assert!(db.list_waiting(None).await.unwrap().is_empty());
         // A closed question is never recorded again
         assert!(db.add_waiting(&item("k", None, Some("k"), None, Some("q1"))).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn the_same_question_differs_only_in_digits_marks_case_and_spaces() {
+        for (a, b) in [
+            ("Post the draft for Dec 23?", "Post the draft for Dec 24?"),
+            ("Post the draft?", "**post**  the _draft_ ?!"),
+            ("Опубликовать черновик 23?", "опубликовать черновик 24?"),
+            ("12月23日の下書きを投稿しますか？", "12月24日の下書きを投稿しますか？"),
+            ("1 + 1?", " 1 + 1? "),
+        ] {
+            assert!(same_question(a, b), "{a} / {b}");
+        }
+        for (a, b) in [
+            ("Post the draft?", "Delete the draft?"),
+            ("Опубликовать черновик?", "Удалить черновик?"),
+            ("下書きを投稿しますか？", "下書きを削除しますか？"),
+            ("1 + 1?", "1 + 2?"),
+            ("Post it?", "12?"),
+        ] {
+            assert!(!same_question(a, b), "{a} / {b}");
+        }
+    }
+
+    /// a-new-question-replaces-the-reminded-one: the new item and what it replaced come back from
+    /// one write, and what was replaced counts as reminded of until the person writes.
+    #[tokio::test]
+    async fn a_different_ask_replaces_the_reminded_one_and_none_is_reminded_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ask = |q: &str| NewWaitingItem { question: q.into(), ..item("k", None, Some("k"), None, None) };
+        let (a, none) = db.add_ask(&ask("Which font?")).await.unwrap().unwrap();
+        assert!(none.is_empty());
+        // Still to be reminded of: it stays, whatever is asked
+        assert!(db.add_ask(&ask("Which color?")).await.unwrap().is_none());
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        let (b, replaced) = db.add_ask(&ask("Which color?")).await.unwrap().unwrap();
+        assert_eq!(replaced.iter().map(|w| (w.id.as_str(), w.status.as_str())).collect::<Vec<_>>(), [(a.id.as_str(), "closed")]);
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        for again in ["Which color?", "Which font?", "which font 2?"] {
+            assert!(db.add_ask(&ask(again)).await.unwrap().is_none(), "{again}");
+        }
+        assert_eq!(db.list_waiting(None).await.unwrap().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [b.id.as_str()]);
+        // The person wrote: both are questions like any other again
+        db.close_waiting_in_chat(None, Some("k"), None).await.unwrap();
+        for q in ["Which color?", "Which font?"] {
+            assert!(db.add_ask(&ask(q)).await.unwrap().is_some(), "{q}");
+            assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        }
+    }
+
+    /// a-new-question-replaces-the-reminded-one: only another `Blocked: …` line takes the place of
+    /// one, and it takes the place of a question too.
+    #[tokio::test]
+    async fn only_another_blocked_line_replaces_a_blocked_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ask = |q: &str| NewWaitingItem { question: q.into(), ..item("k", None, Some("k"), None, None) };
+        let mut live = db.add_ask(&ask("Which font?")).await.unwrap().unwrap().0;
+        for blocked in ["Blocked: no password. Send it.", "Blocked: the drive isn't mounted. Plug it in."] {
+            assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+            let (new, replaced) = db.add_ask(&ask(blocked)).await.unwrap().unwrap();
+            assert_eq!(replaced.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [live.id.as_str()], "{blocked}");
+            live = new;
+        }
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        assert!(db.add_ask(&ask("Which color?")).await.unwrap().is_none());
+        assert_eq!(db.list_waiting(None).await.unwrap().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [live.id.as_str()]);
     }
 
     #[tokio::test]
