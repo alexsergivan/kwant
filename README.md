@@ -305,7 +305,7 @@ echo KWNT_ALLOWED_ORIGINS=https://kwant.example.com >> .env && docker compose up
 
 `docker compose exec kwnt kwnt signin-link` prints a one-time sign-in link for your domain and a QR code to scan with your phone. It works once, for 15 minutes; run it again for the next device. `docker compose exec kwnt kwnt token --raw` still prints the API token, as a fallback.
 
-- **Image sizes** (measured): kwnt alone 0.2 GB; with `KWNT_CLIS=claude,codex,grok` 1.7 GB (the CLIs add about 0.9 GB, so they are off by default). Laya 3.2 GB, the browser 1.2 GB. Idle RAM: Laya about 1.7–2.3 GB, the browser about 0.4 GB, kwnt about 25 MB.
+- **Image sizes** (measured): kwnt alone 0.2 GB; with `KWNT_CLIS=claude,codex,grok` 1.7 GB (the CLIs add about 0.9 GB, so they are off by default). Laya 3.2 GB, the browser 1.2 GB. Idle RAM: Laya about 1.7–2.3 GB, the browser about 0.4 GB, kwnt about 77 MB.
 - **kwant's own `execute_shell` tool** runs in per-team Docker containers, so it isn't available inside this stack: that would need the host's Docker socket, which is root on the host. The CLIs' own shell tools work inside the kwnt container.
 - **Upgrading from an older image:** kwnt now runs as uid 10001, not root. If it says `/data isn't writable`, run once: `docker compose run --rm -u root kwnt chown -R 10001:10001 /data`.
 
@@ -379,6 +379,16 @@ kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or 
 **Which computers can run it?** A Mac (Apple silicon or Intel), a Linux desktop (x86_64, beta), a Windows PC (64-bit, beta) or a Linux server, with the binary or Docker Compose.
 
 **Can I run it on a free server?** Yes. [This guide](https://kwant.si/blog/self-host-grok-bot-alternative-free-oracle-cloud) sets kwant up on Oracle Cloud's free tier, step by step.
+
+**What is kwant?** An open-source (AGPL-3.0), self-hosted team of AI agents in one binary. Bots hand work to each other with @mentions, run on a schedule, and wait for your OK on risky steps.
+
+**Is there an open-source, self-hosted alternative to Grok Bot?** Yes. kwant runs a team of AI bots on your laptop, a VPS or Docker, with the logins you already have. Side by side: [kwant vs Grok Bot](https://kwant.si/alternatives/grok-bot).
+
+**Is there an open-source alternative to Claude Duet?** Yes. kwant is self-hosted and open source, with approvals, routines and the models you already have. See [the Claude Duet alternative page](https://kwant.si/alternatives/claude-duet).
+
+**Is there a self-hosted alternative to OpenAI Dots?** Yes. kwant runs on hardware you control. See [the OpenAI Dots alternative page](https://kwant.si/alternatives/openai-dots).
+
+More answers: [kwant.si/faq](https://kwant.si/faq).
 
 ---
 

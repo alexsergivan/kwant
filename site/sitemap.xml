@@ -26,14 +26,14 @@
   <url><loc>https://kwant.si/docs/approvals</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://kwant.si/docs/bots-and-teams</loc><lastmod>2026-12-18</lastmod></url>
   <url><loc>https://kwant.si/docs/browser-proxy</loc><lastmod>2026-12-10</lastmod></url>
-  <url><loc>https://kwant.si/docs/browser</loc><lastmod>2026-12-10</lastmod></url>
+  <url><loc>https://kwant.si/docs/browser</loc><lastmod>2026-12-24</lastmod></url>
   <url><loc>https://kwant.si/docs/dev-mode</loc><lastmod>2026-12-23</lastmod></url>
   <url><loc>https://kwant.si/docs/flight-school</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://kwant.si/docs/frameworks</loc><lastmod>2026-12-23</lastmod></url>
   <url><loc>https://kwant.si/docs/goals</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://kwant.si/docs/home-assistant</loc><lastmod>2026-12-16</lastmod></url>
   <url><loc>https://kwant.si/docs/idea-jar</loc><lastmod>2026-12-10</lastmod></url>
-  <url><loc>https://kwant.si/docs/install</loc><lastmod>2026-12-23</lastmod></url>
+  <url><loc>https://kwant.si/docs/install</loc><lastmod>2026-12-24</lastmod></url>
   <url><loc>https://kwant.si/docs/lessons</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://kwant.si/docs/loose-ends</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://kwant.si/docs/mcp</loc><lastmod>2026-12-16</lastmod></url>
@@ -49,7 +49,8 @@
   <url><loc>https://kwant.si/docs/telegram</loc><lastmod>2026-12-16</lastmod></url>
   <url><loc>https://kwant.si/docs/truth-ledger</loc><lastmod>2026-12-10</lastmod></url>
   <url><loc>https://kwant.si/eu</loc><lastmod>2026-12-22</lastmod></url>
-  <url><loc>https://kwant.si/features</loc><lastmod>2026-12-10</lastmod></url>
+  <url><loc>https://kwant.si/faq</loc><lastmod>2026-12-24</lastmod></url>
+  <url><loc>https://kwant.si/features</loc><lastmod>2026-12-23</lastmod></url>
   <url><loc>https://kwant.si/for/business</loc><lastmod>2026-12-02</lastmod></url>
   <url><loc>https://kwant.si/for/developers</loc><lastmod>2026-12-02</lastmod></url>
   <url><loc>https://kwant.si/for/everyone</loc><lastmod>2026-12-02</lastmod></url>
@@ -68,4 +69,5 @@
   <url><loc>https://kwant.si/blog/claude-code-scheduled-tasks-compared</loc><lastmod>2026-10-31</lastmod></url>
   <url><loc>https://kwant.si/blog/claude-code-on-a-vps</loc><lastmod>2026-10-31</lastmod></url>
   <url><loc>https://kwant.si/blog/</loc><lastmod>2026-12-23</lastmod></url>
+  <url><loc>https://kwant.si/llms-full.txt</loc><lastmod>2026-12-24</lastmod></url>
 </urlset>

@@ -1,0 +1,68 @@
+title: FAQ: open-source, self-hosted AI agent team
+description: Answers about kwant: an open-source, self-hosted AI agent team, alternatives to Grok Bot, Claude Duet and OpenAI Dots, models, approvals and idle cost.
+path: faq.html
+active: faq
+faq: yes
+card_title: Common questions
+card: Open-source, self-hosted AI agents. Models, approvals, servers and idle cost.
+card_art: team
+---
+<section class="page-head">
+  <div class="wrap">
+    <h1 id="faq-title">Questions about kwant</h1>
+    <p class="lede">Short answers for people looking for an open-source, self-hosted team of AI agents, or an alternative to Grok Bot, Claude Duet or OpenAI Dots.</p>
+    <p class="proof">More detail: <a href="features.html">features</a>, <a href="deploy.html">download &amp; deploy</a>, <a href="docs/quickstart.html">quickstart</a>, <a href="llms.txt">llms.txt</a>.</p>
+  </div>
+</section>
+
+<section class="faq faq-v2 faq-page" id="faq" aria-labelledby="faq-title">
+  <div class="wrap">
+    <h2 id="about">About kwant</h2>
+    <div class="faq-acc">
+      <details open id="what-is-kwant"><summary><h3>What is kwant?</h3></summary><p>kwant is an open-source (AGPL-3.0), self-hosted team of AI agents in one Rust binary. The program you install is called <code>kwnt</code>. Bots hand work to each other with @mentions, run on a schedule or while you are away, and wait for your OK on risky steps. It runs on a laptop, a VPS, Docker or Railway.</p></details>
+      <details id="is-kwant-open-source"><summary><h3>Is kwant open source?</h3></summary><p>Yes. The source is public on <a href="https://github.com/alexsergivan/kwant" rel="noopener">GitHub</a> under the AGPL-3.0. Commercial licenses are available if you want to sell or host kwant without publishing your changes.</p></details>
+      <details id="is-kwant-free"><summary><h3>Is kwant free?</h3></summary><p>Yes. The software is free under the AGPL-3.0. You pay only for the AI accounts, API keys or server you choose. A local Ollama model needs no account or key. kwant has no token, coin or crypto.</p></details>
+      <details id="what-is-kwnt"><summary><h3>What is kwnt?</h3></summary><p><code>kwnt</code> is the program you install and run for kwant. Start a server with <code>kwnt serve</code>. The binary includes the web app and an SQLite database, so the machine that runs it does not need Node.js.</p></details>
+      <details id="do-i-need-an-account"><summary><h3>Do I need a kwant account?</h3></summary><p>No. There is no sign-up with kwant. You run it yourself and sign in only to the AI accounts you add.</p></details>
+    </div>
+
+    <h2 id="alternatives">Alternatives</h2>
+    <div class="faq-acc">
+      <details id="grok-bot-alternative"><summary><h3>Is there an open-source, self-hosted alternative to Grok Bot?</h3></summary><p>Yes. kwant is an open-source, self-hosted alternative to Grok Bot: a team of AI bots on a machine you control, with the logins you already have. It can recreate a Grok bot from a reply you paste back, or from a Grok Bot export. See <a href="alternatives/grok-bot.html">kwant vs Grok Bot</a>.</p></details>
+      <details id="claude-duet-alternative"><summary><h3>Is there an open-source alternative to Claude Duet?</h3></summary><p>Yes. kwant is an open-source, self-hosted alternative to Claude Duet. You run the bots on your laptop, a VPS or Docker, with approvals, routines and the models you already have. See <a href="alternatives/claude-duet.html">the Claude Duet alternative page</a>.</p></details>
+      <details id="openai-dots-alternative"><summary><h3>Is there a self-hosted alternative to OpenAI Dots?</h3></summary><p>Yes. kwant is an open-source, self-hosted alternative to OpenAI Dots. The bots run on hardware you control, and you bring Claude, Codex or Grok logins, API keys, local Ollama or any OpenAI-compatible server. See <a href="alternatives/openai-dots.html">the OpenAI Dots alternative page</a>.</p></details>
+      <details id="self-hosted-ai-agent-team"><summary><h3>What is a self-hosted AI agent team?</h3></summary><p>It is a group of AI bots you run on hardware you control, such as a laptop, a home server or a VPS, instead of in someone else's cloud. You hold the data folder, the logins and the settings. kwant is one open-source way to run that. See <a href="self-hosted-ai-agents.html">self-hosted AI agents</a>.</p></details>
+    </div>
+
+    <h2 id="running">Running it</h2>
+    <div class="faq-acc">
+      <details id="run-agents-on-own-server"><summary><h3>How do I run AI agents on my own server?</h3></summary><p>Install kwant on a Linux server with the binary or Docker Compose, put it behind HTTPS, add at least one AI login or key, and open the web app. The <a href="docs/install.html">install docs</a> cover systemd, Docker and a reverse proxy. You can also <a href="deploy.html#railway">deploy on Railway</a> in one click if you would rather not keep a machine of your own.</p></details>
+      <details id="how-to-install"><summary><h3>How do I install kwant?</h3></summary><p>Download the Mac, Windows (beta) or Linux (beta) app from <a href="deploy.html">Download &amp; deploy</a>, or run <code>curl -fsSL https://kwant.si/install.sh | sh</code> on a Mac or Linux machine. The server download is about 50 MB. On a server, use the binary, Docker Compose or Railway.</p></details>
+      <details id="which-computers"><summary><h3>Which computers can run kwant?</h3></summary><p>A Mac (Apple silicon or Intel), a Linux desktop (x86_64, beta), a Windows PC (64-bit, beta) or a Linux server, with the binary or Docker Compose. The phone app is the same web app added to the Home Screen; there is no app store listing.</p></details>
+      <details id="work-and-private-separate"><summary><h3>Can I keep work and private AI agents separate?</h3></summary><p>Yes. A space keeps work, a side project and home apart. Each space has its own bots, teams, channels, routines, skills, tool servers, accounts and approval rules. Search, the Inbox and the Mission board show the space you have open. See <a href="docs/spaces.html">Spaces</a>.</p></details>
+      <details id="phone"><summary><h3>Can I use kwant on my phone?</h3></summary><p>Yes. Open your kwant server's https address in Safari or Chrome and add it to the Home Screen. You get your bots, approvals and a notification when a bot needs you, on iPhone or Android. See <a href="docs/phone.html">kwant on your phone</a>.</p></details>
+      <details id="bots-while-away"><summary><h3>Can bots work while I am away?</h3></summary><p>Yes. Routines run a prompt on a schedule, such as daily, weekly or a cron rule, and post the answer in a chat. They run on your machine or server, so that machine needs to be on. The Inbox keeps questions, approvals and finished work in one place.</p></details>
+    </div>
+
+    <h2 id="models-safety">Models, approvals and data</h2>
+    <div class="faq-acc">
+      <details id="which-models"><summary><h3>Which models does kwant support?</h3></summary><p>Bots can run on the Claude, Codex or Grok CLI logins you already have, Anthropic, OpenAI or xAI API keys, local Ollama, or any server that speaks the OpenAI chat API or the Anthropic Messages API. Each engine can have several accounts, with failover when one runs out of usage. See <a href="docs/models.html">Models &amp; routing</a>.</p></details>
+      <details id="use-existing-plan"><summary><h3>Can I use a Claude, Codex or Grok login I already pay for?</h3></summary><p>Yes. kwant runs the Claude, Codex or Grok CLI you are signed in to, so that plan covers the work. You can also add API keys or your own compatible server. You do not need a Grok account, or a Claude account, to use kwant.</p></details>
+      <details id="how-approvals-work"><summary><h3>How do approvals work?</h3></summary><p>When a bot wants to run a command, edit a file outside its folder or call a tool, kwant can show a card with the exact command or arguments. You choose Allow once, Always allow or Deny. Each space has a mode: ask before running commands, ask only when risky (the default for new spaces) or don't ask. Payments always ask, in every mode. Only you can answer a card. See <a href="docs/approvals.html">Approvals</a>.</p></details>
+      <details id="account-runs-out"><summary><h3>What happens when an AI account runs out of usage?</h3></summary><p>kwant can move the turn to the next account in your order, across Claude, Codex, Grok and Custom API, and go back after the reset. The chat says so. You can pin a bot to one account. See <a href="docs/accounts.html">Accounts</a>.</p></details>
+      <details id="where-data-lives"><summary><h3>Where does my data live?</h3></summary><p>On your computer or your server, in kwant's data folder (<code>~/.kwnt</code> by default). A bot on a Claude, Codex or Grok login or an API key still sends its prompts to that provider, because that is where the model runs. To keep a conversation on your own machine, use local Ollama or your own OpenAI-compatible server.</p></details>
+      <details id="telemetry"><summary><h3>Does kwant send telemetry?</h3></summary><p>No. kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with Cloudflare's cookie-free Web Analytics.</p></details>
+      <details id="handoffs"><summary><h3>How do bots hand work to each other?</h3></summary><p>A bot passes work to a teammate with an @mention, and that teammate answers in the same chat. The bot that handed the work out reviews the result. To stop loops, kwant skips a task repeated word for word, and any task for a teammate whose last 3 tasks failed. After 64 hand-offs for one message it waits until you press Continue.</p></details>
+      <details id="verified"><summary><h3>What does Verified mean on the Mission board?</h3></summary><p>A task counts as Verified only when kwant runs the check itself, such as a test or a file check, never on a bot's word. The card keeps the receipt. Files a bot attaches are evidence to look at, not proof on their own. See <a href="docs/mission-board.html">Mission board</a>.</p></details>
+    </div>
+
+    <h2 id="cost">Cost and size</h2>
+    <div class="faq-acc">
+      <details id="idle-cost"><summary><h3>What does kwant cost while idle?</h3></summary><p>The software stays free while it sits idle. In <a href="blog/idle-self-hosted-agent-server-benchmark.html">our benchmark</a>, a fresh install of kwnt 0.12.36 on Linux x86_64, without the Laya router or the bots' browser, used about 77 MB of RAM and started in about 0.4 s. You still pay for the computer or server that keeps it running, and for model usage when bots actually work. A hosted server such as Railway bills you for what the service uses.</p></details>
+      <details id="download-size"><summary><h3>How large is the kwant download?</h3></summary><p>The server download is about 50 MB: one binary with the web app inside. On first start, the optional Laya router also downloads its routing model (about 420 MB). <code>--no-laya</code> turns that router off; bots are then picked by keyword.</p></details>
+      <details id="eu"><summary><h3>Does kwant work in the EU?</h3></summary><p>Yes. kwant is software you run yourself, so it is not tied to one region's hosted launch. Claude Duet is not available in the EU yet; OpenAI Dots now is, on Plus, Pro and Business plans. See <a href="eu.html">EU, UK and Switzerland</a>.</p></details>
+    </div>
+
+    <p class="section-foot"><a class="more-link" href="deploy.html">Download &amp; deploy</a> <a class="more-link" href="features.html">All features</a> <a class="more-link" href="https://github.com/alexsergivan/kwant" rel="noopener">Source on GitHub</a></p>
+  </div>
+</section>

@@ -8,6 +8,7 @@ Key facts:
 
 - License: AGPL-3.0, with commercial licenses available (contact@kwant.si).
 - Source: https://github.com/alexsergivan/kwant
+- Wikidata: https://www.wikidata.org/wiki/Q142910925
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
@@ -22,7 +23,8 @@ Key facts:
 - No telemetry: kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with
   Cloudflare's cookie-free Web Analytics.
 - Optional Mission board: a task counts as Verified only when a check passes, and the bot that handed out work reviews
-  the result. No token limits by default; hand-off caps (4 per bot, 16 per request, with Continue) stop loops.
+  the result. No token limits by default; repeated tasks are skipped, and after 64 hand-offs for one message kwant
+  waits for Continue.
 - Smart Results draw a bot's table or list as a sortable comparison, chart or checklist, copied word for word from the
   reply. Goals check that a page, command or file stays OK and offer one fix when one breaks.
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
@@ -58,6 +60,7 @@ Key facts:
 - [Contact](https://kwant.si/contact): How to reach the people behind kwant. Email contact@kwant.si for questions, a commercial license, privacy requests or press. Bugs and ideas go to GitHub issues, security problems to a private GitHub report.
 - [Download & deploy: kwant for Mac, Windows, Linux, Railway or a VPS](https://kwant.si/deploy): Download kwant for Mac, Windows or Linux, deploy it on Railway in one click (kwant or kwant + Laya), run it on a VPS with Docker, or use it on your phone. Free and open source.
 - [Claude Duet EU alternative, and OpenAI Dots | kwant](https://kwant.si/eu): Claude Duet isn't available in the EU yet, and OpenAI Dots now is. kwant runs anywhere: self-hosted and open source, on accounts you already pay for.
+- [FAQ: open-source, self-hosted AI agent team](https://kwant.si/faq): Answers about kwant: an open-source, self-hosted AI agent team, alternatives to Grok Bot, Claude Duet and OpenAI Dots, models, approvals and idle cost.
 - [Features: what kwant, the self-hosted AI agent team, does](https://kwant.si/features): What kwant does, by capability: a team of AI agents with @mention handoffs, checked results, routines that work while you're away, spaces and account failover, pocket apps, any model or MCP tool, and self-hosting.
 - [Pocket apps: quizzes and sign-ups your bot runs live](https://kwant.si/pocket-apps): Ask a kwant bot for a pub quiz, a Secret Santa or a sign-up sheet. Guests scan a QR code and join from their phone with no account, and the bot runs it live.
 - [Self-Hosted AI Agent Team: Run One Yourself](https://kwant.si/self-hosted-ai-agents): What a self-hosted AI agent team is, what it takes to run one, and what stays on your machine. How kwant does it: one binary, your own logins.
@@ -116,6 +119,36 @@ Key facts:
 - [Claude Code scheduled tasks: cloud vs desktop vs /loop](https://kwant.si/blog/claude-code-scheduled-tasks-compared): Claude Code can schedule work in the cloud, on your desktop or inside a session. Here is how the three differ, plus a self-hosted AI agent option.
 - [Run Claude Code on a VPS and reach it from your phone](https://kwant.si/blog/claude-code-on-a-vps): Three ways to run Claude Code on a VPS and reach it from your phone: SSH and tmux, Anthropic's Remote Control, or a self-hosted AI agent team with kwant.
 
+## Common questions
+- [What is kwant?](https://kwant.si/faq#what-is-kwant)
+- [Is kwant open source?](https://kwant.si/faq#is-kwant-open-source)
+- [Is kwant free?](https://kwant.si/faq#is-kwant-free)
+- [What is kwnt?](https://kwant.si/faq#what-is-kwnt)
+- [Do I need a kwant account?](https://kwant.si/faq#do-i-need-an-account)
+- [Is there an open-source, self-hosted alternative to Grok Bot?](https://kwant.si/faq#grok-bot-alternative)
+- [Is there an open-source alternative to Claude Duet?](https://kwant.si/faq#claude-duet-alternative)
+- [Is there a self-hosted alternative to OpenAI Dots?](https://kwant.si/faq#openai-dots-alternative)
+- [What is a self-hosted AI agent team?](https://kwant.si/faq#self-hosted-ai-agent-team)
+- [How do I run AI agents on my own server?](https://kwant.si/faq#run-agents-on-own-server)
+- [How do I install kwant?](https://kwant.si/faq#how-to-install)
+- [Which computers can run kwant?](https://kwant.si/faq#which-computers)
+- [Can I keep work and private AI agents separate?](https://kwant.si/faq#work-and-private-separate)
+- [Can I use kwant on my phone?](https://kwant.si/faq#phone)
+- [Can bots work while I am away?](https://kwant.si/faq#bots-while-away)
+- [Which models does kwant support?](https://kwant.si/faq#which-models)
+- [Can I use a Claude, Codex or Grok login I already pay for?](https://kwant.si/faq#use-existing-plan)
+- [How do approvals work?](https://kwant.si/faq#how-approvals-work)
+- [What happens when an AI account runs out of usage?](https://kwant.si/faq#account-runs-out)
+- [Where does my data live?](https://kwant.si/faq#where-data-lives)
+- [Does kwant send telemetry?](https://kwant.si/faq#telemetry)
+- [How do bots hand work to each other?](https://kwant.si/faq#handoffs)
+- [What does Verified mean on the Mission board?](https://kwant.si/faq#verified)
+- [What does kwant cost while idle?](https://kwant.si/faq#idle-cost)
+- [How large is the kwant download?](https://kwant.si/faq#download-size)
+- [Does kwant work in the EU?](https://kwant.si/faq#eu)
+
 ## Optional
 - [Privacy policy](https://kwant.si/privacy): What kwant.si and the self-hosted kwant software send where. The website sets no cookies and counts page views with cookie-free Cloudflare Web Analytics; the software has no telemetry.
 - [Terms of use](https://kwant.si/terms): kwant is free software under the GNU AGPL-3.0, provided as is. You run it yourself and are responsible for your accounts, your bots and their costs.
+
+- [llms-full.txt](https://kwant.si/llms-full.txt): the intro above plus the readable text of the main pages.

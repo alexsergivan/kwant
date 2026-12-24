@@ -29,7 +29,8 @@ with a browser's cached old CSS, JS, fonts or images.
 
 Pages also get their social tags (Open Graph, Twitter), JSON-LD structured data and a sitemap with lastmod dates.
 The build also writes llms.txt (https://llmstxt.org): a short summary of kwant for AI assistants, listing every page with
-its title and description, so new pages show up there without extra work.
+its title and description, so new pages show up there without extra work. llms-full.txt is the same intro plus the
+readable text of the main pages (home, features, FAQ, alternatives, install, deploy, docs index and comparison pages).
 Each page's og:image is its own card from scripts/build_og.py (site/assets/og/), so run that first when titles or cards change.
 lastmod and the docs' dateModified come from the last git commit that changed the page body (today if it's uncommitted).
 
@@ -272,7 +273,7 @@ RW_OPTIONS = [
     {"key": "kwant", "name": "kwant", "tag": "The simple start", "url": RAILWAY_KWANT, "btn": "Deploy kwant",
      "rows": [("What you get", "kwant, always on, with the bots' private browser, a disk for your data and your sign-in token"),
               ("Who answers", "kwant picks the bot by keyword, with your routing rules"),
-              ("Memory", "The lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB"),
+              ("Memory", "The lighter one: kwant alone idles at about 77 MB, the browser at about 0.4 GB"),
               ("Setup", "Deploy, copy the sign-in token from Variables, add an API key")]},
     {"key": "laya", "name": "kwant + Laya", "tag": "Smarter routing", "url": RAILWAY_LAYA, "btn": "Deploy kwant + Laya",
      "rows": [("What you get", "Everything in kwant, plus the Laya router"),
@@ -1276,6 +1277,7 @@ def footer(root, home_page=False):
     <nav aria-label="Product">
       <h2>Product</h2>
       <a href="{root}features.html">Features</a>
+      <a href="{root}faq.html">FAQ</a>
 {foot_packs}      <a href="{root}pocket-apps.html">Pocket apps</a>
 {foot_compare}      <a href="{root}changelog.html">What's new</a>
       <a href="{root}deploy.html">Download &amp; deploy</a>
@@ -1399,6 +1401,23 @@ def og_image(path, image=None):
 
 ORG_ID, SITE_ID, APP_ID = f"{SITE_URL}/#org", f"{SITE_URL}/#website", f"{SITE_URL}/#app"
 LICENSES = [f"{GITHUB}/blob/main/LICENSE"]
+X_ACCOUNT = "https://x.com/kwantbot"
+WIKIDATA = "https://www.wikidata.org/wiki/Q142910925"
+SAME_AS = [GITHUB, X_ACCOUNT, WIKIDATA]
+APP_KEYWORDS = (
+    "open-source AI agents, self-hosted AI agent team, Grok Bot alternative, "
+    "Claude Duet alternative, OpenAI Dots alternative, kwnt"
+)
+APP_FEATURES = [
+    "Open-source (AGPL-3.0), self-hosted team of AI agents in one binary",
+    "Bots hand work to each other with @mentions",
+    "Approvals before risky steps; payments always ask",
+    "Routines that run on a schedule while you are away",
+    "Separate spaces for work and home",
+    "Claude, Codex or Grok logins, API keys, local Ollama or any OpenAI-compatible server",
+    "Mission board: a task is Verified only when a check passes",
+    "No telemetry",
+]
 
 
 def faq_items(body):
@@ -1415,7 +1434,7 @@ def structured_data(meta, url, title, image, dates, body=""):
     """JSON-LD for the page: the app, site and project on the home page, an article with breadcrumbs on docs pages."""
     path = meta["path"]
     org = {"@type": "Organization", "@id": ORG_ID, "name": "kwant", "alternateName": "kwnt", "url": SITE_URL + "/",
-           "logo": f"{SITE_URL}/apple-touch-icon.png", "sameAs": [GITHUB]}
+           "logo": f"{SITE_URL}/apple-touch-icon.png", "sameAs": SAME_AS}
     crumbs = lambda items: {"@type": "BreadcrumbList", "itemListElement": [
         {"@type": "ListItem", "position": i + 1, "name": n, "item": u} for i, (n, u) in enumerate(items)]}
     if path == "index.html":
@@ -1427,7 +1446,8 @@ def structured_data(meta, url, title, image, dates, body=""):
              "softwareVersion": releases()[0][0], "image": image,
              "screenshot": f"{SITE_URL}/assets/media/desktop-team-discussion-1440.webp",
              "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-             "license": LICENSES, "isAccessibleForFree": True, "downloadUrl": GITHUB, "sameAs": [GITHUB],
+             "license": LICENSES, "isAccessibleForFree": True, "downloadUrl": GITHUB, "installUrl": f"{SITE_URL}/docs/install",
+             "sameAs": SAME_AS, "keywords": APP_KEYWORDS, "featureList": APP_FEATURES,
              "author": {"@id": ORG_ID}, "publisher": {"@id": ORG_ID}},
             {"@type": "SoftwareSourceCode", "@id": f"{SITE_URL}/#code", "name": "kwant", "codeRepository": GITHUB,
              "programmingLanguage": ["Rust", "TypeScript"], "license": LICENSES, "targetProduct": {"@id": APP_ID}},
@@ -1973,6 +1993,7 @@ Key facts:
 
 - License: AGPL-3.0, with commercial licenses available (contact@kwant.si).
 - Source: https://github.com/alexsergivan/kwant
+- Wikidata: https://www.wikidata.org/wiki/Q142910925
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
@@ -1987,7 +2008,8 @@ Key facts:
 - No telemetry: kwant sends nothing to its developers. The kwant.si website sets no cookies and counts page views with
   Cloudflare's cookie-free Web Analytics.
 - Optional Mission board: a task counts as Verified only when a check passes, and the bot that handed out work reviews
-  the result. No token limits by default; hand-off caps (4 per bot, 16 per request, with Continue) stop loops.
+  the result. No token limits by default; repeated tasks are skipped, and after 64 hand-offs for one message kwant
+  waits for Continue.
 - Smart Results draw a bot's table or list as a sortable comparison, chart or checklist, copied word for word from the
   reply. Goals check that a page, command or file stays OK and offer one fix when one breaks.
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
@@ -2025,8 +2047,111 @@ def llms_txt(pages):
         out += ["## Alternatives", *map(line, alternatives), ""]
     if blog:
         out += ["## Blog", *map(line, blog), ""]
-    out += ["## Optional", *map(line, legal)]
+    questions = faq_question_links()
+    if questions:
+        out += ["## Common questions", *questions, ""]
+    out += ["## Optional", *map(line, legal),
+            "",
+            f"- [llms-full.txt]({SITE_URL}/llms-full.txt): the intro above plus the readable text of the main pages."]
     return "\n".join(out) + "\n"
+
+
+# Pages whose readable text goes into llms-full.txt, in this order.
+LLMS_FULL_PAGES = [
+    "index.html",
+    "features.html",
+    "faq.html",
+    "deploy.html",
+    "docs/quickstart.html",
+    "docs/install.html",
+    "self-hosted-ai-agents.html",
+    "eu.html",
+    "alternatives/grok-bot.html",
+    "alternatives/claude-duet.html",
+    "alternatives/openai-dots.html",
+    "alternatives/openclaw.html",
+    "alternatives/hermes-agent.html",
+]
+
+
+def faq_question_links():
+    """Markdown links to each FAQ question, for the Common questions block in llms.txt."""
+    path = OUT / "faq.html"
+    if not path.is_file():
+        return []
+    body = path.read_text()
+    section = re.search(r'<section class="faq[" ][^>]*>(.*?)</section>', body, re.S)
+    if not section:
+        return []
+    links = []
+    for m in re.finditer(r'<details\b([^>]*)>.*?<h3[^>]*>(.*?)</h3>', section[1], re.S):
+        ident = re.search(r'\bid="([^"]+)"', m[1])
+        q = html.unescape(re.sub(r"<[^>]+>", "", m[2])).strip()
+        href = f"{SITE_URL}/faq#{ident[1]}" if ident else f"{SITE_URL}/faq"
+        links.append(f"- [{q}]({href})")
+    return links
+
+
+def html_to_readable(page_html, page_path):
+    """Plain readable text of a built page's <main>, for llms-full.txt."""
+    main = re.search(r"<main\b[^>]*>(.*)</main>", page_html, re.S)
+    text = main[1] if main else page_html
+    text = re.sub(r"<(script|style|svg|noscript|video|canvas|dialog|button)\b[^>]*>.*?</\1>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
+    text = re.sub(r"<img\b[^>]*\balt=\"([^\"]*)\"[^>]*>", lambda m: f" {html.unescape(m[1])} ", text)
+    # indentation means something in a code block (YAML), so it is held as \0 while the other spaces are tidied
+    text = re.sub(r"<pre\b.*?</pre>", lambda m: re.sub(
+        r"^((?:<[^>]+>)*)([ \t]+)", lambda i: i[1] + i[2].expandtabs(4).replace(" ", "\0"), m[0], flags=re.M), text, flags=re.S | re.I)
+    # cells, label and value pairs, step numbers and tags with nothing between them would run together as one word
+    text = re.sub(r"</t[hd]>\s*(?=<t[hd]\b)", " | ", text, flags=re.I)
+    text = re.sub(r"(</(?:a|b|strong|small|span|h[1-6]|p)>)(?=<[a-z])", r"\1 ", text, flags=re.I)
+    text = re.sub(r"</dt>\s*(?=<dd\b)", ": ", text, flags=re.I)
+    text = re.sub(r"(</(?:small|span)>)(?=\w)", r"\1 ", text, flags=re.I)
+    def link(m):
+        href, label = m[1], html.unescape(re.sub(r"<[^>]+>", "", m[2])).strip()
+        if href.startswith("#") or not label:
+            return label
+        if href.startswith("/"):
+            href = SITE_URL + href
+        elif not re.match(r"[a-z]+:", href):
+            href = SITE_URL + "/" + posixpath.normpath(posixpath.join(posixpath.dirname(page_path), href)).lstrip("./")
+            href = href.replace("/index.html", "/").removesuffix(".html")
+        return f"[{label}]({href})"
+    text = re.sub(r'<a\b[^>]*\bhref="([^"]+)"[^>]*>(.*?)</a>', link, text, flags=re.S | re.I)
+    text = re.sub(r"<h1\b[^>]*>", "\n\n# ", text, flags=re.I)
+    text = re.sub(r"<h2\b[^>]*>", "\n\n## ", text, flags=re.I)
+    text = re.sub(r"<h3\b[^>]*>", "\n\n### ", text, flags=re.I)
+    text = re.sub(r"<h[4-6]\b[^>]*>", "\n\n#### ", text, flags=re.I)
+    text = re.sub(r"</h[1-6]>", "\n", text, flags=re.I)
+    text = re.sub(r"<li\b[^>]*>", "\n- ", text, flags=re.I)
+    text = re.sub(r"<(br|p|div|section|article|tr|blockquote|pre|ul|ol|table|figure|figcaption|details|summary)\b[^>]*>", "\n", text, flags=re.I)
+    text = re.sub(r"</(p|div|section|article|tr|blockquote|pre|ul|ol|table|figure|figcaption|details|summary|li)>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    lines = [line for line in lines if line != "-"]  # a list item that starts with a heading
+    lines = [line.replace("\0", " ").rstrip() for line in lines]
+    out, blank = [], False
+    for line in lines:
+        if not line:
+            if not blank and out:
+                out.append("")
+            blank = True
+        else:
+            out.append(line)
+            blank = False
+    return "\n".join(out).strip() + "\n"
+
+
+def llms_full_txt():
+    """llms-full.txt: the llms.txt intro, then the readable text of the main pages."""
+    parts = [LLMS_INTRO.replace("{{windows_exe}}", windows_installer()).rstrip(), ""]
+    for path in LLMS_FULL_PAGES:
+        src = OUT / path
+        if not src.is_file():
+            sys.exit(f"llms-full.txt: missing {path} (run the site build first)")
+        parts += [f"# {page_url(path)}", "", html_to_readable(src.read_text(), path).rstrip(), ""]
+    return "\n".join(parts).rstrip() + "\n"
 
 
 def clean_links(page_html, path):
@@ -2089,8 +2214,11 @@ def main(argv=None):
     sitemap = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
     for p in urls:
         sitemap.append(f"  <url><loc>{page_url(p)}</loc><lastmod>{lastmod[p]}</lastmod></url>")
+    full_mod = max((lastmod[p] for p in LLMS_FULL_PAGES if p in lastmod), default=datetime.date.today().isoformat())
+    sitemap.append(f"  <url><loc>{SITE_URL}/llms-full.txt</loc><lastmod>{full_mod}</lastmod></url>")
     sitemap.append("</urlset>")
     (OUT / "sitemap.xml").write_text("\n".join(sitemap) + "\n")
+    (OUT / "llms-full.txt").write_text(llms_full_txt())
     (OUT / "llms.txt").write_text(llms_txt(metas))
     (OUT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
     print("wrote", ", ".join(written), file=sys.stderr)
