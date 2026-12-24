@@ -2,15 +2,18 @@
 //! card, or a reply whose last line asks the person something), one reminder is scheduled
 //! `waiting_follow_up_hours` later (default 24, 0 = none). The person writing in that chat, or the
 //! question closing, cancels it. The scheduler sends it once: a short note in the same chat and a
-//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. A bot that
-//! asked both in a reply and with a card in one chat sends one reminder, the card's.
+//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. What a bot
+//! asks in a later reply replaces what the person was already reminded of, if it is a different
+//! question; the same question again changes nothing, and a `Blocked: …` line only gives way to
+//! another one. A bot that asked both in a reply and with a card in one chat sends one reminder,
+//! the card's.
 //! `GET /api/waiting` (person-only) lists everything waiting on the person.
 
 use super::continuity::{notify, Notification};
 use super::routes::TurnScope;
 use super::AppState;
 use crate::db::models::{Kwant, MessageExtra, NewMessage};
-use crate::db::waiting::{NewWaitingItem, WaitingItem};
+use crate::db::waiting::{NewWaitingItem, WaitingItem, BLOCKED_PREFIX};
 use crate::drivers::events::RuntimeEvent;
 use axum::{
     body::Bytes,
@@ -26,9 +29,6 @@ use std::collections::HashSet;
 pub const HOURS_SETTING: &str = "waiting_follow_up_hours";
 pub const DEFAULT_HOURS: i64 = 24;
 pub const MAX_HOURS: i64 = 30 * 24;
-/// How a plain item from a reply's `Blocked: …` line starts (33f). Needs you lists such an item
-/// as a stopped row (`away::stopped_items`), as other plain items (prose questions) are not.
-pub const BLOCKED_PREFIX: &str = "Blocked: ";
 
 /// A plain item (no question card, no kind) opened from a reply's `Blocked: …` line (33f).
 pub fn is_blocked_reply(w: &WaitingItem) -> bool {
@@ -114,7 +114,8 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
         question: question.chars().take(crate::db::questions::MAX_QUESTION_CHARS).collect(),
         due_at,
     };
-    if let Ok(Some(w)) = state.db.add_waiting(&item).await {
+    if let Ok(Some((w, replaced))) = state.db.add_ask(&item).await {
+        closed(state, &replaced, REASON_REPLACED);
         opened(state, &w);
         state.scheduler_wake.notify_one();
     }

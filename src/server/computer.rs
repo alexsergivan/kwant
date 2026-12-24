@@ -341,6 +341,10 @@ async fn approve_local_shell_with(
     if let Some((_, card)) = &floor {
         details["prod_floor"] = card.clone();
     }
+    // push-card-links-its-own-push: as in `BrokerApprover::classified`
+    if floor.is_some() || payment.is_some() {
+        details["has_push"] = json!(super::dev::prepush::call_has_push("", "execute_shell", &details["arguments"], Some(cwd)));
+    }
     let floor_grant = floor
         .as_ref()
         .filter(|_| payment.is_none() && tier.is_none())

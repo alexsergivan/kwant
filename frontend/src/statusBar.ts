@@ -448,6 +448,7 @@ export interface Resting {
  * The bar at rest names the bot's choice, in the Model chip's words (`chip`), never the AI of its last reply: after
  * a switch that reads as the wrong AI. Auto names the last reply's model too, and says that it is the last reply's.
  * `last` is the bot's newest reply anywhere; `here` is this chat's newest turn, when this window saw it.
+ * On kwant Cloud (`oneName`) every AI has the one name, so there is no "last reply" part and no model is named.
  */
 export function restingModel(i: {
   bot: { id: string; preferred_model?: string | null };
@@ -457,12 +458,15 @@ export function restingModel(i: {
   usage: LiveUsage | null;
   /** A run's model in the chip's words (modelPick.ts runModelName): one name everywhere (settings-model-name-match). */
   name: (run: RunsOn) => string;
+  /** kwant Cloud: what the AI is called whichever model ran (hosted.ts aiNameHere). */
+  oneName?: string | null;
 }): Resting {
   const others = i.here?.bot ? i.here.bot !== i.bot.id : !!i.usage && i.usage.kwant_id !== i.bot.id;
   // Another bot's reply this window didn't see start: only its numbers say what it ran on.
   const run = i.here?.run ?? (others ? null : i.last);
   const other = others || !ranOnPick(i.bot.preferred_model, run);
   const ranOn = !other ? null : run ? i.name(run) : (i.usage?.model_name ?? null);
+  if (i.oneName) return { model: i.oneName, other, ranOn: ranOn && i.oneName };
   if (parsePick(i.bot.preferred_model).family !== 'auto') return { model: i.chip, other, ranOn };
   const mine = others ? i.last : run;
   return { model: mine ? `${i.chip} · last reply: ${i.name(mine)}` : i.chip, other, ranOn };
