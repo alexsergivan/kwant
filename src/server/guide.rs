@@ -8,7 +8,8 @@
 //! another account connects, not on upgrade), and `offered()` is false for every bot in the space.
 //!
 //! In #general, a message about kwant itself ([`is_kwant_question`]) goes to Pip with basis
-//! `"guide"` and [`REASON`]; everything else routes as before, because Pip is left out of the
+//! `"guide"` and [`REASON`] (while another bot's plain question is open, only one that really asks,
+//! [`asks_about_the_app`]); everything else routes as before, because Pip is left out of the
 //! routing candidates like the Concierge (`routes::not_routed`). `@Pip` goes to Pip as to any bot.
 
 use axum::{extract::State as Ax, Json};
@@ -373,6 +374,110 @@ pub fn is_kwant_question(prompt: &str) -> bool {
     thing && verb
 }
 
+/// How a question about using the app opens ("how do I add a key", "where are my bots").
+const HOW_OPENERS: &[&str] = &[
+    "how do i", "how can i", "how to", "how do you", "where is", "where are", "where's", "where do i", "where can i",
+    "can i", "is there a way", "why can't i", "why doesn't", "why does", "why is", "why won't", "why isn't",
+];
+/// How a question about what something is opens: enough for kwant by name and its own [`PARTS`]
+/// ("what is the Concierge"), not for a team or a bot ("What does the bot look like?").
+const WHAT_OPENERS: &[&str] = &["what is", "what's", "what are", "what does", "how does"];
+/// With one of these right before it, "kwant" is what the question is about: "does kwant work
+/// offline", "what can kwant do".
+const AUXILIARIES: &[&str] = &[
+    "can", "can't", "could", "do", "does", "doesn't", "did", "has", "is", "isn't", "should", "will", "won't", "would",
+];
+const WH_WORDS: &[&str] = &["what", "which", "who", "when", "where", "why", "how"];
+/// What may stand before the question itself. No "yes", "no" or "ok": those already answer the bot.
+const LEAD_INS: &[&str] = &[
+    "can you tell me", "could you tell me", "do you know", "tell me", "by the way", "btw", "quick question",
+    "one question", "thank you", "thanks", "hi", "hello", "hey", "pip", "please", "sorry", "wait", "first", "so",
+    "and", "but", "also",
+];
+/// Right after a [`THINGS`] word these leave it a thing of its own ("a key for Kimi", "a routine
+/// that runs"); any other word makes it part of something else ("the team photo", "the key dates").
+const AFTER_A_THING: &[&str] = &[
+    "to", "in", "on", "for", "with", "without", "from", "at", "by", "and", "or", "that", "so", "when", "if", "again",
+    "now", "later", "here", "there", "please", "called", "named", "run", "work", "start", "stop",
+];
+/// Right before a [`THINGS`] word these make it another kind: "more space", "a savings account".
+const BEFORE_ANOTHER_THING: &[&str] = &["more", "some", "enough", "less", "extra", "bank", "savings"];
+
+/// Whether `prompt` really asks how the app works, for when another bot waits for an answer: a
+/// [`is_kwant_question`] that opens with the question itself. A request ("Remove the team photo"),
+/// a mention ("The kwant one") or a question about what the bot offered ("Which one works with
+/// kwant?") may be the answer, so it isn't one. In doubt it is false: the person can still press
+/// "Wrong bot?", while an answer that went to Pip is lost unseen.
+pub fn asks_about_the_app(prompt: &str) -> bool {
+    if !is_kwant_question(prompt) {
+        return false;
+    }
+    // The first sentence that is more than a lead-in ("Hi! Where is the inbox?")
+    prompt
+        .split_inclusive(char::is_whitespace)
+        .collect::<Vec<_>>()
+        .split_inclusive(|w| w.ends_with('\n') || w.trim_end().ends_with(['.', '?', '!']))
+        .map(|sentence| normalise_prompt(&sentence.concat()))
+        .find_map(|text| {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let question = after_lead_ins(&words);
+            (!question.is_empty()).then(|| opens_with_an_app_question(question))
+        })
+        .unwrap_or(false)
+}
+
+fn opens_with(words: &[&str], phrase: &str) -> Option<usize> {
+    let p: Vec<&str> = phrase.split(' ').collect();
+    words.starts_with(&p).then_some(p.len())
+}
+
+fn after_lead_ins<'a, 'b>(mut words: &'a [&'b str]) -> &'a [&'b str] {
+    while let Some(n) = LEAD_INS.iter().find_map(|l| opens_with(words, l)) {
+        words = &words[n..];
+    }
+    words
+}
+
+/// [`asks_about_the_app`] for one sentence, normalised and without its lead-ins.
+fn opens_with_an_app_question(words: &[&str]) -> bool {
+    let is = |i: usize, set: &[&str]| words.get(i).is_some_and(|w| set.contains(w));
+    let before = |i: usize, set: &[&str]| i > 0 && is(i - 1, set);
+    let at = |phrase: &str| (0..words.len()).find_map(|i| opens_with(&words[i..], phrase).map(|n| (i, i + n)));
+    let bot = |i: usize| is(i, &["bot", "bots"]);
+    // "How do I connect the second one to kwant?" is about what the bot offered
+    if (0..words.len()).any(|i| is(i, &["one", "ones"]) && !is(i + 1, &["of"]) && !bot(i + 1) && !is(i + 1, THINGS)) {
+        return false;
+    }
+    let named = |i: &usize| is(*i, &["kwant", "kwnt", "kwant's"]);
+    if (is(0, AUXILIARIES) || is(0, WH_WORDS)) && (0..words.len()).filter(named).any(|i| before(i, AUXILIARIES)) {
+        return true;
+    }
+    let how = HOW_OPENERS.iter().any(|o| opens_with(words, o).is_some());
+    if !how && !WHAT_OPENERS.iter().any(|o| opens_with(words, o).is_some()) {
+        return false;
+    }
+    // "to kwant", "my kwant account", but not "the kwant photo"
+    let kwants_own = |i: usize| bot(i) || is(i, THINGS) || is(i, &["app", "inbox", "concierge"]);
+    if (0..words.len()).filter(named).any(|i| !before(i, BOT_DETERMINERS) || kwants_own(i + 1)) {
+        return true;
+    }
+    // "What's new in 0.12?" and "in this version", not "What's new in the second draft?"
+    let part = PARTS.iter().filter_map(|p| at(p).map(|(_, end)| (*p, end))).any(|(p, end)| {
+        !p.ends_with("s new")
+            || words[end..].iter().any(|w| ["version", "update", "release"].contains(w))
+            || (is(end, &["in"]) && words.get(end + 1).is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())))
+    });
+    if part {
+        return true;
+    }
+    let whose = |i: usize| before(i, BOT_DETERMINERS) && !before(i, &["the", "this", "that"]);
+    how && (0..words.len()).any(|i| {
+        let thing = THINGS.iter().filter_map(|t| opens_with(&words[i..], t)).max();
+        let thing = thing.is_some_and(|n| i + n == words.len() || is(i + n, AFTER_A_THING));
+        (bot(i) && whose(i) && !is(i + 1, OTHER_NOUNS)) || (thing && !before(i, OTHER_NOUNS) && !before(i, BEFORE_ANOTHER_THING))
+    })
+}
+
 /// Lowercase, curly apostrophes straightened, punctuation other than `#`, `@` and `'` dropped.
 fn normalise_prompt(prompt: &str) -> String {
     prompt
@@ -582,6 +687,56 @@ mod tests {
         // Still asked by name: a question, or kwant as the subject
         for q in ["Does kwant work offline?", "How do I update kwant?", "my kwant won't start"] {
             assert!(is_kwant_question(q), "about kwant: {q}");
+        }
+    }
+
+    /// While another bot waits for an answer, only a real question about the app is Pip's.
+    #[test]
+    fn an_answer_that_looks_like_a_kwant_question_isnt_one() {
+        for q in [
+            "How do I connect my email to kwant?",
+            "Where is the inbox?",
+            "How can I delete a bot?",
+            "Hi! Where is the inbox?",
+            "Thanks, and how do I add a key for Kimi?",
+            "Can you tell me how to make a routine that runs every morning?",
+            "how do I add Writer to the research team?",
+            "can I rename a channel?",
+            "where are my bots, and how do I delete one of them",
+            "Does kwant work offline?",
+            "Which models does kwant support?",
+            "How do I delete my kwant account?",
+            "Why does kwant keep asking me to sign in?",
+            "What is the Concierge?",
+            "What\u{2019}s new in this version?",
+            "What's new in 0.12.38?",
+        ] {
+            assert!(asks_about_the_app(q), "asks about the app: {q}");
+        }
+        for q in [
+            "The kwant one",
+            "kwant.si",
+            "My kwant account",
+            "Make more space at the top",
+            "Can you add the key dates too?",
+            "Remove the team photo",
+            "Yes, add the account number at the bottom",
+            "Rename the channel to Fair",
+            "Can you find it in my inbox?",
+            // Questions back to the bot that asked
+            "Is the kwant one ready?",
+            "Which one works with kwant?",
+            "What does the bot look like?",
+            "What's new in the second draft?",
+            "Can I add the team photo?",
+            "How do I make more space at the top?",
+            // An answer with a question behind it: the answer would be lost
+            "Yes. How do I connect my email to kwant?",
+            "The blue one. Where is the inbox?",
+            // Not about kwant at all
+            "How do I make sourdough bread?",
+        ] {
+            assert!(!asks_about_the_app(q), "may be an answer: {q}");
         }
     }
 

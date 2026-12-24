@@ -31,7 +31,7 @@
 <link rel="preload" href="assets/fonts/pixelify-sans.woff2?v=4840ba0cdf" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/inter-var.woff2?v=977e43492e" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/jetbrains-mono.woff2?v=8247becaf0" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/css/site.css?v=71cc4dd231">
+<link rel="stylesheet" href="assets/css/site.css?v=b4719c3353">
 </head>
 <body class="page-features">
 <a class="skip" href="#main">Skip to content</a>
@@ -93,7 +93,7 @@
     <ul class="flist">
       <li><h3>Hand-offs with @mentions</h3><p>A bot passes work to a teammate by name, and the one that handed it out reviews the result.</p></li>
       <li><h3>Team discussions</h3><p>Ask the team and the bots talk it over in a few turns; you get one summary.</p></li>
-      <li><h3>Loops can't run away</h3><p>Hand-off caps (4 per bot, 16 per request, with Continue) stop loops.</p></li>
+      <li><h3>Loops can't run away</h3><p>A task repeated word for word is skipped, and so is a teammate whose last 3 tasks failed. After 64 hand-offs for one message, kwant waits for your Continue.</p></li>
       <li><h3>Memory and skills</h3><p>Bots keep notes and learn skills, and you can import bots from Claude Code subagents and SKILL.md files.</p></li>
     </ul>
     <p class="section-foot"><a class="more-link" href="/docs/bots-and-teams">Bots &amp; teams docs</a> <a class="more-link" href="/docs/memory-skills">Memory &amp; skills docs</a></p>
@@ -235,6 +235,7 @@
     <nav aria-label="Product">
       <h2>Product</h2>
       <a href="/features">Features</a>
+      <a href="/faq">FAQ</a>
       <a href="/packs">Packs</a>
       <a href="/pocket-apps">Pocket apps</a>
       <a href="/self-hosted-ai-agents">Compare</a>
@@ -280,9 +281,9 @@
     </div>
   </div>
 </footer>
-<script src="assets/js/site.js?v=5fa943123b" defer></script>
+<script src="assets/js/site.js?v=81f53e8ff9" defer></script>
 <script src="assets/js/pixel.js?v=0a1a3bf1e2" defer></script>
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://kwant.si/features","name":"Features: what kwant, the self-hosted AI agent team, does","description":"What kwant does, by capability: a team of AI agents with @mention handoffs, checked results, routines that work while you're away, spaces and account failover, pocket apps, any model or MCP tool, and self-hosting.","url":"https://kwant.si/features","image":"https://kwant.si/assets/og/features.png?v=6c9323bb00","inLanguage":"en","dateModified":"2026-12-10","about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Features","item":"https://kwant.si/features"}]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://kwant.si/features","name":"Features: what kwant, the self-hosted AI agent team, does","description":"What kwant does, by capability: a team of AI agents with @mention handoffs, checked results, routines that work while you're away, spaces and account failover, pocket apps, any model or MCP tool, and self-hosting.","url":"https://kwant.si/features","image":"https://kwant.si/assets/og/features.png?v=6c9323bb00","inLanguage":"en","dateModified":"2026-12-23","about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Features","item":"https://kwant.si/features"}]}]}</script>
 <script type="application/json" id="cf-beacon">{"token": "7f6ed395033a43eea3885ad0943890c2"}</script>
 </body>
 </html>

@@ -184,7 +184,7 @@ export function noteRunsOnUsage(data: unknown): void {
   const key = attemptKey({ engine, model: text(o.model), picked_by: text(o.picked_by) });
   const prev = moveTo(ctx, turn) ? undefined : runOf.get(ctx);
   runOf.set(ctx, { turn, key });
-  chatRun.set(ctx, { bot: text(o.kwant_id), run: { engine, family: text(o.family), model: text(o.model), model_label: text(o.model_label), picked_by: text(o.picked_by) } });
+  chatRun.set(ctx, { bot: text(o.kwant_id), run: { engine, family: text(o.family), model: text(o.model), model_label: text(o.model_label), picked_by: text(o.picked_by), live: true } });
   dropUnless(ctx, turn, !prev || !prev.key || prev.key === key);
 }
 
@@ -448,6 +448,7 @@ export interface Resting {
  * The bar at rest names the bot's choice, in the Model chip's words (`chip`), never the AI of its last reply: after
  * a switch that reads as the wrong AI. Auto names the last reply's model too, and says that it is the last reply's.
  * `last` is the bot's newest reply anywhere; `here` is this chat's newest turn, when this window saw it.
+ * On kwant Cloud (`oneName`) every AI has the one name, so there is no "last reply" part and no model is named.
  */
 export function restingModel(i: {
   bot: { id: string; preferred_model?: string | null };
@@ -457,12 +458,18 @@ export function restingModel(i: {
   usage: LiveUsage | null;
   /** A run's model in the chip's words (modelPick.ts runModelName): one name everywhere (settings-model-name-match). */
   name: (run: RunsOn) => string;
+  /** kwant Cloud: what the AI is called whichever model ran (hosted.ts aiNameHere). */
+  oneName?: string | null;
 }): Resting {
   const others = i.here?.bot ? i.here.bot !== i.bot.id : !!i.usage && i.usage.kwant_id !== i.bot.id;
   // Another bot's reply this window didn't see start: only its numbers say what it ran on.
-  const run = i.here?.run ?? (others ? null : i.last);
+  const seen = i.here?.run ?? null;
+  // The saved reply says which model wrote it; the start this window saw only knew the pick.
+  const saved = !others && seen && i.last?.reported_model && i.last.engine === seen.engine && i.last.model === seen.model ? i.last : null;
+  const run = saved ?? seen ?? (others ? null : i.last);
   const other = others || !ranOnPick(i.bot.preferred_model, run);
   const ranOn = !other ? null : run ? i.name(run) : (i.usage?.model_name ?? null);
+  if (i.oneName) return { model: i.oneName, other, ranOn: ranOn && i.oneName };
   if (parsePick(i.bot.preferred_model).family !== 'auto') return { model: i.chip, other, ranOn };
   const mine = others ? i.last : run;
   return { model: mine ? `${i.chip} · last reply: ${i.name(mine)}` : i.chip, other, ranOn };
