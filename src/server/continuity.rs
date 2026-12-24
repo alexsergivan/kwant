@@ -2755,12 +2755,10 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
     Some((space.id.as_str().to_string(), space.name, several))
 }
 
-pub async fn post_webhook(url: String, title: String, body: String) {
-    if check_webhook_url(&url).is_err() {
-        return tracing::warn!(url = %loggable_url(&url), "notify webhook is not an https URL; skipped");
-    }
-    // Header values can't hold line breaks or most non-ASCII; ntfy accepts RFC 2047 too, keep it simple
-    let header_title: String = title
+/// `title` as the webhook's `Title` header.
+// Header values can't hold line breaks or most non-ASCII; ntfy accepts RFC 2047 too, keep it simple
+fn webhook_title(title: &str) -> String {
+    title
         .chars()
         .map(|c| {
             if c.is_ascii() && !c.is_ascii_control() {
@@ -2769,7 +2767,22 @@ pub async fn post_webhook(url: String, title: String, body: String) {
                 '?'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The request [`post_webhook`] sends.
+fn webhook_request(client: &reqwest::Client, url: &str, title: &str, body: String) -> reqwest::RequestBuilder {
+    client
+        .post(url)
+        .header("Title", webhook_title(title))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(body)
+}
+
+pub async fn post_webhook(url: String, title: String, body: String) {
+    if check_webhook_url(&url).is_err() {
+        return tracing::warn!(url = %loggable_url(&url), "notify webhook is not an https URL; skipped");
+    }
     let client = match reqwest::Client::builder()
         .timeout(WEBHOOK_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -2778,14 +2791,7 @@ pub async fn post_webhook(url: String, title: String, body: String) {
         Ok(c) => c,
         Err(_) => return,
     };
-    match client
-        .post(&url)
-        .header("Title", header_title)
-        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(body)
-        .send()
-        .await
-    {
+    match webhook_request(&client, &url, &title, body).send().await {
         Ok(res) if res.status().is_success() => {}
         Ok(res) => {
             tracing::warn!(url = %loggable_url(&url), status = %res.status(), "notify webhook refused the notification")
