@@ -1287,6 +1287,12 @@ mod tests {
     }
 
     #[test]
+    fn a_task_whose_last_step_may_have_reached_outside_says_to_check_it_first() {
+        let line = failed_line("Post the news", 1, Some(autofix::BUSY_OUTWARD_FIX), Some("Researcher"), Some("Assistant"));
+        assert_eq!(line, format!("Failed: \"Post the news\". {}", autofix::BUSY_OUTWARD_FIX));
+    }
+
+    #[test]
     fn wait_fields_have_bounds_and_defaults() {
         let cmd = |extra: Value| {
             let mut spec = json!({"command": "true"});
