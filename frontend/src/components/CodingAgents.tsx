@@ -340,7 +340,8 @@ export const ActivityList: React.FC<{ state: Activity; onRetry: () => void; now?
 /** One live connection: what it reaches, when it was used, its activity, and Revoke with one confirm. */
 export const ConnectionRow: React.FC<{
   c: AgentConnection;
-  spaceName: (id: string) => string | undefined;
+  /** null until the spaces have loaded: a name we can't look up yet is not a removed space. */
+  spaceName: ((id: string) => string | undefined) | null;
   botName: (id: string) => string | undefined;
   confirming: boolean;
   revoking: boolean;
@@ -481,7 +482,7 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
   useEffect(() => () => setCreated(null), []);
 
   const spaces = scope.kind === 'ready' ? scope.spaces : [];
-  const spaceName = (id: string) => spaces.find((s) => s.id === id)?.name;
+  const spaceName = scope.kind === 'ready' ? (id: string) => spaces.find((s) => s.id === id)?.name : null;
   const botName = (id: string) => spaces.flatMap((s) => s.bots).find((b) => b.id === id)?.name;
 
   const fetchActivity = async (id: string) => {

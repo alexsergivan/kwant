@@ -1,6 +1,7 @@
 // Settings → Coding agents: the Connect form opened before the spaces have loaded. It says they are loading,
 // ticks the current space when they arrive, offers Retry when they don't, and never overrides the person's choice.
 // The same for one space's bots under "Only the bots I pick": "No bots in" is only for a space that really has none.
+// And for the rows of the connections: "a removed space" is only for one that isn't in the list once it is here.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -67,7 +68,7 @@ function mount(t, element) {
 }
 
 /** The whole card with its form open. Every ask for the spaces waits until the test answers it; `bots(spaceId)` answers for the bots. */
-async function openCard(t, currentSpace, bots = () => [200, [{ id: 'kw_1', name: 'Vega' }]]) {
+async function openCard(t, currentSpace, bots = () => [200, [{ id: 'kw_1', name: 'Vega' }]], connections = []) {
   const waiting = [];
   const posted = [];
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -78,7 +79,7 @@ async function openCard(t, currentSpace, bots = () => [200, [{ id: 'kw_1', name:
       posted.push(JSON.parse(init.body));
       return reply(400, { error: 'Not in this test.' });
     }
-    return reply(200, { connections: [], max: 10 });
+    return reply(200, { connections, max: 10 });
   };
   mount(t, m.React.createElement(m.CodingAgents, { send, currentSpace, origin: 'https://kwant.example' }));
   click(await until('the button that adds one', () => $('[data-agent-add]:not(:disabled)')));
@@ -242,4 +243,46 @@ test('"All bots in these spaces" connects also when the list of bots didn’t lo
   click(button('Create'));
   await until('the create call', () => card.posted.length);
   assert.deepEqual(card.posted, [{ name: 'Cursor', space_ids: ['spc_default'], bots: 'all' }]);
+});
+
+const conn = (id, space_ids, bots) => ({ id, name: id, space_ids, bots, created_at: '2026-12-01T10:00:00Z', last_used_at: null });
+const CONNECTIONS = [conn('agc_one', ['spc_default'], ['kw_1']), conn('agc_two', ['spc_default', 'spc_home'], 'all')];
+/** What each connection reaches, as its row says it. */
+const reaches = () => [...doc.querySelectorAll('[data-agent-row]')].map((row) => row.querySelectorAll('p')[1].textContent);
+const COUNTS = ['1 space · 1 bot', '2 spaces · All bots'];
+const NAMES = ['Work · Vega', 'Work and Home · All bots'];
+
+test('a connection\'s row counts its spaces while they load, then names them', async (t) => {
+  const card = await openCard(t, null, undefined, CONNECTIONS);
+  assert.deepEqual(reaches(), COUNTS);
+  await card.arrive([WORK, HOME]);
+  await until('the names', () => reaches()[0] === NAMES[0]);
+  assert.deepEqual(reaches(), NAMES);
+});
+
+for (const [how, breaks] of [['the server answers with an error', 'fail'], ['the network drops', 'drop']]) {
+  test(`a connection's row counts its spaces when they fail to load (${how}), and names them after Retry`, async (t) => {
+    const card = await openCard(t, null, undefined, CONNECTIONS);
+    await card[breaks]();
+    const retry = await until('Retry', () => button('Retry'));
+    assert.deepEqual(reaches(), COUNTS, 'failed');
+    click(retry);
+    await until('the loading line', () => says(LOADING));
+    assert.deepEqual(reaches(), COUNTS, 'while Retry asks');
+    await card.arrive([WORK, HOME]);
+    await until('the names', () => reaches()[0] === NAMES[0]);
+    assert.deepEqual(reaches(), NAMES);
+  });
+}
+
+test('a space that is really gone: "a removed space" once the list is here, and several are counted', async (t) => {
+  const card = await openCard(t, null, undefined, [
+    conn('agc_gone', ['spc_gone'], ['kw_9']),
+    conn('agc_some', ['spc_gone', 'spc_default'], 'all'),
+    conn('agc_many', ['spc_gone', 'spc_default', 'spc_old'], 'all'),
+  ]);
+  assert.deepEqual(reaches(), ['1 space · 1 bot', '2 spaces · All bots', '3 spaces · All bots'], 'not while they load');
+  await card.arrive([WORK]);
+  await until('the names', () => reaches()[1].includes('Work'));
+  assert.deepEqual(reaches(), ['a removed space · 1 bot', 'Work and a removed space · All bots', 'Work and 2 removed spaces · All bots']);
 });
