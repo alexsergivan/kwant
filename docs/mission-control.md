@@ -247,7 +247,8 @@ PATCH  /api/tasks/:id      {title?, acceptance?, priority?, owner_kwant_id?, bud
                             `suggested_kwant_id`; the task's `owner_kwant_id` stays empty until that bot claims it)
 POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `person` check)
                                  {verdict_id?}: 404 not_found; 409 superseded {message, paths: [], rechecking: false,
-                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's); or 409
+                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's), also
+                                 when a re-check's verdict lands during this request; or 409
                                  stale {paths, message, rechecking} when the files that verdict judged changed
                                  since. The task isn't verified and no overturn is recorded. `rechecking: true`:
                                  kwant released any pending verifier hold, added a re-check hold, took a fresh
@@ -262,7 +263,8 @@ POST   /api/tasks/:id/retry                    -> Task  (failed -> ready)
 POST   /api/tasks/:id/cancel                   -> Task
 POST   /api/tasks/:id/checks  {kind, spec, required?}  -> Check   (approved, runs if the task is in review)
 POST   /api/tasks/:id/checks/run               -> {checks: [Check], task: Task, rechecking}  (rechecking as for
-                                 verify: the latest verdict's work changed since, so kwant re-checks it)
+                                 verify: the latest verdict's work changed since, so kwant re-checks it;
+                                 false when a newer verdict landed during this request)
 POST   /api/checks/:id/approve                 -> Check   (needs_approval -> runs)
 POST   /api/checks/:id/wait-more               -> Check   (person only; a waiting or timed-out check of a
                                                      task in review waits 24 h more; 409 otherwise)
@@ -596,7 +598,7 @@ acceptance, a routine) is only ever proposed; it applies when the person approve
 - The retry prompt (runner and `task_claim`) says which attempt it is and why, the failing check and its redacted output, `KWANT_IDEMPOTENCY_KEY=<key>`, and the external tool calls earlier attempts already made. Calls in an attempt's turns record the key in `turn_tool_calls.idempotency_key`.
 - An attempt ends `succeeded` when its task is verified, `skipped` when it is cancelled, `failed` at the next failure.
 - Scheduled attempts live in the table; the scheduler tick runs the due ones, so a restart loses nothing.
-- Notifications: a mission runner turn sends no `turn_finished` of its own (`turn_ended` carries `quiet: true`). After the turn the runner sends one, unless an AutoFix attempt of the task is `scheduled`, so a failing task notifies once, for its final outcome, and a passing one once as before. A runner turn that errored notifies only when its task ended `failed` or `blocked`. Routine retries are new routine runs and notify as routines do.
+- Notifications: a mission runner turn sends no `turn_finished` of its own (`turn_ended` carries `quiet: true`). After the turn the runner sends one, unless an AutoFix attempt of the task is `scheduled`, so a failing task notifies once, for its final outcome, and a passing one once as before. A runner turn that errored (an engine result flagged as an error counts) notifies only when its task ended `failed` or `blocked`, or was handed in (`review` or `verified`) before the error; not for a hand-in when the person stopped the turn. Routine retries are new routine runs and notify as routines do.
 
 ### Workflow changes (person only)
 

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Ban, CheckCircle2, Globe, Info, Loader2, RotateCw, Server, ShieldCheck, SquareTerminal, Wrench } from 'lucide-react';
 import { EngineKeys, McpServer, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
+import { useHosted } from '../hosted';
 import { TOOL_LOG_SHOWN, ToolLogEntry, toolArgLine } from '../panel';
 import { timeText } from '../clock';
 import { Button } from './Button';
@@ -164,7 +165,9 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
     [loaded, kwantId, save],
   );
 
-  const support = mcpSupportFor(model, keys);
+  // kwant Cloud: its AI is included and nobody picks an engine, so there is no sentence about engines (and no dimmed list).
+  const { hosted } = useHosted();
+  const support = hosted ? { supported: true, note: null } : mcpSupportFor(model, keys);
   const servers = loaded?.servers ?? [];
   const onCount = loaded ? servers.filter((s) => serverSwitch(s, loaded.ids).on).length : 0;
   const shown = full ? log : log.slice(0, TOOL_LOG_SHOWN);

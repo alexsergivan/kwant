@@ -1,6 +1,7 @@
 //! `/api/missions`, `/api/tasks` and `/api/checks`. Reads are open like the rest of the app API;
 //! every change is person-only (`auth.rs`), so a bot token can't verify, approve or cancel.
 
+use super::verifier::Recheck;
 use super::{
     checks, checks_json, emit_mission, emit_task, evaluate, mission_json, task_json, transition, validate_check, Actor, MoveError,
     PlanBy, PlanCheck, PlanPlace, PlanTask,
@@ -783,18 +784,25 @@ async fn fresh_verdict(state: &AppState, task_id: &str, verdict_id: &str) -> Res
     if verdicts.first().map(|l| l.id.as_str()) != Some(verdict_id) {
         // Not the work changing: the person approved an older verdict than the one on screen now.
         // Its own code, so the screen reloads the item instead of saying the work changed.
-        let latest = verdicts.first().map(|l| l.id.clone());
-        let body = json!({"error": "a newer verdict exists", "code": "superseded", "message": "a newer verdict exists", "paths": [], "rechecking": false, "verdict_id": latest});
-        return Err((StatusCode::CONFLICT, Json(body)).into_response());
+        return Err(superseded(verdicts.first().map(|l| l.id.as_str())));
     }
     let Some(cid) = v.after_run_checkpoint_id.as_deref() else { return Ok(()) };
     match super::checkpoints::freshness(state, task_id, cid).await.map_err(internal)? {
         super::checkpoints::Freshness::Fresh => Ok(()),
         super::checkpoints::Freshness::Stale(paths, why) => {
-            let rechecking = super::verifier::recheck(state, task_id, "approve").await;
-            Err(stale(paths, why, rechecking))
+            Err(match super::verifier::recheck(state, task_id, verdict_id, "approve").await {
+                // A re-check landed while the folder was compared: its verdict is the one to approve
+                Recheck::Superseded(latest) => superseded(Some(&latest)),
+                r => stale(paths, why, r == Recheck::Checking),
+            })
         }
     }
+}
+
+/// The refusal of an Approve of an older verdict; `latest` is the one to approve now.
+fn superseded(latest: Option<&str>) -> Response {
+    let body = json!({"error": "a newer verdict exists", "code": "superseded", "message": "a newer verdict exists", "paths": [], "rechecking": false, "verdict_id": latest});
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 /// After Check again: when the latest verdict's work changed since (contract §9.5), kwant
@@ -806,7 +814,7 @@ async fn recheck_if_stale(state: &AppState, task: &Task) -> bool {
     let Ok(Some(v)) = state.db.latest_verdict(&task.id).await else { return false };
     let Some(cid) = v.after_run_checkpoint_id.as_deref() else { return false };
     match super::checkpoints::freshness(state, &task.id, cid).await {
-        Ok(super::checkpoints::Freshness::Stale(..)) => super::verifier::recheck(state, &task.id, "check_again").await,
+        Ok(super::checkpoints::Freshness::Stale(..)) => super::verifier::recheck(state, &task.id, &v.id, "check_again").await == Recheck::Checking,
         _ => false,
     }
 }

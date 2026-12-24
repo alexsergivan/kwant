@@ -1,6 +1,6 @@
 [package]
 name = "kwant"
-version = "0.12.36"
+version = "0.12.38"
 edition = "2021"
 description = "kwant for Mac: the kwant server and its UI in one app, with a menu-bar icon"
 license = "AGPL-3.0-only"
@@ -21,7 +21,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-ap
 tauri-plugin-updater = "2"
 tokio = { version = "1.40", features = ["rt-multi-thread", "sync", "macros", "time"] }
 serde_json = "1.0"
-dirs = "5.0"
+dirs = "7.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The native check and poll of a kwant server (already in the tree via kwnt)

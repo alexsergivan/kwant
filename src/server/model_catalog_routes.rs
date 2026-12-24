@@ -99,7 +99,9 @@ pub async fn catalog(State(state): State<AppState>, Scope(space): Scope) -> Json
 pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[ModelSpeed]) -> Vec<OfferedModel> {
     let speed: HashMap<&str, &ModelSpeed> = speeds.iter().map(|s| (s.model.as_str(), s)).collect();
     let with_speed = |mut m: OfferedModel| {
-        if let Some(s) = speed.get(model_catalog::speed_key(&m.id).as_str()).filter(|s| s.runs >= SPEED_MIN_RUNS) {
+        // Under the row it was named from: `opus` on an older Claude Code has 5.5's speed
+        let key = m.facts.catalog_id.map_or_else(|| model_catalog::speed_key(&m.id), str::to_string);
+        if let Some(s) = speed.get(key.as_str()).filter(|s| s.runs >= SPEED_MIN_RUNS) {
             m.speed_tps = Some(s.tokens_per_s);
         }
         m
@@ -117,7 +119,7 @@ pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[Model
                 label: m.label.clone(),
                 default: m.default,
                 tier: m.tier,
-                facts: model_catalog::facts(Some(r.id), &m.id),
+                facts: model_catalog::facts_on_version(r.id, r.version.as_deref(), &m.id),
                 speed_tps: None,
             }));
         }
@@ -221,10 +223,42 @@ mod tests {
     #[test]
     fn speed_comes_from_runs_under_the_catalog_id() {
         let engines = vec![engine(EngineId::Claude, vec![model("opus"), model("haiku")])];
-        let speeds = vec![ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: 12 }];
+        let speeds = vec![ModelSpeed { model: "claude-opus-5-6".into(), tokens_per_s: 61.5, runs: 12 }];
         let all = offered(&engines, &[], &speeds);
-        assert_eq!(all[0].speed_tps, Some(61.5), "`opus` runs are claude-opus-5-5's");
+        assert_eq!(all[0].speed_tps, Some(61.5), "`opus` runs are claude-opus-5-6's");
         assert_eq!(all[1].speed_tps, None);
+    }
+
+    /// Claude Code before 2.1.354 still runs 5.5 under `opus` and `sonnet`: the picker says so.
+    #[test]
+    fn opus_and_sonnet_are_named_by_the_installed_claude_code() {
+        let named = |version: Option<&str>| {
+            let mut claude = engine(EngineId::Claude, claude_cli_models());
+            claude.version = version.map(str::to_string);
+            offered(&[claude], &[], &[]).iter().map(|m| m.facts.name.unwrap_or("unknown")).collect::<Vec<_>>()
+        };
+        let now = ["Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5", "Claude Fable 5.2"];
+        let before = ["Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "Claude Fable 5.2"];
+        for v in ["2.1.354", "2.1.360", "2.1.1000", "2.2.0", "3.0.1", "2.1.354-beta.1"] {
+            assert_eq!(named(Some(v)), now, "{v}");
+        }
+        for v in ["2.1.353", "2.1.99", "2.0.400", "1.9.999"] {
+            assert_eq!(named(Some(v)), before, "{v}");
+        }
+        for v in [None, Some("nightly"), Some("2.1")] {
+            assert_eq!(named(v), now, "{v:?}: an unread version counts as current");
+        }
+    }
+
+    #[test]
+    fn an_older_claude_code_keeps_the_speed_of_the_model_it_runs() {
+        let mut claude = engine(EngineId::Claude, vec![model("opus")]);
+        claude.version = Some("2.1.353".into());
+        let speeds = vec![
+            ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: 12 },
+            ModelSpeed { model: "claude-opus-5-6".into(), tokens_per_s: 88.0, runs: 12 },
+        ];
+        assert_eq!(offered(&[claude], &[], &speeds)[0].speed_tps, Some(61.5));
     }
 
     #[test]
@@ -232,8 +266,8 @@ mod tests {
         let engines = vec![engine(EngineId::Claude, vec![model("opus"), model("sonnet")])];
         let speeds = |opus: usize, sonnet: usize| {
             vec![
-                ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: opus },
-                ModelSpeed { model: "claude-sonnet-5-5".into(), tokens_per_s: 88.0, runs: sonnet },
+                ModelSpeed { model: "claude-opus-5-6".into(), tokens_per_s: 61.5, runs: opus },
+                ModelSpeed { model: "claude-sonnet-5-6".into(), tokens_per_s: 88.0, runs: sonnet },
             ]
         };
         let four = offered(&engines, &[], &speeds(4, 1));

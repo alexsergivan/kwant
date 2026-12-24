@@ -1,13 +1,16 @@
 # kwant_help eval (pip-smarter P1). group<TAB>question<TAB>expected[<TAB>screen id<TAB>screen path].
 # expected: entry id (a|b: either), NOT_FOUND, or versions:<newest first>[+fixed]. See src/kwant_manual_eval.rs.
 # @0 is the newest changelog version, @1 the one before it: lines about the latest or "since" use them.
-# chips: every suggested question in frontend/src/guide.ts, with the screen the panel shows it on.
+# chips: every suggested question in frontend/src/guide.ts, with the screen the panel shows it on (kwant Cloud's own questions too).
 chips	What does Pocket apps do?	feature-pocket-apps-switch|docs-pocket-apps	settings/app/bots	Settings › All spaces › Bots on their own
 chips	Is it safe to turn on?	feature-pocket-apps-switch|feature-bots-on-their-own|docs-pocket-apps-3	settings/app/bots	Settings › All spaces › Bots on their own
 chips	What do “Bots on their own” do?	feature-bots-on-their-own	settings/app/bots	Settings › All spaces › Bots on their own
 chips	How do I add an AI account?	feature-accounts-add	settings/apps	Settings › This space › Apps
 chips	Which account goes first?	feature-accounts-order	settings/apps	Settings › This space › Apps
 chips	What does dictation use?	feature-dictate	settings/apps	Settings › This space › Apps
+chips	How do I connect an app like Gmail?	feature-apps-connect	settings/apps	Settings › This space › Apps
+chips	How do I add an MCP server?	feature-mcp-add	settings/apps	Settings › This space › Apps
+chips	How do I connect Telegram?	feature-telegram-pair	settings/apps	Settings › This space › Apps
 chips	How do I connect an app?	feature-apps-connect	plugins	Plugins & MCPs
 chips	How do I add an MCP server?	feature-mcp-add	plugins	Plugins & MCPs
 chips	How do I connect Telegram?	feature-telegram-pair	plugins	Plugins & MCPs
@@ -29,6 +32,7 @@ chips	Who is the lead?	feature-team-lead	chat/team	Product
 chips	What can this bot do?	feature-bot-good-for	chat/bot	Researcher
 chips	How do I change its model?	feature-bot-model	chat/bot	Researcher
 chips	How do I give it a document?	feature-space-docs-add|feature-tool-attachments	chat/bot	Researcher
+chips	How do I add a skill?	feature-skills-space	chat/bot	Researcher
 chips	What lands in Inbox?	feature-inbox	inbox	Inbox
 chips	What does “needs you” mean?	feature-needs-you	inbox	Inbox
 chips	How do I clear it?	feature-inbox-clear	inbox	Inbox

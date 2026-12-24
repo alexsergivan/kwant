@@ -3,7 +3,7 @@
 import type { AwayItem } from './away';
 import type { InboxItem } from './api/inbox';
 import { stoppedByOutage } from './browserOutage';
-import { type H4Status, h4StuckAt, h4StuckLine, h4StartedAt } from './h4Status';
+import { type H4Status, h4StuckAt, h4StuckLine, h4StartedAt, isLimitLine } from './h4Status';
 
 /** One bot waiting on you: the newest approval or question it asked, or an open browser step. */
 export interface NeedsYouRow {
@@ -66,9 +66,10 @@ export function needsYouRows(waiting: AwayItem[], openSteps: Record<string, numb
   return [...rows.values()].sort((a, b) => (a.at ?? last) - (b.at ?? last));
 }
 
-/** Working: bots with a live turn that are not already under Needs you, by name. */
+/** Working: bots with a live turn that are not already under Needs you, by name. A bot parked on a usage limit has a
+ *  busy line but no turn running, so it is left out; a silent one ("No word from …") still runs, so it counts. */
 export const workingIds = <K extends { id: string; name: string }>(kwants: K[], busy: Record<string, string>, needs: Set<string>): K[] =>
-  kwants.filter((k) => busy[k.id] && !needs.has(k.id)).sort((a, b) => a.name.localeCompare(b.name));
+  kwants.filter((k) => busy[k.id] && !isLimitLine(busy[k.id]) && !needs.has(k.id)).sort((a, b) => a.name.localeCompare(b.name));
 
 /** Direct chats: every other bot, by name (the client can't tell which direct chats have messages yet). */
 export const directIds = <K extends { id: string; name: string }>(kwants: K[], shown: Set<string>): K[] =>

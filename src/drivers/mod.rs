@@ -8,6 +8,7 @@ pub mod events;
 pub mod grok;
 pub mod mac_local;
 pub mod model_catalog;
+pub mod plain_at;
 pub mod plan;
 #[cfg(windows)]
 pub(crate) mod win_job;

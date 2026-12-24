@@ -10,14 +10,17 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import type { ChatMessage } from './ChatView';
 import { useEscapeLayer } from '../escape';
 import { useShellBand } from '../shellBand';
+import { useHosted } from '../hosted';
+import { ScrollRow } from './ScrollRow';
 import { Message } from './Message';
-import { notSentTo, type PlainError } from '../plainWords';
+import { notSentTo, stillNotSent } from '../plainWords';
 import {
   type GuideInfo,
   type GuideScreen,
   guideScreenBody,
   type PipState,
   type PlanProgress,
+  chipsLeft,
   isPipHidden,
   peekDone,
   peekNow,
@@ -459,6 +462,34 @@ export interface GuideLayerProps {
   onRemove: () => Promise<string | null>;
 }
 
+const MY_BUBBLE = 'ml-auto w-fit max-w-[85%] rounded-[14px] rounded-br-[4px] bg-sky-800/60 px-3 py-2 text-ui leading-5 text-zinc-100';
+
+/** A question on its way: its bubble shows at once, until the loaded messages have it. */
+interface PendingQuestion {
+  text: string;
+  /** The messages already there when it was sent, so the same words asked before don't count as this one. */
+  seen: Set<string>;
+  /** Its id once the server took it (servers without one: matched by its words). */
+  id?: string;
+}
+const hasArrived = (p: PendingQuestion, msgs: ChatMessage[]) =>
+  msgs.some((m) => (p.id ? m.id === p.id : m.sender_role === 'user' && !p.seen.has(m.id) && m.text?.trim() === p.text));
+
+/** The last send that failed, and the questions that couldn't go back in the box because other text was there. */
+interface FailedSend {
+  err: unknown;
+  /** Oldest first. The error names the first one and "Send again" sends it: that is the only place they're kept. */
+  held: string[];
+  /** Sending again can't work and the box was taken, so a suggested question is only left in the strip. */
+  inStrip?: boolean;
+  /** Something else was sent since: one line, so on a short page the new bubble and its answer still have room. */
+  small?: boolean;
+}
+
+const answering = (mood: string) => mood === 'thinking' || mood === 'working';
+/** The gap between "sent" and Pip's turn starting; if no turn ever shows up, the chips come back after this. */
+const TURN_START_MS = 8000;
+
 function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo; screen: GuideScreen; phone: boolean; version: string | null }) {
   const id = guide.id as string;
   const mood = useKwantMood(id);
@@ -466,20 +497,41 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   // PX-11: a failed send keeps the text and says so once, with one "Send again".
-  const [error, setError] = useState<PlainError | null>(null);
+  const [failed, setFailed] = useState<FailedSend | null>(null);
+  const problem = failed && notSentTo(failed.err, 'Pip', failed.held[0]);
+  const oneLine = failed?.small ? stillNotSent(failed.held[0]) : null;
+  const [pending, setPending] = useState<PendingQuestion | null>(null);
+  // Sent, and Pip's turn hasn't started yet.
+  const [waiting, setWaiting] = useState(false);
+  // Pip's turn ran and its answer isn't loaded yet: "Reading the manual…" stays until it is on screen.
+  const [owed, setOwed] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
-  const refresh = useCallback(() => loadPipMessages(id).then(setMsgs), [id]);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const moodRef = useRef(mood);
+  moodRef.current = mood;
+  const loads = useRef({ started: 0, shown: 0 });
+  const refresh = useCallback(async () => {
+    const n = ++loads.current.started;
+    const at = moodRef.current;
+    const list = await loadPipMessages(id);
+    // A slower, older load never replaces a newer one.
+    if (n < loads.current.shown) return;
+    loads.current.shown = n;
+    setMsgs(list);
+    if (!answering(at)) setOwed(false);
+  }, [id]);
   // Pip's turns change its mood; each change can mean a new answer.
   useEffect(() => void refresh(), [refresh, mood]);
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [msgs]);
   const send = async (prompt: string) => {
     const q = prompt.trim();
     if (!q || sending) return;
     setSending(true);
-    setError(null);
+    // Sending something else leaves the questions that are still held, and their error, where they are.
+    const others = failed?.held.filter((h) => h !== q) ?? [];
+    setFailed(failed && others.length ? { ...failed, held: others, small: true } : null);
+    setPending({ text: q, seen: new Set((msgs ?? []).map((m) => m.id)) });
+    // A chip leaves a draft in the box alone.
+    setText((now) => (now.trim() === q ? '' : now));
     try {
       const res = await fetch('/api/chat/send', {
         method: 'POST',
@@ -497,60 +549,91 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
         }),
       });
       if (!res.ok) throw new Error(String(res.status));
-      setText('');
+      const sent = (await res.json().catch(() => null)) as { user_message_id?: unknown } | null;
+      const sentId = typeof sent?.user_message_id === 'string' ? sent.user_message_id : undefined;
+      setPending((p) => p && { ...p, id: sentId });
+      setWaiting(true);
       await refresh();
     } catch (err) {
-      setError(notSentTo(err, 'Pip'));
+      setPending(null);
+      const draft = !!fieldRef.current?.value.trim();
+      if (!draft) setText(q);
+      const held = !draft ? others : failed?.held.includes(q) ? failed.held : [...others, q];
+      if (!held.length || notSentTo(err, 'Pip', held[0]).retry) setFailed({ err, held });
+      // No "Send again" for this one: an earlier error that has it stays, and keeps this question too.
+      else setFailed(failed && others.length ? { err: failed.err, held } : { err, held: [], inStrip: true });
     } finally {
       setSending(false);
     }
   };
+  const sendAgain = () => {
+    // The button goes away with its error: keep focus in the panel. Not in the field on the phone, where that would
+    // open the keyboard over the answer.
+    const field = fieldRef.current;
+    (phone ? field?.closest<HTMLElement>('[data-guide-panel]') : field)?.focus({ preventScroll: true });
+    void send(failed?.held[0] ?? text);
+  };
   const recent = (msgs ?? []).filter((m) => m.sender_role !== 'system' && m.text?.trim()).slice(-12);
-  const thinking = mood === 'thinking' || mood === 'working';
-  const chips = questionsFor(screen);
-  const fieldRef = useRef<HTMLInputElement>(null);
+  const coming = pending && !hasArrived(pending, msgs ?? []) ? pending : null;
+  const turnOn = answering(mood);
+  if (turnOn && !owed) setOwed(true);
+  useEffect(() => {
+    if (!waiting) return;
+    if (turnOn || mood === 'needs_you') return setWaiting(false);
+    const t = setTimeout(() => setWaiting(false), TURN_START_MS);
+    return () => clearTimeout(t);
+  }, [waiting, turnOn, mood]);
+  const last = coming ? null : recent[recent.length - 1];
+  const answered = last?.sender_role === 'kwant';
+  const reading = sending || turnOn || (owed && mood !== 'needs_you') || (waiting && !answered);
+  const { hosted } = useHosted();
+  // Next to the box, never in the conversation. Not while Pip answers, nor while it waits for the person: a tapped
+  // question would be taken as their answer. Not beside a failed send either: on a short page (a phone with its
+  // keyboard open) the two together push the box out of view.
+  const asked = [...recent.filter((m) => m.sender_role === 'user').map((m) => m.text), coming?.text ?? '', text];
+  const chips = msgs === null || reading || mood === 'needs_you' || (failed && !failed.inStrip) ? [] : chipsLeft(questionsFor(screen, hosted), asked);
+  const hasChips = chips.length > 0;
+  const newest = coming ? coming.text : last ? `${last.id}:${last.text.length}` : '';
+  // The newest message stays in view, also when the strip below takes or gives back its room. An answer taller than
+  // the panel starts at its first line, not its last.
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    const answer = answered && !reading ? el.querySelector('[data-guide-message]:last-child') : null;
+    const above = answer ? el.getBoundingClientRect().top + 12 - answer.getBoundingClientRect().top : 0;
+    if (above > 0) el.scrollTop -= above;
+  }, [newest, answered, reading, hasChips, failed]);
   return (
     <>
-      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3" aria-live="polite" data-guide-messages>
-        {msgs === null ? (
-          <div className="grid h-16 place-items-center text-zinc-400">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto" aria-live="polite" data-guide-messages>
+        {msgs === null && (
+          <div className="grid h-[88px] place-items-center text-zinc-400">
             <Loader2 size={18} className="motion-safe:animate-spin" aria-label="Loading" />
           </div>
-        ) : (
-          <div className="space-y-3">
-            {recent.map((m) =>
-              m.sender_role === 'user' ? (
-                <div key={m.id} className="ml-auto w-fit max-w-[85%] rounded-[14px] rounded-br-[4px] bg-sky-800/60 px-3 py-2 text-ui leading-5 text-zinc-100">
-                  {m.text}
-                </div>
-              ) : (
-                <div key={m.id} className="flex items-start gap-2">
-                  <ModernAvatar role="guide" name={guide.name ?? 'Pip'} kwantId={id} size={28} modelBadge={false} face="plain" />
-                  <div className="min-w-0 flex-1 rounded-[14px] rounded-tl-[4px] border border-hairline bg-surface-raised px-3 py-2 text-ui leading-5 text-zinc-100">
-                    <MarkdownRenderer content={m.text} />
-                  </div>
-                </div>
-              ),
-            )}
-            {thinking && <p className="text-meta text-sky-200">Reading the manual…</p>}
-          </div>
         )}
-        <div className={`flex flex-col gap-2 ${recent.length ? 'mt-4' : ''}`} data-guide-chips>
-          {chips.map((q) => (
-            <button
-              key={q}
-              type="button"
-              disabled={sending}
-              onClick={() => {
-                // The chip may go disabled while it sends: keep focus in the panel, on the field.
-                fieldRef.current?.focus({ preventScroll: true });
-                void send(q);
-              }}
-              className={`w-fit max-w-full rounded-full border border-sky-800 bg-sky-500/10 px-3.5 text-left text-ui text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 ${phone ? 'min-h-[44px]' : 'min-h-[34px]'}`}
-            >
-              {q}
-            </button>
-          ))}
+        {/* The space around the messages is in here, so on a short page the list can give all its room to the box. */}
+        <div className="space-y-3 px-4 py-3">
+          {recent.map((m) =>
+            m.sender_role === 'user' ? (
+              <div key={m.id} className={MY_BUBBLE} data-guide-message="user">
+                {m.text}
+              </div>
+            ) : (
+              <div key={m.id} className="flex items-start gap-2" data-guide-message="pip">
+                <ModernAvatar role="guide" name={guide.name ?? 'Pip'} kwantId={id} size={28} modelBadge={false} face="plain" />
+                <div className="min-w-0 flex-1 rounded-[14px] rounded-tl-[4px] border border-hairline bg-surface-raised px-3 py-2 text-ui leading-5 text-zinc-100">
+                  <MarkdownRenderer content={m.text} />
+                </div>
+              </div>
+            ),
+          )}
+          {coming && (
+            <div className={MY_BUBBLE} data-guide-message="user" data-guide-pending>
+              {coming.text}
+            </div>
+          )}
+          {reading && <p className="text-meta text-sky-200" data-guide-reading>Reading the manual…</p>}
         </div>
       </div>
       <form
@@ -560,22 +643,52 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
           void send(text);
         }}
       >
-        {error && (
+        {hasChips && (
+          <ScrollRow
+            role="group"
+            aria-label="Suggested questions"
+            data-guide-chips
+            className={phone ? 'kw-scroll-row -mx-3 mb-2 flex gap-2 overflow-x-auto px-3 py-0.5' : 'mb-2 flex flex-wrap gap-1.5'}
+          >
+            {chips.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => {
+                  // The strip goes away while Pip answers: keep focus in the panel, on the field.
+                  fieldRef.current?.focus({ preventScroll: true });
+                  void send(q);
+                }}
+                className={`rounded-full border border-sky-800 bg-sky-500/10 text-left text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-300 ${
+                  phone ? 'min-h-[44px] shrink-0 whitespace-nowrap px-3.5 text-ui' : 'min-h-[30px] max-w-full px-2.5 text-meta'
+                }`}
+              >
+                {q}
+              </button>
+            ))}
+          </ScrollRow>
+        )}
+        {problem && (
           <Message
-            tone={error.tone}
+            tone={problem.tone}
             problem="pip-send"
-            head={error.head}
-            why={error.why}
-            details={error.raw}
-            className="mb-2"
-            action={error.retry ? { label: 'Send again', busy: sending, busyLabel: 'Sending…', onClick: () => void send(text) } : undefined}
+            head={oneLine ?? problem.head}
+            why={oneLine ? undefined : problem.why}
+            details={oneLine ? undefined : problem.raw}
+            action={problem.retry ? { label: 'Send again', busy: sending, busyLabel: 'Send again', onClick: sendAgain } : undefined}
+            // The button sits beside the words, on the phone too, and a long question stops at three lines.
+            className={oneLine ? 'mb-2 !flex-nowrap [overflow-wrap:anywhere] [&>.kw-msg-act]:!w-auto [&_.kw-msg-head]:line-clamp-3' : 'mb-2'}
           />
         )}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">
           <input
             ref={fieldRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              // The question that failed was in the box and is now deleted: nothing left to send again.
+              if (!e.target.value.trim() && !failed?.held.length) setFailed(null);
+            }}
             placeholder="Ask anything about kwant…"
             aria-label="Ask Pip"
             className={`min-w-0 flex-1 bg-transparent text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none ${phone ? 'h-11' : 'h-10'}`}
@@ -584,7 +697,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
             <ArrowUp size={16} aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual on this computer.</p>
+        <p className="mt-1.5 text-meta text-zinc-500">Answers come from the kwant{version ? ` ${version}` : ''} manual{hosted ? '' : ' on this computer'}.</p>
       </form>
     </>
   );
