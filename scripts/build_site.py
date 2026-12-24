@@ -630,7 +630,7 @@ PERSONAS = {
         "crumb": "For developers", "role": "tech_lead", "demo": "d",
         "h1": "A self-hosted AI coding team. You merge.",
         "lede": "TechLead turns a request into a small plan, Frontend and Backend build it, and QA tests every change. "
-                "Dev mode watches one repo, and nothing reaches main without you.",
+                "Dev mode watches one repo, and nothing reaches main unless you allow it.",
         "small": "Free and open source. Works with the Claude Code, Codex or Grok logins you have.",
         "also": ("self-hosted-ai-agents.html", "Self-hosted AI agents, compared"),
         "still": ("thumb-v074-coding-agents-640.webp", "The coding team at work: a request split into tasks for TechLead, Frontend, Backend and QA."),
@@ -1993,8 +1993,8 @@ Key facts:
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
   plain-words card for every merge, a review of every pull request or merge request by a bot that didn't write it
   (posted to GitHub only when you press Post to GitHub), and a production floor where pushes to main, deploys and
-  destructive data commands always ask. The Idea jar has a free bot write a take on each idea you
-  drop in; Do it makes a draft mission you approve.
+  destructive data commands ask first, unless you pressed Always allow for that kind of step. The Idea jar has a free bot
+  write a take on each idea you drop in; Do it makes a draft mission you approve.
 - Automatic model failover: when an account runs out of usage, bots move to the next account in your order, across
   Claude, Codex, Grok and Custom API, and go back after the reset.
 - Bots cite web facts with links that open the page at the exact quote; kwant checks the quote is on the page word for

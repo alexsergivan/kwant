@@ -33,6 +33,18 @@ class MergeWords(unittest.TestCase):
                 for rule in p.get("never", []):
                     self.assertEqual(build_site.merge_unless_allowed(rule), rule)
 
+    def test_a_pack_page_quotes_its_rules_and_promises_nothing_about_them(self):
+        for pid, p in self.site.packs.items():
+            if p.get("never"):
+                page = self.site.pack_body("", p)
+                self.assertIn('<p class="safe-say">Word for word from the pack\'s rules.</p>', page, pid)
+
+    def test_the_developers_intro_and_llms_txt_name_the_exception(self):
+        lede = build_site.PERSONAS["developers"]["lede"]
+        self.assertTrue(lede.endswith("Dev mode watches one repo, and nothing reaches main unless you allow it."), lede)
+        self.assertIn("and a production floor where pushes to main, deploys and destructive data commands ask first, unless you "
+                      "pressed Always allow for that kind of step.", " ".join(build_site.LLMS_INTRO.split()))
+
 
 if __name__ == "__main__":
     unittest.main()

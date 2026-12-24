@@ -28,8 +28,8 @@ Key facts:
 - Dev mode watches each team's repo on GitHub (including GitHub Enterprise), GitLab, Gitea, Forgejo or any git server: a
   plain-words card for every merge, a review of every pull request or merge request by a bot that didn't write it
   (posted to GitHub only when you press Post to GitHub), and a production floor where pushes to main, deploys and
-  destructive data commands always ask. The Idea jar has a free bot write a take on each idea you
-  drop in; Do it makes a draft mission you approve.
+  destructive data commands ask first, unless you pressed Always allow for that kind of step. The Idea jar has a free bot
+  write a take on each idea you drop in; Do it makes a draft mission you approve.
 - Automatic model failover: when an account runs out of usage, bots move to the next account in your order, across
   Claude, Codex, Grok and Custom API, and go back after the reset.
 - Bots cite web facts with links that open the page at the exact quote; kwant checks the quote is on the page word for

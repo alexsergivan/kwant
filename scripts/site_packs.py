@@ -312,7 +312,7 @@ class Site:
             rows = "".join(f'<li>{self.icon("shield")}<span>{E(never_line(r))}</span></li>' for r in rules)
             never = (f'<section class="sec band" aria-labelledby="nv-title"><div class="wrap"><div class="safe px">'
                      f'<div><h2 id="nv-title">{h}</h2>'
-                     f'<p class="safe-say">Word for word from the pack\'s rules. Anything on this list comes to you.</p></div>'
+                     f'<p class="safe-say">Word for word from the pack\'s rules.</p></div>'
                      f'<ul class="nos">{rows}</ul></div></div></section>')
         skills = ""
         if p["skills"]:
