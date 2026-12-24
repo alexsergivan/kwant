@@ -557,14 +557,24 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         return;
     };
     let answer = answer.to_string();
+    // A card kwant made for the lead has no turn: its own id says whose it is (`keep_going::ask_card`)
+    let asked_in = q.turn_id.clone().unwrap_or_else(|| q.id.clone());
     tokio::spawn(async move {
         let _job = job;
+        // The answer goes on as the turn that asked: a customer's or a guest's is answered to them
+        let follow = super::outsider_turns::follow_up_of(&scope.state, scope.thread_id.as_deref(), Some(&asked_in)).await;
         let snap = super::keep_going::snapshot(&scope.state, &scope.context_id(&kwant), &kwant).await;
         // mention-pushes-say-what: a team lead's push waits for the hand-offs its @mentions start
         let gate = (in_chat && super::routes::is_team_channel_lead(&scope, &kwant).await).then(super::mention_push::Gate::new);
         let mut opts = TurnOpts::default();
         opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
-        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt, opts).await else {
+        follow.apply(&mut opts);
+        let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
+        let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        if follow.is_theirs() {
+            return follow.deliver(&scope.state, &kwant, result).await;
+        }
+        let Ok(reply) = result else {
             return;
         };
         // Like any reply in a person's chat: an @mention hands on (a late answer used to end
