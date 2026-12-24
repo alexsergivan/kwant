@@ -3121,6 +3121,7 @@ pub(super) async fn turn_once(
         prompt: Some(truncate_chars(&prompt, 64 * 1024).to_string()),
         steps: None,
         resumed: Some(opts.resumed_after_restart),
+        browser_step: None,
     };
     if scope.state.db.add_running_turn(&running).await.is_ok() {
         ended.running_row = Some(scope.state.db.clone());
