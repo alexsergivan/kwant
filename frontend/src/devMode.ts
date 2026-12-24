@@ -971,7 +971,7 @@ function switchParts(s: SwitchState): Omit<SwitchLook, 'look' | 'glyph'> {
 export const DEV_FEATURES = [
   { key: 'landed', n: '01', title: 'What landed.', line: 'Every merge to main in plain words, and when main is ready to ship.' },
   { key: 'reviews', n: '02', title: 'Reviews.', line: 'A second bot reads each pull request before you merge it.' },
-  { key: 'floor', n: '03', title: 'Production floor.', line: 'Pushes to main, deploys and deleting data always wait for your OK, even with approvals off.' },
+  { key: 'floor', n: '03', title: 'Production floor.', line: 'Pushes to main, deploys and deleting data ask first, even with approvals off. You can choose Always allow for each kind of step.' },
 ] as const;
 
 export const DEV_GUIDE_URL = 'https://kwant.si/docs/dev-mode.html';

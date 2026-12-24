@@ -28,6 +28,7 @@ const m = await loadBundled(`
   export * as dfx from './src/dev/fixtures';
   export { PrepushCard } from './src/components/dev/PrepushCard';
   export { PrepushNeedsYou, PrepushThread, threadCards, usePrepushCards } from './src/components/dev/PrepushThread';
+  export { grantOf } from './src/components/ModernApprovalCard';
   export { FreshEyesChip } from './src/components/dev/FreshEyesChip';
   export { DevModeError } from './src/devMode';
   export { ReviewCard, semgrepTile } from './src/components/dev/ReviewCard';
@@ -246,12 +247,14 @@ test('a floor or payment approval the push still needs gets one line with a link
   const r = card(fx.PP_RETRIED_GRANT);
   const after = new Date(fx.PP_RETRIED_GRANT.grant.at + 60_000).toISOString();
   const floor = { id: 'ap1', tool_name: 'Bash', kwant_id: 'k_pixel', asked_at: after, details: { prod_floor: { kind: 'push_main', why: 'This push goes to main, a watched branch.' } } };
-  const pay = { id: 'ap2', tool_name: 'stripe', kwant_id: 'k_pixel', asked_at: after, details: { payment_reason: 'It charges a card' } };
+  const pay = { id: 'ap2', tool_name: 'stripe', kwant_id: 'k_pixel', asked_at: after, details: { payment_reason: 'It charges a card', has_push: false } };
+  const payPush = { ...pay, id: 'ap7', tool_name: 'Bash', details: { payment_reason: 'It charges a card', has_push: true } };
   const plain = { id: 'ap3', tool_name: 'Bash', kwant_id: 'k_pixel', asked_at: after, details: { command: 'git push' } };
   const otherBot = { ...floor, id: 'ap4', kwant_id: 'k_iris' };
   const before = { ...floor, id: 'ap5', asked_at: new Date(fx.PP_RETRIED_GRANT.grant.at - 600_000).toISOString() };
   assert.deepEqual(m.pushApproval(r, [plain, otherBot, before, floor]), { id: 'ap1', reason: 'This push goes to main, a watched branch' });
-  assert.deepEqual(m.pushApproval(r, [pay]), { id: 'ap2', reason: 'It charges a card' });
+  assert.equal(m.pushApproval(r, [pay]), null, 'a payment that is not a push is not this push');
+  assert.deepEqual(m.pushApproval(r, [payPush]), { id: 'ap7', reason: 'It charges a card' });
   const bare = { ...floor, id: 'ap6', details: { prod_floor: { kind: 'push_main' } } };
   assert.deepEqual(m.pushApproval(r, [bare]), { id: 'ap6', reason: null }, 'no made-up reason');
   assert.equal(m.pushApproval(r, [plain]), null);
@@ -380,6 +383,53 @@ const floorAfter = (c, extra = 60_000) => ({
   details: { command: 'git push origin HEAD:main', prod_floor: { kind: 'push_main', why: 'git push sends new commits to main' } },
 });
 
+// push-card-links-its-own-push: the server says on each floor or payment approval whether its call has a push in it.
+const marked = (ap, has_push) => ({ ...ap, details: { ...ap.details, has_push } });
+const deployAfter = (c) => ({
+  ...floorAfter(c, 120_000), id: 'ap_deploy',
+  details: { command: 'fly deploy', prod_floor: { kind: 'deploy_migration', why: 'fly deploy changes the running app' } },
+});
+const paymentAfter = (c) => ({
+  ...floorAfter(c, 120_000), id: 'ap_pay', tool_name: 'mcp__stripe__create_charge',
+  details: { server: 'stripe', tool: 'create_charge', payment_reason: 'stripe create_charge looks like a payment' },
+});
+
+test('the card links to the push, not to a newer deploy or payment by the same bot', async () => {
+  for (const k of ['PP_RETRIED_GRANT', 'PP_OVERRIDDEN_GRANT']) {
+    const c = card(fx[k]);
+    const push = marked(floorAfter(c), true);
+    for (const other of [marked(deployAfter(c), false), marked(paymentAfter(c), false)]) {
+      for (const list of [[other, push], [push, other]]) {
+        const ap = m.pushApproval(c, list);
+        assert.equal(ap?.id, 'ap_floor', `${k}, ${other.id}`);
+        const opened = [];
+        const s = m.storyOf(c, [c], 'Quant', ap, c.grant.at + 180_000);
+        const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', story: s, onOpenApproval: (id) => opened.push(id) });
+        await click(button(host, 'Open it'));
+        assert.deepEqual(opened, ['ap_floor'], `${k}, ${other.id}`);
+      }
+    }
+  }
+});
+
+test('with only a deploy or only a payment waiting, the card does not say the push still needs your OK', () => {
+  for (const k of ['PP_RETRIED_GRANT', 'PP_OVERRIDDEN_GRANT']) {
+    const c = card(fx[k]);
+    for (const other of [marked(deployAfter(c), false), marked(paymentAfter(c), false)]) {
+      const s = m.storyOf(c, [c], 'Quant', m.pushApproval(c, [other]), c.grant.at + 180_000);
+      assert.notEqual(s.step, 'asks', `${k}, ${other.id}`);
+      assert.doesNotMatch(s.now ?? '', /still needs your OK/, `${k}, ${other.id}`);
+    }
+  }
+});
+
+test('an approval asked before the server sent the mark is read as before', () => {
+  const c = card(fx.PP_RETRIED_GRANT);
+  assert.equal(m.pushApproval(c, [floorAfter(c)])?.id, 'ap_floor');
+  assert.equal(m.pushApproval(c, [deployAfter(c)])?.id, 'ap_deploy');
+  assert.equal(m.pushApproval(c, [paymentAfter(c)])?.id, 'ap_pay');
+});
+
 test('round 3: a production-floor push after a retry makes no card, and the retried card shows the amber line with Open it', async () => {
   const r = card(fx.PP_RETRIED_GRANT);
   const at = fx.PP_RETRIED_GRANT.grant.at + 120_000;
@@ -409,6 +459,76 @@ test('round 3: a production-floor push after a retry makes no card, and the retr
 test('round 3: the asks line capitalises the reason it is given', () => {
   assert.equal(m.asksLine('Quant', { id: 'x', reason: 'a stripe CLI command that changes something' }),
     "Quant's push still needs your OK. A stripe CLI command that changes something. Pushes like this always ask, every time.");
+});
+
+// push-line-stops-saying-always: the floor's approval can offer Always allow (0.12.14), and then "always ask" isn't true.
+const withAlways = (ap) => ({
+  ...ap,
+  details: { ...ap.details, grant: { kind: 'prod_floor', target: 'spc_1:push_main', label: 'pushing to a protected branch in Studio' } },
+});
+
+test('an approval that offers Always allow: the card doesn\'t say pushes like this always ask, after a retry and after "push anyway"', async () => {
+  const cases = [
+    ['PP_RETRIED_GRANT', 'You asked Quant to fix this and push again.'],
+    ['PP_OVERRIDDEN_GRANT', `You let this push go at ${HM(fx.PP_OVERRIDDEN_GRANT.override.at)} with 1 finding open.`],
+  ];
+  for (const [k, lead] of cases) {
+    const c = card(fx[k]);
+    const offer = withAlways(floorAfter(c));
+    const bare = { ...offer, details: { ...offer.details, prod_floor: { kind: 'push_main' } } };
+    for (const [ap, want] of [
+      [offer, "Quant's push still needs your OK. Git push sends new commits to main."],
+      [bare, "Quant's push still needs your OK."],
+    ]) {
+      const s = m.storyOf(c, [c], 'Quant', m.pushApproval(c, [ap]), c.grant.at + 120_000);
+      assert.equal(s.step, 'asks', k);
+      assert.equal(s.lead, lead, k);
+      assert.equal(s.now, want, k);
+      const opened = [];
+      const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', story: s, onOpenApproval: (id) => opened.push(id) });
+      assert.equal(text(host.querySelector('[data-story-now]')), want, k);
+      assert.doesNotMatch(text(host), /always ask|every time/, k);
+      await click(button(host, 'Open it'));
+      assert.deepEqual(opened, ['ap_floor'], 'the link to the approval stays');
+    }
+  }
+});
+
+test('the pre-push card and the approval card read the same offer from details.grant', () => {
+  const c = card(fx.PP_RETRIED_GRANT);
+  const target = 'spc_1:push_main';
+  for (const [grant, offered] of [
+    [{ kind: 'prod_floor', target }, true],
+    [{ kind: 'prod_floor', value: target }, true],
+    [{ kind: 'prod_floor', target: ' ', value: target }, true],
+    [{ kind: 'prod_floor', target: ' ' }, false],
+    [{ kind: 'prod_floor', target: 7 }, false],
+    [{ kind: 'program', target: 'git push' }, false],
+    [[], false], ['prod_floor', false], [null, false], [undefined, false],
+  ]) {
+    const ap = floorAfter(c);
+    const a = { ...ap, details: { ...ap.details, grant } };
+    assert.equal(m.grantOf(a)?.kind === 'prod_floor', offered, `approval card: ${JSON.stringify(grant)}`);
+    assert.equal(m.pushApproval(c, [a]).always === true, offered, `pre-push card: ${JSON.stringify(grant)}`);
+  }
+});
+
+test('an approval without Always allow keeps the line word for word: no offer, a payment, a grant for something else', () => {
+  const ALWAYS = 'Pushes like this always ask, every time.';
+  for (const k of ['PP_RETRIED_GRANT', 'PP_OVERRIDDEN_GRANT']) {
+    const c = card(fx[k]);
+    const now = (ap) => m.storyOf(c, [c], 'Quant', m.pushApproval(c, [ap]), c.grant.at + 120_000).now;
+    const floor = floorAfter(c);
+    const withDetails = (d) => ({ ...floor, details: { ...floor.details, ...d } });
+    const main = `Quant's push still needs your OK. Git push sends new commits to main. ${ALWAYS}`;
+    assert.equal(now(floor), main, 'an older server, a strict or a customer turn sends no grant');
+    assert.equal(now(withDetails({ grant: null })), main);
+    assert.equal(now(withDetails({ grant: { kind: 'prod_floor' } })), main, 'a grant that names nothing has no button');
+    assert.equal(now(withDetails({ grant: { kind: 'program', target: 'git push', label: 'running git push' } })), main, 'the floor card offers only its own kind');
+    const pay = { ...floor, details: { command: 'stripe charges create', payment_reason: 'a stripe CLI command that changes something' } };
+    assert.equal(now(pay), `Quant's push still needs your OK. A stripe CLI command that changes something. ${ALWAYS}`);
+    assert.equal(now(withAlways(pay)), `Quant's push still needs your OK. A stripe CLI command that changes something. ${ALWAYS}`, 'a payment always asks');
+  }
 });
 
 test('round 3: an unused grant past its window is expired even when a later push made a card, and links the approval', async () => {
