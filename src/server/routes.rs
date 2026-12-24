@@ -2611,14 +2611,16 @@ impl TurnOpts {
         (!self.delivery_continued && self.delivery_checked()).then(DeliveryNext::default)
     }
 
-    /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
-    /// retry already, a discussion round, or a no-tools turn. The parked row keeps only the prompt
-    /// and its retry runs with default options, so a no-tools turn would come back with tools over
-    /// the same untrusted text. Its caller gets the "out until" failure and retries itself.
     /// df3a: whether the stage engine reads this turn: a reply in the chat, not a fresh-eyes
     /// review, a discussion round, a replay, an audit, a purpose turn or an unsaved view.
     pub(super) fn stage_turn(&self) -> bool {
         !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
+    }
+
+    /// Whether the turn was started with an approval option of its own: its calls ask the person
+    /// more often than the space's setting says.
+    pub(super) fn asks_its_own_way(&self) -> bool {
+        self.always_ask || self.strict_ask || self.every_call
     }
 
     /// always-merge-in-every-turn: who this turn works for, for its "[Merging]" block; `None` when it
@@ -2637,8 +2639,20 @@ impl TurnOpts {
         }
     }
 
+    /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
+    /// retry already, a discussion round, a no-tools turn, a work-ahead run (nobody asked for it,
+    /// and only its caller posts it), or one with its own approval options
+    /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and its retry runs
+    /// with default options, so a turn that needs its own is not run again by itself. Its caller
+    /// gets the "out until" failure and says so, or retries itself.
     pub(super) fn no_park(&self) -> bool {
-        self.retried || self.discussion.is_some() || self.no_tools || self.fresh_eyes || super::dev::reading_purpose(self.purpose.as_deref())
+        self.retried
+            || self.discussion.is_some()
+            || self.no_tools
+            || self.fresh_eyes
+            || self.asks_its_own_way()
+            || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
+            || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -3117,8 +3131,9 @@ pub(super) async fn turn_once(
         thread_id: scope.thread_id.clone(),
         started_at: chrono::Utc::now(),
         asks: Some(stop_asks(scope, &opts)),
-        // What a restart needs to continue it (0.9.5); steps are added as they run
-        prompt: Some(truncate_chars(&prompt, 64 * 1024).to_string()),
+        // What a restart needs to continue it (0.9.5); steps are added as they run. A turn with
+        // its own approval options isn't continued (the row doesn't keep them), so it has none
+        prompt: (!opts.asks_its_own_way()).then(|| truncate_chars(&prompt, 64 * 1024).to_string()),
         steps: None,
         resumed: Some(opts.resumed_after_restart),
     };
@@ -3247,6 +3262,8 @@ pub async fn interrupt_running_turns(state: &AppState) -> usize {
             };
             super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
         }
+        // An outside person who waited for that reply is told a person will answer
+        Box::pin(super::outsider_turns::cut_off(state, t)).await;
     }
     if !turns.is_empty() {
         tracing::info!(count = turns.len(), "marked chat replies cut short by a restart as interrupted");
@@ -3268,10 +3285,14 @@ pub(super) async fn restart_asks(state: &AppState, t: &crate::db::continuity::Ru
 
 /// Continues a reply in a person's own chat that a restart cut off, once, by parking it to run
 /// right away with a note on what was cut off (see [`super::restart_resume`]). False when it
-/// isn't continued: not a person's chat, already a continuation, no message recorded, or a card
+/// isn't continued: not a person's chat, already a continuation, no message recorded, an outside
+/// person's thread (its turns have options of their own, which the record doesn't keep), or a card
 /// or browser step of that turn still waits on the person (answering it resumes the work).
 async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::RunningTurn) -> bool {
     if !restart_asks(state, t).await || super::channel_archive::is_archived(state, t.channel_id.as_deref()).await {
+        return false;
+    }
+    if super::outsider_turns::is_outsiders_thread(state, t.thread_id.as_deref()).await {
         return false;
     }
     let Some(prompt) = super::restart_resume::prompt(t) else {
@@ -5156,7 +5177,7 @@ async fn run_kwant_turn_inner(
                 slot.put(step.clone());
             } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts)) {
                 // boxed: inline, its state made this turn's future overflow a test thread's stack
-                Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries)).await;
+                Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries, !opts.asks_its_own_way())).await;
             } else if !continues && !opts.no_tools && stop_asks(scope, &opts) {
                 // Boxed: a covered wall tests MCP servers and may start a turn, and that state
                 // inline made this turn's future overflow a test thread's stack (#1262 round 6)
@@ -9434,6 +9455,28 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    /// The parked row keeps only the prompt, so a turn with its own approval options is not
+    /// parked: each option on its own, and every place that sets them.
+    #[test]
+    fn a_turn_with_its_own_approval_options_never_parks() {
+        use super::TurnOpts;
+        assert!(!TurnOpts::default().asks_its_own_way());
+        assert!(TurnOpts { always_ask: true, ..TurnOpts::default() }.no_park());
+        assert!(TurnOpts { strict_ask: true, ..TurnOpts::default() }.no_park());
+        assert!(TurnOpts { every_call: true, ..TurnOpts::default() }.no_park());
+        assert!(TurnOpts::always_asking("x").no_park());
+        assert!(TurnOpts::strict_asking("x").no_park());
+        for set in [super::super::telegram::customers::customer_opts, super::super::desk_turns::guest_opts, super::super::santa_desk::maker_opts] {
+            let mut opts = TurnOpts::default();
+            set(&mut opts);
+            assert!(opts.no_park());
+            // A paused bot's budget hold parks only turns without a purpose, and never these
+            assert!(opts.purpose.is_some());
+        }
+        // A routine's and a person's own turn keep the space's setting, so they still park
+        assert!(!TurnOpts { started_by: Some("Morning brief".into()), ..TurnOpts::default() }.no_park());
     }
 
     /// old-sign-in-ask-lets-go: a blocked job starts again with default options, so only a turn that

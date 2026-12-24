@@ -151,6 +151,49 @@ pub(in crate::server) async fn with_resumed_note(state: &AppState, chat: &Value,
     }
 }
 
+/// Whether the thread is an outside person's (a customer's, a guest's, a Santa maker's). Turns
+/// there have options of their own that a parked row or a restart's record doesn't keep, so kwant
+/// never runs one of those again by itself in such a thread. A failed read counts as one: then
+/// nothing runs, and the person can still send the message again.
+pub(in crate::server) async fn is_outsiders_thread(state: &AppState, thread_id: Option<&str>) -> bool {
+    let Some(id) = thread_id else { return false };
+    match state.db.get_thread(id).await {
+        Ok(t) => t.is_some_and(|t| t.created_by == super::telegram::customers::SOURCE || t.created_by == super::desk_turns::SOURCE),
+        Err(_) => true,
+    }
+}
+
+/// A restart cut this turn off and it isn't continued: an outsider who waited for it hears what
+/// they hear when the bot can't answer ([`no_answer`]). Not while a card or a browser step of it
+/// still waits on the person: answering that resumes the turn and its reply reaches the outsider.
+pub(in crate::server) async fn cut_off(state: &AppState, t: &crate::db::continuity::RunningTurn) {
+    if !is_outsiders_thread(state, t.thread_id.as_deref()).await {
+        return;
+    }
+    if state.db.turn_has_waiting_approval(&t.turn_id).await.unwrap_or(false)
+        || state.db.open_human_steps_for_turn(&t.turn_id).await.is_ok_and(|s| !s.is_empty())
+    {
+        return;
+    }
+    no_answer(state, &t.kwant_id, t.thread_id.as_deref(), t.prompt.as_deref()).await;
+}
+
+/// The outsider of this thread gets no reply to their last message: they and the person are told
+/// as after any turn that failed. `prompt` is the turn's, when its record kept one: a turn of the
+/// person's own in that thread has no outsider's note in it, and the outsider hears nothing.
+pub(in crate::server) async fn no_answer(state: &AppState, kwant_id: &str, thread_id: Option<&str>, prompt: Option<&str>) {
+    let Some(thread_id) = thread_id else { return };
+    if prompt.is_some_and(|p| !p.contains(crate::drivers::CUSTOMER_NOTE)) {
+        return;
+    }
+    let (Ok(Some(thread)), Ok(Some(kwant))) = (state.db.get_thread(thread_id).await, state.db.get_kwant(kwant_id).await) else { return };
+    match thread.created_by.as_str() {
+        super::telegram::customers::SOURCE => super::telegram::customers::no_answer(state, &kwant, thread_id).await,
+        super::desk_turns::SOURCE => super::desk_turns::deliver_resumed(state, &kwant, thread_id, Err("not answered".into())).await,
+        _ => {}
+    }
+}
+
 /// One turn answering an outsider, as both places run it.
 pub(in crate::server) struct OutsiderTurn<'a> {
     pub kwant: &'a Kwant,
