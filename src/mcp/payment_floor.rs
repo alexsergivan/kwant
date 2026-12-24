@@ -186,6 +186,9 @@ pub struct TargetSignals {
     pub form_card: bool,
     /// The element itself is a card field.
     pub card_field: bool,
+    /// The label is text next to a control that has no name of its own: it can give a reason to
+    /// ask, never the one not to ([`NEVER_PAYS`]).
+    pub made_name: bool,
 }
 
 #[derive(Debug, Default, Clone, serde::Deserialize)]
@@ -255,7 +258,8 @@ pub fn page_reason(action: &str, key: Option<&str>, page: &PageSignals) -> Optio
                 }
             }
             let first = words(&t.label.to_lowercase()).into_iter().next().unwrap_or_default();
-            let never = NEVER_PAYS.contains(&first.as_str()) || has_phrase(&t.label.to_lowercase(), "continue shopping");
+            let never = !t.made_name
+                && (NEVER_PAYS.contains(&first.as_str()) || has_phrase(&t.label.to_lowercase(), "continue shopping"));
             if presses && !never && (t.form_card || card_on_page) {
                 let label = t.label.chars().take(40).collect::<String>();
                 return Some(format!("\"{label}\" on a page with {}", card_where()));
@@ -1203,6 +1207,20 @@ mod tests {
         assert!(click(&hits(t)).is_none());
         // Nothing found under the label: no page rule (the label and address rules still run)
         assert!(click(&PageSignals { card_fields: 3, ..Default::default() }).is_none());
+    }
+
+    /// A box named by the words next to it ("Back" over a dropdown) is not a Back button.
+    #[test]
+    fn a_name_read_from_the_page_never_says_not_to_ask() {
+        let card = |t: TargetSignals| PageSignals { target: Some(t), card_fields: 2, ..Default::default() };
+        for label in ["Back", "Cancel", "Apply coupon", "Continue shopping", "field without a name"] {
+            let mut t = target(label, "button");
+            t.made_name = true;
+            assert!(page_reason("click", None, &card(t)).is_some(), "{label}");
+        }
+        let mut t = target("Back", "button");
+        t.made_name = true;
+        assert!(page_reason("click", None, &PageSignals { target: Some(t), ..Default::default() }).is_none(), "a plain page");
     }
 
     #[test]
