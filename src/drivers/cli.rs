@@ -808,6 +808,25 @@ pub fn build_cli_prompt(input: &TurnInput) -> String {
     parts.join("\n")
 }
 
+/// `prompt` as `tool_kind` gets it: an `@` in it is text, not the CLI's own shorthand for a file
+/// (see [`super::plain_at`]). Codex has no such shorthand, so its prompt stays as it is.
+///
+/// In the person's own turns only an `@` that names something is changed, so code they paste comes
+/// back as it was. In a turn with someone else's words, and one that runs in the bot's container
+/// (`isolated`), whose files can't be looked up from here, it's every `@`.
+fn plain_prompt(tool_kind: &str, prompt: String, input: &TurnInput, isolated: bool) -> String {
+    use super::plain_at::{plain_at, Which};
+    if tool_kind == "codex" {
+        return prompt;
+    }
+    if isolated || input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only) {
+        return plain_at(&prompt, Which::Every);
+    }
+    // Where the CLI starts: the turn's folder when it is there, else where kwant itself runs
+    let folder = input.workspace_dir.clone().filter(|d| d.exists()).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    plain_at(&prompt, Which::Named { folder: &folder, home: dirs::home_dir().as_deref() })
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CliDriver {
     pub cli_binary: Option<String>,
@@ -2024,7 +2043,7 @@ impl Driver for CliDriver {
         );
 
         let mut system_prompt = input.format_system_prompt();
-        let effective_prompt = build_cli_prompt(&input);
+        let effective_prompt = plain_prompt(&self.tool_kind, build_cli_prompt(&input), &input, isolated.is_some());
 
         // Prevent CLI tools from spawning desktop browser windows on host
         cmd.env("BROWSER", "none");
@@ -4219,6 +4238,131 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                     assert!(got.ends_with(&request_of(text)), "{}: {got:?}", fake.kind);
                 }
             }
+        }
+
+        /// The prompt the fake `kind` CLI is given for `input`. Grok's follows its `-p`.
+        async fn prompt_given_to(kind: &'static str, input: TurnInput) -> String {
+            let fake = match kind {
+                "claude" => Fake::new("claude", &format!("{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'")),
+                "grok" => Fake::new("grok", &format!("{RECORD}\n{}\n{GROK_TEXT}", grok_tools("[]"))),
+                _ => fake_codex(""),
+            };
+            fake.run(input).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
+            if kind != "grok" {
+                return fake.prompt();
+            }
+            let argv = fake.argv();
+            let flag = argv.iter().position(|a| a == "-p").unwrap_or_else(|| panic!("no prompt in {argv:?}"));
+            argv[flag + 1].clone()
+        }
+
+        /// `text` with the character on both sides of each `@note.txt`, and nowhere else.
+        fn note_plain(text: &str) -> String {
+            text.replace("@note.txt", "\u{200b}@\u{200b}note.txt")
+        }
+
+        /// A folder for a turn, with `note.txt` and a folder `app`.
+        fn folder_with_a_note() -> tempfile::TempDir {
+            let folder = tempfile::tempdir().unwrap();
+            std::fs::write(folder.path().join("note.txt"), "x").unwrap();
+            std::fs::create_dir(folder.path().join("app")).unwrap();
+            folder
+        }
+
+        /// at-sign-stays-text: every `@` in a customer's or a guest's turn, whether it names
+        /// something or not; a mail address stays as it is
+        #[tokio::test]
+        async fn every_at_in_a_customers_or_guests_turn_reaches_the_cli_as_text() {
+            let tmp = tempfile::tempdir().unwrap();
+            let text = "see @note.txt, @gone.txt and bob@example.com";
+            for kind in ["claude", "grok"] {
+                for said in [crate::drivers::customer_message("Ann @home", text), crate::drivers::guest_message("Ann @home", text)] {
+                    let mcp = Some(crate::mcp::McpTurnContext { kwnt_only: true, ..mcp_context(tmp.path()) });
+                    let got = prompt_given_to(kind, TurnInput { prompt: said.clone(), mcp, ..turn(false) }).await;
+                    let want = said.replace(" @", " \u{200b}@\u{200b}");
+                    assert!(want.contains("bob@example.com"));
+                    assert!(got.ends_with(&request_of(&want)), "{kind}: {got:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_at_in_a_no_tools_turn_reaches_the_cli_as_text() {
+            for kind in ["claude", "grok"] {
+                let got = prompt_given_to(kind, TurnInput { prompt: "see @gone.txt".into(), ..turn(true) }).await;
+                assert!(got.ends_with(&request_of("see \u{200b}@\u{200b}gone.txt")), "{kind}: {got:?}");
+            }
+        }
+
+        /// The person's own turn also holds what others wrote before it
+        #[tokio::test]
+        async fn an_at_in_the_history_reaches_the_cli_as_text() {
+            use crate::drivers::tests::{customer_said, replied, said};
+            let folder = folder_with_a_note();
+            let mut named = customer_said("hello");
+            named.meta = Some(serde_json::json!({"source": "telegram_customer", "from_customer": "Ann @note.txt"}).to_string());
+            for kind in ["claude", "grok"] {
+                let input = TurnInput {
+                    prompt: "go on".into(),
+                    history: vec![customer_said("one @note.txt"), named.clone(), replied("Vega", "two @note.txt", None), said("user", "three @note.txt @Pip")],
+                    workspace_dir: Some(folder.path().to_path_buf()),
+                    ..turn(false)
+                };
+                let before = build_cli_prompt(&input);
+                let start = before.find("### Conversation History:").unwrap();
+                let end = before.find("three @note.txt @Pip").unwrap() + "three @note.txt @Pip".len();
+                let history = &before[start..end];
+                assert!(history.matches("@note.txt").count() >= 4, "{history}");
+                let got = prompt_given_to(kind, input).await;
+                assert!(got.contains(&note_plain(history)), "{kind}: {got:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_at_that_names_something_reaches_the_cli_as_text() {
+            let folder = folder_with_a_note();
+            let home = dirs::home_dir().unwrap();
+            let mut names = std::fs::read_dir(&home).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok());
+            let in_home = names.find(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')).expect("something in the home folder");
+            let full = folder.path().join("note.txt").display().to_string();
+            for kind in ["claude", "grok"] {
+                for name in ["note.txt", "./note.txt", &format!("~/{in_home}"), &full] {
+                    let input = TurnInput { prompt: format!("see @{name}, please"), workspace_dir: Some(folder.path().to_path_buf()), ..turn(false) };
+                    let got = prompt_given_to(kind, input).await;
+                    assert!(got.ends_with(&request_of(&format!("see \u{200b}@\u{200b}{name}, please"))), "{kind}: {got:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn other_text_with_an_at_reaches_the_cli_byte_for_byte() {
+            let folder = folder_with_a_note();
+            let text = "@app.route(\"/x\")\nimport { cn } from \"@/lib/utils\"\n@media print {}\nhi @Pip, mail bob@example.com";
+            for kind in ["claude", "grok"] {
+                for text in [text, "no at sign"] {
+                    let input = TurnInput { prompt: text.into(), workspace_dir: Some(folder.path().to_path_buf()), ..turn(false) };
+                    let got = prompt_given_to(kind, input).await;
+                    assert!(got.ends_with(&request_of(text)) && !got.contains('\u{200b}'), "{kind}: {got:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn codex_gets_every_at_as_it_was() {
+            let folder = folder_with_a_note();
+            for no_tools in [false, true] {
+                let input = TurnInput { prompt: "see @note.txt".into(), workspace_dir: Some(folder.path().to_path_buf()), ..turn(no_tools) };
+                let got = prompt_given_to("codex", input).await;
+                assert!(got.ends_with(&request_of("see @note.txt")) && !got.contains('\u{200b}'), "{got:?}");
+            }
+        }
+
+        /// The container's files can't be looked up from here
+        #[test]
+        fn every_at_is_text_when_claude_runs_in_the_container() {
+            let plain = |isolated| plain_prompt("claude", "see @gone.txt".into(), &turn(false), isolated);
+            assert_eq!(plain(true), "see \u{200b}@\u{200b}gone.txt");
+            assert_eq!(plain(false), "see @gone.txt");
         }
 
         /// More than a pipe holds (64 KiB), less than Linux takes as one argument
