@@ -38,6 +38,15 @@ async fn busy_send(env: &Env, browser: &FakeBrowser, token: &str) {
     browser.busy.store(false, Ordering::SeqCst);
 }
 
+/// A person has `bot`'s browser, so its scroll is refused; then they hand it back.
+pub(crate) async fn scroll_while_a_person_has_the_browser(env: &Env, bot: &str, token: String) {
+    let page = routes::open_page(&env.state, bot, Duration::from_secs(5)).await.expect("the page opens");
+    let person = page.take_control().await.expect("the person takes over");
+    let (text, failed) = act(env.app.clone(), token, scroll()).await;
+    assert!(failed && text.contains("taken control"), "{text}");
+    drop(person);
+}
+
 // After a restart
 
 #[tokio::test]
@@ -91,18 +100,14 @@ async fn a_busy_send_is_still_asked_about_after_a_step_while_a_person_had_the_br
     let env = env_with(&browser).await;
     let token = start(&env, &running(&env, "lost-answer-person")).await;
     busy_send(&env, &browser, &token).await;
-    let page = routes::open_page(&env.state, &env.a, Duration::from_secs(5)).await.expect("the page opens again");
-    let person = page.take_control().await.expect("the person takes over");
-    let (text, failed) = act(env.app.clone(), token, scroll()).await;
-    assert!(failed && text.contains("taken control"), "{text}");
-    drop(person);
+    scroll_while_a_person_has_the_browser(&env, &env.a, token).await;
     restart(&env).await.asks_to_check(&env).await;
 }
 
 // While kwnt runs
 
 /// A tool token for `bot`'s running turn, as its engine has one.
-async fn token_of_running(env: &Env, bot: &str) -> String {
+pub(crate) async fn token_of_running(env: &Env, bot: &str) -> String {
     for _ in 0..600 {
         let turns = env.state.turns.active_turns();
         if let Some(t) = turns.iter().find(|t| t.kwant_id == bot && t.state == "running") {
