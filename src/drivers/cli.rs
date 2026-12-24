@@ -4562,7 +4562,7 @@ echo '{{"type":"available_commands","tools":{tools}}}'"#)
                 crate::doctor::Platform::Docker => "",
                 _ => " on this computer",
             };
-            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again.")
+            format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.")
         }
 
         const CLIS: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("grok", "Grok")];
