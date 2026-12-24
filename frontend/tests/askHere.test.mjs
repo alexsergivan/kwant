@@ -492,6 +492,26 @@ test('strip: Done hidden when not dismissable; a 409 use_* switches the button a
   unmount();
 });
 
+// browser-step-leftovers-say-skip: the card in the chat has Done and Skip; nothing has a "decline", and Skip isn't in the browser
+test('strip: a browser step the server won’t clear names the buttons on its card, Done and Skip, as a Tools step does', async () => {
+  const hints = [];
+  for (const fix_in of [undefined, 'tools']) {
+    const step = item('stopped', { id: 'hs3', human_step_id: 'hs3', action: 'browser', dismissable: true, title: 'Sign in to the exchange', fix_in });
+    const { host, unmount } = mount({ asks: [step], onDismiss: async (it) => ({ use: m.switchFor('use_step_decline', it) }) });
+    const q = (s) => host.querySelector(s);
+    q('[data-strip-dismiss]').click();
+    await tick();
+    await tick();
+    assert.equal(q('[data-strip-dismiss]'), null, 'Done goes');
+    assert.equal(q('[data-strip-action]').getAttribute('data-strip-action'), fix_in ?? 'browser');
+    assert.equal(q('[data-strip-error]'), null, 'not an error');
+    hints.push(q('[data-strip-hint]').textContent);
+    unmount();
+  }
+  const words = 'This one clears when you press Done or Skip on its card in the chat.';
+  assert.deepEqual(hints, [words, words]);
+});
+
 // ---- round 2 addition (Ada, #700 decision): failed hand-off rows ----
 const handOff = (over = {}) => item('delegation', { id: 'd1', status: 'failed', kwant_name: 'Builder', title: 'The hand-off to Builder failed', link: link({ thread_id: 't-h' }), ...over });
 
