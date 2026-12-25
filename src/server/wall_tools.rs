@@ -271,7 +271,7 @@ pub async fn on_covered_wall(
                 return None;
             }
         };
-        super::human_steps::spawn_turn(turn_scope, kwant, prompt.clone(), job);
+        super::human_steps::spawn_turn(turn_scope, kwant, prompt.clone(), job, scope.turn_id.clone());
         slot.started();
         tracing::info!(kwant_id = %scope.kwant_id, host, tools = ?names, "a turn ended on a sign-in wall it has tools for: follow-up turn started");
         return Some(prompt);

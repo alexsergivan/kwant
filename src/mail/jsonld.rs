@@ -12,7 +12,7 @@
 //! (`auth_results::trusted_dmarc`). Otherwise every field is `uncertain` and waits for the
 //! person, so a spoofed "your flight changed" mail can't silently move a trip.
 
-use mail_parser::{MessageParser, PartType};
+use super::parse::{body_texts, parser};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -66,17 +66,15 @@ pub struct Field {
 
 /// The HTML parts of a raw RFC 822 mail, decoded (quoted-printable, base64, charset).
 pub fn html_parts(raw: &[u8]) -> Vec<String> {
-    let Some(m) = MessageParser::default().parse(raw) else { return Vec::new() };
+    let Some(m) = parser().parse(raw) else { return Vec::new() };
     let mut out = Vec::new();
     let mut total = 0usize;
-    for id in &m.html_body {
-        if let Some(PartType::Html(h)) = m.parts.get(*id as usize).map(|p| &p.body) {
-            if total + h.len() > MAX_HTML_BYTES {
-                break;
-            }
-            total += h.len();
-            out.push(h.to_string());
+    for h in body_texts(&m, true) {
+        if total + h.len() > MAX_HTML_BYTES {
+            break;
         }
+        total += h.len();
+        out.push(h.into_owned());
     }
     out
 }

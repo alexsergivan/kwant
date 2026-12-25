@@ -680,7 +680,7 @@ fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 pub const DESCRIPTION: &str = "Ask the person to do one step in the bot browser that only they can do: sign in \
     (kind sign_in), solve a CAPTCHA or human check (kind captcha), enter a one-time code or approve a 2FA prompt \
     (kind two_factor), or something else that needs them (kind other). Never ask for passwords or codes in chat; use this instead. The browser is handed to \
-    them and your turn waits (a few minutes at most) until they press Done or Decline; the tool returns which. \
+    them and your turn waits (a few minutes at most) until they press Done or Skip; the tool returns which. \
     After Done, look at the page again before you continue.";
 
 pub fn tools() -> Vec<Value> {
@@ -1605,7 +1605,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
-    spawn_turn(scope, kwant, prompt, job);
+    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone());
 }
 
 /// Starts a new turn of `kwant` in the background, holding `job` until it ends: Done on a step
@@ -1622,20 +1622,29 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// threads are one bot's own conversation. A late Done in an ended delegation's thread never gets
 /// here: [`resume`] hands it to [`super::delegation::resume_after_answer`], which posts the new
 /// result to the lead.
+///
+/// `asked_in` is the turn this one goes on from: in a customer's or a guest's thread it has that
+/// turn's options, and its reply goes to them ([`super::outsider_turns::Follow`]).
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
     prompt: String,
     job: super::turns::JobGuard,
+    asked_in: Option<String>,
 ) {
     tokio::spawn(async move {
         let _job = job;
-        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt.clone(), TurnOpts::default()).await else {
+        let follow = super::outsider_turns::follow_up_of(&scope.state, scope.thread_id.as_deref(), asked_in.as_deref()).await;
+        let mut opts = TurnOpts::default();
+        follow.apply(&mut opts);
+        let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
+        let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        if scope.thread_id.is_some() {
+            return follow.deliver(&scope.state, &kwant, result).await;
+        }
+        let Ok(reply) = result else {
             return;
         };
-        if scope.thread_id.is_some() {
-            return;
-        }
         let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
         let asked = asked_besides_steps(&msgs).unwrap_or_else(|| nothing_else_asked(&kwant.name));
         super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
@@ -2156,5 +2165,43 @@ mod tests {
         assert!(message.contains("sent a file") && message.contains("End this turn now") && message.contains("next turn"), "{message}");
         assert!(!message.contains("is done and"), "never says the step is done");
         assert_eq!(Outcome::Message.status(), "left_for_message");
+    }
+
+    /// The buttons `text` tells someone to press: the capitalised words after "press" or "after", as in
+    /// "press Done or Skip" and "After Done, look".
+    fn buttons_named(text: &str) -> Vec<&str> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let name = |i: usize| words.get(i).map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| w.starts_with(char::is_uppercase));
+        let mut named = Vec::new();
+        for i in 0..words.len() {
+            if ["press", "after"].contains(&words[i].to_lowercase().as_str()) {
+                if let Some(first) = name(i + 1) {
+                    named.push(first);
+                    named.extend(name(i + 3).filter(|_| words[i + 2] == "or"));
+                }
+            }
+        }
+        named.sort_unstable();
+        named.dedup();
+        named
+    }
+
+    /// What the person and the bot read about a browser step names only the buttons its card has.
+    #[test]
+    fn step_texts_name_only_the_cards_buttons() {
+        use crate::server::{connection_suggest::ComposioReady, continuity::browser_sign_in_rule, routes::HELD_FOR_PERSON};
+        let card = include_str!("../../frontend/src/components/HumanStepCard.tsx");
+        let labels = include_str!("../../frontend/src/humanSteps.ts");
+        // Every kind's own label for the first button starts with Done ("Done, I'm signed in")
+        let done: Vec<&str> = labels.split("done: '").skip(1).filter_map(|l| l.split([',', '\'']).next()).collect();
+        assert!(done.len() >= 5 && done.iter().all(|d| *d == "Done"), "{done:?}");
+        assert!(card.contains("{text.done}") && card.contains(": 'Skip'}"), "the card's buttons changed: change these texts too");
+        let rules = [ComposioReady::Ready, ComposioReady::Off].map(browser_sign_in_rule);
+        for text in [HELD_FOR_PERSON, DESCRIPTION, &rules[0], &rules[1]] {
+            assert_eq!(buttons_named(text), ["Done", "Skip"], "{text}");
+        }
+        // The refusal to clear a step from Needs you names what the card does, not its buttons
+        let refused = crate::server::waiting::refused_text("use_step_decline");
+        assert_eq!(refused, "Do or skip the browser step instead, so the bot knows.");
     }
 }

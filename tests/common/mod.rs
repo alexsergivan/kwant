@@ -46,6 +46,8 @@
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
 //!   (a turn stopped mid-step).
+//! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
+//!   error result ([`late_error_marker`]); an empty text dies with no result at all.
 //!
 //! Each "once" above is once per kwant instance (the test's own `setup()`), never shared with
 //! another test in the binary. `REPLYSEQ`'s planned answers stay one set per binary: the test
@@ -205,6 +207,13 @@ ho_flag = ho and os.path.join(flags, "hung-" + ho[-1][0])
 if ho and not os.path.exists(ho_flag):
     open(ho_flag, "w").close()
     time.sleep(int(ho[-1][1]) / 1000.0)
+# LATEERROR:<base64>: then end with that text as claude's error result; with no text, just die
+le = re.findall(r"LATEERROR:([A-Za-z0-9+/=]*)", prompt)
+if le:
+    if le[-1]:
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
+            "result": base64.b64decode(le[-1]).decode()}))
+    sys.exit(1)
 # REPLYSEQ:<tag>: the next planned answer, seq-<tag>-1, seq-<tag>-2, ... (the last one repeats)
 sq = re.findall(r"REPLYSEQ:([A-Za-z0-9_]+)", prompt)
 if sq:
@@ -391,6 +400,13 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
     use base64::Engine;
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     format!("STREAMLINES:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// A prompt marker that makes the fake CLI end with claude's error result `text`, after any stream
+/// lines and `HANGONCE` wait; with an empty `text` it dies with no result.
+pub fn late_error_marker(text: &str) -> String {
+    use base64::Engine;
+    format!("LATEERROR:{}", base64::engine::general_purpose::STANDARD.encode(text))
 }
 
 pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {

@@ -166,3 +166,6 @@ export function notSentTo(err: unknown, to: string, question?: string): PlainErr
   if (p.kind === 'disk-full') return { ...p, head: `Not sent to ${to}`, why: `The disk kwant runs on is full. ${kept}` };
   return { ...p, head: `Not sent to ${to}`, why: p.why ?? kept };
 }
+
+/** The same, in one line: for an earlier question that is still held after something else was sent. */
+export const stillNotSent = (question: string) => `Not sent: “${shortQuote(question)}”`;
