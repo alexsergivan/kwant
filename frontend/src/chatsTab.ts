@@ -5,7 +5,7 @@ import type { InboxItem } from './api/inbox';
 import { stoppedByOutage } from './browserOutage';
 import { type H4Status, h4StuckAt, h4StuckLine, h4StartedAt, isLimitLine } from './h4Status';
 
-/** One bot waiting on you: the oldest approval, or else the oldest question or stop, or an open browser step. */
+/** One bot waiting on you: its oldest approval, else its oldest item to check, else its oldest question or stop, or an open browser step. */
 export interface NeedsYouRow {
   kwant_id: string;
   /** The amber status line: "Wants to open a pull request", "Asked you a question", "Needs you in the browser". */
@@ -40,12 +40,12 @@ export const approvalLine = (tool?: string | null): string => {
 
 /**
  * Bots that need you, oldest ask first (S1: by how long the ask has waited, whatever its kind), one row
- * each. The line names the thing that blocks the bot hardest (an approval over a question over a browser
- * step), and the oldest one when two block it the same. The row's time is the bot's oldest open ask of any
- * kind. A browser step alone has no time and goes last.
+ * each. The line names the thing that blocks the bot hardest (an approval, then something to check first,
+ * then any other question or stop, then a browser step), and the oldest one when two block it the same. The
+ * row's time is the bot's oldest open ask of any kind. A browser step alone has no time and goes last.
  */
 export function needsYouRows(waiting: AwayItem[], openSteps: Record<string, number>, kwantIds: Set<string>, toolsSteps: Record<string, number> = {}): NeedsYouRow[] {
-  const rank = (r: NeedsYouRow) => (r.item?.kind === 'approval' ? 0 : r.item ? 1 : 2);
+  const rank = (r: NeedsYouRow) => (r.item?.kind === 'approval' ? 0 : r.item?.check_question ? 1 : r.item ? 2 : 3);
   const rows = new Map<string, NeedsYouRow>();
   /** When the row's own item came; one without a readable time counts as the latest, so it never replaces a dated one. */
   const came = (r: NeedsYouRow) => {

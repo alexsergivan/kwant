@@ -36,6 +36,10 @@ pub struct WaitingItem {
     /// `None` when the chat's own Retry (resending the person's message) resumes it.
     #[sqlx(default)]
     pub retry: Option<String>,
+    /// The item asks the person to check whether a step went out ([`CHECK_FIRST`]). Not a column:
+    /// only [`Database::list_waiting`] works it out, everywhere else it is `false`.
+    #[sqlx(default)]
+    pub check_question: bool,
 }
 
 /// The `kind` of an item that says a bot's work stopped.
@@ -205,13 +209,14 @@ impl Database {
         Ok(sqlx::query_as::<_, WaitingItem>("SELECT * FROM waiting_on_person WHERE id = ?").bind(id).fetch_optional(&self.pool).await?)
     }
 
-    /// Still waiting (open or reminded), oldest first; `space` keeps that space's bots.
+    /// Still waiting (open or reminded), oldest first, each with its `check_question`; `space` keeps
+    /// that space's bots.
     pub async fn list_waiting(&self, space: Option<&super::spaces::SpaceId>) -> Result<Vec<WaitingItem>, DbError> {
-        Ok(sqlx::query_as::<_, WaitingItem>(
-            "SELECT * FROM waiting_on_person WHERE status != 'closed'
+        Ok(sqlx::query_as::<_, WaitingItem>(&format!(
+            "SELECT *, {CHECK_FIRST} AS check_question FROM waiting_on_person WHERE status != 'closed'
                AND (?1 IS NULL OR COALESCE((SELECT k.space_id FROM kwants k WHERE k.id = waiting_on_person.kwant_id), 'spc_default') = ?1)
-             ORDER BY created_at LIMIT 200",
-        )
+             ORDER BY created_at LIMIT 200"
+        ))
         .bind(space.map(|s| s.as_str()))
         .fetch_all(&self.pool)
         .await?)
