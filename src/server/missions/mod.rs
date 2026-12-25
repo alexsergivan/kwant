@@ -851,9 +851,13 @@ pub fn blocked_line(title: &str, reason: Option<&str>) -> String {
 
 /// The chat line for a task that ended failed. One a usage limit stopped (`why`, the reason it
 /// failed, classed `quota` like AutoFix classes it) didn't fail a check: it says who hit the limit
-/// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). `bot`: the
+/// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). One whose last
+/// browser step may have reached outside says to check that first, as the board does. `bot`: the
 /// task owner's name; `lead`: who gets the result, left out when it's the owner itself.
 pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&str>, lead: Option<&str>) -> String {
+    if why == Some(autofix::BUSY_OUTWARD_FIX) {
+        return format!("Failed: \"{title}\". {}", autofix::BUSY_OUTWARD_FIX);
+    }
     if !why.is_some_and(|w| autofix::classify("handoff", "error", w) == "quota") {
         return format!("Failed: \"{title}\" didn't pass its checks after {attempts} attempts. Retry it on the board.");
     }
@@ -877,14 +881,45 @@ async fn stopped_by_person(state: &AppState, task: &Task) -> bool {
     failed_detail(state, task).await.is_some_and(|d| d["stopped"] == true)
 }
 
-/// When the person stopped `task`'s turn (epoch ms), if that is why it is failed now; None once it
-/// was tried again or failed by itself.
-pub(crate) async fn stopped_at(state: &AppState, task: &Task) -> Option<i64> {
-    if task.state != "failed" {
-        return None;
+/// How the person ended a task, by its own history. The times are when they stopped it (epoch ms).
+pub(crate) enum EndedByPerson {
+    /// Stopped its turn: it is failed now and waits for Try again.
+    Stopped(i64),
+    /// Stopped it, then cancelled it.
+    StoppedThenCancelled(i64),
+    /// Cancelled it without stopping it first.
+    Cancelled,
+}
+
+/// How the person ended `task`; None while it goes on, once it was tried again, or when it failed
+/// or was cancelled by something else. An error when its history can't be read: the caller can't
+/// tell the person's stop from a failure then.
+pub(crate) async fn ended_by_person(state: &AppState, task: &Task) -> Result<Option<EndedByPerson>, DbError> {
+    if !matches!(task.state.as_str(), "failed" | "cancelled") {
+        return Ok(None);
     }
-    let e = failed_event(state, task).await?;
-    (e.detail_value()["stopped"] == true).then(|| e.created_at.timestamp_millis())
+    let events = state.db.task_events(&task.id, 50).await?;
+    let last = |to: &str| events.iter().rev().find(|e| e.to_state.as_deref() == Some(to));
+    let stopped = last("failed").filter(|e| e.detail_value()["stopped"] == true).map(|e| e.created_at.timestamp_millis());
+    if task.state == "failed" {
+        return Ok(stopped.map(EndedByPerson::Stopped));
+    }
+    let by_person = last("cancelled").is_some_and(|e| e.actor == "person");
+    Ok(by_person.then(|| stopped.map_or(EndedByPerson::Cancelled, EndedByPerson::StoppedThenCancelled)))
+}
+
+/// Whether only the person can tell if the last step of `task` went through: it failed, or ended
+/// blocked on its last attempt, on a browser step that may have reached outside. An error when
+/// that can't be told now: a read failed, or how its run ended isn't recorded yet.
+pub(crate) async fn check_first(state: &AppState, task: &Task) -> Result<bool, DbError> {
+    if !matches!(task.state.as_str(), "failed" | "blocked") {
+        return Ok(false);
+    }
+    // Asked first: once the failure is recorded, the read below finds it
+    if autofix::failure_due(state, task).await? {
+        return Err(DbError::Conflict("how the task's last run ended isn't recorded yet".into()));
+    }
+    autofix::may_have_sent(state, &task.id).await
 }
 
 /// The detail of `task`'s last move to failed.
@@ -1310,6 +1345,12 @@ mod tests {
         for why in [None, Some("the CLI exited"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
             assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
         }
+    }
+
+    #[test]
+    fn a_task_whose_last_step_may_have_reached_outside_says_to_check_it_first() {
+        let line = failed_line("Post the news", 1, Some(autofix::BUSY_OUTWARD_FIX), Some("Researcher"), Some("Assistant"));
+        assert_eq!(line, format!("Failed: \"Post the news\". {}", autofix::BUSY_OUTWARD_FIX));
     }
 
     #[test]

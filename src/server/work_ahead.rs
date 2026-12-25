@@ -206,6 +206,8 @@ pub async fn run(state: &AppState, c: Candidate, row: WorkAheadRun) -> Option<Me
     };
     let mut opts = TurnOpts::default();
     (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
+    // The model's error is a failed run, never the post
+    opts.error_result_fails = true;
     let reply = turn_once(&scope, &c.lead, prompt(c.quiet_hours), opts).await;
     let tokens = state.turns.job_tokens(&job.id);
     if tokens > MAX_RUN_TOKENS {

@@ -4,6 +4,8 @@
 //! nothing runs the message again by itself. Any other failed reply reads as before.
 
 use crate::common::*;
+use crate::lost_browser_answer_test::{scroll_while_a_person_has_the_browser, token_of_running};
+use crate::restart_browser_step_test::{env_with, FakeBrowser};
 use kwnt::db::{
     models::Message,
     parked::{NewParkedTurn, ParkedTurn},
@@ -269,7 +271,32 @@ async fn a_reply_still_busy_after_its_retries_keeps_its_one_ask() {
     not_run_again(&env, &end, "CBSSPENT").await;
 }
 
+/// The busy step was harmless and the reply didn't end on it: the person may have done the rest.
+#[tokio::test]
+async fn a_reply_whose_step_was_refused_after_a_harmless_busy_one_is_not_run_again() {
+    let env = env_with(&FakeBrowser::default()).await;
+    let rx = env.state.event_sender.subscribe();
+    let prompt = "Read it CBSREFUSED HANGONCE:cbsrefused:12000 REPLYTAG:cbsrefused";
+    send_with_busy_step(&env, prompt, harmless()).await;
+    let token = token_of_running(&env, &env.a).await;
+    scroll_while_a_person_has_the_browser(&env, &env.a, token).await;
+    let end = ended(&env, rx).await;
+    not_run_again(&env, &end, "CBSREFUSED").await;
+    assert!(end.asks.is_empty() && end.opened == 0, "{:?}", end.asks);
+    assert!(end.with_meta("browser_busy").is_empty(), "{:#?}", end.chat);
+}
+
 // Guards, green before the change too
+
+#[tokio::test]
+async fn a_reply_that_ends_on_a_harmless_busy_step_still_runs_again_by_itself() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    send_with_busy_step(&env, "Read it CBSAGAIN HANGONCE:cbsagain:2500 REPLYTAG:cbsagain", harmless()).await;
+    let end = ended(&env, rx).await;
+    assert_eq!(end.parked.iter().map(|p| p.reason.as_str()).collect::<Vec<_>>(), [busy_retry::REASON_1], "{:#?}", end.chat);
+    assert!(end.asks.is_empty(), "nothing to do: {:?}", end.asks);
+}
 
 #[tokio::test]
 async fn a_reply_that_fails_after_a_harmless_busy_step_reads_as_before() {

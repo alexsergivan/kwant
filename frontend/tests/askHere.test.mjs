@@ -13,6 +13,8 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMP
   if (k in dom.window) Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 g.IS_REACT_ACT_ENVIRONMENT = false;
+// Reduced motion: the strip goes at once, without its 120 ms fade
+g.window.matchMedia = (q) => ({ matches: q.includes('prefers-reduced-motion'), media: q, addEventListener() {}, removeEventListener() {} });
 
 const m = await loadBundled(`
   export { default as React } from 'react';

@@ -826,12 +826,23 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             None => return (None, None),
         },
         "key" => None,
+        // `type` with a ref clicks that element first
+        "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
+            Some(needle) => Some(needle),
+            None => return (None, None),
+        },
         _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
+            // Typing by number clicks first, and an unread page can't show a box from a button,
+            // so it is judged as a click on the stored address. The typed words stay out
+            if action == "type" {
+                let as_click = serde_json::json!({ "action": "click" });
+                return (browser_act_reason(&as_click, url.as_deref()), None);
+            }
             return (None, seen(url.as_deref(), None));
         }
     };
@@ -845,6 +856,19 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         if let Some(why) = browser_act_reason(args, Some(now)) {
             return (Some(why), click);
         }
+    }
+    if action == "type" {
+        // The click that comes before the typing is judged like any other click. Not on a field or
+        // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
+        // by the words next to it may be a button in all but name, so it is judged either way
+        let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
+        if !clicked {
+            return (None, None);
+        }
+        // The address rule, then the page's, as for a click. Only the action goes in: the typed
+        // words are not the label of the click
+        let as_click = serde_json::json!({ "action": "click" });
+        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }

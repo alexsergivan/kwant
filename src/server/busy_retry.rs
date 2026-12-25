@@ -75,10 +75,10 @@ pub enum Ended {
     /// busy one; any other counts as answered, so it isn't retried by itself.
     Lost,
     /// The browser or its page went away under the step. One that may reach outside is noted like
-    /// a busy one; any other leaves an earlier note alone.
+    /// a busy one; any other counts as one that never ran.
     Gone,
     /// The step never got to the page (no page to be had, a person holds the browser, the loop
-    /// stop): an earlier note stays as it was.
+    /// stop): an earlier step that may reach outside stays noted, a harmless one is forgotten.
     NeverRan,
 }
 
@@ -200,8 +200,9 @@ pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &
 
 /// [`note`], and the same for the step saved with the running reply: one that may reach outside
 /// stays saved when it ended busy or its answer got lost; once the browser answered (this step or a
-/// later one), or a later step ended busy instead, it is forgotten. A step that never ran changes
-/// neither: an earlier one it was saved over is put back.
+/// later one), or a later step ended busy instead, it is forgotten. A step that never ran leaves an
+/// earlier one that may reach outside noted and saved (put back if it was saved over it), and
+/// clears a harmless one: the reply didn't end on that one, so it isn't run again by itself.
 pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value, ended: Ended) {
     if turn_id.is_empty() {
         return;
@@ -214,9 +215,14 @@ pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &s
         Ended::Answered | Ended::Lost => false,
         Ended::Gone | Ended::NeverRan => {
             return match before {
-                _ if !step.is_outward() => {}
-                Some(before) => save(db, turn_id, &before).await,
-                None => forget(db, turn_id, &step).await,
+                Some(before) if step.is_outward() => save(db, turn_id, &before).await,
+                Some(_) => {}
+                None => {
+                    note(turn_id, tool, args, false);
+                    if step.is_outward() {
+                        forget(db, turn_id, &step).await;
+                    }
+                }
             };
         }
     };
@@ -1136,6 +1142,34 @@ mod tests {
         assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
         assert!(may_have_sent(&turn));
         let _ = take(&turn);
+    }
+
+    /// What is noted and saved after a busy scroll and then `args`, which ended as `ended`.
+    async fn left_after_a_busy_scroll(args: Value, ended: Ended) -> (Option<Step>, Option<String>) {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        let scroll = json!({"action": "scroll"});
+        step_starts(&db, &turn, "browser_act", &scroll).await;
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Busy).await;
+        assert!(noted(&turn).is_some(), "the busy scroll is noted");
+        step_starts(&db, &turn, "browser_act", &args).await;
+        step_ended(&db, &turn, "browser_act", &args, ended).await;
+        (take(&turn), saved(&db, &turn).await)
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_that_never_ran_clears_a_harmless_busy_one() {
+        assert_eq!(left_after_a_busy_scroll(json!({"action": "scroll"}), Ended::NeverRan).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn an_outward_step_that_never_ran_clears_a_harmless_busy_one() {
+        assert_eq!(left_after_a_busy_scroll(json!({"action": "click", "text": "Send"}), Ended::NeverRan).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_whose_browser_went_away_clears_a_harmless_busy_one() {
+        assert_eq!(left_after_a_busy_scroll(json!({"action": "scroll"}), Ended::Gone).await, (None, None));
     }
 
     /// A save that fails is only logged: both calls return, so the step runs, and the note in

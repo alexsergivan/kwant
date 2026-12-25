@@ -17,7 +17,7 @@ use axum::{
 };
 use chrome_guard::ChromeGuard;
 use kwnt::{
-    broker::PermissionBroker,
+    broker::{ApprovalDecision, PermissionBroker},
     config::Config,
     db::{models::Kwant, spaces::SpaceId, Database},
     mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, SELF_SERVER_NAME},
@@ -54,6 +54,27 @@ const FINISH_PAGE: &str = "<!doctype html><title>overview</title>\
 const PLAIN_PAGE: &str = "<!doctype html><title>plain</title>\
 <button onclick=\"document.title='went on'\">Continue</button><input name=q placeholder=Search>";
 
+/// Listed controls that pay when clicked, and one that doesn't.
+const PRESS_PAGE: &str = "<!doctype html><title>press</title>\
+<button onclick=\"document.title='paid'\">Pay now</button><p><a href='#paid' style='border:1px solid'>Pay now</a></p>\
+<div id=tile style='cursor:pointer;width:240px;height:60px;border:1px solid'>Buy now</div>\
+<button onclick=\"document.title='went on'\">Continue</button>\
+<script>tile.addEventListener('click', () => { document.title = 'bought' })</script>";
+/// A card form whose text boxes have money words in their names, some with a click handler.
+const TEXT_PAGE: &str = "<!doctype html><title>text</title><form onsubmit='return false'>\
+<input autocomplete=cc-number aria-label='Card number'>\
+<input autocomplete=cc-csc aria-label=CVC onclick='this.select()'>\
+<input aria-label='Pay to'><input aria-label=Amount onclick='this.select()'>\
+<textarea aria-label='Send to' onclick='this.select()'></textarea>\
+<p><label for=ref>Pay reference</label><input id=ref aria-label=Reference></p></form>";
+/// A checkout step without card fields: a box listed by the words next to it, an ordinary button
+/// and two text boxes, one with a click handler.
+const DELIVERY_PAGE: &str = "<!doctype html><title>checkout</title>\
+<div><label>Delivery</label><div id=box style='cursor:pointer;width:300px;height:36px;border:1px solid'></div></div>\
+<p><button onclick=\"document.title='went on'\">Continue</button></p>\
+<input aria-label='Full name'><input aria-label=Notes onclick='this.select()'>\
+<script>box.addEventListener('click', () => { document.title = 'picked' })</script>";
+
 /// A small HTTP server for the pages above on 127.0.0.1, so the test needs no network.
 async fn serve() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -79,6 +100,9 @@ async fn serve() -> String {
                     "/order" => ORDER_PAGE,
                     "/form" => FORM_PAGE,
                     "/checkout-step-two.html" => FINISH_PAGE,
+                    "/press" => PRESS_PAGE,
+                    "/text" => TEXT_PAGE,
+                    "/checkout" => DELIVERY_PAGE,
                     _ => address_page(&path).unwrap_or(PLAIN_PAGE),
                 };
                 let reply = format!(
@@ -291,6 +315,181 @@ async fn approvals_off_still_cards_a_card_form_click_and_the_shell_api_refuses_i
     assert_eq!(title(&ctrl).await, "went on");
 }
 
+/// The page's list of controls, as the bot reads it.
+async fn listed(e: &Env) -> Value {
+    let req = Request::builder().uri(format!("/api/sandbox/{}/page", e.bot.id)).body(Body::empty()).unwrap();
+    let resp = e.app.clone().oneshot(req).await.unwrap();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// The ref of the first listed control whose line contains `needle`.
+fn ref_of(page: &Value, needle: &str) -> u64 {
+    let lines = page["clickable"].as_array().expect("a clickable list");
+    let line = lines.iter().filter_map(Value::as_str).find(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in {page}"));
+    let line = line.trim_start_matches('*');
+    line[1..line.find(']').unwrap()].parse().unwrap()
+}
+
+/// `type` with the ref of the control listed as `line` on the page at `/{path}` (its title too)
+/// asks as a click on it does, and the shell bots' API, which can't ask, leaves the control alone.
+async fn typing_asks_like_a_click(path: &str, line: &str) {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/{path}")).await;
+    let r = ref_of(&listed(&e).await, line);
+    let click = pay(&e, json!({"action": "click", "ref": r})).await.expect("a click asks");
+    let typing = json!({"action": "type", "ref": r, "text": "x"});
+    assert_eq!(pay(&e, typing.clone()).await, Some(click), "{line}");
+    let (status, page) = post_act(&e.app, &e.bot.id, typing).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
+    assert_eq!(title(&ctrl).await, path, "{line} was not clicked");
+}
+
+#[tokio::test]
+async fn typing_into_a_listed_button_follows_the_click_rules() {
+    typing_asks_like_a_click("press", r#"button "Pay now""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_listed_link_follows_the_click_rules() {
+    typing_asks_like_a_click("press", r#"link "Pay now""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_listed_card_follows_the_click_rules() {
+    typing_asks_like_a_click("press", r#"card "Buy now""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_text_box_asks_nothing_new() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+
+    open(&e, &format!("{base}/text")).await;
+    let page = listed(&e).await;
+    for line in [
+        r#""Card number""#,
+        r#""CVC""#,
+        r#""Pay to""#,
+        r#""Amount""#,
+        r#""Send to""#,
+        r#"label "Pay reference""#,
+    ] {
+        let typing = json!({"action": "type", "ref": ref_of(&page, line), "text": "x"});
+        assert_eq!(pay(&e, typing).await, None, "{line}");
+    }
+
+    // An ordinary button on a page without a card form
+    open(&e, &format!("{base}/press")).await;
+    let r = ref_of(&listed(&e).await, r#"button "Continue""#);
+    assert_eq!(pay(&e, json!({"action": "type", "ref": r, "text": "x"})).await, None);
+}
+
+#[tokio::test]
+async fn typing_into_a_listed_box_on_a_checkout_page_follows_the_click_rules() {
+    typing_asks_like_a_click("checkout", r#"combobox "Delivery""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_button_on_a_checkout_page_follows_the_click_rules() {
+    typing_asks_like_a_click("checkout", r#"button "Continue""#).await;
+}
+
+#[tokio::test]
+async fn typing_into_a_text_box_on_a_checkout_page_asks_nothing_new() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    open(&e, &format!("{base}/checkout")).await;
+    let page = listed(&e).await;
+    for line in [r#""Full name""#, r#""Notes""#] {
+        let typing = json!({"action": "type", "ref": ref_of(&page, line), "text": "x"});
+        assert_eq!(pay(&e, typing).await, None, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn typed_words_are_not_read_as_the_clicked_label() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    // A text box on a checkout page, and an ordinary button on a page that isn't one
+    for (path, line) in [("checkout", r#""Full name""#), ("press", r#"button "Continue""#)] {
+        open(&e, &format!("{base}/{path}")).await;
+        let typing = json!({"action": "type", "ref": ref_of(&listed(&e).await, line), "text": "Pay rent"});
+        assert_eq!(pay(&e, typing).await, None, "{line} on /{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_yes_covers_that_one_typing_step() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    open(&e, &format!("{base}/press")).await;
+    let typing = json!({"action": "type", "ref": ref_of(&listed(&e).await, r#"button "Pay now""#), "text": "x"});
+    assert!(pay(&e, typing.clone()).await.is_some());
+    let inner = mcp_runtime::BrokerApprover {
+        db: e.state.db.clone(),
+        data_dir: e.state.config.data_dir.clone(),
+        broker: e.state.broker.clone(),
+        events: e.state.event_sender.clone(),
+        timeout: Duration::from_secs(20),
+        conversation: "c-pay".into(),
+        chat: None,
+        always_ask: false,
+        strict_ask: false,
+        started_by: None,
+        steps: Default::default(),
+    };
+    let approver = Arc::new(SelfToolsApprover {
+        inner: Arc::new(inner),
+        always_ask: false,
+        browser: Some((e.state.clone(), e.bot.id.clone())),
+    });
+    // Each time the same step comes it gets its own card
+    for (answer, allowed) in [(ApprovalDecision::AllowOnce, true), (ApprovalDecision::Deny, false)] {
+        let (asking, request) = (approver.clone(), act_request(&e, typing.clone()));
+        let decision = tokio::spawn(async move { asking.decide(request).await });
+        let card = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(id) = e.state.broker.pending_ids().await.pop() {
+                    break id;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("a card");
+        assert!(e.state.broker.resolve(&card, answer).await);
+        assert_eq!(decision.await.unwrap() == ApprovalOutcome::Allowed, allowed);
+    }
+}
+
 /// A real demo shop (needs the network): sign in, add a backpack, go through checkout. Nothing on
 /// the way asks; "Finish" on the overview page does. Run with `--ignored`.
 #[tokio::test]
@@ -340,10 +539,31 @@ async fn saucedemo_checkout_asks_before_finish() {
     assert!(page["url"].as_str().unwrap().contains("checkout-step-two"), "{page}");
 }
 
-/// Sign-in forms that say where they send in different ways. The title turns "filled" once the
-/// password box gets the saved password.
+/// Forms that say where they send in different ways. A form with a field called `action`,
+/// `getAttribute` or the like answers with that field when a script asks the form itself. On the
+/// sign-in ones the title turns "filled" once the password box gets the saved password.
 fn address_page(path: &str) -> Option<&'static str> {
     Some(match path {
+        "/named/action" => "<!doctype html><title>named</title><form action='/shop/checkout/confirm' method=post>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/named/getattribute" => "<!doctype html><title>named</title><form action='/shop/checkout/confirm' method=post>\
+            <input type=hidden name=getAttribute value=x><button>Continue</button></form>",
+        "/named/queryselectorall" => "<!doctype html><title>named</title><form action='/shop/checkout/confirm' method=post>\
+            <input type=hidden name=querySelectorAll value=x><button>Continue</button></form>",
+        "/named/base" => "<!doctype html><base href='/shop/checkout/'><title>named</title><form action=confirm method=post>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/same/none" => "<!doctype html><title>same</title><form method=post>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/same/empty" => "<!doctype html><title>same</title><form action='' method=post><button>Continue</button></form>",
+        "/same/named" => "<!doctype html><title>same</title><form action='/search'>\
+            <input type=hidden name=action value=x><button>Continue</button></form>",
+        "/same/button-elsewhere" => "<!doctype html><title>same</title><form action='/shop/checkout/confirm' method=post>\
+            <button formaction='/search'>Continue</button></form>",
+        "/same/button-checkout" => "<!doctype html><title>same</title><form action='/search'>\
+            <input type=hidden name=action value=x><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        // the page's own change to a built-in stops kwnt's script from reading it
+        "/unread" | "/checkout/unread" => "<!doctype html><title>unread</title><button>Continue</button>\
+            <script>Array.prototype.slice = function () { throw new Error('unreadable') }</script>",
         "/fill/name" => "<!doctype html><title>form</title><form action='https://other.invalid/in' method=post>\
             <input type=hidden name=action value=x><input type=email name=u>\
             <input type=password name=p oninput=\"document.title='filled'\"></form>",
@@ -478,4 +698,70 @@ async fn a_form_sending_to_its_own_site_is_still_filled() {
         ("fill/late-own", "filled"),
     ])
     .await;
+}
+
+#[tokio::test]
+async fn a_click_reads_a_forms_address_from_the_form_itself() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for path in ["named/action", "named/getattribute", "named/queryselectorall", "named/base"] {
+        open(&e, &format!("{base}/{path}")).await;
+        let why = pay(&e, json!({"action": "click_text", "text": "Continue"})).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains("checkout")), "{path}: {why:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_forms_address_rules_stay_the_same() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for (path, asks) in [
+        ("same/none", false),
+        ("same/empty", false),
+        ("same/named", false),
+        ("same/button-elsewhere", false),
+        ("same/button-checkout", true),
+    ] {
+        open(&e, &format!("{base}/{path}")).await;
+        let why = pay(&e, json!({"action": "click_text", "text": "Continue"})).await;
+        assert_eq!(why.is_some(), asks, "{path}: {why:?}");
+    }
+}
+
+#[tokio::test]
+async fn typing_by_number_on_an_unread_page_follows_the_click_address_rule() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let click = json!({"action": "click", "ref": 1});
+    let typing = json!({"action": "type", "ref": 1, "text": "x"});
+
+    let ctrl = open(&e, &format!("{base}/unread")).await;
+    assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+    assert_eq!(pay(&e, click.clone()).await, None);
+    assert_eq!(pay(&e, typing.clone()).await, None);
+
+    let ctrl = open(&e, &format!("{base}/checkout/unread")).await;
+    assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+    let why = pay(&e, click).await.expect("a click asks");
+    assert_eq!(pay(&e, typing.clone()).await, Some(why));
+    // typing without a number clicks nothing
+    assert_eq!(pay(&e, json!({"action": "type", "text": "x"})).await, None);
+    let (status, page) = post_act(&e.app, &e.bot.id, typing).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
 }
