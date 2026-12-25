@@ -21,7 +21,7 @@ card_art: avatar:devops
 </ol>
 <figure>
   <div class="frame">{{shot:v01238-dev-mode-off-card|A close-up of General in the settings of the Trailhead Outfitters space. The Dev mode card reads Off and says: Found demo-org/demo-app in Shop team. Turn it on and your bots review pull requests, show what landed and guard deploys. Below that are the button Turn on Dev mode, a Details button, and the line You can turn it off any time.|(max-width: 860px) 100vw, 760px}}</div>
-  <figcaption>The card names the repo it found. One press turns Dev mode on.</figcaption>
+  <figcaption>kwant finds each team's repo. One press turns Dev mode on.</figcaption>
 </figure>
 <p>When a team already has a repo, a strip above #general offers Dev mode too. <strong>Turn on Dev mode</strong> there only opens the card.</p>
 <p>kwant finds each team's repo: the team's repo link, or its folder when that folder is a git checkout. It watches all of them, up to 10 per space. It reads this on your machine, with no network. A sign-in token inside a folder's git remote is dropped and never logged or stored. Don't put a token in a team's repo link: kwant keeps that link as you typed it. Use the server's SSH key or a git credential helper instead.</p>

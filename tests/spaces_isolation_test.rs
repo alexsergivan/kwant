@@ -613,8 +613,12 @@ where
     S: futures::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
     E: std::fmt::Debug,
 {
-    let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("an event").unwrap().unwrap();
-    let text = String::from_utf8_lossy(&chunk).to_string();
+    let mut text = String::from(":");
+    // A comment (the stream's opening line) isn't an event
+    while text.starts_with(':') {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("an event").unwrap().unwrap();
+        text = String::from_utf8_lossy(&chunk).to_string();
+    }
     let data = text.lines().find_map(|l| l.strip_prefix("data:")).expect("a data line").trim().to_string();
     serde_json::from_str(&data).unwrap()
 }

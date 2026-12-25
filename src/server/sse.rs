@@ -190,6 +190,11 @@ pub async fn wire_event(db: &Database, cache: &mut HashMap<String, Option<String
 /// unknown space is a 404 and an archived one a 409, as for the collections. A reader that falls
 /// more than [`super::EVENT_BUFFER`] events behind loses its connection, so it reconnects and
 /// reloads instead of missing events quietly.
+///
+/// live-stream-speaks-first (0.12.41): the stream opens with one comment line, which `EventSource`
+/// ignores. A proxy that waits for the first bytes would otherwise hold a quiet stream back until
+/// the first keep-alive, and a working connection would look like a hanging one. The header asks
+/// nginx not to buffer this one answer.
 pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
     let only = match super::spaces::space_param(uri.query()) {
         None => None,
@@ -198,6 +203,7 @@ pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
             Err(r) => return r,
         },
     };
+    // Before the opening line goes out, so an event right after it is never lost
     let rx = state.event_sender.subscribe();
     let cache = Arc::new(Mutex::new(HashMap::new()));
     let stream = BroadcastStream::new(rx)
@@ -221,7 +227,8 @@ pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
             async move { keep.then(|| Ok::<_, Infallible>(Event::default().data(wire.to_string()))) }
         });
 
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+    let open = futures::stream::once(async { Ok::<_, Infallible>(Event::default().comment("open")) });
+    ([("x-accel-buffering", "no")], Sse::new(open.chain(stream)).keep_alive(KeepAlive::default())).into_response()
 }
 
 /// Whether a wire event goes to a connection scoped to `space` (every event when unscoped).

@@ -216,6 +216,19 @@ fn fallback_summary(row: &AwayRow) -> &'static str {
     }
 }
 
+/// inbox-row-says-check-first: the line of a routine run that stopped at a step which may have
+/// gone out, next to its Run again (Mira's words).
+const CHECK_FIRST: &str = "Check whether it went through before you run it again. It may have sent, posted or paid for something.";
+
+/// Whether a failed routine run stopped at such a step. Read from the run's stored error, never
+/// from the bot's reply: with a reply in `body` the error is the `fallback`.
+fn check_first(row: &AwayRow) -> bool {
+    use super::busy_retry::{gave_up, Exit};
+    row.kind == "routine_run"
+        && matches!(row.status.as_str(), "error" | "incomplete")
+        && row.fallback.as_deref().or(row.body.as_deref()).and_then(gave_up) == Some(Exit::Outward)
+}
+
 pub(super) fn item(row: AwayRow) -> Value {
     let (title, summary) = match row.kind.as_str() {
         "approval" => {
@@ -235,6 +248,7 @@ pub(super) fn item(row: AwayRow) -> Value {
             };
             (clip_title(&row.title), summary)
         }
+        _ if check_first(&row) => (clip_title(&row.title), CHECK_FIRST.into()),
         _ => {
             // A usage-limit line is not a summary of anything (also when an older run saved one)
             let usable = |text: Option<&str>| {

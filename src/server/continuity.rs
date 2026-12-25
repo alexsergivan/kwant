@@ -837,6 +837,12 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
+            // Typing by number clicks first, and an unread page can't show a box from a button,
+            // so it is judged as a click on the stored address. The typed words stay out
+            if action == "type" {
+                let as_click = serde_json::json!({ "action": "click" });
+                return (browser_act_reason(&as_click, url.as_deref()), None);
+            }
             return (None, seen(url.as_deref(), None));
         }
     };

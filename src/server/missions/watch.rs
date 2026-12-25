@@ -65,6 +65,10 @@ pub const ALLOWED_TOOLS: &[&str] = &[
 pub const REFUSED_TEXT: &str = "This is a watch turn: check the claims and call watch_report. \
      It can't approve, verify, change or hand off anything; kwant applies your report when the turn ends.";
 
+/// Why a send-back is refused after a run that ended on a busy step that may have reached outside.
+/// The report puts it after "Couldn't restart ...: " or "Couldn't ask ...: ".
+const MAY_HAVE_SENT: &str = "the task's last step may already have gone through, so check it first";
+
 /// Task states a stopped mission's tasks may be in (contract §3, rule 2).
 const SETTLED: [&str; 6] = ["verified", "review", "blocked", "needs_you", "failed", "cancelled"];
 
@@ -1199,6 +1203,15 @@ async fn send_back(state: &AppState, m: &Mission, bot: &Kwant, check: &WatchChec
         return no(out, "the claim holds");
     }
     let Some(to) = restart_target(&t.state) else { return no(out, "it moved meanwhile") };
+    // Its last browser step may have gone out: only the person can tell, then they press Retry
+    match super::autofix::may_have_sent(state, &t.id).await {
+        Ok(false) => {}
+        Ok(true) => return no(out, MAY_HAVE_SENT),
+        Err(e) => {
+            tracing::warn!(task = %t.id, error = %e, "watch send-back not applied: couldn't read the task's last run");
+            return no(out, "kwant couldn't move it");
+        }
+    }
     let note = if a.kind == "restart" { format!("{}, watching the mission: {}", bot.name, a.text) } else { format!("{} asks for {}", bot.name, a.text) };
     let detail = json!({"watch_check_id": check.id, "action": a.kind});
     if to == "ready" && t.attempts + 1 >= t.max_attempts {

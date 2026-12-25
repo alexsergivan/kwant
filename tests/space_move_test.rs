@@ -630,3 +630,34 @@ async fn k_a_mode_the_new_server_picks_is_not_the_persons_choice() {
     let (_, chosen) = chosen_after_import(&other, &with_header(&bytes, &h)).await;
     assert!(!chosen, "a fallback mode isn't the person's choice");
 }
+
+/// The note on what stays behind names the repo in its plain form; the team's row travels as before.
+#[tokio::test]
+async fn a_move_note_shows_the_plain_repo_link() {
+    let mac = setup().await;
+    let s = seed(&mac).await;
+    let typed = "https://not-a-real-one@host.example/acme/web.git";
+    for (name, link) in [("Web", typed), ("Ops", "https://name:not-a-real-one@host.example/acme/ops.git")] {
+        let team = NewTeam {
+            name: name.into(),
+            description: None,
+            icon: None,
+            lead_kwant_id: s.bots[0].clone(),
+            member_kwants: vec![s.bots[0].clone()],
+            workspace_path: None,
+            repo_url: Some(link.into()),
+        };
+        mac.state.db.create_team(&s.space, &team).await.unwrap();
+    }
+
+    let bytes = archive(&mac, &s.space).await;
+    let h = header(&bytes);
+    let left = h["left_behind"]["folders"].as_array().unwrap();
+    for (name, plain) in [("Web", "https://host.example/acme/web.git"), ("Ops", "https://host.example/acme/ops.git")] {
+        let note = left.iter().find(|f| f["team"] == name).unwrap_or_else(|| panic!("{left:?}"));
+        assert_eq!(note["why"], format!("a clone of {plain}; it is cloned again there"));
+    }
+    assert!(!h.to_string().contains("not-a-real-one"), "{h}");
+    let rows = String::from_utf8(entries(&bytes)["rows/teams.jsonl"].clone()).unwrap();
+    assert!(rows.contains(typed), "the row still has the link the clone there uses");
+}

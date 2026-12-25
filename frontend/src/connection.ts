@@ -1,3 +1,5 @@
+import { READ_LIMIT_MS, readWithin } from './readWithin';
+
 /**
  * #1815 offline-and-timer: whether the live connection to kwant (the event stream) is up, as the person sees it.
  *
@@ -98,7 +100,7 @@ export interface StreamLike {
 }
 
 export interface KeptStream {
-  /** Closes the stream and stops reopening it. */
+  /** Closes the stream, stops reopening it, and stops a sign-in check that is still running. */
   dispose(): void;
 }
 
@@ -117,7 +119,8 @@ export function keepStreamOpen({
   open: () => StreamLike;
   onOpen: () => void;
   onError: () => void;
-  signedIn?: () => Promise<SignInCheck>;
+  /** Must always settle: the stream is only reopened after it. `left` aborts on dispose. */
+  signedIn?: (left: AbortSignal) => Promise<SignInCheck>;
   onSignedOut?: () => void;
   delays?: readonly number[];
   timers?: Timers;
@@ -126,6 +129,7 @@ export function keepStreamOpen({
   let done = false;
   let retry: unknown = null;
   let stream: StreamLike | null = null;
+  const left = new AbortController();
   const start = () => {
     if (done) return;
     const s = open();
@@ -144,7 +148,7 @@ export function keepStreamOpen({
       failures += 1;
       retry = timers.set(() => {
         retry = null;
-        signedIn()
+        signedIn(left.signal)
           .catch((): SignInCheck => 'unknown')
           .then((state) => {
             if (done) return;
@@ -162,6 +166,7 @@ export function keepStreamOpen({
   return {
     dispose() {
       done = true;
+      left.abort();
       if (retry !== null) timers.clear(retry);
       retry = null;
       stream?.close();
@@ -170,14 +175,22 @@ export function keepStreamOpen({
   };
 }
 
-/** Whether this browser is still signed in, from /api/auth/status (not guarded, so it answers when signed out). */
-export async function streamSignInCheck(send: typeof fetch = (...a) => fetch(...a)): Promise<SignInCheck> {
+/**
+ * Whether this browser is still signed in, from /api/auth/status (not guarded, so it answers when signed out). It ends
+ * after 15 s, the answer's text included: no answer in time is 'unknown', never 'out', so the stream is tried again.
+ */
+export async function streamSignInCheck(
+  send: typeof fetch = (...a) => fetch(...a),
+  left: AbortSignal = new AbortController().signal,
+): Promise<SignInCheck> {
   try {
-    const res = await send('/api/auth/status', { cache: 'no-store' });
-    if (res.status === 401 || res.status === 403) return 'out';
-    if (!res.ok) return 'unknown';
-    const s = (await res.json()) as { auth_required?: unknown; authenticated?: unknown };
-    return s.auth_required === true && s.authenticated === false ? 'out' : 'in';
+    return await readWithin(send, READ_LIMIT_MS, left, async (get): Promise<SignInCheck> => {
+      const res = await get('/api/auth/status', { cache: 'no-store' });
+      if (res.status === 401 || res.status === 403) return 'out';
+      if (!res.ok) return 'unknown';
+      const s = (await res.json()) as { auth_required?: unknown; authenticated?: unknown };
+      return s.auth_required === true && s.authenticated === false ? 'out' : 'in';
+    });
   } catch {
     return 'unknown';
   }
