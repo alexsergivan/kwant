@@ -94,7 +94,7 @@ async fn a_stuck_routine_after_a_busy_send_says_to_check_it_and_is_not_run_again
     ran_once(&env, "SRSSEND").await;
     let told = told(rx);
     assert_eq!(told.len(), 1, "one notice: {told:?}");
-    assert!(told[0].contains("may reach outside") && !told[0].contains("retried"), "{}", told[0]);
+    assert!(told[0].contains("may have sent, posted or paid") && !told[0].contains("retried"), "{}", told[0]);
 }
 
 #[tokio::test]
