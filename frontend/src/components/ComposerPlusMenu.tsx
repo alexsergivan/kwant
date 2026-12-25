@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Boxes, Paperclip, Plus } from 'lucide-react';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
@@ -18,8 +18,8 @@ export const ComposerPlusMenu: React.FC<{
   teaser: string;
 }> = ({ phone, toolClass, attachDisabled, attachTitle, onAttach, onNewPocketApp, teaser }) => {
   const [open, setOpen] = useState(false);
-  // The menu opens upward with its right edge on "+"'s right edge, and moves right only if that would put its
-  // left edge closer than 8 px to the window (Mira's design check, b1).
+  // The menu opens upward with its right edge on "+"'s right edge, and moves sideways only if that would put an edge
+  // closer than 8 px to the window (Mira's design check, b1). `shift` is how far right it moves.
   const [shift, setShift] = useState(0);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -28,11 +28,26 @@ export const ComposerPlusMenu: React.FC<{
     setOpen(false);
     if (refocus) btn.current?.focus();
   };
-  useEffect(() => {
-    if (!open) return;
+  // "+" moves while the menu is open: on a phone the composer folds back to one row when the menu takes the focus from
+  // the message box, and unfolds for text or a file. Each of those renders the composer, and this menu with it, so the
+  // place is worked out on every render, before it is painted. A new window size may render nothing, so it is watched.
+  // `transition-none` here and on the phone's message box: under reduced motion look.css gives everything a 0.01ms
+  // transition, so a move without it is painted in the old place first.
+  const place = () => {
     const r = btn.current?.getBoundingClientRect();
     const w = menu.current?.offsetWidth ?? 0;
-    if (r && w) setShift(Math.max(0, 8 - (r.right - w)));
+    if (r && w) setShift(Math.max(8 - (r.right - w), Math.min(0, document.documentElement.clientWidth - 8 - r.right)));
+  };
+  useLayoutEffect(() => {
+    if (open) place();
+  });
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     items()[0]?.focus();
     const away = (e: PointerEvent) => {
       const t = e.target as Node;
@@ -88,7 +103,7 @@ export const ComposerPlusMenu: React.FC<{
           aria-label="Add"
           onKeyDown={onKey}
           style={shift ? { right: -shift } : undefined}
-          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[min(300px,calc(100vw-24px))] rounded-2xl border border-hairline-strong bg-surface-raised p-1.5 shadow-raised animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
+          className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[min(300px,calc(100vw-24px))] rounded-2xl border border-hairline-strong bg-surface-raised p-1.5 shadow-raised transition-none animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
         >
           <button
             type="button"

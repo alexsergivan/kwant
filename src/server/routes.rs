@@ -1234,13 +1234,14 @@ pub(super) fn channel_member_ids(channel: &Channel, team: Option<&Team>, all_kwa
     }
 }
 
+/// What a turn is told about its team: the repo link as it's shown, not as stored.
 fn team_context(t: &Team) -> crate::drivers::TeamContext {
     crate::drivers::TeamContext {
         id: t.id.clone(),
         name: t.name.clone(),
         description: t.description.clone(),
         workspace_path: t.workspace_path.clone(),
-        repo_url: t.repo_url.clone(),
+        repo_url: t.repo_url.as_deref().map(super::dev::git::shown_link),
     }
 }
 
@@ -5768,13 +5769,7 @@ async fn send_chat_routed(
         Vec::new()
     };
 
-    let active_team_context = active_team.as_ref().map(|t| crate::drivers::TeamContext {
-        id: t.id.clone(),
-        name: t.name.clone(),
-        description: t.description.clone(),
-        workspace_path: t.workspace_path.clone(),
-        repo_url: t.repo_url.clone(),
-    });
+    let active_team_context = active_team.as_ref().map(team_context);
 
     let workspace_dir = if let Some(ref team) = active_team {
         Some(

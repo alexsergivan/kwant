@@ -21,6 +21,7 @@ use kwnt::{
     },
     router::LayaRouter,
     server::{
+        busy_retry::{self, Exit, Step},
         continuity::{SelfScope, TurnOrigin},
         create_router, mcp_runtime,
         missions::{autofix, runner, watch},
@@ -526,6 +527,187 @@ async fn a_rate_limit_wait_leaves_the_task_alone() {
     assert!(e.state.db.latest_watch_check(&m.id).await.unwrap().is_none());
     e.state.db.set_parked_status(&p.id, "done").await.unwrap();
     assert!(stopped(&e, &m).await, "the retry ran: the task is the watcher's again");
+}
+
+/// Why a send-back is refused after a step that may have gone out.
+const MAY_HAVE_SENT: &str = "the task's last step may already have gone through, so check it first";
+
+/// A mission Rigel watches from its first [`Watched::task`] on, with AutoFix set to `autofix`.
+struct Watched {
+    e: Env,
+    m: Mission,
+    owner: Kwant,
+    rigel: Kwant,
+}
+
+async fn watched(autofix: &str) -> Watched {
+    let e = setup().await;
+    let (lead, owner, rigel) = (bot(&e, "Ada", "Lead").await, bot(&e, "Pixel", "Frontend").await, bot(&e, "Rigel", "QA").await);
+    let m = mission(&e, &lead).await;
+    person(&e, "POST", "/api/settings", Some(json!({"autofix": autofix}))).await;
+    Watched { e, m, owner, rigel }
+}
+
+impl Watched {
+    /// A ready task that has used `attempts` of its 3 attempts. Rigel is set to watch only now,
+    /// since a mission without tasks can't be watched; setting the same bot again changes nothing.
+    async fn task(&self, title: &str, attempts: i64) -> Task {
+        let t = task(&self.e, &self.m, &self.owner, title, "ready").await;
+        person(&self.e, "PUT", &format!("/api/missions/{}/watch", self.m.id), Some(json!({"kwant_id": self.rigel.id}))).await;
+        self.e.state.db.exec_raw_for_test(&format!("UPDATE tasks SET attempts = {attempts} WHERE id = '{}'", t.id)).await.unwrap();
+        t
+    }
+
+    async fn now(&self, t: &Task) -> Task {
+        self.e.state.db.get_task(&t.id).await.unwrap().unwrap()
+    }
+
+    async fn claim(&self, t: &Task) {
+        self.e.state.db.claim_task(&t.id, &self.owner.id, None, None, 60_000, false, &self.owner.id).await.unwrap().unwrap();
+    }
+
+    /// The owner's run of `t` ends with `error`: the task where the runner leaves it.
+    async fn run_fails(&self, t: &Task, error: &str) -> Task {
+        self.claim(t).await;
+        runner::after_turn(&self.e.state, &t.id, Some(error), chrono::Utc::now()).await;
+        self.now(t).await
+    }
+
+    /// Rigel's check reports `t` as not done with one action (`field` holds its text): that action
+    /// as the person's report shows it.
+    async fn reports(&self, t: &Task, kind: &str, field: &str) -> Value {
+        let check = checking(&self.e, &self.m, &self.rigel).await;
+        watch::open_report(&self.rigel.id, &check.id, vec![t.id.clone()]);
+        let token = turn(&self.e, &self.rigel, Some(watch::PURPOSE)).await;
+        let mut action = json!({"kind": kind, "task_id": t.id});
+        action[field] = json!("the export file");
+        let report = json!({"check_id": check.id, "claims": [{"task_id": t.id, "checked": "It isn't done.", "verdict": "doesnt_hold"}], "actions": [action]});
+        let (err, text) = tool(&self.e, &token, watch::TOOL, report).await;
+        assert!(!err, "{text}");
+        assert!(watch::settle(&self.e.state, &check, watch::take_report(&self.rigel.id), None, 10).await);
+        let v = person(&self.e, "GET", &format!("/api/missions/{}/watch/checks", self.m.id), None).await;
+        let checks = v["checks"].as_array().unwrap();
+        checks.iter().find(|c| c["id"] == check.id.as_str()).unwrap_or_else(|| panic!("{v}"))["actions"][0].clone()
+    }
+}
+
+/// How a run fails after a busy step that may reach outside.
+fn may_have_sent() -> String {
+    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into() }, &Exit::Outward)
+}
+
+/// How a run fails when a step that only reads stayed busy.
+fn only_read() -> String {
+    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into() }, &Exit::Exhausted)
+}
+
+const SIGNED_OUT: &str = "Not logged in";
+
+fn applied(a: &Value) -> (Option<bool>, Option<&str>) {
+    (a["applied"].as_bool(), a["why"].as_str())
+}
+
+/// watching-bot-leaves-a-maybe-sent-task: only the person can tell whether the step went through,
+/// so a watcher's restart is refused and uses no attempt. The person's Retry works as ever.
+#[tokio::test]
+async fn a_watcher_doesnt_restart_a_failed_task_that_may_have_sent() {
+    for autofix in ["on", "suggest", "off"] {
+        let w = watched(autofix).await;
+        let t = w.task("Export API", 0).await;
+        let t = w.run_fails(&t, &may_have_sent()).await;
+        assert_eq!((t.state.as_str(), t.attempts), ("failed", 1), "AutoFix {autofix}");
+
+        let a = w.reports(&t, "restart", "reason").await;
+        assert_eq!(applied(&a), (Some(false), Some(MAY_HAVE_SENT)), "AutoFix {autofix}: {a}");
+        let t = w.now(&t).await;
+        assert_eq!((t.state.as_str(), t.attempts), ("failed", 1), "AutoFix {autofix}: not sent back, no attempt used");
+
+        person(&w.e, "POST", &format!("/api/tasks/{}/retry", t.id), None).await;
+        assert_eq!(w.now(&t).await.state, "ready", "AutoFix {autofix}: the person's Retry");
+    }
+}
+
+/// The same at the task's last attempt, where it ends blocked.
+#[tokio::test]
+async fn a_watcher_doesnt_restart_a_blocked_task_that_may_have_sent() {
+    for autofix in ["on", "suggest", "off"] {
+        let w = watched(autofix).await;
+        let t = w.task("Export API", 2).await;
+        let t = w.run_fails(&t, &may_have_sent()).await;
+        assert_eq!((t.state.as_str(), t.attempts), ("blocked", 3), "AutoFix {autofix}");
+
+        let a = w.reports(&t, "restart", "reason").await;
+        assert_eq!(applied(&a), (Some(false), Some(MAY_HAVE_SENT)), "AutoFix {autofix}: {a}");
+        let t = w.now(&t).await;
+        assert_eq!((t.state.as_str(), t.attempts), ("blocked", 3), "AutoFix {autofix}: not sent back");
+    }
+}
+
+/// An ask sends the task back too, so it is refused as well; here the run's error names the step
+/// only after its first line.
+#[tokio::test]
+async fn a_watcher_doesnt_ask_the_owner_of_a_task_that_may_have_sent() {
+    let w = watched("off").await;
+    let t = w.task("Export API", 0).await;
+    let t = w.run_fails(&t, &format!("the turn failed\n{}", may_have_sent())).await;
+    assert_eq!(t.state, "failed");
+    let a = w.reports(&t, "ask", "what").await;
+    assert_eq!(applied(&a), (Some(false), Some(MAY_HAVE_SENT)), "{a}");
+    assert_eq!(w.now(&t).await.state, "failed");
+}
+
+/// Any other failure is still the watcher's to send back, failed or blocked.
+#[tokio::test]
+async fn a_watcher_still_restarts_a_task_that_failed_another_way() {
+    for error in [SIGNED_OUT.to_string(), only_read()] {
+        for (attempts, state) in [(0, "failed"), (2, "blocked")] {
+            let w = watched("on").await;
+            let t = w.task("Export API", attempts).await;
+            let t = w.run_fails(&t, &error).await;
+            assert_eq!(t.state, state, "{error}");
+            let a = w.reports(&t, "restart", "reason").await;
+            assert_eq!(applied(&a), (Some(true), None), "{state}, {error}: {a}");
+            assert_eq!(w.now(&t).await.state, "ready", "{state}, {error}");
+        }
+    }
+}
+
+/// Only the latest run counts: once the person retried the task and it ended another way, with or
+/// without a failure of its own, the watcher may send it back.
+#[tokio::test]
+async fn a_watcher_restarts_a_task_whose_newer_run_ended_another_way() {
+    let w = watched("on").await;
+    let again = w.task("Export API", 0).await;
+    let handed_back = w.task("Export docs", 0).await;
+    for t in [&again, &handed_back] {
+        assert_eq!(w.run_fails(t, &may_have_sent()).await.state, "failed");
+        person(&w.e, "POST", &format!("/api/tasks/{}/retry", t.id), None).await;
+    }
+    assert_eq!(w.run_fails(&again, SIGNED_OUT).await.state, "failed");
+    // Its bot blocks it: no failure is recorded, so the old one is still the last
+    w.claim(&handed_back).await;
+    let change = TaskChange { reason: Some("needs the format list".into()), ..Default::default() };
+    assert!(w.e.state.db.move_task(&handed_back.id, "working", "blocked", &w.owner.id, &change).await.unwrap());
+
+    for t in [&again, &handed_back] {
+        let a = w.reports(t, "restart", "reason").await;
+        assert_eq!(applied(&a), (Some(true), None), "{}: {a}", t.title);
+        assert_eq!(w.now(t).await.state, "ready", "{}", t.title);
+    }
+}
+
+/// The watcher can still tell the person about such a task.
+#[tokio::test]
+async fn a_watcher_still_brings_a_task_that_may_have_sent_to_the_person() {
+    let w = watched("off").await;
+    let t = w.task("Export API", 0).await;
+    let t = w.run_fails(&t, &may_have_sent()).await;
+    let a = w.reports(&t, "needs_you", "what").await;
+    assert_eq!((a["kind"].as_str(), a["what"].as_str(), a["state"].as_str()), (Some("needs_you"), Some("the export file"), Some("failed")), "{a}");
+    let items = watch::waiting_items(&w.e.state, &SpaceId::default_space()).await;
+    assert_eq!((items.len(), items[0]["task_id"].as_str()), (1, Some(t.id.as_str())), "{items:?}");
+    let t = w.now(&t).await;
+    assert_eq!((t.state.as_str(), t.attempts), ("failed", 1), "nothing moved");
 }
 
 /// A running turn of `bot` in chat `context_id` (thread `thread`), with `purpose`; its turn id.

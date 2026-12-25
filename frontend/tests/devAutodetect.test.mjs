@@ -341,7 +341,7 @@ test('DOM: a failed link keeps the field open with the reason', async () => {
 });
 
 test('DOM: a typed repo the server can’t read (200, repo null, check) keeps the field open with why; Dev mode stays on', async () => {
-  for (const [why, re] of [['not_found', /Couldn’t find that repo\. Check the name, or connect GitHub first\./], ['not_connected', /Couldn’t find that repo\. Check the name, or connect GitHub first\./]]) {
+  for (const [why, re] of [['not_found', /Couldn’t read demo-org\/nope\. Check the name, or that your GitHub connection can see it\./], ['not_connected', /Connect GitHub so bots can read demo-org\/nope\./]]) {
     const { root } = await desk({ status: 'no_repo', sources: [] });
     server.unreadable = why;
     await click(document.querySelector('[data-dv-status-action="link"]'));
