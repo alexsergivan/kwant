@@ -394,7 +394,10 @@ test('badge-tip-uses-chips-words: pinned, Auto and failed-over tips name the mod
   assert.equal(m.modelBadgeFor(pinned, run('codex', 'gpt-6.1-sol', 'GPT-6.1 Sol', 'fallback'), ENGINES, names).label, 'Moved to GPT-6.1 Sol for this reply');
   const auto = { preferred_model: 'auto', last_ran_on: run('claude', 'haiku', 'Haiku', 'laya') };
   assert.equal(m.modelBadgeFor(auto, run('claude', 'haiku', 'Haiku', 'laya'), ENGINES, names).label, 'kwant picked Claude Haiku 5.5 for this reply');
-  assert.equal(m.modelBadgeFor(auto, null, ENGINES, names).label, 'kwant picks the AI. Last reply: Claude Haiku 5.5');
+  // claude-5-6-followups: a saved run that kept only the alias doesn't know its version; one with the engine's word does.
+  assert.equal(m.modelBadgeFor(auto, null, ENGINES, names).label, 'kwant picks the AI. Last reply: Claude Haiku');
+  const said = { preferred_model: 'auto', last_ran_on: { ...auto.last_ran_on, reported_model: 'claude-haiku-5', reported_name: 'Claude Haiku 5' } };
+  assert.equal(m.modelBadgeFor(said, null, ENGINES, names).label, 'kwant picks the AI. Last reply: Claude Haiku 5');
   // Can't run keeps its suffix after the chip's words.
   const out = ENGINES.map((e) => (e.id === 'claude' ? { ...e, status: 'signed_out', ready: false } : e));
   assert.equal(m.modelBadgeFor(pinned, null, out, names).label, 'Runs on Claude Sonnet 5.5 · signed out');
