@@ -4656,8 +4656,10 @@ async fn run_kwant_turn_inner(
             if cancelled {
                 break;
             }
-            // Known from the browser itself, whether or not the engine reported the call
-            if check_send_first(scope, &opts, &tag.turn_id) {
+            // Known from the browser itself, whether or not the engine reported the call; in a turn
+            // nobody watches too (its failure says to check the step: `leave_outward`)
+            let unwatched_send = opts.busy_slot.is_some() && super::busy_retry::may_have_sent(&tag.turn_id);
+            if unwatched_send || check_send_first(scope, &opts, &tag.turn_id) {
                 side_effects = true;
                 acted = true;
             }
