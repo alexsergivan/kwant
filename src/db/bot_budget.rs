@@ -355,9 +355,15 @@ mod tests {
         assert_eq!(db.bot_budget("a").await.unwrap().continued_month.as_deref(), Some("2026-11"));
         db.set_bot_budget("a", 300, 0.0).await.unwrap();
         assert_eq!(db.bot_budget("a").await.unwrap().continued_month, None);
-        assert!(db.hold_budget_routine("r1", "a").await.unwrap());
-        assert!(!db.hold_budget_routine("r1", "a").await.unwrap());
-        assert_eq!(db.take_budget_routines("a").await.unwrap(), vec!["r1".to_string()]);
+        assert!(db.hold_budget_routine("r1", "a", None).await.unwrap());
+        assert!(!db.hold_budget_routine("r1", "a", None).await.unwrap());
+        assert_eq!(db.take_budget_routines("a").await.unwrap(), vec![("r1".to_string(), None)]);
+        assert!(db.take_budget_routines("a").await.unwrap().is_empty());
+        // Held by Run now first, then its only time comes: that time is kept, also after another Run now
+        assert!(db.hold_budget_routine("r2", "a", None).await.unwrap());
+        assert!(!db.hold_budget_routine("r2", "a", Some("once")).await.unwrap());
+        assert!(!db.hold_budget_routine("r2", "a", None).await.unwrap());
+        assert_eq!(db.take_budget_routines("a").await.unwrap(), vec![("r2".to_string(), Some("once".to_string()))]);
         assert!(db.take_budget_routines("a").await.unwrap().is_empty());
     }
 }
