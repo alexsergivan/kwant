@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lint and render deploy/helm/kwant the ways people install it, and check what matters in each
-# render. Needs helm 3. CI runs it on pull requests that touch the chart (.github/workflows/deploy.yml).
+# render. Runs on Helm 3 and 4. CI runs it on pull requests that touch the chart (.github/workflows/deploy.yml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 chart=deploy/helm/kwant
