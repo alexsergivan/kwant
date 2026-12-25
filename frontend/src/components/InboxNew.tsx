@@ -69,6 +69,7 @@ import {
   inboxStore,
 } from '../inboxStore';
 import { atClock, localClock } from '../clock';
+import { checkFirst } from '../askHere';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
 import { OlderResults } from './OlderResults';
@@ -264,12 +265,26 @@ const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
   const asked = item.kind === 'approval' && typeof item.question === 'string' && !!item.question.trim();
   const use = asked ? awayTitle(item as AwayItem) : '';
   const Icon = tone === 'amber' ? Hand : tone === 'rose' ? AlertTriangle : tone === 'emerald' ? Check : tone === 'sky' ? Eye : CircleDashed;
+  const word = (
+    <span className={`shrink-0 inline-flex items-center gap-1 font-semibold ${toneText}`} data-status-word>
+      <Icon size={12} strokeWidth={2.25} aria-hidden="true" />
+      {label}
+    </span>
+  );
+  // A routine run to check first: the sentence gets its own two lines, so what to check isn't cut away next to Run again.
+  if (checkFirst(item as AwayItem)) {
+    return (
+      <>
+        {word}
+        <span className="mt-0.5 line-clamp-2 text-zinc-400" data-check-first>
+          {sum}
+        </span>
+      </>
+    );
+  }
   return (
     <span className="flex items-center gap-1.5 min-w-0">
-      <span className={`shrink-0 inline-flex items-center gap-1 font-semibold ${toneText}`} data-status-word>
-        <Icon size={12} strokeWidth={2.25} aria-hidden="true" />
-        {label}
-      </span>
+      {word}
       {showSum && (
         <span className="min-w-0 truncate text-zinc-400" data-stopped-why={stoppedWhy ? '' : undefined}>
           {stoppedWhy ? `· ${sum}` : sum}

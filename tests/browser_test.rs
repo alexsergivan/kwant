@@ -1134,7 +1134,7 @@ async fn site_rules_know_the_rewritten_workspace_address_as_localhost() {
     log.lock().await.clear();
     ctrl.site_guard.set_rules_for_test(sites(&[], &["localhost"]));
     match ctrl.navigate("http://localhost:3000/").await {
-        Err(BrowserError::SiteRule(no)) => {
+        Err(BrowserError::SiteRuleBeforeOpening(no)) => {
             assert_eq!((no.rule, no.entry.as_deref()), (BLOCKED, Some("localhost")));
             assert!(no.message.contains("localhost (172.18.0.3)"), "{}", no.message);
         }
@@ -1144,13 +1144,13 @@ async fn site_rules_know_the_rewritten_workspace_address_as_localhost() {
 
     ctrl.site_guard.set_rules_for_test(sites(&["example.com"], &[]));
     match ctrl.navigate("http://localhost:3000/").await {
-        Err(BrowserError::SiteRule(no)) => assert_eq!(no.rule, ALLOWED),
+        Err(BrowserError::SiteRuleBeforeOpening(no)) => assert_eq!(no.rule, ALLOWED),
         other => panic!("an allow-list without localhost should refuse: {other:?}"),
     }
     // Typing the own address itself isn't a rewrite: no alias, so `localhost` doesn't cover it
     ctrl.site_guard.set_rules_for_test(sites(&["localhost"], &[]));
     match ctrl.navigate("http://172.18.0.3:3000/").await {
-        Err(BrowserError::SiteRule(no)) => assert_eq!(no.rule, ALLOWED),
+        Err(BrowserError::SiteRuleBeforeOpening(no)) => assert_eq!(no.rule, ALLOWED),
         other => panic!("the own address typed directly isn't localhost: {other:?}"),
     }
     assert!(sent(&log.lock().await).is_empty(), "nothing was opened");

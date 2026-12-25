@@ -560,7 +560,7 @@ TEAM_TILES = [
      "clip-handoff-poster-640.webp"),
     ("shield", "They ask before risky steps", "A git push or an unknown command shows the exact command first. Payments always ask.",
      "clip-approval-poster-640.webp"),
-    ("check", "“Done” means checked", "A card turns Verified only when kwant runs the check itself, and keeps the receipt.",
+    ("check", "“Done” means checked", "A card turns Verified only after a check by kwant, a teammate or you, and keeps the receipt.",
      "thumb-v090-review-inbox-640.webp"),
     ("cursor", "Point at what’s wrong", "Click the exact spot on a page and the bot gets it, with no long description.",
      "clip-v090-point-at-it-poster-640.webp"),
@@ -644,7 +644,7 @@ PERSONAS = {
                   ("thumb-v01238-dev-desk-640.webp", "Ask for a change",
                    "The team plans it, splits the work and builds it on a branch. The Dev desk shows what landed, in plain words."),
                   ("thumb-v090-review-inbox-640.webp", "Check and merge",
-                   "A bot that didn’t write the pull request reviews it. A card turns Verified only when kwant runs the check. You merge.")],
+                   "A bot that didn’t write the pull request reviews it. A card turns Verified only after a check by kwant, a teammate or you. You merge.")],
         "packs": ["coding"], "packs_h": "The Coding pack.", "methods": True,
         "works_h": "Bring your own agents and keys.", "works": CODING_WORKS,
         "safe_line": "On Ask only when risky, a git push, a network call, an unknown command or a change outside the bot’s "

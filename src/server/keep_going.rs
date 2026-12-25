@@ -368,6 +368,9 @@ pub(super) async fn after_lead_turn(scope: &TurnScope, lead: &Kwant, mut snap: S
                 ask_card(scope, lead, &q, &[], ASK_KEY).await;
                 return;
             }
+            // kwant asked the person to check whether this lead's last step went out: that comes
+            // first, or the next turn could do it again
+            Verdict::Stalled if state.turns.asked_to_check(&scope.job_id, &lead.id) => return,
             Verdict::Stalled => {}
         }
         let allowed = turns_allowed(state).await;
