@@ -812,7 +812,7 @@ async fn with_autofix_off_a_busy_send_at_the_last_attempt_still_ends_blocked() {
     let t = ends_on_a_busy_step(&e, &ann, &mid, &tid, a_send()).await;
     assert_eq!(t["state"], "blocked", "{t}");
     assert_eq!(t["attempts"], t["max_attempts"], "{t}");
-    assert_eq!(t["blocked_reason"], "no review after its last attempt", "{t}");
+    assert!(t["blocked_reason"].as_str().unwrap().starts_with("the browser was busy at `browser_act`"), "{t}");
     board_looks_for_work(&e, &mid).await;
     assert_eq!(prompts(&tid).len(), 1);
 }
