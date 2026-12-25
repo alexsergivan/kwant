@@ -303,7 +303,7 @@ test('DOM: Link a repo for a team PUTs {on, repo, team}; the new row appears', a
   await click(btn);
   const form = document.querySelector('[data-dv-link-form="tm_site"]');
   assert.match(form.textContent, /Repo for Site/);
-  assert.match(form.textContent, /Saved as this team’s repo link\. Bots only read it\./);
+  assert.match(form.textContent, /Save makes it this team’s repo link\. Bots only read it\./);
   assert.match(form.textContent, /Save.*Cancel/);
   const input = form.querySelector('input');
   assert.equal(input.getAttribute('placeholder'), 'owner/name or its URL');

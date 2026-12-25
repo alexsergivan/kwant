@@ -1,19 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, KeyRound, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { parseMetaObject } from '../questions';
-import { RetryState, RetryTarget, runRetryOnce } from '../interruptions';
+import { GaveUpAccount, RetryState, RetryTarget, fixAccountLabel, namedAccount, runRetryOnce } from '../interruptions';
 
 /** A turn nothing could run (message meta kind `setup_needed`, from src/drivers/engines.rs).
- *  `ollama_down`: the bot is pinned to Ollama and Ollama isn't answering at `url`. */
+ *  `ollama_down`: the bot is pinned to Ollama and Ollama isn't answering at `url`.
+ *  `signed_out`: `account` worked until its sign-in or key was refused; `line` says so in the
+ *  server's words (src/server/profile_turn.rs signed_out_notice). */
 export interface SetupMeta {
-  reason: 'no_account' | 'host_off' | 'ollama_down';
+  reason: 'no_account' | 'host_off' | 'ollama_down' | 'signed_out';
   url?: string;
+  line?: string;
+  account?: GaveUpAccount;
 }
 
 export function parseSetupMeta(raw: unknown): SetupMeta | null {
   const m = parseMetaObject(raw);
   if (!m || m.kind !== 'setup_needed') return null;
   if (m.reason === 'ollama_down') return { reason: 'ollama_down', url: typeof m.url === 'string' && m.url ? m.url : undefined };
+  if (m.reason === 'signed_out') {
+    const account = namedAccount(m.account);
+    if (account && typeof m.line === 'string' && m.line) return { reason: 'signed_out', line: m.line, account };
+  }
   return { reason: m.reason === 'host_off' ? 'host_off' : 'no_account' };
 }
 
@@ -28,13 +36,18 @@ export function ollamaDownDetail(url: string | undefined, stillDown: boolean): s
   return `Ollama ${stillDown ? 'still ' : ''}isn't answering at ${url ?? 'the address in Settings'}. Start it, then try again.`;
 }
 
+/** The `signed_out` detail line: what happened, then what puts it right. */
+export const signedOutDetail = (line: string | undefined, account: GaveUpAccount): string =>
+  `${line ?? ''} ${account.fix === 'sign_in' ? 'Sign in again' : 'Update it'} and your bots carry on.`.trim();
+
 interface Props {
   meta: SetupMeta;
   botName: string;
   spaceName: string;
   /** Whether something can run now; once it can, the card says to send the message again. */
   canRun: boolean | null;
-  onOpenAccounts: () => void;
+  /** Opens Apps & accounts, at `profileId` when the card names an account. */
+  onOpenAccounts: (profileId?: string) => void;
   /** Whether Ollama answers now (null while unknown): an `ollama_down` card is fixed only by Ollama. */
   ollamaReady?: boolean | null;
   /** Checks the engines again (an `ollama_down` card's button). An `ollama_down` card never offers
@@ -50,6 +63,7 @@ interface Props {
 /** Shown in place of the bot's reply when no account could run its turn, with a way to fix it. */
 export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, canRun, onOpenAccounts, ollamaReady, onRecheck, rechecking, retry, onSendAgain, flash }) => {
   const ollama = meta.reason === 'ollama_down';
+  const signedOut = meta.reason === 'signed_out' ? meta.account : undefined;
   const fixed = ollama ? ollamaReady === true : canRun === true;
   const [sendState, setSendState] = useState<RetryState>('idle');
   // Set synchronously, so a second click before the re-render can't send twice.
@@ -75,9 +89,11 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
         : `An account works in ${spaceName} now. Send your message again to get a reply.`
     : ollama
       ? ollamaDownDetail(meta.url, stillDown)
-      : meta.reason === 'host_off'
-        ? `This computer's AI accounts are off in ${spaceName} and no other account is on. Turn one on, or add an account.`
-        : `No account can run bots in ${spaceName} yet. Sign in with Claude, ChatGPT or Grok, or add an API key.`;
+      : signedOut
+        ? signedOutDetail(meta.line, signedOut)
+        : meta.reason === 'host_off'
+          ? `This computer's AI accounts are off in ${spaceName} and no other account is on. Turn one on, or add an account.`
+          : `No account can run bots in ${spaceName} yet. Sign in with Claude, ChatGPT or Grok, or add an API key.`;
   const recheck = ollama && !!onRecheck;
   return (
     <div className={`flex items-start gap-3.5 w-full max-w-5xl rounded-xl ${flash ? 'kw-flash' : ''}`} data-setup-card={meta.reason}>
@@ -95,7 +111,7 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
           fixed ? 'border-zinc-800 bg-zinc-900/60' : 'border-warn/30 bg-warn/5'
         }`}
       >
-        <p className="text-ui font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer yet`}</p>
+        <p className="text-ui font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer ${signedOut ? 'right now' : 'yet'}`}</p>
         <p className="mt-1 text-meta text-zinc-400 leading-relaxed">{detail}</p>
         {!fixed && recheck && (
           <button
@@ -130,11 +146,12 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
         {!fixed && !ollama && (
           <button
             type="button"
-            onClick={onOpenAccounts}
+            onClick={() => (signedOut ? onOpenAccounts(signedOut.profileId) : onOpenAccounts())}
+            data-setup-accounts
             className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
           >
             <KeyRound size={13} aria-hidden="true" />
-            Add an account
+            {signedOut ? fixAccountLabel(signedOut) : 'Add an account'}
           </button>
         )}
       </div>

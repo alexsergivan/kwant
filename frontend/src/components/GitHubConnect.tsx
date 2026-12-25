@@ -14,7 +14,7 @@ import { GitHubConnectForm } from './LooseEndsView';
  * the desktop and as a sheet on the phone. Nothing navigates to Loose ends any more.
  */
 export const GITHUB_CONNECT_EVENT = 'kwnt:github-connect';
-/** Sent after a GitHub login is added from the in-place form; `detail.space` is the space it was opened for. */
+/** Sent after a GitHub login is added from the in-place form and its space was read again; `detail.space` is the space it was opened for. */
 export const GITHUB_CONNECTED_EVENT = 'kwnt:github-connected';
 
 export interface GitHubConnectRequest {
@@ -76,8 +76,10 @@ export const GitHubConnectHost: React.FC<{ onConnected?: (space: string | undefi
       onClose={() => setReq(null)}
       onAdded={(source, test) => {
         setReq(null);
-        if (req.space) devApi.get(req.space).then((st) => devStore.set(req.space!, st), () => undefined);
-        window.dispatchEvent(new window.CustomEvent(GITHUB_CONNECTED_EVENT, { detail: { space: req.space, kind: source.kind } }));
+        // After the space was read again: a listener that saves (the Dev mode card) must not be overwritten by that older answer.
+        const tell = () => window.dispatchEvent(new window.CustomEvent(GITHUB_CONNECTED_EVENT, { detail: { space: req.space, kind: source.kind } }));
+        if (req.space) devApi.get(req.space).then((st) => devStore.set(req.space!, st), () => undefined).then(tell);
+        else tell();
         onConnected?.(req.space, source, test);
       }}
     />

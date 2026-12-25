@@ -5,7 +5,7 @@ import type { InboxItem } from './api/inbox';
 import { stoppedByOutage } from './browserOutage';
 import { type H4Status, h4StuckAt, h4StuckLine, h4StartedAt, isLimitLine } from './h4Status';
 
-/** One bot waiting on you: the newest approval or question it asked, or an open browser step. */
+/** One bot waiting on you: the oldest approval, or else the oldest question or stop, or an open browser step. */
 export interface NeedsYouRow {
   kwant_id: string;
   /** The amber status line: "Wants to open a pull request", "Asked you a question", "Needs you in the browser". */
@@ -41,17 +41,24 @@ export const approvalLine = (tool?: string | null): string => {
 /**
  * Bots that need you, oldest ask first (S1: by how long the ask has waited, whatever its kind), one row
  * each. The line names the thing that blocks the bot hardest (an approval over a question over a browser
- * step), but the row's time is the bot's oldest open ask. A browser step alone has no time and goes last.
+ * step), and the oldest one when two block it the same. The row's time is the bot's oldest open ask of any
+ * kind. A browser step alone has no time and goes last.
  */
 export function needsYouRows(waiting: AwayItem[], openSteps: Record<string, number>, kwantIds: Set<string>, toolsSteps: Record<string, number> = {}): NeedsYouRow[] {
   const rank = (r: NeedsYouRow) => (r.item?.kind === 'approval' ? 0 : r.item ? 1 : 2);
   const rows = new Map<string, NeedsYouRow>();
+  /** When the row's own item came; one without a readable time counts as the latest, so it never replaces a dated one. */
+  const came = (r: NeedsYouRow) => {
+    const t = r.item ? Date.parse(r.item.timestamp) : NaN;
+    return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
+  };
   const put = (r: NeedsYouRow) => {
     if (!kwantIds.has(r.kwant_id)) return;
     const had = rows.get(r.kwant_id);
-    const t = r.item ? Date.parse(r.item.timestamp) : NaN;
+    const t = came(r);
     const at = Number.isFinite(t) ? (had?.at !== undefined ? Math.min(had.at, t) : t) : had?.at;
-    rows.set(r.kwant_id, { ...(!had || rank(r) < rank(had) ? r : had), ...(at !== undefined ? { at } : {}) });
+    const first = !had || rank(r) < rank(had) || (rank(r) === rank(had) && t < came(had));
+    rows.set(r.kwant_id, { ...(first ? r : had), ...(at !== undefined ? { at } : {}) });
   };
   for (const item of waiting) {
     if (item.kind === 'approval') put({ kwant_id: item.kwant_id, line: approvalLine(item.tool_name), item });

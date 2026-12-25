@@ -7,6 +7,7 @@ import {
   PERSON_SIGNED_IN_EVENT,
   PERSON_TOKEN_EVENT,
   UNAUTHORIZED_EVENT,
+  AuthStatusRefused,
   LINK_SPENT,
   consumeTokenLink,
   endSession,
@@ -19,6 +20,7 @@ import {
 import { clearComposerDrafts } from '../composerDrafts';
 import { fillTimeZone } from '../continuity';
 import { copyText } from '../copyText';
+import { NoAnswerInTime } from '../readWithin';
 import { AuthContext, useAuth } from '../authContext';
 
 export { useAuth };
@@ -31,11 +33,11 @@ type GateState =
 
 installUnauthorizedListener();
 
-/** What the start screen says when the server didn't answer. */
+/** What the start screen says when the sign-in check failed. It doesn't try again by itself, so it doesn't say so. */
 export function offlineMessage(e: unknown, online: boolean): string {
-  if (!online) return "You're offline. kwant opens once your phone is connected again.";
-  if (e instanceof Error && e.message !== 'Failed to fetch' && e.message !== 'Load failed') return e.message;
-  return "Can't reach the kwant server. Check that it's running and that this device can reach it.";
+  if (!online) return 'You’re offline. kwant opens once this device is connected again.';
+  if (e instanceof AuthStatusRefused) return e.message;
+  return 'kwant isn’t answering. Check that it’s running and that this device can reach it.';
 }
 
 let zoneFilled = false;
@@ -46,6 +48,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   // A person-only action (passwords, approvals) answered 401: ask for the token over the app.
   const [personPrompt, setPersonPrompt] = useState(false);
   const checking = useRef(false);
+  const left = useRef(new AbortController());
 
   useEffect(() => {
     const onPerson = () => setPersonPrompt(true);
@@ -57,7 +60,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     if (checking.current) return;
     checking.current = true;
     try {
-      const s = await fetchAuthStatus();
+      const s = await fetchAuthStatus(left.current.signal);
       const deviceLogin = s.device_login === true;
       const signinHint = signinHintOf(s);
       setState(
@@ -66,7 +69,9 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
           : { kind: 'ready', authRequired: s.auth_required, deviceLogin, signinHint },
       );
     } catch (e) {
-      setState({ kind: 'offline', message: offlineMessage(e, navigator.onLine) });
+      const message = offlineMessage(e, navigator.onLine);
+      // The app is already open: a check that ran out of time doesn't close it.
+      setState((prev) => (prev.kind === 'ready' && e instanceof NoAnswerInTime ? prev : { kind: 'offline', message }));
     } finally {
       checking.current = false;
     }
@@ -74,6 +79,8 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   useEffect(() => {
     let cancelled = false;
+    const page = new AbortController();
+    left.current = page;
     consumeTokenLink().then((linkError) => {
       if (!cancelled) check(linkError);
     });
@@ -89,6 +96,8 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     window.addEventListener('online', onOnline);
     return () => {
       cancelled = true;
+      page.abort();
+      checking.current = false;
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('online', onOnline);

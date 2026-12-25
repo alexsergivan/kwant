@@ -171,11 +171,12 @@ impl Delegation {
 
     /// The chat the result goes back to: a channel, the lead's direct chat or a thread.
     pub fn origin_context(&self) -> Option<&str> {
-        self.origin_channel_id
-            .as_deref()
-            .or(self.origin_thread_id.as_deref())
-            .or(self.origin_kwant_id.as_deref())
+        origin_context(&self.origin_channel_id, &self.origin_thread_id, &self.origin_kwant_id)
     }
+}
+
+fn origin_context<'a>(channel: &'a Option<String>, thread: &'a Option<String>, kwant: &'a Option<String>) -> Option<&'a str> {
+    channel.as_deref().or(thread.as_deref()).or(kwant.as_deref())
 }
 
 /// What a new delegation needs; the thread is created with it.
@@ -192,6 +193,26 @@ pub struct NewDelegation {
     pub continue_lead: bool,
     pub depth: i64,
     pub follow_up_at: Option<DateTime<Utc>>,
+}
+
+impl NewDelegation {
+    /// As [`Delegation::origin_context`].
+    pub fn origin_context(&self) -> Option<&str> {
+        origin_context(&self.origin_channel_id, &self.origin_thread_id, &self.origin_kwant_id)
+    }
+}
+
+/// What a new delegation is linked to. Saved with its row (see
+/// [`Database::create_linked_delegation`]), so no stop or failed write can leave one that waits
+/// for another looking like one that waits for nothing.
+#[derive(Debug, Clone, Default)]
+pub struct DelegationLinks {
+    /// See [`Delegation::after_delegation_id`].
+    pub after: Option<String>,
+    /// See [`Delegation::relayed_from_delegation_id`].
+    pub relayed_from: Option<String>,
+    /// See [`Delegation::lead_turn_id`].
+    pub lead_turn: Option<String>,
 }
 
 /// Title from free text: one line, at most [`MAX_TITLE_CHARS`].
@@ -543,8 +564,18 @@ impl Database {
 
     // Delegations
 
-    /// Creates the delegation thread and the delegation (status `queued`) together.
+    /// [`Self::create_linked_delegation`] for one that is linked to nothing.
     pub async fn create_delegation(&self, input: &NewDelegation) -> Result<(Thread, Delegation), DbError> {
+        self.create_linked_delegation(input, &DelegationLinks::default()).await
+    }
+
+    /// Creates the delegation thread and the delegation (status `queued`) with its links, all of
+    /// it or nothing.
+    pub async fn create_linked_delegation(
+        &self,
+        input: &NewDelegation,
+        links: &DelegationLinks,
+    ) -> Result<(Thread, Delegation), DbError> {
         let mut tx = self.pool.begin().await?;
         let now = Utc::now();
         let title = clean_title(&input.title);
@@ -597,9 +628,9 @@ impl Database {
             started_at: None,
             ended_at: None,
             retries: 0,
-            after_delegation_id: None,
-            relayed_from_delegation_id: None,
-            lead_turn_id: None,
+            after_delegation_id: links.after.clone(),
+            relayed_from_delegation_id: links.relayed_from.clone(),
+            lead_turn_id: links.lead_turn.clone(),
             retry_at: None,
             review_verdict: None,
             review_note: None,
@@ -609,8 +640,9 @@ impl Database {
         };
         sqlx::query(
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_channel_id, origin_kwant_id, \
-             origin_thread_id, task, title, status, continue_lead, depth, follow_up_at, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+             origin_thread_id, task, title, status, continue_lead, depth, follow_up_at, created_at, \
+             after_delegation_id, relayed_from_delegation_id, lead_turn_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&delegation.id)
         .bind(&delegation.thread_id)
@@ -625,6 +657,9 @@ impl Database {
         .bind(delegation.depth)
         .bind(delegation.follow_up_at)
         .bind(now)
+        .bind(&delegation.after_delegation_id)
+        .bind(&delegation.relayed_from_delegation_id)
+        .bind(&delegation.lead_turn_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -736,6 +771,31 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// How the turn after a late answer ended, on a delegation that had already ended (at
+    /// `ended_at`, `None` for a row without one): its status and error only. `ended_at` stays, so
+    /// its batch and its board card still know it by the same end. `false`, and nothing changes,
+    /// when it was opened again since (sent back, carried on), or when it already reads
+    /// `completed` and still does.
+    pub async fn end_delegation_late(
+        &self,
+        id: &str,
+        ended_at: Option<DateTime<Utc>>,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE delegations SET status = ?1, error = ?2 WHERE id = ?3 AND ended_at IS ?4 \
+             AND status NOT IN ('queued', 'running') AND NOT (status = 'completed' AND ?1 = 'completed')",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(id)
+        .bind(ended_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Opens an ended delegation again (failed, cancelled or interrupted) to carry on in its
     /// thread: back to `queued`, with its restart count and end cleared (and no "still working"
     /// note for its old follow-up time). `false` if it was open or completed, or someone else
@@ -767,17 +827,6 @@ impl Database {
     pub async fn set_delegation_after(&self, id: &str, after: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE delegations SET after_delegation_id = ? WHERE id = ? AND status = 'queued'")
             .bind(after)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Marks `id` as started from `from`'s result by an @mention (see
-    /// [`Delegation::relayed_from_delegation_id`]).
-    pub async fn set_delegation_relayed_from(&self, id: &str, from: &str) -> Result<(), DbError> {
-        sqlx::query("UPDATE delegations SET relayed_from_delegation_id = ? WHERE id = ?")
-            .bind(from)
             .bind(id)
             .execute(&self.pool)
             .await?;

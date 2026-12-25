@@ -826,12 +826,23 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             None => return (None, None),
         },
         "key" => None,
+        // `type` with a ref clicks that element first
+        "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
+            Some(needle) => Some(needle),
+            None => return (None, None),
+        },
         _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
+            // Typing by number clicks first, and an unread page can't show a box from a button,
+            // so it is judged as a click on the stored address. The typed words stay out
+            if action == "type" {
+                let as_click = serde_json::json!({ "action": "click" });
+                return (browser_act_reason(&as_click, url.as_deref()), None);
+            }
             return (None, seen(url.as_deref(), None));
         }
     };
@@ -845,6 +856,19 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         if let Some(why) = browser_act_reason(args, Some(now)) {
             return (Some(why), click);
         }
+    }
+    if action == "type" {
+        // The click that comes before the typing is judged like any other click. Not on a field or
+        // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
+        // by the words next to it may be a button in all but name, so it is judged either way
+        let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
+        if !clicked {
+            return (None, None);
+        }
+        // The address rule, then the page's, as for a click. Only the action goes in: the typed
+        // words are not the label of the click
+        let as_click = serde_json::json!({ "action": "click" });
+        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
@@ -1228,13 +1252,14 @@ fn browser_tools() -> Vec<Value> {
         }),
         json!({
             "name": BROWSER_ACT,
-            "description": "Do one thing on the current page and get the page back. click clicks a control by its ref, the number in the page's clickable list ([3] button \"Add to cart\"), or by its visible label in text; a line starting with * (*[12] option \"Large\") is a control that appeared since your last look, e.g. the options a click opened; if the ref is gone, hidden or covered nothing is clicked and you get a fresh list. A control marked (on hover) ([7] button \"More\" (on hover) · Clip 1) shows only when the mouse is over its card; click it as usual and the card is hovered first. hover puts the mouse over a ref or label and says what appeared, without clicking. type types into the field with that ref, or the focused field; key presses a key (Enter, Tab, Escape, ArrowDown…); scroll scrolls by delta_y pixels (negative is up).",
+            "description": "Do one thing on the current page and get the page back. click clicks a control by its ref, the number in the page's clickable list ([3] button \"Add to cart\"), or by its visible label in text; a line starting with * (*[12] option \"Large\") is a control that appeared since your last look, e.g. the options a click opened; if the ref is gone, hidden or covered nothing is clicked and you get a fresh list. A control marked (on hover) ([7] button \"More\" (on hover) · Clip 1) shows only when the mouse is over its card; click it as usual and the card is hovered first. hover puts the mouse over a ref or label and says what appeared, without clicking. type types into the field with that ref, or the focused field, adding to what is there (replace: true types over a text field's text instead); key presses a key (Enter, Tab, Escape, ArrowDown…); scroll scrolls by delta_y pixels (negative is up).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["click", "click_text", "hover", "type", "key", "scroll"]},
                     "ref": {"type": "integer", "description": "click, hover or type: the control's number from the clickable list"},
                     "text": {"type": "string", "description": "click or hover: a visible label, when there's no ref; type: the text to type"},
+                    "replace": {"type": "boolean", "description": "type: replace what the text field holds (\"\" empties it); not for page editors"},
                     "key": {"type": "string", "description": "key: the key to press"},
                     "delta_y": {"type": "number", "description": "scroll: pixels to scroll, default 600"},
                 },
@@ -1381,7 +1406,11 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
-        Err(held) => (held, true),
+        Err(held) => {
+            let turn = scope.turn_id.as_deref().unwrap_or_default();
+            super::busy_retry::step_ended(&state.db, turn, name, args, Ended::NeverRan).await;
+            (held, true)
+        }
         Ok(None) => use_browser(state, scope, target, name, args).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
         Ok(Some(note)) => {
@@ -1490,7 +1519,7 @@ async fn run_browser_tool_coded(
     scope: Option<&SelfScope>,
 ) -> (String, bool, Ended) {
     use super::routes::{
-        act_sandbox_allowed, cite_sandbox, get_sandbox_page, navigate_sandbox, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
+        act_sandbox_allowed, cite_page, open_address, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
         PageQuery, UploadCaller,
     };
     let caller = match scope {
@@ -1507,23 +1536,23 @@ async fn run_browser_tool_coded(
     let result = match name {
         BROWSER_OPEN => {
             let Some(url) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) else {
-                return ("url is required".into(), true, Ended::Answered);
+                return ("url is required".into(), true, Ended::NeverRan);
             };
-            navigate_sandbox(state, target, Json(NavigatePayload { url: url.to_string() })).await
+            open_address(state, target, Json(NavigatePayload { url: url.to_string() }), &end).await
         }
         BROWSER_PAGE => {
             let find = args["find"].as_str().map(str::to_string);
             let blocks = (args["blocks"].as_bool() == Some(true)).then(|| "1".to_string());
-            get_sandbox_page(state, target, Query(PageQuery { find, since: None, blocks })).await
+            read_page(state, target, Query(PageQuery { find, since: None, blocks }), &end).await
         }
         BROWSER_CITE => {
             let payload = CitePayload { text: args["text"].as_str().map(str::to_string), block: args["block"].as_str().map(str::to_string) };
-            cite_sandbox(state, target, Json(payload)).await
+            cite_page(state, target, Json(payload), &end).await
         }
         BROWSER_UPLOAD => {
             let files: Vec<String> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
             if files.is_empty() {
-                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::Answered);
+                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::NeverRan);
             }
             let payload = InteractPayload {
                 action: "upload".to_string(),
@@ -1535,13 +1564,14 @@ async fn run_browser_tool_coded(
                 delta_x: None,
                 delta_y: None,
                 ref_: None,
+                replace: None,
                 files: Some(files),
             };
             act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
         _ => {
             let Some(action) = args["action"].as_str() else {
-                return ("action is required: click, type, key or scroll".into(), true, Ended::Answered);
+                return ("action is required: click, type, key or scroll".into(), true, Ended::NeverRan);
             };
             let payload = InteractPayload {
                 action: action.to_string(),
@@ -1553,6 +1583,8 @@ async fn run_browser_tool_coded(
                 delta_x: None,
                 delta_y: args["delta_y"].as_f64(),
                 ref_: Some(args["ref"].clone()).filter(|r| !r.is_null()),
+                // "true" as text too: replace must never turn into adding
+                replace: Some(args["replace"] == true || args["replace"] == "true"),
                 files: None,
             };
             // SelfToolsApprover already gave a payment its card (browser_act_payment)
@@ -1581,7 +1613,7 @@ async fn run_browser_tool_coded(
         Err((status, Json(body))) => (
             body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Browser error (HTTP {}).", status.as_u16())),
             true,
-            Ended::refused(name, status, &body),
+            end.told().unwrap_or_else(|| Ended::refused(name, status, &body)),
         ),
     }
 }
@@ -2758,21 +2790,44 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
     Some((space.id.as_str().to_string(), space.name, several))
 }
 
+/// The most UTF-8 bytes one RFC 2047 word holds: 60 characters of base64, and 12 for `=?UTF-8?B?` and
+/// `?=`. A word may have 75.
+const TITLE_WORD_BYTES: usize = 45;
+
+/// `title` as the webhook's `Title` header. A header holds plain ASCII only, so any other title goes as
+/// RFC 2047 words, which ntfy decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does
+/// one with `=?` in it, which the receiver would decode. Line breaks and other control characters
+/// become a space.
+fn webhook_title(title: &str) -> String {
+    if title.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !title.contains("=?") {
+        return title.to_string();
+    }
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let line = title.split(breaks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut words: Vec<String> = Vec::new();
+    for c in line.chars() {
+        match words.last_mut() {
+            Some(word) if word.len() + c.len_utf8() <= TITLE_WORD_BYTES => word.push(c),
+            _ => words.push(c.to_string()),
+        }
+    }
+    let encode = |word: &String| format!("=?UTF-8?B?{}?=", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, word));
+    words.iter().map(encode).collect::<Vec<_>>().join(" ")
+}
+
+/// The request [`post_webhook`] sends.
+fn webhook_request(client: &reqwest::Client, url: &str, title: &str, body: String) -> reqwest::RequestBuilder {
+    client
+        .post(url)
+        .header("Title", webhook_title(title))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(body)
+}
+
 pub async fn post_webhook(url: String, title: String, body: String) {
     if check_webhook_url(&url).is_err() {
         return tracing::warn!(url = %loggable_url(&url), "notify webhook is not an https URL; skipped");
     }
-    // Header values can't hold line breaks or most non-ASCII; ntfy accepts RFC 2047 too, keep it simple
-    let header_title: String = title
-        .chars()
-        .map(|c| {
-            if c.is_ascii() && !c.is_ascii_control() {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect();
     let client = match reqwest::Client::builder()
         .timeout(WEBHOOK_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -2781,14 +2836,7 @@ pub async fn post_webhook(url: String, title: String, body: String) {
         Ok(c) => c,
         Err(_) => return,
     };
-    match client
-        .post(&url)
-        .header("Title", header_title)
-        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(body)
-        .send()
-        .await
-    {
+    match webhook_request(&client, &url, &title, body).send().await {
         Ok(res) if res.status().is_success() => {}
         Ok(res) => {
             tracing::warn!(url = %loggable_url(&url), status = %res.status(), "notify webhook refused the notification")
@@ -3768,6 +3816,87 @@ mod tests {
         assert_eq!(loggable_url("https://ntfy.sh:443/t"), "https://ntfy.sh");
         assert_eq!(loggable_url("https://10.0.0.5:8443/t"), "https://10.0.0.5:8443");
         assert_eq!(loggable_url("not a url"), "<invalid url>");
+    }
+
+    /// What a receiver that knows RFC 2047 shows for the `Title` header `value`, read by the mail parser.
+    fn title_read_back(value: &str) -> String {
+        let mail = format!("Subject: {value}\r\n\r\n");
+        let mail = mail_parser::MessageParser::default().parse(mail.as_bytes()).expect("a mail");
+        mail.subject().expect("a subject").to_string()
+    }
+
+    #[test]
+    fn a_plain_webhook_title_is_sent_as_it_is() {
+        for title in ["Routine \"Daily report\" failed", "Writer needs your approval", "100% = done? (yes) ~ #1_a\\b", ""] {
+            assert_eq!(webhook_title(title), title);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_keeps_letters_and_emoji() {
+        for title in [
+            "Routine \"Щоденний звіт\" failed",
+            "Routine \"Tägliche Grüße\" failed",
+            "Routine \"🌻 Garden 👩‍🌾\" failed",
+            "Home · Writer needs your approval",
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.starts_with("=?UTF-8?B?") && sent.is_ascii(), "{sent}");
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_long_webhook_title_is_split_between_characters() {
+        let long = format!("Routine \"{}\" failed", "Щоденний звіт про сад і город ".repeat(4).chars().take(100).collect::<String>());
+        // One to four plain letters first, so the four-byte emoji meet the end of a word at every offset
+        let shifted = (1..=4).map(|n| format!("{}{}", "a".repeat(n), "🌻".repeat(40)));
+        for title in std::iter::once(long).chain(shifted) {
+            let sent = webhook_title(&title);
+            let words: Vec<&str> = sent.split(' ').collect();
+            assert!(words.len() > 1, "{sent}");
+            for word in words {
+                assert!(word.len() <= 75, "{} characters: {word}", word.len());
+                // Each word is whole characters by itself
+                let bytes = word.strip_prefix("=?UTF-8?B?").and_then(|w| w.strip_suffix("?=")).expect(word);
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bytes).expect(word);
+                assert!(std::str::from_utf8(&bytes).is_ok(), "{word}");
+            }
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_a_webhook_title_becomes_a_space() {
+        for (title, shown) in [
+            ("Routine \"Daily\r\nX-Extra: 1\" failed", "Routine \"Daily X-Extra: 1\" failed"),
+            ("Routine \"Щоденний\nзвіт\" failed", "Routine \"Щоденний звіт\" failed"),
+            ("Tägliche\u{2028}Grüße\u{85}\t\u{7}!", "Tägliche Grüße !"),
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
+            assert_eq!(title_read_back(&sent), shown);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_that_looks_encoded_is_read_as_typed() {
+        for title in ["Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "=?UTF-8?Q?Hello?="] {
+            assert_eq!(title_read_back(&webhook_title(title)), title);
+        }
+    }
+
+    /// The request itself; it isn't sent, since a webhook must be https.
+    #[test]
+    fn the_webhook_request_carries_the_encoded_title() {
+        let title = "Routine \"Щоденний звіт\" failed";
+        let request = webhook_request(&reqwest::Client::new(), "https://ntfy.sh/my-topic", title, "Сад: 1 ✓".into()).build().unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().as_str(), "https://ntfy.sh/my-topic");
+        assert_eq!(request.headers()[reqwest::header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(request.body().and_then(|b| b.as_bytes()), Some("Сад: 1 ✓".as_bytes()));
+        assert_eq!(request.headers().get_all("Title").iter().count(), 1);
+        assert_eq!(title_read_back(request.headers()["Title"].to_str().unwrap()), title);
     }
 
     #[test]

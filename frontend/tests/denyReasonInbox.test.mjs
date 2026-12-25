@@ -13,7 +13,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonEl
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
-g.window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+g.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 g.IS_REACT_ACT_ENVIRONMENT = false;
 
 // Every request the Inbox makes: [method, url, parsed body or null].

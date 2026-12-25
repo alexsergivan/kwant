@@ -44,8 +44,24 @@ pub struct NewParkedTurn {
     pub reason: &'static str,
 }
 
-/// `held` with `more` after it, kept under [`MAX_HELD_PROMPT`] by dropping the oldest part.
+/// Starts the prompt of a parked row whose turn carried the person's late answer to a hand-off
+/// that was opened again to wait (see [`Database::reopen_delegation_late`]): its retry runs that
+/// prompt, not the hand-off's task. Never sent to a bot.
+const LATE_ANSWER: &str = "[late answer]\n";
+
+impl ParkedTurn {
+    /// The prompt with the person's late answer, when the hand-off waits with one.
+    pub fn late_answer(&self) -> Option<&str> {
+        self.delegation_id.as_ref().and_then(|_| self.prompt.strip_prefix(LATE_ANSWER))
+    }
+}
+
+/// `held` with `more` after it, kept under [`MAX_HELD_PROMPT`] by dropping the oldest part. A
+/// late answer's mark stays.
 fn appended(held: &str, more: &str) -> String {
+    if let Some(answer) = held.strip_prefix(LATE_ANSWER) {
+        return format!("{LATE_ANSWER}{}", appended(answer, more));
+    }
     let mut s = format!("{held}\n\n[another message arrived while the bot was paused]\n\n{more}");
     if s.len() > MAX_HELD_PROMPT {
         let mut cut = s.len() - MAX_HELD_PROMPT;
@@ -118,7 +134,11 @@ impl Database {
         if let Some((id, prompt, reason, retry_at)) = waiting {
             // A budget hold keeps every message, oldest first (G2: held, not dropped); a usage-limit
             // retry already waiting in that chat becomes a budget hold
-            if t.reason == "bot_budget" {
+            if t.reason != "bot_budget" && prompt.starts_with(LATE_ANSWER) {
+                // The person answered another question meanwhile: the one retry gets both answers
+                sqlx::query("UPDATE parked_turns SET prompt = ? WHERE id = ?").bind(appended(&prompt, &t.prompt)).bind(&id).execute(&mut *tx).await?;
+                tx.commit().await?;
+            } else if t.reason == "bot_budget" {
                 sqlx::query("UPDATE parked_turns SET prompt = ?, reason = 'bot_budget', retry_at = ? WHERE id = ?")
                     .bind(appended(&prompt, &t.prompt))
                     .bind(if reason == "bot_budget" { retry_at } else { retry_at.max(t.retry_at) })
@@ -211,6 +231,49 @@ impl Database {
             .await?)
     }
 
+    /// The hand-off's waiting retry won't run: the hand-off was stopped, or it went on without it.
+    /// With `prompt`, only the row that waits with exactly that one.
+    pub async fn drop_parked_for_delegation(&self, delegation_id: &str, prompt: Option<&str>) -> Result<u64, DbError> {
+        let res = sqlx::query(
+            "UPDATE parked_turns SET status = 'dropped' WHERE delegation_id = ?1 AND status = 'pending' AND (?2 IS NULL OR prompt = ?2)",
+        )
+        .bind(delegation_id)
+        .bind(prompt)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Opens a delegation that had ended (at `ended_at`) again, because the turn after a late
+    /// answer waits as `parked`: it runs until that retry has. Its first result is no longer its
+    /// result, and its old follow-up time gives no "still working" note. `false`, and nothing
+    /// changes, when it was opened again since (sent back, carried on) or `parked` doesn't wait
+    /// any more.
+    pub async fn reopen_delegation_late(&self, id: &str, ended_at: Option<DateTime<Utc>>, parked: &str) -> Result<bool, DbError> {
+        let mut tx = self.begin_write().await?;
+        let waits = sqlx::query("UPDATE parked_turns SET prompt = ? || prompt WHERE id = ? AND status = 'pending'")
+            .bind(LATE_ANSWER)
+            .bind(parked)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let opened = sqlx::query(
+            "UPDATE delegations SET status = 'running', error = NULL, result_message_id = NULL, ended_at = NULL, retries = 0, followed_up = 1 \
+             WHERE id = ? AND ended_at IS ? AND status NOT IN ('queued', 'running')",
+        )
+        .bind(id)
+        .bind(ended_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if waits == 0 || opened == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Usage-limit retries still waiting (not budget holds), for the bots' status.
     pub async fn pending_limit_retries(&self) -> Result<Vec<ParkedTurn>, DbError> {
         Ok(sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns WHERE status = 'pending' AND reason = 'usage_limit' ORDER BY retry_at")
@@ -264,5 +327,74 @@ mod tests {
         // A bot_budget hold keeps its own paused flow; once the retry runs, the wait is over
         db.set_parked_status(&limit.id, "running").await.unwrap();
         assert!(db.pending_usage_limit_parked().await.unwrap().is_empty());
+    }
+
+    /// A completed hand-off with an old follow-up time, and its thread's parked late answer.
+    async fn late(db: &Database) -> (crate::db::threads::Delegation, ParkedTurn, NewParkedTurn) {
+        let kwants = db.list_kwants(&crate::db::spaces::SpaceId::default_space()).await.unwrap();
+        let new = crate::db::threads::NewDelegation {
+            lead_kwant_id: kwants[0].id.clone(),
+            specialist_kwant_id: kwants[1].id.clone(),
+            origin_channel_id: None,
+            origin_kwant_id: Some(kwants[0].id.clone()),
+            origin_thread_id: None,
+            team_id: None,
+            task: "the task".into(),
+            title: "Task".into(),
+            continue_lead: true,
+            depth: 1,
+            follow_up_at: Some(Utc::now() - chrono::Duration::minutes(5)),
+        };
+        let (_, d) = db.create_delegation(&new).await.unwrap();
+        assert!(db.finish_delegation(&d.id, "completed", None, Some("m1")).await.unwrap());
+        let d = db.get_delegation(&d.id).await.unwrap().unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        let again = || NewParkedTurn {
+            delegation_id: Some(d.id.clone()),
+            prompt: "eu".into(),
+            ..turn(&d.specialist_kwant_id, &d.thread_id, back, "usage_limit")
+        };
+        let parked = db.park_turn(&again()).await.unwrap().unwrap();
+        let next = again();
+        (d, parked, next)
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_opens_again_for_its_late_answer_and_keeps_every_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (d, parked, next) = late(&db).await;
+        assert_eq!(parked.late_answer(), None, "an ordinary retry until the hand-off is open again");
+        assert!(db.reopen_delegation_late(&d.id, d.ended_at, &parked.id).await.unwrap());
+        let open = db.get_delegation(&d.id).await.unwrap().unwrap();
+        assert_eq!((open.status.as_str(), open.ended_at, open.result_message_id), ("running", None, None));
+        assert!(db.take_due_follow_ups(Utc::now()).await.unwrap().is_empty(), "no note for the old follow-up time");
+        // The answer to a second question at the same limit joins the one retry, however long it is
+        let more = "x".repeat(MAX_HELD_PROMPT);
+        assert!(db.park_turn(&NewParkedTurn { prompt: "us".into(), ..next }).await.unwrap().is_none());
+        let p = db.parked_for_delegation(&d.id).await.unwrap().unwrap();
+        let both = p.late_answer().expect("still a late answer");
+        assert!(both.starts_with("eu") && both.ends_with("us"), "{both}");
+        assert_eq!((p.retry_at, p.reason.as_str()), (parked.retry_at, "usage_limit"));
+        assert!(appended(&p.prompt, &more).starts_with(LATE_ANSWER), "the mark stays when the oldest part goes");
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_that_went_on_isnt_opened_for_a_late_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (d, parked, _) = late(&db).await;
+        // Sent back meanwhile: that run is the one that counts
+        assert!(db.reopen_reviewed_delegation(&d.id).await.unwrap());
+        assert!(!db.reopen_delegation_late(&d.id, d.ended_at, &parked.id).await.unwrap());
+        let p = db.parked_for_delegation(&d.id).await.unwrap().unwrap();
+        assert_eq!((p.late_answer(), p.prompt.as_str()), (None, "eu"), "nothing is changed halfway");
+        assert_eq!(db.drop_parked_for_delegation(&d.id, Some("another")).await.unwrap(), 0, "only this turn's own retry");
+        assert_eq!(db.drop_parked_for_delegation(&d.id, Some("eu")).await.unwrap(), 1);
+        assert!(db.parked_for_delegation(&d.id).await.unwrap().is_none());
+        // Nothing waits any more, so nothing opens either
+        db.finish_delegation(&d.id, "completed", None, None).await.unwrap();
+        let d = db.get_delegation(&d.id).await.unwrap().unwrap();
+        assert!(!db.reopen_delegation_late(&d.id, d.ended_at, &parked.id).await.unwrap());
     }
 }
