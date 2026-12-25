@@ -172,17 +172,24 @@ pub fn ask_line(name: &str, step: &Step, exit: &Exit) -> String {
 
 /// Called when a reply in a person's own chat ended with its last browser step failed busy:
 /// parks a retry of it, or asks the person once (see [`decide`]). `done` is how many busy
-/// retries this message already had.
+/// retries this message already had. `may_retry` is false for a turn with approval options of its
+/// own: the parked row doesn't keep them, so its reply stands as it is, as does any in an outside
+/// person's thread.
 pub(super) async fn after_turn(
     scope: &super::routes::TurnScope,
     kwant: &crate::db::models::Kwant,
     original: &str,
     step: &Step,
     done: u8,
+    may_retry: bool,
 ) {
     let state = &scope.state;
     let exit = decide(step, done);
     if let Exit::Retry { attempt, after } = &exit {
+        if !may_retry || super::outsider_turns::is_outsiders_thread(state, scope.thread_id.as_deref()).await {
+            tracing::info!(kwant = %kwant.id, tool = %step.tool, "the browser was busy: this reply isn't run again by itself");
+            return;
+        }
         let at = chrono::Utc::now() + chrono::Duration::from_std(*after).unwrap_or_else(|_| chrono::Duration::seconds(60));
         let parked = state
             .db

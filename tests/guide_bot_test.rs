@@ -462,6 +462,152 @@ async fn a_follow_up_in_general_passes_over_another_bots_routine() {
     assert_eq!((to, basis.as_deref()), (painter, Some("last")));
 }
 
+/// general-answers-stay-with-the-asker: while another bot's plain question is open, an answer that
+/// only looks like a question about kwant goes to the bot that asked.
+#[tokio::test]
+async fn an_answer_in_general_that_looks_like_a_kwant_question_goes_to_the_asker() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    for answer in [
+        "The kwant one",
+        "kwant.si",
+        "Make more space at the top",
+        "Can you add the key dates too?",
+        "Remove the team photo",
+        "Yes, add the account number at the bottom",
+    ] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        post(&state, &general, "kwant", "Painter", "Happy to. Which one should I use?", None).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, answer).await;
+        assert_eq!((to.as_str(), basis.as_deref()), (painter.as_str(), Some("asked")), "{answer}");
+    }
+}
+
+/// ...and a real question about the app still goes to Pip.
+#[tokio::test]
+async fn a_real_kwant_question_in_general_still_goes_to_pip_past_a_plain_question() {
+    let (app, state, _tmp) = setup().await;
+    let (_, pip, general) = general_with_two_bots(&app, &state).await;
+    for question in ["How do I connect my email to kwant?", "Where is the inbox?", "How can I delete a bot?"] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        post(&state, &general, "kwant", "Painter", "Happy to. Which one should I use?", None).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, question).await;
+        assert_eq!((to.as_str(), basis.as_deref()), (pip.as_str(), Some("guide")), "{question}");
+    }
+}
+
+/// With no question open, the same words are Pip's, as before.
+#[tokio::test]
+async fn a_kwant_mention_in_general_with_no_question_open_is_still_pips() {
+    let (app, state, _tmp) = setup().await;
+    let (_, pip, general) = general_with_two_bots(&app, &state).await;
+    post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+    post(&state, &general, "kwant", "Painter", "Here is the text for it.", None).await;
+    let (to, basis, _) = routed_to(&app, &state, &general, "The kwant one").await;
+    assert_eq!((to, basis.as_deref()), (pip, Some("guide")));
+}
+
+/// A bare yes or go-ahead after a routine's post is for the routine's bot, not for the bot that
+/// answered before it; a new question and a follow-up still pass over the post.
+#[tokio::test]
+async fn a_go_ahead_in_general_after_a_routine_goes_to_the_routines_bot() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    let printer = state.db.list_kwants(&space()).await.unwrap().into_iter().find(|k| k.name == "Printer").expect("Printer").id;
+    for (prompt, expected) in [
+        ("yes", &printer),
+        ("ok, go ahead", &printer),
+        ("make it shorter", &painter),
+        ("Why is my wifi so slow?", &painter),
+    ] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        post(&state, &general, "kwant", "Painter", "Here is the text for it.", None).await;
+        printers_routine(&state, &general).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, prompt).await;
+        assert_eq!((&to, basis.as_deref()), (expected, Some("last")), "{prompt}");
+    }
+}
+
+/// A bot that asked before the routine's post still gets the yes.
+#[tokio::test]
+async fn a_yes_in_general_after_a_routine_still_goes_to_the_bot_that_asked() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+    post(&state, &general, "kwant", "Painter", "Should I use blue?", None).await;
+    printers_routine(&state, &general).await;
+    let (to, _, _) = routed_to(&app, &state, &general, "yes").await;
+    assert_eq!(to, painter);
+}
+
+/// general-lead-ins-and-offers: a few ordinary words in front of a real question about the app
+/// don't send it to the bot that asked.
+#[tokio::test]
+async fn a_kwant_question_behind_a_lead_in_in_general_goes_to_pip() {
+    let (app, state, _tmp) = setup().await;
+    let (_, pip, general) = general_with_two_bots(&app, &state).await;
+    for question in [
+        "Actually, how do I delete a bot?",
+        "Hmm, where is the inbox?",
+        "One more thing: how do I add a routine?",
+        "Just wondering, does kwant work on a phone?",
+    ] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        post(&state, &general, "kwant", "Painter", "Happy to. Which one should I use?", None).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, question).await;
+        assert_eq!((to.as_str(), basis.as_deref()), (pip.as_str(), Some("guide")), "{question}");
+    }
+}
+
+/// ...while an answer behind the same words, and a request, stay with the bot that asked.
+#[tokio::test]
+async fn an_answer_behind_a_lead_in_in_general_still_goes_to_the_asker() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    for answer in ["Actually, the kwant one", "Oh, and add the team photo", "Can you help me set up a routine?"] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        post(&state, &general, "kwant", "Painter", "Happy to. Which one should I use?", None).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, answer).await;
+        assert_eq!((to.as_str(), basis.as_deref()), (painter.as_str(), Some("asked")), "{answer}");
+    }
+}
+
+/// A bot that offered to go on keeps the yes when a routine posted something that offers nothing.
+#[tokio::test]
+async fn a_yes_in_general_after_a_routine_goes_to_the_bot_that_offered() {
+    let (app, state, _tmp) = setup().await;
+    let (painter, _, general) = general_with_two_bots(&app, &state).await;
+    for offer in ["The first page is ready. Shall I continue?", "Done. Want me to also make a flyer?"] {
+        post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+        post(&state, &general, "kwant", "Painter", offer, None).await;
+        printers_routine(&state, &general).await;
+        let (to, basis, _) = routed_to(&app, &state, &general, "yes").await;
+        assert_eq!((to.as_str(), basis.as_deref()), (painter.as_str(), Some("last")), "{offer}");
+    }
+}
+
+/// ...but not when the routine's post makes an offer of its own, or the person wrote in between.
+#[tokio::test]
+async fn a_yes_in_general_after_a_routines_own_offer_still_goes_to_the_routines_bot() {
+    let (app, state, _tmp) = setup().await;
+    let (_, _, general) = general_with_two_bots(&app, &state).await;
+    let printer = state.db.list_kwants(&space()).await.unwrap().into_iter().find(|k| k.name == "Printer").expect("Printer").id;
+    let offer = "The first page is ready. Shall I continue?";
+    post(&state, &general, "user", "user", "Paint something for the fair", None).await;
+    post(&state, &general, "kwant", "Painter", offer, None).await;
+    post(&state, &general, "user", "Routine: Morning print", "Print the daily sheet.", None).await;
+    let run = Some(json!({"routine_run": "run-1"}));
+    post(&state, &general, "kwant", "Printer", "The sheet is ready. Should I also bind it?", run).await;
+    let (to, basis, _) = routed_to(&app, &state, &general, "yes").await;
+    assert_eq!((&to, basis.as_deref()), (&printer, Some("last")), "its own offer");
+
+    post(&state, &general, "kwant", "Painter", offer, None).await;
+    post(&state, &general, "user", "user", "Leave it for now", None).await;
+    printers_routine(&state, &general).await;
+    let (to, basis, _) = routed_to(&app, &state, &general, "yes").await;
+    assert_eq!((&to, basis.as_deref()), (&printer, Some("last")), "the person wrote since");
+}
+
 /// An open question card keeps its answer in #general too, whatever the message says.
 #[tokio::test]
 async fn an_open_card_in_general_still_gets_its_answer() {

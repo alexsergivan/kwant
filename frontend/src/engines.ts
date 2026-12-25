@@ -299,6 +299,8 @@ export function ranOnLabel(meta: string | null | undefined, engines: EngineInfo[
     const engine = ran.engine as EngineId;
     const family: Family | undefined = FAMILIES.some((f) => f.id === ran.family) ? ran.family : FAMILY_OF[engine];
     const name = family ? familyLabel(family).replace(/ \(.*\)$/, '') : engine;
+    const reported = [ran.reported_name, ran.reported_model].find((x) => typeof x === 'string' && x);
+    if (reported) return `${name} · ${shortModelLabel(reported, name)}`;
     if (typeof ran.model !== 'string' || !ran.model) return name;
     const label = typeof ran.model_label === 'string' && ran.model_label
       ? ran.model_label
@@ -388,6 +390,12 @@ export interface RunsOn {
   family?: string | null;
   model?: string | null;
   model_label?: string | null;
+  /** The model id the engine said wrote the reply, and its catalog name then ("Claude Opus 5.5"): `model` is only the
+   *  pick, and an alias such as `opus` moves to newer models. Missing on old replies and engines that don't say. */
+  reported_model?: string | null;
+  reported_name?: string | null;
+  /** From this window's own `turn_runs_on` events: its alias means what the catalog says now. */
+  live?: boolean;
   tier?: string | null;
   /** "laya", "pinned" or "fallback" (the turn moved off the bot's first-choice account). */
   picked_by?: string | null;
@@ -486,7 +494,7 @@ export function modelBadgeFor(
   if (liveTurn) {
     const family = familyOfRun(liveTurn);
     if (!family) return null;
-    const what = names ? names.run(liveTurn) : runsOnLabel(liveTurn, engines);
+    const what = names ? names.run({ ...liveTurn, live: true }) : runsOnLabel(liveTurn, engines);
     const label = here
       ? `Runs on ${here}`
       : liveTurn.picked_by === 'fallback'

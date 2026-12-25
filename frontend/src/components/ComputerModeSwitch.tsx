@@ -24,6 +24,7 @@ import {
   VM_NEEDS_DOCKER_LINE,
 } from '../computerMode';
 import { pollInterval } from '../claudeVm';
+import { rereadCatalog } from '../modelPick';
 import { CodeBox } from './CodingAgents';
 
 export interface ComputerModeApi {
@@ -72,6 +73,7 @@ export function useComputerMode(enabled: boolean): ComputerModeApi {
     dispatch({ type: 'start', mode });
     saveComputerMode(mode).then((r) => {
       if (r.ok) {
+        rereadCatalog();
         dispatch({ type: 'saved', settings: r.settings });
         window.dispatchEvent(new CustomEvent(COMPUTER_MODE_EVENT, { detail: r.settings }));
       } else {
@@ -126,6 +128,7 @@ export function useComputerMode(enabled: boolean): ComputerModeApi {
       isoLock.current = false;
       setIsoPending(null);
       if (r.ok) {
+        rereadCatalog();
         dispatch({ type: 'saved', settings: r.settings });
         window.dispatchEvent(new CustomEvent(COMPUTER_MODE_EVENT, { detail: r.settings }));
       } else {
