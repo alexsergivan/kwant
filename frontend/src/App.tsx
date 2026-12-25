@@ -5243,7 +5243,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   });
   // An account that worked until its sign-in or key was refused: the sidebar says that, so the bar never asks to start over.
   const lost = useMemo(() => lostAccount(profiles, engines.engines), [profiles, engines.engines]);
-  const setupBanner = !hosted && !lost && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) && !lost ? (
     <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
   ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
