@@ -17,7 +17,7 @@ use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 use tokio_util::sync::CancellationToken;
 
 /// The board's listener runs, as `serve` starts it, so a failed run reaches AutoFix, which is on.
-async fn with_autofix() -> Env {
+pub(crate) async fn with_autofix() -> Env {
     let env = setup().await;
     env.state.db.set_setting("auditor", "off").await.unwrap();
     assert_eq!(autofix::mode(&env.state).await, "on");
@@ -40,14 +40,14 @@ async fn run_routine(env: &Env, marker: &str) -> String {
 }
 
 /// The id of bot A's running turn, once there is one.
-async fn running(env: &Env) -> String {
+pub(crate) async fn running(env: &Env) -> String {
     let turn = || env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a && t.state == "running");
     wait_for("the routine's turn", || async { turn().is_some() }).await;
     turn().expect("a running turn").turn_id
 }
 
 /// The routine's runs, oldest first, once `n` have ended and no other started for a while.
-async fn runs(env: &Env, routine: &str, n: usize) -> Vec<RoutineRun> {
+pub(crate) async fn runs(env: &Env, routine: &str, n: usize) -> Vec<RoutineRun> {
     let all = || async { env.state.db.list_routine_runs(routine, 50).await.unwrap() };
     let done = || async {
         let runs = all().await;
