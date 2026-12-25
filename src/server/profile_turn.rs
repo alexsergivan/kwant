@@ -8,6 +8,7 @@ use crate::drivers::engines::{EngineAccount, EngineId, EngineReport, EngineStatu
 use crate::drivers::{find_cli_binary, ApiDriver, CliDriver, Driver};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use crate::profiles::{
     failover_order, global_order, preference_order, Availability, Engine, FailClass, GlobalPlan,
     OrderRules, ProfileStatus, ProviderFailure, SignInBar,
@@ -682,6 +683,25 @@ pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfi
     })
 }
 
+/// Where a turn that no account could run leaves why, for a caller that shows it somewhere else
+/// than the chat (the project map). Only sentences kwant wrote are ever left here, by the code that
+/// wrote them: a turn's `Err` can also carry an engine's own text, and no reading of that text
+/// could tell the two apart for sure.
+#[derive(Debug, Clone, Default)]
+pub struct CantRun(Arc<Mutex<Option<String>>>);
+
+impl CantRun {
+    /// Keeps `notice` (a chat notice of `bot`) without its "⚠️ [bot] " front.
+    pub fn leave(&self, bot: &str, notice: &str) {
+        let line = notice.strip_prefix(&format!("⚠️ [{bot}] ")).unwrap_or(notice);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(super::routes::scrub_urls(line.trim()));
+    }
+
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
 /// The chat message `bot` leaves when nothing can run its turn because the sign-in (or key,
 /// `keyed`) of account `p` was refused, and its `meta`: kind `setup_needed`, reason `signed_out`,
 /// with the card's own line and the account its button opens (as in [`gave_up_account`]).
@@ -889,6 +909,24 @@ mod tests {
             assert_eq!(meta["account"]["fix"], if keyed { "update_key" } else { "sign_in" });
         }
         assert_eq!(signed_out_notice("Ann", &host, false).1["account"]["engine"], "Claude");
+    }
+
+    #[test]
+    fn cant_run_keeps_the_sentence_without_the_bot() {
+        let why = CantRun::default();
+        assert_eq!(why.take(), None);
+        why.clone().leave("Ann", &signed_out_notice("Ann", &profile("p1", "Work", "subscription", 0, true), false).0);
+        let line = "The sign-in for the Claude account \"Work\" no longer works. Sign in again in Settings › This space › Apps & accounts.";
+        assert_eq!(why.take().as_deref(), Some(line));
+        assert_eq!(why.take(), None, "taken once");
+        // A bot's name with brackets of its own, and a sentence that never had the front
+        why.leave("Ann] [x", "⚠️ [Ann] [x] This machine is off.");
+        assert_eq!(why.take().as_deref(), Some("This machine is off."));
+        why.leave("Ann", "Every model is out until 09:00 CET.");
+        assert_eq!(why.take().as_deref(), Some("Every model is out until 09:00 CET."));
+        // An address keeps no path, as in the error the turn returns
+        why.leave("Ann", "⚠️ [Ann] Ollama isn't answering at http://me:pw@127.0.0.1:1/x?k=1 now.");
+        assert_eq!(why.take().as_deref(), Some("Ollama isn't answering at http://127.0.0.1:1/… now."));
     }
 
     #[test]

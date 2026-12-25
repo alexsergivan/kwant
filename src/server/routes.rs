@@ -2560,6 +2560,9 @@ pub(super) struct TurnOpts {
     /// Set by a `no_tools` turn that ran somewhere other than the bot's own engine with its
     /// tools off (no-tools-unblocks), so a card can say where in Details. `None`: not asked.
     pub(super) no_tools_ran: Option<std::sync::Arc<std::sync::Mutex<Option<crate::profiles::no_tools::Ran>>>>,
+    /// Gets kwant's own sentence when no account could run the turn (signed out, none added, out
+    /// of usage), for a caller that shows it outside the chat. `None`: not asked.
+    pub(super) cant_run: Option<super::profile_turn::CantRun>,
     /// Every tool call asks the person whatever the bot's approvals say (a business customer's
     /// Telegram turn, see `mcp_runtime::every_call`). With no approval hook it runs with no tools.
     pub(super) every_call: bool,
@@ -2654,6 +2657,14 @@ pub const CONTINUES_KEY: &str = "continues";
 pub const CONTINUE_REASON_KEY: &str = "continue_reason";
 
 impl TurnOpts {
+    /// Leaves `notice`, a sentence kwant wrote itself, with a caller that asked for it (see
+    /// [`TurnOpts::cant_run`]). Never call it with an engine's or a provider's text in it.
+    fn leave_why(&self, bot: &str, notice: &str) {
+        if let Some(why) = &self.cant_run {
+            why.leave(bot, notice);
+        }
+    }
+
     /// Options that run the turn on `agent` at `effort` (both needed), skipping Laya.
     pub(super) fn routed_as(agent: Option<&str>, effort: Option<&str>) -> Self {
         let routed = agent.zip(effort).map(|(a, e)| (a.to_string(), e.to_string()));
@@ -3450,7 +3461,7 @@ async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::Run
 /// `text` with every URL cut to scheme and host, so a failure reason that names a custom
 /// endpoint can be stored without the credentials some endpoints carry in the userinfo,
 /// path or query.
-fn scrub_urls(text: &str) -> String {
+pub(super) fn scrub_urls(text: &str) -> String {
     text.split(' ')
         .map(|word| {
             let Some(scheme_end) = word.find("://") else {
@@ -3722,6 +3733,7 @@ async fn run_kwant_turn_inner(
                 },
                 _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, true),
             };
+            opts.leave_why(&target_kwant.name, &text);
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
                 tokens: 0,
@@ -4332,6 +4344,7 @@ async fn run_kwant_turn_inner(
             if parked.is_none() {
                 text = format!("Every model is out until {at}.");
             }
+            opts.leave_why(&target_kwant.name, &text);
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
                 tokens: 0,
@@ -4353,11 +4366,13 @@ async fn run_kwant_turn_inner(
             } else if rehearse_blocked {
                 format!("⚠️ [{}] A skill replay runs only on Claude, with kwant's tool checks on.", target_kwant.name)
             } else {
-                format!(
+                let text = format!(
                     "⚠️ [{}] This machine is off in this space and no other {} account is on.",
                     target_kwant.name,
                     engine.map(|e| e.as_str()).unwrap_or("model")
-                )
+                );
+                opts.leave_why(&target_kwant.name, &text);
+                text
             };
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
@@ -4848,6 +4863,7 @@ async fn run_kwant_turn_inner(
                         let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.delegation_id.clone(), Some(until)).await;
                         resumes_itself = parked.is_some();
                         let text = if parked.is_some() { super::profile_turn::all_out_line(&at) } else { format!("Every model is out until {at}.") };
+                        opts.leave_why(&target_kwant.name, &text);
                         event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
                         event_broadcast.send(RuntimeEvent::TurnComplete {
                             tokens: 0,
@@ -4865,8 +4881,11 @@ async fn run_kwant_turn_inner(
                         // #1798: the chat's main action is fixing this account, Retry second
                         let keyed = p.kind == "system" && super::profile_routes::keyed_ids(state, std::slice::from_ref(p)).await.contains(&p.id);
                         gave_up_meta = super::profile_turn::gave_up_account(p, &failure, keyed).or(gave_up_meta);
-                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
+                        let text = super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz);
+                        opts.leave_why(&target_kwant.name, &text);
+                        text
                     }
+                    // Carries the provider's own words, so it's never left in `cant_run`
                     None => format!(
                         "⚠️ [{}] The model provider refused the turn ({}). {}",
                         target_kwant.name,
