@@ -1,6 +1,7 @@
 // signed-out-in-the-sidebar-too: which account to name when nothing can run because a sign-in or a key was refused.
 // The sidebar's bottom line and the "Getting started" bar both ask here, so they never disagree.
 import { canRunNow, type EngineInfo } from './engines';
+import { clip } from './ideas';
 import type { GaveUpAccount } from './interruptions';
 import { cardOf, ENGINES, type Profile } from './profiles';
 
@@ -33,5 +34,9 @@ export function lostAccount(profiles: readonly Profile[] | null | undefined, eng
   return { profileId: lost.id, name: lost.name, engine, fix: onKey(lost) ? 'update_key' : 'sign_in' };
 }
 
+/** The longest name the line shows: a Custom API account can be called anything, and the words after it must stay. */
+const shortName = (name: string): string => clip(name, 24);
+
 /** The first half of the sidebar's line for it; the card's own button (`fixAccountLabel`) is the second. */
-export const lostAccountWhat = (a: LostAccount): string => (a.fix === 'sign_in' ? `${a.engine} is signed out` : `${a.engine}’s key stopped working`);
+export const lostAccountWhat = (a: LostAccount): string =>
+  a.fix === 'sign_in' ? `${shortName(a.engine)} is signed out` : `${shortName(a.engine)}'s key no longer works`;
