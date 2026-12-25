@@ -12,7 +12,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -49,7 +49,7 @@ Key facts:
 Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 [Watch the demo 1:07](https://kwant.si/assets/media/demo-h.mp4?v=8323d0e25c)
@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 747 on GitHub
+- ★ 745 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -127,7 +127,7 @@ A git push or an unknown command shows the exact command first. Payments always 
 
 ### “Done” means checked
 
-A card turns Verified only when kwant runs the check itself, and keeps the receipt.
+A card turns Verified only after a check by kwant, a teammate or you, and keeps the receipt.
 
 ### Point at what’s wrong
 
@@ -203,16 +203,16 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.39
-[All changes in 0.12.39 →](https://kwant.si/changelog#new-01239)
+## Added in 0.12.40
+[All changes in 0.12.40 →](https://kwant.si/changelog#new-01240)
 
-- [Run kwant on Kubernetes One Helm command installs it on your own cluster.](https://kwant.si/changelog#helm-chart)
+- [Bots fill in more web forms Text editors, tag boxes and dropdowns work too.](https://kwant.si/changelog#more-web-forms)
 
-- [Approve merging just once Your bot may then merge its own finished pull requests.](https://kwant.si/changelog#always-allow-merging)
+- [What you stop stays stopped Board tasks and routine runs wait until you start them again.](https://kwant.si/changelog#stays-stopped)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01239). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01240). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
-0.12.39 came out on Dec 24, one of [152 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
+0.12.40 came out on Dec 25, one of [153 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
 ## Other AI tools say “done”. kwant shows it.
 
@@ -222,7 +222,7 @@ Columns are kinds of tool. Each product varies, so check its own docs.
 
 | kwant | Chat assistant apps | Agent frameworks
 
-"Done" means it was checked | ✓ Yes (a card turns Verified only when kwant runs the check itself) | ✗ No (you take the model's word for it) | ~ You build it (write your own evals)
+"Done" means it was checked | ✓ Yes (a card turns Verified only after a check by kwant, a teammate or you) | ✗ No (you take the model's word for it) | ~ You build it (write your own evals)
 
 Facts open at the exact quote | ✓ Yes (no quote on the page, no claim) | ~ Partly (a link to the page, rarely the words) | ~ You build it
 
@@ -256,7 +256,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -491,7 +491,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -620,7 +620,7 @@ A bot passes work to a teammate with an @mention, and that teammate answers in t
 
 ### What does Verified mean on the Mission board?
 
-A task counts as Verified only when kwant runs the check itself, such as a test or a file check, never on a bot's word. The card keeps the receipt. Files a bot attaches are evidence for you to look at. See [Mission board](https://kwant.si/docs/mission-board).
+A task counts as Verified only after a check that kwant runs (such as a test or a file check), a review by a teammate, or you pressing Verify. The bot that did the work can't verify it. The card keeps the receipt. Files a bot attaches are evidence for you to look at. See [Mission board](https://kwant.si/docs/mission-board).
 
 ## Cost and size
 
@@ -672,7 +672,7 @@ Your computer
 
 64-bit, a per-user install with no admin rights.
 
-[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe)
+[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
 
@@ -1248,7 +1248,7 @@ The Linux app is a beta. We've tested it in clean installs of Ubuntu 22.04, Ubun
 
 On 64-bit Windows there's an app too. It runs kwant on your PC with the same data folder as kwnt serve: .kwnt in your user folder.
 
-- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
+- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
 
 - Run it. It installs for your user only, so it needs no admin rights, and adds kwant to the Start menu.
 
@@ -1734,7 +1734,7 @@ The software is free under the AGPL-3.0, and commercial licenses are available. 
 OpenAI Dots now is, on Plus, Pro and Business plans. kwant is self-hosted, open source and on the accounts you already pay for.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.39/kwant_0.12.39_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.40/kwant_0.12.40_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
@@ -2128,7 +2128,7 @@ It is the program you install and run for kwant. Start it with kwnt serve.
 
 # An OpenClaw alternative that checks the work
 
-kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your OpenClaw workspace.
+kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only after a check by kwant, a teammate or you, and a bot that can't go on tells you why. It can bring in your OpenClaw workspace.
 
 [Install kwant](https://kwant.si/deploy)
 [View on GitHub](https://github.com/alexsergivan/kwant)
@@ -2139,7 +2139,7 @@ If you want to try kwant without starting over, it can read your OpenClaw worksp
 
 ## What kwant does differently
 
-- Verified means kwant checked it. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+- Verified means it was checked. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
 
 - A bot that stops says so, and why. When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with Blocked: and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing Done: gets up to 2 more turns, then you get one Keep going? card. See [handoffs](https://kwant.si/docs/bots-and-teams#handoffs).
 
@@ -2229,7 +2229,7 @@ $ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose 
 
 ### What is a good open-source alternative to OpenClaw?
 
-It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.
+It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only after a check by kwant, a teammate or you. It runs on your laptop, a VPS or Docker.
 
 ### Can I import my OpenClaw agents into kwant?
 
@@ -2255,7 +2255,7 @@ It is the program you install and run for kwant. Start it with kwnt serve.
 
 # A Hermes Agent alternative that checks the work
 
-kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.
+kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only after a check by kwant, a teammate or you, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.
 
 [Install kwant](https://kwant.si/deploy)
 [View on GitHub](https://github.com/alexsergivan/kwant)
@@ -2266,7 +2266,7 @@ If you want to try kwant without starting over, it can read your Hermes home and
 
 ## What kwant does differently
 
-- Verified means kwant checked it. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+- Verified means it was checked. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
 
 - A bot that stops says so, and why. When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with Blocked: and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing Done: gets up to 2 more turns, then you get one Keep going? card. See [handoffs](https://kwant.si/docs/bots-and-teams#handoffs).
 
@@ -2356,7 +2356,7 @@ $ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose 
 
 ### What is a good open-source alternative to Hermes Agent?
 
-It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.
+It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only after a check by kwant, a teammate or you. It runs on your laptop, a VPS or Docker.
 
 ### Can I import my Hermes Agent into kwant?
 

@@ -76,6 +76,9 @@ const AUTH_PATTERNS: &[&str] = &[
     "missing bearer",
     "oauth token has expired",
     "token has expired",
+    // Claude Code when a sign-in's own time is up. Never "failed to authenticate" alone: a tool's
+    // or an MCP server's error says that too
+    "login reached its time limit",
     "permission_error",
 ];
 
@@ -1006,6 +1009,21 @@ mod tests {
         );
     }
 
+    /// What Claude Code 2.1.358 answers once a sign-in's own time is up, whole.
+    const CLAUDE_LOGIN_TIME_LIMIT: &str = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+
+    /// expired-sign-in-says-so: a tool's own failed login isn't the account's.
+    #[test]
+    fn a_tools_failed_login_is_not_a_lost_sign_in() {
+        for text in [
+            "Failed to authenticate with the mail server",
+            "MCP server \"calendar\": failed to authenticate, check its settings",
+            "The job reached its time limit and cannot be renewed",
+        ] {
+            assert_eq!(classify(None, text, now()).map(|c| c.0), None, "{text}");
+        }
+    }
+
     #[test]
     fn auth_messages_from_each_cli() {
         for text in [
@@ -1015,6 +1033,7 @@ mod tests {
             "invalid x-api-key",
             "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}",
             "OAuth token has expired",
+            CLAUDE_LOGIN_TIME_LIMIT,
         ] {
             assert_eq!(
                 classify(None, text, now()).unwrap().0,
