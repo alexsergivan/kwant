@@ -1383,7 +1383,7 @@ mod tests {
         assert!(r.cancelled_as_lost(&silent.id), "the sweep's cancel");
         assert!(!r.cancelled_as_lost(&stopped.id), "a person's Stop is not the sweep's");
         assert!(!other.token.is_cancelled() && !r.cancelled_as_lost(&other.id));
-        // A person's Stop after the sweep's doesn't make it a person's Stop
+        // Another cancel after the sweep's leaves it marked as the sweep's too
         assert_eq!(r.cancel(Some("t-silent")), 1);
         assert!(r.cancelled_as_lost(&silent.id));
         assert_eq!(r.cancel_lost("nobody"), 0);
@@ -1407,10 +1407,32 @@ mod tests {
         assert!(!r.stopped_by_person(&cancelled.id), "an archive or a move");
         assert!(!r.stopped_by_person(&lost.id), "the sweep");
         assert!(!other.token.is_cancelled() && !r.stopped_by_person(&other.id));
-        // Pressing Stop on a turn the sweep already ended leaves it the sweep's
+        // Pressing Stop on a turn the sweep already ended makes it the person's; the sweep's line stays
         assert_eq!(r.stop("chat-3"), 1);
-        assert!(!r.stopped_by_person(&lost.id) && r.cancelled_as_lost(&lost.id));
+        assert!(r.stopped_by_person(&lost.id) && r.cancelled_as_lost(&lost.id));
         assert_eq!(r.stop("nobody"), 0);
+    }
+
+    /// quick-stop-after-the-silence-check: Stop, the sweep, then Stop again.
+    #[test]
+    fn a_second_stop_after_the_sweep_is_still_the_persons() {
+        let r = TurnRegistry::default();
+        let job = r.start_job(["chat-1"]);
+        assert_eq!(r.stop("chat-1"), 1);
+        assert_eq!(r.cancel_lost("chat-1"), 1);
+        assert!(r.stopped_by_person(&job.id), "the sweep takes nothing back");
+        assert_eq!(r.stop("chat-1"), 1);
+        assert!(r.stopped_by_person(&job.id) && !r.failed_as_lost(&job.id));
+    }
+
+    /// A guard, green before the change too: an archive or a move isn't the person's Stop.
+    #[test]
+    fn a_cancel_after_the_sweep_is_not_the_persons_stop() {
+        let r = TurnRegistry::default();
+        let job = r.start_job(["chat-1"]);
+        assert_eq!(r.cancel_lost("chat-1"), 1);
+        assert_eq!(r.cancel(Some("chat-1")), 1);
+        assert!(!r.stopped_by_person(&job.id) && r.cancelled_as_lost(&job.id));
     }
 
     #[test]
