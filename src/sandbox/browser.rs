@@ -1343,8 +1343,20 @@ const AUTOFILL_SCRIPT: &str = r#"
     }
     function postsHere(input) {
         var f = input.form;
-        if (!f || !f.getAttribute('action')) return true;
-        try { return new URL(f.action, location.href).origin === location.origin; } catch (e) { return false; }
+        if (!f) return true;
+        // A form answers `f.getAttribute`, `f.action`, `f.baseURI` and the like with its field
+        // of that name when it has one, so these are read past its fields
+        var attr = Element.prototype.getAttribute;
+        var base = Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f);
+        function here(address) {
+            if (!address) return true;
+            try { return new URL(address, base).origin === location.origin; } catch (e) { return false; }
+        }
+        // A submit button can have its own address. Each button says which form it belongs to,
+        // which counts those outside it too, and image buttons, which `f.elements` leaves out
+        return here(attr.call(f, 'action')) && Array.prototype.every.call(document.querySelectorAll('button, input'), function(b) {
+            return b.form !== f || (b.type !== 'submit' && b.type !== 'image') || here(attr.call(b, 'formaction'));
+        });
     }
     function set(input, value) {
         input.value = value;
@@ -1352,7 +1364,8 @@ const AUTOFILL_SCRIPT: &str = r#"
         input.dispatchEvent(new Event('change', { bubbles: true }));
     }
     function fill() {
-        if (!creds || location.origin !== creds.origin) return;
+        // Only once the whole document is there, so that each of the form's buttons is read
+        if (!creds || location.origin !== creds.origin || document.readyState === 'loading') return;
         var pass = Array.prototype.find.call(document.querySelectorAll('input[type="password"]'), function(p) {
             return visible(p) && postsHere(p);
         });
