@@ -67,15 +67,39 @@ async fn node_22() -> Option<(PathBuf, &'static str)> {
     found
 }
 
+/// The waits before each new try of the pinned download in a strict run.
+const WAITS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
+/// The longest a new try may take, so a server that hangs doesn't cost the full time every time.
+const NEXT_TRY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [`ensure`], tried again after each of `waits` while the download itself fails ([`NO_FETCH`]).
+/// Any other error ends it at once. `Err` is the reason and how many tries there were.
+async fn ensure_with_tries(tools_dir: &Path, src: &Source, waits: &[Duration]) -> Result<PathBuf, (String, usize)> {
+    let mut src = src.clone();
+    let mut tries = 1;
+    loop {
+        match ensure(tools_dir, &src).await {
+            Err(why) if why == NO_FETCH && tries <= waits.len() => {
+                tokio::time::sleep(waits[tries - 1]).await;
+                src.fetch_timeout = src.fetch_timeout.min(NEXT_TRY_TIMEOUT);
+                tries += 1;
+            }
+            done => return done.map_err(|why| (why, tries)),
+        }
+    }
+}
+
 /// The pinned Archify, fetched once into a cache folder every test process shares. A download
-/// that doesn't match the pins fails the test; no network skips it (fails in CI).
+/// that doesn't match the pins fails the test; no network skips it (fails in CI, after new tries).
 async fn archify() -> Option<PathBuf> {
     let cache = std::env::temp_dir().join("kwnt-test-archify");
-    match ensure(&cache, &Source::pinned()).await {
+    let waits: &[Duration] = if crate::test_skip::strict() { &WAITS } else { &[] };
+    match ensure_with_tries(&cache, &Source::pinned(), waits).await {
         Ok(d) => Some(d),
-        Err(why) if why == BAD_SHA => panic!("the pinned Archify download didn't match ZIP_SHA256 or SUBSET_SHA256"),
-        Err(_) => {
-            crate::test_skip::skip_or_fail("network access to raw.githubusercontent.com (the pinned Archify download)", "run the tests with network access");
+        Err((why, _)) if why == BAD_SHA => panic!("the pinned Archify download didn't match ZIP_SHA256 or SUBSET_SHA256"),
+        Err((_, tries)) => {
+            let what = format!("network access to raw.githubusercontent.com (the pinned Archify download, tries: {tries})");
+            crate::test_skip::skip_or_fail(&what, "run the tests with network access");
             None
         }
     }
@@ -161,6 +185,11 @@ async fn check(repo: &Repo, from: &str, to: &str, files: &[FileDiff], archify: &
 
 /// A local http server answering every request with `status` and `body`, counting requests.
 fn serve(status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
+    serve_after(0, status, body)
+}
+
+/// [`serve`], but the first `failures` requests get a 500.
+fn serve_after(failures: usize, status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(AtomicUsize::new(0));
@@ -168,7 +197,7 @@ fn serve(status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { continue };
-            counted.fetch_add(1, Ordering::SeqCst);
+            let status = if counted.fetch_add(1, Ordering::SeqCst) < failures { 500 } else { status };
             let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
             let mut req = Vec::new();
             let mut buf = [0u8; 1024];
@@ -609,6 +638,31 @@ async fn a_download_that_isnt_the_pinned_one_is_not_run() {
     src.subset_sha256 = "0".repeat(64);
     assert_eq!(ensure(tools.path(), &src).await, Err(BAD_SHA.to_string()));
     assert_eq!(std::fs::read_dir(tools.path()).unwrap().count(), 0, "no staging folder stays");
+}
+
+/// The tests' own download ([`archify`]) is tried again when it fails, never when it's wrong.
+#[tokio::test]
+async fn the_test_download_is_tried_again_only_when_it_failed() {
+    let none = [Duration::ZERO; 3];
+    let zip = zip_of(&[("archify/modules/code-analysis/bin/check.mjs", "x")], None);
+    // Two failures, then the file
+    let (base, hits) = serve_after(2, 200, zip.clone());
+    let tools = tempfile::tempdir().unwrap();
+    let dir = ensure_with_tries(tools.path(), &fake_source(&base, &zip), &none).await.unwrap();
+    assert!(dir.join(ENTRY).is_file());
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    // Failures only: it gives up after the last wait
+    let (base, hits) = serve(500, b"no".to_vec());
+    let tools = tempfile::tempdir().unwrap();
+    assert_eq!(ensure_with_tries(tools.path(), &fake_source(&base, &zip), &none).await, Err((NO_FETCH.to_string(), 4)));
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    // No waits (a computer that isn't CI): one try
+    assert_eq!(ensure_with_tries(tools.path(), &fake_source(&base, &zip), &[]).await, Err((NO_FETCH.to_string(), 1)));
+    assert_eq!(hits.load(Ordering::SeqCst), 5);
+    // The wrong file: no second try
+    let (base, hits) = serve(200, b"not the pinned zip".to_vec());
+    assert_eq!(ensure_with_tries(tools.path(), &fake_source(&base, &zip), &none).await, Err((BAD_SHA.to_string(), 1)));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
 /// The pinned bytes, like SLOPLINT_SHA256: the real download hashes to ZIP_SHA256, and the subset

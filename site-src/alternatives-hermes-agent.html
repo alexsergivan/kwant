@@ -1,16 +1,16 @@
 title: Hermes Agent Alternative: Self-Hosted, With Verified Work
-description: kwant is an open-source, self-hosted alternative to Hermes Agent: a team of AI bots whose work counts as done only when kwant checks it. Import your profiles.
+description: kwant is an open-source, self-hosted alternative to Hermes Agent: a team of AI bots whose work counts as done only after a check. Import your profiles.
 path: alternatives/hermes-agent.html
 active: alternatives
 faq: yes
 card_title: Hermes Agent alternative
-card: Verified only when kwant runs the check. Import your Hermes profiles.
+card: Verified only after a check by kwant, a teammate or you. Import your Hermes profiles.
 card_art: avatar:brand
 ---
 <section class="page-head">
   <div class="wrap">
     <h1>A Hermes Agent alternative that checks the work</h1>
-    <p class="lede">kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.</p>
+    <p class="lede">kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only after a check by kwant, a teammate or you, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.</p>
     <div class="cta">
       <a class="btn btn-violet" href="../deploy.html">Install kwant</a>
       <a class="btn btn-soft" href="https://github.com/alexsergivan/kwant" rel="noopener">View on GitHub</a>
@@ -25,7 +25,7 @@ card_art: avatar:brand
 
 <h2 id="different">What kwant does differently</h2>
 <ul>
-  <li><strong>Verified means kwant checked it.</strong> Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See <a href="../docs/mission-board.html#verified">what "Verified" means</a>.</li>
+  <li><strong>Verified means it was checked.</strong> Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See <a href="../docs/mission-board.html#verified">what "Verified" means</a>.</li>
   <li><strong>A bot that stops says so, and why.</strong> When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with <code>Blocked:</code> and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing <code>Done:</code> gets up to 2 more turns, then you get one <strong>Keep going?</strong> card. See <a href="../docs/bots-and-teams.html#handoffs">handoffs</a>.</li>
   <li><strong>Nothing extra to install.</strong> kwant is one app for Mac or Linux (and a Windows beta), or one program, <code>kwnt</code>, with the web app built in. You don't install Node.js or Python yourself: the apps set up what they need on first start, and kwant installs Codex for you without Node. Docker is optional, only for VM mode and the bots' shared browser. Building kwant from source needs Rust and Node.js; the downloads don't. See <a href="../docs/install.html">Install &amp; run</a>.</li>
 </ul>
@@ -88,7 +88,7 @@ card_art: avatar:brand
 <section class="faq" id="faq" aria-labelledby="faq-title">
 <h2 id="faq-title">Questions about kwant and Hermes Agent</h2>
 <h3>What is a good open-source alternative to Hermes Agent?</h3>
-<p>It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.</p>
+<p>It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only after a check by kwant, a teammate or you. It runs on your laptop, a VPS or Docker.</p>
 <h3>Can I import my Hermes Agent into kwant?</h3>
 <p>Yes. Since 0.8.0, Settings › Import reads Hermes homes and profiles, and the desktop apps list <code>~/.hermes</code> under Found on this computer. Your home and each profile become a bot with its soul, memories, what it knows about you, and the skills you made. Skills Hermes installed itself are left out and listed in the preview, and keys, settings and sessions are never read.</p>
 <h3>What does "Verified" mean in kwant?</h3>
