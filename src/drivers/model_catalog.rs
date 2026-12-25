@@ -1051,6 +1051,12 @@ pub fn facts_on_version(engine: EngineId, version: Option<&str>, id: &str) -> Mo
     facts(Some(engine), id)
 }
 
+/// The full id one of Claude Code's aliases names now, for a caller that talks to the API itself
+/// (it knows no aliases). An id that is no alias comes back as it is.
+pub fn newest_of(alias: &'static str) -> &'static str {
+    CLAUDE_CODE_ALIASES.iter().find(|(a, _)| *a == alias).map_or(alias, |(_, id)| *id)
+}
+
 /// "2.1.354" as numbers, so 2.1.99 is older than 2.1.354; a suffix ("2.1.354-beta.1") is ignored.
 fn release(version: &str) -> Option<[u32; 3]> {
     let mut parts = version.trim().split(['.', '-', '+']).map(|p| p.parse().ok());
@@ -1198,7 +1204,7 @@ mod tests {
         }
         for id in [
             crate::drivers::api::DEFAULT_CLAUDE_MODEL,
-            crate::documents::reader::DEFAULT_API_MODEL,
+            crate::documents::reader::default_api_model(),
             crate::zombie::classify::DEFAULT_API_MODEL,
         ] {
             assert!(facts(Some(EngineId::AnthropicApi), id).known, "default {id} has no row");

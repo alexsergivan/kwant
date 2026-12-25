@@ -1140,6 +1140,41 @@ fn workspace_path(req: &crate::mcp::ToolApprovalRequest, task_folder: Option<&Fs
 /// Keys whose values are bodies, never shown: only their length.
 const BODY_KEYS: [&str; 8] = ["content", "new_string", "old_string", "edits", "new_source", "body", "text", "html"];
 
+/// How much of an argument is read for its outline: far past what is shown, never a whole file.
+const ARGUMENT_READ_CHARS: usize = 4_000;
+
+/// The start of an argument, masked before it is cut to 80 characters: a key across the cut would
+/// no longer read as one.
+fn shown_argument(s: &str) -> String {
+    let head = match s.char_indices().nth(ARGUMENT_READ_CHARS) {
+        // without the word the limit falls in, which may be half a key
+        Some((at, _)) => s[..at].rfind(char::is_whitespace).map_or(&s[..at], |i| &s[..i]),
+        None => s,
+    };
+    let (masked, _) = crate::import::scrub::scrub_text(&super::autofix::mask_argument(head));
+    let masked = masked.replace(crate::import::scrub::REDACTED, "[redacted]");
+    let short = cut_masked(&masked, 80);
+    if head.len() < s.len() && !short.ends_with('…') {
+        format!("{short}…")
+    } else {
+        short
+    }
+}
+
+/// `text` cut to `max` characters and an `…`. A word the cut falls in is masked first if it reads as
+/// a key, since half of it wouldn't, and no half of a mask is left.
+fn cut_masked(text: &str, max: usize) -> String {
+    let Some((at, _)) = text.char_indices().nth(max) else { return text.to_string() };
+    let start = text[..at].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
+    let mut short: String = format!("{}{}", &text[..start], super::autofix::redact(&text[start..end])).chars().take(max).collect();
+    if let Some(i) = short.rfind('[').filter(|&i| "[redacted]" != &short[i..] && "[redacted]".starts_with(&short[i..])) {
+        short.truncate(i);
+    }
+    short.push('…');
+    short
+}
+
 /// The tool name and a redacted outline of its arguments, at most 300 characters.
 pub fn summary(tool_name: &str, args: &Value) -> String {
     let mut parts = Vec::new();
@@ -1147,14 +1182,7 @@ pub fn summary(tool_name: &str, args: &Value) -> String {
         for (k, v) in obj.iter().take(8) {
             let shown = match v {
                 Value::String(s) if BODY_KEYS.contains(&k.as_str()) => format!("<{} chars>", s.chars().count()),
-                Value::String(s) => {
-                    let short: String = s.chars().take(80).collect();
-                    if s.chars().count() > 80 {
-                        format!("{short}…")
-                    } else {
-                        short
-                    }
-                }
+                Value::String(s) => shown_argument(s),
                 Value::Array(a) => format!("[{} items]", a.len()),
                 Value::Object(_) => "{…}".into(),
                 other => other.to_string(),
@@ -1164,12 +1192,11 @@ pub fn summary(tool_name: &str, args: &Value) -> String {
     }
     let raw = if parts.is_empty() { tool_name.to_string() } else { format!("{tool_name} {}", parts.join(", ")) };
     let (scrubbed, _) = crate::import::scrub::scrub_text(&crate::profiles::classify::mask_credentials(&raw));
-    let mut out: String = scrubbed.chars().take(300).collect();
     if scrubbed.chars().count() > 300 {
-        out.pop();
-        out.push('…');
+        cut_masked(&scrubbed, 299)
+    } else {
+        scrubbed
     }
-    out
 }
 
 /// Records one permission decision of a task turn (D9: a turn without a task records nothing).
@@ -1769,6 +1796,83 @@ mod tests {
         let s = summary("Bash", &json!({"command": "curl -H 'Authorization: Bearer sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' https://x"}));
         assert!(!s.contains("abcdefghijklmnopqrstuvwxyz0123456789"), "{s}");
         assert!(summary("Bash", &json!({"command": "x".repeat(1000)})).chars().count() <= 300);
+    }
+
+    /// The outline of one shell command, without the tool's and the argument's name.
+    fn outline(command: &str) -> String {
+        let s = summary("Bash", &json!({ "command": command }));
+        s.strip_prefix("Bash command=").unwrap_or_else(|| panic!("{s}")).to_string()
+    }
+
+    #[test]
+    fn an_outline_is_clean_wherever_it_is_cut() {
+        for filler in ["a", "é", "漢", "🍪"] {
+            for before in 40..100 {
+                let words = format!("{} ", filler.repeat(before));
+                let s = outline(&format!("{words}sk-made-up-for-this-test-0003 and more words after it, enough to be cut"));
+                assert!(!s.contains("sk") && !s.contains("made") && !s.contains("0003"), "{before}: {s}");
+                assert!(!s.contains('[') || s.contains("[redacted]"), "half a mask: {s}");
+                // A bare word is there whole (an id, say) or not at all
+                let s = outline(&format!("{words}Zq8VwK3mT9pL2rX7nB4c and more words after it, enough to be cut"));
+                assert!(!s.contains("Zq") || s.contains("Zq8VwK3mT9pL2rX7nB4c"), "{before}: {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_outline_masks_each_shape_and_keeps_the_rest() {
+        for (command, want) in [
+            ("curl https://hooks.example.com/in/T0/Zq8VwK3mT9pL2rX7nB4c/go", "curl https://hooks.example.com/in/T0/[redacted]/go"),
+            ("open https://example.com/#/reset/Zq8VwK3mT9pL2rX7nB4c.", "open https://example.com/#/reset/[redacted]."),
+            ("open https://example.com/cb?state=ok&code=4/made-up&x=1", "open https://example.com/cb?state=ok&code=[redacted]&x=1"),
+            ("printf 'password:\ntulip7'", "printf 'password:\n[redacted]'"),
+            ("mysql -u root -ptulip7 db", "mysql -u root -p[redacted] db"),
+            ("mysqldump -ptulip7 db", "mysqldump -p[redacted] db"),
+            ("mariadb -ptulip7 db", "mariadb -p[redacted] db"),
+        ] {
+            assert_eq!(outline(command), want, "{command}");
+        }
+    }
+
+    // Guard, green before the change too
+    #[test]
+    fn an_outline_keeps_ordinary_commands_and_links() {
+        for command in [
+            "exit code=1",
+            "code: 1",
+            "status code: 404",
+            "mkdir -p out/a",
+            "ssh -p22 host",
+            "docker run -p8080:80 web",
+            "docker run -p8080:80 mysql",
+            "mkdir -p out && mysql -u root db",
+            "https://example.com/a/commit/9f86d081884c7d659a2feaa0c55ad0159f86d081",
+            "https://example.com/t/71579df3-4d9b-4edc-9d88-20e540399f9c/view",
+            "https://example.com/t/run_71579df3-4d9b-4edc-9d88-20e540399f9c",
+            "https://example.com/dl/app-0.12.40-x86_64-unknown-linux-gnu-1a2b3c.tar.gz",
+            "https://example.com/blog/2026/10-ways-to-plan-a-week-in-2026",
+            "https://example.com/wiki/%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82_12",
+            "https://example.com/a?country=UA&zipcode=1001",
+        ] {
+            assert_eq!(outline(command), command);
+        }
+        // Past the cut nothing is added but the dots
+        assert_eq!(outline(&"word ".repeat(2_000)), format!("{}…", "word ".repeat(16)));
+    }
+
+    // Guard, green before the change too
+    #[test]
+    fn an_outline_never_panics_on_odd_text() {
+        let odd = "🔑 https://ü/秘?code=é&code= https:// ://? password:\n🙈 é\r\ntoken=\n\n \"ключ\" [redac 🍪\u{200d}-pü mysql -pü mysql -p https://a/%é#code=";
+        for (i, _) in odd.char_indices() {
+            for text in [&odd[..i], &odd[i..]] {
+                for pad in [0, 60, 79, 3_990] {
+                    let s = summary("Bash", &json!({"command": format!("{}{text}", "é".repeat(pad))}));
+                    assert!(s.chars().count() <= 300, "{s}");
+                    let _ = crate::server::missions::autofix::redact(text);
+                }
+            }
+        }
     }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

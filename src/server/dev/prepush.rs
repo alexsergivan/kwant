@@ -894,6 +894,21 @@ pub struct Held {
     pub checking: Option<String>,
 }
 
+/// Whether a call has a push in it, as the pre-push gate reads one: a `git push` in a shell command
+/// ([`pushes_in`]; one the gate refuses is still a push), or a GitHub write ([`mcp_writes`]). Says
+/// nothing about where it goes: `git push heroku main` is a push here and a deploy to the
+/// production floor. Goes on floor and payment approvals as `details.has_push`, so a pre-push
+/// card links to its own push and not to the bot's next deploy or payment.
+pub fn call_has_push(server: &str, tool: &str, args: &Value, folder: Option<&Path>) -> bool {
+    if server == crate::mcp::SELF_SERVER_NAME && tool != "execute_shell" {
+        return false;
+    }
+    // `command` is Bash's and `execute_shell`'s; a remote shell tool may use the other two, as in
+    // the floor's own reading (`prod_floor::reason`)
+    let shell = ["command", "cmd", "script"].iter().filter_map(|k| args[*k].as_str()).any(|c| pushes_in(c, folder) != Parsed::NoPush);
+    shell || !mcp_writes(tool, args).is_empty()
+}
+
 impl From<String> for Held {
     fn from(text: String) -> Self {
         Held { text, checking: None }
@@ -1559,7 +1574,7 @@ async fn resume_author(state: &AppState, row: &PrepushRow, origin: Option<crate:
     );
     let job = state.turns.start_job([origin.context_id.clone(), row.id.clone()]);
     let Ok(scope) = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await else { return };
-    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job);
+    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()));
 }
 
 /// What a card checks: the commits in a repo kwant can read, or the files a GitHub tool sends.

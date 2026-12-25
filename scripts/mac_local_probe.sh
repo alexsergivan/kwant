@@ -17,7 +17,7 @@
 set -uo pipefail
 
 BIN="$1"
-CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.316}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.354}"
 SRT_VERSION="${SRT_VERSION:-0.0.81}"
 T="${RUNNER_TEMP:-$(mktemp -d)}/mac-local-probe"
 REAL_HOME="$HOME"

@@ -307,7 +307,7 @@ pub fn browser_sign_in_rule(composio: super::connection_suggest::ComposioReady) 
         sign-in page with `{BROWSER_OPEN}`; if the page shows they're already signed in, carry on. Otherwise call `{step}` \
         with kind sign_in and a one-line reason. They sign in themselves in the live browser (a password they saved in kwant for \
         that exact site is filled in by the browser, never shown to you), and the sign-in is kept for next time. After Done, \
-        look at the page again and carry on with the task; after Decline, say what you couldn't do. {extra}\n",
+        look at the page again and carry on with the task; after Skip, say what you couldn't do. {extra}\n",
         step = super::human_steps::TOOL,
     )
 }
@@ -826,12 +826,23 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             None => return (None, None),
         },
         "key" => None,
+        // `type` with a ref clicks that element first
+        "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
+            Some(needle) => Some(needle),
+            None => return (None, None),
+        },
         _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
+            // Typing by number clicks first, and an unread page can't show a box from a button,
+            // so it is judged as a click on the stored address. The typed words stay out
+            if action == "type" {
+                let as_click = serde_json::json!({ "action": "click" });
+                return (browser_act_reason(&as_click, url.as_deref()), None);
+            }
             return (None, seen(url.as_deref(), None));
         }
     };
@@ -845,6 +856,19 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         if let Some(why) = browser_act_reason(args, Some(now)) {
             return (Some(why), click);
         }
+    }
+    if action == "type" {
+        // The click that comes before the typing is judged like any other click. Not on a field or
+        // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
+        // by the words next to it may be a button in all but name, so it is judged either way
+        let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
+        if !clicked {
+            return (None, None);
+        }
+        // The address rule, then the page's, as for a click. Only the action goes in: the typed
+        // words are not the label of the click
+        let as_click = serde_json::json!({ "action": "click" });
+        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
@@ -2568,29 +2592,30 @@ pub fn check_webhook_url(raw: &str) -> Result<(), String> {
 }
 
 /// Applies the notification fields of `POST /api/settings`. A masked value keeps the stored
-/// webhook, `""` removes it. Unknown kinds in `notify_on` are rejected.
+/// webhook, `""` removes it. Unknown kinds in `notify_on` are rejected (400). A failed write is a
+/// 500 and leaves all of them as they were: `notify_on` without its `notify_known` would turn a
+/// kind the person switched off back on, and the other way round would silence new kinds.
 pub async fn save_notify_settings(
     state: &AppState,
     webhook: Option<String>,
     on: Option<Vec<String>>,
-) -> Result<(), String> {
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let bad_input = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     if let Some(list) = &on {
         if let Some(bad) = list.iter().find(|k| !NOTIFY_KINDS.contains(&k.as_str())) {
-            return Err(format!("unknown notify_on kind '{bad}'"));
+            return Err(bad_input(format!("unknown notify_on kind '{bad}'")));
         }
     }
     let webhook = webhook
         .map(|w| w.trim().to_string())
         .filter(|w| !w.starts_with('•'));
     if let Some(url) = webhook.as_deref().filter(|u| !u.is_empty()) {
-        check_webhook_url(url)?;
+        check_webhook_url(url).map_err(bad_input)?;
     }
-    let db = &state.db;
+    let mut writes = Vec::new();
     // "" clears: notify() treats an empty URL as unset
-    if let Some(url) = webhook.as_deref() {
-        db.set_setting("notify_webhook_url", url)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
+    if let Some(url) = webhook {
+        writes.push(("notify_webhook_url", url));
     }
     if let Some(mut list) = on {
         // Kinds this server doesn't offer keep the person's earlier choice
@@ -2602,16 +2627,13 @@ pub async fn save_notify_settings(
             }
         }
         let list = effective_kinds(&list, &all_kinds());
-        let value = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
-        db.set_setting("notify_on", &value)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
-        let known = serde_json::to_string(&all_kinds()).unwrap_or_else(|_| "[]".into());
-        db.set_setting(NOTIFY_KNOWN_SETTING, &known)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
+        writes.push(("notify_on", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())));
+        writes.push((NOTIFY_KNOWN_SETTING, serde_json::to_string(&all_kinds()).unwrap_or_else(|_| "[]".into())));
     }
-    Ok(())
+    if writes.is_empty() {
+        return Ok(());
+    }
+    super::routes::keep_settings_together(state, &writes, "your notification settings").await
 }
 
 /// A URL for logs: scheme, host and non-default port only. The path is the secret on ntfy
@@ -2760,21 +2782,44 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
     Some((space.id.as_str().to_string(), space.name, several))
 }
 
+/// The most UTF-8 bytes one RFC 2047 word holds: 60 characters of base64, and 12 for `=?UTF-8?B?` and
+/// `?=`. A word may have 75.
+const TITLE_WORD_BYTES: usize = 45;
+
+/// `title` as the webhook's `Title` header. A header holds plain ASCII only, so any other title goes as
+/// RFC 2047 words, which ntfy decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does
+/// one with `=?` in it, which the receiver would decode. Line breaks and other control characters
+/// become a space.
+fn webhook_title(title: &str) -> String {
+    if title.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !title.contains("=?") {
+        return title.to_string();
+    }
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let line = title.split(breaks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut words: Vec<String> = Vec::new();
+    for c in line.chars() {
+        match words.last_mut() {
+            Some(word) if word.len() + c.len_utf8() <= TITLE_WORD_BYTES => word.push(c),
+            _ => words.push(c.to_string()),
+        }
+    }
+    let encode = |word: &String| format!("=?UTF-8?B?{}?=", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, word));
+    words.iter().map(encode).collect::<Vec<_>>().join(" ")
+}
+
+/// The request [`post_webhook`] sends.
+fn webhook_request(client: &reqwest::Client, url: &str, title: &str, body: String) -> reqwest::RequestBuilder {
+    client
+        .post(url)
+        .header("Title", webhook_title(title))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(body)
+}
+
 pub async fn post_webhook(url: String, title: String, body: String) {
     if check_webhook_url(&url).is_err() {
         return tracing::warn!(url = %loggable_url(&url), "notify webhook is not an https URL; skipped");
     }
-    // Header values can't hold line breaks or most non-ASCII; ntfy accepts RFC 2047 too, keep it simple
-    let header_title: String = title
-        .chars()
-        .map(|c| {
-            if c.is_ascii() && !c.is_ascii_control() {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect();
     let client = match reqwest::Client::builder()
         .timeout(WEBHOOK_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -2783,14 +2828,7 @@ pub async fn post_webhook(url: String, title: String, body: String) {
         Ok(c) => c,
         Err(_) => return,
     };
-    match client
-        .post(&url)
-        .header("Title", header_title)
-        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(body)
-        .send()
-        .await
-    {
+    match webhook_request(&client, &url, &title, body).send().await {
         Ok(res) if res.status().is_success() => {}
         Ok(res) => {
             tracing::warn!(url = %loggable_url(&url), status = %res.status(), "notify webhook refused the notification")
@@ -3770,6 +3808,87 @@ mod tests {
         assert_eq!(loggable_url("https://ntfy.sh:443/t"), "https://ntfy.sh");
         assert_eq!(loggable_url("https://10.0.0.5:8443/t"), "https://10.0.0.5:8443");
         assert_eq!(loggable_url("not a url"), "<invalid url>");
+    }
+
+    /// What a receiver that knows RFC 2047 shows for the `Title` header `value`, read by the mail parser.
+    fn title_read_back(value: &str) -> String {
+        let mail = format!("Subject: {value}\r\n\r\n");
+        let mail = mail_parser::MessageParser::default().parse(mail.as_bytes()).expect("a mail");
+        mail.subject().expect("a subject").to_string()
+    }
+
+    #[test]
+    fn a_plain_webhook_title_is_sent_as_it_is() {
+        for title in ["Routine \"Daily report\" failed", "Writer needs your approval", "100% = done? (yes) ~ #1_a\\b", ""] {
+            assert_eq!(webhook_title(title), title);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_keeps_letters_and_emoji() {
+        for title in [
+            "Routine \"Щоденний звіт\" failed",
+            "Routine \"Tägliche Grüße\" failed",
+            "Routine \"🌻 Garden 👩‍🌾\" failed",
+            "Home · Writer needs your approval",
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.starts_with("=?UTF-8?B?") && sent.is_ascii(), "{sent}");
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_long_webhook_title_is_split_between_characters() {
+        let long = format!("Routine \"{}\" failed", "Щоденний звіт про сад і город ".repeat(4).chars().take(100).collect::<String>());
+        // One to four plain letters first, so the four-byte emoji meet the end of a word at every offset
+        let shifted = (1..=4).map(|n| format!("{}{}", "a".repeat(n), "🌻".repeat(40)));
+        for title in std::iter::once(long).chain(shifted) {
+            let sent = webhook_title(&title);
+            let words: Vec<&str> = sent.split(' ').collect();
+            assert!(words.len() > 1, "{sent}");
+            for word in words {
+                assert!(word.len() <= 75, "{} characters: {word}", word.len());
+                // Each word is whole characters by itself
+                let bytes = word.strip_prefix("=?UTF-8?B?").and_then(|w| w.strip_suffix("?=")).expect(word);
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bytes).expect(word);
+                assert!(std::str::from_utf8(&bytes).is_ok(), "{word}");
+            }
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_a_webhook_title_becomes_a_space() {
+        for (title, shown) in [
+            ("Routine \"Daily\r\nX-Extra: 1\" failed", "Routine \"Daily X-Extra: 1\" failed"),
+            ("Routine \"Щоденний\nзвіт\" failed", "Routine \"Щоденний звіт\" failed"),
+            ("Tägliche\u{2028}Grüße\u{85}\t\u{7}!", "Tägliche Grüße !"),
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
+            assert_eq!(title_read_back(&sent), shown);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_that_looks_encoded_is_read_as_typed() {
+        for title in ["Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "=?UTF-8?Q?Hello?="] {
+            assert_eq!(title_read_back(&webhook_title(title)), title);
+        }
+    }
+
+    /// The request itself; it isn't sent, since a webhook must be https.
+    #[test]
+    fn the_webhook_request_carries_the_encoded_title() {
+        let title = "Routine \"Щоденний звіт\" failed";
+        let request = webhook_request(&reqwest::Client::new(), "https://ntfy.sh/my-topic", title, "Сад: 1 ✓".into()).build().unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().as_str(), "https://ntfy.sh/my-topic");
+        assert_eq!(request.headers()[reqwest::header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(request.body().and_then(|b| b.as_bytes()), Some("Сад: 1 ✓".as_bytes()));
+        assert_eq!(request.headers().get_all("Title").iter().count(), 1);
+        assert_eq!(title_read_back(request.headers()["Title"].to_str().unwrap()), title);
     }
 
     #[test]

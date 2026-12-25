@@ -1594,7 +1594,15 @@ impl Ctx<'_> {
 
     // Settings
 
+    /// The settings bots may see. An error when one can't be read: `get_settings` shows its default
+    /// then, which would read as a change next to the real value.
     async fn settings_values(&self) -> Result<Map<String, Value>, String> {
+        for k in SETTINGS.into_iter().chain([super::continuity::NOTIFY_KNOWN_SETTING]) {
+            if let Err(e) = self.db().get_setting(k).await {
+                tracing::warn!("reading the setting {k} for a bot failed: {e}");
+                return Err("The settings could not be read.".into());
+            }
+        }
         let all = read(super::routes::get_settings(State(self.state.clone())).await.into_response()).await?;
         let mut out = Map::new();
         for k in SETTINGS {
@@ -1637,12 +1645,12 @@ impl Ctx<'_> {
         if let Some(r) = self.checked(format!("change settings: {}", words.join(", "))) {
             return r;
         }
-        if let Err(e) = save_settings(self.state, Value::Object(payload.clone())).await {
-            return fail(format!("Nothing was changed: {e}"));
-        }
-        let after_all = match self.settings_values().await {
-            Ok(v) => v,
-            Err(e) => return fail(e),
+        // The settings before the one that failed stay saved, so what changed is looked up either way
+        let failed = save_settings(self.state, Value::Object(payload.clone())).await.err();
+        let after_all = match (self.settings_values().await, &failed) {
+            (Ok(v), _) => v,
+            (Err(_), Some(e)) => return fail(format!("It could not be checked whether any of this was saved: {e}")),
+            (Err(e), None) => return fail(format!("This was saved, but there is no card with Undo for it: {e}")),
         };
         let mut before_changed = Map::new();
         let mut after_changed = Map::new();
@@ -1653,13 +1661,21 @@ impl Ctx<'_> {
             }
         }
         if after_changed.is_empty() {
-            return ("Those settings already had those values.".into(), false);
+            return match failed {
+                Some(e) => fail(format!("Nothing was changed: {e}")),
+                None => ("Those settings already had those values.".into(), false),
+            };
         }
         let words: Vec<String> = after_changed.iter().map(|(k, v)| format!("{k} = {v}")).collect();
         let summary = format!("changed settings: {}", words.join(", "));
         let reply = format!("Saved {} (for every space).", words.join(", "));
-        self.applied("settings_update", "settings", None, summary, Some(Value::Object(before_changed)), Value::Object(after_changed), reply)
-            .await
+        let done = self
+            .applied("settings_update", "settings", None, summary, Some(Value::Object(before_changed)), Value::Object(after_changed), reply)
+            .await;
+        match failed {
+            Some(e) => fail(format!("{} Not everything was saved: {e}", done.0)),
+            None => done,
+        }
     }
 
     // Spaces
