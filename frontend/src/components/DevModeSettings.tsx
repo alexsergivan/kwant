@@ -6,8 +6,9 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Code, Loader2 } from 'lucide-react';
-import { DevModeState, DevTeamRef, devApi, devStore, normaliseRepo } from '../devMode';
+import { DevModeState, DevTeamRef, LinkRefusal, devApi, devStore, normaliseRepo, refusalOf } from '../devMode';
 import { foundRepo, hasFoundCode, readableRepos } from '../devSuggest';
+import { GITHUB_CONNECTED_EVENT, GITHUB_CONNECT_EVENT, GitHubConnectRequest, openGitHubConnect } from './GitHubConnect';
 import { JiraSettings } from './JiraSettings';
 import { useDevMode } from './DevModeSwitch';
 import { useFocusAfterRender } from '../focusAfterRender';
@@ -54,6 +55,16 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
   const [details, setDetails] = useState(false);
   const [emptyErr, setEmptyErr] = useState(false);
   const repoInput = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // The server turned Dev mode on but couldn't read the pasted repo: why, and Connect GitHub when that's the way on.
+  const [refused, setRefused] = useState<LinkRefusal | null>(null);
+  /** The repo that connecting GitHub got watched, said in place of "Saved". */
+  const [watching, setWatching] = useState<string | null>(null);
+  const connectBtn = useRef<HTMLButtonElement>(null);
+  /** Counts the person's edits of repo and branch, so a late reply or a late connect never acts on an old name. */
+  const edits = useRef(0);
+  /** A refused repo isn't in the state, so the fields hold on to it when the state's own repo changes. */
+  const kept = useRef<{ repo: string; branch: string } | null>(null);
 
   // Off with a found GitHub repo: the fields start from it, so Details shows what Turn on will watch.
   const found = hasFoundCode(state) ? foundRepo(state) : null;
@@ -65,12 +76,35 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
     if (!state) devApi.get(spaceId).then((s) => devStore.set(spaceId, s), (e: unknown) => setError(e instanceof Error ? e.message : 'Dev mode couldn’t load.'));
   }, [spaceId, state]);
   useEffect(() => {
-    setRepo(baseRepo);
-    setBranch(baseBranch);
+    setRepo(kept.current?.repo ?? baseRepo);
+    setBranch(kept.current?.branch ?? baseBranch);
     setBackup(state?.backup_command ?? '');
   }, [baseRepo, baseBranch, state?.backup_command]);
 
   const focusAfterRender = useFocusAfterRender();
+  // Connected from this card's own button: the same repo goes to the server once more, unless the person
+  // changed the fields meanwhile. A form opened from any other button forgets it.
+  const sendAgain = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    let pressedAt: number | null = null;
+    const opened = (e: Event) => {
+      const d = (e as CustomEvent<GitHubConnectRequest>).detail;
+      pressedAt = d?.anchor && d.anchor === connectBtn.current ? edits.current : null;
+    };
+    const connected = (e: Event) => {
+      const d = (e as CustomEvent<{ space?: string; kind?: string }>).detail;
+      const at = pressedAt;
+      pressedAt = null;
+      if (at === null || at !== edits.current || d?.space !== spaceId || d.kind === 'forge') return;
+      sendAgain.current();
+    };
+    window.addEventListener(GITHUB_CONNECT_EVENT, opened);
+    window.addEventListener(GITHUB_CONNECTED_EVENT, connected);
+    return () => {
+      window.removeEventListener(GITHUB_CONNECT_EVENT, opened);
+      window.removeEventListener(GITHUB_CONNECTED_EVENT, connected);
+    };
+  }, [spaceId]);
   // 0.9.8 (first-screen A): the header switch is gone, so this card is where Dev mode is turned on, the
   // first time too. It shows as soon as the space's state has loaded.
   if (!state) return null;
@@ -80,22 +114,55 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
   const dirty = (normal ?? '') !== baseRepo || branch.trim() !== baseBranch || backup.trim() !== (state.backup_command ?? '');
   const accent = !!found;
 
-  const put = (body: Partial<Pick<DevModeState, 'repo' | 'branch' | 'backup_command'>> & { on: boolean }) => {
+  const put = (body: Partial<Pick<DevModeState, 'repo' | 'branch' | 'backup_command'>> & { on: boolean }, afterConnect = false) => {
+    const at = edits.current;
     setBusy(true);
     setError(null);
     setSaved(false);
+    setWatching(null);
+    // After connecting, the sentence and its button stay until the answer, so nothing jumps.
+    if (!afterConnect) setRefused(null);
+    // Connect GitHub goes with the answer: focus that went with it waits on the card, not on the page.
+    const refocus = () => {
+      if (afterConnect) focusAfterRender(() => (!document.activeElement || document.activeElement === document.body ? formRef.current : null), { preventScroll: true });
+    };
     save(spaceId, body).then(
-      (s) => {
+      ({ check, ...s }) => {
+        const no = body.repo ? refusalOf(check, body.repo) : null;
+        const same = at === edits.current;
+        if (no && same) {
+          kept.current = { repo: body.repo ?? '', branch: body.branch ?? '' };
+          setRepo(kept.current.repo);
+          setBranch(kept.current.branch);
+        } else {
+          kept.current = null;
+        }
+        refocus();
         devStore.set(spaceId, s);
-        setSaved(true);
+        setRefused(same ? no : null);
+        setSaved(!no);
+        const row = afterConnect && !no ? s.repos.find((r) => r.repo.toLowerCase() === body.repo?.toLowerCase()) : null;
+        setWatching(same && row?.status === 'watching' ? row.repo : null);
         setBusy(false);
         setDetails(false);
       },
       (e: unknown) => {
+        refocus();
+        setRefused(null);
         setError(e instanceof Error ? e.message : 'Couldn’t save Dev mode.');
         setBusy(false);
       },
     );
+  };
+  sendAgain.current = () => {
+    if (!state.on || !normal || !refused?.connect || busy) return;
+    put({ on: true, repo: normal, ...(branch.trim() ? { branch: branch.trim() } : {}) }, true);
+  };
+  /** The person changed the repo or the branch: what the server said about the old name no longer counts. */
+  const edited = () => {
+    edits.current += 1;
+    kept.current = null;
+    setWatching(null);
   };
 
   // Turn on sends only what the person changed: an untouched prefill isn't sent, or it would add a hand
@@ -129,6 +196,8 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
         id="dv-set-repo"
         value={repo}
         onChange={(e) => {
+          edited();
+          setRefused(null);
           setRepo(e.target.value);
           setEmptyErr(false);
         }}
@@ -137,7 +206,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
         autoCapitalize="off"
         className={input}
         aria-invalid={!!shownRepoErr}
-        aria-describedby={!state.on && !accent ? 'dv-set-repo-err dv-set-repo-help' : 'dv-set-repo-err'}
+        aria-describedby={!state.on && !accent ? 'dv-set-repo-err dv-set-repo-help' : refused ? 'dv-set-repo-err dv-set-repo-refused' : 'dv-set-repo-err'}
       />
       <p id="dv-set-repo-err" className="mt-1 text-meta text-bad min-h-[1em]">
         {shownRepoErr}
@@ -154,7 +223,18 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
       <label htmlFor="dv-set-branch" className="block text-meta font-medium text-zinc-300 mb-1">
         Branch to watch
       </label>
-      <input id="dv-set-branch" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" spellCheck={false} autoCapitalize="off" className={input} />
+      <input
+        id="dv-set-branch"
+        value={branch}
+        onChange={(e) => {
+          edited();
+          setBranch(e.target.value);
+        }}
+        placeholder="main"
+        spellCheck={false}
+        autoCapitalize="off"
+        className={input}
+      />
     </div>
   );
   const backupField = (
@@ -179,6 +259,36 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
     </div>
   );
 
+  const refusedBox = refused && (
+    <div data-dev-refused={refused.connect ? 'not_connected' : 'not_found'} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warn/30 bg-warn-soft/20 px-3 py-2.5">
+      <p id="dv-set-repo-refused" role="alert" className="min-w-0 flex-1 basis-56 text-meta leading-5 text-zinc-200 break-words">
+        {refused.text}
+      </p>
+      {refused.connect && (
+        <button
+          ref={connectBtn}
+          type="button"
+          aria-haspopup="dialog"
+          aria-disabled={busy || undefined}
+          onClick={(e) => {
+            if (!busy) openGitHubConnect({ space: spaceId, anchor: e.currentTarget });
+          }}
+          className={`${turnOnBtn} aria-disabled:opacity-60`}
+          data-dev-connect
+        >
+          {busy ? 'Trying again…' : 'Connect GitHub'}
+        </button>
+      )}
+    </div>
+  );
+  const watchingLine = watching && (
+    <p role="status" data-dev-watching className="flex items-start gap-1.5 text-meta text-ok">
+      <Check size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+      <span className="min-w-0 break-words">
+        Watching <span className="font-mono">{watching}</span>
+      </span>
+    </p>
+  );
   const errorLine = error && (
     <p role="alert" className="text-meta text-bad">
       {error}
@@ -189,6 +299,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
   return (
     <>
     <form
+      ref={formRef}
       className={`${accent ? accentCard : card} p-4 scroll-mt-4 focus:outline-none`}
       data-dev-settings
       data-dev-off={state.on ? undefined : accent ? 'found' : 'none'}
@@ -217,6 +328,8 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
             {spaceName} reads this repo to show what landed, review PRs and guard deploys. Only you can change it.
           </p>
           {repoField}
+          {refusedBox}
+          {watchingLine}
           {branchField}
           {backupField}
           {errorLine}
@@ -225,7 +338,7 @@ export const DevModeSettings: React.FC<{ spaceId: string; spaceName: string; app
               Turn off Dev mode
             </button>
             <span className="flex-1" />
-            {saved && !dirty && (
+            {saved && !dirty && !watchingLine && (
               <span className="flex items-center gap-1 text-meta text-ok" role="status">
                 <Check size={13} aria-hidden="true" /> Saved
               </span>

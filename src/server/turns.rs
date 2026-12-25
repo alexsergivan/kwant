@@ -82,6 +82,8 @@ struct Inner {
     jobs: HashMap<String, Job>,
     /// The Needs-you item a reply opened itself, by job and bot (see [`TurnRegistry::keep_ask`]).
     asks: HashMap<(String, String), String>,
+    /// Whose busy browser step kwant follows up on, by job and bot (see [`TurnRegistry::mark_followed_up`]).
+    followed_up: HashSet<(String, String)>,
     turns: HashMap<String, ActiveTurn>,
     /// Usage the engine reported so far in a running turn, by turn id (see [`TurnRegistry::book_usage`]).
     meters: HashMap<String, Meter>,
@@ -236,6 +238,21 @@ impl TurnRegistry {
         }
     }
 
+    /// A turn of `kwant_id` in the job ended on a busy browser step, and kwant asked the person to
+    /// check it or set a retry of it ([`super::busy_retry`]). That is its one follow-up: the reply
+    /// isn't also continued at the model-call limit.
+    pub fn mark_followed_up(&self, job_id: &str, kwant_id: &str) {
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.followed_up.insert((job_id.to_string(), kwant_id.to_string()));
+        }
+    }
+
+    /// Whether [`Self::mark_followed_up`] was called for `kwant_id` in the job.
+    pub fn followed_up(&self, job_id: &str, kwant_id: &str) -> bool {
+        self.lock().followed_up.contains(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
     /// `kwant_id`'s reply in the job asked the person to check a step it ended on (`waiting_id`).
     /// That reply finishing doesn't close it, also when it was held and is decided first.
     pub fn keep_ask(&self, job_id: &str, kwant_id: &str, waiting_id: &str) {
@@ -259,6 +276,7 @@ impl TurnRegistry {
         let mut inner = self.lock();
         inner.jobs.remove(id);
         inner.asks.retain(|(job, _), _| job != id);
+        inner.followed_up.retain(|(job, _)| job != id);
     }
 
     /// Cancels every job holding `key` (or every job when `None`); returns how many.

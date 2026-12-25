@@ -6,7 +6,7 @@ use super::routes::{continue_once_if_capped_as, scope_for, try_kwant_turn, TurnO
 use super::AppState;
 use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use crate::db::spaces::SpaceId;
-use crate::db::threads::{Delegation, NewDelegation, Thread, MAX_TASK_CHARS};
+use crate::db::threads::{Delegation, DelegationLinks, NewDelegation, Thread, MAX_TASK_CHARS};
 use crate::drivers::RuntimeEvent;
 use axum::{
     extract::{Path, Query, State},
@@ -457,42 +457,21 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     let minutes = follow_up_minutes(state).await;
     let title = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(task);
     let title = crate::router::runs_on::without_brackets(title).trim_start_matches([':', ' ']);
-    let (thread, d) = state
-        .db
-        .create_delegation(&NewDelegation {
-            lead_kwant_id: req.lead.id.clone(),
-            specialist_kwant_id: req.specialist.id.clone(),
-            origin_channel_id: o.channel_id.clone(),
-            origin_kwant_id: o.kwant_id.clone(),
-            origin_thread_id: o.thread_id.clone(),
-            team_id,
-            task: task.to_string(),
-            title: title.to_string(),
-            continue_lead: req.continue_lead,
-            depth: req.origin_depth + 1,
-            follow_up_at: (minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(minutes)),
-        })
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".into()))?;
-
-    // Linked before it runs, so the lead's batch waits for it (see `finished_batch`)
-    let d = match &req.relayed_from {
-        Some(from) => {
-            let _ = state.db.set_delegation_relayed_from(&d.id, from).await;
-            state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
-        }
-        None => d,
+    let new = NewDelegation {
+        lead_kwant_id: req.lead.id.clone(),
+        specialist_kwant_id: req.specialist.id.clone(),
+        origin_channel_id: o.channel_id.clone(),
+        origin_kwant_id: o.kwant_id.clone(),
+        origin_thread_id: o.thread_id.clone(),
+        team_id,
+        task: task.to_string(),
+        title: title.to_string(),
+        continue_lead: req.continue_lead,
+        depth: req.origin_depth + 1,
+        follow_up_at: (minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(minutes)),
     };
-    // Also before it runs: the lead hears it with the turn's other hand-offs (see `finished_batch`)
-    let d = match &req.lead_turn {
-        Some(turn) => {
-            let _ = state.db.set_delegation_lead_turn(&d.id, turn).await;
-            state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
-        }
-        None => d,
-    };
-
-    // Waits for a sibling of the same lead and chat that is still open; anything else is ignored
+    // Waits for a sibling of the same lead and chat that is still open; anything else is ignored.
+    // One that ends from here on is noticed when this one starts (see [`Created::start`])
     let prereq = match &req.after {
         Some(id) => state
             .db
@@ -500,16 +479,21 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
             .await
             .ok()
             .flatten()
-            .filter(|p| p.lead_kwant_id == d.lead_kwant_id && p.origin_context() == d.origin_context() && p.is_open()),
+            .filter(|p| p.lead_kwant_id == new.lead_kwant_id && p.origin_context() == new.origin_context() && p.is_open()),
         None => None,
     };
-    let d = match &prereq {
-        Some(p) => {
-            let _ = state.db.set_delegation_after(&d.id, &p.id).await;
-            state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
-        }
-        None => d,
+    // Saved with everything it is linked to, in one write: a restart never finds it without what it
+    // waits for, and the lead's batch waits for it from the start (see `finished_batch`)
+    let links = DelegationLinks {
+        after: prereq.as_ref().map(|p| p.id.clone()),
+        relayed_from: req.relayed_from.clone(),
+        lead_turn: req.lead_turn.clone(),
     };
+    let (thread, d) = state
+        .db
+        .create_linked_delegation(&new, &links)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".into()))?;
 
     // The task opens the thread, from the lead, so the specialist's history shows who asked
     let task_msg = NewMessage {
