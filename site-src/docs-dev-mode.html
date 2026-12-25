@@ -9,19 +9,28 @@ card_art: avatar:devops
 <h1>Dev mode: code review and a safety floor for your repo</h1>
 <p class="intro">Dev mode watches the repo of every team in a space, on GitHub or any git server. kwant reads each repo and writes a card for every merge, and for every open pull request or merge request on GitHub, GitLab, Gitea and Forgejo, in plain words. A bot that didn't write the code reviews it. In the same space, anything that can reach production asks you first. kwant writes to GitHub only when you press <strong>Post to GitHub</strong> on a review.</p>
 <figure>
-  <div class="frame">{{shot:v071-dev-on|The Trailhead Outfitters space right after one press on the Dev mode switch, which now reads On. A note above the message box says Dev mode on, watching demo-org/demo-app on main, with Open Dev desk and Undo.|(max-width: 860px) 100vw, 760px}}</div>
-  <figcaption>One press turns it on. A note says which repo kwant found, with Undo.</figcaption>
+  <div class="frame">{{shot:v01238-dev-strip|The Trailhead Outfitters space in kwant. A strip above #general says Trailhead Outfitters has code: demo-org/demo-app, and that Dev mode lets your bots review pull requests, show what landed and guard deploys, with the buttons Not now and Turn on Dev mode.|(max-width: 860px) 100vw, 760px}}</div>
+  <figcaption>kwant found the team's repo, so #general offers Dev mode.</figcaption>
 </figure>
 
 <h2 id="turn-on">Turn it on</h2>
-<p>The <strong>Dev mode</strong> switch is at the top of the sidebar, under the space's name. One press turns it on, with no setup to fill in. kwant finds each team's repo: the team's repo link, or its folder when that folder is a git checkout. It watches all of them, up to 10 per space. It reads this on your machine, with no network. A sign-in token inside a remote address is dropped and never logged or stored.</p>
+<ol>
+  <li>Open <strong>Settings › This space › General</strong>. On a computer, the gear beside the space's name opens it; on a phone, press <strong>More</strong>, then <strong>Space settings</strong>.</li>
+  <li>On the <strong>Dev mode</strong> card, one press on <strong>Turn on Dev mode</strong> turns it on.</li>
+  <li>The Dev desk then appears under <strong>Pinned</strong>: in the sidebar on a computer, in the <strong>Pinned</strong> tab on a phone.</li>
+</ol>
+<figure>
+  <div class="frame">{{shot:v01238-dev-mode-off-card|A close-up of General in the settings of the Trailhead Outfitters space. The Dev mode card reads Off and says: Found demo-org/demo-app in Shop team. Turn it on and your bots review pull requests, show what landed and guard deploys. Below that are the button Turn on Dev mode, a Details button, and the line You can turn it off any time.|(max-width: 860px) 100vw, 760px}}</div>
+  <figcaption>The card names the repo it found. One press turns Dev mode on.</figcaption>
+</figure>
+<p>When a team already has a repo, a strip above #general offers Dev mode too. <strong>Turn on Dev mode</strong> there only opens the card.</p>
+<p>kwant finds each team's repo: the team's repo link, or its folder when that folder is a git checkout. It watches all of them, up to 10 per space. It reads this on your machine, with no network. A sign-in token inside a folder's git remote is dropped and never logged or stored. Don't put a token in a team's repo link: kwant keeps that link as you typed it. Use the server's SSH key or a git credential helper instead.</p>
 <ul>
-  <li><strong>A short note says what it found</strong>, such as <strong>Watching 3 repos</strong>, with <strong>Open Dev desk</strong> and <strong>Undo</strong>. When a repo needs you, such as no GitHub connection that can read it, the note adds one button for that.</li>
+  <li><strong>No repo found?</strong> The card asks for one. Connect GitHub first: in <a href="loose-ends.html#sources">Loose ends</a>, press <strong>Add a source</strong> and pick <strong>GitHub</strong>. Then paste <code>owner/name</code> or its URL and press <strong>Turn on Dev mode</strong>. Without the connection, kwant doesn't keep the repo you paste.</li>
   <li><strong>A team with no repo</strong> shows as one quiet line on the Dev desk, with <strong>Link a repo</strong>. Linking a repo never turns Dev mode on by itself.</li>
   <li><strong>Connect GitHub</strong> shows when no GitHub connection can read the repo. It opens the GitHub form right where you pressed it, a popover on the desktop and a sheet on the phone, and Dev mode picks the repo up as soon as the connection is saved, without turning it off and on.</li>
-  <li><strong>Turning on never fails.</strong> With no repo, the production floor and the command guards still work, and the desk waits for one.</li>
 </ul>
-<p>On the Dev desk, one line says how many repos are watched and how many need you. <strong>Show repos</strong> opens the list: each team's repo with its branch, where kwant found it, and its state. A repo that needs you has one button for its fix, and the others keep going.</p>
+<p>On the Dev desk, one line says how many repos are watched and how many need you. With more than three repos, <strong>Show repos</strong> opens the list: each team's repo with its branch, where kwant found it, and its state. A repo that needs you has one button for its fix, and the others keep going.</p>
 <figure>
   <div class="frame">{{shot:v072-dev-repos-card|The repo list on the Dev desk, under the line Watching 3 of 4 repos, 1 needs you. The Shop, Storefront and Payments teams' repos each read Watching, checked 19:00. The Ops team's demo-org/warehouse-ops says Needs your GitHub connection in amber.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Every team's repo, each checked on its own.</figcaption>
@@ -29,10 +38,6 @@ card_art: avatar:devops
 <h3 id="any-git">Any git repo</h3>
 <p>Since 0.7.3, Dev mode reads every repo's history with git: GitHub, GitLab, Gitea, any git server, or a team folder with no remote. Each merge gets its plain-words card. Pull requests, CI checks and reviews need the repo's forge: GitHub, or since 0.7.4 <a href="#forges">GitLab, Gitea and Forgejo</a>. <strong>Post to GitHub</strong> works on GitHub repos only. kwant keeps a copy of each watched repo in its data folder, up to 1 GB; a bigger repo reads "Too big to read". The server needs git 2.31 or newer; without it, the desk says "Needs git on the server", with the install tip. kwant fetches over https, http, ssh or git, and never from the server itself, a link-local or a cloud metadata address. git runs as the server user kwant runs as, so that user's SSH keys and credential helpers work.</p>
 <p>Under a team's repo link, Team settings say in one line what Dev mode does with it: watched, watched but needs Connect GitHub for reviews, can be watched once Dev mode is on, or read with git.</p>
-<figure>
-  <div class="frame">{{video:clip-v071-dev-on|Demo: in the Trailhead Outfitters space, one press on the Dev mode switch turns it on. A note says it is watching demo-org/demo-app on main. Open Dev desk shows a short intro to what Dev mode does, then the landed cards, one per merge in plain words.}}</div>
-  <figcaption>On, the repo found, and the last five merges written up.</figcaption>
-</figure>
 
 <h3 id="forges">GitLab, Gitea and Forgejo</h3>
 <p>Since 0.7.4, repos on GitLab, Gitea, Forgejo and Codeberg get review cards for their merge requests or pull requests, with their CI, like GitHub's. Add the server once in <a href="loose-ends.html#sources">Loose ends</a> with its address and a read token (<code>read_api</code> on GitLab). kwant asks the server which forge it runs, and asks you only when it can't tell. A repo row on the Dev desk with no connection yet has a <strong>Connect GitLab</strong> (or Gitea, or Forgejo) button that opens the same form in place. The repo list shows where each repo lives.</p>
@@ -56,7 +61,7 @@ card_art: avatar:devops
 <div class="note"><strong>Where the token is kept.</strong> When some bots run commands without asking (new installs start on <strong>Ask only when risky</strong>), one of them could read a token saved on this server. The card <strong>Before you save the token</strong> says so and offers <strong>Save it on this server</strong>, <strong>Use Bitwarden</strong> or <strong>Make every bot ask first</strong>. A read-only token limited to the repos you need keeps the risk small. See <a href="approvals.html#passwords">Approvals &amp; passwords</a>.</div>
 
 <h2 id="landed">What landed</h2>
-<p>The <strong>Dev desk</strong> sits at the top of the sidebar. Its first tab, <strong>What landed</strong>, has one card per commit that reaches the watched branch: what changed in plain words, how risky it is, the commit, the pull request it came from (or "Direct push"), a diffstat for each file, and whether tests passed.</p>
+<p>The <strong>Dev desk</strong> is under <strong>Pinned</strong>. Its first tab, <strong>What landed</strong>, has one card per commit that reaches the watched branch: what changed in plain words, how risky it is, the commit, the pull request it came from (or "Direct push"), a diffstat for each file, and whether tests passed.</p>
 <figure>
   <div class="frame">{{shot:v07-dev-landed|The Dev desk watching 3 repos: demo-org/demo-app on GitHub, and trail-shop and trail-blog, which have no remote and show landed changes only. Below, the What landed (6), Reviews (8) and Worktrees (6) tabs, a chip for each repo, and today's landed cards, each with its commit, Direct push, a Low risk badge, What changes for you and Under the hood.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Every change that lands on main as a card, for each watched repo.</figcaption>
@@ -153,7 +158,7 @@ card_art: avatar:devops
 <p>Each coding team follows a Framework: kwant default, BMad Method, OpenSpec, Spec Kit or Superpowers. It sets the steps, who does each one, and where the work stops for your OK. <a href="frameworks.html">Compare the five and pick one</a>.</p>
 
 <h2 id="jira">Work from Jira tickets</h2>
-<p>Dev mode can take work from Jira Cloud or Jira Data Center. It's off until you connect it, and until then nothing changes. Set it up in <strong>Settings › This space › Dev mode</strong>, or from the hint on the Dev desk.</p>
+<p>Dev mode can take work from Jira Cloud or Jira Data Center. It's off until you connect it, and until then nothing changes. Set it up in <strong>Settings › This space › General</strong>, under the Dev mode card, or from the hint on the Dev desk.</p>
 <figure>
   <div class="frame">{{shot:v075-jira-card|A Jira ticket on kwant's Tickets tab, marked Working, with its progress line and the brief Ann wrote: the goal, four done-when checks and where in the code, each linked to its source.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>A ticket on the Tickets tab, with the brief its bot wrote. Each line links to where it came from.</figcaption>
@@ -177,15 +182,15 @@ card_art: avatar:devops
 </ul>
 
 <h2 id="turn-off">Turn it off</h2>
-<p>Turning Dev mode off takes two presses. The first press changes the switch to <strong>Off?</strong> and says <em>Press again to turn off</em>. A second press within 5 seconds turns it off. Escape, clicking elsewhere or waiting keeps it on. The off note has <strong>Turn back on</strong>.</p>
+<p>On the same card, in <strong>Settings › This space › General</strong>, press <strong>Turn off Dev mode</strong>. One press turns it off. To turn it back on, press <strong>Turn on Dev mode</strong> in the same place.</p>
 <figure>
-  <div class="frame">{{shot:v071-dev-off-armed-card|The Dev mode row after one press on its switch: the switch is ringed in amber with an open lock and reads Off?, an amber hint says Press again to turn off, with an Esc key cap beside it, and the Approvals row below shows Ask.|(max-width: 860px) 100vw, 760px}}</div>
-  <figcaption>The first press only asks.</figcaption>
+  <div class="phone">{{shot:phone-v01238-dev-mode-on|The Dev mode card on a phone, in Settings, This space, General, now reading On. It shows the repository demo-org/demo-app, the branch to watch, main, and an optional backup command, with the buttons Turn off Dev mode and Save below them. The next card is Work from Jira, which is off.|300px}}</div>
+  <figcaption>On, with the repo and the branch it watches. Turn off Dev mode is at the bottom of the card.</figcaption>
 </figure>
-<p>Off stops the checks, the reviews and the production floor. The cards stay readable, and your approval settings stay as they were.</p>
+<p>Off stops the checks, the reviews and the production floor, and the Dev desk leaves <strong>Pinned</strong>. Its cards are kept: they are back when you turn Dev mode on again. Your approval settings stay as they were.</p>
 
 <h2 id="phone">On your phone</h2>
-<p>The Dev desk works on a phone too. Its row in the sidebar counts the reviews that are ready since you last opened the desk, and the count is the same on the phone and the desktop.</p>
+<p>The Dev desk works on a phone too. Open it from the <strong>Pinned</strong> tab.</p>
 <figure>
   <div class="phone">{{shot:phone-v071-dev-desk|The Dev desk on a phone: the watched repos, the What landed, Reviews and Worktrees tabs, and the summary 6 changes landed on main, 2 need you, with main is green.|300px}}</div>
   <figcaption>The desk on a phone.</figcaption>

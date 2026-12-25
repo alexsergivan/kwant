@@ -58,9 +58,9 @@ fn retry_zone(tz: String) -> String {
 }
 
 /// Parks the turn that just hit a usage limit, if it can be retried: not already a retry, a
-/// discussion round or a no-tools turn (`no_park`, see `TurnOpts::no_park`), and in a chat the
-/// retry can find again. Returns the line for
-/// the notice.
+/// discussion round, a no-tools turn or one with its own approval options (`no_park`, see
+/// `TurnOpts::no_park`), and in a chat the retry can find again that isn't an outside person's.
+/// Returns the line for the notice.
 pub(super) async fn park(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -89,6 +89,11 @@ pub(super) async fn park_for(
     let at = retry_at?;
     // A direct chat with another bot (a hand-off) isn't a chat this bot's retry can open
     if scope.kwant_id.as_deref().is_some_and(|k| k != kwant.id) {
+        return None;
+    }
+    // [`retry`] runs nothing in an outside person's thread, so none is promised there. A hand-off
+    // has its own record and its own retry
+    if delegation_id.is_none() && super::outsider_turns::is_outsiders_thread(&scope.state, scope.thread_id.as_deref()).await {
         return None;
     }
     let row = scope
@@ -195,6 +200,16 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     }
     if let Some(d) = &p.delegation_id {
         return super::delegation::retry_parked_for(state, d, p.reason == "bot_budget").await;
+    }
+    // A row from an older kwant in an outside person's thread: it doesn't say which options its
+    // turn had, so it is over. After a limit or a busy browser that person already had an answer;
+    // after a restart they had none
+    if super::outsider_turns::is_outsiders_thread(state, p.thread_id.as_deref()).await {
+        tracing::info!(kwant = %p.kwant_id, parked = %p.id, reason = %p.reason, "a parked turn in an outside person's thread isn't run again");
+        if p.reason == RESTART {
+            Box::pin(super::outsider_turns::no_answer(state, &p.kwant_id, p.thread_id.as_deref(), Some(&p.prompt))).await;
+        }
+        return false;
     }
     let Ok(Some(kwant)) = state.db.get_kwant(&p.kwant_id).await else {
         return false;

@@ -16,8 +16,23 @@
 //! Turns nobody watches (a routine run, a hand-off) get the same bounds through [`unwatched`]: the
 //! turn leaves its busy step in a [`Slot`] instead of parking a retry in a chat, its caller waits
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
-//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead.
+//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
+//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason,
+//! and isn't run again by itself either (not at a limit's reset, on another account or after a stall).
+//!
+//! A reply in a person's own chat that failed after an outward step ([`may_have_sent`]) isn't run
+//! again by itself either (not at a limit's reset, on another account or after a stall), and its one
+//! ask says to check the step first ([`ask_after_failure`]).
+//!
+//! The note on a busy step lives in memory, so for a step that may reach outside it is also saved
+//! with the running reply ([`step_starts`], [`step_ended`]): a kwnt restart then treats it like a
+//! step it cut off mid-call ([`super::restart_resume::cut_off_outward`]) and asks the person.
+//!
+//! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
+//! kept like a busy one: nobody knows whether it went out. See [`Ended`] for every way a step ends.
 
+use crate::sandbox::BrowserError;
+use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::future::Future;
@@ -48,11 +63,110 @@ pub fn is_busy(body: &Value) -> bool {
     body.get("code").and_then(Value::as_str) == Some(BROWSER_BUSY_CODE) && body.get("retryable") != Some(&Value::Bool(false))
 }
 
+/// How a bot's browser step ended, told from the error's type, the answer's `code` and its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The browser answered: a result, or a refusal (the control is gone, a site rule, a missing
+    /// argument). Whatever was noted before is settled.
+    Answered,
+    /// The browser said it is busy: the step is noted.
+    Busy,
+    /// The step was sent and its answer never came. One that may reach outside is noted like a
+    /// busy one; any other counts as answered, so it isn't retried by itself.
+    Lost,
+    /// The browser or its page went away under the step. One that may reach outside is noted like
+    /// a busy one; any other leaves an earlier note alone.
+    Gone,
+    /// The step never got to the page (no page to be had, a person holds the browser, the loop
+    /// stop): an earlier note stays as it was.
+    NeverRan,
+}
+
+impl Ended {
+    /// A step the browser failed with `error`. An error while the control was still being looked
+    /// for counts too: asking once too often is better than a second send.
+    fn of(error: &BrowserError) -> Self {
+        match error {
+            BrowserError::PageGone => Ended::Gone,
+            BrowserError::Timeout | BrowserError::Closed | BrowserError::Http(_) | BrowserError::Ws(_) => {
+                match crate::sandbox::outage(error) {
+                    crate::sandbox::Outage::Unreachable => Ended::Gone,
+                    _ => Ended::Lost,
+                }
+            }
+            BrowserError::HumanControl | BrowserError::HeldByPerson | BrowserError::NotInControl => Ended::NeverRan,
+            // Chrome's own error reply, or kwnt's reading of a reply that came
+            BrowserError::Protocol(_)
+            | BrowserError::Navigation(_)
+            | BrowserError::NotWebAddress(_)
+            | BrowserError::StaleRef(_)
+            | BrowserError::SiteRule(_)
+            | BrowserError::UnsupportedKey(_)
+            | BrowserError::WorkspaceUnreachable(_) => Ended::Answered,
+        }
+    }
+
+    /// A call the browser handlers refused with an HTTP status. Only `browser_open` can have
+    /// started by then: every other tool gives 502 and 503 from before its step ran.
+    pub(super) fn refused(tool: &str, status: StatusCode, body: &Value) -> Self {
+        match status {
+            _ if is_busy(body) => Ended::Busy,
+            StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE => Ended::NeverRan,
+            StatusCode::BAD_GATEWAY if tool == super::continuity::BROWSER_OPEN => Ended::Gone,
+            StatusCode::BAD_GATEWAY => Ended::NeverRan,
+            _ => Ended::Answered,
+        }
+    }
+}
+
+/// How the browser took one `browser_act` or `browser_upload`, for a handler whose answer says it
+/// only in words. Nothing set: it answered.
+#[derive(Debug, Default)]
+pub struct StepEnd(OnceLock<Ended>);
+
+impl StepEnd {
+    /// The step failed with `error`; gives the words for the answer.
+    pub(super) fn failed(&self, error: BrowserError) -> String {
+        let _ = self.0.set(Ended::of(&error));
+        error.to_string()
+    }
+
+    pub(super) fn never_ran(&self) {
+        let _ = self.0.set(Ended::NeverRan);
+    }
+
+    pub(super) fn ended(&self) -> Ended {
+        self.0.get().copied().unwrap_or(Ended::Answered)
+    }
+}
+
 /// The browser step that last failed busy in a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub tool: String,
     pub args: String,
+}
+
+impl Step {
+    fn of(tool: &str, args: &Value) -> Self {
+        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect() }
+    }
+
+    fn is_outward(&self) -> bool {
+        super::restart_resume::outward(&self.tool, &self.args)
+    }
+
+    /// As it is saved with the running reply: a step the restart record says was cut off.
+    fn record(&self) -> String {
+        let step = super::restart_resume::Step {
+            id: String::new(),
+            name: self.tool.clone(),
+            args: self.args.clone(),
+            read_only: false,
+            done: false,
+        };
+        serde_json::to_string(&step).unwrap_or_default()
+    }
 }
 
 fn busy_steps() -> &'static Mutex<HashMap<String, Step>> {
@@ -68,11 +182,72 @@ pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
     }
     let mut steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
     if busy {
-        let args: String = args.to_string().chars().take(MAX_ARGS_CHARS).collect();
-        steps.insert(turn_id.to_string(), Step { tool: tool.to_string(), args });
+        steps.insert(turn_id.to_string(), Step::of(tool, args));
     } else {
         steps.remove(turn_id);
     }
+}
+
+/// Called right before a turn's browser step runs: one that may reach outside is saved with the
+/// running reply, so a restart in the middle of it knows. Any other step writes nothing. A save
+/// that fails (a full disk) doesn't hold the step up.
+pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value) {
+    let step = Step::of(tool, args);
+    if !turn_id.is_empty() && step.is_outward() {
+        save(db, turn_id, &step).await;
+    }
+}
+
+/// [`note`], and the same for the step saved with the running reply: one that may reach outside
+/// stays saved when it ended busy or its answer got lost; once the browser answered (this step or a
+/// later one), or a later step ended busy instead, it is forgotten. A step that never ran changes
+/// neither: an earlier one it was saved over is put back.
+pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value, ended: Ended) {
+    if turn_id.is_empty() {
+        return;
+    }
+    let before = noted(turn_id).filter(Step::is_outward);
+    let step = Step::of(tool, args);
+    let busy = match ended {
+        Ended::Busy => true,
+        Ended::Lost | Ended::Gone if step.is_outward() => true,
+        Ended::Answered | Ended::Lost => false,
+        Ended::Gone | Ended::NeverRan => {
+            return match before {
+                _ if !step.is_outward() => {}
+                Some(before) => save(db, turn_id, &before).await,
+                None => forget(db, turn_id, &step).await,
+            };
+        }
+    };
+    note(turn_id, tool, args, busy);
+    if step.is_outward() {
+        if busy {
+            return save(db, turn_id, &step).await;
+        }
+        forget(db, turn_id, &step).await;
+    }
+    if let Some(before) = before.filter(|b| *b != step) {
+        forget(db, turn_id, &before).await;
+    }
+}
+
+async fn save(db: &crate::db::Database, turn_id: &str, step: &Step) {
+    if let Err(e) = db.set_running_browser_step(turn_id, &step.record()).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't save a browser step with its running reply: {e}");
+    }
+}
+
+/// A step that can't be forgotten stays saved: a restart then asks once too often, never too little.
+async fn forget(db: &crate::db::Database, turn_id: &str, step: &Step) {
+    if let Err(e) = db.clear_running_browser_step(turn_id, &step.record()).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't clear a browser step from its running reply: {e}");
+    }
+}
+
+/// The turn's last browser step, if it failed busy and nothing answered after it.
+fn noted(turn_id: &str) -> Option<Step> {
+    busy_steps().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned()
 }
 
 /// The turn's last browser step, if it failed busy and nothing answered after it. Forgets it.
@@ -172,17 +347,24 @@ pub fn ask_line(name: &str, step: &Step, exit: &Exit) -> String {
 
 /// Called when a reply in a person's own chat ended with its last browser step failed busy:
 /// parks a retry of it, or asks the person once (see [`decide`]). `done` is how many busy
-/// retries this message already had.
+/// retries this message already had. `may_retry` is false for a turn with approval options of its
+/// own: the parked row doesn't keep them, so its reply stands as it is, as does any in an outside
+/// person's thread.
 pub(super) async fn after_turn(
     scope: &super::routes::TurnScope,
     kwant: &crate::db::models::Kwant,
     original: &str,
     step: &Step,
     done: u8,
+    may_retry: bool,
 ) {
     let state = &scope.state;
     let exit = decide(step, done);
     if let Exit::Retry { attempt, after } = &exit {
+        if !may_retry || super::outsider_turns::is_outsiders_thread(state, scope.thread_id.as_deref()).await {
+            tracing::info!(kwant = %kwant.id, tool = %step.tool, "the browser was busy: this reply isn't run again by itself");
+            return;
+        }
         let at = chrono::Utc::now() + chrono::Duration::from_std(*after).unwrap_or_else(|_| chrono::Duration::seconds(60));
         let parked = state
             .db
@@ -211,11 +393,25 @@ pub(super) async fn after_turn(
         }
         return;
     }
-    let line = ask_line(&kwant.name, step, &exit);
+    // This reply is about to finish, which closes what stopped in its chat before: not this
+    if let Some(item) = ask_person(scope, kwant, step, &exit).await {
+        state.turns.keep_ask(&scope.job_id, &kwant.id, &item.id);
+    }
+}
+
+/// The note and the one Needs-you ask for a busy step that isn't run again by itself.
+async fn ask_person(
+    scope: &super::routes::TurnScope,
+    kwant: &crate::db::models::Kwant,
+    step: &Step,
+    exit: &Exit,
+) -> Option<crate::db::waiting::WaitingItem> {
+    let state = &scope.state;
+    let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": exit == Exit::Outward}))).await;
+    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
     let place = super::stopped::Place::of_turn(scope, &kwant.id);
-    super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
+    super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await
 }
 
 /// Where a turn nobody watches (a routine run, a hand-off) leaves the busy browser step it ended
@@ -232,6 +428,41 @@ impl Slot {
     pub fn take(&self) -> Option<Step> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
+
+    /// Whether a step is left here, without forgetting it.
+    pub fn is_left(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+/// For a turn that failed (its engine, its model or a usage limit; never one the person stopped):
+/// leaves its last busy step in `slot` only when that step may reach outside, since the send may
+/// have gone out. After any other busy step the failure is reported as it is.
+pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
+    if let Some(step) = take_outward(turn_id) {
+        slot.put(step);
+    }
+}
+
+/// The turn's last busy step, if it may reach outside. Forgets the step either way.
+fn take_outward(turn_id: &str) -> Option<Step> {
+    take(turn_id).filter(|s| decide(s, 0) == Exit::Outward)
+}
+
+/// Whether the turn's last browser step failed busy and may reach outside, so the send may have
+/// gone out. Doesn't forget the step.
+pub(super) fn may_have_sent(turn_id: &str) -> bool {
+    let steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
+    steps.get(turn_id).is_some_and(|s| decide(s, 0) == Exit::Outward)
+}
+
+/// For a reply in a person's own chat that failed (never one the person stopped): after a busy step
+/// that may reach outside, the person's one ask is to check it first ([`ask_line`]). The failure's
+/// own message, with its reason and Retry, is already in the chat. After any other step: nothing.
+pub(super) async fn ask_after_failure(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, turn_id: &str) {
+    if let Some(step) = take_outward(turn_id) {
+        ask_person(scope, kwant, &step, &Exit::Outward).await;
+    }
 }
 
 /// How [`unwatched_failure`]'s two errors start. AutoFix tells them apart from any other failed
@@ -239,6 +470,8 @@ impl Slot {
 const STAYED_BUSY: &str = "the browser stayed busy after ";
 const BUSY_OUTWARD: &str = "the browser was busy at `";
 const OUTWARD_TAIL: &str = "a step that may reach outside";
+/// How the outward one ends; the failed turn's own reason, if any, follows it ([`outward_reason`]).
+const OUTWARD_END: &str = "Check whether it went through before running it again";
 
 /// Why an unwatched run failed when kwnt didn't (or no longer) retry its busy step: the run's
 /// error, which goes where a failed run goes today (a routine's Inbox item, a hand-off's lead).
@@ -246,7 +479,7 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
     match exit {
         Exit::Outward => format!(
             "{BUSY_OUTWARD}{tool}`, {OUTWARD_TAIL} (a send, a post, a payment), so it wasn't run again \
-             by itself. Check whether it went through before running it again",
+             by itself. {OUTWARD_END}",
             tool = step.tool,
         ),
         _ => format!("{STAYED_BUSY}{MAX_RETRIES} automatic retries of `{tool}`", tool = step.tool),
@@ -268,6 +501,14 @@ pub fn gave_up(error: &str) -> Option<Exit> {
     }
 }
 
+/// Why the turn itself failed, in an [`Exit::Outward`] error ([`gave_up`]): what [`retry_loop`]
+/// put after [`unwatched_failure`]'s sentence. `None` when that sentence is all there is.
+pub fn outward_reason(error: &str) -> Option<&str> {
+    let (_, rest) = error.split_once(OUTWARD_END)?;
+    let why = rest.trim_start_matches(':').trim();
+    (!why.is_empty()).then_some(why)
+}
+
 /// Test-only: chats (by channel id) whose unwatched retries wait this long instead of
 /// [`cooldown`], so an end-to-end test can run the retries out without 3 minutes of waits. Empty
 /// in a real run.
@@ -286,8 +527,10 @@ pub fn quick_cooldown_in(channel_id: &str, wait: Duration) {
 /// [`Slot`] it leaves a busy end in; `wait` says the retry in its chat, waits the cooldown and
 /// answers `false` if the run was stopped meanwhile. A turn that ended on a busy step runs again
 /// (the `attempt`th retry, told to retry that step) up to [`MAX_RETRIES`] times; then, or at once
-/// for an outward step, it fails with [`unwatched_failure`]. A turn that failed, or didn't end
-/// busy, is returned as it is.
+/// for an outward step, it fails with [`unwatched_failure`]. A turn that failed after an outward
+/// step ([`leave_outward`]) fails with that same sentence and then its own reason, so whoever reads
+/// it checks the send first and AutoFix ([`gave_up`]) doesn't run it again. Any other turn that
+/// failed, or didn't end busy, is returned as it is.
 pub async fn retry_loop<R, RF, W, WF>(original: &str, mut run: R, mut wait: W) -> Result<String, String>
 where
     R: FnMut(String, Slot) -> RF,
@@ -301,10 +544,17 @@ where
         let slot = Slot::default();
         let outcome = run(next, slot.clone()).await;
         let step = slot.take();
-        let (Ok(_), Some(step)) = (&outcome, step) else {
+        let Some(step) = step else {
             return outcome;
         };
-        match decide(&step, done) {
+        let exit = decide(&step, done);
+        if let Err(why) = outcome {
+            return Err(match exit {
+                Exit::Outward => format!("{}: {why}", unwatched_failure(&step, &exit)),
+                _ => why,
+            });
+        }
+        match exit {
             Exit::Retry { attempt, after } => {
                 if !wait(step.clone(), attempt, after).await {
                     return Err("stopped".into());
@@ -423,6 +673,25 @@ mod tests {
         assert_eq!(take(&turn).unwrap().args.chars().count(), MAX_ARGS_CHARS);
     }
 
+    /// chat-retry-says-check-the-send: asked while the turn still runs, so it must not forget the step
+    #[test]
+    fn only_a_busy_step_that_may_reach_outside_may_have_sent_something() {
+        let turn = format!("t-{}", uuid::Uuid::new_v4());
+        assert!(!may_have_sent(&turn), "no step");
+        note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+        assert!(!may_have_sent(&turn), "a harmless step");
+        assert_eq!(take_outward(&turn), None);
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        assert!(may_have_sent(&turn));
+        assert!(may_have_sent(&turn), "asking keeps the step");
+        // the browser answered a later step
+        note(&turn, "browser_page", &json!({}), false);
+        assert!(!may_have_sent(&turn));
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        assert_eq!(take_outward(&turn).map(|s| s.tool).as_deref(), Some("browser_act"));
+        assert!(!may_have_sent(&turn), "taken once");
+    }
+
     #[test]
     fn the_retry_prompt_names_the_step_and_keeps_one_copy_of_the_request() {
         let step = act(json!({"action": "click", "ref": "e9"}));
@@ -536,6 +805,117 @@ mod tests {
         assert_eq!(super::super::delegation::ended_as(&Err(err)).0, "failed");
     }
 
+    /// One run that fails with `why`, its busy `step` left in the slot.
+    async fn drive_failing(step: Step, why: &str) -> (Result<String, String>, usize) {
+        let runs = Mutex::new(0);
+        let outcome = retry_loop(
+            "Post it",
+            |_, slot| {
+                *runs.lock().unwrap() += 1;
+                slot.put(step.clone());
+                async move { Err::<String, String>(why.to_string()) }
+            },
+            |_, _, _| async { panic!("a failed run never waits for a retry") },
+        )
+        .await;
+        (outcome, runs.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_run_that_failed_after_an_outward_step_says_to_check_it_then_why() {
+        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        for why in ["API Error: 500 Internal server error", "Claude AI usage limit reached|1792162800", "API Error: 401 Invalid authentication credentials"] {
+            let (outcome, runs) = drive_failing(send.clone(), why).await;
+            let err = outcome.unwrap_err();
+            assert_eq!(runs, 1, "{why}");
+            assert_eq!(err, format!("{}: {why}", unwatched_failure(&send, &Exit::Outward)));
+            assert!(err.contains("Check whether it went through"), "{err}");
+            assert_eq!(gave_up(&err), Some(Exit::Outward), "AutoFix doesn't run it again: {err}");
+        }
+    }
+
+    /// The notice of a routine that stopped at a step which may have sent something, from the run's
+    /// real error: `why` the turn itself failed, or `None` when its reply just ended there.
+    async fn outward_notice(name: &str, why: Option<&str>, retries: i64) -> String {
+        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let outcome = match why {
+            Some(why) => drive_failing(send, why).await.0,
+            None => drive(send, &[true], None).await.0,
+        };
+        let recorded = super::super::routes::routine_turn_error(&outcome.unwrap_err());
+        super::super::scheduler::failed_body(name, Some(&recorded), retries)
+    }
+
+    const CHECK_FIRST: &str = "It stopped at a step that may have sent, posted or paid for something. \
+                               Check whether it went through before you run it again.";
+
+    #[tokio::test]
+    async fn a_routine_stopped_at_an_outward_step_says_check_first_then_why() {
+        for (why, said) in [
+            ("API Error: 500 Internal server error", "API Error: 500 Internal server error"),
+            ("The model sent nothing for 300 s, so this reply was stopped.", "The model sent nothing for 300 s, so this reply was stopped"),
+            ("⚠️ [Ben] It lost its connection.\nat line 12", "It lost its connection"),
+        ] {
+            assert_eq!(outward_notice("Daily post", Some(why), 0).await, format!("{CHECK_FIRST} Why it stopped: {said}."));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_routine_stopped_at_an_outward_step_without_a_reason_says_only_check_first() {
+        assert_eq!(outward_notice("Daily post", None, 0).await, CHECK_FIRST);
+        assert_eq!(outward_notice("Daily post", Some(" \n "), 0).await, CHECK_FIRST);
+    }
+
+    #[tokio::test]
+    async fn a_long_reason_is_cut_after_check_first_never_before() {
+        let body = outward_notice("Daily post", Some(&"x".repeat(500)), 0).await;
+        assert_eq!(body, format!("{CHECK_FIRST} Why it stopped: {}….", "x".repeat(160)));
+    }
+
+    #[tokio::test]
+    async fn a_retried_routine_stopped_at_an_outward_step_still_says_how_often() {
+        assert_eq!(outward_notice("Daily post", None, 1).await, format!("{CHECK_FIRST} It was retried once."));
+        assert_eq!(
+            outward_notice("Daily post", Some("it died"), 2).await,
+            format!("{CHECK_FIRST} Why it stopped: it died. It was retried twice.")
+        );
+    }
+
+    /// A phone shows 160 characters of a notice: what to check fits, whatever the name and reason.
+    #[tokio::test]
+    async fn a_phone_shows_check_first_whole_even_for_the_longest_name() {
+        for name in ["Daily post".to_string(), "é".repeat(100), "Post the weekly summary to every channel".into()] {
+            let body = outward_notice(&name, Some(&"x".repeat(500)), 1).await;
+            let shown = crate::server::push::Payload::new("routine_failed", "t", &body, None, None, "k".into()).body;
+            assert!(shown.contains("Check whether it went through before you run it again."), "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_failed_after_a_harmless_step_fails_as_it_did() {
+        let why = "API Error: 500 Internal server error";
+        assert_eq!(drive_failing(act(json!({"action": "scroll"})), why).await, (Err(why.to_string()), 1));
+    }
+
+    #[test]
+    fn a_failed_turn_leaves_only_an_outward_step() {
+        let turn = format!("t-{}", uuid::Uuid::new_v4());
+        for (args, left) in [(json!({"action": "click", "name": "Send"}), true), (json!({"action": "scroll"}), false)] {
+            let slot = Slot::default();
+            note(&turn, "browser_act", &args, true);
+            leave_outward(&turn, &slot);
+            assert_eq!(slot.is_left(), left, "{args}");
+            assert_eq!(slot.take().is_some(), left);
+            assert_eq!(take(&turn), None, "nothing stays noted for the ended turn");
+        }
+        // The browser answered since: nothing to check
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        note(&turn, "browser_open", &json!({}), false);
+        let slot = Slot::default();
+        leave_outward(&turn, &slot);
+        assert!(!slot.is_left());
+    }
+
     #[tokio::test]
     async fn an_unwatched_run_stopped_while_it_waits_ends_stopped() {
         let (outcome, prompts, _) = drive(act(json!({"action": "scroll"})), &[true, true, true], Some(1)).await;
@@ -582,5 +962,196 @@ mod tests {
         ] {
             assert_eq!(gave_up(other), None, "{other}");
         }
+    }
+
+    async fn db_with(turns: &[(&str, Option<bool>)]) -> (crate::db::Database, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        for (id, asks) in turns {
+            let turn = crate::db::continuity::RunningTurn { turn_id: id.to_string(), asks: *asks, ..Default::default() };
+            db.add_running_turn(&turn).await.unwrap();
+        }
+        (db, tmp)
+    }
+
+    /// The arguments of the step saved with `turn`.
+    async fn saved(db: &crate::db::Database, turn: &str) -> Option<String> {
+        let step = db.running_turn(turn).await.unwrap().unwrap().browser_step?;
+        Some(serde_json::from_str::<crate::server::restart_resume::Step>(&step).unwrap().args)
+    }
+
+    #[tokio::test]
+    async fn a_step_that_may_reach_outside_is_saved_until_the_browser_answers() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        let (send, post, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "click", "text": "Post"}), json!({"action": "scroll"}));
+
+        // Saved before it runs, forgotten once answered
+        step_starts(&db, &turn, "browser_act", &send).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        step_ended(&db, &turn, "browser_act", &send, Ended::Answered).await;
+        assert_eq!(saved(&db, &turn).await, None);
+
+        // Kept when it ended busy, until a later step ends
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_ended(&db, &turn, "browser_act", &send, Ended::Busy).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert!(may_have_sent(&turn), "the note in memory says the same");
+        step_starts(&db, &turn, "browser_act", &scroll).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()), "a harmless step running changes nothing");
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Answered).await;
+        assert_eq!(saved(&db, &turn).await, None);
+
+        // A page that couldn't be had at all: noted busy without having started
+        step_ended(&db, &turn, "browser_act", &send, Ended::Busy).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        // A later harmless step that ended busy is the last one now, as in memory
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Busy).await;
+        assert_eq!(saved(&db, &turn).await, None);
+        assert!(!may_have_sent(&turn));
+
+        // The end of one step doesn't forget another that still runs
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_starts(&db, &turn, "browser_act", &post).await;
+        step_ended(&db, &turn, "browser_act", &send, Ended::Answered).await;
+        assert_eq!(saved(&db, &turn).await, Some(post.to_string()));
+        let _ = take(&turn);
+    }
+
+    #[tokio::test]
+    async fn a_step_is_saved_only_with_a_reply_in_a_persons_own_chat_and_only_if_it_reaches_outside() {
+        let ids: Vec<String> = (0..3).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let (db, _tmp) = db_with(&[(&ids[0], Some(true)), (&ids[1], Some(false)), (&ids[2], None)]).await;
+        for args in [json!({"action": "scroll"}), json!({"action": "click", "text": "Next"})] {
+            step_starts(&db, &ids[0], "browser_act", &args).await;
+            step_ended(&db, &ids[0], "browser_act", &args, Ended::Busy).await;
+            assert_eq!(saved(&db, &ids[0]).await, None, "{args}");
+        }
+        let send = json!({"action": "click", "text": "Send"});
+        for id in &ids[1..] {
+            step_starts(&db, id, "browser_act", &send).await;
+            assert_eq!(saved(&db, id).await, None);
+        }
+        // No turn id, or no record of the turn: nothing to save, nothing breaks
+        step_starts(&db, "", "browser_act", &send).await;
+        step_ended(&db, "", "browser_act", &send, Ended::Busy).await;
+        step_starts(&db, "gone", "browser_act", &send).await;
+        assert!(db.running_turn("gone").await.unwrap().is_none());
+        let _ = take(&ids[0]);
+    }
+
+    #[test]
+    fn how_a_step_ended_is_told_from_the_errors_type() {
+        let lost = [
+            BrowserError::Timeout,
+            BrowserError::Closed,
+            BrowserError::Ws("Connection reset without closing handshake".into()),
+            BrowserError::Http("error sending request: connection closed before message completed".into()),
+        ];
+        for e in lost {
+            assert_eq!(Ended::of(&e), Ended::Lost, "{e:?}");
+        }
+        for e in [BrowserError::PageGone, BrowserError::Ws("IO error: Connection refused (os error 111)".into())] {
+            assert_eq!(Ended::of(&e), Ended::Gone, "{e:?}");
+        }
+        for e in [BrowserError::HumanControl, BrowserError::HeldByPerson, BrowserError::NotInControl] {
+            assert_eq!(Ended::of(&e), Ended::NeverRan, "{e:?}");
+        }
+        // Chrome's or kwnt's own refusal, whatever it says
+        for e in [
+            BrowserError::Protocol("Connection closed before response".into()),
+            BrowserError::Protocol("Operation timed out".into()),
+            BrowserError::StaleRef("ref 3 is gone".into()),
+            BrowserError::Navigation("net::ERR_TIMED_OUT".into()),
+        ] {
+            assert_eq!(Ended::of(&e), Ended::Answered, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn how_a_refused_call_ended_is_told_from_its_code_and_status() {
+        let busy = json!({"code": BROWSER_BUSY_CODE, "retryable": true});
+        let plain = json!({"error": "anything"});
+        for tool in ["browser_act", "browser_open", "browser_upload"] {
+            assert_eq!(Ended::refused(tool, StatusCode::SERVICE_UNAVAILABLE, &busy), Ended::Busy);
+            assert_eq!(Ended::refused(tool, StatusCode::SERVICE_UNAVAILABLE, &plain), Ended::NeverRan);
+            assert_eq!(Ended::refused(tool, StatusCode::CONFLICT, &plain), Ended::NeverRan);
+            assert_eq!(Ended::refused(tool, StatusCode::BAD_REQUEST, &plain), Ended::Answered);
+        }
+        assert_eq!(Ended::refused("browser_open", StatusCode::BAD_GATEWAY, &plain), Ended::Gone, "it may have started");
+        assert_eq!(Ended::refused("browser_act", StatusCode::BAD_GATEWAY, &plain), Ended::NeverRan);
+    }
+
+    #[test]
+    fn a_step_nothing_was_said_about_was_answered_and_the_first_error_counts() {
+        let end = StepEnd::default();
+        assert_eq!(end.ended(), Ended::Answered);
+        assert_eq!(end.failed(BrowserError::Timeout), BrowserError::Timeout.to_string());
+        end.never_ran();
+        assert_eq!(end.ended(), Ended::Lost);
+    }
+
+    #[tokio::test]
+    async fn a_lost_step_is_kept_only_if_it_may_reach_outside() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        let (send, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "scroll"}));
+        for lost in [Ended::Lost, Ended::Gone] {
+            step_starts(&db, &turn, "browser_act", &send).await;
+            step_ended(&db, &turn, "browser_act", &send, lost).await;
+            assert_eq!(saved(&db, &turn).await, Some(send.to_string()), "{lost:?}");
+            assert!(may_have_sent(&turn), "{lost:?}");
+            step_ended(&db, &turn, "browser_act", &scroll, Ended::Answered).await;
+            assert_eq!(saved(&db, &turn).await, None);
+        }
+        // A harmless one is as before: not noted, so not retried by itself, and it settles the note
+        step_ended(&db, &turn, "browser_act", &send, Ended::Lost).await;
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Lost).await;
+        assert_eq!(saved(&db, &turn).await, None);
+        assert_eq!(take(&turn), None);
+    }
+
+    #[tokio::test]
+    async fn a_step_that_never_ran_leaves_the_one_before_it_alone() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        let (send, post, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "click", "text": "Post"}), json!({"action": "scroll"}));
+
+        // Nothing before it: nothing is noted, and what was saved for its start is forgotten
+        step_starts(&db, &turn, "browser_act", &post).await;
+        step_ended(&db, &turn, "browser_act", &post, Ended::NeverRan).await;
+        assert_eq!(saved(&db, &turn).await, None);
+        assert!(!may_have_sent(&turn));
+
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_ended(&db, &turn, "browser_act", &send, Ended::Busy).await;
+        for args in [&scroll, &post, &send] {
+            step_starts(&db, &turn, "browser_act", args).await;
+            step_ended(&db, &turn, "browser_act", args, Ended::NeverRan).await;
+            assert_eq!(saved(&db, &turn).await, Some(send.to_string()), "after {args}");
+            assert_eq!(noted(&turn).map(|s| s.args), Some(send.to_string()), "after {args}");
+        }
+        // The browser went away under a harmless step: the same
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Gone).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert!(may_have_sent(&turn));
+        let _ = take(&turn);
+    }
+
+    /// A save that fails is only logged: both calls return, so the step runs, and the note in
+    /// memory is still kept.
+    #[tokio::test]
+    async fn a_save_that_fails_does_not_hold_the_step_up() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, tmp) = db_with(&[(&turn, Some(true))]).await;
+        let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", tmp.path().join("kwnt.db").display())).await.unwrap();
+        sqlx::query("DROP TABLE running_turns").execute(&raw).await.unwrap();
+        raw.close().await;
+        let send = json!({"action": "click", "text": "Send"});
+        assert!(db.set_running_browser_step(&turn, "{}").await.is_err(), "saving fails now");
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_ended(&db, &turn, "browser_act", &send, Ended::Busy).await;
+        assert!(may_have_sent(&turn));
+        let _ = take(&turn);
     }
 }

@@ -44,7 +44,7 @@ card_art: team
     <ul class="flist">
       <li><h3>Hand-offs with @mentions</h3><p>A bot passes work to a teammate by name, and the one that handed it out reviews the result.</p></li>
       <li><h3>Team discussions</h3><p>Ask the team and the bots talk it over in a few turns; you get one summary.</p></li>
-      <li><h3>Loops can't run away</h3><p>Hand-off caps (4 per bot, 16 per request, with Continue) stop loops.</p></li>
+      <li><h3>Loops can't run away</h3><p>A task repeated word for word is skipped, and so is a teammate whose last 3 tasks failed. After 64 hand-offs for one message, kwant waits for your Continue.</p></li>
       <li><h3>Memory and skills</h3><p>Bots keep notes and learn skills, and you can import bots from Claude Code subagents and SKILL.md files.</p></li>
     </ul>
     <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html">Bots &amp; teams docs</a> <a class="more-link" href="docs/memory-skills.html">Memory &amp; skills docs</a></p>
