@@ -908,6 +908,20 @@ pub(crate) async fn ended_by_person(state: &AppState, task: &Task) -> Result<Opt
     Ok(by_person.then(|| stopped.map_or(EndedByPerson::Cancelled, EndedByPerson::StoppedThenCancelled)))
 }
 
+/// Whether only the person can tell if the last step of `task` went through: it failed, or ended
+/// blocked on its last attempt, on a browser step that may have reached outside. An error when
+/// that can't be told now: a read failed, or how its run ended isn't recorded yet.
+pub(crate) async fn check_first(state: &AppState, task: &Task) -> Result<bool, DbError> {
+    if !matches!(task.state.as_str(), "failed" | "blocked") {
+        return Ok(false);
+    }
+    // Asked first: once the failure is recorded, the read below finds it
+    if autofix::failure_due(state, task).await? {
+        return Err(DbError::Conflict("how the task's last run ended isn't recorded yet".into()));
+    }
+    autofix::may_have_sent(state, &task.id).await
+}
+
 /// The detail of `task`'s last move to failed.
 async fn failed_detail(state: &AppState, task: &Task) -> Option<serde_json::Value> {
     failed_event(state, task).await.map(|e| e.detail_value())

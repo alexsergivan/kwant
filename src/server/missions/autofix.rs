@@ -226,6 +226,20 @@ pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<boo
     Ok(outward && !state.db.put_back_since_failure(task_id).await?)
 }
 
+/// Whether the runner let go of `task` (`runner::after_turn`), now failed or blocked, and the
+/// failure that says why is still to be recorded: it follows the move, after the task's snapshot.
+/// Only for [`PLAN_GRACE_MINUTES`], in case it never comes.
+pub(super) async fn failure_due(state: &AppState, task: &Task) -> Result<bool, DbError> {
+    let events = state.db.task_events(&task.id, 50).await?;
+    let mut newest = events.iter().rev().take_while(|e| e.kind != "failure").filter(|e| e.to_state.is_some());
+    let mut let_go = newest.next();
+    // Its last attempt: released to ready, then blocked
+    if let_go.is_some_and(|e| e.to_state.as_deref() == Some("blocked") && e.from_state.as_deref() == Some("ready")) {
+        let_go = newest.next();
+    }
+    Ok(let_go.is_some_and(|e| e.kind == "released" && e.detail_value()["stopped"] != true && Utc::now() - e.created_at < Duration::minutes(PLAN_GRACE_MINUTES)))
+}
+
 /// AutoFix's strategy for `failure`: its class's ([`strategy_for`]), except `none` for kwnt's own
 /// give-up on a busy browser step ([`busy_fix`]).
 fn strategy_of(failure: &Failure) -> &'static str {
