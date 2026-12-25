@@ -203,14 +203,14 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.39
+## Added in 0.12.40
 [All changes in 0.12.40 →](https://kwant.si/changelog#new-01240)
 
-- [Run kwant on Kubernetes One Helm command installs it on your own cluster.](https://kwant.si/changelog#helm-chart)
+- [Bots fill in more web forms Text editors, tag boxes and dropdowns work too.](https://kwant.si/changelog#more-web-forms)
 
-- [Approve merging just once Your bot may then merge its own finished pull requests.](https://kwant.si/changelog#always-allow-merging)
+- [What you stop stays stopped Board tasks and routine runs wait until you start them again.](https://kwant.si/changelog#stays-stopped)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01239). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01240). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.40 came out on Dec 25, one of [153 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
