@@ -1405,7 +1405,11 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
-        Err(held) => (held, true),
+        Err(held) => {
+            let turn = scope.turn_id.as_deref().unwrap_or_default();
+            super::busy_retry::step_ended(&state.db, turn, name, args, Ended::NeverRan).await;
+            (held, true)
+        }
         Ok(None) => use_browser(state, scope, target, name, args).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
         Ok(Some(note)) => {
@@ -1514,7 +1518,7 @@ async fn run_browser_tool_coded(
     scope: Option<&SelfScope>,
 ) -> (String, bool, Ended) {
     use super::routes::{
-        act_sandbox_allowed, cite_sandbox, get_sandbox_page, navigate_sandbox, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
+        act_sandbox_allowed, cite_page, navigate_sandbox, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
         PageQuery, UploadCaller,
     };
     let caller = match scope {
@@ -1531,23 +1535,23 @@ async fn run_browser_tool_coded(
     let result = match name {
         BROWSER_OPEN => {
             let Some(url) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) else {
-                return ("url is required".into(), true, Ended::Answered);
+                return ("url is required".into(), true, Ended::NeverRan);
             };
             navigate_sandbox(state, target, Json(NavigatePayload { url: url.to_string() })).await
         }
         BROWSER_PAGE => {
             let find = args["find"].as_str().map(str::to_string);
             let blocks = (args["blocks"].as_bool() == Some(true)).then(|| "1".to_string());
-            get_sandbox_page(state, target, Query(PageQuery { find, since: None, blocks })).await
+            read_page(state, target, Query(PageQuery { find, since: None, blocks }), &end).await
         }
         BROWSER_CITE => {
             let payload = CitePayload { text: args["text"].as_str().map(str::to_string), block: args["block"].as_str().map(str::to_string) };
-            cite_sandbox(state, target, Json(payload)).await
+            cite_page(state, target, Json(payload), &end).await
         }
         BROWSER_UPLOAD => {
             let files: Vec<String> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
             if files.is_empty() {
-                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::Answered);
+                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::NeverRan);
             }
             let payload = InteractPayload {
                 action: "upload".to_string(),
@@ -1565,7 +1569,7 @@ async fn run_browser_tool_coded(
         }
         _ => {
             let Some(action) = args["action"].as_str() else {
-                return ("action is required: click, type, key or scroll".into(), true, Ended::Answered);
+                return ("action is required: click, type, key or scroll".into(), true, Ended::NeverRan);
             };
             let payload = InteractPayload {
                 action: action.to_string(),
@@ -1605,7 +1609,7 @@ async fn run_browser_tool_coded(
         Err((status, Json(body))) => (
             body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Browser error (HTTP {}).", status.as_u16())),
             true,
-            Ended::refused(name, status, &body),
+            end.told().unwrap_or_else(|| Ended::refused(name, status, &body)),
         ),
     }
 }
