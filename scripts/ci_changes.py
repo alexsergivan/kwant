@@ -69,6 +69,7 @@ SCREEN_READS = (
     "site/tg/",
     "src/db/models.rs",
     "src/pocket/",
+    "src/server/away.rs",
     "src/server/mcp_oauth.rs",
     "src/server/profile_turn.rs",
     "src/teams/presets.json",
