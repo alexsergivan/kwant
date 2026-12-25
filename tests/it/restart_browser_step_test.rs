@@ -19,13 +19,33 @@ use std::time::Duration;
 
 /// A DevTools endpoint with one page that shows one button, "Send".
 #[derive(Clone, Default)]
-struct FakeBrowser {
+pub(crate) struct FakeBrowser {
     targets: Arc<Mutex<Vec<Value>>>,
+    /// Its address, once it is served.
+    pub(crate) url: Arc<Mutex<String>>,
     /// Overloaded: takes connections, answers nothing.
-    busy: Arc<AtomicBool>,
+    pub(crate) busy: Arc<AtomicBool>,
     /// Takes the click on "Send" and never answers it.
-    holds_the_click: Arc<AtomicBool>,
-    clicked: Arc<AtomicBool>,
+    pub(crate) holds_the_click: Arc<AtomicBool>,
+    pub(crate) clicked: Arc<AtomicBool>,
+    /// The step it takes and never answers: its connection ends instead.
+    pub(crate) drops: Arc<Mutex<Option<Dropped>>>,
+    /// "Send" is no longer on the page.
+    pub(crate) no_button: Arc<AtomicBool>,
+    /// Refuses to open a page.
+    pub(crate) no_page: Arc<AtomicBool>,
+}
+
+/// Which step's connection ends, and whether with a goodbye (a Close frame) or without one.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Dropped {
+    Send,
+    SendWithClose,
+    Scroll,
+}
+
+fn is_send(cmd: &Value) -> bool {
+    cmd["method"] == "Runtime.evaluate" && cmd["params"]["expression"].as_str().is_some_and(|e| e.ends_with("(\"Send\")"))
 }
 
 impl FakeBrowser {
@@ -50,7 +70,10 @@ impl FakeBrowser {
             }
             "Target.getTargets" => json!({"targetInfos": *self.targets.lock().unwrap()}),
             "Browser.getVersion" => json!({"product": "HeadlessChrome/156"}),
-            "Runtime.evaluate" if cmd["params"]["expression"].as_str().is_some_and(|e| e.ends_with("(\"Send\")")) => {
+            "Runtime.evaluate" if is_send(cmd) && self.no_button.load(Ordering::SeqCst) => {
+                json!({"result": {"value": {"match": null, "items": [{"label": "Back"}]}}})
+            }
+            "Runtime.evaluate" if is_send(cmd) => {
                 self.clicked.store(true, Ordering::SeqCst);
                 if self.holds_the_click.load(Ordering::SeqCst) {
                     return None;
@@ -63,10 +86,24 @@ impl FakeBrowser {
         })
     }
 
+    /// How the connection ends when `cmd` is the step it drops.
+    fn dropped(&self, cmd: &Value) -> Option<Dropped> {
+        let drops = (*self.drops.lock().unwrap())?;
+        if drops == Dropped::Scroll {
+            return (cmd["params"]["type"] == "mouseWheel").then_some(drops);
+        }
+        if !is_send(cmd) {
+            return None;
+        }
+        self.clicked.store(true, Ordering::SeqCst);
+        Some(drops)
+    }
+
     /// Serves it and returns its address.
     async fn serve(&self) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        self.url.lock().unwrap().clone_from(&url);
         let app = Router::new()
             .route("/json/version", get(|State(b): State<FakeBrowser>| async move {
                 b.hang_while_busy().await;
@@ -94,6 +131,17 @@ async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, w
     ws.on_upgrade(move |mut socket| async move {
         while let Some(Ok(Frame::Text(text))) = socket.next().await {
             let cmd: Value = serde_json::from_str(&text).unwrap();
+            if let Some(how) = browser.dropped(&cmd) {
+                if how == Dropped::SendWithClose {
+                    let _ = socket.send(Frame::Close(None)).await;
+                }
+                break;
+            }
+            if browser.no_page.load(Ordering::SeqCst) && cmd["method"] == "Target.createTarget" {
+                let refused = json!({"id": cmd["id"], "error": {"code": -32000, "message": "Failed to open a new tab"}});
+                let _ = socket.send(Frame::Text(refused.to_string())).await;
+                continue;
+            }
             let Some(result) = browser.answer(&cmd) else { continue };
             if socket.send(Frame::Text(json!({"id": cmd["id"], "result": result}).to_string())).await.is_err() {
                 break;
@@ -105,7 +153,7 @@ async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, w
 const PROMPT: &str = "fill in the form";
 
 /// A reply to bot A's person that is running now, as kwnt records it when it starts.
-fn running(env: &Env, turn_id: &str) -> RunningTurn {
+pub(crate) fn running(env: &Env, turn_id: &str) -> RunningTurn {
     RunningTurn {
         turn_id: turn_id.into(),
         kwant_id: env.a.clone(),
@@ -120,7 +168,7 @@ fn running(env: &Env, turn_id: &str) -> RunningTurn {
 }
 
 /// kwnt with its bots' browser at `browser`.
-async fn env_with(browser: &FakeBrowser) -> Env {
+pub(crate) async fn env_with(browser: &FakeBrowser) -> Env {
     let url = browser.serve().await;
     let env = setup_with(|state| {
         state.browser_service = Arc::new(BrowserService::new(state.config.data_dir.clone(), Some(url)));
@@ -133,7 +181,7 @@ async fn env_with(browser: &FakeBrowser) -> Env {
 }
 
 /// Records `turn` as running and returns the token its tools are called with.
-async fn start(env: &Env, turn: &RunningTurn) -> String {
+pub(crate) async fn start(env: &Env, turn: &RunningTurn) -> String {
     env.state.db.add_running_turn(turn).await.unwrap();
     let bot = env.state.db.get_kwant(&env.a).await.unwrap().unwrap();
     let scope = SelfScope {
@@ -147,26 +195,26 @@ async fn start(env: &Env, turn: &RunningTurn) -> String {
 }
 
 /// The bot's `browser_act` call, as its engine makes it: the answer's text and whether it failed.
-async fn act(app: Router, token: String, args: Value) -> (String, bool) {
+pub(crate) async fn act(app: Router, token: String, args: Value) -> (String, bool) {
     let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_act", "arguments": args}});
     let (status, v) = call_with(&app, "POST", "/api/mcp/self", Some(call), &[("authorization", &format!("Bearer {token}"))]).await;
     assert_eq!(status, 200, "{v}");
     (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == true)
 }
 
-fn send() -> Value {
+pub(crate) fn send() -> Value {
     json!({"action": "click", "text": "Send"})
 }
 
 /// What a restart left: the chat's one note with its meta, the parked prompts and the open asks.
-struct After {
+pub(crate) struct After {
     text: String,
     meta: Value,
     parked: Vec<String>,
     asks: Vec<String>,
 }
 
-async fn restart(env: &Env) -> After {
+pub(crate) async fn restart(env: &Env) -> After {
     assert_eq!(routes::interrupt_running_turns(&env.state).await, 1);
     let notes: Vec<_> = messages(env, &env.a).await.into_iter().filter(|m| m.sender_role == "system").collect();
     assert_eq!(notes.len(), 1, "{notes:#?}");
@@ -181,7 +229,7 @@ async fn restart(env: &Env) -> After {
 
 impl After {
     /// Not continued; one ask, to check the step first; no Retry on the note.
-    async fn asks_to_check(&self, env: &Env) {
+    pub(crate) async fn asks_to_check(&self, env: &Env) {
         assert!(self.parked.is_empty(), "not continued: {:?}", self.parked);
         assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
         assert_eq!(self.meta["kind"], "turn_interrupted");
@@ -191,7 +239,7 @@ impl After {
     }
 
     /// Continued by itself, once; nobody is asked.
-    fn continues(&self) {
+    pub(crate) fn continues(&self) {
         assert_eq!(self.meta["kind"], "turn_resumed_after_restart", "{}", self.text);
         assert_eq!(self.parked.len(), 1, "{:?}", self.parked);
         assert!(self.parked[0].ends_with(PROMPT), "{}", self.parked[0]);

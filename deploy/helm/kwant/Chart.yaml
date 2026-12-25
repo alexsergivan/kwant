@@ -1,0 +1,29 @@
+apiVersion: v2
+name: kwant
+description: Self-hosted team of AI bots (kwnt), a single Rust binary with the web UI inside.
+type: application
+# The release packages the chart with its own version (helm-chart-oci.yml sets both). These two are
+# only what an install from a git checkout gets.
+version: 0.0.0
+appVersion: "latest"
+kubeVersion: ">=1.23.0-0"
+home: https://kwant.si
+icon: https://kwant.si/favicon.svg
+sources:
+  - https://github.com/alexsergivan/kwant
+keywords:
+  - ai
+  - agents
+  - self-hosted
+  - kwant
+maintainers:
+  - name: alexsergivan
+    url: https://github.com/alexsergivan
+annotations:
+  artifacthub.io/license: AGPL-3.0-only
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/links: |
+    - name: source
+      url: https://github.com/alexsergivan/kwant
+    - name: docs
+      url: https://kwant.si/docs/install#kubernetes

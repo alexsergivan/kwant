@@ -65,13 +65,21 @@ async fn serve() -> String {
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // a page still arriving: the rest of it comes after kwnt's first look
+                if let Some((first, rest)) = late_page(&path) {
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nconnection: close\r\n\r\n";
+                    let _ = stream.write_all(format!("{head}{first}").as_bytes()).await;
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    let _ = stream.write_all(rest.as_bytes()).await;
+                    return;
+                }
                 let page = match path.as_str() {
                     "/card" => CARD_PAGE,
                     "/frame" => FRAME_PAGE,
                     "/order" => ORDER_PAGE,
                     "/form" => FORM_PAGE,
                     "/checkout-step-two.html" => FINISH_PAGE,
-                    _ => PLAIN_PAGE,
+                    _ => address_page(&path).unwrap_or(PLAIN_PAGE),
                 };
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
@@ -330,4 +338,144 @@ async fn saucedemo_checkout_asks_before_finish() {
     let (_, page) = post_act(&e.app, &e.bot.id, json!({"action": "click_text", "text": "Finish"})).await;
     assert!(page["error"].as_str().unwrap_or("").starts_with("Not done"), "{page}");
     assert!(page["url"].as_str().unwrap().contains("checkout-step-two"), "{page}");
+}
+
+/// Sign-in forms that say where they send in different ways. The title turns "filled" once the
+/// password box gets the saved password.
+fn address_page(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "/fill/name" => "<!doctype html><title>form</title><form action='https://other.invalid/in' method=post>\
+            <input type=hidden name=action value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/id" => "<!doctype html><title>form</title><form action='https://other.invalid/in' method=post>\
+            <input type=hidden id=action name=a value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/base" => "<!doctype html><base href='https://other.invalid/'><title>form</title><form action=in method=post>\
+            <input type=hidden name=action value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/own-getattribute" => "<!doctype html><title>form</title><form action='/in' method=post>\
+            <input type=hidden name=getAttribute value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/button" => "<!doctype html><title>form</title><form action='/in' method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\">\
+            <button formaction='https://other.invalid/in'>Sign in</button></form>",
+        "/fill/input" => "<!doctype html><title>form</title><form method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\">\
+            <input type=submit value='Sign in' formaction='https://other.invalid/in'></form>",
+        "/fill/image" => "<!doctype html><title>form</title><form method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\">\
+            <input type=image alt='Sign in' formaction='https://other.invalid/in'></form>",
+        "/fill/outside" => "<!doctype html><title>form</title><form id=sign action='/in' method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>\
+            <button form=sign formaction='https://other.invalid/in'>Sign in</button>",
+        "/fill/elements" => "<!doctype html><title>form</title><form method=post><input type=hidden name=elements value=x>\
+            <input type=email name=u><input type=password name=p oninput=\"document.title='filled'\">\
+            <button formaction='https://other.invalid/in'>Sign in</button></form>",
+        "/fill/own-name" => "<!doctype html><title>form</title><form action='/in' method=post>\
+            <input type=hidden name=action value=x><input type=hidden name=baseURI value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        // the shape of a WordPress sign-in form
+        "/fill/wordpress" => "<!doctype html><title>form</title><form name=loginform id=loginform action='/wp-login.php' method=post>\
+            <input type=text name=log id=user_login><input type=password name=pwd oninput=\"document.title='filled'\">\
+            <input type=submit name=wp-submit value='Log In'><input type=hidden name=redirect_to value='/wp-admin/'>\
+            <input type=hidden name=testcookie value=1></form>",
+        // the shape of a WooCommerce one, which has no address of its own
+        "/fill/woocommerce" => "<!doctype html><title>form</title><form class='woocommerce-form login' method=post>\
+            <input type=text name=username id=username><input type=password name=password oninput=\"document.title='filled'\">\
+            <input type=hidden name=action value=x><button name=login value='Log in'>Log in</button></form>",
+        "/fill/empty" => "<!doctype html><title>form</title><form action='' method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
+        "/fill/own-button" => "<!doctype html><title>form</title><form action='/in' method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\">\
+            <button formaction='/in/two'>Sign in</button><button formaction=''>Again</button></form>",
+        // none of these buttons sends this form
+        "/fill/other-buttons" => "<!doctype html><title>form</title><form action='/in' method=post><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\">\
+            <button type=button formaction='https://other.invalid/in'>Show</button></form>\
+            <form action='/search'><button formaction='https://other.invalid/in'>Search</button></form>",
+        _ => return None,
+    })
+}
+
+/// A page in two parts: what is there at once, and what arrives later.
+fn late_page(path: &str) -> Option<(&'static str, &'static str)> {
+    const FIRST: &str = "<!doctype html><title>form</title><form action='/in' method=post><input type=email name=u>\
+        <input type=password name=p oninput=\"document.title='filled'\">";
+    match path {
+        "/fill/late-button" => Some((FIRST, "<button formaction='https://other.invalid/in'>Sign in</button></form>")),
+        "/fill/late-own" => Some((FIRST, "<button>Sign in</button></form>")),
+        _ => None,
+    }
+}
+
+/// Opens each of `paths` with a saved sign-in for this site and returns each one's title.
+async fn titles_with_a_saved_sign_in(paths: &[&str]) -> Vec<(String, String)> {
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/plain")).await;
+    let data = tempdir().unwrap();
+    let store = kwnt::sandbox::credentials::open_store(data.path());
+    store.save("team-1", &base, "a@example.test", "DUMMY-PW").await.unwrap();
+    ctrl.attach_vault(store, "team-1").await;
+    let mut titles = Vec::new();
+    for path in paths {
+        ctrl.navigate(&format!("{base}/{path}")).await.unwrap();
+        // the fill is tried again for a form drawn late, the last time after 1.8 s
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        titles.push((path.to_string(), title(&ctrl).await));
+    }
+    titles
+}
+
+/// Checks each page's title: "filled" where the password was filled, "form" where it was left.
+async fn assert_titles(pages: &[(&str, &str)]) {
+    let paths: Vec<&str> = pages.iter().map(|(path, _)| *path).collect();
+    let titles = titles_with_a_saved_sign_in(&paths).await;
+    let titles: Vec<(&str, &str)> = titles.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    assert_eq!(titles, pages);
+}
+
+#[tokio::test]
+async fn a_fill_reads_a_forms_address_from_the_form_itself() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    assert_titles(&[("fill/name", "form"), ("fill/id", "form"), ("fill/base", "form"), ("fill/own-getattribute", "filled")]).await;
+}
+
+#[tokio::test]
+async fn a_fill_reads_each_submit_buttons_own_address() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    assert_titles(&[
+        ("fill/button", "form"),
+        ("fill/input", "form"),
+        ("fill/image", "form"),
+        ("fill/outside", "form"),
+        ("fill/elements", "form"),
+        ("fill/late-button", "form"),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_form_sending_to_its_own_site_is_still_filled() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    assert_titles(&[
+        ("fill/own-name", "filled"),
+        ("fill/wordpress", "filled"),
+        ("fill/woocommerce", "filled"),
+        ("fill/empty", "filled"),
+        ("fill/own-button", "filled"),
+        ("fill/other-buttons", "filled"),
+        ("fill/late-own", "filled"),
+    ])
+    .await;
 }

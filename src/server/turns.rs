@@ -77,6 +77,8 @@ pub struct AuditTurn {
 #[derive(Default)]
 struct Inner {
     jobs: HashMap<String, Job>,
+    /// The Needs-you item a reply opened itself, by job and bot (see [`TurnRegistry::keep_ask`]).
+    asks: HashMap<(String, String), String>,
     turns: HashMap<String, ActiveTurn>,
     /// Usage the engine reported so far in a running turn, by turn id (see [`TurnRegistry::book_usage`]).
     meters: HashMap<String, Meter>,
@@ -229,13 +231,29 @@ impl TurnRegistry {
         }
     }
 
+    /// `kwant_id`'s reply in the job asked the person to check a step it ended on (`waiting_id`).
+    /// That reply finishing doesn't close it, also when it was held and is decided first.
+    pub fn keep_ask(&self, job_id: &str, kwant_id: &str, waiting_id: &str) {
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.asks.insert((job_id.to_string(), kwant_id.to_string()), waiting_id.to_string());
+        }
+    }
+
+    /// The item [`Self::keep_ask`] noted, once: a later reply closes it like any other.
+    pub fn take_ask(&self, job_id: &str, kwant_id: &str) -> Option<String> {
+        self.lock().asks.remove(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
     /// Fresh tokens a job's turns used so far (0 for a finished job).
     pub fn job_tokens(&self, job_id: &str) -> u64 {
         self.lock().jobs.get(job_id).map_or(0, |j| j.fresh_tokens)
     }
 
     fn finish_job(&self, id: &str) {
-        self.lock().jobs.remove(id);
+        let mut inner = self.lock();
+        inner.jobs.remove(id);
+        inner.asks.retain(|(job, _), _| job != id);
     }
 
     /// Cancels every job holding `key` (or every job when `None`); returns how many.
