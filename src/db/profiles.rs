@@ -228,6 +228,20 @@ impl Database {
             .collect())
     }
 
+    /// The space's enabled profiles whose last turn was refused as signed out or with a bad key,
+    /// the newest refusal first.
+    pub async fn lost_sign_in_ids(&self, space: &SpaceId) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT p.id FROM llm_profiles p JOIN llm_profile_state s ON s.profile_id = p.id
+             WHERE p.space_id = ? AND p.enabled = 1 AND s.last_error = 'auth'
+             ORDER BY s.updated_at DESC, p.priority, p.id",
+        )
+        .bind(space.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     /// Profiles of every space whose last turn was refused as signed out or with a bad key, the
     /// newest refusal first.
     pub async fn refused_sign_ins(&self) -> Result<Vec<String>, DbError> {
