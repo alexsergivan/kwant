@@ -18,6 +18,10 @@
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
 //! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
 //! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason.
+//!
+//! A reply in a person's own chat that failed after an outward step ([`may_have_sent`]) isn't run
+//! again by itself either (not at a limit's reset, on another account or after a stall), and its one
+//! ask says to check the step first ([`ask_after_failure`]).
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -219,9 +223,15 @@ pub(super) async fn after_turn(
         }
         return;
     }
-    let line = ask_line(&kwant.name, step, &exit);
+    ask_person(scope, kwant, step, &exit).await;
+}
+
+/// The note and the one Needs-you ask for a busy step that isn't run again by itself.
+async fn ask_person(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, step: &Step, exit: &Exit) {
+    let state = &scope.state;
+    let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": exit == Exit::Outward}))).await;
+    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
     let place = super::stopped::Place::of_turn(scope, &kwant.id);
     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
 }
@@ -251,8 +261,29 @@ impl Slot {
 /// leaves its last busy step in `slot` only when that step may reach outside, since the send may
 /// have gone out. After any other busy step the failure is reported as it is.
 pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
-    if let Some(step) = take(turn_id).filter(|s| decide(s, 0) == Exit::Outward) {
+    if let Some(step) = take_outward(turn_id) {
         slot.put(step);
+    }
+}
+
+/// The turn's last busy step, if it may reach outside. Forgets the step either way.
+fn take_outward(turn_id: &str) -> Option<Step> {
+    take(turn_id).filter(|s| decide(s, 0) == Exit::Outward)
+}
+
+/// Whether the turn's last browser step failed busy and may reach outside, so the send may have
+/// gone out. Doesn't forget the step.
+pub(super) fn may_have_sent(turn_id: &str) -> bool {
+    let steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
+    steps.get(turn_id).is_some_and(|s| decide(s, 0) == Exit::Outward)
+}
+
+/// For a reply in a person's own chat that failed (never one the person stopped): after a busy step
+/// that may reach outside, the person's one ask is to check it first ([`ask_line`]). The failure's
+/// own message, with its reason and Retry, is already in the chat. After any other step: nothing.
+pub(super) async fn ask_after_failure(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, turn_id: &str) {
+    if let Some(step) = take_outward(turn_id) {
+        ask_person(scope, kwant, &step, &Exit::Outward).await;
     }
 }
 
@@ -452,6 +483,25 @@ mod tests {
         // long arguments are clipped
         note(&turn, "browser_act", &json!({"text": "x".repeat(1000)}), true);
         assert_eq!(take(&turn).unwrap().args.chars().count(), MAX_ARGS_CHARS);
+    }
+
+    /// chat-retry-says-check-the-send: asked while the turn still runs, so it must not forget the step
+    #[test]
+    fn only_a_busy_step_that_may_reach_outside_may_have_sent_something() {
+        let turn = format!("t-{}", uuid::Uuid::new_v4());
+        assert!(!may_have_sent(&turn), "no step");
+        note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+        assert!(!may_have_sent(&turn), "a harmless step");
+        assert_eq!(take_outward(&turn), None);
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        assert!(may_have_sent(&turn));
+        assert!(may_have_sent(&turn), "asking keeps the step");
+        // the browser answered a later step
+        note(&turn, "browser_page", &json!({}), false);
+        assert!(!may_have_sent(&turn));
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        assert_eq!(take_outward(&turn).map(|s| s.tool).as_deref(), Some("browser_act"));
+        assert!(!may_have_sent(&turn), "taken once");
     }
 
     #[test]
