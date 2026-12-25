@@ -5844,7 +5844,7 @@ async fn send_chat_routed(
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     // The person wrote here: the bots waiting on them in this chat don't need to remind them
-    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None).await;
+    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
     if let Some(chat) = payload.channel_id.as_deref().or(payload.kwant_id.as_deref()) {
         super::delivery_plan::note_reaction(&state, &space, chat).await;
@@ -6340,7 +6340,7 @@ async fn send_to_thread(
     }
     let _ = state.db.touch_thread(&thread.id).await;
     name_new_thread(&state, &thread, &payload.prompt, from_person).await;
-    super::waiting::person_wrote(&state, None, None, Some(&thread.id)).await;
+    super::waiting::person_wrote(&state, None, None, Some(&thread.id), from_person).await;
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
     show_sent(&state, &saved).await;
