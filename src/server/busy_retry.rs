@@ -29,7 +29,8 @@
 //! step it cut off mid-call ([`super::restart_resume::cut_off_outward`]) and asks the person.
 //!
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
-//! kept like a busy one: nobody knows whether it went out. See [`Ended`] for every way a step ends.
+//! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
+//! answered settles it. See [`Ended`] for every way a step ends.
 
 use crate::sandbox::BrowserError;
 use axum::http::StatusCode;
@@ -66,19 +67,20 @@ pub fn is_busy(body: &Value) -> bool {
 /// How a bot's browser step ended, told from the error's type, the answer's `code` and its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
-    /// The browser answered: a result, or a refusal (the control is gone, a site rule, a missing
-    /// argument). Whatever was noted before is settled.
+    /// The browser answered: a result, or a refusal (the control is gone, a site rule). Whatever
+    /// was noted before is settled.
     Answered,
-    /// The browser said it is busy: the step is noted.
+    /// The browser said it is busy: the step is noted, unless it is harmless and an earlier one
+    /// that may reach outside is still open.
     Busy,
     /// The step was sent and its answer never came. One that may reach outside is noted like a
-    /// busy one; any other counts as answered, so it isn't retried by itself.
+    /// busy one; any other isn't (so it isn't retried by itself), and settles nothing.
     Lost,
     /// The browser or its page went away under the step. One that may reach outside is noted like
     /// a busy one; any other counts as one that never ran.
     Gone,
-    /// The step never got to the page (no page to be had, a person holds the browser, the loop
-    /// stop): an earlier step that may reach outside stays noted, a harmless one is forgotten.
+    /// The step never got to the page (no page to be had, a person or an open sign-in holds the
+    /// browser, the loop stop, a missing or unusable argument): an earlier step that may reach outside stays noted, a harmless one is forgotten.
     NeverRan,
 }
 
@@ -95,13 +97,13 @@ impl Ended {
                 }
             }
             BrowserError::HumanControl | BrowserError::HeldByPerson | BrowserError::NotInControl => Ended::NeverRan,
+            // kwnt refused the address or the key itself, before anything was sent
+            BrowserError::NotWebAddress(_) | BrowserError::UnsupportedKey(_) => Ended::NeverRan,
             // Chrome's own error reply, or kwnt's reading of a reply that came
             BrowserError::Protocol(_)
             | BrowserError::Navigation(_)
-            | BrowserError::NotWebAddress(_)
             | BrowserError::StaleRef(_)
             | BrowserError::SiteRule(_)
-            | BrowserError::UnsupportedKey(_)
             | BrowserError::WorkspaceUnreachable(_) => Ended::Answered,
         }
     }
@@ -114,13 +116,15 @@ impl Ended {
             StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE => Ended::NeverRan,
             StatusCode::BAD_GATEWAY if tool == super::continuity::BROWSER_OPEN => Ended::Gone,
             StatusCode::BAD_GATEWAY => Ended::NeverRan,
+            // An address that isn't one for the browser (`BrowserError::NotWebAddress`)
+            StatusCode::BAD_REQUEST if tool == super::continuity::BROWSER_OPEN => Ended::NeverRan,
             _ => Ended::Answered,
         }
     }
 }
 
-/// How the browser took one `browser_act` or `browser_upload`, for a handler whose answer says it
-/// only in words. Nothing set: it answered.
+/// How the browser took one step, for a handler whose answer says it only in words. Nothing set:
+/// it answered.
 #[derive(Debug, Default)]
 pub struct StepEnd(OnceLock<Ended>);
 
@@ -135,8 +139,18 @@ impl StepEnd {
         let _ = self.0.set(Ended::NeverRan);
     }
 
+    /// The page was asked for and couldn't be read.
+    pub(super) fn unread(&self) {
+        let _ = self.0.set(Ended::Lost);
+    }
+
+    /// What was set, if anything.
+    pub(super) fn told(&self) -> Option<Ended> {
+        self.0.get().copied()
+    }
+
     pub(super) fn ended(&self) -> Ended {
-        self.0.get().copied().unwrap_or(Ended::Answered)
+        self.told().unwrap_or(Ended::Answered)
     }
 }
 
@@ -198,43 +212,43 @@ pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &
     }
 }
 
-/// [`note`], and the same for the step saved with the running reply: one that may reach outside
-/// stays saved when it ended busy or its answer got lost; once the browser answered (this step or a
-/// later one), or a later step ended busy instead, it is forgotten. A step that never ran leaves an
-/// earlier one that may reach outside noted and saved (put back if it was saved over it), and
-/// clears a harmless one: the reply didn't end on that one, so it isn't run again by itself.
+/// Notes how a turn's browser step ended, in memory and with the running reply. Only a step the
+/// browser answered settles an earlier one that may have gone out: until then that one stays noted
+/// and saved (put back if this one was saved over it), whatever else busy, lost or refused comes
+/// after it. A later step that may itself have gone out takes its place.
 pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value, ended: Ended) {
     if turn_id.is_empty() {
         return;
     }
-    let before = noted(turn_id).filter(Step::is_outward);
-    let step = Step::of(tool, args);
-    let busy = match ended {
-        Ended::Busy => true,
-        Ended::Lost | Ended::Gone if step.is_outward() => true,
-        Ended::Answered | Ended::Lost => false,
-        Ended::Gone | Ended::NeverRan => {
-            return match before {
-                Some(before) if step.is_outward() => save(db, turn_id, &before).await,
-                Some(_) => {}
-                None => {
-                    note(turn_id, tool, args, false);
-                    if step.is_outward() {
-                        forget(db, turn_id, &step).await;
-                    }
-                }
-            };
-        }
-    };
-    note(turn_id, tool, args, busy);
-    if step.is_outward() {
-        if busy {
-            return save(db, turn_id, &step).await;
-        }
+    let (keep, settled) = settle(turn_id, Step::of(tool, args), ended);
+    if let Some(step) = keep {
+        save(db, turn_id, &step).await;
+    }
+    for step in settled {
         forget(db, turn_id, &step).await;
     }
-    if let Some(before) = before.filter(|b| *b != step) {
-        forget(db, turn_id, &before).await;
+}
+
+/// Decides what `step`'s end means for the turn's note and changes it, under one lock (two steps of
+/// a turn can end at once). Returns the step to save with the running reply, and those to forget there.
+fn settle(turn_id: &str, step: Step, ended: Ended) -> (Option<Step>, Vec<Step>) {
+    let outward = step.is_outward();
+    let mut steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
+    let open = steps.get(turn_id).filter(|s| s.is_outward()).cloned();
+    match (ended, open) {
+        (Ended::Busy | Ended::Lost | Ended::Gone, _) if outward => {
+            steps.insert(turn_id.to_string(), step.clone());
+            (Some(step), Vec::new())
+        }
+        (Ended::Busy | Ended::Lost | Ended::Gone | Ended::NeverRan, Some(open)) => (outward.then_some(open), Vec::new()),
+        (Ended::Busy, None) => {
+            steps.insert(turn_id.to_string(), step);
+            (None, Vec::new())
+        }
+        (_, open) => {
+            steps.remove(turn_id);
+            (None, open.into_iter().chain(outward.then_some(step)).collect())
+        }
     }
 }
 
@@ -251,7 +265,8 @@ async fn forget(db: &crate::db::Database, turn_id: &str, step: &Step) {
     }
 }
 
-/// The turn's last browser step, if it failed busy and nothing answered after it.
+/// The step noted for the turn, left where it is.
+#[cfg(test)]
 fn noted(turn_id: &str) -> Option<Step> {
     busy_steps().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned()
 }
@@ -1034,8 +1049,11 @@ mod tests {
         // A page that couldn't be had at all: noted busy without having started
         step_ended(&db, &turn, "browser_act", &send, Ended::Busy).await;
         assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
-        // A later harmless step that ended busy is the last one now, as in memory
+        // A later harmless step that ended busy says nothing about it
         step_ended(&db, &turn, "browser_act", &scroll, Ended::Busy).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert!(may_have_sent(&turn));
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Answered).await;
         assert_eq!(saved(&db, &turn).await, None);
         assert!(!may_have_sent(&turn));
 
@@ -1086,6 +1104,10 @@ mod tests {
         for e in [BrowserError::HumanControl, BrowserError::HeldByPerson, BrowserError::NotInControl] {
             assert_eq!(Ended::of(&e), Ended::NeverRan, "{e:?}");
         }
+        // kwnt's own refusal before anything was sent
+        for e in [BrowserError::NotWebAddress("a file path".into()), BrowserError::UnsupportedKey("Can't press \"Foo\"".into())] {
+            assert_eq!(Ended::of(&e), Ended::NeverRan, "{e:?}");
+        }
         // Chrome's or kwnt's own refusal, whatever it says
         for e in [
             BrowserError::Protocol("Connection closed before response".into()),
@@ -1105,8 +1127,11 @@ mod tests {
             assert_eq!(Ended::refused(tool, StatusCode::SERVICE_UNAVAILABLE, &busy), Ended::Busy);
             assert_eq!(Ended::refused(tool, StatusCode::SERVICE_UNAVAILABLE, &plain), Ended::NeverRan);
             assert_eq!(Ended::refused(tool, StatusCode::CONFLICT, &plain), Ended::NeverRan);
-            assert_eq!(Ended::refused(tool, StatusCode::BAD_REQUEST, &plain), Ended::Answered);
+            assert_eq!(Ended::refused(tool, StatusCode::FORBIDDEN, &plain), Ended::Answered);
+            assert_eq!(Ended::refused(tool, StatusCode::UNPROCESSABLE_ENTITY, &plain), Ended::Answered);
         }
+        assert_eq!(Ended::refused("browser_open", StatusCode::BAD_REQUEST, &plain), Ended::NeverRan, "not a web address");
+        assert_eq!(Ended::refused("browser_act", StatusCode::BAD_REQUEST, &plain), Ended::Answered);
         assert_eq!(Ended::refused("browser_open", StatusCode::BAD_GATEWAY, &plain), Ended::Gone, "it may have started");
         assert_eq!(Ended::refused("browser_act", StatusCode::BAD_GATEWAY, &plain), Ended::NeverRan);
     }
@@ -1133,11 +1158,58 @@ mod tests {
             step_ended(&db, &turn, "browser_act", &scroll, Ended::Answered).await;
             assert_eq!(saved(&db, &turn).await, None);
         }
-        // A harmless one is as before: not noted, so not retried by itself, and it settles the note
+        // A harmless one isn't noted (so not retried by itself), and it settles nothing
         step_ended(&db, &turn, "browser_act", &send, Ended::Lost).await;
         step_ended(&db, &turn, "browser_act", &scroll, Ended::Lost).await;
-        assert_eq!(saved(&db, &turn).await, None);
-        assert_eq!(take(&turn), None);
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert_eq!(take(&turn).map(|s| s.args), Some(send.to_string()));
+    }
+
+    /// What is noted and saved after `first` ended as `how` and then `then` ended as `ended`.
+    async fn left_after(first: &Value, how: Ended, then: &Value, ended: Ended) -> (Option<String>, Option<String>) {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        for (args, ended) in [(first, how), (then, ended)] {
+            step_starts(&db, &turn, "browser_act", args).await;
+            step_ended(&db, &turn, "browser_act", args, ended).await;
+        }
+        (take(&turn).map(|s| s.args), saved(&db, &turn).await)
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_without_an_answer_leaves_an_open_send_noted_and_saved() {
+        let (send, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "scroll"}));
+        let open = Some(send.to_string());
+        for how in [Ended::Busy, Ended::Lost, Ended::Gone] {
+            for ended in [Ended::Busy, Ended::Lost, Ended::Gone, Ended::NeverRan] {
+                assert_eq!(left_after(&send, how, &scroll, ended).await, (open.clone(), open.clone()), "{how:?}, then {ended:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_the_browser_answered_settles_an_open_send() {
+        let (send, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "scroll"}));
+        for how in [Ended::Busy, Ended::Lost, Ended::Gone] {
+            assert_eq!(left_after(&send, how, &scroll, Ended::Answered).await, (None, None), "{how:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_step_that_may_reach_outside_takes_the_place_of_an_open_send() {
+        let (send, post) = (json!({"action": "click", "text": "Send"}), json!({"action": "click", "text": "Post"}));
+        for ended in [Ended::Busy, Ended::Lost, Ended::Gone] {
+            assert_eq!(left_after(&send, Ended::Lost, &post, ended).await, (Some(post.to_string()), Some(post.to_string())), "{ended:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_an_open_send_only_a_busy_harmless_step_is_noted() {
+        let (scroll, page) = (json!({"action": "scroll"}), json!({"action": "scroll", "delta_y": 400}));
+        assert_eq!(left_after(&scroll, Ended::Busy, &page, Ended::Busy).await, (Some(page.to_string()), None));
+        for ended in [Ended::Answered, Ended::Lost, Ended::Gone, Ended::NeverRan] {
+            assert_eq!(left_after(&scroll, Ended::Busy, &page, ended).await, (None, None), "{ended:?}");
+        }
     }
 
     #[tokio::test]
