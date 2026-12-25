@@ -146,3 +146,49 @@ async fn a_continuation_carries_meta_continues() {
     assert_eq!(second["continue_reason"], json!("The reply was missing what the person expected"), "{second}");
     assert!(first.get("continue_reason").is_none(), "{first}");
 }
+
+/// The start of kwant's continuation prompt for a claimed deploy no deploy step made.
+const DEPLOY_CONTINUATION: &str = "no deploy step in this reply worked";
+
+/// One ask in a space with Dev mode on that the bot answers with `reply` and no tool: its replies
+/// and how many turns asked it to prove a deploy.
+async fn answered_in_dev_mode(reply: &str) -> (Vec<kwnt::db::models::Message>, usize) {
+    use base64::Engine;
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let text = base64::engine::general_purpose::STANDARD.encode(reply);
+    send_direct(&env, &a, &format!("How is it going? REPLYTEXT:{text}"), json!({})).await;
+    let replies = settle(&env, &a, 1).await;
+    let asked = runs(&env).iter().filter(|r| r.contains(DEPLOY_CONTINUATION)).count();
+    (replies, asked)
+}
+
+/// With Dev mode on, a reply that a podcast episode is live, or one with a "Live check" heading,
+/// is no deploy: one reply, and no second turn to prove a deploy nobody spoke of.
+#[tokio::test]
+async fn an_episode_that_is_live_is_not_sent_back_to_prove_a_deploy() {
+    let mut sent_back = Vec::new();
+    for reply in [
+        "**The Example Show is live.** Episode 3 went live on Thursday.",
+        "The tests pass.\n\n**Live check (Task 7):** the form saves on the dev server.",
+        "**Episode 3 is live:** the title, published today.",
+    ] {
+        let (replies, asked) = answered_in_dev_mode(reply).await;
+        assert_eq!(replies[0].text, reply);
+        if replies.len() != 1 || asked != 0 {
+            sent_back.push((reply, replies.len(), asked));
+        }
+    }
+    assert!(sent_back.is_empty(), "sent back to prove a deploy (reply, replies, extra turns): {sent_back:#?}");
+}
+
+/// ...while a deploy no deploy step made is still sent back once, and then gets kwant's line.
+#[tokio::test]
+async fn a_claimed_deploy_is_still_sent_back_once() {
+    let (replies, asked) = answered_in_dev_mode("Deployed to production. The site is now live.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
+    assert_eq!(meta_of(&replies[1])["continues"], json!(replies[0].id));
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}

@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound, Server } from 'lucide-react';
 import { NewTag } from './NewTag';
+import { ReadFailed } from './ReadFailed';
 import { inDesktopApp } from '../externalLinks';
 import { useHosted } from '../hosted';
 import { moveDialog, serverForUrl, shortHost } from '../spaceMove';
@@ -20,6 +21,7 @@ import {
   spacesApi,
 } from '../spaces';
 import { useEscapeLayer } from '../escape';
+import { READ_LIMIT_MS, readWithin } from '../readWithin';
 import { NeedsBitwardenError } from '../approvalMode';
 import { SAVE_FIRST, acceptRiskText } from '../passwordStore';
 import { MoveToBitwardenFirst, usePasswordStore } from './PasswordStorePanel';
@@ -647,16 +649,45 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
 // ---------------------------------------------------------------------------
 // Archived spaces
 
-export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (space: Space) => void }> = ({ onClose, onRestored }) => {
+/** The archived spaces, or the sentence the server refused them with. Fails when no whole answer came: the browser's words stay out. */
+const readArchived = (ms: number, left: AbortSignal): Promise<Space[] | string> =>
+  readWithin((...a) => fetch(...a), ms, left, async (send) => {
+    let refused = false;
+    try {
+      return await spacesApi.archived(async (...a) => {
+        const r = await send(...a);
+        refused = !r.ok;
+        return r;
+      });
+    } catch (e) {
+      if (refused && e instanceof Error) return e.message;
+      throw e;
+    }
+  });
+
+export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (space: Space) => void; readLimit?: number }> = ({
+  onClose,
+  onRestored,
+  readLimit = READ_LIMIT_MS,
+}) => {
   const [list, setList] = useState<Space[] | null>(null);
+  // Why the list isn't here. `error` is a restore that failed.
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, askAgain] = useReducer((n: number) => n + 1, 0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // The server wants the one-time choice before this space comes back (0.7.3 A3, as in the approvals confirm).
   const [risk, setRisk] = useState<{ id: string; message: string; count: number | null } | null>(null);
   const passwords = usePasswordStore(!!risk, true);
   useEffect(() => {
-    spacesApi.archived().then(setList, (e) => setError(e instanceof Error ? e.message : 'Couldn’t load archived spaces.'));
-  }, []);
+    // Closing the window stops the request and its timer. A restore isn't stopped and has no limit.
+    const left = new AbortController();
+    readArchived(readLimit, left.signal).then(
+      (got) => (typeof got === 'string' ? setFailed(got) : setList(got)),
+      () => setFailed('Couldn’t load archived spaces.'),
+    );
+    return () => left.abort();
+  }, [attempt, readLimit]);
 
   const restore = async (s: Space, acceptRisk = false) => {
     setBusy(s.id);
@@ -678,8 +709,18 @@ export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (s
   return (
     <Dialog title={`Archived spaces${list ? ` (${list.length})` : ''}`} subtitle="Their routines are paused and nothing new runs until you restore them." labelId="archived-title" onClose={onClose}>
       {error && <p role="alert" className="text-meta text-bad">{error}</p>}
-      {!list && !error && (
-        <p className="flex items-center gap-2 text-meta text-zinc-400"><Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…</p>
+      {failed && (
+        <ReadFailed
+          text={failed}
+          onRetry={(button) => {
+            button.closest<HTMLElement>('[role="dialog"]')?.focus();
+            setFailed(null);
+            askAgain();
+          }}
+        />
+      )}
+      {!list && !failed && (
+        <p role="status" className="flex items-center gap-2 text-meta text-zinc-400"><Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…</p>
       )}
       {list?.length === 0 && <p className="text-meta text-zinc-500">No archived spaces.</p>}
       <ul className="space-y-1.5">

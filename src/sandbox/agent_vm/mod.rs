@@ -28,8 +28,9 @@ pub use crate::config::AgentsInVmConfig;
 /// The setting (kwnt's settings table) for "Run Claude inside the VM": kept in both modes, only
 /// the person changes it, and outside vm mode it has no effect (D1).
 pub const SETTING_KEY: &str = "computer_isolate_claude";
-/// The Claude Code version baked into the agent image (the host's at the time of slice 1).
-pub const CLAUDE_VERSION: &str = "2.1.316";
+/// The Claude Code version baked into the agent image. The model names a bot's `opus` and `sonnet`
+/// show follow it (`drivers::model_catalog::facts_on_version`).
+pub const CLAUDE_VERSION: &str = "2.1.354";
 /// Where the CLI in the container reaches the broker (socat in the container).
 pub const IN_CONTAINER_ORIGIN: &str = "http://127.0.0.1:8080";
 const CONTAINER_HOME: &str = "/home/agent";

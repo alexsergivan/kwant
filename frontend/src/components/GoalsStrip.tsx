@@ -392,6 +392,13 @@ export const declinedText = (at: string | null, now: number): string => {
   return `${when ? `You chose Not now ${when}.` : 'Not now.'} The fix waits; it’s dropped if this recovers.`;
 };
 
+/** Whether its history reads Fixing: a fix is open, and the person didn't stop it. */
+const isFixing = (g: Goal): boolean => !!(g.open_fix_task || g.open_mission) && g.status_reason !== 'stopped';
+
+/** The quiet line for a decision the person already made: Not now, or a look or fix they stopped. */
+const settledText = (d: Extract<GoalDecision, { kind: 'declined' }>, now: number): string =>
+  d.stopped ? `You stopped this.${d.stopped === 'retry' ? ' Press Try again on its task to start it again.' : ''}` : declinedText(d.at, now);
+
 /**
  * One goal on the strip: its name and status, then the one thing worth knowing now (a bot's proposal, the
  * current work, the Needs you reason, the check that isn't passing as desired vs observed, or when it was
@@ -416,7 +423,7 @@ export const GoalRow: React.FC<{
   onAction?: (a: GoalAction) => void;
 }> = ({ goal: g, names, titles = {}, now = Date.now(), error = null, busy = false, decision = null, hideOnPhone = false, heartbeat = [], onOpen, onOpenTask, onAction }) => {
   const id = useId();
-  const fixing = !!(g.open_fix_task || g.open_mission);
+  const fixing = isFixing(g);
   // Only beside a Steady OK: never next to Back to ok, Failing, Fixing or Can’t check.
   const firstKept = g.status === 'met' && heartbeatWord(g.status, heartbeat, fixing) === 'Steady' && firstHolder('goal_met', g.space_id ?? '') === g.id;
   const draft = g.status === 'draft';
@@ -462,8 +469,8 @@ export const GoalRow: React.FC<{
             {proposer ? `${proposer} proposed this.` : 'A bot proposed this.'} Nothing runs until you approve it.
           </p>
         ) : declined ? (
-          <p className={`mt-0.5 text-meta text-zinc-400 ${wrap}`} data-goal-line="declined">
-            {declinedText(declined.at, now)}
+          <p className={`mt-0.5 text-meta text-zinc-400 ${wrap}`} data-goal-line={declined.stopped ? 'stopped' : 'declined'}>
+            {settledText(declined, now)}
           </p>
         ) : g.status === 'needs_you' ? (
           <p className="mt-0.5 truncate text-meta text-warn" data-goal-line="needs-you">
@@ -1153,7 +1160,7 @@ export const GoalDetailBody: React.FC<{
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <GoalStatusPill status={g.status} />
-          <GoalHeartbeat dots={heartbeatDots(d.events)} status={g.status} fixing={!!(g.open_fix_task || g.open_mission)} className="kws-heartbeat-fit" />
+          <GoalHeartbeat dots={heartbeatDots(d.events)} status={g.status} fixing={isFixing(g)} className="kws-heartbeat-fit" />
           {/* A draft's hint already says nothing runs yet. */}
           {!draft && <span className="text-meta text-zinc-500">{scheduleText(g, now)}</span>}
         </div>
@@ -1163,7 +1170,7 @@ export const GoalDetailBody: React.FC<{
       {decision?.kind === 'run' && <DecisionCard goal={g} decision={decision} names={names} now={now} busy={busy} onAction={onAction} />}
       {decision?.kind === 'declined' && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900/60 px-3 py-2 text-meta" data-goal-declined>
-          <p className={`min-w-0 flex-1 text-zinc-300 ${wrap}`}>{declinedText(decision.at, now)}</p>
+          <p className={`min-w-0 flex-1 text-zinc-300 ${wrap}`}>{settledText(decision, now)}</p>
           {decision.taskId && (
             <button type="button" disabled={busy} onClick={() => onAction('fix')} className={quietBtn} data-goal-fix data-goal-fix-quiet>
               Fix it

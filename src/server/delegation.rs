@@ -1184,12 +1184,23 @@ async fn report_to_lead(state: &AppState, d: &Delegation, opening: Option<String
         tracing::info!(delegation = %d.id, turn_id = ?d.lead_turn_id, "hand-off ended while its lead's turn runs: reporting when that turn ends");
         return;
     }
-    if let Some(batch) = finished_batch(state, d).await {
-        // A customer's or a guest's hand-offs are answered to them, the person's own to the person
-        for part in super::outsider_turns::split_batch(state, batch).await {
-            let of = part.iter().find(|b| b.id == d.id).unwrap_or(&part[0]).clone();
-            continue_lead(state, &of, &part, opening.clone(), stop).await;
+    match finished_batch(state, d).await {
+        Some(Ended::Results(batch)) => {
+            // A customer's or a guest's hand-offs are answered to them, the person's own to the person
+            for part in super::outsider_turns::split_batch(state, batch).await {
+                let of = part.iter().find(|b| b.id == d.id).unwrap_or(&part[0]).clone();
+                continue_lead(state, &of, &part, opening.clone(), stop).await;
+            }
         }
+        Some(Ended::Stopped(batch)) => {
+            // The lead isn't resumed, but a customer or a guest still waits for an answer
+            for part in super::outsider_turns::split_batch(state, batch).await {
+                if !answered_by_the_stop(&part) {
+                    super::outsider_turns::hand_offs_stopped(state, part).await;
+                }
+            }
+        }
+        None => {}
     }
 }
 
@@ -1367,8 +1378,28 @@ pub fn review_stopped(id: &str) -> bool {
     STOPPED_REVIEWS.get().is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).contains(id))
 }
 
-/// Batches whose lead was already resumed, by their sorted ids (see [`finished_batch`]).
+/// Hand-offs a bot stopped itself (`delegation_cancel`) in a turn that answers the customer or
+/// guest they were for: that turn's reply is their answer.
+static STOPPED_BY_LEAD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+
+/// Whether the last of these stopped hand-offs is in [`STOPPED_BY_LEAD`].
+fn answered_by_the_stop(part: &[Delegation]) -> bool {
+    let Some(last) = part.iter().max_by_key(|d| d.ended_at) else { return false };
+    STOPPED_BY_LEAD.get().is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).contains(&last.id))
+}
+
+/// A batch that ended, as [`finished_batch`] gives it out, once.
+enum Ended {
+    /// At least one of them wasn't stopped: the lead reports them all.
+    Results(Vec<Delegation>),
+    /// Every one of them was stopped: the lead isn't resumed.
+    Stopped(Vec<Delegation>),
+}
+
+/// Batches whose lead was already resumed, by their sorted ids, and with [`ALL_STOPPED`] before
+/// them those given out as [`Ended::Stopped`] (see [`finished_batch`]).
 static RESUMED_BATCHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+const ALL_STOPPED: &str = "stopped:";
 
 /// The delegations a lead sent from one chat that ran at the same time as `d`, once all of them
 /// have ended. `None` while one is still open, or when the batch was already claimed: the first
@@ -1378,7 +1409,7 @@ static RESUMED_BATCHES: std::sync::OnceLock<std::sync::Mutex<std::collections::H
 /// under write contention the latest one could check while a sibling was still open, the
 /// sibling then saw it wasn't the latest, and nobody resumed the lead (1 run in 5 of a 4-bot
 /// team on 2026-10-24: every teammate replied and the lead never answered).
-async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Vec<Delegation>> {
+async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
     let siblings: Vec<Delegation> = state
         .db
         .list_delegations(Some(&d.lead_kwant_id), None, 50)
@@ -1429,11 +1460,6 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Vec<Delegati
     if batch.iter().any(Delegation::is_open) {
         return None;
     }
-    // A batch the person stopped entirely stays stopped; anything else (a result, a failure, a
-    // restart cutting it short) is the lead's to report
-    if batch.iter().all(|b| b.status == "cancelled") {
-        return None;
-    }
     // One of them ended while the lead's turn that started it runs: that turn reports the batch
     // when it ends (see `release_held`)
     if batch.iter().any(|b| b.lead_turn_id.as_deref().is_some_and(|t| state.turns.holding(t))) {
@@ -1445,12 +1471,18 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Vec<Delegati
     if claimed.len() > 10_000 {
         claimed.clear();
     }
-    if !claimed.insert(ids.join(",")) {
+    let key = ids.join(",");
+    // A batch the person stopped entirely stays stopped; anything else (a result, a failure, a
+    // restart cutting it short) is the lead's to report. One the lead already reported, sent back
+    // and stopped then, has had its answer
+    let stopped = batch.iter().all(|b| b.status == "cancelled");
+    let first = if stopped { !claimed.contains(&key) && claimed.insert(format!("{ALL_STOPPED}{key}")) } else { claimed.insert(key) };
+    drop(claimed);
+    if !first {
         return None;
     }
-    drop(claimed);
     batch.sort_by_key(|b| b.created_at);
-    Some(batch)
+    Some(if stopped { Ended::Stopped(batch) } else { Ended::Results(batch) })
 }
 
 /// The specialist's last reply in a delegation thread.
@@ -2606,10 +2638,21 @@ pub async fn tool_cancel(state: &AppState, scope: &super::continuity::SelfScope,
         return ("id is required".into(), true);
     };
     match state.db.get_delegation(id).await.ok().flatten() {
-        Some(d) if d.lead_kwant_id == scope.kwant_id => match cancel(state, id).await {
-            Some(_) => (format!("Stopped [{id}]."), false),
-            None => (format!("[{id}] had already finished ({}).", d.status), false),
-        },
+        Some(d) if d.lead_kwant_id == scope.kwant_id => {
+            // Marked before the stop, which reports right away
+            let here = scope.origin.as_ref().and_then(|o| o.thread_id.as_deref()).filter(|t| d.origin_thread_id.as_deref() == Some(*t));
+            if here.is_some() && super::outsider_turns::follow_up_of(state, here, scope.turn_id.as_deref()).await.is_theirs() {
+                let mut own = STOPPED_BY_LEAD.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+                if own.len() > 10_000 {
+                    own.clear();
+                }
+                own.insert(d.id.clone());
+            }
+            match cancel(state, id).await {
+                Some(_) => (format!("Stopped [{id}]."), false),
+                None => (format!("[{id}] had already finished ({}).", d.status), false),
+            }
+        }
         _ => ("No delegation of yours has that id.".into(), true),
     }
 }

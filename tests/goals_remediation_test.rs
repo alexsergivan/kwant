@@ -5,6 +5,8 @@
 
 #[path = "common/exe.rs"]
 mod exe;
+#[path = "common/logs.rs"]
+mod logs;
 
 use axum::{
     body::{to_bytes, Body},
@@ -23,8 +25,9 @@ use kwnt::{
     server::{
         create_router,
         goals::on_change,
+        busy_retry::{self, Exit, Step},
         goals_remediation::tick_at,
-        missions::{transition, Actor},
+        missions::{autofix, runner, transition, Actor},
         AppState,
     },
     tools::ToolRunner,
@@ -38,16 +41,22 @@ use tower::ServiceExt;
 const MIN: i64 = 60_000;
 
 /// A stand-in `claude`: a prompt with `MODELFAILS` in it ends in a provider error after three model
-/// calls (so it is the turn's result, not a refusal); any other gets a plain answer, with no tool used.
+/// calls (so it is the turn's result, not a refusal), and `LONGERROR` in one with a longer text; any other
+/// gets a plain answer, with no tool used.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, sys
 args = sys.argv[1:]
 if args[:1] == ["auth"]:
     print('{"loggedIn":true}')
     sys.exit(0)
-failed = "MODELFAILS" in (args[-1] if args else "")
+prompt = args[-1] if args else ""
+failed = "MODELFAILS" in prompt or "LONGERROR" in prompt
+error = "API Error: 500 Internal server error"
+if "LONGERROR" in prompt:
+    error = "API Error: 500 with %s for %s at %s" % ("sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX", "hunter2-tracker-value",
+                                                     "https://api.example.com/v1/messages?user=ann-private")
 print(json.dumps({"type": "result", "is_error": failed, "num_turns": 3 if failed else 1,
-                  "result": "API Error: 500 Internal server error" if failed else "Looks fine to me.",
+                  "result": error if failed else "Looks fine to me.",
                   "usage": {"input_tokens": 10, "output_tokens": 10}}))
 "#;
 
@@ -76,6 +85,7 @@ fn now() -> i64 {
 }
 
 async fn setup() -> Env {
+    logs::install();
     fake_cli();
     let tmp = tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
@@ -1221,6 +1231,48 @@ async fn g_d_09_a_draft_that_only_answers_still_says_it_proposed_nothing() {
     assert_eq!(drafted_on_claude("the site answers").await, "it didn’t propose any checks");
 }
 
+// draft errors read like chat errors: a draft's reason reads the way a failed chat reply does
+
+#[tokio::test]
+async fn g_d_10_a_drafts_error_reads_like_a_chat_error() {
+    let reason = drafted_on_claude("LONGERROR while the site answers").await;
+    assert!(reason.starts_with("API Error: 500 with "), "{reason}");
+    assert!(reason.contains("https://api.example.com/…"), "{reason}");
+    assert!(!reason.contains("ABCDEFGH") && !reason.contains("ann-private"), "{reason}");
+}
+
+#[tokio::test]
+async fn g_d_11_a_long_draft_error_reads_the_same_shown_and_logged() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    let mut rx = e.state.event_sender.subscribe();
+    let logs = logs::capture();
+    // A long one, over the 200-character limit
+    let error = format!("{}at https://api.example.com/v1?user=ann-private with sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX", "word ".repeat(23));
+    assert!(error.find("ABCDEFGH").unwrap() < 200 && error.len() > 200, "{}", error.len());
+    let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async { Err(error) }).await.unwrap();
+    let sent = draft_failures(&mut rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].2, reason);
+    let logged = logs.lines_with("goal draft turn");
+    assert_eq!(logged.len(), 2, "the turn's end and the draft's: {logged:?}");
+    for said in logged.iter().chain([&reason]) {
+        assert!(said.contains("https://api.example.com/…"), "{said}");
+        assert!(!said.contains("ABCDEFGH") && !said.contains("ann-private"), "{said}");
+    }
+}
+
+// A guard, green before the change too: an ordinary reason reads exactly as it did
+#[tokio::test]
+async fn g_d_12_an_ordinary_draft_error_reads_exactly_as_before() {
+    let e = setup().await;
+    let space = SpaceId::default_space().as_str().to_string();
+    for why in ["the draft took longer than ten minutes", "check 1: spec.url must start with http:// or https://"] {
+        let reason = kwnt::server::goals_remediation::run_draft(&e.state, &space, &e.bot, async { Err(why.to_string()) }).await;
+        assert_eq!(reason.as_deref(), Some(why));
+    }
+}
+
 // Post-0.6.5 (Rigel's remediation Minor 1): deleting a goal closes its open Restore mission
 
 #[tokio::test]
@@ -1823,4 +1875,1045 @@ async fn g_q_32_with_one_confirming_run_the_since_is_that_run() {
     assert_eq!(broke.detail_value()["since"], json!(broke.created_at), "the confirming run is the first failure");
     let (_, v) = send(&e, "GET", &format!("/api/goals/{}", g.id), None, None, None).await;
     assert_eq!(v["goal"]["incident_since"], json!(broke.created_at));
+}
+
+// A look or a fix the person stops stays stopped until they try it again or a new incident begins
+
+/// A task the person stopped while its bot worked: the move Stop makes (`missions::runner`).
+async fn stop_task(e: &Env, task_id: &str) {
+    if task(e, task_id).await.state == "ready" {
+        e.state.db.claim_task(task_id, &e.bot, None, None, 60_000, false, &e.bot).await.unwrap().unwrap();
+    }
+    let change = TaskChange { kind: "released".into(), reason: Some("stopped by the user".into()), attempt: true, detail: Some(json!({"stopped": true})), ..TaskChange::default() };
+    transition(&e.state, task_id, "working", "failed", Actor::Kwant, "kwant", change).await.unwrap();
+}
+
+/// Ticks from right after the stop to well past the cooldown.
+async fn ticks_past_the_cooldown(e: &Env) {
+    let t = now();
+    for m in [0, 1, 12, 30, 60] {
+        tick_at(&e.state, t + m * MIN).await;
+    }
+}
+
+async fn attempts(e: &Env, id: &str) -> usize {
+    e.state.db.goal_links(id, 10).await.unwrap().len()
+}
+
+/// The goal says it was stopped, once, and nothing says it failed.
+async fn assert_stopped(e: &Env, id: &str, what: &str) {
+    assert_eq!(status(e, id).await, ("needs_you".into(), "stopped".into()), "its own reason");
+    assert_eq!(attempts(e, id).await, 1, "no other attempt");
+    let events = e.state.db.goal_events(id, 100).await.unwrap();
+    let stops: Vec<_> = events.iter().filter(|ev| ev.kind == "stopped").collect();
+    assert_eq!(stops.len(), 1, "said once");
+    assert_eq!((stops[0].actor.as_str(), stops[0].detail_value()["what"].as_str()), ("person", Some(what)));
+    assert!(!events.iter().any(|ev| ev.kind == "fix_failed" || ev.kind == "investigated" && ev.detail_value()["failed"] == json!(true)), "it did not fail");
+}
+
+#[tokio::test]
+async fn g_s_01_a_look_you_stop_stays_stopped() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    let before = sent(&e, &g.id).await;
+    stop_task(&e, &l.investigate_task_id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_stopped(&e, &g.id, "look").await;
+    assert_eq!(sent(&e, &g.id).await, before, "nothing is sent");
+    assert_eq!(task(&e, &l.investigate_task_id).await.state, "failed", "it can be tried again");
+    let (_, v) = send(&e, "GET", &format!("/api/goals/{}/remediation", g.id), None, None, None).await;
+    assert_eq!(v["open_mission"]["run_task_id"], Value::Null, "Fix it isn't offered: the look comes first");
+}
+
+#[tokio::test]
+async fn g_s_02_a_fix_you_stop_stays_stopped() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    investigated(&e, &l).await;
+    let before = sent(&e, &g.id).await;
+    stop_task(&e, &l.fix_task_id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_stopped(&e, &g.id, "fix").await;
+    assert_eq!(sent(&e, &g.id).await, before, "nothing is sent");
+}
+
+#[tokio::test]
+async fn g_s_03_goals_on_one_stopped_mission_all_stay_stopped_even_when_one_recovers() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &a.id).await;
+    break_logged(&e, &b.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &a.id).await;
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "one mission for both");
+    stop_task(&e, &l.investigate_task_id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_stopped(&e, &a.id, "look").await;
+    assert_stopped(&e, &b.id, "look").await;
+    // one recovers: the other is still stopped, and its task can still be tried again
+    mend_logged(&e, &a.id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_eq!(status(&e, &a.id).await.0, "met");
+    assert_stopped(&e, &b.id, "look").await;
+    assert_eq!(task(&e, &l.investigate_task_id).await.state, "failed");
+}
+
+#[tokio::test]
+async fn g_s_04_a_stopped_look_tried_again_is_followed_by_the_goal() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    stop_task(&e, &l.investigate_task_id).await;
+    ticks_past_the_cooldown(&e).await;
+    let (s, v) = send(&e, "POST", &format!("/api/tasks/{}/retry", l.investigate_task_id), None, None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await.0, "not_met", "no longer stopped");
+    investigated(&e, &l).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "fix_ready".into()));
+    assert_eq!(open_link(&e, &g.id).await.id, l.id, "the same attempt");
+}
+
+#[tokio::test]
+async fn g_s_05_a_stopped_fix_tried_again_that_then_fails_by_itself_is_replanned() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    investigated(&e, &l).await;
+    stop_task(&e, &l.fix_task_id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_eq!(attempts(&e, &g.id).await, 1);
+    let (s, v) = send(&e, "POST", &format!("/api/tasks/{}/retry", l.fix_task_id), None, None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await.0, "fixing");
+    fail(&e, &l.fix_task_id).await;
+    let t = now();
+    tick_at(&e.state, t).await;
+    assert!(kinds(&e, &g.id).await.contains(&"fix_failed".to_string()));
+    tick_at(&e.state, t + 12 * MIN).await;
+    assert_eq!(open_link(&e, &g.id).await.attempt, 2, "a failure of its own is tried again as before");
+}
+
+#[tokio::test]
+async fn g_s_06_a_stopped_goal_recovers_and_its_next_incident_starts_fresh() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    stop_task(&e, &l.investigate_task_id).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "stopped".into()));
+    mend_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await.0, "met", "it goes back to healthy by itself");
+    assert_eq!(task(&e, &l.investigate_task_id).await.state, "cancelled", "and the stopped work is withdrawn");
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now() + 11 * MIN).await;
+    let l2 = open_link(&e, &g.id).await;
+    assert_ne!(l2.mission_id, l.mission_id);
+    assert_eq!(l2.attempt, 1, "a new incident, its first attempt");
+}
+
+#[tokio::test]
+async fn g_s_07_a_stopped_task_or_mission_you_cancel_stays_stopped() {
+    for (what, by_mission) in [("task", false), ("mission", true)] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        stop_task(&e, &l.investigate_task_id).await;
+        tick_at(&e.state, now()).await;
+        let uri = if by_mission { format!("/api/missions/{}/cancel", l.mission_id) } else { format!("/api/tasks/{}/cancel", l.investigate_task_id) };
+        let (s, v) = send(&e, "POST", &uri, None, Some(json!({})), None).await;
+        assert_eq!(s, StatusCode::OK, "{what}: {v}");
+        ticks_past_the_cooldown(&e).await;
+        assert_stopped(&e, &g.id, "look").await;
+        assert!(e.state.db.open_goal_link_of(&g.id).await.unwrap().is_none(), "{what}: nothing left to try again");
+        // a new check of the same incident changes nothing
+        break_quiet(&e, &g.id).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_stopped(&e, &g.id, "look").await;
+    }
+}
+
+#[tokio::test]
+async fn g_s_08_another_goal_of_the_folder_does_not_wait_for_a_stopped_one() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &a.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &a.id).await;
+    stop_task(&e, &l.investigate_task_id).await;
+    tick_at(&e.state, now()).await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &b.id).await;
+    tick_at(&e.state, now()).await;
+    assert_ne!(open_link(&e, &b.id).await.mission_id, l.mission_id, "its own look, not the stopped one");
+    assert_stopped(&e, &a.id, "look").await;
+}
+
+#[tokio::test]
+async fn g_s_09_always_fix_and_a_pause_do_not_start_a_stopped_look() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &g.id).await;
+    stop_task(&e, &l.investigate_task_id).await;
+    tick_at(&e.state, now()).await;
+    let (s, v) = send(&e, "POST", &format!("/api/goals/{}/remediation/always-fix", g.id), None, None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    ticks_past_the_cooldown(&e).await;
+    assert_stopped(&e, &g.id, "look").await;
+    for paused in [true, false] {
+        let (s, v) = send(&e, "PATCH", &format!("/api/goals/{}", g.id), None, Some(json!({"paused": paused})), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        ticks_past_the_cooldown(&e).await;
+    }
+    break_quiet(&e, &g.id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_stopped(&e, &g.id, "look").await;
+}
+
+/// Cancels the task on the board, or its whole mission, as the person.
+async fn cancel(e: &Env, l: &kwnt::db::goal_missions::GoalLink, task_id: &str, by_mission: bool) {
+    let uri = if by_mission { format!("/api/missions/{}/cancel", l.mission_id) } else { format!("/api/tasks/{task_id}/cancel") };
+    let (s, v) = send(e, "POST", &uri, None, Some(json!({})), None).await;
+    assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+}
+
+async fn pause(e: &Env, id: &str, paused: bool) {
+    let (s, v) = send(e, "PATCH", &format!("/api/goals/{id}"), None, Some(json!({"paused": paused})), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// The goal's only attempt is closed with `outcome`.
+async fn assert_closed(e: &Env, id: &str, outcome: &str) {
+    let links = e.state.db.goal_links(id, 10).await.unwrap();
+    assert_eq!(links.len(), 1, "no other attempt");
+    assert_eq!(links[0].outcome.as_deref(), Some(outcome));
+}
+
+/// The person cancelled the work without stopping it: theirs from here, and no failed attempt.
+async fn assert_left_alone(e: &Env, id: &str) {
+    assert_closed(e, id, "cancelled").await;
+    assert_eq!(status(e, id).await, ("needs_you".into(), "declined".into()));
+    let events = e.state.db.goal_events(id, 100).await.unwrap();
+    assert!(!events.iter().any(|ev| ev.kind == "stopped" || ev.kind == "fix_failed" || ev.kind == "investigated" && ev.detail_value()["failed"] == json!(true)), "neither stopped nor failed");
+}
+
+#[tokio::test]
+async fn g_s_10_stopped_then_cancelled_before_the_goal_noticed_stays_stopped() {
+    for (what, by_mission) in [("look", false), ("look", true), ("fix", false), ("fix", true)] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        let id = if what == "look" { l.investigate_task_id.clone() } else { l.fix_task_id.clone() };
+        if what == "fix" {
+            investigated(&e, &l).await;
+        }
+        let before = sent(&e, &g.id).await;
+        stop_task(&e, &id).await;
+        cancel(&e, &l, &id, by_mission).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_stopped(&e, &g.id, what).await;
+        assert_closed(&e, &g.id, "stopped").await;
+        assert_eq!(sent(&e, &g.id).await, before, "nothing is sent");
+    }
+}
+
+#[tokio::test]
+async fn g_s_11_a_stopped_look_cancelled_right_after_a_pause_stays_stopped() {
+    for by_mission in [false, true] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        stop_task(&e, &l.investigate_task_id).await;
+        for paused in [true, false] {
+            tick_at(&e.state, now()).await;
+            pause(&e, &g.id, paused).await;
+        }
+        assert_eq!(status(&e, &g.id).await.0, "checking", "the failure isn't confirmed again yet");
+        cancel(&e, &l, &l.investigate_task_id, by_mission).await;
+        ticks_past_the_cooldown(&e).await;
+        break_quiet(&e, &g.id).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_stopped(&e, &g.id, "look").await;
+        assert_closed(&e, &g.id, "stopped").await;
+    }
+}
+
+#[tokio::test]
+async fn g_s_12_a_stopped_look_cancelled_during_a_pause_stays_stopped() {
+    for by_mission in [false, true] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        stop_task(&e, &l.investigate_task_id).await;
+        tick_at(&e.state, now()).await;
+        pause(&e, &g.id, true).await;
+        tick_at(&e.state, now()).await;
+        cancel(&e, &l, &l.investigate_task_id, by_mission).await;
+        ticks_past_the_cooldown(&e).await;
+        pause(&e, &g.id, false).await;
+        break_quiet(&e, &g.id).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_stopped(&e, &g.id, "look").await;
+        assert_closed(&e, &g.id, "stopped").await;
+    }
+}
+
+#[tokio::test]
+async fn g_s_13_a_look_you_cancel_without_a_stop_starts_nothing() {
+    // while its bot works, in both modes, and after it failed by itself
+    for (mode, failed_first) in [("suggest", false), ("fix", false), ("suggest", true)] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", mode).await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        if failed_first {
+            fail(&e, &l.investigate_task_id).await;
+        } else {
+            e.state.db.claim_task(&l.investigate_task_id, &e.bot, None, None, 60_000, false, &e.bot).await.unwrap().unwrap();
+        }
+        let before = sent(&e, &g.id).await;
+        cancel(&e, &l, &l.investigate_task_id, false).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_left_alone(&e, &g.id).await;
+        assert_eq!(sent(&e, &g.id).await, before, "nothing is sent");
+    }
+}
+
+#[tokio::test]
+async fn g_s_14_goals_on_one_cancelled_look_all_get_the_same_answer() {
+    for stopped_first in [true, false] {
+        let e = setup().await;
+        let a = goal(&e, "Site is up", "suggest").await;
+        let b = goal(&e, "Pages render", "suggest").await;
+        break_logged(&e, &a.id).await;
+        break_logged(&e, &b.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &a.id).await;
+        assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "one mission for both");
+        if stopped_first {
+            stop_task(&e, &l.investigate_task_id).await;
+        }
+        cancel(&e, &l, &l.investigate_task_id, false).await;
+        ticks_past_the_cooldown(&e).await;
+        for g in [&a, &b] {
+            if stopped_first {
+                assert_stopped(&e, &g.id, "look").await;
+                assert_closed(&e, &g.id, "stopped").await;
+            } else {
+                assert_left_alone(&e, &g.id).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn g_s_15_a_history_that_cannot_be_read_closes_and_opens_nothing() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &a.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &a.id).await;
+    stop_task(&e, &l.investigate_task_id).await;
+    // one event of the look whose time doesn't parse: reading its history fails
+    let db = raw(&e).await;
+    sqlx::query("INSERT INTO task_events (task_id, kind, actor, detail, created_at) VALUES (?, 'note', 'kwant', '{}', 'not a time')").bind(&l.investigate_task_id).execute(&db).await.unwrap();
+    assert!(e.state.db.task_events(&l.investigate_task_id, 50).await.is_err(), "the case this test is about");
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &b.id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_eq!(open_link(&e, &a.id).await.id, l.id, "nothing is closed");
+    assert_eq!(attempts(&e, &a.id).await, 1, "and nothing opened");
+    assert_eq!(status(&e, &a.id).await.0, "not_met");
+    assert_eq!(attempts(&e, &b.id).await, 0, "the folder's other goal neither opens nor joins one");
+    assert_eq!(status(&e, &b.id).await.0, "not_met", "nor says it waits");
+    // it can be read again: the next tick goes on from the stop
+    sqlx::query("DROP TRIGGER task_events_append_only_delete").execute(&db).await.unwrap();
+    sqlx::query("DELETE FROM task_events WHERE created_at = 'not a time'").execute(&db).await.unwrap();
+    ticks_past_the_cooldown(&e).await;
+    assert_stopped(&e, &a.id, "look").await;
+    assert_eq!(open_link(&e, &a.id).await.id, l.id);
+    assert_ne!(open_link(&e, &b.id).await.mission_id, l.mission_id, "its own look");
+}
+
+#[tokio::test]
+async fn g_s_16_a_look_that_fails_or_that_kwant_cancels_is_still_tried_again() {
+    for by_kwant in [false, true] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        if by_kwant {
+            transition(&e.state, &l.investigate_task_id, "ready", "cancelled", Actor::Kwant, "kwant", TaskChange::default()).await.unwrap();
+        } else {
+            fail(&e, &l.investigate_task_id).await;
+        }
+        let t = now();
+        tick_at(&e.state, t).await;
+        tick_at(&e.state, t + 12 * MIN).await;
+        let l2 = open_link(&e, &g.id).await;
+        assert_eq!(l2.attempt, 2, "its next attempt");
+        assert_ne!(l2.mission_id, l.mission_id);
+    }
+}
+
+#[tokio::test]
+async fn g_s_17_after_a_cancelled_look_the_next_incident_starts_fresh() {
+    for stopped_first in [true, false] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        let l = open_link(&e, &g.id).await;
+        if stopped_first {
+            stop_task(&e, &l.investigate_task_id).await;
+        }
+        cancel(&e, &l, &l.investigate_task_id, false).await;
+        tick_at(&e.state, now()).await;
+        assert!(e.state.db.open_goal_link_of(&g.id).await.unwrap().is_none());
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        mend_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        assert_eq!(status(&e, &g.id).await.0, "met");
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now() + 11 * MIN).await;
+        let l2 = open_link(&e, &g.id).await;
+        assert_ne!(l2.mission_id, l.mission_id);
+        assert_eq!(l2.attempt, 1, "a new incident, its first attempt");
+    }
+}
+
+// A look or a fix whose last browser step may have gone out waits for the person
+
+/// How a run ends on a busy browser step that may reach outside.
+fn may_have_sent() -> String {
+    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into() }, &Exit::Outward)
+}
+
+/// How a run ends when a step that only reads stayed busy.
+fn only_read() -> String {
+    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into() }, &Exit::Exhausted)
+}
+
+/// The bot's run of the task ends with `error`, as the runner leaves it.
+async fn run_fails(e: &Env, task_id: &str, error: &str) {
+    e.state.db.claim_task(task_id, &e.bot, None, None, 60_000, false, &e.bot).await.unwrap().unwrap();
+    runner::after_turn(&e.state, task_id, Some(error), chrono::Utc::now()).await;
+}
+
+/// A broken goal whose `what` (look or fix) is ready to run: its open attempt and that task's id.
+async fn opened(e: &Env, g: &Goal, what: &str) -> (kwnt::db::goal_missions::GoalLink, String) {
+    break_logged(e, &g.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(e, &g.id).await;
+    if what == "look" {
+        return (l.clone(), l.investigate_task_id);
+    }
+    investigated(e, &l).await;
+    (l.clone(), l.fix_task_id)
+}
+
+/// The goal waits for the person's check on its only attempt, and nothing says it failed.
+async fn assert_checks_first(e: &Env, id: &str, l: &kwnt::db::goal_missions::GoalLink) {
+    assert_eq!(attempts(e, id).await, 1, "no other attempt");
+    assert_eq!(status(e, id).await, ("needs_you".into(), "check_first".into()));
+    assert_eq!(open_link(e, id).await.mission_id, l.mission_id, "its attempt stays open");
+    let events = e.state.db.goal_events(id, 100).await.unwrap();
+    assert!(!events.iter().any(|ev| ev.kind == "stopped" || ev.kind == "fix_failed" || ev.kind == "investigated" && ev.detail_value()["failed"] == json!(true)), "neither stopped nor failed");
+}
+
+async fn retry(e: &Env, task_id: &str) {
+    let (s, v) = send(e, "POST", &format!("/api/tasks/{task_id}/retry"), None, None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// Whether the board lists the mission.
+async fn on_board(e: &Env, mission_id: &str) -> bool {
+    let (_, v) = send(e, "GET", "/api/missions", None, None, None).await;
+    v["missions"].as_array().unwrap().iter().any(|m| m["id"] == json!(mission_id))
+}
+
+#[tokio::test]
+async fn g_s_18_a_look_or_fix_that_may_have_sent_waits_for_you() {
+    for (what, mode) in [("look", "suggest"), ("look", "fix"), ("fix", "fix")] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", mode).await;
+        let (l, id) = opened(&e, &g, what).await;
+        let before = sent(&e, &g.id).await;
+        run_fails(&e, &id, &may_have_sent()).await;
+        assert_eq!(task(&e, &id).await.state, "failed");
+        ticks_past_the_cooldown(&e).await;
+        assert_checks_first(&e, &g.id, &l).await;
+        assert_eq!(task(&e, &id).await.state, "failed", "{what}, {mode}: it can be tried again");
+        assert_eq!(sent(&e, &g.id).await, before, "{what}, {mode}: the task itself asks, the goal sends nothing");
+        let (_, v) = send(&e, "GET", &format!("/api/tasks/{id}"), None, None, None).await;
+        assert!(v.to_string().contains("Check whether it went through"), "{what}, {mode}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn g_s_19_the_last_attempt_that_ends_blocked_waits_too() {
+    for what in ["look", "fix"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, what).await;
+        e.state.db.exec_raw_for_test(&format!("UPDATE tasks SET attempts = max_attempts - 1 WHERE id = '{id}'")).await.unwrap();
+        run_fails(&e, &id, &may_have_sent()).await;
+        assert_eq!(task(&e, &id).await.state, "blocked");
+        ticks_past_the_cooldown(&e).await;
+        assert_checks_first(&e, &g.id, &l).await;
+        assert_eq!(task(&e, &id).await.state, "blocked", "{what}");
+    }
+}
+
+#[tokio::test]
+async fn g_s_20_tried_again_the_goal_follows_the_same_attempt() {
+    for what in ["look", "fix"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, what).await;
+        run_fails(&e, &id, &may_have_sent()).await;
+        ticks_past_the_cooldown(&e).await;
+        retry(&e, &id).await;
+        tick_at(&e.state, now()).await;
+        assert_ne!(status(&e, &g.id).await.1, "check_first", "{what}: no longer waiting");
+        assert_eq!(open_link(&e, &g.id).await.id, l.id, "{what}: the same attempt");
+        // it then fails in the plain way: the next attempt opens as ever
+        fail(&e, &id).await;
+        let t = now();
+        tick_at(&e.state, t).await;
+        assert!(e.state.db.open_goal_link_of(&g.id).await.unwrap().is_none(), "{what}: closed as failed");
+        tick_at(&e.state, t + 12 * MIN).await;
+        assert_eq!(open_link(&e, &g.id).await.attempt, 2, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn g_s_21_cancelled_by_you_it_starts_nothing_until_the_next_incident() {
+    for (what, by_mission) in [("look", false), ("look", true), ("fix", false), ("fix", true)] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, what).await;
+        run_fails(&e, &id, &may_have_sent()).await;
+        tick_at(&e.state, now()).await;
+        cancel(&e, &l, &id, by_mission).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_left_alone(&e, &g.id).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        mend_logged(&e, &g.id).await;
+        tick_at(&e.state, now()).await;
+        break_logged(&e, &g.id).await;
+        tick_at(&e.state, now() + 11 * MIN).await;
+        let l2 = open_link(&e, &g.id).await;
+        assert_ne!(l2.mission_id, l.mission_id);
+        assert_eq!(l2.attempt, 1, "a new incident, its first attempt");
+    }
+}
+
+#[tokio::test]
+async fn g_s_22_the_goal_is_met_again_and_the_task_still_waits() {
+    for what in ["look", "fix"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, what).await;
+        run_fails(&e, &id, &may_have_sent()).await;
+        tick_at(&e.state, now()).await;
+        mend_logged(&e, &g.id).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_eq!(status(&e, &g.id).await.0, "met");
+        assert_closed(&e, &g.id, "not_needed").await;
+        assert_eq!(task(&e, &id).await.state, "failed", "{what}: whether it went out is still theirs to check");
+        assert_eq!(e.state.db.get_mission(&l.mission_id).await.unwrap().unwrap().status, "active");
+        assert!(on_board(&e, &l.mission_id).await, "{what}: they can find it");
+        assert_eq!(kinds(&e, &g.id).await.contains(&"withdrawn".to_string()), what == "look", "only a fix that never ran was withdrawn");
+        // once they cancel it, the mission leaves the board
+        cancel(&e, &l, &id, true).await;
+        assert!(!on_board(&e, &l.mission_id).await, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn g_s_23_a_pause_changes_nothing_for_it() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    let (l, id) = opened(&e, &g, "fix").await;
+    run_fails(&e, &id, &may_have_sent()).await;
+    tick_at(&e.state, now()).await;
+    for paused in [true, false] {
+        pause(&e, &g.id, paused).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_eq!(task(&e, &id).await.state, "failed", "paused: {paused}");
+    }
+    break_quiet(&e, &g.id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_checks_first(&e, &g.id, &l).await;
+}
+
+#[tokio::test]
+async fn g_s_24_goals_on_one_mission_wait_together_and_a_later_one_does_not() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &a.id).await;
+    break_logged(&e, &b.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &a.id).await;
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "one mission for both");
+    run_fails(&e, &l.investigate_task_id, &may_have_sent()).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_checks_first(&e, &a.id, &l).await;
+    assert_checks_first(&e, &b.id, &l).await;
+    // one recovers: the other still waits, with the whole mission as it was
+    mend_logged(&e, &a.id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_checks_first(&e, &b.id, &l).await;
+    assert_eq!(task(&e, &l.investigate_task_id).await.state, "failed");
+    assert_eq!(task(&e, &l.fix_task_id).await.state, "backlog");
+    let c = goal(&e, "Search works", "suggest").await;
+    break_logged(&e, &c.id).await;
+    tick_at(&e.state, now()).await;
+    assert_ne!(open_link(&e, &c.id).await.mission_id, l.mission_id, "its own look");
+}
+
+#[tokio::test]
+async fn g_s_25_a_run_whose_end_is_not_recorded_yet_decides_nothing() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    let (l, id) = opened(&e, &g, "fix").await;
+    // the runner let go of the task and is about to record why
+    e.state.db.claim_task(&id, &e.bot, None, None, 60_000, false, &e.bot).await.unwrap().unwrap();
+    let change = TaskChange { kind: "released".into(), reason: Some("the runner turn ended without a review".into()), attempt: true, ..TaskChange::default() };
+    transition(&e.state, &id, "working", "failed", Actor::Kwant, "kwant", change).await.unwrap();
+    ticks_past_the_cooldown(&e).await;
+    assert_eq!(open_link(&e, &g.id).await.id, l.id, "still open");
+    assert_eq!(task(&e, &id).await.state, "failed");
+    autofix::record(&e.state, &id, "turn", "error", &may_have_sent(), "the turn failed").await.unwrap();
+    ticks_past_the_cooldown(&e).await;
+    assert_checks_first(&e, &g.id, &l).await;
+}
+
+#[tokio::test]
+async fn g_s_26_a_goal_task_or_mission_that_cannot_be_read_closes_nothing() {
+    for table in ["goals", "tasks", "missions"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        let (l, id) = opened(&e, &g, "look").await;
+        let row = match table {
+            "goals" => &g.id,
+            "tasks" => &id,
+            _ => &l.mission_id,
+        };
+        let db = raw(&e).await;
+        let (was,): (String,) = sqlx::query_as(&format!("SELECT CAST(created_at AS TEXT) FROM {table} WHERE id = ?")).bind(row).fetch_one(&db).await.unwrap();
+        sqlx::query(&format!("UPDATE {table} SET created_at = 'not a time' WHERE id = ?")).bind(row).execute(&db).await.unwrap();
+        ticks_past_the_cooldown(&e).await;
+        sqlx::query(&format!("UPDATE {table} SET created_at = ? WHERE id = ?")).bind(&was).bind(row).execute(&db).await.unwrap();
+        assert_eq!(open_link(&e, &g.id).await.id, l.id, "{table}: still open");
+        assert_eq!(task(&e, &id).await.state, "ready", "{table}: nothing is withdrawn");
+        tick_at(&e.state, now()).await;
+        assert_eq!(status(&e, &g.id).await.0, "not_met", "{table}: read again, it goes on");
+    }
+}
+
+// Guards: these hold with and without the rule above
+
+#[tokio::test]
+async fn g_s_27_any_other_failure_of_a_fix_is_still_tried_again() {
+    for error in [only_read(), "Not logged in".to_string()] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, "fix").await;
+        run_fails(&e, &id, &error).await;
+        let t = now();
+        tick_at(&e.state, t).await;
+        assert_eq!(e.state.db.goal_links(&g.id, 10).await.unwrap()[0].outcome.as_deref(), Some("failed"), "{error}");
+        assert_eq!(task(&e, &id).await.state, "cancelled", "{error}");
+        tick_at(&e.state, t + 12 * MIN).await;
+        let l2 = open_link(&e, &g.id).await;
+        assert_eq!(l2.attempt, 2, "{error}");
+        assert_ne!(l2.mission_id, l.mission_id);
+    }
+}
+
+#[tokio::test]
+async fn g_s_28_deleting_the_goal_still_withdraws_everything() {
+    // with its look verified, the mission of a withdrawn fix ends as done
+    for (what, mission) in [("look", "cancelled"), ("fix", "done")] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, what).await;
+        run_fails(&e, &id, &may_have_sent()).await;
+        let (s, v) = send(&e, "DELETE", &format!("/api/goals/{}", g.id), None, None, None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(task(&e, &id).await.state, "cancelled", "{what}");
+        assert_eq!(e.state.db.get_mission(&l.mission_id).await.unwrap().unwrap().status, mission, "{what}");
+    }
+}
+
+// What a goal already tried can't be read for a while: it starts nothing on a guess
+
+async fn sql(e: &Env, statement: &str) {
+    e.state.db.exec_raw_for_test(statement).await.unwrap();
+}
+
+/// Makes the attempt impossible to read, or readable again. Rows that are only counted still count it.
+async fn unreadable(e: &Env, l: &kwnt::db::goal_missions::GoalLink, on: bool) {
+    let value = if on { "'x'".to_string() } else { l.attempt.to_string() };
+    sql(e, &format!("UPDATE goal_mission_links SET attempt = {value} WHERE id = {}", l.id)).await;
+}
+
+async fn mission_status(e: &Env, id: &str) -> String {
+    e.state.db.get_mission(id).await.unwrap().unwrap().status
+}
+
+/// A goal whose first look failed at `t`, its attempt closed by that tick.
+async fn failed_once(e: &Env, g: &Goal, t: i64) -> kwnt::db::goal_missions::GoalLink {
+    let (l, id) = opened(e, g, "look").await;
+    fail(e, &id).await;
+    tick_at(&e.state, t).await;
+    assert_closed(e, &g.id, "failed").await;
+    l
+}
+
+#[tokio::test]
+async fn g_s_29_a_last_attempt_that_cannot_be_read_starts_nothing() {
+    for stopped_first in [false, true] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        let (l, id) = opened(&e, &g, "look").await;
+        if stopped_first {
+            stop_task(&e, &id).await;
+        }
+        cancel(&e, &l, &id, false).await;
+        tick_at(&e.state, now()).await;
+        // a new check of the same incident
+        break_quiet(&e, &g.id).await;
+        unreadable(&e, &l, true).await;
+        assert!(e.state.db.goal_links(&g.id, 1).await.is_err(), "the case this test is about");
+        ticks_past_the_cooldown(&e).await;
+        unreadable(&e, &l, false).await;
+        assert_eq!(attempts(&e, &g.id).await, 1, "stopped first: {stopped_first}: nothing opened");
+        assert_eq!(status(&e, &g.id).await.0, "not_met", "and nothing decided");
+        // it can be read again: still theirs
+        ticks_past_the_cooldown(&e).await;
+        if stopped_first {
+            assert_stopped(&e, &g.id, "look").await;
+            assert_closed(&e, &g.id, "stopped").await;
+        } else {
+            assert_left_alone(&e, &g.id).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn g_s_30_an_incident_whose_start_cannot_be_read_is_no_new_one() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    let (l, id) = opened(&e, &g, "look").await;
+    cancel(&e, &l, &id, false).await;
+    tick_at(&e.state, now()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    break_quiet(&e, &g.id).await;
+    let start = e.state.db.goal_incident_start(&g.id).await.unwrap().unwrap();
+    sql(&e, &format!("UPDATE goal_events SET created_at = 'x' WHERE goal_id = '{}' AND kind = 'not_met'", g.id)).await;
+    assert!(e.state.db.goal_incident_start(&g.id).await.is_err(), "the case this test is about");
+    ticks_past_the_cooldown(&e).await;
+    sql(&e, &format!("UPDATE goal_events SET created_at = {start} WHERE goal_id = '{}' AND kind = 'not_met'", g.id)).await;
+    assert_eq!(attempts(&e, &g.id).await, 1, "nothing opened");
+    ticks_past_the_cooldown(&e).await;
+    assert_left_alone(&e, &g.id).await;
+}
+
+#[tokio::test]
+async fn g_s_31_a_last_end_that_cannot_be_read_skips_no_cooldown() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    let t = now();
+    let l = failed_once(&e, &g, t).await;
+    sql(&e, &format!("UPDATE goal_mission_links SET closed_at = 'x' WHERE id = {}", l.id)).await;
+    assert!(e.state.db.last_link_closed_at(&g.id).await.is_err(), "the case this test is about");
+    tick_at(&e.state, t + 2 * MIN).await;
+    sql(&e, &format!("UPDATE goal_mission_links SET closed_at = {t} WHERE id = {}", l.id)).await;
+    assert_eq!(attempts(&e, &g.id).await, 1, "nothing opened");
+    tick_at(&e.state, t + 3 * MIN).await;
+    assert_eq!(attempts(&e, &g.id).await, 1, "the cooldown still holds");
+    tick_at(&e.state, t + 12 * MIN).await;
+    assert_eq!(open_link(&e, &g.id).await.attempt, 2);
+}
+
+#[tokio::test]
+async fn g_s_32_spent_tokens_that_cannot_be_read_are_not_an_unspent_budget() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    let t = now();
+    let l = failed_once(&e, &g, t).await;
+    sql(&e, &format!("UPDATE goals SET budget_tokens = 100 WHERE id = '{}'", g.id)).await;
+    sql(&e, &format!("UPDATE tasks SET spent_tokens = 1.5 WHERE id = '{}'", l.investigate_task_id)).await;
+    assert!(e.state.db.goal_spent_tokens(&g.id).await.is_err(), "the case this test is about");
+    tick_at(&e.state, t + 12 * MIN).await;
+    sql(&e, &format!("UPDATE tasks SET spent_tokens = 500 WHERE id = '{}'", l.investigate_task_id)).await;
+    assert_eq!(attempts(&e, &g.id).await, 1, "nothing opened");
+    assert_eq!(status(&e, &g.id).await.0, "not_met", "and not stopped either");
+    tick_at(&e.state, t + 14 * MIN).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "budget".into()));
+    assert_eq!(attempts(&e, &g.id).await, 1);
+}
+
+#[tokio::test]
+async fn g_s_33_a_goal_is_not_stopped_for_a_wrong_reason() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    let t = now();
+    failed_once(&e, &g, t).await;
+    tick_at(&e.state, t + 12 * MIN).await;
+    let l2 = open_link(&e, &g.id).await;
+    fail(&e, &l2.investigate_task_id).await;
+    tick_at(&e.state, t + 13 * MIN).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "fix_failed".into()));
+    break_quiet(&e, &g.id).await;
+    unreadable(&e, &l2, true).await;
+    tick_at(&e.state, t + 30 * MIN).await;
+    unreadable(&e, &l2, false).await;
+    assert_eq!(status(&e, &g.id).await.0, "not_met", "nothing decided");
+    tick_at(&e.state, t + 31 * MIN).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "fix_failed".into()));
+    assert_eq!(attempts(&e, &g.id).await, 2);
+}
+
+#[tokio::test]
+async fn g_s_34_a_check_still_to_come_that_cannot_be_read_starts_nothing() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    let t = now();
+    e.state.db.add_goal_recheck(&b.id, &a.id, t).await.unwrap();
+    break_logged(&e, &b.id).await;
+    sql(&e, "UPDATE goal_rechecks SET after_goal_id = X'FF'").await;
+    assert!(e.state.db.goal_recheck_after(&b.id, 0).await.is_err(), "the case this test is about");
+    tick_at(&e.state, t).await;
+    sql(&e, &format!("UPDATE goal_rechecks SET after_goal_id = '{}'", a.id)).await;
+    assert_eq!(attempts(&e, &b.id).await, 0, "nothing opened");
+    tick_at(&e.state, t + MIN).await;
+    assert_eq!(attempts(&e, &b.id).await, 0, "it waits for that check, as ever");
+}
+
+#[tokio::test]
+async fn g_s_35_open_attempts_that_cannot_be_read_get_no_second_mission_beside_them() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let (l, id) = opened(&e, &a, "look").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &b.id).await;
+    unreadable(&e, &l, true).await;
+    assert!(e.state.db.open_goal_links().await.is_err(), "the case this test is about");
+    tick_at(&e.state, now()).await;
+    unreadable(&e, &l, false).await;
+    assert_eq!(attempts(&e, &b.id).await, 0, "nothing opened");
+    assert_eq!(status(&e, &b.id).await.0, "not_met");
+    assert_eq!(task(&e, &id).await.state, "ready");
+    tick_at(&e.state, now()).await;
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "read again: one mission for both");
+}
+
+#[tokio::test]
+async fn g_s_36_nor_does_one_whose_goal_cannot_be_read() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let (l, _) = opened(&e, &a, "look").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &b.id).await;
+    let (was,): (String,) = sqlx::query_as("SELECT CAST(created_at AS TEXT) FROM goals WHERE id = ?").bind(&a.id).fetch_one(&raw(&e).await).await.unwrap();
+    sql(&e, &format!("UPDATE goals SET created_at = 'not a time' WHERE id = '{}'", a.id)).await;
+    assert!(e.state.db.get_goal(&a.id).await.is_err(), "the case this test is about");
+    tick_at(&e.state, now()).await;
+    sql(&e, &format!("UPDATE goals SET created_at = '{was}' WHERE id = '{}'", a.id)).await;
+    assert_eq!(attempts(&e, &b.id).await, 0, "nothing opened");
+    tick_at(&e.state, now()).await;
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "read again: one mission for both");
+}
+
+#[tokio::test]
+async fn g_s_37_with_no_attempt_readable_no_mission_is_even_planned() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    let t = now();
+    failed_once(&e, &g, t).await;
+    sql(&e, "ALTER TABLE goal_mission_links RENAME COLUMN opened_at TO opened_at_gone").await;
+    assert!(e.state.db.attempts_since(&g.id, 0).await.is_err(), "the case this test is about");
+    tick_at(&e.state, t + 2 * MIN).await;
+    sql(&e, "ALTER TABLE goal_mission_links RENAME COLUMN opened_at_gone TO opened_at").await;
+    let (missions,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM missions").fetch_one(&raw(&e).await).await.unwrap();
+    assert_eq!(missions, 1, "only the first attempt's");
+    assert_eq!(status(&e, &g.id).await.0, "not_met");
+}
+
+/// Another goal's old attempt on the same mission that can't be read, so who shares it can't be told.
+async fn unreadable_sharing(e: &Env, l: &kwnt::db::goal_missions::GoalLink) {
+    sql(e, &format!("INSERT INTO goal_mission_links (goal_id, mission_id, attempt, incident_at, opened_at, closed_at, outcome) VALUES ('gone', '{}', 'x', 1, 1, 2, 'failed')", l.mission_id)).await;
+    assert!(e.state.db.links_of_mission(&l.mission_id).await.is_err(), "the case this is about");
+}
+
+#[tokio::test]
+async fn g_s_38_a_mission_that_may_be_shared_is_not_cancelled() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &a.id).await;
+    break_logged(&e, &b.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &a.id).await;
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "one mission for both");
+    unreadable_sharing(&e, &l).await;
+    mend_logged(&e, &a.id).await;
+    ticks_past_the_cooldown(&e).await;
+    assert_eq!(mission_status(&e, &l.mission_id).await, "active", "the other goal still needs it");
+    assert_eq!(task(&e, &l.investigate_task_id).await.state, "ready");
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id);
+    // read again: the goal that is met lets go of it
+    sql(&e, "DELETE FROM goal_mission_links WHERE goal_id = 'gone'").await;
+    tick_at(&e.state, now()).await;
+    assert_closed(&e, &a.id, "not_needed").await;
+}
+
+// Guards: these hold with and without the rule above
+
+#[tokio::test]
+async fn g_s_39_a_deleted_goal_leaves_nothing_running_even_then() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    let (l, id) = opened(&e, &g, "look").await;
+    unreadable_sharing(&e, &l).await;
+    let (s, v) = send(&e, "DELETE", &format!("/api/goals/{}", g.id), None, None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(task(&e, &id).await.state, "cancelled");
+    assert_eq!(mission_status(&e, &l.mission_id).await, "cancelled");
+}
+
+#[tokio::test]
+async fn g_s_40_a_plain_failure_gets_its_next_attempt_after_the_cooldown() {
+    for what in ["look", "fix"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (_, id) = opened(&e, &g, what).await;
+        fail(&e, &id).await;
+        let t = now();
+        tick_at(&e.state, t).await;
+        tick_at(&e.state, t + 9 * MIN).await;
+        assert_closed(&e, &g.id, "failed").await;
+        tick_at(&e.state, t + 11 * MIN).await;
+        assert_eq!(open_link(&e, &g.id).await.attempt, 2, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn g_s_41_a_stopped_look_tried_again_that_then_fails_by_itself_is_replanned() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    let (l, id) = opened(&e, &g, "look").await;
+    stop_task(&e, &id).await;
+    ticks_past_the_cooldown(&e).await;
+    retry(&e, &id).await;
+    tick_at(&e.state, now()).await;
+    fail(&e, &id).await;
+    let t = now();
+    tick_at(&e.state, t).await;
+    assert_closed(&e, &g.id, "failed").await;
+    tick_at(&e.state, t + 12 * MIN).await;
+    let l2 = open_link(&e, &g.id).await;
+    assert_eq!(l2.attempt, 2);
+    assert_ne!(l2.mission_id, l.mission_id);
+}
+
+#[tokio::test]
+async fn g_s_42_a_stopped_look_tried_again_and_then_cancelled_starts_nothing() {
+    for noticed in [true, false] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        let (l, id) = opened(&e, &g, "look").await;
+        stop_task(&e, &id).await;
+        tick_at(&e.state, now()).await;
+        retry(&e, &id).await;
+        if noticed {
+            tick_at(&e.state, now()).await;
+        }
+        cancel(&e, &l, &id, false).await;
+        ticks_past_the_cooldown(&e).await;
+        break_quiet(&e, &g.id).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_eq!(attempts(&e, &g.id).await, 1, "no other attempt");
+        assert!(e.state.db.open_goal_link_of(&g.id).await.unwrap().is_none());
+        assert_eq!(status(&e, &g.id).await.0, "needs_you");
+        assert!(!kinds(&e, &g.id).await.contains(&"investigated".to_string()), "it did not fail");
+    }
+}
+
+#[tokio::test]
+async fn g_s_43_a_look_cancelled_by_answering_its_flag_starts_nothing() {
+    for stopped_first in [false, true] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        let (_, id) = opened(&e, &g, "look").await;
+        if stopped_first {
+            stop_task(&e, &id).await;
+        }
+        let flag = e.state.db.raise_flag(&id, "evidence_changed", &id, &json!({})).await.unwrap().unwrap();
+        let (s, v) = send(&e, "POST", &format!("/api/tasks/{id}/flags/{}/resolve", flag.id), None, Some(json!({"resolution": "cancelled"})), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        ticks_past_the_cooldown(&e).await;
+        if stopped_first {
+            assert_stopped(&e, &g.id, "look").await;
+            assert_closed(&e, &g.id, "stopped").await;
+        } else {
+            assert_left_alone(&e, &g.id).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn g_s_44_a_tick_in_the_middle_of_a_mission_cancel_starts_nothing() {
+    for stopped_first in [false, true] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        let (l, id) = opened(&e, &g, "look").await;
+        if stopped_first {
+            stop_task(&e, &id).await;
+        }
+        // the person's cancel marks the mission first, then its tasks one by one
+        assert!(e.state.db.set_mission_status(&l.mission_id, "active", "cancelled", Some("person")).await.unwrap());
+        ticks_past_the_cooldown(&e).await;
+        assert_eq!(task(&e, &id).await.state, "cancelled");
+        if stopped_first {
+            assert_stopped(&e, &g.id, "look").await;
+            assert_closed(&e, &g.id, "stopped").await;
+        } else {
+            assert_left_alone(&e, &g.id).await;
+        }
+    }
 }

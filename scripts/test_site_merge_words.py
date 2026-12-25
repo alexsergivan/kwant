@@ -41,7 +41,7 @@ class MergeWords(unittest.TestCase):
 
     def test_the_developers_intro_and_llms_txt_name_the_exception(self):
         lede = build_site.PERSONAS["developers"]["lede"]
-        self.assertTrue(lede.endswith("Dev mode watches one repo, and nothing reaches main unless you allow it."), lede)
+        self.assertTrue(lede.endswith("Dev mode watches each team’s repo, and nothing reaches main unless you allow it."), lede)
         self.assertIn("and a production floor where pushes to main, deploys and destructive data commands ask first, unless you "
                       "pressed Always allow for that kind of step.", " ".join(build_site.LLMS_INTRO.split()))
 
