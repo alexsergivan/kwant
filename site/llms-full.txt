@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 745 on GitHub
+- ★ 747 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -203,16 +203,14 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.38
+## Added in 0.12.39
 [All changes in 0.12.39 →](https://kwant.si/changelog#new-01239)
 
-- [Claude Opus 5.6 and Sonnet 5.6 Pick them by name, with the price and context size next to them.](https://kwant.si/changelog#claude-5-6-models)
+- [Run kwant on Kubernetes One Helm command installs it on your own cluster.](https://kwant.si/changelog#helm-chart)
 
-- [Time limits really stop the work A job that hits its time limit stops its program too, and counts toward your daily spending stop.](https://kwant.si/changelog#cut-off-turn-stops-its-program)
+- [Approve merging just once Your bot may then merge its own finished pull requests.](https://kwant.si/changelog#always-allow-merging)
 
-- [Teams with accents get your message Type @équipe as the team's name is written, and your message goes to that team.](https://kwant.si/changelog#team-names-with-accents)
-
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01238). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01239). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.39 came out on Dec 24, one of [152 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 

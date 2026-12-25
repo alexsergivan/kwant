@@ -33,10 +33,20 @@ card_art: team
       <p class="kicker">New in 0.12.39</p>
       <h2>Kwant on Kubernetes, and one yes for merging</h2>
     </div>
-    <ul class="rel-hi">
-      <li id="helm-chart">{{icon:wn-space}}<h3>Run kwant on Kubernetes</h3><p>A new Helm chart installs kwant on your own cluster with one command and keeps its data on a volume. The install page shows how to put it on your own address.</p></li>
-      <li id="always-allow-merging">{{icon:wn-approval}}<h3>Approve merging just once</h3><p>Press Always allow when a bot asks to merge, and it may merge its own finished pull requests in chats and routines too, once checks pass. A merge rule you wrote yourself still comes first.</p></li>
-    </ul>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="helm-chart">Run kwant on Kubernetes</h3>
+        <p>A new Helm chart installs kwant on your own cluster with one command and keeps its data on a volume. It runs kwnt alone, so add an API key in the app. The install page shows how to put it on your own address.</p>
+      </div>
+      <div class="frame">{{shot:v01239-helm-install|The Kubernetes (Helm) section of kwant's install page. One helm install command, then a kubectl port-forward command that opens kwant at 127.0.0.1:8799. Below them are the command that prints the token and the start of an ingress example.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="always-allow-merging">Approve merging just once</h3>
+        <p>Press Always allow when a bot asks to merge, and it may merge its own finished pull requests in chats and routines too, once checks pass. A merge rule you wrote yourself still comes first.</p>
+      </div>
+      <div class="frame">{{shot:v01239-allowed-without-asking|Ann's settings in kwant, with Allowed without asking open. It has one row: Pushing to the watched branch in Trailhead Outfitters, in every chat and routine, allowed just now, with a Take back button.}}</div>
+    </div>
     <div class="rel-also" id="fixes-01239">
       <h3>Also improved</h3>
       <div class="rel-areas">
