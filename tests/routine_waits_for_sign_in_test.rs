@@ -372,6 +372,35 @@ async fn a_waiting_routine_still_waits_after_a_restart_and_runs_once() {
     env.assert_ran_late_once(&report).await;
 }
 
+/// kwant's own check finds the sign-in gone before any turn was refused: the routine waits too.
+#[tokio::test]
+async fn a_routine_waits_when_only_the_check_found_the_sign_in_gone() {
+    let env = setup(&[EngineId::Claude], false).await;
+    for login in ["good", "out"] {
+        std::fs::write(env.fake.join("login"), login).unwrap();
+        ok(&env.app, "POST", "/api/engines/recheck", None).await;
+    }
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    env.assert_waits(&report).await;
+    env.sign_in().await;
+    env.assert_ran_late_once(&report).await;
+}
+
+/// The same when kwant restarted since: what it stored shows that the sign-in worked.
+#[tokio::test]
+async fn a_routine_waits_when_the_sign_in_was_gone_after_a_restart() {
+    let env = setup(&[EngineId::Claude], false).await;
+    let usage = kwnt::profiles::usage::AccountUsage::new(Default::default(), "turn", Utc::now());
+    env.state.db.record_profile_usage("prf_system_claude", &usage).await.unwrap();
+    let report = env.routine("Report", daily(), None).await;
+    let env = env.restart().await;
+    env.comes_due(&report).await;
+    env.assert_waits(&report).await;
+    env.sign_in().await;
+    env.assert_ran_late_once(&report).await;
+}
+
 /// Guard: with another account that works, the routine runs there at its time.
 #[tokio::test]
 async fn with_a_second_working_account_nothing_waits() {
