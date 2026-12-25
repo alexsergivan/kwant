@@ -269,6 +269,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const bot = item.kwant_name || 'the bot';
   const heading = stripHeading(shown);
   const headId = `needs-you-head-${item.id}`;
+  // The action button is described by the line and the hint, so a screen reader that goes straight to it reads them too.
+  const lineId = `needs-you-line-${item.id}`;
+  const hintId = `needs-you-hint-${item.id}`;
   const manyBots = new Set(shown.map((a) => a.kwant_id)).size > 1 || n > 1;
   const time = localClock(item.timestamp, now);
   const goTo = action === 'answer' || action === 'decide';
@@ -414,6 +417,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           disabled={busyAct || started || clearing || leaving}
           aria-busy={busyAct || undefined}
           aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
+          aria-describedby={`${lineId} ${hintId}`}
           onClick={() => void act()}
           className={`kw-btn-primary ${btnH} ${phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
         >
@@ -470,10 +474,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
             {time && <> · {time}</>}
           </p>
           {/* The whole line, never cut: it wraps, and the box scrolls past 240 px. */}
-          <p data-strip-line className="mt-0.5 text-ui font-medium text-zinc-50 break-words">
+          <p id={lineId} data-strip-line className="mt-0.5 text-ui font-medium text-zinc-50 break-words">
             {approvalLine(item) ?? bandLine(item, action)}
           </p>
-          <p data-strip-hint className={`mt-0.5 text-meta ${gone ? 'text-zinc-300' : 'text-zinc-400'}`}>
+          <p id={hintId} data-strip-hint className={`mt-0.5 text-meta ${gone ? 'text-zinc-300' : 'text-zinc-400'}`}>
             {hint}
           </p>
           {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
