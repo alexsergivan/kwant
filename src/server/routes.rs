@@ -1513,6 +1513,8 @@ This is your one automatic continuation: pick up where you left off, finish the 
 /// result has all of it. A turn that didn't hit the cap, or failed, is returned as it is.
 /// `started_by` is the label of a turn kwnt started on its own: the continuation is one too
 /// ([`TurnOpts::always_ask`], its cards say what started it). `None` for any other turn.
+/// The turn reports its own busy browser step, and once kwant asked about it or set a retry of it,
+/// nothing is continued ([`super::turns::TurnRegistry::followed_up`]).
 pub(super) async fn continue_once_if_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1552,7 +1554,8 @@ pub(super) async fn continue_once_if_capped_as(
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
-/// The one continuation both run; `opts` are its options besides the label and the busy slot.
+/// The one continuation all of them run; `opts` are its options besides the label and the busy slot.
+/// A caller says nothing about the last browser step: it is in the slot, or the job knows it.
 async fn continue_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1563,7 +1566,14 @@ async fn continue_capped(
     let Ok(text) = &first else {
         return first;
     };
-    if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() || busy_slot.is_some_and(super::busy_retry::Slot::may_have_sent) {
+    if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() {
+        return first;
+    }
+    let step_comes_first = match busy_slot {
+        Some(slot) => slot.may_have_sent(),
+        None => scope.state.turns.followed_up(&scope.job_id, &kwant.id),
+    };
+    if step_comes_first {
         return first;
     }
     tracing::info!(kwant = %kwant.id, "turn hit the model-call cap: one automatic continuation");
@@ -3705,7 +3715,12 @@ async fn run_kwant_turn_inner(
                 Some(root) if pinned_ollama && ollama_on => {
                     crate::drivers::engines::ollama_down_notice(&target_kwant.name, root)
                 }
-                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, !host_off.is_empty()),
+                // An account that worked until its sign-in was lost is named, never "add one"
+                _ if host_off.is_empty() => match Box::pin(super::profile_turn::lost_sign_in(state, &space)).await {
+                    Some((account, keyed)) => super::profile_turn::signed_out_notice(&target_kwant.name, &account, keyed),
+                    None => crate::drivers::engines::no_engine_notice(&target_kwant.name, false),
+                },
+                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, true),
             };
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
@@ -3714,11 +3729,14 @@ async fn run_kwant_turn_inner(
                 kwant_id: Some(target_kwant.id.clone()),
                 profile_id: None,
             });
-            let msg = NewMessage {
-                reasoning_content: opts.label.clone(),
-                ..scope.message("kwant", &target_kwant.name, text.clone())
-            };
-            scope.save(&msg, Some(meta)).await;
+            // A quiet turn (work ahead, kwnt's own checks) reports its failure itself: no card
+            if !opts.quiet_failure {
+                let msg = NewMessage {
+                    reasoning_content: opts.label.clone(),
+                    ..scope.message("kwant", &target_kwant.name, text.clone())
+                };
+                scope.save(&msg, Some(meta)).await;
+            }
             return Err(text);
         }
         let route = match &opts.routed {
@@ -4007,7 +4025,7 @@ async fn run_kwant_turn_inner(
                         prompt, target_url, reason
                     );
                 }
-                Err(crate::sandbox::BrowserError::SiteRule(refusal)) => {
+                Err(crate::sandbox::BrowserError::SiteRule(refusal) | crate::sandbox::BrowserError::SiteRuleBeforeOpening(refusal)) => {
                     page_failed = true;
                     final_prompt = format!(
                         "{}\n\n[Sandbox Browser State: {} Tell the user this address is outside the sites your browser may open; don't try another way to reach it.]",
@@ -5853,7 +5871,7 @@ async fn send_chat_routed(
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     // The person wrote here: the bots waiting on them in this chat don't need to remind them
-    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None).await;
+    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
     if let Some(chat) = payload.channel_id.as_deref().or(payload.kwant_id.as_deref()) {
         super::delivery_plan::note_reaction(&state, &space, chat).await;
@@ -6349,7 +6367,7 @@ async fn send_to_thread(
     }
     let _ = state.db.touch_thread(&thread.id).await;
     name_new_thread(&state, &thread, &payload.prompt, from_person).await;
-    super::waiting::person_wrote(&state, None, None, Some(&thread.id)).await;
+    super::waiting::person_wrote(&state, None, None, Some(&thread.id), from_person).await;
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
     show_sent(&state, &saved).await;
@@ -7921,7 +7939,7 @@ fn for_person(refused: (StatusCode, Json<serde_json::Value>)) -> (StatusCode, Js
 fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, Json<serde_json::Value>) {
     if matches!(error, crate::sandbox::BrowserError::HumanControl) { return (StatusCode::CONFLICT, Json(json!({"error": error.to_string()}))); }
     if matches!(error, crate::sandbox::BrowserError::NotWebAddress(_)) { return (StatusCode::BAD_REQUEST, Json(json!({"error": error.to_string()}))); }
-    if let crate::sandbox::BrowserError::SiteRule(refusal) = &error {
+    if let crate::sandbox::BrowserError::SiteRule(refusal) | crate::sandbox::BrowserError::SiteRuleBeforeOpening(refusal) = &error {
         return (StatusCode::FORBIDDEN, Json(json!({"error": refusal.message, "site_rule": refusal})));
     }
     if let crate::sandbox::BrowserError::Navigation(reason) = &error {
@@ -8016,13 +8034,27 @@ pub async fn restart_sandbox(
 }
 
 pub async fn navigate_sandbox(
+    state: State<AppState>,
+    team_id: Path<String>,
+    payload: Json<NavigatePayload>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    open_address(state, team_id, payload, &Default::default()).await
+}
+
+/// [`navigate_sandbox`]; `end` hears when the address was refused before it opened, and when it
+/// opened but the page couldn't be read, which the answer doesn't say.
+pub async fn open_address(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<NavigatePayload>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     guard_bot_action(&state, &ctrl, &team_id).await.map_err(browser_request_failed)?;
-    let nav = ctrl.navigate(&payload.url).await.map_err(browser_request_failed)?;
+    let nav = ctrl.navigate(&payload.url).await.map_err(|e| {
+        end.refused(&e);
+        browser_request_failed(e)
+    })?;
 
     let _ = state.event_sender.send(RuntimeEvent::BrowserNavigated {
         team_id: super::browser_pages::page_team(&team_id).to_string(),
@@ -8041,7 +8073,11 @@ pub async fn navigate_sandbox(
     }
 
     // Return the real page so agents can't mistake a redirect/CAPTCHA for success
-    let mut page = sandbox_page_state(&ctrl).await;
+    let snap = ctrl.snapshot().await;
+    if snap.is_none() {
+        end.unread();
+    }
+    let mut page = page_state_from(&ctrl, snap, "", false).await;
     page["status"] = json!(if page["blocked"].as_bool() == Some(true) { "blocked" } else { "navigated" });
     page["team_id"] = json!(super::browser_pages::page_team(&team_id));
     page["requested_url"] = json!(payload.url);
@@ -8065,6 +8101,9 @@ pub struct InteractPayload {
     /// click (or type): a numbered ref from the page's clickable list instead of a label
     #[serde(default, rename = "ref")]
     pub ref_: Option<serde_json::Value>,
+    /// type: replace what the text field holds instead of adding to it
+    #[serde(default)]
+    pub replace: Option<bool>,
     /// upload: each a workspace-relative path under `downloads/` (or elsewhere in the bot's
     /// folder) or a chat attachment id, answering the currently open file picker.
     #[serde(default)]
@@ -8588,10 +8627,23 @@ async fn add_blocks(ctrl: &crate::sandbox::BrowserController, page: &mut serde_j
 pub async fn get_sandbox_page(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
+    query: Query<PageQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    read_page(State(state), Path(team_id), query, &Default::default()).await
+}
+
+/// [`get_sandbox_page`]; `end` hears when the page couldn't be read, which its answer doesn't say.
+pub async fn read_page(
+    State(state): State<AppState>,
+    Path(team_id): Path<String>,
     Query(query): Query<PageQuery>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let snap = ctrl.snapshot().await;
+    if snap.is_none() {
+        end.unread();
+    }
     let mut page = page_state_from(&ctrl, snap, query.find.as_deref().unwrap_or_default(), true).await;
     if query.wants_blocks() {
         add_blocks(&ctrl, &mut page).await;
@@ -8617,14 +8669,25 @@ pub struct CitePayload {
 /// opening the page with the quote highlighted. A quote that isn't there, or is there more than
 /// once, is refused with the reason (422). No model is asked; nothing on the page changes.
 pub async fn cite_sandbox(
+    state: State<AppState>,
+    team_id: Path<String>,
+    payload: Json<CitePayload>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    cite_page(state, team_id, payload, &Default::default()).await
+}
+
+/// [`cite_sandbox`]; `end` hears when the page couldn't be read, which is refused like a wrong quote.
+pub async fn cite_page(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<CitePayload>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use crate::sandbox::cite;
     let refuse = |msg: String| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": msg })));
     let ctrl = page_controller(&state, &team_id).await?;
     let Some(frames) = ctrl.frame_texts().await else {
+        end.unread();
         return Err(refuse("Couldn't read the page to check the quote. Open a page first.".into()));
     };
     let text = payload.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -8811,6 +8874,41 @@ async fn sweep_upload_tmp(tmp_root: &std::path::Path) {
     }
 }
 
+/// `type` with `replace`: types `text` over what the field `r` (or the focused one) holds. Returns
+/// what was done, never what the field held (it may be a password), and whether it changed.
+async fn type_over(
+    ctrl: &crate::sandbox::BrowserController,
+    r: Option<&serde_json::Value>,
+    text: Option<&str>,
+    end: &super::busy_retry::StepEnd,
+) -> Result<(String, bool), String> {
+    let Some(text) = text else {
+        return Err("replace needs text: the new text, or \"\" to empty the field.".to_string());
+    };
+    // A ref that can't be read must not turn into "whatever has the focus"
+    let r = match r.filter(|r| !r.is_null()) {
+        None => None,
+        Some(r) => match crate::sandbox::ClickTarget::from_args(&json!({"ref": r})) {
+            Some(crate::sandbox::ClickTarget::Ref(n)) => Some(n),
+            _ => return Err("ref has to be a number from the clickable list.".to_string()),
+        },
+    };
+    let field = match r {
+        Some(n) => {
+            ctrl.check_replace(n).await.map_err(|e| end.failed(e))?;
+            Some(ctrl.click_ref(n).await.map_err(|e| end.failed(e))?)
+        }
+        None => None,
+    };
+    let changed = ctrl.replace_text(r, text).await.map_err(|e| end.failed(e))?;
+    let at = field.map_or_else(|| "the focused field".to_string(), |f| format!("\"{f}\""));
+    let done = match text.chars().count() {
+        0 => format!("emptied {at}"),
+        n => format!("replaced the text in {at} with {n} chars"),
+    };
+    Ok((done, changed))
+}
+
 /// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
@@ -8833,7 +8931,10 @@ pub async fn act_sandbox_allowed(
         "type" => crate::sandbox::ClickTarget::from_args(&json!({"ref": payload.ref_})),
         _ => clicks.clone(),
     };
-    let key = progress::action_key(&payload.action, target.as_ref(), payload.text.as_deref());
+    // Replacing with a text and adding it are different actions to the loop stop
+    let replace = payload.action == "type" && payload.replace == Some(true);
+    let action = if replace { "replace" } else { payload.action.as_str() };
+    let key = progress::action_key(action, target.as_ref(), payload.text.as_deref());
     let here = before.as_ref().map(|b| b.url.clone()).unwrap_or_default();
     let repeat = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).before(&here, key.as_deref());
     if let Some(stop) = repeat {
@@ -8843,7 +8944,14 @@ pub async fn act_sandbox_allowed(
         end.never_ran();
         return Ok(Json(page));
     }
+    let mut field_changed = false;
     let result: Result<String, String> = match (payload.action.as_str(), clicks) {
+        ("type", _) if replace => type_over(&ctrl, payload.ref_.as_ref(), payload.text.as_deref(), end)
+            .await
+            .map(|(done, changed)| {
+                field_changed = changed;
+                done
+            }),
         ("click_text" | "click", Some(target)) => ctrl
             .click_target(&target)
             .await
@@ -8963,6 +9071,18 @@ pub async fn act_sandbox_allowed(
         if refused.is_some() {
             ctrl.leave_refused_page().await;
             after = ctrl.snapshot().await;
+        }
+    }
+    // The snapshot only counts a field's length, and only outside frames
+    if field_changed && changed.is_none() {
+        changed = Some("The field's text was replaced.".to_string());
+    }
+    // Nobody saw the page after the step, so it settles nothing before it. One refused by its
+    // words alone (no ref, an unknown action, no such file) didn't run either
+    if after.is_none() {
+        match &result {
+            Ok(_) => end.unread(),
+            Err(_) => end.never_ran(),
         }
     }
     let stall = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).after(changed.is_some());

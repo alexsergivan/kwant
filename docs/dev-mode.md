@@ -68,6 +68,10 @@ command guards work without one, and the poller waits. A watched repo stays watc
 fails to answer. A `repo` asked for that can't be read also turns Dev mode on, with no repo, and the
 reply carries a `check` that says why. A `branch` the repo doesn't have is a 400.
 
+The Dev mode card and the desk's **Link a repo** show that reason in place of "Saved". For
+`not_connected` they offer **Connect GitHub**; once it's connected from the card, the app sends the
+same repo once more, unless the person changed it.
+
 `GET` (and the `PUT` reply) add:
 
 - `sources`: `[{team, repo, host, from}]`. `from` is `repo` (the team's repo link), `folder` (its

@@ -16,6 +16,13 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::{
+    mpsc::{unbounded_channel, UnboundedSender},
+    Notify,
+};
+
+/// Where kwnt's site rules get the browser's events, and the page they watch.
+type Guard = (UnboundedSender<Value>, Value);
 
 /// A DevTools endpoint with one page that shows one button, "Send".
 #[derive(Clone, Default)]
@@ -34,6 +41,15 @@ pub(crate) struct FakeBrowser {
     pub(crate) no_button: Arc<AtomicBool>,
     /// Refuses to open a page.
     pub(crate) no_page: Arc<AtomicBool>,
+    /// The page goes away as the next step reads it, before the step acts.
+    pub(crate) page_vanishes: Arc<AtomicBool>,
+    /// The page has no text.
+    pub(crate) empty_page: Arc<AtomicBool>,
+    /// Where any address it opens redirects to; kwnt's site rules refuse that one.
+    pub(crate) redirects_to: Arc<Mutex<Option<String>>>,
+    /// The connection kwnt's site rules listen on and the page they watch, once they do.
+    guard: Arc<Mutex<Option<Guard>>>,
+    refused: Arc<Notify>,
 }
 
 /// Which step's connection ends, and whether with a goodbye (a Close frame) or without one.
@@ -42,6 +58,10 @@ pub(crate) enum Dropped {
     Send,
     SendWithClose,
     Scroll,
+    /// The text going into a field.
+    Insert,
+    /// Reading the page's text.
+    Read,
 }
 
 fn is_send(cmd: &Value) -> bool {
@@ -80,7 +100,11 @@ impl FakeBrowser {
                 }
                 json!({"result": {"value": {"match": {"label": "Send", "clicked": true}, "items": [{"label": "Send"}]}}})
             }
-            "Runtime.evaluate" => json!({"result": {"value": ["https://example.com/", "Example", "A form", "0,0|", ""]}}),
+            "Runtime.evaluate" => {
+                let text = if self.empty_page.load(Ordering::SeqCst) { "" } else { "A form" };
+                json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
+            }
+            "Target.attachToTarget" => json!({"sessionId": "guard"}),
             "Page.captureScreenshot" => json!({"data": "aGVsbG8="}),
             _ => json!({}),
         })
@@ -92,11 +116,38 @@ impl FakeBrowser {
         if drops == Dropped::Scroll {
             return (cmd["params"]["type"] == "mouseWheel").then_some(drops);
         }
+        if drops == Dropped::Insert {
+            return (cmd["method"] == "Input.insertText").then_some(drops);
+        }
+        if drops == Dropped::Read {
+            return cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")).then_some(drops);
+        }
         if !is_send(cmd) {
             return None;
         }
         self.clicked.store(true, Ordering::SeqCst);
         Some(drops)
+    }
+
+    /// Takes the page away when `cmd` is the read a step makes before it acts.
+    fn vanishes(&self, cmd: &Value) -> bool {
+        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("document.body.innerText"));
+        let gone = reads && self.page_vanishes.swap(false, Ordering::SeqCst);
+        if gone {
+            self.targets.lock().unwrap().clear();
+        }
+        gone
+    }
+
+    /// The page kwnt opens redirects: its site rules hear of the new address and refuse it, and
+    /// Chrome says so, as the real one does.
+    async fn redirect(&self) -> Option<Value> {
+        let to = self.redirects_to.lock().unwrap().clone()?;
+        let (guard, page) = self.guard.lock().unwrap().clone().expect("the site rules listen");
+        let paused = json!({"requestId": "request-1", "frameId": page, "request": {"url": to}});
+        guard.send(json!({"method": "Fetch.requestPaused", "sessionId": "guard", "params": paused})).unwrap();
+        self.refused.notified().await;
+        Some(json!({"errorText": "net::ERR_BLOCKED_BY_CLIENT"}))
     }
 
     /// Serves it and returns its address.
@@ -129,12 +180,31 @@ impl FakeBrowser {
 
 async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, ws: WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(move |mut socket| async move {
-        while let Some(Ok(Frame::Text(text))) = socket.next().await {
+        let (events, mut to_send) = unbounded_channel::<Value>();
+        loop {
+            let text = tokio::select! {
+                Some(event) = to_send.recv() => {
+                    let _ = socket.send(Frame::Text(event.to_string())).await;
+                    continue;
+                }
+                next = socket.next() => match next {
+                    Some(Ok(Frame::Text(text))) => text,
+                    _ => break,
+                },
+            };
             let cmd: Value = serde_json::from_str(&text).unwrap();
+            match cmd["method"].as_str() {
+                Some("Target.attachToTarget") => *browser.guard.lock().unwrap() = Some((events.clone(), cmd["params"]["targetId"].clone())),
+                Some("Fetch.failRequest") => browser.refused.notify_one(),
+                _ => {}
+            }
             if let Some(how) = browser.dropped(&cmd) {
                 if how == Dropped::SendWithClose {
                     let _ = socket.send(Frame::Close(None)).await;
                 }
+                break;
+            }
+            if browser.vanishes(&cmd) {
                 break;
             }
             if browser.no_page.load(Ordering::SeqCst) && cmd["method"] == "Target.createTarget" {
@@ -142,7 +212,8 @@ async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, w
                 let _ = socket.send(Frame::Text(refused.to_string())).await;
                 continue;
             }
-            let Some(result) = browser.answer(&cmd) else { continue };
+            let redirected = if cmd["method"] == "Page.navigate" { browser.redirect().await } else { None };
+            let Some(result) = redirected.or_else(|| browser.answer(&cmd)) else { continue };
             if socket.send(Frame::Text(json!({"id": cmd["id"], "result": result}).to_string())).await.is_err() {
                 break;
             }
@@ -196,7 +267,12 @@ pub(crate) async fn start(env: &Env, turn: &RunningTurn) -> String {
 
 /// The bot's `browser_act` call, as its engine makes it: the answer's text and whether it failed.
 pub(crate) async fn act(app: Router, token: String, args: Value) -> (String, bool) {
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_act", "arguments": args}});
+    browser_tool(app, token, "browser_act", args).await
+}
+
+/// [`act`] for any of the bot's browser tools.
+pub(crate) async fn browser_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let (status, v) = call_with(&app, "POST", "/api/mcp/self", Some(call), &[("authorization", &format!("Bearer {token}"))]).await;
     assert_eq!(status, 200, "{v}");
     (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == true)

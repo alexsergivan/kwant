@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
 pub(crate) const CHECK: &str = "Check whether it went through";
-const RETRY: &str = "Retry in the chat sends your message again";
+pub(crate) const RETRY: &str = "Retry in the chat sends your message again";
 
 fn send() -> Value {
     json!({"action": "click", "name": "Send"})
@@ -212,7 +212,7 @@ pub(crate) fn replies(text: &str) -> String {
 }
 
 /// A turn of bot A's chat that no message of the person starts (their message closes what waits there).
-async fn run_by_itself(env: &Env, prompt: String, reason: &'static str) {
+pub(crate) async fn run_by_itself(env: &Env, prompt: String, reason: &'static str) {
     let now = chrono::Utc::now();
     let turn = NewParkedTurn {
         kwant_id: env.a.clone(),

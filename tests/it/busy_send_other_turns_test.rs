@@ -1,17 +1,28 @@
 //! three-turns-remember-a-busy-send: the turns that used to forget a browser step that met a busy
 //! browser and may have sent something: a reply kwant would continue by itself, a hand-off carried
-//! on after a late answer, a round of a team discussion, the turns that decide a held reply, and the
-//! results turn of a lead that works on a hand-off itself. Nothing runs again by itself, and whoever
-//! reads that turn is told once to check the step first.
+//! on after a late answer, a round of a team discussion, the turns that decide a held reply, the
+//! results turn of a lead that works on a hand-off itself, and the turns kwant continues once at the
+//! model-call limit. Nothing runs again by itself, and whoever reads that turn is told once to check
+//! the step first.
 
 use crate::chat_busy_send_test::{ended_in, not_run_again, replies, CHECK};
 use crate::common::*;
 use crate::unwatched_busy_send_test::{busy_step, hand_off, ran_once, settled};
 use axum::http::StatusCode;
-use kwnt::db::{models::Message, waiting::STOPPED};
+use kwnt::db::{
+    models::{Message, NewMessage},
+    waiting::STOPPED,
+    zombie::CaseRow,
+};
 use kwnt::drivers::RuntimeEvent;
+use kwnt::server::{
+    busy_retry,
+    loose_ends_owner::{on_event, Event},
+    parked,
+};
 use serde_json::{json, Value};
 use std::time::Duration;
+use tokio::sync::broadcast::Receiver;
 
 fn send() -> Value {
     json!({"action": "click", "name": "Send"})
@@ -160,6 +171,171 @@ async fn a_hand_off_out_of_model_calls_after_a_busy_send_is_not_continued() {
     assert!(error.contains(CHECK), "{error}");
 }
 
+// The same in the other turns kwant continues once: the one an emoji on a bot's question starts, the
+// one of a bot the person chose for a message, and the Loose ends owner's
+
+/// The start of kwant's prompt for that one continuation.
+const OUT_OF_CALLS: &str = "[kwnt: your last turn stopped at the limit of model calls";
+
+/// The start of kwant's prompt for a retry of a harmless step.
+const BUSY_RETRY: &str = "[kwnt: the browser was busy";
+
+/// Makes the fake CLI's reply end at the limit after a while. Its continuation doesn't.
+fn out_of_calls(tag: &str) -> String {
+    format!("SLEEPONCE:{tag}:2500 CAPPED:{tag}")
+}
+
+/// A message straight in the database: in bot A's own chat, or in `channel`.
+async fn said(env: &Env, channel: Option<&str>, role: &str, sender: &str, text: String) -> Message {
+    let message = NewMessage {
+        channel_id: channel.map(str::to_string),
+        direct_kwant_id: channel.is_none().then(|| env.a.clone()),
+        sender_role: role.into(),
+        sender_id: sender.into(),
+        text,
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    env.state.db.insert_message(&message).await.unwrap()
+}
+
+/// The person answers bot A's question with an emoji. Returns the key its work runs under.
+async fn emoji_answer(env: &Env, tag: &str) -> String {
+    let name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let question = said(env, None, "kwant", &name, format!("The post is ready. {}\n\nShall I go on?", out_of_calls(tag))).await;
+    let (s, v) = call(&env.app, "PUT", &format!("/api/messages/{}/reaction", question.id), Some(json!({"reaction": "up"}))).await;
+    assert!(s.is_success() && v["answered"] == true, "{v}");
+    format!("reaction-answer:{}", question.id)
+}
+
+/// The person chooses bot B for their message in #general. Returns that chat and the work's key.
+async fn chosen_bot(env: &Env, tag: &str) -> (String, String) {
+    let space = kwnt::db::spaces::SpaceId::default_space();
+    let general = env.state.db.general_channel(&space).await.unwrap().expect("#general").id;
+    let text = format!("Look after the post. {}", out_of_calls(tag));
+    let message = said(env, Some(&general), "user", "user", text.clone()).await;
+    let offered = [env.a.clone(), env.b.clone()];
+    let choice = env.state.db.add_route_choice(space.as_str(), &general, &message.id, &text, &offered).await.unwrap();
+    post(env, &format!("/api/route-choices/{}/resolve", choice.id), json!({"kwant_id": env.b})).await;
+    (general, message.id)
+}
+
+/// A review of one open case starts the turn of its owner, bot A. Returns the work's key.
+async fn loose_ends(env: &Env, tag: &str) -> String {
+    let owner = json!({"enabled": true, "kwant_id": env.a, "daily_cap": 5});
+    let (s, v) = call(&env.app, "PUT", "/api/zombie/owner", Some(owner)).await;
+    assert!(s.is_success(), "{v}");
+    let now = chrono::Utc::now();
+    let case = CaseRow {
+        id: tag.into(),
+        dedupe_key: format!("document:d:{tag}"),
+        source: "document".into(),
+        source_id: "documents".into(),
+        source_ref: tag.into(),
+        kind: "document_request".into(),
+        conv_kind: "document".into(),
+        title: "Letter from Northfield Water".into(),
+        counterpart: None,
+        counterpart_name: None,
+        reference: None,
+        link: None,
+        why: format!("Asks for an answer {}", out_of_calls(tag)),
+        evidence: "[]".into(),
+        draft: None,
+        status: "open".into(),
+        snoozed_until: None,
+        waiting_since: None,
+        follow_ups: 0,
+        first_seen: now,
+        last_seen: now,
+        last_activity_at: now,
+        status_changed_at: now,
+        resolution: None,
+        dismiss_reason: None,
+        deadline: None,
+        reply_to_message_id: None,
+        space_id: None,
+        redacted: false,
+        kwant_id: None,
+    };
+    assert_eq!(on_event(&env.state, Event::Review, vec![case]).await, vec![env.a.clone()]);
+    env.a.clone()
+}
+
+/// All of the work under `key` is over, a continuation too.
+async fn work_over(env: &Env, key: &str) {
+    wait_for("the work to end", || async { !env.state.turns.has_job(key) }).await;
+}
+
+/// The reply in `chat` ran once: it isn't continued or kept to run later, and the person is asked once.
+async fn only_asks(env: &Env, rx: Receiver<RuntimeEvent>, chat: &str, key: &str, tag: &str) {
+    work_over(env, key).await;
+    let end = ended_in(env, rx, chat).await;
+    assert_eq!(runs_with(OUT_OF_CALLS, tag), 0, "it isn't continued by itself");
+    end.keeps_one_ask(CHECK);
+    not_run_again(env, &end, tag).await;
+}
+
+/// The reply in `chat` is continued once, and nothing asks or waits.
+async fn continued_once(env: &Env, rx: Receiver<RuntimeEvent>, chat: &str, key: &str, tag: &str) {
+    wait_for("the first turn", || async { !invocations_with(tag).is_empty() }).await;
+    work_over(env, key).await;
+    let end = ended_in(env, rx, chat).await;
+    assert_eq!(runs_with(OUT_OF_CALLS, tag), 1, "it is continued once");
+    assert!(end.asks.is_empty() && end.parked.is_empty(), "{:?} {:?}", end.asks, end.parked);
+}
+
+#[tokio::test]
+async fn an_emoji_answers_turn_out_of_model_calls_after_a_busy_send_is_not_continued() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = emoji_answer(&env, "bsoemoji").await;
+    busy_step(&env, &env.a, &send()).await;
+    only_asks(&env, rx, &env.a, &key, "bsoemoji").await;
+}
+
+#[tokio::test]
+async fn a_chosen_bots_turn_out_of_model_calls_after_a_busy_send_is_not_continued() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let (general, key) = chosen_bot(&env, "bsochosen").await;
+    busy_step(&env, &env.b, &send()).await;
+    only_asks(&env, rx, &general, &key, "bsochosen").await;
+}
+
+#[tokio::test]
+async fn a_loose_ends_turn_out_of_model_calls_after_a_busy_send_is_not_continued() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = loose_ends(&env, "bsoloose").await;
+    busy_step(&env, &env.a, &send()).await;
+    only_asks(&env, rx, &env.a, &key, "bsoloose").await;
+}
+
+/// kwant runs a harmless step again a minute later, with the request: that is the one follow-up.
+/// A continuation would start at once, and one still running when the retry is due doesn't stop it.
+#[tokio::test]
+async fn a_turn_out_of_model_calls_after_a_harmless_busy_step_only_waits_to_retry() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = emoji_answer(&env, "bsowaits").await;
+    busy_step(&env, &env.a, &harmless()).await;
+    wait_for("the first turn", || async { !invocations_with("bsowaits").is_empty() }).await;
+    // A continuation would read this in the chat, and take a while
+    said(&env, None, "user", "user", "Take your time SLEEPONCE:bsolonger:2500".into()).await;
+    let waiting = || async { env.state.db.list_parked().await.unwrap().into_iter().find(|p| p.status == "pending") };
+    wait_for("the retry to be set", || async { waiting().await.is_some() }).await;
+    let retry = waiting().await.expect("the retry waits").id;
+    assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::minutes(2)).await, 1);
+    work_over(&env, &key).await;
+    work_over(&env, &retry).await;
+    let end = ended_in(&env, rx, &env.a).await;
+    assert_eq!(runs_with(BUSY_RETRY, "bsowaits"), 1, "the retry runs once");
+    assert_eq!(runs_with(OUT_OF_CALLS, "bsowaits"), 0, "it isn't continued as well");
+    assert!(end.asks.is_empty() && end.parked.is_empty(), "{:?} {:?}", end.asks, end.parked);
+}
+
 // The turns that decide a held reply
 
 /// A reply decide-first holds. The turn it is quoted to does what `marker` says; the held reply's
@@ -284,7 +460,7 @@ async fn a_nested_leads_results_turn_that_ends_on_a_busy_send_says_so_once_in_it
     assert_eq!(runs_with(results, "bsonest"), 1, "it ran once");
 }
 
-// Guard, green before the change too
+// Guards, green before the change too
 
 /// The reply only missed its link: kwant continues it once, as before.
 #[tokio::test]
@@ -296,4 +472,59 @@ async fn a_reply_without_its_link_is_still_continued_after_a_harmless_busy_step(
     let end = ended_in(&env, rx, &env.a).await;
     assert_eq!(runs_with(CONTINUATION, "bsostill"), 1, "once");
     assert!(end.asks.is_empty() && end.parked.is_empty(), "{:?} {:?}", end.asks, end.parked);
+}
+
+/// The browser answered after all, so nothing is left to check.
+#[tokio::test]
+async fn an_emoji_answers_turn_out_of_model_calls_after_an_answered_step_is_continued_once() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = emoji_answer(&env, "bsoanswered").await;
+    let turn = busy_step(&env, &env.a, &send()).await;
+    busy_retry::note(&turn, "browser_act", &send(), false);
+    continued_once(&env, rx, &env.a, &key, "bsoanswered").await;
+}
+
+#[tokio::test]
+async fn a_chosen_bots_turn_out_of_model_calls_is_continued_once() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let (general, key) = chosen_bot(&env, "bsoplain").await;
+    continued_once(&env, rx, &general, &key, "bsoplain").await;
+}
+
+#[tokio::test]
+async fn a_loose_ends_turn_out_of_model_calls_is_continued_once() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = loose_ends(&env, "bsoreview").await;
+    continued_once(&env, rx, &env.a, &key, "bsoreview").await;
+}
+
+/// This turn has approval options of its own, so kwant sets no retry of it.
+#[tokio::test]
+async fn a_loose_ends_turn_out_of_model_calls_after_a_harmless_busy_step_is_continued_once() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = loose_ends(&env, "bsoscroll").await;
+    busy_step(&env, &env.a, &harmless()).await;
+    continued_once(&env, rx, &env.a, &key, "bsoscroll").await;
+}
+
+/// The continuation is a turn like any other: its own busy Send is asked about once.
+#[tokio::test]
+async fn a_continuation_that_ends_on_a_busy_send_asks_once() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let key = emoji_answer(&env, "bsofirst").await;
+    wait_for("the first turn", || async { !invocations_with("bsofirst").is_empty() }).await;
+    // The continuation reads this in the chat, and takes a while too
+    said(&env, None, "user", "user", "Take your time SLEEPONCE:bsosecond:2500".into()).await;
+    wait_for("the continuation", || async { runs_with(OUT_OF_CALLS, "bsofirst") == 1 }).await;
+    busy_step(&env, &env.a, &send()).await;
+    work_over(&env, &key).await;
+    let end = ended_in(&env, rx, &env.a).await;
+    end.keeps_one_ask(CHECK);
+    assert!(end.parked.is_empty(), "{:?}", end.parked);
+    assert_eq!(runs_with(OUT_OF_CALLS, "bsofirst"), 1, "it is continued only once");
 }
