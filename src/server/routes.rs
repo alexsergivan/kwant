@@ -1475,7 +1475,7 @@ async fn run_turn_with(
     if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
         state.turns.note_stopped_run(run);
     }
-    match reply {
+    match super::delegation::if_stopped(state, &job, reply) {
         Ok(text) => {
             let reply_id = state
                 .db
@@ -1489,6 +1489,8 @@ async fn run_turn_with(
             run_handoffs(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), text)], &prompt).await;
             Ok(reply_id)
         }
+        // The silent-turn sweep stopped it, not the person: it failed
+        Err(why) if state.turns.failed_as_lost(&job.id) => Err(routine_turn_error(&why)),
         Err(_) if job.token.is_cancelled() => Err("stopped by the user".into()),
         // Today's spending stop held the turn: it never ran, so the caller records a skip
         Err(why) if super::spend_stop::is_stop_error(&why) => Err(why),
