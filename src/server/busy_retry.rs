@@ -100,6 +100,7 @@ impl Ended {
             | BrowserError::Navigation(_)
             | BrowserError::NotWebAddress(_)
             | BrowserError::StaleRef(_)
+            | BrowserError::NotReplaced(_)
             | BrowserError::SiteRule(_)
             | BrowserError::UnsupportedKey(_)
             | BrowserError::WorkspaceUnreachable(_) => Ended::Answered,
