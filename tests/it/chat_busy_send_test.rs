@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
-const CHECK: &str = "Check whether it went through";
+pub(crate) const CHECK: &str = "Check whether it went through";
 const RETRY: &str = "Retry in the chat sends your message again";
 
 fn send() -> Value {
@@ -49,16 +49,21 @@ async fn note_busy_step(env: &Env, step: Value) -> String {
 }
 
 /// How a reply ended: the chat, what is parked, and the open Needs-you lines.
-struct End {
-    chat: Vec<Message>,
+pub(crate) struct End {
+    pub(crate) chat: Vec<Message>,
     /// Still waiting to run: a turn that ran keeps its row (`run_by_itself` leaves one).
-    parked: Vec<ParkedTurn>,
-    asks: Vec<String>,
+    pub(crate) parked: Vec<ParkedTurn>,
+    pub(crate) asks: Vec<String>,
     /// Needs-you items opened since `rx` was made, also ones closed again since.
     opened: usize,
 }
 
-async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
+async fn ended(env: &Env, rx: Receiver<RuntimeEvent>) -> End {
+    ended_in(env, rx, &env.a).await
+}
+
+/// [`ended`], for the reply in `chat`.
+pub(crate) async fn ended_in(env: &Env, mut rx: Receiver<RuntimeEvent>, chat: &str) -> End {
     wait_for("the reply to end", || async { env.state.turns.active_turns().is_empty() }).await;
     let items = env.state.db.list_waiting(None).await.unwrap();
     let mut opened = 0;
@@ -70,7 +75,7 @@ async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
         }
     }
     End {
-        chat: messages(env, &env.a).await,
+        chat: messages(env, chat).await,
         parked: env.state.db.list_parked().await.unwrap().into_iter().filter(|p| p.status == "pending").collect(),
         asks: items.into_iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).map(|i| i.question).collect(),
         opened,
@@ -104,7 +109,7 @@ impl End {
 }
 
 /// Nothing waits to run, and nothing runs the message again.
-async fn not_run_again(env: &Env, end: &End, tag: &str) {
+pub(crate) async fn not_run_again(env: &Env, end: &End, tag: &str) {
     assert!(end.parked.is_empty(), "{:?}", end.parked);
     assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
     assert_eq!(invocations_with(tag).len(), 1, "it ran once");
@@ -192,7 +197,7 @@ async fn a_reply_that_goes_silent_after_a_busy_send_is_not_started_over() {
 
 impl End {
     /// One ask, opened once and still open; the chat says it too.
-    fn keeps_one_ask(&self, needle: &str) {
+    pub(crate) fn keeps_one_ask(&self, needle: &str) {
         assert!(self.asks.len() == 1 && self.asks[0].contains(needle), "{:?}", self.asks);
         assert_eq!(self.opened, 1, "and only ever one");
         let notes = self.with_meta("browser_busy_stopped");
@@ -201,7 +206,7 @@ impl End {
 }
 
 /// The marker that makes the fake CLI reply exactly `text`.
-fn replies(text: &str) -> String {
+pub(crate) fn replies(text: &str) -> String {
     use base64::Engine;
     format!("REPLYTEXT:{}", base64::engine::general_purpose::STANDARD.encode(text))
 }
