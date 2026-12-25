@@ -683,6 +683,94 @@ pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfi
     })
 }
 
+/// Why nothing in a space can run a bot's turn, for the notice in its chat.
+pub enum Stuck {
+    /// The bot is pinned to Ollama, which isn't answering at this address.
+    OllamaDown(String),
+    /// This account worked until its sign-in (or, `true`, its key) was lost.
+    SignedOut(Box<LlmProfile>, bool),
+    /// No account here ever worked, or its engine is off or gone.
+    NoAccount,
+    /// The space's own switch keeps its turns off this computer's accounts.
+    HostOff,
+}
+
+impl Stuck {
+    /// The chat message `bot` leaves, and its `meta`.
+    pub fn notice(&self, bot: &str) -> (String, serde_json::Value) {
+        use crate::drivers::engines::{no_engine_notice, ollama_down_notice};
+        match self {
+            Stuck::OllamaDown(root) => ollama_down_notice(bot, root),
+            Stuck::SignedOut(account, keyed) => signed_out_notice(bot, account, *keyed),
+            Stuck::NoAccount => no_engine_notice(bot, false),
+            Stuck::HostOff => no_engine_notice(bot, true),
+        }
+    }
+}
+
+/// The models a turn of a bot pinned to `pin` can run on in `space` now, or why there are none: the
+/// one check a turn and a routine that is about to start share. Empty only for a bot pinned to Custom
+/// API, which runs on its account even when that account's last check failed.
+pub async fn can_run(state: &AppState, space: &SpaceId, pin: &str) -> Result<Vec<crate::drivers::ModelDescriptor>, Stuck> {
+    use crate::drivers::engines::SECOND_LOOK;
+    // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
+    if state.config.hosted {
+        super::hosted_ai::seed_space(state, space).await;
+    }
+    let profile_engines = profile_engines(state, space).await;
+    let host_off = host_off(state, space).await;
+    let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
+    let pinned = crate::router::parse_pin(super::hosted_ai::turn_pin(state, pin)).family;
+    if !models.is_empty() || pinned.as_deref() == Some(Engine::Custom.as_str()) {
+        return Ok(models);
+    }
+    // Ollama may have come up after its last check (a restart): look once more, joining a check
+    // already running, before saying nothing can run (26c)
+    let pinned_ollama = pinned.as_deref() == Some("local_ollama");
+    let env = super::engine_routes::probe_env(state).await;
+    if (pinned_ollama || env.ollama_configured)
+        && !matches!(state.engines.status(EngineId::Ollama), EngineStatus::Ready | EngineStatus::Disabled)
+        && state.engines.recheck_joined(EngineId::Ollama, &env, SECOND_LOOK).await == EngineStatus::Ready
+    {
+        let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
+        if !models.is_empty() {
+            return Ok(models);
+        }
+    }
+    // Say why when it's this space's own switch, so nobody hunts for a broken engine; a bot pinned
+    // to Ollama says Ollama isn't answering, never "add an account"
+    if pinned_ollama && state.engines.is_enabled(EngineId::Ollama) {
+        return Err(Stuck::OllamaDown(env.ollama_root));
+    }
+    if !host_off.is_empty() {
+        return Err(Stuck::HostOff);
+    }
+    // An account that worked until its sign-in was lost is named, never "add one"
+    Err(match lost_sign_in(state, space).await {
+        Some((account, keyed)) => Stuck::SignedOut(Box::new(account), keyed),
+        None => Stuck::NoAccount,
+    })
+}
+
+/// Runs the sign-in checks a restart forgot. Until its first check an account counts as one that
+/// works, so a turn right after the start isn't refused; a routine can wait for the answer instead.
+pub async fn finish_first_checks(state: &AppState, space: &SpaceId) {
+    super::engine_routes::load_disabled(state).await;
+    if EngineId::ALL.into_iter().any(|id| state.engines.status(id) == EngineStatus::Checking) {
+        let env = super::engine_routes::probe_env(state).await;
+        state.engines.recheck(&env).await;
+    }
+    let Some((mut profiles, avail)) = accounts(state, space).await else { return };
+    profiles.retain(|p| {
+        let known = avail.signed_in.contains(&p.id) || avail.signed_out.contains(&p.id);
+        p.enabled && !known && !matches!(p.kind.as_str(), "system" | "api_key")
+    });
+    state.profiles.statuses(&profiles, &avail.with_key).await;
+    for p in &profiles {
+        refresh_custom(state, p, false).await;
+    }
+}
+
 /// Where a turn that no account could run leaves why, for a caller that shows it somewhere else
 /// than the chat (the project map). Only sentences kwant wrote are ever left here, by the code that
 /// wrote them: a turn's `Err` can also carry an engine's own text, and no reading of that text

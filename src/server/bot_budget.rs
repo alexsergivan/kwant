@@ -415,9 +415,9 @@ pub async fn release(state: &AppState, kwant: &Kwant, card: Option<(String, &str
     }
     let routines = state.db.take_budget_routines(&kwant.id).await.unwrap_or_default();
     let note = format!("Ran late: {} was paused at its monthly budget.", kwant.name);
-    for id in &routines {
+    for (id, once) in &routines {
         if let Ok(Some(r)) = state.db.get_routine(id).await {
-            if r.enabled {
+            if super::sign_in_hold::still_wanted(&r, once.as_deref()) {
                 super::scheduler::start_run_noted(state, r, "schedule", Some(&note)).await;
             }
         }
