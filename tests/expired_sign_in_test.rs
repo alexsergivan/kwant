@@ -20,10 +20,13 @@ use kwnt::{
         models::{Message, NewMessage},
         Database,
     },
-    drivers::{engines::EngineId, RuntimeEvent},
+    drivers::{
+        engines::{EngineId, DISABLED_SETTING},
+        RuntimeEvent,
+    },
     profiles::classify::{FailClass, ProviderFailure},
     router::LayaRouter,
-    server::{create_router, AppState},
+    server::{create_router, engine_routes, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -123,7 +126,7 @@ async fn setup(login: &str, on: &[EngineId]) -> Env {
         LayaRouter::new(config.laya_url.clone()),
     );
     let app = create_router(state.clone());
-    state.engines.set_disabled(EngineId::ALL.into_iter().filter(|e| !on.contains(e)).collect());
+    only_on(&state, on).await;
     ok(&app, "POST", "/api/engines/recheck", None).await;
     for (id, priority) in [("prf_system_claude", 10), ("prf_system_codex", 20)] {
         ok(&app, "PATCH", &format!("/api/profiles/{id}"), Some(json!({"priority": priority}))).await;
@@ -132,6 +135,16 @@ async fn setup(login: &str, on: &[EngineId]) -> Env {
         "driver_type": "cli", "preferred_model": "claude"});
     let ann = ok(&app, "POST", "/api/kwants", Some(bot)).await["id"].as_str().unwrap().to_string();
     Env { app, state, ann, login: file, _tmp: tmp, _one_at_a_time: one_at_a_time }
+}
+
+/// Turns every engine but `on` off as Settings does: saved, so a re-check keeps them off.
+async fn only_on(state: &AppState, on: &[EngineId]) {
+    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
+    state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
+    engine_routes::load_disabled(state).await;
+    for e in EngineId::ALL {
+        assert_eq!(state.engines.is_enabled(e), on.contains(&e), "{e:?}");
+    }
 }
 
 async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value {
@@ -303,7 +316,7 @@ async fn only_a_lost_sign_in_that_can_be_fixed_is_named() {
     env.state.db.record_profile_failure("prf_system_claude", "auth", None).await.unwrap();
     assert_eq!(env.turn().await.1["reason"], "signed_out");
     // Claude turned off in Settings since: signing in again wouldn't help
-    env.state.engines.set_disabled(EngineId::ALL.into_iter().collect());
+    only_on(&env.state, &[]).await;
     assert_eq!(env.turn().await.1["reason"], "no_account");
 }
 
