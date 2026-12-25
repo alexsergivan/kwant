@@ -826,7 +826,7 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             None => return (None, None),
         },
         "key" => None,
-        // `type` with a ref clicks that element first (see the made_name check below)
+        // `type` with a ref clicks that element first
         "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
             Some(needle) => Some(needle),
             None => return (None, None),
@@ -852,10 +852,17 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         }
     }
     if action == "type" {
-        // A box or dropdown listed by the words next to it had no ref before, so the click that
-        // comes before the typing is judged like any click on it. Fields are typed into as before
-        let boxed = signals.target.as_ref().is_some_and(|t| t.made_name && t.kind == "button");
-        return (boxed.then(|| page_reason("click", None, &signals)).flatten(), None);
+        // The click that comes before the typing is judged like any other click. Not on a field or
+        // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
+        // by the words next to it may be a button in all but name, so it is judged either way
+        let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
+        if !clicked {
+            return (None, None);
+        }
+        // The address rule, then the page's, as for a click. Only the action goes in: the typed
+        // words are not the label of the click
+        let as_click = serde_json::json!({ "action": "click" });
+        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }

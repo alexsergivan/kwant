@@ -189,6 +189,8 @@ pub struct TargetSignals {
     /// The label is text next to a control that has no name of its own: it can give a reason to
     /// ask, never the one not to ([`NEVER_PAYS`]).
     pub made_name: bool,
+    /// Typing fills it in: a text box, a dropdown or an editor, or the label of one.
+    pub takes_text: bool,
 }
 
 #[derive(Debug, Default, Clone, serde::Deserialize)]

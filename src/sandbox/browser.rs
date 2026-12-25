@@ -825,7 +825,14 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
       var inputs = f.querySelectorAll('input');
       for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made };
+    // What typing fills in rather than presses; a label stands for its control
+    var held = tag === 'LABEL' ? el.control : el, takesText = false;
+    if (held && !/^(button|link)$/i.test(held.getAttribute('role') || '')) {
+      var h = held.tagName;
+      if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(held.type) < 0;
+      else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && held.isContentEditable);
+    }
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText };
   }
   var target = null;
   if (needle) {
