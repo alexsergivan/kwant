@@ -355,6 +355,43 @@ async fn a_leads_delegation_waiting_for_a_failed_or_asking_one_does_not_start() 
     assert!(w.error.as_deref().is_some_and(|e| e.contains("asked you something first")), "{w:?}");
 }
 
+/// late-hand-off-check-waits-for-the-database: An12's task can't be read while the lead's round is
+/// created, so Wr12, who is to wait for it, isn't sent (it used to start at once, without the
+/// numbers). The chat says so, and the other two go out.
+#[tokio::test]
+async fn a_leads_delegation_whose_wait_cant_be_read_is_named_as_not_sent() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-lead-unread", &["Ld12", "Wr12", "An12", "Sc12"]).await;
+    let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    // An12's row holds something that isn't text, so reading it is an error, until Sc12's is saved
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    for sql in [
+        format!("CREATE TRIGGER garble AFTER INSERT ON delegations WHEN NEW.specialist_kwant_id = '{an}' BEGIN UPDATE delegations SET error = x'ff' WHERE id = NEW.id; END"),
+        format!("CREATE TRIGGER mend AFTER INSERT ON delegations WHEN NEW.specialist_kwant_id = '{sc}' BEGIN UPDATE delegations SET error = NULL; END"),
+    ] {
+        sqlx::query(&sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    behave("Ld12", "On it. @Wr12, once @An12 has the numbers, write the summary. @An12 please crunch the numbers. @Sc12 please scan the market.");
+    behave("Ld12.resume", "The numbers and the market are in.");
+    behave("An12", "Revenue is 42k.");
+    behave("Sc12", "Market scanned.");
+    say_in(&env, &channel, "@Ld12 get me the report").await;
+
+    // Said once Sc12's row is saved, so every row can be read again
+    wait_for("Sc12 to be asked", || async { messages(&env, &channel).await.iter().any(|m| m.text.starts_with("Ld12 asked Sc12 to work on")) }).await;
+    wait_for("the lead's resume", || async { lead_resumed("Ld12") }).await;
+    settle(&env, &channel).await;
+    for other in [an, sc] {
+        assert_eq!(delegation_to(&env, lead, other).await.unwrap().status, "completed");
+    }
+    let msgs = messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.text == "Not sent to Wr12: database error"), "the chat names Wr12: {:?}", texts(&msgs));
+    assert!(!msgs.iter().any(|m| m.text.starts_with("Ld12 asked Wr12")), "and doesn't say it was asked: {:?}", texts(&msgs));
+    assert!(delegation_to(&env, lead, wr).await.is_none(), "no half hand-off");
+    assert!(prompts_of("Wr12").is_empty(), "Wr12 never ran");
+}
+
 // --- 32i: something the person adds while a teammate works waits for that teammate's task ---
 
 /// Delegations from `lead` to `to`, newest first.
