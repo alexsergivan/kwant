@@ -24,8 +24,8 @@ pub(crate) struct FakeBrowser {
     /// Overloaded: takes connections, answers nothing.
     pub(crate) busy: Arc<AtomicBool>,
     /// Takes the click on "Send" and never answers it.
-    holds_the_click: Arc<AtomicBool>,
-    clicked: Arc<AtomicBool>,
+    pub(crate) holds_the_click: Arc<AtomicBool>,
+    pub(crate) clicked: Arc<AtomicBool>,
 }
 
 impl FakeBrowser {
