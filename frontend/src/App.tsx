@@ -6804,7 +6804,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <p role="status" aria-live="polite" className="sr-only" data-jar-live>
         {jarAnnouncement}
       </p>
-      <ConnectionBar state={connection} />
+      <ConnectionBar state={connection} chat={page === 'chat'} />
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       {!isPhone && pipHome('rail')}

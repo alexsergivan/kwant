@@ -194,10 +194,28 @@ test('While the stream is held back the chat is read about every 5 seconds', asy
   assert.ok(app.reads - from >= 45 && app.reads - from <= 62, `${app.reads - from} reads in 5 minutes`);
 });
 
-const bar = (state) => ui.renderToStaticMarkup(ui.createElement(ui.ConnectionBar, { state }));
+const bar = (state, chat) => ui.renderToStaticMarkup(ui.createElement(ui.ConnectionBar, { state, chat }));
 test('The waiting line has its own words and never says "Offline"', () => {
-  assert.match(bar('waiting'), /Live updates are waiting/);
+  assert.match(bar('waiting'), />Replies show a few seconds late</);
   assert.doesNotMatch(bar('waiting'), /offline|reconnect|<button/i);
+});
+
+test('In a chat the line sits under the header at every width, on other pages on the header row', () => {
+  const under = 'top-[calc(env(safe-area-inset-top)+4.25rem)]';
+  for (const state of ['offline', 'waiting', 'back']) {
+    assert.ok(bar(state, true).includes(under), state);
+    assert.ok(!bar(state, true).includes('sm:top-'), state);
+    assert.ok(bar(state, false).includes(under), state);
+    assert.ok(bar(state, false).includes('sm:top-[calc(env(safe-area-inset-top)+0.875rem)]'), state);
+  }
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /<ConnectionBar state=\{connection\} chat=\{page === 'chat'\} \/>/);
+});
+
+test('The waiting line goes behind dialogs, "Offline" and "Back online" stay above them', () => {
+  assert.match(bar('waiting'), / z-30 /);
+  assert.doesNotMatch(bar('waiting'), /z-\[70\]/);
+  for (const state of ['offline', 'back']) assert.match(bar(state), / z-\[70\] /, state);
 });
 
 test('App.tsx reads the chat on each answer, and only "offline" makes Send wait', () => {
