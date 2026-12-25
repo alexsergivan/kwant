@@ -864,8 +864,8 @@ pub async fn cancel_chat(
     };
     // Without an id, "stop all" stops only the request's space (Default when no ?space=)
     let cancelled = match &key {
-        Some(k) => state.turns.cancel(Some(k)),
-        None => super::spaces::stop_turns(&state, &space).await,
+        Some(k) => state.turns.stop(k),
+        None => super::spaces::turn_keys(&state, &space).await.iter().map(|k| state.turns.stop(k)).sum(),
     };
     // A listed turn no job holds has nothing to cancel, and kept its chat "getting started" after
     // Stop (stuck-getting-started, 0.9.51): it ends here, so every app clears it
@@ -1377,7 +1377,7 @@ pub(super) async fn run_routine_turn(
         extra_meta: Some(serde_json::json!({ key: run_id })),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new()).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), Some(run_id)).await
 }
 
 /// pa14b: a wall's one best-30 pick (see [`crate::pocket::wall_pick`]). Nobody asked for the
@@ -1398,7 +1398,7 @@ pub(crate) async fn run_pocket_pick_turn(
         purpose: Some(label.to_string()),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new()).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), None).await
 }
 
 /// [`run_routine_turn`] with the routing card for the reply (`meta.routing`) and extra stop keys
@@ -1415,11 +1415,12 @@ pub(super) async fn run_routed_turn(
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
     let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys, None).await
 }
 
 /// [`run_routed_turn`] with any turn options (`opts` makes them; called again for each busy
-/// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]).
+/// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]). `run_id` is the routine run
+/// it works for: a Stop by the person is noted for it, so the run isn't started again by itself.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn_with(
     state: &AppState,
@@ -1430,6 +1431,7 @@ async fn run_turn_with(
     mut opts: impl FnMut() -> TurnOpts,
     unwatched: bool,
     stop_keys: Vec<String>,
+    run_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     let context_key = thread_id.clone().or_else(|| channel_id.clone()).unwrap_or_else(|| kwant.id.clone());
     let job = state.turns.start_job(std::iter::once(context_key.clone()).chain(stop_keys));
@@ -1452,6 +1454,9 @@ async fn run_turn_with(
         let reply = try_kwant_turn(&scope, kwant, prompt.clone(), opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
+    if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
+        state.turns.note_stopped_run(run);
+    }
     match reply {
         Ok(text) => {
             let reply_id = state

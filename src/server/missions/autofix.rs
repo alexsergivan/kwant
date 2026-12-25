@@ -148,8 +148,13 @@ fn is_transient(t: &str) -> bool {
     TRANSIENT.iter().any(|p| t.contains(p)) || TRANSIENT_CODES.iter().any(|c| has_code(t, c))
 }
 
+/// What a task the person stopped says. Whether they did is read from the turn's own Stop
+/// ([`crate::server::turns::TurnRegistry::stopped_by_person`]), never from this text.
+pub const STOPPED: &str = crate::db::autofix::STOPPED_SUMMARY;
+
 /// The class of a failure, from where it came (`source`), how it ended (`status`: `failed` or
-/// `error` for a check; `error`, `stalled`, `denied` or `needs_input` for a turn) and its text.
+/// `error` for a check; `error`, `stalled`, `denied`, `needs_input` or `stopped` for a turn) and
+/// its text.
 pub fn classify(source: &str, status: &str, text: &str) -> &'static str {
     let t = text.to_lowercase();
     match (source, status) {
@@ -164,6 +169,7 @@ pub fn classify(source: &str, status: &str, text: &str) -> &'static str {
         ("turn", "stalled") => "stalled",
         ("turn", "denied") => "denied",
         ("turn", "needs_input") => "needs_input",
+        ("turn" | "routine", "stopped") => crate::db::autofix::STOPPED_CLASS,
         // kwnt's own give-up on a busy browser step (0.9.7): a temporary error, but one whose
         // retries already ran, so [`strategy_of`] doesn't run it again
         (_, _) if busy_retry::gave_up(&t).is_some() => "transient",
@@ -449,6 +455,12 @@ pub async fn parked(state: &AppState, task: &Task) -> bool {
 /// failure at once; this only bounds a plan that never landed).
 const PLAN_GRACE_MINUTES: i64 = 10;
 
+/// Whether AutoFix plans nothing for a failure of `class`: the bot waits on the person, or the
+/// person stopped it.
+fn unanswered(class: &str) -> bool {
+    matches!(class, "needs_input" | crate::db::autofix::STOPPED_CLASS)
+}
+
 /// Whether AutoFix will itself run `task` again (P1 D9, #513 M2): a failed, in-place task with
 /// attempts left whose latest failure has a `scheduled` or `running` attempt, or that AutoFix is
 /// about to plan (no attempt for it yet, a class it plans for, under [`PLAN_GRACE_MINUTES`] old).
@@ -464,7 +476,7 @@ pub async fn will_retry(state: &AppState, task: &Task) -> bool {
     let attempts = state.db.attempts_of(&task.id).await.unwrap_or_default();
     let mut of_f = attempts.iter().filter(|a| a.failure_id == f.id).peekable();
     if of_f.peek().is_none() {
-        return f.class != "needs_input" && fresh(f.created_at);
+        return !unanswered(&f.class) && fresh(f.created_at);
     }
     of_f.any(|a| matches!(a.status.as_str(), "scheduled" | "running"))
 }
@@ -562,7 +574,7 @@ pub async fn record(state: &AppState, task_id: &str, source: &str, status: &str,
 /// Plans AutoFix's answer to `failure`: one attempt (keyed, so a repeat plans nothing), a
 /// proposal, or nothing for a class only the person can fix.
 async fn plan(state: &AppState, task: &Task, failure: &Failure) -> Option<Attempt> {
-    if failure.class == "needs_input" || task.source_kind == "delegation" {
+    if unanswered(&failure.class) || task.source_kind == "delegation" {
         return None;
     }
     let mut strategy = strategy_of(failure);
@@ -1293,6 +1305,15 @@ pub async fn insights(state: &AppState, space_id: &str, since: DateTime<Utc>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_stop_is_classed_stopped_never_its_words() {
+        assert_eq!(classify("turn", "stopped", STOPPED), "stopped");
+        assert_eq!(classify("routine", "stopped", STOPPED), "stopped");
+        assert_eq!(classify("turn", "error", STOPPED), "unknown");
+        assert_eq!(classify("routine", "error", STOPPED), "unknown");
+        assert!(unanswered("stopped") && unanswered("needs_input") && !unanswered("unknown"));
+    }
 
     #[test]
     fn kwants_own_no_account_messages_are_auth() {

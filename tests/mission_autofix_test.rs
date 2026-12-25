@@ -45,6 +45,7 @@ use tower::ServiceExt;
 /// turn's result and not a refusal); with HANDSIN in the title too, only after handing the task in.
 /// With SLOWBUSY too: a tool call, 3 s of work, then the error (HITSLIMIT's text is a refusal however
 /// many calls it made). SLOWBUSY and PROGRAMDIES: 3 s, then the program exits with no answer.
+/// LINGERS: hands the task in, then works 3 s more.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, os, re, sys, time, urllib.request
 args = sys.argv[1:]
@@ -53,6 +54,7 @@ MODEL_ERRORS = {
     "OUTOFCREDIT": "API Error: 400 Your credit balance is too low to run this model",
     "SIGNEDOUT": "API Error: 401 Invalid authentication credentials",
     "HITSLIMIT": "You've hit your 5-hour limit \u00b7 resets 9pm (UTC)",
+    "SAYSSTOPPED": "stopped by the user",
 }
 if args[:1] == ["auth"]:
     print('{"loggedIn":true}')
@@ -94,6 +96,8 @@ if held and "--mcp-config" in args:
             headers = dict(s.get("headers", {}), **{"content-type": "application/json"})
             req = urllib.request.Request(s["url"], data=json.dumps(call).encode(), headers=headers)
             urllib.request.urlopen(req, timeout=30).read()
+    if "LINGERS" in prompt:
+        time.sleep(3)
     if error:
         model_error()
 print(json.dumps({"type": "result", "is_error": False, "num_turns": 1, "result": "done, sent for review",
@@ -667,6 +671,158 @@ async fn a_task_turn_the_person_stopped_after_a_busy_send_is_only_stopped() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(f[0]["summary"], "stopped by the user", "{f:?}");
     assert!(!json!(f).to_string().contains("went through"), "{f:?}");
+}
+
+/// Runs `mid` once and waits until `ann`'s turn is working; returns the turn's id.
+async fn running_turn(e: &Env, ann: &str, mid: &str) -> String {
+    person(e, "POST", &format!("/api/missions/{mid}/run"), Some(json!({"max_tasks": 1}))).await;
+    for _ in 0..600 {
+        if let Some(t) = e.state.turns.active_turns().into_iter().find(|t| t.kwant_id == ann && t.state == "running") {
+            return t.turn_id;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("Ann's runner turn never started");
+}
+
+/// Waits until the CLI got `n` prompts for `tid`: its turn is really at work.
+async fn prompted(tid: &str, n: usize) {
+    for _ in 0..600 {
+        if prompts(tid).len() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{tid} was never run {n} times: {}", prompts(tid).len());
+}
+
+/// stopped-task-stays-stopped: with AutoFix in `mode`, the person stops a running task (Stop's
+/// `body`, from the turn's id). It isn't run again, says it was stopped, asks and tells nothing;
+/// Retry then runs it again.
+async fn a_task_you_stop_stays_stopped(mode: &str, body: fn(&str) -> Value) {
+    let e = setup().await;
+    autofix(&e, mode, 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY", failing_check()).await;
+    let (watch, notes) = finished_notes(&e.state, &ann);
+    let turn = running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    person(&e, "POST", "/api/chat/cancel", Some(body(&turn))).await;
+    runner_idle(&e.state, &mid).await;
+
+    // The next ticks, and time for a retry of its own, start nothing
+    for _ in 0..12 {
+        runner::tick(&e.state).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(prompts(&tid).len(), 1, "{mode}: it isn't run again: {:?}", attempts(&e, &tid).await);
+    let t = task(&e, &tid).await;
+    assert_eq!(t["state"], "failed", "{mode}: {t}");
+    let f = failures(&e, &tid).await;
+    assert_eq!(f.len(), 1, "{mode}: {f:?}");
+    assert_eq!((f[0]["class"].as_str(), f[0]["summary"].as_str()), (Some("stopped"), Some("stopped by the user")), "{mode}: {f:?}");
+    assert!(attempts(&e, &tid).await.is_empty(), "{mode}: AutoFix plans and suggests nothing: {:?}", attempts(&e, &tid).await);
+    let ins = person(&e, "GET", "/api/missions/insights", None).await;
+    assert_eq!(ins["failures_by_class_7d"]["stopped"], 1, "{mode}: {ins}");
+
+    // The person did it, so nothing asks them and nothing tells them
+    let waiting = person(&e, "GET", "/api/waiting", None).await;
+    assert!(!waiting.to_string().contains(&tid), "{mode}: nothing waits for them: {waiting}");
+    assert!(notes.lock().unwrap().is_empty(), "{mode}: no notification: {:?}", notes.lock().unwrap());
+    let lines = e.state.db.list_messages(&e.general, 50).await.unwrap();
+    assert!(lines.iter().all(|m| !m.text.starts_with("Failed: ")), "{mode}: no line about it: {lines:?}");
+    watch.abort();
+
+    // Retry: the person starts it again
+    let t = person(&e, "POST", &format!("/api/tasks/{tid}/retry"), None).await;
+    assert_eq!(t["attempts"], 0, "{mode}: all its attempts again: {t}");
+    if t["state"] == "ready" {
+        runner::tick(&e.state).await;
+    }
+    prompted(&tid, 2).await;
+}
+
+#[tokio::test]
+async fn a_task_you_stop_stays_stopped_with_autofix_on() {
+    a_task_you_stop_stays_stopped("on", |turn| json!({"turn_id": turn})).await;
+}
+
+// "Stop all" (no turn named) is the person's Stop too
+#[tokio::test]
+async fn a_task_you_stop_stays_stopped_with_autofix_off() {
+    a_task_you_stop_stays_stopped("off", |_| json!({})).await;
+}
+
+#[tokio::test]
+async fn a_task_you_stop_stays_stopped_with_autofix_suggesting() {
+    a_task_you_stop_stays_stopped("suggest", |turn| json!({"turn_id": turn})).await;
+}
+
+// A guard, green before the change too: only the person's Stop counts, never the words. A model
+// error that says them is an unknown error and gets its one retry
+#[tokio::test]
+async fn a_model_error_that_says_stopped_still_gets_its_one_retry() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (_, mid, tid) = run_titled(&e, "SAYSSTOPPED", failing_check()).await;
+    let (f, a) = first_failure(&e, &mid, &tid).await;
+    assert_eq!(f["class"], "unknown", "{f}");
+    assert_eq!(a.strategy, "retry_same", "{a:?}");
+    prompted(&tid, 2).await;
+    for _ in 0..200 {
+        if failures(&e, &tid).await.len() == 2 && attempts(&e, &tid).await.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let a = attempts(&e, &tid).await;
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!((a[1].strategy.as_str(), a[1].status.as_str()), ("none", "skipped"), "one retry only: {a:?}");
+    assert_eq!(prompts(&tid).len(), 2);
+}
+
+// A guard, green before the change too: a turn kwnt's own sweep ends isn't one the person stopped
+#[tokio::test]
+async fn a_lost_task_turn_is_still_run_again() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY", failing_check()).await;
+    let turn = running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    assert_eq!(e.state.turns.cancel_lost(&turn), 1);
+    prompted(&tid, 2).await;
+    let f = failures(&e, &tid).await;
+    assert_eq!(f[0]["class"], "unknown", "{f:?}");
+    assert_eq!(attempts(&e, &tid).await[0].strategy, "retry_same");
+}
+
+// A guard, green before the change too: a bot that ends without handing the task in is run again
+#[tokio::test]
+async fn a_stalled_task_is_still_continued() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (_, mid, tid) = run_titled(&e, "SLOWBUSY", failing_check()).await;
+    let (f, a) = first_failure(&e, &mid, &tid).await;
+    assert_eq!(f["class"], "stalled", "{f}");
+    assert!(a.strategy.starts_with("retry_"), "{a:?}");
+    prompted(&tid, 2).await;
+}
+
+// A guard, green before the change too: what was handed in before Stop stays handed in
+#[tokio::test]
+async fn a_task_handed_in_before_stop_stays_handed_in() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "LINGERS", json!([])).await;
+    let turn = running_turn(&e, &ann, &mid).await;
+    wait_state(&e, &tid, "review").await;
+    let stopped = person(&e, "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    assert_eq!(stopped["cancelled"], 1, "its turn was still working: {stopped}");
+    runner_idle(&e.state, &mid).await;
+    runner::tick(&e.state).await;
+    let t = task(&e, &tid).await;
+    assert_eq!(t["state"], "review", "{t}");
+    assert!(failures(&e, &tid).await.is_empty(), "no failure for a handed-in task");
+    assert_eq!(prompts(&tid).len(), 1, "it ran once");
 }
 
 // A guard, green before the change too: the work was handed in, so its one notification still
