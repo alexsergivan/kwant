@@ -259,26 +259,35 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Holds a routine whose run came due while its bot was paused; true the first time.
-    pub async fn hold_budget_routine(&self, routine_id: &str, kwant_id: &str) -> Result<bool, DbError> {
+    /// Holds a routine whose run came due while its bot was paused; true the first time. `one_time`:
+    /// the schedule of a routine whose only time this was (it is off by now, but still runs once).
+    pub async fn hold_budget_routine(&self, routine_id: &str, kwant_id: &str, one_time: Option<&str>) -> Result<bool, DbError> {
         let res = sqlx::query("INSERT OR IGNORE INTO budget_held_routines (routine_id, kwant_id, first_due_at) VALUES (?, ?, ?)")
             .bind(routine_id)
             .bind(kwant_id)
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
+        // Separate from the insert: Run now may have held it before its time came
+        if one_time.is_some() {
+            sqlx::query("UPDATE budget_held_routines SET one_time = ? WHERE routine_id = ?")
+                .bind(one_time)
+                .bind(routine_id)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(res.rows_affected() == 1)
     }
 
     /// Takes (and forgets) the routines held for `kwant_id`, oldest first.
-    pub async fn take_budget_routines(&self, kwant_id: &str) -> Result<Vec<String>, DbError> {
-        let mut rows: Vec<(String, DateTime<Utc>)> =
-            sqlx::query_as("DELETE FROM budget_held_routines WHERE kwant_id = ? RETURNING routine_id, first_due_at")
+    pub async fn take_budget_routines(&self, kwant_id: &str) -> Result<Vec<super::sign_in_hold::HeldRoutine>, DbError> {
+        let mut rows: Vec<(String, Option<String>, DateTime<Utc>)> =
+            sqlx::query_as("DELETE FROM budget_held_routines WHERE kwant_id = ? RETURNING routine_id, one_time, first_due_at")
                 .bind(kwant_id)
                 .fetch_all(&self.pool)
                 .await?;
-        rows.sort_by_key(|(_, at)| *at);
-        Ok(rows.into_iter().map(|(id, _)| id).collect())
+        rows.sort_by_key(|(_, _, at)| *at);
+        Ok(rows.into_iter().map(|(id, once, _)| (id, once)).collect())
     }
 
     /// Makes the bot's budget-held parked turns due now; returns how many.
@@ -346,9 +355,15 @@ mod tests {
         assert_eq!(db.bot_budget("a").await.unwrap().continued_month.as_deref(), Some("2026-11"));
         db.set_bot_budget("a", 300, 0.0).await.unwrap();
         assert_eq!(db.bot_budget("a").await.unwrap().continued_month, None);
-        assert!(db.hold_budget_routine("r1", "a").await.unwrap());
-        assert!(!db.hold_budget_routine("r1", "a").await.unwrap());
-        assert_eq!(db.take_budget_routines("a").await.unwrap(), vec!["r1".to_string()]);
+        assert!(db.hold_budget_routine("r1", "a", None).await.unwrap());
+        assert!(!db.hold_budget_routine("r1", "a", None).await.unwrap());
+        assert_eq!(db.take_budget_routines("a").await.unwrap(), vec![("r1".to_string(), None)]);
+        assert!(db.take_budget_routines("a").await.unwrap().is_empty());
+        // Held by Run now first, then its only time comes: that time is kept, also after another Run now
+        assert!(db.hold_budget_routine("r2", "a", None).await.unwrap());
+        assert!(!db.hold_budget_routine("r2", "a", Some("once")).await.unwrap());
+        assert!(!db.hold_budget_routine("r2", "a", None).await.unwrap());
+        assert_eq!(db.take_budget_routines("a").await.unwrap(), vec![("r2".to_string(), Some("once".to_string()))]);
         assert!(db.take_budget_routines("a").await.unwrap().is_empty());
     }
 }
