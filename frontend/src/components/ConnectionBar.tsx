@@ -1,13 +1,20 @@
 import React from 'react';
-import { Wifi, WifiOff } from 'lucide-react';
+import { Clock, Wifi, WifiOff } from 'lucide-react';
 import type { ConnectionState } from '../connection';
+
+const WORDS = {
+  offline: 'Offline · reconnecting…',
+  waiting: 'Live updates are waiting · replies show a bit later',
+  back: 'Back online',
+};
 
 /**
  * #1815: the one quiet line that says the live connection to kwant is lost, and that it came back. Not red and no
  * button: the browser reconnects by itself and nothing is lost (Send waits and keeps the text). It floats so it never
  * moves the page, and lets clicks through: on a phone just under the header (IdeaDropToast's offset, clear of the
  * back chevron, avatar and chat name), on desktop centred on the 55 px header row, both below the safe area. The live region is always in the page, so a
- * screen reader hears "Offline, reconnecting" and "Back online" once each.
+ * screen reader hears "Offline, reconnecting" and "Back online" once each. `waiting`: kwant answers and Send works, only
+ * the live connection is held back, so it never says "Offline".
  */
 export const ConnectionBar: React.FC<{ state: ConnectionState }> = ({ state }) => (
   <div
@@ -24,10 +31,12 @@ export const ConnectionBar: React.FC<{ state: ConnectionState }> = ({ state }) =
       >
         {state === 'back' ? (
           <Wifi size={13} aria-hidden="true" className="shrink-0 text-ok" />
+        ) : state === 'waiting' ? (
+          <Clock size={13} aria-hidden="true" className="shrink-0" />
         ) : (
           <WifiOff size={13} aria-hidden="true" className="shrink-0" />
         )}
-        <span className="truncate">{state === 'back' ? 'Back online' : 'Offline · reconnecting…'}</span>
+        <span className="truncate">{WORDS[state]}</span>
       </span>
     )}
   </div>

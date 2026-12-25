@@ -3,6 +3,7 @@ import { Check, ChevronRight, Copy, KeyRound, Loader2, RefreshCw, Terminal, X } 
 import { ModernAvatar } from './ModernAvatar';
 import { DeviceRequestPrompt, DeviceWait } from './DeviceSignIn';
 import {
+  SIGNED_OUT_EVENT,
   PERSON_PROMPT_CLOSED_EVENT,
   PERSON_SIGNED_IN_EVENT,
   PERSON_TOKEN_EVENT,
@@ -22,6 +23,8 @@ import { copyText } from '../copyText';
 import { AuthContext, useAuth } from '../authContext';
 
 export { useAuth };
+
+const SESSION_ENDED = 'Your session ended. Sign in again to continue.';
 
 type GateState =
   | { kind: 'checking' }
@@ -77,7 +80,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     consumeTokenLink().then((linkError) => {
       if (!cancelled) check(linkError);
     });
-    const onUnauthorized = () => check('Your session ended. Sign in again to continue.');
+    const onUnauthorized = () => check(SESSION_ENDED);
     // A token link opened in a tab that already shows kwnt only changes the hash.
     const onHash = () => {
       if (window.location.hash.includes('kwnt_token=')) consumeTokenLink().then((linkError) => check(linkError));
@@ -94,6 +97,14 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       window.removeEventListener('online', onOnline);
     };
   }, [check]);
+
+  // The live connection's own check said so: no second one, which could hang and leave the app open without live updates.
+  useEffect(() => {
+    const onSignedOut = () =>
+      setState((prev) => (prev.kind === 'ready' ? { kind: 'locked', notice: SESSION_ENDED, deviceLogin: prev.deviceLogin, signinHint: prev.signinHint } : prev));
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, []);
 
   // Once per page load, after sign-in: the person's time zone from this browser, if none is set
   const ready = state.kind === 'ready';
