@@ -16,6 +16,13 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::{
+    mpsc::{unbounded_channel, UnboundedSender},
+    Notify,
+};
+
+/// Where kwnt's site rules get the browser's events, and the page they watch.
+type Guard = (UnboundedSender<Value>, Value);
 
 /// A DevTools endpoint with one page that shows one button, "Send".
 #[derive(Clone, Default)]
@@ -34,6 +41,13 @@ pub(crate) struct FakeBrowser {
     pub(crate) no_button: Arc<AtomicBool>,
     /// Refuses to open a page.
     pub(crate) no_page: Arc<AtomicBool>,
+    /// The page has no text.
+    pub(crate) empty_page: Arc<AtomicBool>,
+    /// Where any address it opens redirects to; kwnt's site rules refuse that one.
+    pub(crate) redirects_to: Arc<Mutex<Option<String>>>,
+    /// The connection kwnt's site rules listen on and the page they watch, once they do.
+    guard: Arc<Mutex<Option<Guard>>>,
+    refused: Arc<Notify>,
 }
 
 /// Which step's connection ends, and whether with a goodbye (a Close frame) or without one.
@@ -82,7 +96,11 @@ impl FakeBrowser {
                 }
                 json!({"result": {"value": {"match": {"label": "Send", "clicked": true}, "items": [{"label": "Send"}]}}})
             }
-            "Runtime.evaluate" => json!({"result": {"value": ["https://example.com/", "Example", "A form", "0,0|", ""]}}),
+            "Runtime.evaluate" => {
+                let text = if self.empty_page.load(Ordering::SeqCst) { "" } else { "A form" };
+                json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
+            }
+            "Target.attachToTarget" => json!({"sessionId": "guard"}),
             "Page.captureScreenshot" => json!({"data": "aGVsbG8="}),
             _ => json!({}),
         })
@@ -102,6 +120,17 @@ impl FakeBrowser {
         }
         self.clicked.store(true, Ordering::SeqCst);
         Some(drops)
+    }
+
+    /// The page kwnt opens redirects: its site rules hear of the new address and refuse it, and
+    /// Chrome says so, as the real one does.
+    async fn redirect(&self) -> Option<Value> {
+        let to = self.redirects_to.lock().unwrap().clone()?;
+        let (guard, page) = self.guard.lock().unwrap().clone().expect("the site rules listen");
+        let paused = json!({"requestId": "request-1", "frameId": page, "request": {"url": to}});
+        guard.send(json!({"method": "Fetch.requestPaused", "sessionId": "guard", "params": paused})).unwrap();
+        self.refused.notified().await;
+        Some(json!({"errorText": "net::ERR_BLOCKED_BY_CLIENT"}))
     }
 
     /// Serves it and returns its address.
@@ -134,8 +163,24 @@ impl FakeBrowser {
 
 async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, ws: WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(move |mut socket| async move {
-        while let Some(Ok(Frame::Text(text))) = socket.next().await {
+        let (events, mut to_send) = unbounded_channel::<Value>();
+        loop {
+            let text = tokio::select! {
+                Some(event) = to_send.recv() => {
+                    let _ = socket.send(Frame::Text(event.to_string())).await;
+                    continue;
+                }
+                next = socket.next() => match next {
+                    Some(Ok(Frame::Text(text))) => text,
+                    _ => break,
+                },
+            };
             let cmd: Value = serde_json::from_str(&text).unwrap();
+            match cmd["method"].as_str() {
+                Some("Target.attachToTarget") => *browser.guard.lock().unwrap() = Some((events.clone(), cmd["params"]["targetId"].clone())),
+                Some("Fetch.failRequest") => browser.refused.notify_one(),
+                _ => {}
+            }
             if let Some(how) = browser.dropped(&cmd) {
                 if how == Dropped::SendWithClose {
                     let _ = socket.send(Frame::Close(None)).await;
@@ -147,7 +192,8 @@ async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, w
                 let _ = socket.send(Frame::Text(refused.to_string())).await;
                 continue;
             }
-            let Some(result) = browser.answer(&cmd) else { continue };
+            let redirected = if cmd["method"] == "Page.navigate" { browser.redirect().await } else { None };
+            let Some(result) = redirected.or_else(|| browser.answer(&cmd)) else { continue };
             if socket.send(Frame::Text(json!({"id": cmd["id"], "result": result}).to_string())).await.is_err() {
                 break;
             }

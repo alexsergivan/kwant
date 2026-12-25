@@ -4008,7 +4008,7 @@ async fn run_kwant_turn_inner(
                         prompt, target_url, reason
                     );
                 }
-                Err(crate::sandbox::BrowserError::SiteRule(refusal)) => {
+                Err(crate::sandbox::BrowserError::SiteRule(refusal) | crate::sandbox::BrowserError::SiteRuleBeforeOpening(refusal)) => {
                     page_failed = true;
                     final_prompt = format!(
                         "{}\n\n[Sandbox Browser State: {} Tell the user this address is outside the sites your browser may open; don't try another way to reach it.]",
@@ -7922,7 +7922,7 @@ fn for_person(refused: (StatusCode, Json<serde_json::Value>)) -> (StatusCode, Js
 fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, Json<serde_json::Value>) {
     if matches!(error, crate::sandbox::BrowserError::HumanControl) { return (StatusCode::CONFLICT, Json(json!({"error": error.to_string()}))); }
     if matches!(error, crate::sandbox::BrowserError::NotWebAddress(_)) { return (StatusCode::BAD_REQUEST, Json(json!({"error": error.to_string()}))); }
-    if let crate::sandbox::BrowserError::SiteRule(refusal) = &error {
+    if let crate::sandbox::BrowserError::SiteRule(refusal) | crate::sandbox::BrowserError::SiteRuleBeforeOpening(refusal) = &error {
         return (StatusCode::FORBIDDEN, Json(json!({"error": refusal.message, "site_rule": refusal})));
     }
     if let crate::sandbox::BrowserError::Navigation(reason) = &error {
@@ -8017,13 +8017,27 @@ pub async fn restart_sandbox(
 }
 
 pub async fn navigate_sandbox(
+    state: State<AppState>,
+    team_id: Path<String>,
+    payload: Json<NavigatePayload>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    open_address(state, team_id, payload, &Default::default()).await
+}
+
+/// [`navigate_sandbox`]; `end` hears when the address was refused before it opened, and when it
+/// opened but the page couldn't be read, which the answer doesn't say.
+pub async fn open_address(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<NavigatePayload>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     guard_bot_action(&state, &ctrl, &team_id).await.map_err(browser_request_failed)?;
-    let nav = ctrl.navigate(&payload.url).await.map_err(browser_request_failed)?;
+    let nav = ctrl.navigate(&payload.url).await.map_err(|e| {
+        end.refused(&e);
+        browser_request_failed(e)
+    })?;
 
     let _ = state.event_sender.send(RuntimeEvent::BrowserNavigated {
         team_id: super::browser_pages::page_team(&team_id).to_string(),
@@ -8042,7 +8056,11 @@ pub async fn navigate_sandbox(
     }
 
     // Return the real page so agents can't mistake a redirect/CAPTCHA for success
-    let mut page = sandbox_page_state(&ctrl).await;
+    let snap = ctrl.snapshot().await;
+    if snap.is_none() {
+        end.unread();
+    }
+    let mut page = page_state_from(&ctrl, snap, "", false).await;
     page["status"] = json!(if page["blocked"].as_bool() == Some(true) { "blocked" } else { "navigated" });
     page["team_id"] = json!(super::browser_pages::page_team(&team_id));
     page["requested_url"] = json!(payload.url);
@@ -8990,10 +9008,13 @@ pub async fn act_sandbox_allowed(
             after = ctrl.snapshot().await;
         }
     }
-    // Refused by its words alone (no ref, an unknown action, no such file): it settles something
-    // only if the page was read just now
-    if result.is_err() && after.is_none() {
-        end.never_ran();
+    // Nobody saw the page after the step, so it settles nothing before it. One refused by its
+    // words alone (no ref, an unknown action, no such file) didn't run either
+    if after.is_none() {
+        match &result {
+            Ok(_) => end.unread(),
+            Err(_) => end.never_ran(),
+        }
     }
     let stall = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).after(changed.is_some());
     let mut page = page_state_from(&ctrl, after, "", false).await;

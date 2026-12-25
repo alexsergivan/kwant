@@ -895,9 +895,13 @@ pub enum BrowserError {
     /// A ref from the control list that can't be clicked any more (gone, hidden, covered).
     #[error("{0}")]
     StaleRef(String),
-    /// The driving bot's site rules refused the page (see [`super::site_guard`]).
+    /// The driving bot's site rules refused the page its address led to, once it was opening (see
+    /// [`super::site_guard`]).
     #[error("{}", .0.message)]
     SiteRule(super::site_guard::Refusal),
+    /// Those rules refused the address itself: nothing was sent to the browser.
+    #[error("{}", .0.message)]
+    SiteRuleBeforeOpening(super::site_guard::Refusal),
     /// A key press kwnt can't describe to Chrome as a real key (see [`key_press_params`]).
     #[error("{0}")]
     UnsupportedKey(String),
@@ -2471,7 +2475,7 @@ impl BrowserController {
         // After a rewrite the site rules still know kwnt's own address by the host the bot typed
         let alias = workspace.as_ref().and_then(|_| super::site_guard::Alias::between(&typed, &address));
         self.site_guard.set_alias(alias);
-        self.site_guard.check(&address).await.map_err(BrowserError::SiteRule)?;
+        self.site_guard.check(&address).await.map_err(BrowserError::SiteRuleBeforeOpening)?;
         let _ = self.site_guard.take_refusal();
         let navigated = self.navigate_unlocked(&address).await;
         if let Some(refusal) = self.site_guard.take_refusal() {

@@ -1518,7 +1518,7 @@ async fn run_browser_tool_coded(
     scope: Option<&SelfScope>,
 ) -> (String, bool, Ended) {
     use super::routes::{
-        act_sandbox_allowed, cite_page, navigate_sandbox, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
+        act_sandbox_allowed, cite_page, open_address, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
         PageQuery, UploadCaller,
     };
     let caller = match scope {
@@ -1537,7 +1537,7 @@ async fn run_browser_tool_coded(
             let Some(url) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) else {
                 return ("url is required".into(), true, Ended::NeverRan);
             };
-            navigate_sandbox(state, target, Json(NavigatePayload { url: url.to_string() })).await
+            open_address(state, target, Json(NavigatePayload { url: url.to_string() }), &end).await
         }
         BROWSER_PAGE => {
             let find = args["find"].as_str().map(str::to_string);
