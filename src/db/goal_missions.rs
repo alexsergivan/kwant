@@ -57,8 +57,9 @@ pub struct GoalLink {
     pub incident_at: i64,
     pub opened_at: i64,
     pub closed_at: Option<i64>,
-    /// `verified`, `failed`, `cancelled`, `not_needed`, `unmet` (the fix passed its checks but the
-    /// goal still wasn't met) or `joined_closed`; None while open.
+    /// `verified`, `failed`, `cancelled`, `stopped` (the person stopped its look or fix, then
+    /// cancelled it), `not_needed`, `unmet` (the fix passed its checks but the goal still wasn't
+    /// met) or `joined_closed`; None while open, also while its look or fix is stopped.
     pub outcome: Option<String>,
     /// When the person chose Not now for this incident; the held fix stays, nothing asks again.
     pub declined_at: Option<i64>,
