@@ -2242,7 +2242,7 @@ async fn g_s_15_a_history_that_cannot_be_read_closes_and_opens_nothing() {
     stop_task(&e, &l.investigate_task_id).await;
     // one event of the look whose time doesn't parse: reading its history fails
     let db = raw(&e).await;
-    sqlx::query("INSERT INTO task_events (task_id, kind, actor, detail, created_at) VALUES (?, 'unreadable', 'kwant', '{}', 'not a time')").bind(&l.investigate_task_id).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO task_events (task_id, kind, actor, detail, created_at) VALUES (?, 'note', 'kwant', '{}', 'not a time')").bind(&l.investigate_task_id).execute(&db).await.unwrap();
     assert!(e.state.db.task_events(&l.investigate_task_id, 50).await.is_err(), "the case this test is about");
     let b = goal(&e, "Pages render", "suggest").await;
     break_logged(&e, &b.id).await;
@@ -2254,7 +2254,7 @@ async fn g_s_15_a_history_that_cannot_be_read_closes_and_opens_nothing() {
     assert_eq!(status(&e, &b.id).await.0, "not_met", "nor says it waits");
     // it can be read again: the next tick goes on from the stop
     sqlx::query("DROP TRIGGER task_events_append_only_delete").execute(&db).await.unwrap();
-    sqlx::query("DELETE FROM task_events WHERE kind = 'unreadable'").execute(&db).await.unwrap();
+    sqlx::query("DELETE FROM task_events WHERE created_at = 'not a time'").execute(&db).await.unwrap();
     ticks_past_the_cooldown(&e).await;
     assert_stopped(&e, &a.id, "look").await;
     assert_eq!(open_link(&e, &a.id).await.id, l.id);
