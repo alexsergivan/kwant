@@ -270,6 +270,13 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
     match (task, d.status.as_str()) {
         (None, _) => {}
         (Some(t), _) if live && t.state == "ready" => hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await,
+        // Open again: the turn after a late answer waits for a limit. Nobody reviews the first
+        // result any more, so its card is at work until the retry has run
+        (Some(t), _) if live && t.state == "review" => {
+            if let Ok(t) = transition(state, &t.id, "review", "ready", Actor::Kwant, "kwant", TaskChange::default()).await {
+                hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await;
+            }
+        }
         // Sent back to Ready after the hand-off ended (the person unblocked or retried the card,
         // or AutoFix retried it): the board never runs hand-offs itself, so it goes on here
         (Some(t), status) if t.state == "ready" => {
