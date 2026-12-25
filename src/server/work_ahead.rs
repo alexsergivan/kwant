@@ -101,12 +101,14 @@ fn is_work_ahead(m: &Message) -> bool {
     m.meta.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).is_some_and(|v| v["kind"] == "work_ahead")
 }
 
-/// The chat's lead: a channel's lead, a thread's or direct chat's bot.
+/// The chat's lead: a channel's lead, a thread's or direct chat's bot. `None` for a chat nobody
+/// works ahead in: a run is for the person, so only their own chats get one, also when they wrote
+/// in a customer's or a guest's.
 async fn lead_of(state: &AppState, thread: Option<&str>, channel: Option<&str>, direct: Option<&str>) -> Option<(Kwant, Option<String>, Option<String>)> {
     if let Some(t) = thread {
         let thread = state.db.get_thread(t).await.ok().flatten()?;
         // Delegation threads are bots' work for each other, not the person's chats
-        if thread.kind != "chat" || thread.archived {
+        if thread.kind != "chat" || thread.archived || super::outsider_turns::is_outsiders_thread(state, Some(t)).await {
             return None;
         }
         let k = state.db.get_kwant(&thread.kwant_id).await.ok().flatten()?;

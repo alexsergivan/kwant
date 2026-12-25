@@ -251,7 +251,7 @@ export const TelegramActions: React.FC<{ link: string; text: string; phone: bool
     <div className="flex flex-col overflow-hidden rounded-[14px] border border-sky-700" data-telegram-group>
       <a ref={ref} href={link} target="_blank" rel="noopener noreferrer" data-telegram-open={ownBot ? 'own' : 'shared'} className={`${rowBase} bg-accent-soft hover:bg-none ${h}`}>
         <span className={`${tile} bg-sky-600`} aria-hidden="true">
-          <Send size={20} className="text-ink" />
+          <Send size={20} className="text-white" />
         </span>
         <RowText title="Open in Telegram" line={telegramOpenLine(ownBot)} phone={phone} />
         <ExternalLink size={16} className="shrink-0 text-sky-300" aria-hidden="true" />

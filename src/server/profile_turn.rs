@@ -253,20 +253,24 @@ pub async fn needs_folder_tools(
         .is_ok_and(|(d, _)| d.needs_folder_tools())
 }
 
-/// Set when a Claude sign-in turn runs in the bot's agent container: "Run Claude inside the VM"
-/// is on, the computer is in vm mode and this OS has isolation (D1: outside vm mode the switch
-/// does nothing). API-key and Custom accounts never get here.
+/// Whether Claude sign-in turns run in the bot's agent container, on its own Claude Code
+/// ([`crate::sandbox::agent_vm::CLAUDE_VERSION`]) and not this computer's: "Run Claude inside the
+/// VM" is on, the computer is in vm mode and this OS has isolation (D1: outside vm mode the switch
+/// does nothing).
+pub async fn claude_runs_in_vm(state: &AppState) -> bool {
+    crate::sandbox::agent_vm::supported_os().is_ok()
+        && super::computer::isolate_claude_setting(state).await
+        && super::computer::current_mode(state).await == crate::sandbox::computer::ComputerMode::Vm
+}
+
+/// Set when a Claude sign-in turn runs in the bot's agent container ([`claude_runs_in_vm`]).
+/// API-key and Custom accounts never get here.
 pub async fn isolation_for(
     state: &AppState,
     engine: Engine,
     profile_home: Option<std::path::PathBuf>,
 ) -> Option<crate::drivers::cli::Isolation> {
-    if engine != Engine::Claude || crate::sandbox::agent_vm::supported_os().is_err() {
-        return None;
-    }
-    if !super::computer::isolate_claude_setting(state).await
-        || super::computer::current_mode(state).await != crate::sandbox::computer::ComputerMode::Vm
-    {
+    if engine != Engine::Claude || !claude_runs_in_vm(state).await {
         return None;
     }
     Some(crate::drivers::cli::Isolation {

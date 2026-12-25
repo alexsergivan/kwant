@@ -1189,6 +1189,10 @@ pub struct TurnOutput {
     /// driver with no model picked for the turn).
     #[serde(skip)]
     pub model: Option<String>,
+    /// The model id the engine said wrote the reply (`claude-opus-5-5` for a turn asked for
+    /// `opus`): what an alias meant when the turn ran. `None` when the engine doesn't say.
+    #[serde(skip)]
+    pub reported_model: Option<String>,
     /// Set when the provider refused the turn (quota, auth) before the model did anything; the
     /// driver then emitted no text and no `TurnComplete`, so the turn can move to another profile.
     #[serde(skip)]

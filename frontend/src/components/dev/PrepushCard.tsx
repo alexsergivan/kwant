@@ -586,7 +586,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
     );
   }
 
-  const chip = statusChip(card);
+  const chip = statusChip(card, story ?? null);
   const fold = foldable(card) && passedRows(card).length > 1;
   const run = async () => {
     if (busy) return;

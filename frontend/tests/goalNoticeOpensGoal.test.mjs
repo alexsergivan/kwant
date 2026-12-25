@@ -142,7 +142,7 @@ test('a goal that is gone: the board says so in plain words, no error', async ()
 
 test('the shell: ?goal= opens the space’s board with the goal pending, and leaves the address', () => {
   const shell = src('Shell.tsx');
-  const first = shell.match(/\/\/ First load:[\s\S]*?\}, \[reload, open\]\);/)[0];
+  const first = shell.match(/const openFirst = [\s\S]*?\}, \[open\]\);/)[0];
   // Only in the space the address names, and with the bot's chat as the target (the board off falls back to it)
   assert.match(first, /const goalId = here \? goalFromQuery\(window\.location\.search\) : null;/);
   assert.match(first, /open\(s\.id, fromUrl, true, goalId \? \{ kind: 'board' \} :/);
