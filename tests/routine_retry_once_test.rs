@@ -229,3 +229,109 @@ async fn a_run_now_press_is_still_manual_and_with_autofix_off_it_is_told_at_once
     assert!(!failed[0].2.contains("retried"), "{}", failed[0].2);
     assert!(told.lines.iter().all(|l| !l.contains("Retry it on the board")), "{told:?}");
 }
+
+/// Notes that the running turn's last browser step, `args`, met a busy browser. Waits for the
+/// bot's turn to start first.
+async fn ends_on_a_busy_step(env: &Env, args: Value) {
+    for _ in 0..800 {
+        if let Some(t) = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.kwant_id && t.state == "running") {
+            kwnt::server::busy_retry::note(&t.turn_id, "browser_act", &args, true);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the routine's turn never started");
+}
+
+/// failed-runs-remember-a-busy-send: the model dies after a busy step that may have sent
+/// something, so AutoFix doesn't run the routine again: one run, one notice, and it says to check.
+#[tokio::test]
+async fn a_routine_whose_model_dies_after_a_busy_send_is_not_run_again() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    let (s, run) = call(&env.app, "POST", &format!("/api/routines/{id}/run"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{run}");
+    ends_on_a_busy_step(&env, json!({"action": "click", "name": "Send"})).await;
+    let told = env.told_until_runs_end(&id, 1).await;
+
+    let runs = env.runs(&id).await;
+    assert_eq!(runs.len(), 1, "it isn't run again by itself: {runs:?}");
+    let error = runs[0].error.clone().unwrap_or_default();
+    let (check, why) = (error.find("Check whether it went through"), error.find("its model stopped without an answer"));
+    assert!(check.is_some() && check < why, "what to check, then the model's reason: {error}");
+    let failed: Vec<_> = told.notices.iter().filter(|(k, ..)| k == "routine_failed").collect();
+    assert_eq!(failed.len(), 1, "one notice: {told:?}");
+    let body = &failed[0].2;
+    assert!(body.contains("Check whether it went through before you run it again.") && !body.contains("retried"), "{body}");
+}
+
+/// A guard, green before the change too: after a busy step that can't reach outside, a dead model
+/// is retried twice, as ever.
+#[tokio::test]
+async fn a_routine_whose_model_dies_after_a_harmless_busy_step_is_still_retried_twice() {
+    let mut env = setup().await;
+    let id = env.routine("DIES read the digest.").await;
+    let (s, run) = call(&env.app, "POST", &format!("/api/routines/{id}/run"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{run}");
+    ends_on_a_busy_step(&env, json!({"action": "scroll"})).await;
+    env.told_until_runs_end(&id, 3).await;
+    let runs = env.runs(&id).await;
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert!(runs.iter().all(|r| !r.error.clone().unwrap_or_default().contains("busy")), "{runs:?}");
+}
+
+/// Runs the routine (Run now) and waits until its turn is working; returns the turn's id.
+async fn running_turn(env: &Env, id: &str) -> String {
+    let (s, run) = call(&env.app, "POST", &format!("/api/routines/{id}/run"), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{run}");
+    for _ in 0..800 {
+        if let Some(t) = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.kwant_id && t.state == "running") {
+            return t.turn_id;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the routine's turn never started");
+}
+
+/// stopped-task-stays-stopped: with AutoFix on or off, a routine run the person stopped isn't run
+/// again by itself, and nothing tells or asks them about it. The routine stays on.
+async fn a_routine_you_stop_stays_stopped(mode: &str) {
+    let mut env = setup().await;
+    env.state.db.set_setting(missions::autofix::SETTING, mode).await.unwrap();
+    let id = env.routine("DIES summarise yesterday.").await;
+    let turn = running_turn(&env, &id).await;
+    let stopped = ok(&env.app, "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    assert_eq!(stopped["cancelled"], 1, "{stopped}");
+    let told = env.told_until_runs_end(&id, 1).await;
+
+    let runs = env.runs(&id).await;
+    assert_eq!(runs.len(), 1, "{mode}: it isn't run again by itself: {runs:?}");
+    assert_eq!(runs[0].error.as_deref(), Some("stopped by the user"), "{mode}: History says why: {runs:?}");
+    assert!(told.notices.iter().all(|(k, ..)| k != "routine_failed"), "{mode}: no notice: {told:?}");
+    let away = ok(&env.app, "GET", "/api/away", None).await;
+    assert_eq!(away["failed"], json!([]), "{mode}: nothing needs them: {away}");
+    let routine = env.state.db.get_routine(&id).await.unwrap().unwrap();
+    assert!(routine.enabled, "{mode}: its next scheduled run still comes");
+}
+
+#[tokio::test]
+async fn a_routine_you_stop_stays_stopped_with_autofix_on() {
+    a_routine_you_stop_stays_stopped("on").await;
+}
+
+#[tokio::test]
+async fn a_routine_you_stop_stays_stopped_with_autofix_off() {
+    a_routine_you_stop_stays_stopped("off").await;
+}
+
+/// A guard, green before the change too: a run kwnt's own sweep ends is retried as ever.
+#[tokio::test]
+async fn a_lost_routine_run_is_still_retried() {
+    let mut env = setup().await;
+    let id = env.routine("DIES summarise yesterday.").await;
+    let turn = running_turn(&env, &id).await;
+    assert_eq!(env.state.turns.cancel_lost(&turn), 1);
+    env.told_until_runs_end(&id, 2).await;
+    let runs = env.runs(&id).await;
+    assert!(runs.len() >= 2 && runs[1].trigger == "retry", "{runs:?}");
+}

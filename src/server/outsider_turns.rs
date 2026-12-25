@@ -339,13 +339,7 @@ pub(in crate::server) async fn card_closed(
     told: &mut std::collections::HashSet<String>,
 ) {
     let (Some(thread_id), Some(_)) = (chat["thread_id"].as_str(), chat["purpose"].as_str().and_then(started_by)) else { return };
-    let turn = &approval.turn_id;
-    if told.contains(thread_id)
-        || state.turns.has_turn(turn)
-        || state.db.turn_has_waiting_approval(turn).await.unwrap_or(false)
-        || state.db.open_human_steps_for_turn(turn).await.is_ok_and(|s| !s.is_empty())
-        || state.db.list_questions(Some("open"), Some(thread_id), None).await.is_ok_and(|q| q.iter().any(|q| q.turn_id.as_deref() == Some(turn.as_str())))
-    {
+    if told.contains(thread_id) || still_open(state, thread_id, &approval.turn_id).await {
         return;
     }
     let Ok(Some(kwant)) = state.db.get_kwant(&approval.kwant_id).await else { return };
@@ -359,6 +353,51 @@ pub(in crate::server) async fn card_closed(
     }
     told.insert(thread_id.to_string());
     no_answer(state, &approval.kwant_id, Some(thread_id), None).await;
+}
+
+/// Whether an outsider's turn still runs, or something it asked the person for is still open:
+/// either goes on to an answer of its own.
+async fn still_open(state: &AppState, thread_id: &str, turn: &str) -> bool {
+    state.turns.has_turn(turn)
+        || state.db.turn_has_waiting_approval(turn).await.unwrap_or(false)
+        || state.db.open_human_steps_for_turn(turn).await.is_ok_and(|s| !s.is_empty())
+        || state.db.list_questions(Some("open"), Some(thread_id), None).await.is_ok_and(|q| q.iter().any(|q| q.turn_id.as_deref() == Some(turn)))
+}
+
+/// How often [`hand_offs_stopped`] looks whether the chat is free.
+const CHAT_BUSY_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Every hand-off of `part` (from [`split_batch`]) was stopped, so its lead never answers with
+/// them. When they were for an outsider's message, the outsider hears what they hear when the bot
+/// can't answer ([`no_answer`]) and the person has the chat. In the background, once nothing runs
+/// in the chat: a reply being written there goes out first. Nothing when a turn that handed them
+/// out still waits on the person (the answer goes on to a reply), or when the chat was handed to
+/// the person or they wrote there since the hand-off.
+pub(in crate::server) async fn hand_offs_stopped(state: &AppState, part: Vec<crate::db::threads::Delegation>) {
+    /// One at a time: the second of two for the same chat sees that the person has it.
+    static TELLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Follow::Theirs(chat) = follow_batch(state, &part).await else { return };
+    let (Some(thread_id), Some(first)) = (chat["thread_id"].as_str().map(str::to_string), part.iter().min_by_key(|d| d.created_at).cloned()) else { return };
+    let state = state.clone();
+    tokio::spawn(async move {
+        while state.turns.has_job(&thread_id) {
+            tokio::time::sleep(CHAT_BUSY_POLL).await;
+        }
+        let _one = TELLING.lock().await;
+        for turn in part.iter().filter_map(|d| d.lead_turn_id.as_deref()) {
+            if still_open(&state, &thread_id, turn).await {
+                return;
+            }
+        }
+        let Ok(Some(kwant)) = state.db.get_kwant(&first.lead_kwant_id).await else { return };
+        if super::spaces::ensure_active(&state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await.is_err()
+            || person_has_it(&state, &kwant, &thread_id, first.created_at).await
+        {
+            return;
+        }
+        tracing::info!(delegation = %first.id, "everything handed out for an outside message was stopped: a person will reply");
+        no_answer(&state, &kwant.id, Some(&thread_id), None).await;
+    });
 }
 
 /// Whether the outsider's chat was handed to the person, or they replied in it, since `since`.
@@ -467,8 +506,9 @@ pub(in crate::server) struct OutsiderTurn<'a> {
 /// Saves the outsider's messages into their thread (as the person's would be, but marked, so
 /// every bot reads them framed as an outside person's and they never close what a bot waits on
 /// the person for), then runs the bot's turn on them with the note after them. `None` when
-/// nothing could be saved (no turn ran).
-pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTurn<'_>) -> Option<Result<String, String>> {
+/// nothing could be saved (no turn ran). The job comes with the result: the caller keeps it until
+/// the result is delivered, so the chat counts as busy until then ([`hand_offs_stopped`]).
+pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTurn<'_>) -> Option<(super::turns::JobGuard, Result<String, String>)> {
     let mut last: Option<String> = None;
     let mut texts: Vec<String> = Vec::with_capacity(t.texts.len());
     for text in t.texts {
@@ -503,8 +543,7 @@ pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTu
         }
         Err(e) => Err(e),
     };
-    drop(job);
-    Some(result)
+    Some((job, result))
 }
 
 /// Saves the person's own reply to an outsider into the outsider's thread (it reaches the

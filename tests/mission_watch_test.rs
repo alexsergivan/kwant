@@ -14,7 +14,7 @@ use kwnt::{
         autofix::{NewAttempt, NewFailure},
         mission_watch::NewWatchCheck,
         parked::NewParkedTurn,
-        missions::{Mission, NewMission, NewTask, Task},
+        missions::{Mission, NewMission, NewTask, Task, TaskChange},
         models::{Kwant, NewKwant},
         spaces::SpaceId,
         Database,
@@ -437,6 +437,41 @@ async fn a_scheduled_stall_retry_leaves_the_task_alone() {
     assert!(!stopped(&e, &m).await, "the skip is a change: 60 s more first");
     quiet(&e, &t).await;
     assert!(stopped(&e, &m).await);
+}
+
+/// stopped-task-stays-stopped: a watcher's report can't restart a task the person stopped; one that
+/// failed by itself is still sent back.
+#[tokio::test]
+async fn a_watcher_leaves_a_task_you_stopped_alone() {
+    let e = setup().await;
+    let (lead, owner, rigel) = (bot(&e, "Ada", "Lead").await, bot(&e, "Pixel", "Frontend").await, bot(&e, "Rigel", "QA").await);
+    let m = mission(&e, &lead).await;
+    let base = format!("/api/missions/{}/watch", m.id);
+    let stopped = task(&e, &m, &owner, "Export API", "ready").await;
+    let broke = task(&e, &m, &owner, "Export docs", "ready").await;
+    // Or a fresh failure counts as "a retry is already coming"
+    person(&e, "POST", "/api/settings", Some(json!({"autofix": "off"}))).await;
+    person(&e, "PUT", &base, Some(json!({"kwant_id": rigel.id}))).await;
+    for (t, detail) in [(&stopped, Some(json!({"stopped": true}))), (&broke, None)] {
+        e.state.db.claim_task(&t.id, &owner.id, None, None, 60_000, false, &owner.id).await.unwrap().unwrap();
+        let change = TaskChange { kind: "released".into(), reason: Some("stopped by the user".into()), attempt: true, detail, ..Default::default() };
+        assert!(e.state.db.move_task(&t.id, "working", "failed", "kwant", &change).await.unwrap());
+    }
+
+    let check = checking(&e, &m, &rigel).await;
+    watch::open_report(&rigel.id, &check.id, vec![stopped.id.clone(), broke.id.clone()]);
+    let token = turn(&e, &rigel, Some(watch::PURPOSE)).await;
+    let claim = |t: &Task| json!({"task_id": t.id, "checked": "It isn't done.", "verdict": "doesnt_hold"});
+    let restart = |t: &Task| json!({"kind": "restart", "task_id": t.id, "reason": "It isn't done."});
+    let report = json!({"check_id": check.id, "claims": [claim(&stopped), claim(&broke)], "actions": [restart(&stopped), restart(&broke)]});
+    let (err, text) = tool(&e, &token, watch::TOOL, report).await;
+    assert!(!err, "{text}");
+    assert!(watch::settle(&e.state, &check, watch::take_report(&rigel.id), None, 10).await);
+
+    let stopped = e.state.db.get_task(&stopped.id).await.unwrap().unwrap();
+    assert_eq!((stopped.state.as_str(), stopped.attempts), ("failed", 1), "only the person starts it again");
+    let broke = e.state.db.get_task(&broke.id).await.unwrap().unwrap();
+    assert_eq!(broke.state, "ready", "sent back, as ever");
 }
 
 /// D9 (Rigel's S4): a rate-limit wait is "due to retry" too, both kinds: AutoFix's backoff after a

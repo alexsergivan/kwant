@@ -1088,9 +1088,9 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         if broker.drop_grant(&target.id, &conversation, &tool_name, &arguments).await {
             tracing::info!(kwant = %target.id, tool = %tool_name, "dropped a late-Allow grant the resumed turn didn't use");
         }
-        drop(job);
         // A guest's or a customer's reply goes to them, as their first turn's would
         super::outsider_turns::deliver_resumed(&st, &chat, &target, result).await;
+        drop(job);
     });
     with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
 }
@@ -1237,9 +1237,9 @@ pub async fn retry_expired(state: &AppState, ticket_id: &str) -> Option<Value> {
     tokio::spawn(async move {
         let job = job;
         let result = super::routes::try_kwant_turn(&scope, &target, prompt, opts).await;
-        drop(job);
         // A guest's or a customer's reply goes to them, as their first turn's would
         super::outsider_turns::deliver_resumed(&st, &chat, &target, result).await;
+        drop(job);
     });
     Some(json!({"ticket_id": ticket_id, "status": "retried", "resumed": "new_turn"}))
 }
