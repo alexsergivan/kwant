@@ -127,7 +127,7 @@ A git push or an unknown command shows the exact command first. Payments always 
 
 ### “Done” means checked
 
-A card turns Verified only when kwant runs the check itself, and keeps the receipt.
+A card turns Verified only after a check by kwant, a teammate or you, and keeps the receipt.
 
 ### Point at what’s wrong
 
@@ -222,7 +222,7 @@ Columns are kinds of tool. Each product varies, so check its own docs.
 
 | kwant | Chat assistant apps | Agent frameworks
 
-"Done" means it was checked | ✓ Yes (a card turns Verified only when kwant runs the check itself) | ✗ No (you take the model's word for it) | ~ You build it (write your own evals)
+"Done" means it was checked | ✓ Yes (a card turns Verified only after a check by kwant, a teammate or you) | ✗ No (you take the model's word for it) | ~ You build it (write your own evals)
 
 Facts open at the exact quote | ✓ Yes (no quote on the page, no claim) | ~ Partly (a link to the page, rarely the words) | ~ You build it
 
@@ -620,7 +620,7 @@ A bot passes work to a teammate with an @mention, and that teammate answers in t
 
 ### What does Verified mean on the Mission board?
 
-A task counts as Verified only when kwant runs the check itself, such as a test or a file check, never on a bot's word. The card keeps the receipt. Files a bot attaches are evidence for you to look at. See [Mission board](https://kwant.si/docs/mission-board).
+A task counts as Verified only after a check that kwant runs (such as a test or a file check), a review by a teammate, or you pressing Verify. The bot that did the work can't verify it. The card keeps the receipt. Files a bot attaches are evidence for you to look at. See [Mission board](https://kwant.si/docs/mission-board).
 
 ## Cost and size
 
@@ -2128,7 +2128,7 @@ It is the program you install and run for kwant. Start it with kwnt serve.
 
 # An OpenClaw alternative that checks the work
 
-kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your OpenClaw workspace.
+kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only after a check by kwant, a teammate or you, and a bot that can't go on tells you why. It can bring in your OpenClaw workspace.
 
 [Install kwant](https://kwant.si/deploy)
 [View on GitHub](https://github.com/alexsergivan/kwant)
@@ -2139,7 +2139,7 @@ If you want to try kwant without starting over, it can read your OpenClaw worksp
 
 ## What kwant does differently
 
-- Verified means kwant checked it. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+- Verified means it was checked. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
 
 - A bot that stops says so, and why. When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with Blocked: and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing Done: gets up to 2 more turns, then you get one Keep going? card. See [handoffs](https://kwant.si/docs/bots-and-teams#handoffs).
 
@@ -2229,7 +2229,7 @@ $ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose 
 
 ### What is a good open-source alternative to OpenClaw?
 
-It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.
+It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only after a check by kwant, a teammate or you. It runs on your laptop, a VPS or Docker.
 
 ### Can I import my OpenClaw agents into kwant?
 
@@ -2255,7 +2255,7 @@ It is the program you install and run for kwant. Start it with kwnt serve.
 
 # A Hermes Agent alternative that checks the work
 
-kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only when kwant runs the check itself, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.
+kwant is an open-source, self-hosted team of AI bots in one app, with nothing extra to install. A task counts as Verified only after a check by kwant, a teammate or you, and a bot that can't go on tells you why. It can bring in your Hermes home and profiles.
 
 [Install kwant](https://kwant.si/deploy)
 [View on GitHub](https://github.com/alexsergivan/kwant)
@@ -2266,7 +2266,7 @@ If you want to try kwant without starting over, it can read your Hermes home and
 
 ## What kwant does differently
 
-- Verified means kwant checked it. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
+- Verified means it was checked. Work shows up as cards on a Mission board. A card turns Verified only when its checks pass: a command such as the tests, a web address that has to answer, a file that has to exist, a review by a teammate who isn't the task's owner, or you pressing Verify. A bot can't verify its own work, and a check a bot adds to its own task waits for your OK. See [what "Verified" means](https://kwant.si/docs/mission-board#verified).
 
 - A bot that stops says so, and why. When a step fails or is refused, a bot tries it again, then tries another way. If nothing works, its last line starts with Blocked: and says what would unblock it, and from a team's lead that comes to you as a question card. A lead that stops without handing on, asking you or writing Done: gets up to 2 more turns, then you get one Keep going? card. See [handoffs](https://kwant.si/docs/bots-and-teams#handoffs).
 
@@ -2356,7 +2356,7 @@ $ git clone https://github.com/alexsergivan/kwant && cd kwant && docker compose 
 
 ### What is a good open-source alternative to Hermes Agent?
 
-It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only when kwant runs the check itself. It runs on your laptop, a VPS or Docker.
+It depends on what you need. kwant is an open-source (AGPL-3.0), self-hosted option built around a team of AI bots that hand work to each other with @mentions, where a task counts as Verified only after a check by kwant, a teammate or you. It runs on your laptop, a VPS or Docker.
 
 ### Can I import my Hermes Agent into kwant?
 
