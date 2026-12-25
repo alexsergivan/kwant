@@ -116,7 +116,7 @@ mod tests {
             assert!(super::super::autofix::CLASSES.contains(&c), "{c}");
             assert!(CLASSES_IN.contains(&format!("'{c}'")), "{c}");
         }
-        for c in ["quota", "auth", "budget", "transient", "bad_spec", "needs_input", "waited_too_long"] {
+        for c in ["quota", "auth", "budget", "transient", "bad_spec", "needs_input", "waited_too_long", super::super::autofix::STOPPED_CLASS] {
             assert!(!LESSON_CLASSES.contains(&c), "{c}");
         }
     }

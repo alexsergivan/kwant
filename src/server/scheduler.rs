@@ -693,6 +693,15 @@ pub async fn start_run_with_event(
         // run's event) reads it ended without its cause (outage-cause-125-flake)
         let down = super::browser_down::take(&run_id);
         let cause = (down && matches!(status, "error" | "incomplete")).then_some(crate::sandbox::service::BROWSER_DOWN_CAUSE);
+        // The person stopped it: they know, so no Needs-you item, no notice and no AutoFix retry.
+        // Closed before the run's end is written, so nobody reads it as waiting for them
+        let stopped = matches!(status, "error" | "incomplete") && state.turns.run_stopped(&run_id);
+        if stopped {
+            let why = crate::db::away::CLOSED_STOPPED;
+            if let Err(e) = state.db.close_attention("routine_run", &run_id, Some(&routine.kwant_id), why).await {
+                tracing::warn!(error = %e, "could not close a stopped routine run's item");
+            }
+        }
         if let Err(e) = state
             .db
             .finish_routine_run_because(&run_id, status, err, message_id.as_deref(), cause)
@@ -716,7 +725,8 @@ pub async fn start_run_with_event(
         } else {
             None
         };
-        if let Some(retries) = retries {
+        state.turns.forget_stopped_run(&run_id);
+        if let Some(retries) = retries.filter(|_| !stopped) {
             // A routine that posts in a thread opens it (routine-inbox-tidy), while it still exists
             let thread_id = match &routine.thread_id {
                 Some(t) => state.db.get_thread(t).await.ok().flatten().map(|t| t.id),

@@ -37,6 +37,9 @@ struct Job {
     /// Cancelled by the silent-turn sweep ([`super::lost_turns`]), not by a person's Stop: its
     /// turn leaves the sweep's `turn_lost` line and no "Stopped. You stopped this reply.".
     lost: bool,
+    /// The person pressed Stop ([`TurnRegistry::stop`]). An archive, a move or the sweep cancels
+    /// without this.
+    stopped: bool,
 }
 
 /// A turn the UI can show: running, or waiting for a slot.
@@ -92,6 +95,8 @@ struct Inner {
     board: super::bot_status::Board,
     /// A running turn's status-bar numbers, by turn id (see [`TurnRegistry::live_usage`]).
     live: HashMap<String, LiveTurn>,
+    /// Routine runs whose turn the person stopped, until the scheduler has recorded their end.
+    stopped_runs: HashSet<String>,
 }
 
 /// What a running turn's `turn_usage` needs beyond its driver's numbers.
@@ -197,7 +202,7 @@ impl TurnRegistry {
         let token = CancellationToken::new();
         let mut keys: Vec<String> = keys.into_iter().map(Into::into).filter(|k: &String| !k.is_empty()).collect();
         keys.push(id.clone());
-        self.lock().jobs.insert(id.clone(), Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, lost: false });
+        self.lock().jobs.insert(id.clone(), Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, lost: false, stopped: false });
         JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
     }
 
@@ -288,6 +293,42 @@ impl TurnRegistry {
     /// Whether the job was cancelled by the silent-turn sweep ([`Self::cancel_lost`]).
     pub fn cancelled_as_lost(&self, job_id: &str) -> bool {
         self.lock().jobs.get(job_id).is_some_and(|j| j.lost)
+    }
+
+    /// The person's Stop: cancels as [`Self::cancel`] does and remembers that the person did it,
+    /// so the work isn't started again by itself (stopped-task-stays-stopped).
+    pub fn stop(&self, key: &str) -> usize {
+        let mut inner = self.lock();
+        let mut n = 0;
+        for job in inner.jobs.values_mut() {
+            if job.keys.iter().any(|j| j == key) {
+                // The sweep had already ended it: that stays the sweep's
+                job.stopped = !job.lost;
+                job.token.cancel();
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Whether the person stopped the job `job_id` ([`Self::stop`]) while it ran.
+    pub fn stopped_by_person(&self, job_id: &str) -> bool {
+        self.lock().jobs.get(job_id).is_some_and(|j| j.stopped)
+    }
+
+    /// Remembers that the person stopped the turn of routine run `run_id`.
+    pub fn note_stopped_run(&self, run_id: &str) {
+        self.lock().stopped_runs.insert(run_id.to_string());
+    }
+
+    /// Whether the person stopped the turn of routine run `run_id`.
+    pub fn run_stopped(&self, run_id: &str) -> bool {
+        self.lock().stopped_runs.contains(run_id)
+    }
+
+    /// Drops the note of [`Self::note_stopped_run`]: the run's end is recorded.
+    pub fn forget_stopped_run(&self, run_id: &str) {
+        self.lock().stopped_runs.remove(run_id);
     }
 
     pub fn has_job(&self, key: &str) -> bool {
@@ -1266,6 +1307,38 @@ mod tests {
         let id = silent.id.clone();
         drop(silent);
         assert!(!r.cancelled_as_lost(&id), "a finished job is nobody's");
+    }
+
+    /// stopped-task-stays-stopped: only the person's Stop counts as theirs.
+    #[test]
+    fn only_the_persons_stop_marks_a_job_as_stopped() {
+        let r = TurnRegistry::default();
+        let stopped = r.start_job(["chat-1", "t-stopped"]);
+        let cancelled = r.start_job(["chat-2"]);
+        let lost = r.start_job(["chat-3"]);
+        let other = r.start_job(["chat-4"]);
+        assert_eq!(r.stop("t-stopped"), 1);
+        assert_eq!(r.cancel(Some("chat-2")), 1);
+        assert_eq!(r.cancel_lost("chat-3"), 1);
+        assert!(stopped.token.is_cancelled() && r.stopped_by_person(&stopped.id));
+        assert!(!r.stopped_by_person(&cancelled.id), "an archive or a move");
+        assert!(!r.stopped_by_person(&lost.id), "the sweep");
+        assert!(!other.token.is_cancelled() && !r.stopped_by_person(&other.id));
+        // Pressing Stop on a turn the sweep already ended leaves it the sweep's
+        assert_eq!(r.stop("chat-3"), 1);
+        assert!(!r.stopped_by_person(&lost.id) && r.cancelled_as_lost(&lost.id));
+        assert_eq!(r.stop("nobody"), 0);
+    }
+
+    #[test]
+    fn a_stopped_runs_note_lasts_until_it_is_forgotten() {
+        let r = TurnRegistry::default();
+        assert!(!r.run_stopped("run-1"));
+        r.note_stopped_run("run-1");
+        assert!(r.run_stopped("run-1") && r.run_stopped("run-1"), "reading it keeps it");
+        assert!(!r.run_stopped("run-2"));
+        r.forget_stopped_run("run-1");
+        assert!(!r.run_stopped("run-1"));
     }
 
     #[test]
