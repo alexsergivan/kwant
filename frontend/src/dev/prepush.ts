@@ -1089,7 +1089,8 @@ export const elsewhereDetails = (c: PrepushCard): string[] =>
 
 /**
  * The approval a push the person already let go still has to get (floor or payment), from the chat's
- * pending approvals: the same bot, asked after the press, and one the floor raised. Never the ordinary
+ * pending approvals: the same bot, asked after the press, and one the floor raised for a call with a
+ * push in it (`details.has_push`), not for the bot's next deploy or payment. Never the ordinary
  * approval: the grant replaces that one, so if one shows up it isn't this push's.
  */
 export function pushApproval(
@@ -1103,6 +1104,8 @@ export function pushApproval(
     if (kw !== c.kwant_id) continue;
     const asked = a.asked_at ? Date.parse(a.asked_at) : NaN;
     if (Number.isFinite(asked) && asked + 5_000 < after) continue;
+    // The server says whether the call has a push in it; an approval from before it did says nothing
+    if (a.details.has_push === false) continue;
     const floor = isObj(a.details.prod_floor) ? a.details.prod_floor : null;
     const pay = str(a.details.payment_reason, 300);
     if (!floor && !pay) continue;

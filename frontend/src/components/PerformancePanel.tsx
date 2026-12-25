@@ -22,6 +22,7 @@ import {
   rateText,
   tokensText,
 } from '../performance';
+import { useHosted } from '../hosted';
 
 const card = 'rounded-xl border border-zinc-800 bg-zinc-900/40';
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
@@ -205,7 +206,10 @@ export const PerformancePanel: React.FC<{
   load?: (q: PerfQuery) => Promise<PerfReport>;
 }> = ({ names, refreshKey = 0, load = loadPerformance }) => {
   const ids = { title: useId(), cls: useId(), bot: useId(), since: useId() };
-  const [by, setBy] = useState<PerfBy>('bot');
+  // On kwant Cloud every bot runs on kwant AI, so there are no models to compare: always by bot, no switch.
+  const { hosted } = useHosted();
+  const [pickedBy, setBy] = useState<PerfBy>('bot');
+  const by: PerfBy = hosted ? 'bot' : pickedBy;
   const [since, setSince] = useState<PerfSince>('30d');
   const [cls, setCls] = useState('');
   const [bot, setBot] = useState('');
@@ -259,19 +263,21 @@ export const PerformancePanel: React.FC<{
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="Group by" className="kw-seg inline-flex">
-          {(['bot', 'model'] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              aria-pressed={by === v}
-              onClick={() => setBy(v)}
-              className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${by === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
-            >
-              {v === 'bot' ? 'By bot' : 'By model'}
-            </button>
-          ))}
-        </div>
+        {!hosted && (
+          <div role="group" aria-label="Group by" className="kw-seg inline-flex">
+            {(['bot', 'model'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={by === v}
+                onClick={() => setBy(v)}
+                className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${by === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
+              >
+                {v === 'bot' ? 'By bot' : 'By model'}
+              </button>
+            ))}
+          </div>
+        )}
         <label htmlFor={ids.cls} className="sr-only">
           Kind of work
         </label>

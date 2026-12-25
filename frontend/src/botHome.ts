@@ -217,7 +217,8 @@ export function teamNamed(name: string): string {
   const n = name.trim();
   return TEAM_OWN_WORD.test(n) ? n : `${n} team`;
 }
-const TEAM_OWN_WORD = /(?:^|[^\p{L}\p{M}\p{Nd}])[Tt][Ee][Aa][Mm]$|T(?:eam|EAM)$/u;
+// A lookbehind, not (?:^|[^…]): Node 26's regex engine misses a [^…] on an emoji when the pattern ends in $.
+const TEAM_OWN_WORD = /(?<![\p{L}\p{M}\p{Nd}])[Tt][Ee][Aa][Mm]$|T(?:eam|EAM)$/u;
 
 /** "5m ago", "2h ago", "3d ago", else the date: short, for the recent-work cards. */
 export function ago(iso: string, now: number = Date.now()): string {
