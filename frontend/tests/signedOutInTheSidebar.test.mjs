@@ -108,7 +108,7 @@ const line = (host) => button(host)?.textContent.trim() ?? '';
 const bar = (host) => host.querySelector('[data-get-started-banner]') !== null;
 const NEVER = 'No account yet · Getting started';
 const SIGNED_OUT = 'Claude is signed out · Sign in again';
-const KEY_REFUSED = 'Claude’s key stopped working · Update key';
+const KEY_REFUSED = "Claude's key no longer works · Update key";
 
 test('a lost Claude sign-in: the line says so, and a press opens that account', async () => {
   const { host, views } = await open([engine('claude', 'signed_out')], [account('prf_other', { priority: 0, name: 'Spare', kind: 'subscription' }), LOST]);
@@ -183,6 +183,11 @@ test('a refused key: its own words, for a key account and for a key saved on thi
   document.body.replaceChildren();
   const saved = await open([engine('claude', 'not_installed'), engine('anthropic_api', 'signed_out', { kind: 'api' })], [{ ...LOST, account_label: 'API key', signed_in: true }]);
   assert.equal(line(saved.host), KEY_REFUSED);
+  unmount();
+  document.body.replaceChildren();
+  // A Custom API account goes by its own name; a very long one is shortened, never the words after it.
+  const custom = await open([engine('claude', 'not_installed'), engine('custom_api', 'error', { kind: 'api' })], [account('prf_custom', { name: 'Reading room on the second floor', engine: 'custom', kind: 'custom_api', last_error: 'auth' })]);
+  assert.equal(line(custom.host), "Reading room on the…'s key no longer works · Update key");
 });
 
 test('several lost: the one the space uses first', async () => {
