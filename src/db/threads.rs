@@ -771,6 +771,31 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// How the turn after a late answer ended, on a delegation that had already ended (at
+    /// `ended_at`, `None` for a row without one): its status and error only. `ended_at` stays, so
+    /// its batch and its board card still know it by the same end. `false`, and nothing changes,
+    /// when it was opened again since (sent back, carried on), or when it already reads
+    /// `completed` and still does.
+    pub async fn end_delegation_late(
+        &self,
+        id: &str,
+        ended_at: Option<DateTime<Utc>>,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE delegations SET status = ?1, error = ?2 WHERE id = ?3 AND ended_at IS ?4 \
+             AND status NOT IN ('queued', 'running') AND NOT (status = 'completed' AND ?1 = 'completed')",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(id)
+        .bind(ended_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Opens an ended delegation again (failed, cancelled or interrupted) to carry on in its
     /// thread: back to `queued`, with its restart count and end cleared (and no "still working"
     /// note for its old follow-up time). `false` if it was open or completed, or someone else
