@@ -220,9 +220,20 @@ fn busy_exit(summary: &str, excerpt: Option<&str>) -> Option<busy_retry::Exit> {
     busy_retry::gave_up(summary).or_else(|| excerpt.and_then(busy_retry::gave_up))
 }
 
-/// Whether the task's latest run ended on a busy browser step that may have reached outside and
-/// nothing put the task back since: only the person can tell whether that step went through.
+/// What the task's latest run left open, in kwnt's own give-up words: a browser step that may have
+/// reached outside and that the browser never answered. It is kept with the run's claim, so it
+/// doesn't matter how the run ended. `None` once the task was put back.
+pub(super) async fn open_step(state: &AppState, task_id: &str) -> Result<Option<String>, DbError> {
+    Ok(state.db.open_browser_step(task_id).await?.map(|s| busy_retry::saved_failure(&s)))
+}
+
+/// Whether the task's latest run left a browser step open that may have reached outside
+/// ([`open_step`]), or failed on one, and nothing put the task back since: only the person can tell
+/// whether that step went through.
 pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<bool, DbError> {
+    if state.db.open_browser_step(task_id).await?.is_some() {
+        return Ok(true);
+    }
     let failures = state.db.failures_of(task_id).await?;
     let outward = failures.last().is_some_and(|f| busy_exit(&f.summary, f.excerpt.as_deref()) == Some(busy_retry::Exit::Outward));
     Ok(outward && !state.db.put_back_since_failure(task_id).await?)
@@ -1097,7 +1108,11 @@ pub async fn needs_you(state: &AppState, task: &Task) -> Vec<Value> {
             };
             items.push(json!({"kind": "autofix_suggested", "id": a.id, "text": cut(&text, 200)}));
         }
-        if let Some(f) = last {
+        // A step its run left open comes first: the bot may have blocked the task with no failure
+        let open = state.db.open_browser_step(&task.id).await.ok().flatten().is_some();
+        if open {
+            items.push(json!({"kind": "fix_needed", "id": last.map_or(&task.id, |f| &f.id), "text": BUSY_OUTWARD_FIX}));
+        } else if let Some(f) = last {
             let over_budget = || async {
                 let attempts = state.db.attempts_of(&task.id).await.unwrap_or_default();
                 attempts.iter().rev().find(|a| a.failure_id == f.id).is_some_and(|a| a.status == "skipped" && a.reason.starts_with("over_recovery_budget"))

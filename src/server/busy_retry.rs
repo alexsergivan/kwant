@@ -183,10 +183,11 @@ impl Step {
         super::restart_resume::outward(&self.tool, &self.args)
     }
 
-    /// As it is saved with the running reply: a step the restart record says was cut off.
-    fn record(&self) -> String {
+    /// As it is saved with the running reply `turn_id` and its board task: a step the restart
+    /// record says was cut off.
+    fn record(&self, turn_id: &str) -> String {
         let step = super::restart_resume::Step {
-            id: String::new(),
+            id: turn_id.to_string(),
             name: self.tool.clone(),
             args: self.args.clone(),
             read_only: false,
@@ -266,16 +267,27 @@ fn settle(turn_id: &str, step: Step, ended: Ended) -> (Option<Step>, Vec<Step>) 
     }
 }
 
+/// Saves `step` with the running reply, and with the run of the board task the turn works on, if
+/// any, whoever watches: however that run ends, the task then waits for the person
+/// (`missions::autofix::may_have_sent`).
 async fn save(db: &crate::db::Database, turn_id: &str, step: &Step) {
-    if let Err(e) = db.set_running_browser_step(turn_id, &step.record()).await {
+    let record = step.record(turn_id);
+    if let Err(e) = db.set_running_browser_step(turn_id, &record).await {
         tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't save a browser step with its running reply: {e}");
+    }
+    if let Err(e) = db.set_claim_browser_step(turn_id, &record).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't save a browser step with its board task: {e}");
     }
 }
 
 /// A step that can't be forgotten stays saved: a restart then asks once too often, never too little.
 async fn forget(db: &crate::db::Database, turn_id: &str, step: &Step) {
-    if let Err(e) = db.clear_running_browser_step(turn_id, &step.record()).await {
+    let record = step.record(turn_id);
+    if let Err(e) = db.clear_running_browser_step(turn_id, &record).await {
         tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't clear a browser step from its running reply: {e}");
+    }
+    if let Err(e) = db.clear_claim_browser_step(&record).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't clear a browser step from its board task: {e}");
     }
 }
 
@@ -545,6 +557,13 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
         ),
         _ => format!("{STAYED_BUSY}{MAX_RETRIES} automatic retries of `{tool}`", tool = step.tool),
     }
+}
+
+/// [`unwatched_failure`] for a step a board task's run left open, as [`save`] kept it.
+pub(super) fn saved_failure(record: &str) -> String {
+    let saved = serde_json::from_str::<super::restart_resume::Step>(record);
+    let (tool, args) = saved.map_or_else(|_| ("browser_act".into(), String::new()), |s| (s.name, s.args));
+    unwatched_failure(&Step { tool, args }, &Exit::Outward)
 }
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
