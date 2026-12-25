@@ -550,6 +550,9 @@ async fn ask_card(scope: &TurnScope, lead: &Kwant, question: &str, choices: &[St
     if let Some(m) = card_message(state, &q).await {
         super::asks::set_meta_key(state, &m, key, json!(true)).await;
     }
+    // Only the person's own chains get here ([`super::outsider_turns::Follow`]). No turn asked this
+    // card, so in a customer's or a guest's thread its own id says whose it is
+    super::outsider_turns::note_turn(state, &q.id, q.thread_id.as_deref(), None, false).await;
     let rows = state.db.close_plain_waiting(&lead.id, scope.channel_id.as_deref(), direct.as_deref(), scope.thread_id.as_deref()).await.unwrap_or_default();
     super::waiting::closed(state, &rows, super::waiting::REASON_REPLACED);
     let hours = super::waiting::follow_up_hours(state).await;
@@ -579,6 +582,11 @@ pub(super) async fn on_card_answer(state: &AppState, q: &Question, answer: &str)
     }
     if answer.trim().eq_ignore_ascii_case(ENOUGH) {
         return true;
+    }
+    // In a customer's or a guest's thread, a card nobody can say the start of is answered like any
+    // other question there: its turn asks about every call
+    if !super::outsider_turns::follow_up_of(state, q.thread_id.as_deref(), Some(&q.id)).await.is_own() {
+        return false;
     }
     let Ok(Some(lead)) = state.db.get_kwant(&q.kwant_id).await else {
         return true;

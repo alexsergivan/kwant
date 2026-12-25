@@ -35,6 +35,7 @@ import { type InboxItem, type ReviewItem, type HeldAction, type HeldStatus, type
 import { AwayError } from '../away';
 import { LOOKS_GOOD, noChecksSet, redoLabel, redoTitle, rollbackShown as rollbackFor } from '../doneAway';
 import { type Checkpoint, type RestorePreview, MissionError, RESTORE_ACTION_LABELS, conflictText, missionsApi, newIdempotencyKey, restoreErrorText } from '../missions';
+import { aiNameHere, useHosted } from '../hosted';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ImageViewer } from './Attachments';
 import { ModernAvatar } from './ModernAvatar';
@@ -199,6 +200,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
   checkBox,
 }) => {
   const phone = usePhoneLayout();
+  const { hosted } = useHosted();
   const uid = useId();
   const titleId = `${uid}-title`;
   const [held, setHeld] = useState<Record<string, HeldState>>(() => Object.fromEntries(item.held_actions.map((h) => [h.approval_id, heldFrom(h)])));
@@ -418,7 +420,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
   const rechecking = isRechecking(item) || !!staleHere?.rechecking;
   const tone = rechecking || checking ? BEING_CHECKED_TONE : VERDICT_TONE[v.result];
   const VIcon = tone.icon;
-  const meta = rechecking ? null : checkerMeta(item);
+  const meta = rechecking ? null : checkerMeta(item, aiNameHere(hosted));
   const why = verdictLine(v);
   // Part B 5: "Needs you" and one plain line why; a line made here says the confidence, so the chip doesn't.
   const conf = rechecking || (!why.ownWords && v.result === 'needs_you') ? null : confidenceText(v);
