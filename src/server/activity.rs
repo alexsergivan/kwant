@@ -291,7 +291,7 @@ impl LinkOpen {
         match navigated {
             Ok(nav) => Self::Opened(nav.title.clone()),
             Err(BrowserError::Navigation(reason)) => Self::Failed(reason.clone()),
-            Err(BrowserError::SiteRule(refusal)) => Self::Failed(refusal.message.clone()),
+            Err(BrowserError::SiteRule(refusal) | BrowserError::SiteRuleBeforeOpening(refusal)) => Self::Failed(refusal.message.clone()),
             Err(other) => Self::Failed(other.to_string()),
         }
     }
