@@ -136,11 +136,24 @@ async fn a_space_without_an_account_is_asked_on_the_map_to_add_one() {
     assert_eq!(draw(&env, "you/app").await, NO_ENGINE_MESSAGE);
 }
 
+/// The way a person gets there in Settings: the main account can't be turned off, so a second one is
+/// made the main one, This machine is turned off, and then the second one is removed. The main role
+/// goes back to This machine, which stays off.
 #[tokio::test]
 async fn this_machine_turned_off_is_said_on_the_map() {
     let env = only_claude().await;
+    let (s, work) = call(&env.app, "POST", "/api/profiles", Some(json!({"engine": "claude", "name": "Work", "kind": "cli_home"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{work}");
+    let work = format!("/api/profiles/{}", work["id"].as_str().unwrap());
+    let (s, v) = call(&env.app, "PATCH", &work, Some(json!({"is_default": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = call(&env.app, "PATCH", &format!("/api/profiles/{SYSTEM}"), Some(json!({"enabled": false}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&env.app, "DELETE", &work, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (_, all) = call(&env.app, "GET", "/api/profiles", None).await;
+    let claude: Vec<_> = all.as_array().unwrap().iter().filter(|p| p["engine"] == "claude").map(|p| (&p["id"], &p["enabled"], &p["is_default"])).collect();
+    assert_eq!(claude, [(&json!(SYSTEM), &json!(false), &json!(true))], "only This machine is left, and it is off");
     assert_eq!(draw(&env, "you/app").await, HOST_OFF_MESSAGE);
 }
 
