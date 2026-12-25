@@ -402,8 +402,9 @@ because kwant counts tokens when a model call returns.
   → `cancelled`: also kwant, when a hand-off is cancelled.
 - Event kind `released` is used when a runner turn ends with the task still `working` (`attempts` +1).
   If that was the last attempt, kwant then moves it `ready` → `blocked`. `blocked_reason`, which the
-  chat line quotes, is the turn's error (its first line) or the denied action, masked and at most 160
-  characters; after a stall or a usage limit it is "no review after its last attempt".
+  chat line quotes, is the turn's error (its first line, plus the next one when it ends in ":") or the
+  denied action (the tool named once), masked, on one line and at most 160 characters; after a stall or
+  a usage limit it is "no review after its last attempt".
 - `POST /api/tasks/:id/retry` resets `attempts` to 0.
 - `POST /api/missions` also takes `tasks` (same shape as `mission_plan` tasks) and `lead_kwant_id`,
   `channel_id`, `thread_id`. A command check in a person-created mission is approved at once.
@@ -587,7 +588,7 @@ acceptance, a routine) is only ever proposed; it applies when the person approve
 ### Failures
 
 - `task_failures` (append-only): `id`, `task_id`, `attempt`, `source` (`check`, `turn`, `lease`, `budget`, `routine`, `handoff`), `class`, `summary`, `excerpt`, `checkpoint_id` (the last good `after_run`), `created_at`, and server-only `diagnostics_path`.
-- `classify(source, status, text)` is deterministic. A check that failed is `check_failed`, or `bad_spec` when its command can't run (exit 127, "command not found"). A check that errored is `transient` for a timeout or 429/5xx (an `http` check whose connection was refused, dropped or timed out says "network error" by reqwest's error kind, not its wording), else `bad_spec`. A lease that ran out or a turn that ended without a review is `stalled`; over budget is `budget`; a denied action is `denied`; a task waiting on the person is `needs_input`; a waiting check past its `wait_hours` is `waited_too_long`. Other errors are `quota` (a usage limit or empty balance: Claude's "usage limit reached" / "hit your limit" / "5-hour limit reached", credit too low, insufficient_quota, 402, and kwant's own "is out of usage" / "Quota exceeded"), then `auth` (not logged in, 401, expired token, and kwant's own "signed out or its key was rejected" / "No account can run bots" / no other account on), then `transient` (rate limit, overloaded, timeouts, connection errors, 429/500/502/503/504/529 as whole numbers), else `unknown`.
+- `classify(source, status, text)` is deterministic. A check that failed is `check_failed`, or `bad_spec` when its command can't run (exit 127, "command not found"). A check that errored is `transient` for a timeout or 429/5xx (an `http` check whose connection was refused, dropped or timed out says "network error" by reqwest's error kind, not its wording), else `bad_spec`. A lease that ran out or a turn that ended without a review is `stalled`; over budget is `budget`; a denied action is `denied`; a task waiting on the person is `needs_input`; a waiting check past its `wait_hours` is `waited_too_long`. Other errors are `quota` (a usage limit or empty balance: Claude's "usage limit reached" / "hit your limit" / "5-hour limit reached", credit too low, insufficient_quota, 402, and kwant's own "is out of usage" / "Quota exceeded"), then `auth` (not logged in, 401, expired token, and kwant's own "signed out or its key was rejected" / "No account can run bots" / no other account on), then `transient` (rate limit, overloaded, timeouts, connection errors, 429/500/502/503/504/529 as whole numbers), else `unknown`. An error that ends with kwant's own sentence for a Claude, Codex or Grok that couldn't be started ("kwant couldn't start Claude on this computer. …") is `transient` too, whatever is in front of it; a failed hand-off with it still stays in Needs you until its own work is done.
 - The text is redacted before it is stored. Labelled values are masked however short they are: `password=`/`token=`/`secret=`/`key=` and their `--flag value` / `--flag=value` forms (including `--…-key`), `"key": "…"`, `Authorization:` (the scheme is kept), the password in `user:pass@host`, and `-p`/`-a` only on a line that runs `mysql`, `mysqldump`, `mysqladmin`, `mariadb`, `sshpass` or `redis-cli`. A bare word is masked when it has a known key prefix (`sk-`, `xai-`, `ghp_`…) or reads as generated: 20+ letters and digits that break into short pieces (a hex or mixed-case key). Names built from words and a number, paths, URLs and UUIDs stay readable, and only the secret word itself is replaced. Masking is idempotent, so text masked twice is unchanged. A short bare password with no label can't be told from a word and is not masked. A check's spec is masked the same way wherever it is shown (task JSON, Needs-you text, failure excerpt, retry prompt, workflow changes); the stored spec keeps the real values, and a `workflow_propose` whose spec still holds `[redacted]` is refused. The excerpt is at most 2,000 characters. The full redacted output goes to `<data_dir>/autofix/<task_id>/<uuid>.log` (folder 0700, file 0600, 256 KB). No route returns that path.
 
 ### Attempts
@@ -1465,6 +1466,8 @@ A goal that stops being met opens a **remediation mission** on the Mission Contr
 
 At most 2 attempts per incident (`MAX_ATTEMPTS`), a 10 minute cooldown between them (`COOLDOWN_MS`), `max_fixes_per_day` (default 3; an Investigate plus its Fix counts as one) and the goal's token budget. Past any bound the goal goes `needs_you` with a reason: `budget`, `max_fixes`, `max_attempts`, `fix_failed`, `conflict`, `declined` or `fix_ready` (diagnosis ready, Fix held). A replan logs `replanned`.
 
+When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
+
 ### Priority and conflicts
 
 Priority 1/2/3. One remediation per folder runs at a time; a goal that waits is `waiting` with `status_reason` set to the other goal's id. After a verified fix, the folder's other approved goals are re-checked; a goal that flips met to not_met logs `conflict`, goes `needs_you` and gets no automatic fix (so two goals cannot undo each other).
@@ -1485,11 +1488,11 @@ List rows and `GET /api/goals/:id` carry `open_mission {id,title,status,attempt,
 
 ### Timeline events
 
-`investigated`, `fix_approved`, `replanned`, `conflict`, `waiting`, `grouped`, `notice_capped`.
+`investigated`, `fix_approved`, `stopped` (`what`: `look` or `fix`), `replanned`, `conflict`, `waiting`, `grouped`, `notice_capped`.
 
 ### Known limits
 
-Read-only Investigate is enforced by the brief only. A failed Investigate or Fix replans while attempts remain. Typed predicates are not evaluated by a task's own checks: the goal's re-check decides. `from_task` defaults: interval 60 minutes, confirm_failures 2, budget 0, max_fixes 3, priority 2, mode `suggest`.
+Read-only Investigate is enforced by the brief only. An Investigate or Fix that fails by itself replans while attempts remain. A stopped one tried again may run beside a remediation another goal of the folder opened meanwhile. Typed predicates are not evaluated by a task's own checks: the goal's re-check decides. `from_task` defaults: interval 60 minutes, confirm_failures 2, budget 0, max_fixes 3, priority 2, mode `suggest`.
 
 ## 23. Lessons (0.6.8, self-improving bots round 1)
 

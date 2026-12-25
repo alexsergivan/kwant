@@ -1309,6 +1309,78 @@ async fn transient_failures_back_off_1_5_25_minutes_and_survive_a_restart() {
     assert_eq!(waits, [1, 5, 25]);
 }
 
+/// What a turn says when its claude couldn't be started (`drivers::cli::start_failure`).
+const COULDNT_START: &str = "kwant couldn't start Claude on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.";
+
+// failed-start-waits-before-retry: it waits 1, then 5 minutes, and the board has what it shows
+// meanwhile (why, and when it tries again); the last attempt ends it and the owner's chat says so
+#[tokio::test]
+async fn a_failed_start_waits_1_then_5_minutes_and_the_last_attempt_tells_the_person() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let tid = person_task(&e, json!([])).await;
+    let mut waits = Vec::new();
+    for _ in 0..2 {
+        let started = Utc::now();
+        claim(&e, &tid).await;
+        runner::after_turn(&e.state, &tid, Some(COULDNT_START), started).await;
+        let t = task(&e, &tid).await;
+        assert_eq!((t["state"].as_str(), t["last_failure"]["class"].as_str()), (Some("failed"), Some("transient")), "{t}");
+        assert_eq!(t["last_failure"]["summary"], COULDNT_START, "{t}");
+        let a = &t["autofix"];
+        assert_eq!((a["strategy"].as_str(), a["status"].as_str()), (Some("wait_and_retry"), Some("scheduled")), "{a}");
+        waits.push((at(&a["not_before"]) - at(&t["last_failure"]["created_at"])).num_minutes());
+        // Not due yet: the tick leaves it
+        kwnt::server::missions::autofix::run_due(&e.state).await;
+        assert_eq!(task(&e, &tid).await["state"], "failed");
+        // The wait is over
+        let aid = a["id"].as_str().unwrap();
+        e.state.db.exec_raw_for_test(&format!("UPDATE autofix_attempts SET not_before = '2026-01-01T00:00:00Z' WHERE id = '{aid}'")).await.unwrap();
+        kwnt::server::missions::autofix::run_due(&e.state).await;
+        assert_eq!(task(&e, &tid).await["state"], "ready");
+    }
+    assert_eq!(waits, [1, 5]);
+
+    let started = Utc::now();
+    claim(&e, &tid).await;
+    runner::after_turn(&e.state, &tid, Some(COULDNT_START), started).await;
+    let t = task(&e, &tid).await;
+    assert_eq!((t["state"].as_str(), t["attempts"].as_i64()), (Some("blocked"), Some(3)), "{t}");
+    assert_eq!(t["last_failure"]["summary"], COULDNT_START, "{t}");
+    let a = attempts(&e, &tid).await;
+    assert_eq!(a.len(), 3, "{a:?}");
+    assert_eq!(a[2].status, "skipped", "no fourth try: {a:?}");
+    let lines: Vec<_> = e.state.db.list_messages(&e.bot.id, 50).await.unwrap().into_iter().filter(|m| m.text.starts_with("Blocked: \"Fix it\"")).collect();
+    assert_eq!(lines.len(), 1, "told once: {lines:?}");
+}
+
+// ...and a routine's failed start, which arrives with text in front, waits the same way
+#[tokio::test]
+async fn a_routine_run_that_couldnt_start_waits_before_its_retry() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let new = NewRoutine {
+        kwant_id: e.bot.id.clone(),
+        channel_id: Some(e.general.clone()),
+        name: "Morning digest".into(),
+        instructions: "Post the digest".into(),
+        schedule: json!({"type": "interval", "every_minutes": 60}).to_string(),
+        ..Default::default()
+    };
+    let routine = e.state.db.create_routine(&new).await.unwrap();
+    let run = e.state.db.start_routine_run(&routine.id, "schedule", "running", None).await.unwrap();
+    listener::on_routine_run(&e.state, &routine.id, &run.id, "running").await;
+    let failed = e.state.db.task_by_source("routine", &run.id).await.unwrap().unwrap();
+    let error = format!("the bot's turn failed: {COULDNT_START}");
+    e.state.db.finish_routine_run(&run.id, "error", Some(&error), None).await.unwrap();
+    listener::on_routine_run(&e.state, &routine.id, &run.id, "error").await;
+    let t = task(&e, &failed.id).await;
+    assert_eq!(t["last_failure"]["class"], "transient", "{t}");
+    let a = &t["autofix"];
+    assert_eq!((a["strategy"].as_str(), a["status"].as_str()), (Some("wait_and_retry"), Some("scheduled")), "{a}");
+    assert_eq!((at(&a["not_before"]) - at(&t["last_failure"]["created_at"])).num_minutes(), 1, "{a}");
+}
+
 // 6
 #[tokio::test]
 async fn auth_budget_and_denied_are_never_retried_and_ask_the_person() {
@@ -1430,6 +1502,31 @@ async fn a_stopped_task_says_which_action_was_denied() {
     assert_eq!(why_it_stopped(None, Some("send to bob@example.com")).await, "denied: mcp__gmail__send: send to bob@example.com");
     // On one line, whatever the call held
     assert_eq!(why_it_stopped(None, Some("send text=Hello\n\nBob.")).await, "denied: mcp__gmail__send: send text=Hello Bob");
+}
+
+#[tokio::test]
+async fn a_stopped_task_names_the_denied_tool_once() {
+    let summary = kwnt::server::missions::checkpoints::summary;
+    let send = summary("mcp__gmail__send", &json!({"to": "bob@example.com"}));
+    assert_eq!(why_it_stopped(None, Some(&send)).await, "denied: mcp__gmail__send: to=bob@example.com");
+    let bare = summary("mcp__gmail__send", &json!({}));
+    assert_eq!(why_it_stopped(None, Some(&bare)).await, "denied: mcp__gmail__send");
+}
+
+#[tokio::test]
+async fn a_stopped_task_says_the_cause_under_its_first_line() {
+    let err = "Grok finished without an answer. Its last output:\n\n  connection to the model was lost\nat run (main.rs:1)";
+    assert_eq!(why_it_stopped(Some(err), None).await, "Grok finished without an answer. Its last output: connection to the model was lost");
+    // Nothing under it: the line as it is
+    assert_eq!(why_it_stopped(Some("Its last output:\n \n"), None).await, "Its last output:");
+}
+
+#[tokio::test]
+async fn a_stopped_task_says_its_error_on_one_clean_line() {
+    let err = "\u{200b}\n\u{1b}[31mBuild\u{1b}[0m\tfailed\rin\u{2028}step   tw\u{200b}o\u{7}\nmore";
+    assert_eq!(why_it_stopped(Some(err), None).await, "Build failed in step two");
+    let err = "Could not open https://example.com/in/Zq8VwK3mT9pL2rX7nB4c/go twice";
+    assert_eq!(why_it_stopped(Some(err), None).await, "Could not open https://example.com/in/[redacted]/go twice");
 }
 
 // The whole way: a mission's runner turn whose model fails, and the line in the mission's chat

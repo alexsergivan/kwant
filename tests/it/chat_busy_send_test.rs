@@ -4,7 +4,11 @@
 //! nothing runs the message again by itself. Any other failed reply reads as before.
 
 use crate::common::*;
-use kwnt::db::{models::Message, parked::ParkedTurn, waiting::STOPPED};
+use kwnt::db::{
+    models::Message,
+    parked::{NewParkedTurn, ParkedTurn},
+    waiting::STOPPED,
+};
 use kwnt::drivers::RuntimeEvent;
 use kwnt::server::{busy_retry, parked, routes};
 use serde_json::{json, Value};
@@ -26,6 +30,11 @@ fn harmless() -> Value {
 /// browser (noted as a browser tool call notes it). Returns the turn's id.
 async fn send_with_busy_step(env: &Env, prompt: &str, step: Value) -> String {
     send_direct(env, &env.a, prompt, json!({})).await;
+    note_busy_step(env, step).await
+}
+
+/// Bot A's running reply meets a busy browser at `step`. Returns the turn's id.
+async fn note_busy_step(env: &Env, step: Value) -> String {
     for _ in 0..600 {
         let turns = env.state.turns.active_turns();
         if let Some(t) = turns.iter().find(|t| t.kwant_id == env.a && t.state == "running") {
@@ -40,6 +49,7 @@ async fn send_with_busy_step(env: &Env, prompt: &str, step: Value) -> String {
 /// How a reply ended: the chat, what is parked, and the open Needs-you lines.
 struct End {
     chat: Vec<Message>,
+    /// Still waiting to run: a turn that ran keeps its row (`run_by_itself` leaves one).
     parked: Vec<ParkedTurn>,
     asks: Vec<String>,
     /// Needs-you items opened since `rx` was made, also ones closed again since.
@@ -59,7 +69,7 @@ async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
     }
     End {
         chat: messages(env, &env.a).await,
-        parked: env.state.db.list_parked().await.unwrap(),
+        parked: env.state.db.list_parked().await.unwrap().into_iter().filter(|p| p.status == "pending").collect(),
         asks: items.into_iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).map(|i| i.question).collect(),
         opened,
     }
@@ -91,7 +101,7 @@ impl End {
     }
 }
 
-/// Nothing is parked, and nothing runs the message again.
+/// Nothing waits to run, and nothing runs the message again.
 async fn not_run_again(env: &Env, end: &End, tag: &str) {
     assert!(end.parked.is_empty(), "{:?}", end.parked);
     assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
@@ -176,6 +186,89 @@ async fn a_reply_that_goes_silent_after_a_busy_send_is_not_started_over() {
     not_run_again(&env, &end, "CBSSILENT").await;
 }
 
+// A reply that ends normally, its last step a busy one
+
+impl End {
+    /// One ask, opened once and still open; the chat says it too.
+    fn keeps_one_ask(&self, needle: &str) {
+        assert!(self.asks.len() == 1 && self.asks[0].contains(needle), "{:?}", self.asks);
+        assert_eq!(self.opened, 1, "and only ever one");
+        let notes = self.with_meta("browser_busy_stopped");
+        assert!(notes.len() == 1 && notes[0].text == self.asks[0], "{:#?}", self.chat);
+    }
+}
+
+/// The marker that makes the fake CLI reply exactly `text`.
+fn replies(text: &str) -> String {
+    use base64::Engine;
+    format!("REPLYTEXT:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// A turn of bot A's chat that no message of the person starts (their message closes what waits there).
+async fn run_by_itself(env: &Env, prompt: String, reason: &'static str) {
+    let now = chrono::Utc::now();
+    let turn = NewParkedTurn {
+        kwant_id: env.a.clone(),
+        channel_id: None,
+        direct_kwant_id: Some(env.a.clone()),
+        thread_id: None,
+        delegation_id: None,
+        depth: 0,
+        prompt,
+        retry_at: now,
+        reason,
+    };
+    env.state.db.park_turn(&turn).await.unwrap().expect("parked");
+    assert_eq!(parked::run_due(&env.state, now + chrono::Duration::seconds(1)).await, 1);
+}
+
+#[tokio::test]
+async fn a_reply_that_ends_on_a_busy_send_keeps_its_one_ask() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    send_with_busy_step(&env, "Post it CBSDONE HANGONCE:cbsdone:2500 REPLYTAG:cbsdone", send()).await;
+    let end = ended(&env, rx).await;
+    end.keeps_one_ask(CHECK);
+    not_run_again(&env, &end, "CBSDONE").await;
+}
+
+/// The reply's own last line would be a second item.
+#[tokio::test]
+async fn a_reply_that_ends_on_a_busy_send_and_says_blocked_keeps_one_ask() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let reply = replies("The text is ready.\n\nBlocked: there is no picture yet. Add one to the chat.");
+    send_with_busy_step(&env, &format!("Post it CBSBLOCKED HANGONCE:cbsblocked:2500 {reply}"), send()).await;
+    let end = ended(&env, rx).await;
+    end.keeps_one_ask(CHECK);
+    assert_eq!(env.state.db.list_waiting(None).await.unwrap().len(), 1, "nothing else waits on the person");
+}
+
+/// Decide-first holds the reply; the decided one is the same reply to the person.
+#[tokio::test]
+async fn a_held_reply_that_ended_on_a_busy_send_keeps_its_one_ask() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    let reply = replies("Three directions are ready.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?");
+    send_with_busy_step(&env, &format!("Make three directions CBSHELD HANGONCE:cbsheld:2500 {reply}"), send()).await;
+    wait_for("the decided reply", || async {
+        messages(&env, &env.a).await.iter().any(|m| m.meta.as_deref().is_some_and(|x| x.contains("\"decide_first\"")))
+    })
+    .await;
+    ended(&env, rx).await.keeps_one_ask(CHECK);
+}
+
+#[tokio::test]
+async fn a_reply_still_busy_after_its_retries_keeps_its_one_ask() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    run_by_itself(&env, "Read it CBSSPENT HANGONCE:cbsspent:2500 REPLYTAG:cbsspent".into(), busy_retry::REASON_2).await;
+    note_busy_step(&env, harmless()).await;
+    let end = ended(&env, rx).await;
+    end.keeps_one_ask("the browser stayed busy");
+    not_run_again(&env, &end, "CBSSPENT").await;
+}
+
 // Guards, green before the change too
 
 #[tokio::test]
@@ -222,4 +315,26 @@ async fn a_reply_the_person_stopped_after_a_busy_send_asks_nothing() {
     assert!(end.asks.is_empty() && end.opened == 0, "{:?}", end.asks);
     assert!(end.with_meta("browser_busy").is_empty(), "{:#?}", end.chat);
     assert_eq!(end.with_meta("stopped_by_person").len(), 1, "{:#?}", end.chat);
+}
+
+/// What stopped in the chat before a reply still closes when that reply finishes.
+#[tokio::test]
+async fn an_older_stop_still_closes_when_a_later_reply_ends() {
+    let env = setup().await;
+    let a = Some(env.a.as_str());
+    let older = env.state.db.add_stopped(&env.a, None, a, None, Some("m1"), "The reply stopped.", None).await.unwrap().0;
+    let mut rx = env.state.event_sender.subscribe();
+    run_by_itself(&env, "Read it CBSLATER REPLYTAG:cbslater".into(), "usage_limit").await;
+    wait_reply(&env, &env.a, "answer cbslater").await;
+    wait_for("the reply to end", || async { env.state.turns.active_turns().is_empty() }).await;
+    assert!(env.state.db.list_waiting(None).await.unwrap().is_empty());
+    let mut why = None;
+    loop {
+        match rx.try_recv() {
+            Ok(RuntimeEvent::WaitingUpdated { item }) if item["id"] == older.id => why = Some(item["reason"].clone()),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(why, Some(json!("later_reply")));
 }

@@ -318,6 +318,15 @@ export function planHeader(m: BotPlanMeta, bot: string, busy: PlanBusy = null): 
   }
 }
 
+/**
+ * A step Apply did only in part: the part of its answer meant for the person. What comes before it
+ * tells the bot what was saved. The words are `settings_update`'s (src/server/bot_actions.rs).
+ */
+export function notAllSaved(reason: string | null): string | null {
+  const at = reason?.indexOf('Not everything was saved: ') ?? -1;
+  return at < 0 ? null : reason!.slice(at);
+}
+
 /** The status line, from the meta and (for what stays after Undo all) the last reply's results. */
 export function planStatus(m: BotPlanMeta, busy: PlanBusy = null, results: PlanStepResult[] = []): { label: string; tone: PlanTone } {
   const n = planSize(m);

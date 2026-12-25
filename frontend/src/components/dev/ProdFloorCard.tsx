@@ -303,7 +303,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         <h3 id={headingId} className="min-w-0 text-meta text-zinc-400 [overflow-wrap:anywhere]">
           <span className="font-mono text-meta font-bold text-warn">Production floor</span>
           <span className="sr-only">: </span>
-          <span className="before:content-['·_'] before:text-zinc-500" data-floor-who>
+          <span className="before:content-['_·_'] before:text-zinc-500" data-floor-who>
             {' '}
             {floorWho(floor, bot ?? 'A bot')}
           </span>
