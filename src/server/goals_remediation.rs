@@ -280,7 +280,37 @@ async fn sweep_orphans(state: &AppState, now: i64) {
     }
 }
 
+/// The task of a remediation the person stopped, while it stays stopped.
+struct Stopped {
+    task_id: String,
+    /// `look` (Investigate) or `fix`.
+    what: &'static str,
+    at: i64,
+}
+
+/// The look or the fix of `link` the person stopped, if one is: nothing of the remediation runs
+/// until the person tries that task again.
+async fn stopped_of(state: &AppState, link: &GoalLink) -> Option<Stopped> {
+    for (id, what) in [(&link.investigate_task_id, "look"), (&link.fix_task_id, "fix")] {
+        if id.is_empty() {
+            continue;
+        }
+        if let Ok(Some(t)) = state.db.get_task(id).await {
+            if let Some(at) = missions::stopped_at(state, &t).await {
+                return Some(Stopped { task_id: t.id, what, at });
+            }
+        }
+    }
+    None
+}
+
 async fn cancel_mission(state: &AppState, link: &GoalLink) {
+    // A mission shared by other goals' open links stays open
+    let others = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.id != link.id && l.closed_at.is_none());
+    // Its stopped task too: those goals wait for the person to try it again
+    if others && stopped_of(state, link).await.is_some() {
+        return;
+    }
     let tasks = [&link.investigate_task_id, &link.fix_task_id];
     for id in tasks {
         if id.is_empty() {
@@ -292,8 +322,6 @@ async fn cancel_mission(state: &AppState, link: &GoalLink) {
             }
         }
     }
-    // A mission shared by other goals' open links stays open
-    let others = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.id != link.id && l.closed_at.is_none());
     if !others {
         let _ = state.db.set_mission_status(&link.mission_id, "active", "cancelled", Some("kwant")).await;
     }
@@ -364,9 +392,12 @@ async fn settle_links(state: &AppState, now: i64) {
             continue;
         };
         let mission = state.db.get_mission(&link.mission_id).await.ok().flatten();
-        if goal.paused_at.is_some() || mission.as_ref().is_none_or(|m| m.status == "cancelled") {
+        let stopped = stopped_of(state, &link).await;
+        let was_stopped = goal.status == "needs_you" && goal.status_reason == "stopped";
+        // A stopped one stays as it is over a pause: nothing of it runs, and it is still stopped after
+        if goal.paused_at.is_some() && stopped.is_none() || mission.as_ref().is_none_or(|m| m.status == "cancelled") {
             cancel_mission(state, &link).await;
-            let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+            let _ = state.db.close_goal_link(link.id, if was_stopped { "stopped" } else { "cancelled" }, now).await;
             continue;
         }
 
@@ -380,6 +411,29 @@ async fn settle_links(state: &AppState, now: i64) {
                 let _ = state.db.add_goal_event(&goal.id, "withdrawn", "kwant", &json!({"mission_id": link.mission_id, "why": "the goal is met again"})).await;
             }
             continue;
+        }
+
+        // The person stopped the look or the fix: the attempt stays open and stopped until they try
+        // that task again, the goal passes or its mission is cancelled. Said once, never sent
+        if let Some(s) = stopped {
+            if !was_stopped {
+                let _ = state.db.set_goal_status(&goal.id, "needs_you", "stopped", &crate::server::goals::INCIDENT, None).await;
+            }
+            // Per stop, not per task: one tried again and stopped again is said again
+            if !state.db.goal_has_event(&goal.id, "stopped", &format!("\"stopped_at\":{}", s.at)).await.unwrap_or(true) {
+                let _ = state.db.add_goal_event(&goal.id, "stopped", "person", &json!({"task_id": s.task_id, "mission_id": link.mission_id, "what": s.what, "stopped_at": s.at, "attempt": link.attempt})).await;
+            }
+            continue;
+        }
+        if was_stopped {
+            // They cancelled the stopped task: this incident stays stopped, with nothing to try again
+            if fix.state == "cancelled" || inv.as_ref().is_some_and(|i| i.state == "cancelled") {
+                cancel_mission(state, &link).await;
+                let _ = state.db.close_goal_link(link.id, "stopped", now).await;
+                continue;
+            }
+            // They tried it again: the goal follows the same attempt from here
+            let _ = state.db.set_goal_status(&goal.id, "not_met", "", &["needs_you"], None).await;
         }
 
         // Investigate
@@ -542,10 +596,16 @@ async fn open_remediations(state: &AppState, now: i64) {
             continue;
         }
         let incident = incident_of(state, &g).await;
-        // The person cancelled this incident's mission: it is theirs now, nothing reopens it
+        // The person cancelled this incident's mission, or stopped its work and then cancelled it:
+        // it is theirs now, nothing reopens it
         let last = state.db.goal_links(&g.id, 1).await.ok().and_then(|l| l.into_iter().next());
-        if last.is_some_and(|l| l.outcome.as_deref() == Some("cancelled") && l.closed_at.is_some_and(|c| c >= incident)) {
-            let _ = state.db.set_goal_status(&g.id, "needs_you", "declined", &[], None).await;
+        let reason = last.filter(|l| l.closed_at.is_some_and(|c| c >= incident)).and_then(|l| match l.outcome.as_deref() {
+            Some("cancelled") => Some("declined"),
+            Some("stopped") => Some("stopped"),
+            _ => None,
+        });
+        if let Some(reason) = reason {
+            let _ = state.db.set_goal_status(&g.id, "needs_you", reason, &[], None).await;
             continue;
         }
         keyed.push((g, incident));
@@ -555,6 +615,10 @@ async fn open_remediations(state: &AppState, now: i64) {
     let open = open_links_of_goal(state).await;
     let mut holders: std::collections::HashMap<(String, String), Holder> = std::collections::HashMap::new();
     for (link, _space, _folder, _) in &open {
+        // A stopped remediation runs nothing: other goals of the folder neither wait for it nor join it
+        if stopped_of(state, link).await.is_some() {
+            continue;
+        }
         let Ok(Some(holder)) = state.db.get_goal(&link.goal_id).await else { continue };
         holders.entry(incident_key(state, &holder)).or_insert(holder_of(state, link).await);
     }
@@ -752,8 +816,11 @@ async fn join_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
 // -- what the API adds to a goal ---------------------------------------------------------------
 
 /// The held Fix the person can start (`POST /api/tasks/:id/run`): never Investigate, and None
-/// once it has started or when none is held.
+/// once it has started, when none is held, or while the look it needs is stopped.
 async fn run_task_of(state: &AppState, link: &GoalLink) -> Option<String> {
+    if stopped_of(state, link).await.is_some() {
+        return None;
+    }
     let fix = state.db.get_task(&link.fix_task_id).await.ok().flatten()?;
     (fix.held_at.is_some() && matches!(fix.state.as_str(), "ready" | "backlog")).then_some(fix.id)
 }
