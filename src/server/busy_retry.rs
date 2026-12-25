@@ -17,7 +17,16 @@
 //! turn leaves its busy step in a [`Slot`] instead of parking a retry in a chat, its caller waits
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
 //! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
-//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason.
+//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason,
+//! and isn't run again by itself either (not at a limit's reset, on another account or after a stall).
+//!
+//! A reply in a person's own chat that failed after an outward step ([`may_have_sent`]) isn't run
+//! again by itself either (not at a limit's reset, on another account or after a stall), and its one
+//! ask says to check the step first ([`ask_after_failure`]).
+//!
+//! The note on a busy step lives in memory, so for a step that may reach outside it is also saved
+//! with the running reply ([`step_starts`], [`step_ended`]): a kwnt restart then treats it like a
+//! step it cut off mid-call ([`super::restart_resume::cut_off_outward`]) and asks the person.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -56,6 +65,28 @@ pub struct Step {
     pub args: String,
 }
 
+impl Step {
+    fn of(tool: &str, args: &Value) -> Self {
+        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect() }
+    }
+
+    fn is_outward(&self) -> bool {
+        super::restart_resume::outward(&self.tool, &self.args)
+    }
+
+    /// As it is saved with the running reply: a step the restart record says was cut off.
+    fn record(&self) -> String {
+        let step = super::restart_resume::Step {
+            id: String::new(),
+            name: self.tool.clone(),
+            args: self.args.clone(),
+            read_only: false,
+            done: false,
+        };
+        serde_json::to_string(&step).unwrap_or_default()
+    }
+}
+
 fn busy_steps() -> &'static Mutex<HashMap<String, Step>> {
     static STEPS: OnceLock<Mutex<HashMap<String, Step>>> = OnceLock::new();
     STEPS.get_or_init(Default::default)
@@ -69,11 +100,59 @@ pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
     }
     let mut steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
     if busy {
-        let args: String = args.to_string().chars().take(MAX_ARGS_CHARS).collect();
-        steps.insert(turn_id.to_string(), Step { tool: tool.to_string(), args });
+        steps.insert(turn_id.to_string(), Step::of(tool, args));
     } else {
         steps.remove(turn_id);
     }
+}
+
+/// Called right before a turn's browser step runs: one that may reach outside is saved with the
+/// running reply, so a restart in the middle of it knows. Any other step writes nothing. A save
+/// that fails (a full disk) doesn't hold the step up.
+pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value) {
+    let step = Step::of(tool, args);
+    if !turn_id.is_empty() && step.is_outward() {
+        save(db, turn_id, &step).await;
+    }
+}
+
+/// [`note`], and the same for the step saved with the running reply: one that may reach outside
+/// stays saved when it ended busy; once the browser answered (this step or a later one), or a later
+/// step ended busy instead, it is forgotten.
+pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value, busy: bool) {
+    if turn_id.is_empty() {
+        return;
+    }
+    let before = noted(turn_id).filter(Step::is_outward);
+    note(turn_id, tool, args, busy);
+    let step = Step::of(tool, args);
+    if step.is_outward() {
+        if busy {
+            return save(db, turn_id, &step).await;
+        }
+        forget(db, turn_id, &step).await;
+    }
+    if let Some(before) = before.filter(|b| *b != step) {
+        forget(db, turn_id, &before).await;
+    }
+}
+
+async fn save(db: &crate::db::Database, turn_id: &str, step: &Step) {
+    if let Err(e) = db.set_running_browser_step(turn_id, &step.record()).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't save a browser step with its running reply: {e}");
+    }
+}
+
+/// A step that can't be forgotten stays saved: a restart then asks once too often, never too little.
+async fn forget(db: &crate::db::Database, turn_id: &str, step: &Step) {
+    if let Err(e) = db.clear_running_browser_step(turn_id, &step.record()).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't clear a browser step from its running reply: {e}");
+    }
+}
+
+/// The turn's last browser step, if it failed busy and nothing answered after it.
+fn noted(turn_id: &str) -> Option<Step> {
+    busy_steps().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned()
 }
 
 /// The turn's last browser step, if it failed busy and nothing answered after it. Forgets it.
@@ -212,9 +291,15 @@ pub(super) async fn after_turn(
         }
         return;
     }
-    let line = ask_line(&kwant.name, step, &exit);
+    ask_person(scope, kwant, step, &exit).await;
+}
+
+/// The note and the one Needs-you ask for a busy step that isn't run again by itself.
+async fn ask_person(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, step: &Step, exit: &Exit) {
+    let state = &scope.state;
+    let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": exit == Exit::Outward}))).await;
+    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
     let place = super::stopped::Place::of_turn(scope, &kwant.id);
     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
 }
@@ -244,8 +329,29 @@ impl Slot {
 /// leaves its last busy step in `slot` only when that step may reach outside, since the send may
 /// have gone out. After any other busy step the failure is reported as it is.
 pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
-    if let Some(step) = take(turn_id).filter(|s| decide(s, 0) == Exit::Outward) {
+    if let Some(step) = take_outward(turn_id) {
         slot.put(step);
+    }
+}
+
+/// The turn's last busy step, if it may reach outside. Forgets the step either way.
+fn take_outward(turn_id: &str) -> Option<Step> {
+    take(turn_id).filter(|s| decide(s, 0) == Exit::Outward)
+}
+
+/// Whether the turn's last browser step failed busy and may reach outside, so the send may have
+/// gone out. Doesn't forget the step.
+pub(super) fn may_have_sent(turn_id: &str) -> bool {
+    let steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
+    steps.get(turn_id).is_some_and(|s| decide(s, 0) == Exit::Outward)
+}
+
+/// For a reply in a person's own chat that failed (never one the person stopped): after a busy step
+/// that may reach outside, the person's one ask is to check it first ([`ask_line`]). The failure's
+/// own message, with its reason and Retry, is already in the chat. After any other step: nothing.
+pub(super) async fn ask_after_failure(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, turn_id: &str) {
+    if let Some(step) = take_outward(turn_id) {
+        ask_person(scope, kwant, &step, &Exit::Outward).await;
     }
 }
 
@@ -445,6 +551,25 @@ mod tests {
         // long arguments are clipped
         note(&turn, "browser_act", &json!({"text": "x".repeat(1000)}), true);
         assert_eq!(take(&turn).unwrap().args.chars().count(), MAX_ARGS_CHARS);
+    }
+
+    /// chat-retry-says-check-the-send: asked while the turn still runs, so it must not forget the step
+    #[test]
+    fn only_a_busy_step_that_may_reach_outside_may_have_sent_something() {
+        let turn = format!("t-{}", uuid::Uuid::new_v4());
+        assert!(!may_have_sent(&turn), "no step");
+        note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+        assert!(!may_have_sent(&turn), "a harmless step");
+        assert_eq!(take_outward(&turn), None);
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        assert!(may_have_sent(&turn));
+        assert!(may_have_sent(&turn), "asking keeps the step");
+        // the browser answered a later step
+        note(&turn, "browser_page", &json!({}), false);
+        assert!(!may_have_sent(&turn));
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        assert_eq!(take_outward(&turn).map(|s| s.tool).as_deref(), Some("browser_act"));
+        assert!(!may_have_sent(&turn), "taken once");
     }
 
     #[test]
@@ -660,5 +785,98 @@ mod tests {
         ] {
             assert_eq!(gave_up(other), None, "{other}");
         }
+    }
+
+    async fn db_with(turns: &[(&str, Option<bool>)]) -> (crate::db::Database, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        for (id, asks) in turns {
+            let turn = crate::db::continuity::RunningTurn { turn_id: id.to_string(), asks: *asks, ..Default::default() };
+            db.add_running_turn(&turn).await.unwrap();
+        }
+        (db, tmp)
+    }
+
+    /// The arguments of the step saved with `turn`.
+    async fn saved(db: &crate::db::Database, turn: &str) -> Option<String> {
+        let step = db.running_turn(turn).await.unwrap().unwrap().browser_step?;
+        Some(serde_json::from_str::<crate::server::restart_resume::Step>(&step).unwrap().args)
+    }
+
+    #[tokio::test]
+    async fn a_step_that_may_reach_outside_is_saved_until_the_browser_answers() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        let (send, post, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "click", "text": "Post"}), json!({"action": "scroll"}));
+
+        // Saved before it runs, forgotten once answered
+        step_starts(&db, &turn, "browser_act", &send).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        step_ended(&db, &turn, "browser_act", &send, false).await;
+        assert_eq!(saved(&db, &turn).await, None);
+
+        // Kept when it ended busy, until a later step ends
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_ended(&db, &turn, "browser_act", &send, true).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert!(may_have_sent(&turn), "the note in memory says the same");
+        step_starts(&db, &turn, "browser_act", &scroll).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()), "a harmless step running changes nothing");
+        step_ended(&db, &turn, "browser_act", &scroll, false).await;
+        assert_eq!(saved(&db, &turn).await, None);
+
+        // A page that couldn't be had at all: noted busy without having started
+        step_ended(&db, &turn, "browser_act", &send, true).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        // A later harmless step that ended busy is the last one now, as in memory
+        step_ended(&db, &turn, "browser_act", &scroll, true).await;
+        assert_eq!(saved(&db, &turn).await, None);
+        assert!(!may_have_sent(&turn));
+
+        // The end of one step doesn't forget another that still runs
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_starts(&db, &turn, "browser_act", &post).await;
+        step_ended(&db, &turn, "browser_act", &send, false).await;
+        assert_eq!(saved(&db, &turn).await, Some(post.to_string()));
+        let _ = take(&turn);
+    }
+
+    #[tokio::test]
+    async fn a_step_is_saved_only_with_a_reply_in_a_persons_own_chat_and_only_if_it_reaches_outside() {
+        let ids: Vec<String> = (0..3).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let (db, _tmp) = db_with(&[(&ids[0], Some(true)), (&ids[1], Some(false)), (&ids[2], None)]).await;
+        for args in [json!({"action": "scroll"}), json!({"action": "click", "text": "Next"})] {
+            step_starts(&db, &ids[0], "browser_act", &args).await;
+            step_ended(&db, &ids[0], "browser_act", &args, true).await;
+            assert_eq!(saved(&db, &ids[0]).await, None, "{args}");
+        }
+        let send = json!({"action": "click", "text": "Send"});
+        for id in &ids[1..] {
+            step_starts(&db, id, "browser_act", &send).await;
+            assert_eq!(saved(&db, id).await, None);
+        }
+        // No turn id, or no record of the turn: nothing to save, nothing breaks
+        step_starts(&db, "", "browser_act", &send).await;
+        step_ended(&db, "", "browser_act", &send, true).await;
+        step_starts(&db, "gone", "browser_act", &send).await;
+        assert!(db.running_turn("gone").await.unwrap().is_none());
+        let _ = take(&ids[0]);
+    }
+
+    /// A save that fails is only logged: both calls return, so the step runs, and the note in
+    /// memory is still kept.
+    #[tokio::test]
+    async fn a_save_that_fails_does_not_hold_the_step_up() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, tmp) = db_with(&[(&turn, Some(true))]).await;
+        let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", tmp.path().join("kwnt.db").display())).await.unwrap();
+        sqlx::query("DROP TABLE running_turns").execute(&raw).await.unwrap();
+        raw.close().await;
+        let send = json!({"action": "click", "text": "Send"});
+        assert!(db.set_running_browser_step(&turn, "{}").await.is_err(), "saving fails now");
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_ended(&db, &turn, "browser_act", &send, true).await;
+        assert!(may_have_sent(&turn));
+        let _ = take(&turn);
     }
 }

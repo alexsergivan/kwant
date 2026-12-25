@@ -6,7 +6,9 @@
 //! off mid-call, checks whether it took effect, and only then retries; if it can't tell, it asks
 //! the person once. A step that reaches outside (send, post, push, pay, publish, merge, deploy;
 //! see [`outward`]) isn't continued at all: kwant asks the person instead ([`outward_line`]), with
-//! no Retry, since Retry would resend the whole request and could do it twice.
+//! no Retry, since Retry would resend the whole request and could do it twice. The same goes for a
+//! browser step that may reach outside and that the browser hadn't answered, or answered "busy"
+//! ([`crate::db::continuity::RunningTurn::browser_step`]).
 //!
 //! Bounded: the continuation is itself marked ([`crate::db::continuity::RunningTurn::resumed`]),
 //! so a second restart asks the person instead (the notice with Retry and a Needs-you item). A
@@ -133,9 +135,17 @@ pub fn outward(name: &str, args: &str) -> bool {
 }
 
 /// The step a restart cut off mid-call that reaches outside, if any: then the reply isn't
-/// continued and the person is asked instead.
+/// continued and the person is asked instead. A browser step saved with the reply
+/// ([`RunningTurn::browser_step`]) counts too, also when the engine never reported it or
+/// reported it finished: the browser was busy, so nobody knows whether it went out.
 pub fn cut_off_outward(t: &RunningTurn) -> Option<Step> {
-    steps_of(t).into_iter().rev().find(|s| !s.done && outward(&s.name, &s.args))
+    let reported = steps_of(t).into_iter().rev().find(|s| !s.done && outward(&s.name, &s.args));
+    reported.or_else(|| browser_step(t))
+}
+
+fn browser_step(t: &RunningTurn) -> Option<Step> {
+    let step: Step = serde_json::from_str(t.browser_step.as_deref()?).ok()?;
+    outward(&step.name, &step.args).then_some(step)
 }
 
 /// The chat notice and Needs-you line when the cut-off step reaches outside: what stopped, why
@@ -325,6 +335,30 @@ mod tests {
         let t = turn(&[step("mcp__slack__send_message", true), step("Read", false)], None);
         assert!(cut_off_outward(&t).is_none());
         assert!(prompt(&t).unwrap().contains("Don't do them again"));
+    }
+
+    /// The browser step saved with the reply counts like a cut-off one, whatever the engine
+    /// reported about it; a harmless or unreadable one changes nothing.
+    #[test]
+    fn a_saved_browser_step_that_reaches_outside_is_not_continued() {
+        let saved = |name: &str, args: &str| Some(json!({"id": "", "name": name, "args": args, "read_only": false, "done": false}).to_string());
+        let click = r#"{"action":"click","text":"Send"}"#;
+        let send = saved("browser_act", click);
+        let reported_done = Step { args: click.into(), ..step("mcp__kwnt_tools__browser_act", true) };
+        for steps in [vec![], vec![step("Read", true)], vec![reported_done]] {
+            let t = RunningTurn { browser_step: send.clone(), ..turn(&steps, None) };
+            assert!(prompt(&t).is_none(), "{steps:?}");
+            let line = outward_line(&t, &cut_off_outward(&t).unwrap());
+            assert!(line.contains("in the middle of using the browser, which may already have gone out."), "{line}");
+        }
+        // A reported cut-off step that reaches outside is still the one named
+        let t = RunningTurn { browser_step: send, ..turn(&[step("mcp__slack__send_message", false)], None) };
+        assert_eq!(cut_off_outward(&t).unwrap().name, "mcp__slack__send_message");
+        for other in [None, Some(String::new()), Some("not json".into()), saved("browser_act", r#"{"action":"scroll"}"#), saved("browser_page", "{}")] {
+            let t = RunningTurn { browser_step: other.clone(), ..turn(&[step("Bash", false)], None) };
+            assert!(cut_off_outward(&t).is_none(), "{other:?}");
+            assert_eq!(prompt(&t), prompt(&turn(&[step("Bash", false)], None)), "{other:?}");
+        }
     }
 
     #[test]
