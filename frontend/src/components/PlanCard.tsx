@@ -37,6 +37,7 @@ import {
   ROW_ALT,
   RowState,
   botPlanView,
+  notAllSaved,
   nothingMade,
   planHeader,
   planRows,
@@ -157,6 +158,7 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
   const [results, setResults] = useState<PlanStepResult[]>([]);
+  const [resultsOf, setResultsOf] = useState<PlanBusy>(null);
 
   const act = async (a: 'apply' | 'undo' | 'decline') => {
     if (busy) return;
@@ -165,7 +167,10 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
     if (a !== 'undo') setConflict(null);
     const out = await onAct(view.plan_id, a);
     setBusy(null);
-    if (out?.results) setResults(out.results);
+    if (out?.results) {
+      setResults(out.results);
+      setResultsOf(a);
+    }
     if (out?.error) setError(out.error);
     if (a === 'undo') setConflict(out?.conflict ?? null);
   };
@@ -179,7 +184,10 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
   const rows = planRows(view);
   const undoN = undoableSteps(view).length;
   // Undo all that left steps as they were: name each with what the server said.
-  const notBack = status === 'applied' ? results.filter((r) => r.reason && r.status === 'applied' && !/^it stays/i.test(r.reason)) : [];
+  const partly = status === 'applied' ? results.filter((r) => r.reason && r.status === 'applied') : [];
+  const notBack = resultsOf === 'undo' ? partly.filter((r) => !/^it stays/i.test(r.reason!)) : [];
+  // Apply that did only part of a step: say what wasn't saved.
+  const notSaved = resultsOf === 'apply' ? partly.filter((r) => notAllSaved(r.reason)) : [];
   const Icon = running ? Loader2 : status === 'applied' ? Wrench : status === 'undone' ? Undo2 : ListTree;
   // Teal only when something was set up; a plan where every step failed keeps the plain zinc border.
   const border = running ? 'border-sky-800' : status === 'applied' && !nothingMade(view) ? 'border-ok/25' : 'border-zinc-800';
@@ -265,6 +273,9 @@ export const PlanCard: React.FC<PlanCardProps> = ({ meta, messageId, kwantName, 
             {conflict && status === 'applied' && <ErrorLine text={conflict} />}
             {notBack.map((r) => (
               <ErrorLine key={r.id} text={`Couldn’t put back ${r.summary}: ${r.reason!.replace(/[.!]+$/, '')}.`} />
+            ))}
+            {notSaved.map((r) => (
+              <ErrorLine key={r.id} text={notAllSaved(r.reason)!} />
             ))}
             {error && <ErrorLine text={error} />}
           </div>

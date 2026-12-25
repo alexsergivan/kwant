@@ -201,11 +201,15 @@ test('dialog: a zip among several files is refused before anything is sent', asy
 });
 
 test('preview of several picked files says "from 3 files" and "Files that weren\'t read", not "a zip"', async () => {
-  const { renderToStaticMarkup } = await loadBundled(`export { renderToStaticMarkup } from 'react-dom/server.browser';`);
-  const pv = await loadBundled(`export { PreviewView } from './src/components/ImportDialog'; export { createElement } from 'react';`);
+  // One bundle, so one React: lucide 1.x icons read a context, which a second copy of React can't give them
+  const pv = await loadBundled(`
+    export { renderToStaticMarkup } from 'react-dom/server.browser';
+    export { PreviewView } from './src/components/ImportDialog';
+    export { createElement } from 'react';
+  `);
   const bot = (ref) => ({ ref, name: ref, title: '', persona_prompt: 'x', memories: [], skills: [], routines: [] });
   const preview = { bundle: { format: 'kwant.bundle/1', source: { kind: 'zip' }, bots: [bot('a'), bot('b'), bot('c')], teams: [], skills: [], omitted: ["Files in the zip that weren't read: notes.txt"] }, warnings: [], dropped: [], problems: [], renames: [], can_apply: true };
-  const out = (n) => renderToStaticMarkup(pv.createElement(pv.PreviewView, { preview, skip: new Set(), onToggle() {}, pickedFiles: n })).replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'");
+  const out = (n) => pv.renderToStaticMarkup(pv.createElement(pv.PreviewView, { preview, skip: new Set(), onToggle() {}, pickedFiles: n })).replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'");
   assert.match(out(3), /3 bots will be created from 3 files\./);
   assert.match(out(3), /Files that weren't read: notes\.txt/);
   assert.match(out(0), /Files in the zip that weren't read: notes\.txt/, 'an uploaded zip keeps the server wording');

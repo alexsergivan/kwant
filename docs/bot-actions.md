@@ -22,7 +22,7 @@ to the turn's bot and its space. Code: `src/server/bot_actions.rs`, `src/db/bot_
 | `bot_update` | `bot`, `name?`, `title?`, `instructions?`, `soul?`, `model?`, `profile_id?`, `avatar?`, `mcp_servers?` | Applied, undo restores only what the edit changed (model, account and failover go back together); what the person changed since stays |
 | `bot_delete` | `bot`, `reason?` | **Pending** until the person confirms; only bots with no history |
 | `settings_get` | – | `timezone`, `location`, `max_turns_per_agent`, `max_turns_global`, `delegation_follow_up_minutes`, `notify_on` |
-| `settings_update` | `settings: {…}` (those keys only) | Applied, undo restores |
+| `settings_update` | `settings: {…}` (those keys only) | Applied, undo restores. When only some could be saved, the card and its undo cover those, and the bot is told which one wasn't |
 | `space_get` / `space_list` | – | |
 | `space_create` | `name`, `icon?`, `color?` | Applied, undo archives it |
 | `space_update` | `name?`, `icon?`, `color?` (own space) | Applied, undo restores |

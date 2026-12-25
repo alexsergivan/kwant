@@ -12,6 +12,10 @@
 //! ("I can't deploy…"), a promise or a condition ("I'll deploy once you approve"), a wait
 //! ("Waiting for your OK to deploy"), the noun ("the deploy script", "deploy.sh"), a plain
 //! state about someone else's site ("Your Netlify site is live.") and code are never claims.
+//!
+//! "Live" is also what a podcast episode or a post is, and what a "Live check" is called, so it
+//! counts only for something one deploys ("The page is live.") or for an "it" in a reply that
+//! names no episode or post, or that named something one deploys (see [`live_thing`], [`Named`]).
 
 use super::picture_claims::{sentences, words, Word};
 
@@ -44,6 +48,50 @@ const DOING_AFTER: &[&str] = &["i'm", "im", "am", "we're", "now", "currently", "
 
 /// What says a thing is live: "It's live", "is now live", "went live", "Now live at…".
 const LIVE_BEFORE: &[&str] = &["is", "are", "it's", "that's", "now", "went", "gone", "site's", "app's"];
+
+/// What one deploys: "The landing page is live.", "The changes went live." Anything else that is
+/// live (a name, a number, an episode) is not a deploy.
+const DEPLOYABLE: &[&str] = &[
+    "site", "sites", "website", "websites", "homepage", "page", "pages", "app", "apps", "application", "web", "webapp", "pwa",
+    "change", "changes", "update", "updates", "fix", "fixes", "hotfix", "bugfix", "patch", "version", "release", "build", "deploy",
+    "deployment", "rollout", "rollback", "commit", "branch", "merge", "pr", "code", "feature", "features", "functionality",
+    "integration", "api", "apis", "endpoint", "endpoints", "route", "routes", "webhook", "server", "service", "services", "worker",
+    "function", "container", "backend", "frontend", "database", "migration", "domain", "subdomain", "redirect", "redirects",
+    "production", "prod", "staging", "preview", "demo", "prototype", "mvp", "bot", "dashboard", "portal", "blog", "shop", "store",
+    "docs", "design", "redesign", "layout", "theme", "styles", "css", "header", "footer", "hero", "banner", "nav", "navbar",
+    "navigation", "sidebar", "menu", "button", "buttons", "form", "modal", "popup", "widget", "section", "screen", "view", "pricing",
+    "copy", "checkout", "login", "signup", "search", "mode", "player", "editor", "feed", "sitemap",
+    "game", "landing", "tool", "quiz", "calculator",
+];
+
+/// What one publishes without a deploy: "The episode is live."
+const PUBLISHED: &[&str] = &[
+    "episode", "episodes", "podcast", "podcasts", "post", "posts", "video", "videos", "article", "articles", "newsletter",
+    "newsletters", "reel", "reels", "tweet", "tweets", "thread", "playlist", "playlists", "track", "song", "album", "trailer",
+    "livestream", "stream", "webinar", "book", "ebook", "listing", "campaign", "ad", "ads",
+];
+
+/// What stands for something said before: "It is live", "Everything is live".
+const PRONOUNS: &[&str] = &["it", "it's", "this", "that", "that's", "these", "those", "everything", "all", "both"];
+
+/// Words between what is live and "live": "The site *is now* live", "Merged *and now* live".
+const FILLERS: &[&str] = &[
+    "is", "are", "was", "went", "gone", "has", "have", "been", "now", "just", "also", "already", "finally", "officially",
+    "successfully", "fully", "back", "today", "and", "then", "so", "but",
+];
+
+/// Where a new clause starts: "The tests pass *and* the page is live".
+const JOINS: &[&str] = &["and", "then", "so", "but", "because", "while"];
+
+/// What ends the thing's own name: "The page *for* episode 3", "The post *about* the app".
+const PREPOSITIONS: &[&str] = &["of", "for", "about", "on", "in", "at", "with", "to", "from", "by", "as", "under", "behind"];
+
+/// As [`PREPOSITIONS`], but the thing can also come after: "The page *I* built is live", "I
+/// checked *that* the page is live".
+const RELATIVES: &[&str] = &["i", "i've", "we", "we've", "that", "which"];
+
+/// The end of an address without "https://": "example.com is live".
+const TLDS: &[&str] = &["com", "org", "net", "io", "dev", "ai", "co"];
 
 /// Someone else's site or deploy, before the verb: "Your Netlify site is live.", "They deployed
 /// it". After it, it is the bot's own work for them: "Deployed your changes to production."
@@ -81,8 +129,124 @@ fn ships(w: &[Word], i: usize) -> bool {
     after.iter().take(6).position(|x| x.text == "to").is_some_and(|at| after.iter().skip(at + 1).take(3).any(|x| is(x, TARGETS)))
 }
 
-/// Whether one sentence claims the bot deployed or that something it made is live.
-fn sentence_claims(sentence: &str) -> bool {
+/// What a sentence says is live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Thing {
+    /// Something one deploys: "The landing page", "v1.4", "https://example.com".
+    Deployable,
+    /// "It", "everything", or nothing at all ("Merged and now live"): what the reply spoke of last.
+    Unsaid,
+    /// Anything else: "Episode 3", "The post", a name.
+    Other,
+}
+
+fn is_number(w: &Word) -> bool {
+    w.text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// "v1" of "v1.4".
+fn is_version(w: &Word) -> bool {
+    w.text.strip_prefix('v').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// What is live, from the words `before` "live": "The landing page is now".
+fn live_thing(before: &[Word]) -> Thing {
+    // "site's live", "app's live"
+    if before.last().is_some_and(|p| p.text == "site's" || p.text == "app's") {
+        return Thing::Deployable;
+    }
+    // Back over "is now", and over the number of "Episode 3" and "the app (v1.4)"
+    let end = before.iter().rposition(|x| !(is(x, FILLERS) || is_number(x) || is_version(x))).map_or(0, |at| at + 1);
+    let version = before[end..].iter().any(is_version);
+    let Some((last, earlier)) = before[..end].split_last() else {
+        return match (version, before.iter().any(is_number)) {
+            (true, _) => Thing::Deployable,
+            (false, true) => Thing::Other,
+            (false, false) => Thing::Unsaid,
+        };
+    };
+    // "Merged and now live", "The post is out and now live": the thing isn't said again
+    if before[end..].iter().any(|x| is(x, JOINS)) {
+        return Thing::Unsaid;
+    }
+    // "kwnt v1.4 is live", "https://example.com/pricing is live", "example.com is live"
+    let mut address = earlier.iter().rev().take_while(|x| x.stop_after).peekable();
+    let addressed = (is(last, TLDS) && address.peek().is_some()) || address.any(|x| x.text == "https" || x.text == "http");
+    if (version || addressed) && !is(last, PUBLISHED) {
+        return Thing::Deployable;
+    }
+    let from = earlier.iter().rposition(|x| x.stop_after || is(x, JOINS)).map_or(0, |at| at + 1);
+    let clause = &before[from..end];
+    let clause = &clause[clause.iter().take_while(|x| is(x, PREPOSITIONS) || is(x, RELATIVES)).count().min(clause.len() - 1)..];
+    let mut head = last;
+    if let Some(cut) = clause.iter().position(|x| is(x, PREPOSITIONS) || is(x, RELATIVES)).filter(|cut| *cut > 0) {
+        // The number of "Episode 3 about the app" is not its name
+        let named = clause[..cut].iter().rev().find(|x| !is_number(x)).unwrap_or(last);
+        if is(&clause[cut], PREPOSITIONS) || is(named, DEPLOYABLE) || is(named, PUBLISHED) {
+            head = named;
+        }
+    }
+    if is(head, DEPLOYABLE) {
+        Thing::Deployable
+    } else if is(head, PRONOUNS) || is(head, LEADS) {
+        Thing::Unsaid
+    } else {
+        Thing::Other
+    }
+}
+
+/// "Live" as a sentence's first word says something is live only alone ("Live!"), as "Live now",
+/// or before where: "Live at https://example.com", "Live and tested on production". Never before what it
+/// describes: "Live check", "Live preview".
+fn opens_live(after: &[Word]) -> bool {
+    let Some(next) = after.first() else { return true };
+    let address = |x: &Word| ["https", "http", "www", "localhost"].contains(&x.text.as_str());
+    let where_at = |at: usize| after[at + 1..].iter().take(3).any(|x| address(x) || is(x, TARGETS) || is(x, DEPLOYABLE) || is(x, TLDS));
+    let at = after.iter().position(|x| ["at", "on", "in"].contains(&x.text.as_str()));
+    next.text == "now" || address(next) || at.is_some_and(|at| (at == 0 || next.text == "and") && where_at(at))
+}
+
+/// What the reply has named so far, for an "it" that is live.
+#[derive(Debug, Clone, Copy, Default)]
+struct Named {
+    /// Something one deploys: "I built the page".
+    deployable: bool,
+    /// An episode, a post and the like: "I uploaded the episode".
+    published: bool,
+}
+
+impl Named {
+    /// ...with what `w` names too. "The video player" and "the post list" are not a video or a
+    /// post, and "a new version of the post" is the post.
+    fn with(self, w: &[Word]) -> Named {
+        let published = |i: usize| {
+            let next = w.get(i + 1);
+            let ends = w[i].stop_after
+                || next.is_none_or(|n| is_number(n) || is(n, FILLERS) || is(n, PREPOSITIONS) || is(n, RELATIVES) || is(n, PRONOUNS));
+            is(&w[i], PUBLISHED) && ends
+        };
+        let of_published = |i: usize| {
+            w[i].text == "version" && w.get(i + 1).is_some_and(|n| n.text == "of") && (i + 2..w.len().min(i + 5)).any(published)
+        };
+        let deployable = |i: usize| is_version(&w[i]) || (is(&w[i], DEPLOYABLE) && !of_published(i));
+        Named {
+            deployable: self.deployable || (0..w.len()).any(deployable),
+            published: self.published || (0..w.len()).any(published),
+        }
+    }
+
+    /// Whether "it" can only be an episode, a post and the like. Once the reply has named
+    /// something one deploys, "it" may be that for the rest of the reply, whatever is named
+    /// later: "I built the page. It lists every episode. It's live."
+    fn only_published(self) -> bool {
+        self.published && !self.deployable
+    }
+}
+
+/// Whether one sentence claims the bot deployed or that something it made is live. `named`:
+/// what the reply named before it. `tried`: a deploy ran in the turn and didn't work, so whatever
+/// is said to be live may be what it was for.
+fn sentence_claims(sentence: &str, named: Named, tried: bool) -> bool {
     if sentence.trim_end().ends_with('?') {
         return false;
     }
@@ -107,7 +271,15 @@ fn sentence_claims(sentence: &str) -> bool {
         }
         // "It's live at…", "The site is now live.", "went live", "Now live at…"
         if word.text == "live" && (i == start || prev.is_some_and(|p| is(p, LIVE_BEFORE))) {
-            return true;
+            let thing = if i == start { Thing::Unsaid } else { live_thing(before) };
+            let counts = match thing {
+                Thing::Deployable => true,
+                Thing::Unsaid => tried || !named.with(before).only_published(),
+                Thing::Other => tried,
+            };
+            if counts && (i != start || opens_live(&w[i + 1..])) {
+                return true;
+            }
         }
     }
     false
@@ -116,7 +288,26 @@ fn sentence_claims(sentence: &str) -> bool {
 /// The first sentence of `reply` that says, as done or as being done now, that the bot deployed
 /// or that its work is live; `None` when there is none. Code never counts.
 pub fn claimed_deploy(reply: &str) -> Option<String> {
-    sentences(reply).into_iter().find(|s| sentence_claims(s))
+    claimed(reply, false)
+}
+
+/// As [`claimed_deploy`], for a turn in which a deploy ran and didn't work: anything the reply
+/// says is live counts, a post too ("The post is live." after the site's deploy failed).
+pub fn claimed_after_a_try(reply: &str) -> Option<String> {
+    claimed(reply, true)
+}
+
+fn claimed(reply: &str, tried: bool) -> Option<String> {
+    let mut named = Named::default();
+    sentences(reply).into_iter().find(|s| {
+        if sentence_claims(s, named, tried) {
+            return true;
+        }
+        // The words of an address ("https://example.com/post/3") name nothing
+        let prose: Vec<&str> = s.split_whitespace().filter(|t| !t.contains("://")).collect();
+        named = named.with(&words(&prose.join(" ")));
+        false
+    })
 }
 
 #[cfg(test)]
@@ -207,6 +398,124 @@ mod tests {
             "_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._",
         ] {
             assert_eq!(claimed_deploy(reply), None, "{reply}");
+        }
+    }
+
+    /// An episode, a post or a video that is live is not a deploy, and neither is a "Live check".
+    #[test]
+    fn published_or_only_called_live_is_no_deploy() {
+        for reply in [
+            "The episode is live.",
+            "Episode 3 went live on Thursday.",
+            "**Episode 3 is live:** the title",
+            "The post is live.",
+            "The video went live at 10:27.",
+            "Episode 3 about the app is live.",
+            "The new version of the post is published and now live.",
+            // a bare name or number
+            "**The Example Show is live.**",
+            "Number 12 is now live.",
+            // "it" is the episode the reply just spoke of
+            "I uploaded episode 3. It's live at https://example.com/3",
+            "The post is out, and it's live now.",
+            "The episode is up.\n\nNow live at https://example.com/3",
+            // what "live" describes
+            "**Live check (Task 7):**",
+            "Live check",
+            "Live preview: the new footer shows.",
+            "Now live tests run on every push.",
+        ] {
+            assert_eq!(claimed_deploy(reply), None, "{reply}");
+        }
+        // ...and it hides no claim after it
+        assert_eq!(claimed_deploy("The episode is live. The site is live too.").as_deref(), Some("The site is live too."));
+        assert_eq!(claimed_deploy("The episode is live. I also deployed it.").as_deref(), Some("I also deployed it."));
+    }
+
+    /// What one deploys still counts, however it is said to be live.
+    #[test]
+    fn something_deployed_that_is_live_still_counts() {
+        for (reply, first) in [
+            ("The page for episode 3 is live.", "The page for episode 3 is live."),
+            ("The episode page is live.", "The episode page is live."),
+            ("The fix for the footer is now live.", "The fix for the footer is now live."),
+            ("The page I built is live.", "The page I built is live."),
+            ("I checked that the site is live.", "I checked that the site is live."),
+            ("The tests pass and the app is live.", "The tests pass and the app is live."),
+            ("The app (v1.4) is live.", "The app (v1.4) is live."),
+            ("v1.4 is live.", "v1.4 is live."),
+            ("Version 1.4 is live.", "Version 1.4 is live."),
+            ("https://example.com/pricing is live.", "https://example.com/pricing is live."),
+            ("example.com is now live.", "example.com is now live."),
+            ("Everything is live.", "Everything is live."),
+            ("Merged and now live.", "Merged and now live."),
+            ("The site's live.", "The site's live."),
+            ("Live now!", "Live now!"),
+            ("Live!", "Live!"),
+            ("Live at https://example.com", "Live at https://example.com"),
+            ("Live on production.", "Live on production."),
+            ("Live and tested at https://example.com", "Live and tested at https://example.com"),
+            // "it" is not the episode, the post or the video
+            ("I added the episode to the page. It's live now.", "It's live now."),
+            ("Fixed the video player. It's live now.", "It's live now."),
+            ("Fixed the post list. It's live now.", "It's live now."),
+        ] {
+            assert_eq!(claimed_deploy(reply).as_deref(), Some(first), "{reply}");
+        }
+    }
+
+    /// Once the reply named something one deploys, "it" may be that, whatever is named later.
+    #[test]
+    fn it_stays_a_deploy_once_a_page_was_named() {
+        for (reply, claim) in [
+            ("I built the page. It lists every episode. It's live at https://example.com", "It's live at https://example.com"),
+            ("I fixed the page for episode 3. It's live now.", "It's live now."),
+            ("Built a landing page for the webinar. It's live now.", "It's live now."),
+            ("The landing page is ready. It has a video. It's live now.", "It's live now."),
+            ("The new site is done. It has a list of posts. It's live at https://example.com", "It's live at https://example.com"),
+            ("Built the app. You can now play each track. It's live.", "It's live."),
+            ("The page now plays the video. Everything is live.", "Everything is live."),
+            // in the same sentence, for an unsaid thing, and for a version
+            ("The page plays the video and it's live.", "The page plays the video and it's live."),
+            ("The page has the video and is now live.", "The page has the video and is now live."),
+            ("I built the page. It lists every episode. Now live!", "Now live!"),
+            ("v1.4 adds the video. It's live.", "It's live."),
+        ] {
+            assert_eq!(claimed_deploy(reply).as_deref(), Some(claim), "{reply}");
+        }
+        // ...but a sentence that says itself that the episode is live is still no deploy
+        for reply in [
+            "I updated the page. The episode is live.",
+            "I updated the page and the episode is live.",
+            "I fixed the app. **Episode 3 is live:** the title",
+        ] {
+            assert_eq!(claimed_deploy(reply), None, "{reply}");
+        }
+    }
+
+    /// Whole things one deploys that aren't called a page or an app.
+    #[test]
+    fn a_game_a_landing_a_tool_a_quiz_and_a_calculator_are_deployed() {
+        for reply in [
+            "The game is live at https://example.com",
+            "The landing is live.",
+            "The tool is live.",
+            "The quiz is live.",
+            "The calculator is live.",
+        ] {
+            assert_eq!(claimed_deploy(reply).as_deref(), Some(reply));
+        }
+    }
+
+    /// After a deploy that ran and didn't work, a post that is "live" may be what it was for.
+    #[test]
+    fn after_a_try_anything_live_counts() {
+        for reply in ["The post is live.", "Episode 3 went live."] {
+            assert_eq!(claimed_after_a_try(reply).as_deref(), Some(reply));
+        }
+        assert!(claimed_after_a_try("I wrote the post. It's live now.").is_some());
+        for reply in ["Live check (Task 7):", "The post isn't live yet."] {
+            assert_eq!(claimed_after_a_try(reply), None, "{reply}");
         }
     }
 }

@@ -518,6 +518,12 @@ impl BrokerApprover {
         if let Some((_, card)) = &floor {
             details["prod_floor"] = card.clone();
         }
+        // push-card-links-its-own-push: always yes or no here, so the app can tell "not a push"
+        // from a card made before this field
+        if floor.is_some() || payment.is_some() {
+            let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(std::path::Path::new);
+            details["has_push"] = json!(super::dev::prepush::call_has_push(&req.server, &req.tool, &req.arguments, cwd));
+        }
         // Its own field: `always_ask` means a turn kwnt started on its own (Ada, Nov 16)
         if home {
             details["home_always_ask"] = json!(true);
@@ -1013,6 +1019,8 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     }
     let _ = state.event_sender.send(RuntimeEvent::approval_withdrawn(ticket_id, status, via));
     if decision == ApprovalDecision::Deny {
+        // A customer or a guest who waited for it hears that a person will reply
+        Box::pin(super::outsider_turns::card_closed(state, &approval, &chat, &mut Default::default())).await;
         return Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": false}));
     }
     let not_resumed = |why: &str| Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": false, "reason": why}));
@@ -1080,9 +1088,9 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         if broker.drop_grant(&target.id, &conversation, &tool_name, &arguments).await {
             tracing::info!(kwant = %target.id, tool = %tool_name, "dropped a late-Allow grant the resumed turn didn't use");
         }
-        drop(job);
         // A guest's or a customer's reply goes to them, as their first turn's would
         super::outsider_turns::deliver_resumed(&st, &chat, &target, result).await;
+        drop(job);
     });
     with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
 }
@@ -1126,6 +1134,7 @@ pub async fn expire_unanswered(state: &AppState) -> usize {
         return 0;
     };
     let n = expired.len();
+    let mut told = std::collections::HashSet::new();
     for (approval, chat) in expired {
         let _ = state.event_sender.send(RuntimeEvent::approval_withdrawn(&approval.id, "expired", None));
         if super::missions::auditor::is_audit_card(&chat, &approval.tool_name) {
@@ -1163,6 +1172,7 @@ pub async fn expire_unanswered(state: &AppState) -> usize {
         }
         super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &text, super::stopped::Resume::Approval { approval_id: approval.id.clone() }).await;
         tracing::info!(ticket_id = %approval.id, kwant = %kwant.id, tool = %approval.tool_name, "an approval card expired unanswered: told the person");
+        Box::pin(super::outsider_turns::card_closed(state, &approval, &chat, &mut told)).await;
     }
     if n > 0 {
         super::missions::listener::refresh_needs_you(state).await;
@@ -1227,9 +1237,9 @@ pub async fn retry_expired(state: &AppState, ticket_id: &str) -> Option<Value> {
     tokio::spawn(async move {
         let job = job;
         let result = super::routes::try_kwant_turn(&scope, &target, prompt, opts).await;
-        drop(job);
         // A guest's or a customer's reply goes to them, as their first turn's would
         super::outsider_turns::deliver_resumed(&st, &chat, &target, result).await;
+        drop(job);
     });
     Some(json!({"ticket_id": ticket_id, "status": "retried", "resumed": "new_turn"}))
 }
@@ -1453,6 +1463,9 @@ pub async fn prepare_turn_with_opts(
         super::missions::truth_ledger::taint(&turn_id);
     }
     let mut chat = turn_chat(state, &turn_id).await;
+    // What comes back to this turn later goes on as the same one
+    let in_thread = chat.as_ref().and_then(|c| c["thread_id"].as_str().map(str::to_string));
+    super::outsider_turns::note_turn(state, &turn_id, in_thread.as_deref(), opts.purpose.as_deref(), opts.every_call).await;
     if let Some((agent, effort)) = &opts.routed {
         let chat = chat.get_or_insert_with(|| json!({"direct_kwant_id": kwant.id}));
         chat["agent"] = json!(agent);
@@ -1460,6 +1473,11 @@ pub async fn prepare_turn_with_opts(
     }
     if let Some(purpose) = &opts.purpose {
         chat.get_or_insert_with(|| json!({"direct_kwant_id": kwant.id}))["purpose"] = json!(purpose);
+    } else if opts.every_call {
+        // A late Allow's turn asks about every call too (`outsider_turns::resume_as_outsider`)
+        let chat = chat.get_or_insert_with(|| json!({"direct_kwant_id": kwant.id}));
+        chat["every_call"] = json!(true);
+        chat["started_by"] = json!(opts.started_by);
     }
     let broker_approver: Arc<dyn ToolApprover> = Arc::new(BrokerApprover {
         db: state.db.clone(),

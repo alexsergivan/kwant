@@ -234,7 +234,7 @@ def check_release_line(errors):
             + (found[0] if found else "missing")
         )
     exe = build_site.windows_installer()
-    for page in ("index.html", "docs/install.html", "llms.txt"):
+    for page in ("index.html", "docs/install.html", "llms.txt", "llms-full.txt"):
         if exe not in (OUT / page).read_text():
             errors.append(f"{page}: no link to {exe}, the latest Windows installer (run python3 scripts/build_site.py)")
 
@@ -292,6 +292,54 @@ def check_tg(errors, sitemap_urls):
     for asset in re.findall(r'(?:src|href)="(/tg/[^"]+)"', html):
         if not (OUT / asset.lstrip("/")).exists():
             err(f"{asset} not found")
+
+
+def check_faq_llms(errors, sitemap_urls):
+    """FAQ page, llms.txt Common questions, llms-full.txt and the sitemap entries that point at them."""
+    faq = OUT / "faq.html"
+    if not faq.is_file():
+        errors.append("faq.html: missing (run python3 scripts/build_site.py)")
+        return
+    html = faq.read_text()
+    if 'href="/faq"' not in (OUT / "index.html").read_text():
+        errors.append("index.html: footer does not link to /faq")
+    if f"{SITE_URL}/faq" not in sitemap_urls:
+        errors.append("sitemap.xml: missing https://kwant.si/faq")
+    if f"{SITE_URL}/llms-full.txt" not in sitemap_urls:
+        errors.append("sitemap.xml: missing https://kwant.si/llms-full.txt")
+    if '"@type":"FAQPage"' not in html and '"@type": "FAQPage"' not in html:
+        errors.append("faq.html: no FAQPage JSON-LD")
+    questions = len(re.findall(r"<h3[\s>]", html))
+    if questions < 26:
+        errors.append(f"faq.html: {questions} questions, need about 26")
+    llms = (OUT / "llms.txt").read_text()
+    if "## Common questions" not in llms:
+        errors.append("llms.txt: missing Common questions block")
+    if f"{SITE_URL}/faq" not in llms:
+        errors.append("llms.txt: Common questions do not link to /faq")
+    full = OUT / "llms-full.txt"
+    if not full.is_file():
+        errors.append("llms-full.txt: missing (run python3 scripts/build_site.py)")
+        return
+    text = full.read_text()
+    if not text.startswith("# kwant"):
+        errors.append("llms-full.txt: does not start with the llms.txt intro")
+    if "~40 MB" in text or "40 MB download" in text:
+        errors.append("llms-full.txt: still says 40 MB; the download is about 50 MB")
+    for needle in (f"{SITE_URL}/", f"{SITE_URL}/faq", f"{SITE_URL}/features", f"{SITE_URL}/docs/install"):
+        if needle not in text:
+            errors.append(f"llms-full.txt: missing readable text from {needle}")
+    home = (OUT / "index.html").read_text()
+    if ("https://x.com/kwantbot" not in home or '"featureList"' not in home or '"installUrl"' not in home
+            or '"keywords"' not in home):
+        errors.append("index.html: SoftwareApplication JSON-LD is missing keywords, featureList, installUrl or the X account")
+    wikidata = "https://www.wikidata.org/wiki/Q142910925"
+    if wikidata not in home:
+        errors.append("index.html: JSON-LD sameAs is missing the Wikidata item")
+    if wikidata not in llms:
+        errors.append("llms.txt: missing the Wikidata item")
+    if wikidata not in text:
+        errors.append("llms-full.txt: missing the Wikidata item")
 
 
 def framework_stops(m, path, every=False):
@@ -464,6 +512,7 @@ def main():
     check_blog(errors, sitemap_urls, drafts)
     check_tg(errors, sitemap_urls)
     check_frameworks(errors)
+    check_faq_llms(errors, sitemap_urls)
     robots = (OUT / "robots.txt").read_text()
     if f"Sitemap: {SITE_URL}/sitemap.xml" not in robots or "Disallow: /\n" in robots:
         errors.append("robots.txt: missing sitemap line or blocks the site")

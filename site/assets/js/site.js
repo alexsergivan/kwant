@@ -320,6 +320,19 @@
   window.addEventListener("hashchange", go);
 })();
 
+// A link to one FAQ answer (/faq#idle-cost, as llms.txt lists them) opens that answer.
+(function () {
+  if (!document.querySelector(".faq-page")) return;
+  function go() {
+    var d = document.getElementById(location.hash.slice(1));
+    if (!d || d.tagName !== "DETAILS") return;
+    d.open = true;
+    d.scrollIntoView();
+  }
+  go();
+  window.addEventListener("hashchange", go);
+})();
+
 // /deploy's sticky jump bar (site v2 N1): the link for the section on screen gets aria-current, which draws its underline.
 (function () {
   var bar = document.querySelector("[data-jumps]");
