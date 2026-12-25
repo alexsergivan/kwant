@@ -438,6 +438,9 @@ pub(super) async fn after_turn(
     }
 }
 
+/// The `kind` in the meta of the note that asks the person to check a step.
+pub(super) const STOPPED_NOTE: &str = "browser_busy_stopped";
+
 /// The note and the one Needs-you ask for a busy step that isn't run again by itself. Below the
 /// person's own chat (a lead working on a hand-off) only the note: it's in the thread that turn
 /// answers in, for whoever reads it there, as its failures are.
@@ -451,7 +454,7 @@ async fn ask_person(
     state.turns.mark_asked_to_check(&scope.job_id, &kwant.id);
     let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
+    let saved = scope.save(&note, Some(serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward}))).await;
     if scope.delegation_depth > 0 {
         return None;
     }

@@ -276,6 +276,12 @@ impl TurnRegistry {
         self.lock().asked_to_check.contains(&(job_id.to_string(), kwant_id.to_string()))
     }
 
+    /// Whether a turn of any bot in the job asked the person to check a step: a teammate a reply
+    /// names answers in the same job.
+    pub fn anyone_asked_to_check(&self, job_id: &str) -> bool {
+        self.lock().asked_to_check.iter().any(|(job, _)| job == job_id)
+    }
+
     /// `kwant_id`'s reply in the job asked the person to check a step it ended on (`waiting_id`).
     /// That reply finishing doesn't close it, also when it was held and is decided first.
     pub fn keep_ask(&self, job_id: &str, kwant_id: &str, waiting_id: &str) {
