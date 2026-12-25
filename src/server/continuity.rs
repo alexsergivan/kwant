@@ -1391,6 +1391,9 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     }
 }
 
+/// How long the control of a click by number is read for, before the click.
+const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// [`call_browser_tool`] once no step holds the page.
 async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     // Each turn is its own reader: a new turn gets the whole page on its first read. A turn
@@ -1408,18 +1411,30 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
         let (status, Json(body)) = super::routes::page_refused(state, *refusal);
-        super::busy_retry::step_ended(&state.db, &reader, name, args, Ended::refused(name, status, &body)).await;
+        let step = super::busy_retry::Step::of(name, args);
+        super::busy_retry::step_ended(&state.db, &reader, &step, Ended::refused(name, status, &body)).await;
     }
-    match opened {
+    match &opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),
         Err(refusal @ (super::routes::PageRefusal::PagesFull | super::routes::PageRefusal::BrowserFull | super::routes::PageRefusal::Busy)) => {
-            return (page_refusal_text(state, refusal), true)
+            return (page_refusal_text(state, *refusal), true)
         }
         Err(super::routes::PageRefusal::Unavailable) => {}
     }
-    super::busy_retry::step_starts(&state.db, &reader, name, args).await;
+    let mut step = super::busy_retry::Step::of(name, args);
+    // A click by number says nothing by its arguments, so what the control reads is taken from the
+    // page before the click: afterwards the page may be gone or busy
+    if let Some(n) = super::busy_retry::clicked_number(name, args).filter(|_| !reader.is_empty()) {
+        let label = match &opened {
+            Ok(ctrl) => tokio::time::timeout(LABEL_WAIT, ctrl.ref_label(n)).await.ok().and_then(Result::ok).flatten(),
+            Err(_) => None,
+        };
+        step.reads(label.as_deref());
+    }
+    drop(opened);
+    super::busy_retry::step_starts(&state.db, &reader, &step).await;
     let (text, is_error, ended) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
-    super::busy_retry::step_ended(&state.db, &reader, name, args, ended).await;
+    super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
     // A CAPTCHA wall: ask the person to solve it, then show the agent the page they left. Also
     // when the call itself failed: a click that stalled, was covered or timed out because a
     // check slid over the page is still a check for the person
