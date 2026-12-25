@@ -154,25 +154,42 @@ async fn a_routine_retry_says_when_no_calls_are_recorded() {
     assert!(sent.contains("No external calls are recorded for this task yet."), "{sent}");
 }
 
-/// A hand-off's text shows in the chat, so it has the routine's instructions and not the note.
+/// Bot A's routine fails in `chat`, and its retry's reply mentions bot B. Returns what B was sent:
+/// the turn whose message has `handed`, the words that hand-off starts with.
+async fn hands_on(env: &Env, chat: &str, tag: &str, handed: &str) -> String {
+    use base64::Engine;
+    let mate = env.state.db.get_kwant(&env.b).await.unwrap().unwrap().name;
+    let reply = base64::engine::general_purpose::STANDARD.encode(format!("@{mate} please check the totals."));
+    let (first, next) = (format!("{tag}FIRST"), format!("{tag}NEXT"));
+    let id = start(env, &hangs(&first), Some(chat)).await;
+    fails(env, &id, &first, &[("mcp__gmail__send", "the report to Ann")], &format!("Ask for a check {next} REPLYTEXT:{reply}")).await;
+    let to_mate = || invocations_with(&next).into_iter().find(|p| p.contains(handed));
+    wait_for("the teammate's turn", || async { to_mate().is_some() }).await;
+    let noted = invocations_with(&next).into_iter().filter(|p| p.contains(NOTE)).count();
+    assert_eq!(noted, 1, "only the retry's own turn has the note: {:#?}", invocations_with(&next));
+    chat_has_no_note(env, chat).await;
+    to_mate().unwrap()
+}
+
+/// A hand-off's text shows in the chat, so it has the routine's instructions and not the note: in a
+/// team's chat, where it is a task of its own, and in any other, where the teammate answers next.
 #[tokio::test]
 async fn a_teammate_the_retry_hands_on_to_does_not_get_the_note() {
-    use base64::Engine;
+    let env = with_autofix().await;
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "totals", "lead_kwant_id": env.a, "member_kwants": [env.a, env.b]}))).await;
+    assert!(s.is_success(), "{v}");
+    let team = env.state.db.team_channel(&SpaceId::default_space(), "totals").await.unwrap().expect("the team's chat");
+    let sent = hands_on(&env, &team, "RRWTEAM", "The user asked in the team channel:").await;
+    assert!(!sent.contains("[AutoFix]") && !sent.contains(HAPPENED), "{sent}");
+    let tasks = env.state.db.list_delegations(Some(&env.a), None, 10).await.unwrap();
+    assert!(!tasks.is_empty(), "the team's hand-off is a task");
+    assert!(tasks.iter().all(|d| d.task.contains("RRWTEAMNEXT") && !d.task.contains("[AutoFix]")), "{tasks:#?}");
+
     let env = with_autofix().await;
     let (s, desk) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "desk", "lead_kwant_id": env.a, "member_kwants": [env.b]}))).await;
     assert!(s.is_success(), "{desk}");
-    let desk = desk["id"].as_str().unwrap();
-    let mate = env.state.db.get_kwant(&env.b).await.unwrap().unwrap().name;
-    let reply = base64::engine::general_purpose::STANDARD.encode(format!("@{mate} please check the totals."));
-    let id = start(&env, &hangs("RRWDESK"), Some(desk)).await;
-    fails(&env, &id, "RRWDESK", &[("mcp__gmail__send", "the report to Ann")], &format!("Ask for a check RRWHAND REPLYTEXT:{reply}")).await;
-    let handed = || async { env.state.db.list_delegations(Some(&env.a), None, 10).await.unwrap() };
-    wait_for("the hand-off", || async { !handed().await.is_empty() }).await;
-    let lead: Vec<String> = invocations_with("RRWHAND").into_iter().filter(|p| p.contains(NOTE)).collect();
-    assert_eq!(lead.len(), 1, "the retry's own turn has the note: {:#?}", invocations_with("RRWHAND"));
-    let handed = handed().await;
-    assert!(handed.iter().all(|d| d.task.contains("RRWHAND") && !d.task.contains("[AutoFix]")), "{handed:#?}");
-    chat_has_no_note(&env, desk).await;
+    let sent = hands_on(&env, desk["id"].as_str().unwrap(), "RRWDESK", "handed this conversation to you").await;
+    assert!(!sent.contains("[AutoFix]") && !sent.contains(HAPPENED), "{sent}");
 }
 
 // Guards, green before the change too
