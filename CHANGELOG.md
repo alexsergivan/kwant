@@ -8,6 +8,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.40] - 2026-12-25
+
+kwant 0.12.40: more web forms your bots can fill in and stopped work that stays stopped.
+
+### Changed
+- kwant's icons come from the latest Lucide set, so many are redrawn a little: the key, the megaphone, play, links and message bubbles among them. Icons that only decorate are now always hidden from screen readers (#2818)
+- A team's repo link is shown in its plain form (#2894)
+
+### Fixed
+- When a board task, a handed-over task or a routine fails after a browser step that may have sent something, kwant now asks you to check first in more cases and gives the reason too; and the reason a goal, skill or routine draft failed now reads like a failed chat reply (#2830)
+- When a reply in your chat fails after a browser step that may have sent something, the chat and Needs you now ask you to check first in more cases (#2844)
+- After a restart, kwant is more careful about continuing a reply that was in the middle of a browser step (#2862)
+- Work that runs by itself is more careful about starting again after a browser step (#2872)
+- Bots are more careful after a browser step that got no answer (#2879)
+- With ntfy, a notice's title shows names in Ukrainian or German, or with an emoji, instead of question marks. A receiver that doesn't decode RFC 2047, such as an ntfy server older than 2.4.0, shows such a title in its encoded form (#2888)
+- A stopped routine's notice says what to do first (#2881)
+- Board tasks are more careful about starting again after a browser step (#2884)
+- A mission's watching bot is more careful after a browser step (#2886)
+- A board task or a routine run you stop now stays stopped until you start it again: AutoFix and the mission no longer pick it up by themselves, and nothing asks or notifies you about it (#2849)
+- When a board task stops after its last attempt, the chat now says what went wrong, for example that Claude couldn't be started, instead of only "no review after its last attempt" (#2852)
+- When a board task stops after its last attempt, the reason in the chat is easier to read: it is one tidy line, names a denied tool once, and gives the cause of an error even when that is on the second line (#2868)
+- A goal's fix you stop stays stopped: the goal no longer opens another attempt by itself or asks you about it. Press Try again on its task to start it again (#2877)
+- After you cancel a goal's look into a problem, it no longer starts another one by itself (#2897)
+- Goals are more careful after a browser step (#2905)
+- Goals start nothing new while their history can't be read (#2910)
+- Bots can now fill in text editors, tag boxes and dropdowns that a website gave no name. Typing into a listed control now follows the same rules as clicking it (#2841, #2842)
+- A form's address is read from the form itself (#2847)
+- Archived spaces says when the list doesn't load, and offers Retry, instead of loading forever (#2819)
+- Long HTML mails are read faster (#2826)
+- Text after an @ stays plain text for Claude and Grok in two more cases (#2820)
+- "While you were away" runs only in your own chats: a Telegram customer's or a front desk guest's chat is skipped and doesn't use up the day's limit. When you stop everything a bot handed to teammates for a customer or a guest, they're told once that a person will reply (#2833)
+- After you let a bot's push go, its card says "Pushed" only once the push has gone. Until then it says "Needs you", "Not pushed yet" or "Not pushed", and "Maybe pushed" when GitHub didn't answer in time (#2836)
+- With Dev mode on, a bot that says an episode or a post is live is no longer sent back to prove a deploy (#2839)
+- On a phone, the menu behind + in the message box no longer runs off the right edge of the screen, so "New pocket app" is never cut off (#2856)
+- When a model fails while a bot works in the background, its error is no longer posted as the bot's answer (#2858)
+- In the light theme, some labels on solid purple were almost black and hard to read: Pip's send arrow, Got it in the guided tour, the count when you drop files, the Dev desk count and the chosen Perch setting. They are white now (#2860)
+- When you book a time from a bot's page in light Telegram, the day you chose was almost black on purple and hard to read. It is white now, and so is the Telegram icon in the share sheet (#2866)
+- In #general, a question about kwant that starts with a few extra words ("Actually, how do I delete a bot?") goes to Pip, and a "yes" goes to the bot that offered to go on, also when a routine posted in between (#2864)
+- When kwant stops answering while the app opens, the app says so after 15 seconds and opens by itself once kwant answers, instead of loading forever (#2832)
+
 ## [Mac 0.12.39] - 2026-12-24
 
 kwant 0.12.39: a Helm chart for Kubernetes and one yes for merging that counts in every chat.

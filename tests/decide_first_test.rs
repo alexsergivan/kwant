@@ -31,6 +31,9 @@ use tower::ServiceExt;
 /// - the hidden round's prompt: a decided reply with a [DECISIONS] block;
 /// - a teammate's view: "I'd pick B";
 /// - CHOICE: the screenshot's ending ("A, B or C?"), naming Bob;
+/// - CHOICEPLUM: CHOICE's ending, and the teammate's model fails after a few steps, so its result is
+///   an error (a decided reply that was shown that error as a view says so);
+/// - CHOICEPEAR: CHOICE's ending, and the bot's own model fails that way in the hidden round;
 /// - SEND: an ask about sending an email;
 /// - REFUSED: a Bash step that fails (refused), then an ask to pick (13a);
 /// - anything else: "answer".
@@ -39,13 +42,19 @@ case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
 esac
 for a; do last="$a"; done
+is_error=false; turns=1
 case "$last" in
   *"[kwnt: one automatic continuation."*) out='Pushed the footer change: https://github.com/o/r/pull/7' ;;
   *"[Decide first] Your last reply"*"unittest run was refused"*)
     out="I went with B and read the code: one test should fail.\n\nIf you approve the command, I'll run the unittest suite and confirm." ;;
+  *"[Decide first] Your last reply"*CHOICEPEAR*) is_error=true; turns=3; out='API Error: 500 Internal server error' ;;
+  *"[Decide first] Your last reply"*"API Error: 500"*) out='Bob said: API Error. I went with B.' ;;
   *"[Decide first] Your last reply"*)
     out='I checked contrast on A and C and went with B: Wax seal. Change it any time.\n\n[DECISIONS]\nquestion: Which direction? | options: A: Classic; B: Wax seal; C: Green desk | picked: B: Wax seal | why: reads best\n[/DECISIONS]' ;;
+  *"[Decide first]"*CHOICEPLUM*) is_error=true; turns=3; out='API Error: 500 Internal server error' ;;
   *"[Decide first]"*) out="I'd pick B: it reads best." ;;
+  *CHOICEPLUM*) out='Three directions are ready (CHOICEPLUM). Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
+  *CHOICEPEAR*) out='Three directions are ready (CHOICEPEAR). Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
   *CHOICE*) out='Three directions are ready. Bob only looked at B; nobody looked at A and C.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
   *REFUSED*)
     printf '{"type":"assistant","message":{"id":"msg_f","content":[{"type":"tool_use","id":"toolu_f","name":"Bash","input":{"command":"python3 -m unittest"}}]}}\n'
@@ -54,7 +63,7 @@ case "$last" in
   *SEND*) out='The draft is ready.\n\nShould I send the email to Mia now, or wait until Monday?' ;;
   *) out="answer" ;;
 esac
-printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"num_turns\":1,\"result\":\"$out\",\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":90}}"
+printf '%s\n' "{\"type\":\"result\",\"is_error\":$is_error,\"num_turns\":$turns,\"result\":\"$out\",\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":90}}"
 "#;
 
 fn fake_cli() {
@@ -367,4 +376,44 @@ async fn a_decided_reply_without_a_failed_step_is_not_blocked() {
     env.say("@Ann make three directions for the hero CHOICE").await;
     let reply = env.wait_for_reply().await;
     assert!(meta(&reply)["blocked"].is_null(), "{}", meta(&reply));
+}
+
+/// background-posts-skip-model-errors: a teammate whose model failed has no view. The bot decides
+/// without it, and the reply doesn't say the teammate was heard.
+#[tokio::test]
+async fn a_view_whose_model_failed_is_left_out() {
+    let env = setup().await;
+    env.say("@Ann make three directions for the hero CHOICEPLUM").await;
+    let reply = env.wait_for_reply().await;
+    assert_eq!(reply.text, "I checked contrast on A and C and went with B: Wax seal. Change it any time.", "decided without the error");
+    let m = meta(&reply);
+    assert_eq!(m["decide_first"]["consulted"], json!([]), "{m}");
+}
+
+/// ...and when the bot's own model fails in the hidden round, the held reply is posted, once, with
+/// what it had: its question and its routing line.
+#[tokio::test]
+async fn a_decided_reply_whose_model_failed_posts_the_held_one_once() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    let prompt = "make three directions for the hero CHOICEPEAR";
+    env.say(prompt).await;
+    let reply = env.wait_for_reply().await;
+    assert_eq!(reply.text, "Three directions are ready (CHOICEPEAR). Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?");
+    let m = meta(&reply);
+    assert_eq!((m["decide_first"]["outcome"].as_str(), &m["decide_first"]["consulted"]), (Some("posted_original"), &json!(["Bob"])), "{m}");
+    let all = env.messages().await;
+    assert!(!all.iter().any(|m| m.text.contains("API Error")), "{:#?}", all.iter().map(|m| (&m.sender_id, &m.text)).collect::<Vec<_>>());
+    let asked = all.iter().find(|m| m.text == prompt).expect("the person's message");
+    assert_eq!(m["routing"]["message_id"].as_str(), Some(asked.id.as_str()), "{m}");
+
+    let mut done = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let RuntimeEvent::DecideUpdated { state, outcome, .. } = e.unscoped() {
+            if state != "deciding" {
+                done.push(outcome.clone());
+            }
+        }
+    }
+    assert_eq!(done, [Some("posted_original".to_string())]);
 }
