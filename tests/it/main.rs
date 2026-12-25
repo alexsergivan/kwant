@@ -63,6 +63,7 @@ mod cloud_signin_test;
 // Group 5: a failed reply in the person's own chat
 mod chat_busy_send_test;
 mod restart_browser_step_test;
+mod unread_page_test;
 
 // Group 6: work that runs by itself
 mod unwatched_busy_send_test;

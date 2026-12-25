@@ -13,18 +13,18 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-fn scroll() -> Value {
+pub(crate) fn scroll() -> Value {
     json!({"action": "scroll"})
 }
 
-fn browser_that_drops(step: Dropped) -> FakeBrowser {
+pub(crate) fn browser_that_drops(step: Dropped) -> FakeBrowser {
     let browser = FakeBrowser::default();
     *browser.drops.lock().unwrap() = Some(step);
     browser
 }
 
 /// "Send" was clicked in the page and its answer never came. Returns what the bot reads.
-async fn lost_send(env: &Env, browser: &FakeBrowser, token: &str) -> String {
+pub(crate) async fn lost_send(env: &Env, browser: &FakeBrowser, token: &str) -> String {
     let (text, failed) = act(env.app.clone(), token.into(), send()).await;
     assert!(failed && browser.clicked.load(Ordering::SeqCst), "{text}");
     text
