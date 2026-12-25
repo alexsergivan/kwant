@@ -47,8 +47,11 @@ pub(crate) async fn scroll_while_a_person_has_the_browser(env: &Env, bot: &str, 
     drop(person);
 }
 
-/// The bot reads the page while the browser is busy, which then recovers.
+/// The bot reads the page while the browser is busy, which then recovers. The read waits for two
+/// answers in a row (the page's, then the browser's), 15 s each: longer than the turn it belongs to.
+/// So this browser's commands wait 3 s from here on.
 async fn busy_read(env: &Env, browser: &FakeBrowser, token: &str) {
+    kwnt::sandbox::quick_answers_at(&browser.url.lock().unwrap(), Duration::from_secs(3));
     browser.busy.store(true, Ordering::SeqCst);
     let (text, failed) = browser_tool(env.app.clone(), token.into(), "browser_page", json!({})).await;
     assert!(failed, "{text}");
@@ -278,11 +281,16 @@ async fn a_reply_that_ends_on_a_busy_read_after_a_lost_send_asks_once_to_check_i
     lost_send(&env, &browser, &token).await;
     busy_read(&env, &browser, &token).await;
     assert!(!env.state.turns.active_turns().is_empty(), "the reply still runs");
-    wait_for("the reply to end", || async { env.state.turns.active_turns().is_empty() }).await;
-    ran_once(&env, "LBAREAD").await;
+    wait_for("the reply to end and ask, or to wait for its next run", || async {
+        let asks = env.state.db.list_waiting(None).await.unwrap().iter().any(|i| i.kind.as_deref() == Some(STOPPED));
+        let waits = !env.state.db.list_parked().await.unwrap().is_empty();
+        env.state.turns.active_turns().is_empty() && (asks || waits)
+    })
+    .await;
     let items = env.state.db.list_waiting(None).await.unwrap();
     let asks: Vec<_> = items.iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).map(|i| &i.question).collect();
-    assert!(asks.len() == 1 && asks[0].contains(CHECK), "{asks:?}");
+    assert!(asks.len() == 1 && asks[0].contains(CHECK), "the person is asked once: {asks:?}");
+    ran_once(&env, "LBAREAD").await;
 }
 
 #[tokio::test]
@@ -294,10 +302,18 @@ async fn a_hand_off_that_ends_on_a_busy_read_after_a_lost_send_fails_once_and_sa
     lost_send(&env, &browser, &token).await;
     busy_read(&env, &browser, &token).await;
     assert!(!env.state.turns.active_turns().is_empty(), "the hand-off still runs");
-    let (status, error) = settled(&env, &id).await;
-    ran_once(&env, "LBALOOK").await;
-    assert_eq!(status, "failed", "{error}");
+    // Not `settled`: a hand-off that waits to run again stays open and says so in its own chat
+    wait_for("the hand-off to end, or to wait for its next run", || async {
+        let d = env.state.db.get_delegation(&id).await.unwrap().unwrap();
+        let waits = messages(&env, &d.thread_id).await.iter().any(|m| m.meta.as_deref().is_some_and(|x| x.contains("browser_busy_retry")));
+        waits || (!d.is_open() && env.state.turns.active_turns().is_empty())
+    })
+    .await;
+    let d = env.state.db.get_delegation(&id).await.unwrap().unwrap();
+    let error = d.error.unwrap_or_default();
+    assert_eq!(d.status, "failed", "{error}");
     assert!(error.contains(CHECK), "{error}");
+    ran_once(&env, "LBALOOK").await;
 }
 
 /// The reply didn't end on the busy scroll but on one that never ran, so it isn't run again by itself.
@@ -354,15 +370,18 @@ async fn a_lost_scroll_lets_the_reply_continue() {
     restart(&env).await.continues();
 }
 
+/// The whole page, or word that it is still as the bot last saw it: the browser answered both.
 #[tokio::test]
 async fn a_read_the_browser_answered_settles_a_lost_send() {
-    let browser = browser_that_drops(Dropped::Send);
-    let env = env_with(&browser).await;
-    let token = start(&env, &running(&env, "lost-answer-read")).await;
-    lost_send(&env, &browser, &token).await;
-    let (text, failed) = browser_tool(env.app.clone(), token, "browser_page", json!({})).await;
-    assert!(!failed && text.contains("A form"), "{text}");
-    restart(&env).await.continues();
+    for (args, says) in [(json!({"full": true}), "A form"), (json!({}), "Same as your last read of this page")] {
+        let browser = browser_that_drops(Dropped::Send);
+        let env = env_with(&browser).await;
+        let token = start(&env, &running(&env, "lost-answer-read")).await;
+        lost_send(&env, &browser, &token).await;
+        let (text, failed) = browser_tool(env.app.clone(), token, "browser_page", args).await;
+        assert!(!failed && text.contains(says), "{text}");
+        restart(&env).await.continues();
+    }
 }
 
 /// The words of the call were wrong, but its answer shows the page as it is now.
