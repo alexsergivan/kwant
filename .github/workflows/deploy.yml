@@ -28,12 +28,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Install Helm
-        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+      # Releases package with Helm 4; the install page still promises Helm 3.8 or later.
+      - name: Install Helm 4
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.16.4
-      - name: Lint and render
-        run: scripts/helm_check.sh
+          version: v4.3.3
+      - name: Lint and render (Helm 4)
+        run: |
+          helm version --short
+          scripts/helm_check.sh
+      - name: Install Helm 3
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.2
+      - name: Lint and render (Helm 3)
+        run: |
+          helm version --short
+          scripts/helm_check.sh
 
   actionlint:
     name: actionlint

@@ -9,7 +9,8 @@ use super::mask::Mask;
 use super::{emit_id, now};
 use crate::db::show_once::{Recording, StepRow};
 use crate::db::skills::{clean_skill_name, clean_skill_text, SkillError, MAX_SKILL_BODY_CHARS, MAX_SKILL_DESCRIPTION_CHARS};
-use crate::server::routes::{scope_for, turn_once, TurnOpts};
+use crate::server::profile_turn::{turn_or_why, TurnFailed};
+use crate::server::routes::{scope_for, TurnOpts};
 use crate::server::AppState;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
@@ -345,13 +346,11 @@ pub async fn write(state: AppState, id: String) {
     let (job, b, st) = (&job, &bot, &state);
     let ask = move |p: String| async move {
         match scope_for(st, b, None, None, job, 0).await {
-            Ok(scope) => tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, b, p, draft_opts()))
-                .await
-                .unwrap_or_else(|_| Err(TIMED_OUT.into())),
-            Err(e) => Err(e),
+            Ok(scope) => turn_or_why(&scope, b, p, draft_opts(), TURN_TIMEOUT, TIMED_OUT).await,
+            Err(e) => Err(e.into()),
         }
     };
-    write_with(&state, rec, &bot.name, ask).await;
+    write_or_why(&state, rec, &bot.name, ask).await;
 }
 
 /// What [`write`]'s turn returns when it ran out of time.
@@ -403,6 +402,18 @@ where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
+    let ask = move |p: String| {
+        let reply = ask(p);
+        async move { reply.await.map_err(TurnFailed::from) }
+    };
+    write_or_why(state, rec, bot_name, ask).await;
+}
+
+async fn write_or_why<F, Fut>(state: &AppState, rec: Recording, bot_name: &str, mut ask: F)
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, TurnFailed>>,
+{
     let id = rec.id.clone();
     let t = now();
     let steps = state.db.list_steps(&id, t).await.unwrap_or_default();
@@ -429,10 +440,16 @@ where
             },
             Err(e) => {
                 // The engine's own words stay in the log, as before; the banner gets a sentence (S-F9)
-                let first: String = e.lines().next().unwrap_or(&e).chars().take(300).collect();
+                let first: String = e.error.lines().next().unwrap_or_default().chars().take(300).collect();
                 tracing::info!(recording = %id, "show it once: the drafting turn failed: {first}");
-                let engine = super::engine_for(state, &rec.kwant_id).await;
-                result = Err(failed_turn_reason(&e, bot_name, engine.as_deref()));
+                result = Err(match e.cant_run {
+                    // No account could run it: which one, and where to fix it
+                    Some(why) => why,
+                    None => {
+                        let engine = super::engine_for(state, &rec.kwant_id).await;
+                        failed_turn_reason(&e.error, bot_name, engine.as_deref())
+                    }
+                });
                 // A failed turn isn't a bad reply: no retry
                 break;
             }

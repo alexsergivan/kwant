@@ -13,7 +13,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonEl
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
-g.window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+g.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 g.IS_REACT_ACT_ENVIRONMENT = false;
 g.fetch = async () => ({ ok: true, status: 200, json: async () => ({}) });
 

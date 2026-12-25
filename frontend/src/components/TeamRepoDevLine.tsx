@@ -11,7 +11,7 @@ import { openForgeConnect, openGitHubConnect } from './GitHubConnect';
 export const TEAM_REPO_LINES = {
   connected: 'Dev mode watches this repo · GitHub connected',
   connect: 'Dev mode watches this repo. Connect GitHub for reviews.',
-  off: 'Dev mode can watch this repo: turn it on next to the space name.',
+  off: 'Dev mode can watch this repo: turn it on in Space settings › General, on the Dev mode card.',
   git: 'Dev mode reads this repo with git. Reviews need GitHub, GitLab, Gitea or Forgejo.',
   /** 0.7.4: a GitLab or Gitea repo; `{forge}` is its name. */
   forge_connected: 'Dev mode watches this repo · {forge} connected',

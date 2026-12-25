@@ -983,16 +983,33 @@ fn stop_asks(scope: &TurnScope, opts: &TurnOpts) -> bool {
     )
 }
 
-/// chat-retry-says-check-the-send: a turn of a person's own chat whose last browser step was busy and
-/// may have sent something. If it fails, it isn't run again by itself, and its one ask is
-/// [`super::busy_retry::ask_after_failure`]'s instead of the failure's own.
-fn check_send_first(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
-    opts.busy_slot.is_none() && stop_asks(scope, opts) && super::busy_retry::may_have_sent(turn_id)
+/// Whether kwant itself says to check a busy browser step this turn ended on that may have gone out.
+/// Wider than [`stop_asks`]: also a discussion round, the turns that decide a held reply (quiet, and
+/// a teammate's view unsaved, but with the browser), and a turn below the person's chat, which gets
+/// the line in its thread. Not a turn whose caller reports it (a busy slot, any other hidden turn).
+fn says_to_check(opts: &TurnOpts) -> bool {
+    let decides = opts.purpose.as_deref() == Some(super::decide::PURPOSE);
+    opts.busy_slot.is_none()
+        && super::stopped::for_turn(
+            0,
+            opts.quiet_failure && !decides,
+            opts.unsaved && !decides,
+            false,
+            opts.rehearse.is_some(),
+            opts.source.as_ref().is_some_and(|s| s.kind == "routine"),
+        )
+}
+
+/// chat-retry-says-check-the-send: a turn whose last browser step was busy and may have sent
+/// something, and which kwant itself says to check. If it fails, it isn't run again by itself, and
+/// its one ask is [`super::busy_retry::ask_after_failure`]'s instead of the failure's own.
+fn check_send_first(opts: &TurnOpts, turn_id: &str) -> bool {
+    says_to_check(opts) && super::busy_retry::may_have_sent(turn_id)
 }
 
 /// Whether a failed turn's own message asks the person to retry it (see [`stop_asks`]).
 fn failure_asks(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
-    stop_asks(scope, opts) && !check_send_first(scope, opts, turn_id)
+    stop_asks(scope, opts) && !check_send_first(opts, turn_id)
 }
 
 /// The line a Stop the person pressed leaves in the chat (meta kind `stopped_by_person`).
@@ -1458,7 +1475,7 @@ async fn run_turn_with(
     if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
         state.turns.note_stopped_run(run);
     }
-    match reply {
+    match super::delegation::if_stopped(state, &job, reply) {
         Ok(text) => {
             let reply_id = state
                 .db
@@ -1472,6 +1489,8 @@ async fn run_turn_with(
             run_handoffs(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), text)], &prompt).await;
             Ok(reply_id)
         }
+        // The silent-turn sweep stopped it, not the person: it failed
+        Err(why) if state.turns.failed_as_lost(&job.id) => Err(routine_turn_error(&why)),
         Err(_) if job.token.is_cancelled() => Err("stopped by the user".into()),
         // Today's spending stop held the turn: it never ran, so the caller records a skip
         Err(why) if super::spend_stop::is_stop_error(&why) => Err(why),
@@ -1494,6 +1513,8 @@ This is your one automatic continuation: pick up where you left off, finish the 
 /// result has all of it. A turn that didn't hit the cap, or failed, is returned as it is.
 /// `started_by` is the label of a turn kwnt started on its own: the continuation is one too
 /// ([`TurnOpts::always_ask`], its cards say what started it). `None` for any other turn.
+/// The turn reports its own busy browser step, and once kwant asked about it or set a retry of it,
+/// nothing is continued ([`super::turns::TurnRegistry::followed_up`]).
 pub(super) async fn continue_once_if_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1504,7 +1525,8 @@ pub(super) async fn continue_once_if_capped(
 }
 
 /// [`continue_once_if_capped`] for an unwatched turn: the continuation, when there is one, is the
-/// turn that ended last, so only its busy step (if any) is left in `busy_slot`. `extra_meta` is
+/// turn that ended last, so only its busy step (if any) is left in `busy_slot`. There is none after
+/// a busy step that may have gone out: it stays in the slot, for the caller to report. `extra_meta` is
 /// the first turn's [`TurnOpts::extra_meta`], saved on the continuation's reply too.
 pub(super) async fn continue_once_if_capped_into(
     scope: &TurnScope,
@@ -1532,7 +1554,8 @@ pub(super) async fn continue_once_if_capped_as(
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
-/// The one continuation both run; `opts` are its options besides the label and the busy slot.
+/// The one continuation all of them run; `opts` are its options besides the label and the busy slot.
+/// A caller says nothing about the last browser step: it is in the slot, or the job knows it.
 async fn continue_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1544,6 +1567,13 @@ async fn continue_capped(
         return first;
     };
     if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() {
+        return first;
+    }
+    let step_comes_first = match busy_slot {
+        Some(slot) => slot.may_have_sent(),
+        None => scope.state.turns.followed_up(&scope.job_id, &kwant.id),
+    };
+    if step_comes_first {
         return first;
     }
     tracing::info!(kwant = %kwant.id, "turn hit the model-call cap: one automatic continuation");
@@ -2530,6 +2560,9 @@ pub(super) struct TurnOpts {
     /// Set by a `no_tools` turn that ran somewhere other than the bot's own engine with its
     /// tools off (no-tools-unblocks), so a card can say where in Details. `None`: not asked.
     pub(super) no_tools_ran: Option<std::sync::Arc<std::sync::Mutex<Option<crate::profiles::no_tools::Ran>>>>,
+    /// Gets kwant's own sentence when no account could run the turn (signed out, none added, out
+    /// of usage), for a caller that shows it outside the chat. `None`: not asked.
+    pub(super) cant_run: Option<super::profile_turn::CantRun>,
     /// Every tool call asks the person whatever the bot's approvals say (a business customer's
     /// Telegram turn, see `mcp_runtime::every_call`). With no approval hook it runs with no tools.
     pub(super) every_call: bool,
@@ -2624,6 +2657,14 @@ pub const CONTINUES_KEY: &str = "continues";
 pub const CONTINUE_REASON_KEY: &str = "continue_reason";
 
 impl TurnOpts {
+    /// Leaves `notice`, a sentence kwant wrote itself, with a caller that asked for it (see
+    /// [`TurnOpts::cant_run`]). Never call it with an engine's or a provider's text in it.
+    fn leave_why(&self, bot: &str, notice: &str) {
+        if let Some(why) = &self.cant_run {
+            why.leave(bot, notice);
+        }
+    }
+
     /// Options that run the turn on `agent` at `effort` (both needed), skipping Laya.
     pub(super) fn routed_as(agent: Option<&str>, effort: Option<&str>) -> Self {
         let routed = agent.zip(effort).map(|(a, e)| (a.to_string(), e.to_string()));
@@ -3221,7 +3262,7 @@ pub(super) async fn turn_once(
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
-    let own_chat = busy_slot.is_none() && stop_asks(scope, &opts);
+    let says_to_check = says_to_check(&opts);
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
@@ -3239,11 +3280,18 @@ pub(super) async fn turn_once(
         (Err(_), true) => "cancelled",
         (Err(_), false) => "failed",
     };
+    // The silent-turn sweep stopped it, not the person: its open send is handed on as a failure's
+    let lost = reply.is_err() && scope.state.turns.failed_as_lost(&scope.job_id);
+    let failed = lost || ended.outcome == "failed";
+    let reply = match busy_slot {
+        Some(_) if lost => Err(super::delegation::WENT_SILENT.to_string()),
+        _ => reply,
+    };
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
-    if let ("failed", Some(slot)) = (ended.outcome, &busy_slot) {
+    if let (true, Some(slot)) = (failed, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
-    } else if ended.outcome == "failed" && own_chat {
-        // ...and in the person's own chat, they're asked to check it (boxed, as after a reply)
+    } else if failed && says_to_check {
+        // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
         Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
     }
     // 33e: its notification says when the reply ended Blocked or Done
@@ -3413,7 +3461,7 @@ async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::Run
 /// `text` with every URL cut to scheme and host, so a failure reason that names a custom
 /// endpoint can be stored without the credentials some endpoints carry in the userinfo,
 /// path or query.
-fn scrub_urls(text: &str) -> String {
+pub(super) fn scrub_urls(text: &str) -> String {
     text.split(' ')
         .map(|word| {
             let Some(scheme_end) = word.find("://") else {
@@ -3678,8 +3726,14 @@ async fn run_kwant_turn_inner(
                 Some(root) if pinned_ollama && ollama_on => {
                     crate::drivers::engines::ollama_down_notice(&target_kwant.name, root)
                 }
-                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, !host_off.is_empty()),
+                // An account that worked until its sign-in was lost is named, never "add one"
+                _ if host_off.is_empty() => match Box::pin(super::profile_turn::lost_sign_in(state, &space)).await {
+                    Some((account, keyed)) => super::profile_turn::signed_out_notice(&target_kwant.name, &account, keyed),
+                    None => crate::drivers::engines::no_engine_notice(&target_kwant.name, false),
+                },
+                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, true),
             };
+            opts.leave_why(&target_kwant.name, &text);
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
                 tokens: 0,
@@ -3687,11 +3741,14 @@ async fn run_kwant_turn_inner(
                 kwant_id: Some(target_kwant.id.clone()),
                 profile_id: None,
             });
-            let msg = NewMessage {
-                reasoning_content: opts.label.clone(),
-                ..scope.message("kwant", &target_kwant.name, text.clone())
-            };
-            scope.save(&msg, Some(meta)).await;
+            // A quiet turn (work ahead, kwnt's own checks) reports its failure itself: no card
+            if !opts.quiet_failure {
+                let msg = NewMessage {
+                    reasoning_content: opts.label.clone(),
+                    ..scope.message("kwant", &target_kwant.name, text.clone())
+                };
+                scope.save(&msg, Some(meta)).await;
+            }
             return Err(text);
         }
         let route = match &opts.routed {
@@ -3980,7 +4037,7 @@ async fn run_kwant_turn_inner(
                         prompt, target_url, reason
                     );
                 }
-                Err(crate::sandbox::BrowserError::SiteRule(refusal)) => {
+                Err(crate::sandbox::BrowserError::SiteRule(refusal) | crate::sandbox::BrowserError::SiteRuleBeforeOpening(refusal)) => {
                     page_failed = true;
                     final_prompt = format!(
                         "{}\n\n[Sandbox Browser State: {} Tell the user this address is outside the sites your browser may open; don't try another way to reach it.]",
@@ -4287,6 +4344,7 @@ async fn run_kwant_turn_inner(
             if parked.is_none() {
                 text = format!("Every model is out until {at}.");
             }
+            opts.leave_why(&target_kwant.name, &text);
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
                 tokens: 0,
@@ -4308,11 +4366,13 @@ async fn run_kwant_turn_inner(
             } else if rehearse_blocked {
                 format!("⚠️ [{}] A skill replay runs only on Claude, with kwant's tool checks on.", target_kwant.name)
             } else {
-                format!(
+                let text = format!(
                     "⚠️ [{}] This machine is off in this space and no other {} account is on.",
                     target_kwant.name,
                     engine.map(|e| e.as_str()).unwrap_or("model")
-                )
+                );
+                opts.leave_why(&target_kwant.name, &text);
+                text
             };
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
@@ -4665,7 +4725,7 @@ async fn run_kwant_turn_inner(
             // Known from the browser itself, whether or not the engine reported the call; in a turn
             // nobody watches too (its failure says to check the step: `leave_outward`)
             let unwatched_send = opts.busy_slot.is_some() && super::busy_retry::may_have_sent(&tag.turn_id);
-            if unwatched_send || check_send_first(scope, &opts, &tag.turn_id) {
+            if unwatched_send || check_send_first(&opts, &tag.turn_id) {
                 side_effects = true;
                 acted = true;
             }
@@ -4803,6 +4863,7 @@ async fn run_kwant_turn_inner(
                         let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.delegation_id.clone(), Some(until)).await;
                         resumes_itself = parked.is_some();
                         let text = if parked.is_some() { super::profile_turn::all_out_line(&at) } else { format!("Every model is out until {at}.") };
+                        opts.leave_why(&target_kwant.name, &text);
                         event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
                         event_broadcast.send(RuntimeEvent::TurnComplete {
                             tokens: 0,
@@ -4820,8 +4881,11 @@ async fn run_kwant_turn_inner(
                         // #1798: the chat's main action is fixing this account, Retry second
                         let keyed = p.kind == "system" && super::profile_routes::keyed_ids(state, std::slice::from_ref(p)).await.contains(&p.id);
                         gave_up_meta = super::profile_turn::gave_up_account(p, &failure, keyed).or(gave_up_meta);
-                        super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
+                        let text = super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz);
+                        opts.leave_why(&target_kwant.name, &text);
+                        text
                     }
+                    // Carries the provider's own words, so it's never left in `cant_run`
                     None => format!(
                         "⚠️ [{}] The model provider refused the turn ({}). {}",
                         target_kwant.name,
@@ -5059,7 +5123,7 @@ async fn run_kwant_turn_inner(
                 let checked = opts.delivery_checked();
                 // What the bot's own tools did: kwnt's link open before the turn counts only as `page_failed` (28g)
                 let own_steps = super::activity::without_link_open(activity.as_ref());
-                let verdict = if checked {
+                let mut verdict = if checked {
                     // Follow-through (0.9.4): the turn's last tool step, if it failed, and a declined card
                     let (ran_tools, failed_step, declined) = super::delivery_check::tool_steps_in(own_steps.as_ref());
                     let own = super::delivery_check::Seen {
@@ -5085,6 +5149,12 @@ async fn run_kwant_turn_inner(
                 } else {
                     super::delivery_check::Verdict::default()
                 };
+                // A reply that ended on a busy step that may have gone out isn't continued by itself
+                // (the continuation could do it again), nor is its decided reply when it's held
+                let may_have_sent = super::busy_retry::may_have_sent(&tag.turn_id);
+                if may_have_sent {
+                    verdict.continue_with = None;
+                }
                 let text = super::delivery_check::apply(text, &verdict, &target_kwant.name);
                 if opts.discussion.is_none() {
                     reply_text = text.clone();
@@ -5216,7 +5286,7 @@ async fn run_kwant_turn_inner(
                                 msg: asst_msg,
                                 meta,
                                 delivery: plan.clone(),
-                                delivery_next: opts.delivery_next.clone(),
+                                delivery_next: opts.delivery_next.clone().filter(|_| !may_have_sent),
                                 delivery_seen: opts.delivery_seen.clone(),
                                 failed_before,
                             });
@@ -5265,9 +5335,10 @@ async fn run_kwant_turn_inner(
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
             let busy_step = super::busy_retry::take(&tag.turn_id);
+            let check_step = says_to_check(&opts) && busy_step.as_ref().is_some_and(super::busy_retry::may_reach_outside);
             if let (Some(step), false, false, Some(slot)) = (&busy_step, continues, opts.no_tools, &opts.busy_slot) {
                 slot.put(step.clone());
-            } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts)) {
+            } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts) || check_step) {
                 // boxed: inline, its state made this turn's future overflow a test thread's stack
                 Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries, !opts.asks_its_own_way())).await;
             } else if !continues && !opts.no_tools && stop_asks(scope, &opts) {
@@ -5456,7 +5527,7 @@ async fn idea_from_chat(
         return r;
     }
     match super::idea_jar::drop_in(state, &space, text).await {
-        Ok(idea) => (StatusCode::CREATED, Json(serde_json::json!({"handled": "idea", "idea": super::idea_jar::idea_json(&idea)}))).into_response(),
+        Ok(idea) => (StatusCode::CREATED, Json(serde_json::json!({"handled": "idea", "idea": super::idea_jar::idea_json(&idea, None)}))).into_response(),
         Err(r) => r,
     }
 }
@@ -5819,7 +5890,7 @@ async fn send_chat_routed(
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     // The person wrote here: the bots waiting on them in this chat don't need to remind them
-    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None).await;
+    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
     if let Some(chat) = payload.channel_id.as_deref().or(payload.kwant_id.as_deref()) {
         super::delivery_plan::note_reaction(&state, &space, chat).await;
@@ -6315,7 +6386,7 @@ async fn send_to_thread(
     }
     let _ = state.db.touch_thread(&thread.id).await;
     name_new_thread(&state, &thread, &payload.prompt, from_person).await;
-    super::waiting::person_wrote(&state, None, None, Some(&thread.id)).await;
+    super::waiting::person_wrote(&state, None, None, Some(&thread.id), from_person).await;
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
     show_sent(&state, &saved).await;
@@ -7887,7 +7958,7 @@ fn for_person(refused: (StatusCode, Json<serde_json::Value>)) -> (StatusCode, Js
 fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, Json<serde_json::Value>) {
     if matches!(error, crate::sandbox::BrowserError::HumanControl) { return (StatusCode::CONFLICT, Json(json!({"error": error.to_string()}))); }
     if matches!(error, crate::sandbox::BrowserError::NotWebAddress(_)) { return (StatusCode::BAD_REQUEST, Json(json!({"error": error.to_string()}))); }
-    if let crate::sandbox::BrowserError::SiteRule(refusal) = &error {
+    if let crate::sandbox::BrowserError::SiteRule(refusal) | crate::sandbox::BrowserError::SiteRuleBeforeOpening(refusal) = &error {
         return (StatusCode::FORBIDDEN, Json(json!({"error": refusal.message, "site_rule": refusal})));
     }
     if let crate::sandbox::BrowserError::Navigation(reason) = &error {
@@ -7982,13 +8053,27 @@ pub async fn restart_sandbox(
 }
 
 pub async fn navigate_sandbox(
+    state: State<AppState>,
+    team_id: Path<String>,
+    payload: Json<NavigatePayload>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    open_address(state, team_id, payload, &Default::default()).await
+}
+
+/// [`navigate_sandbox`]; `end` hears when the address was refused before it opened, and when it
+/// opened but the page couldn't be read, which the answer doesn't say.
+pub async fn open_address(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<NavigatePayload>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     guard_bot_action(&state, &ctrl, &team_id).await.map_err(browser_request_failed)?;
-    let nav = ctrl.navigate(&payload.url).await.map_err(browser_request_failed)?;
+    let nav = ctrl.navigate(&payload.url).await.map_err(|e| {
+        end.refused(&e);
+        browser_request_failed(e)
+    })?;
 
     let _ = state.event_sender.send(RuntimeEvent::BrowserNavigated {
         team_id: super::browser_pages::page_team(&team_id).to_string(),
@@ -8007,7 +8092,11 @@ pub async fn navigate_sandbox(
     }
 
     // Return the real page so agents can't mistake a redirect/CAPTCHA for success
-    let mut page = sandbox_page_state(&ctrl).await;
+    let snap = ctrl.snapshot().await;
+    if snap.is_none() {
+        end.unread();
+    }
+    let mut page = page_state_from(&ctrl, snap, "", false).await;
     page["status"] = json!(if page["blocked"].as_bool() == Some(true) { "blocked" } else { "navigated" });
     page["team_id"] = json!(super::browser_pages::page_team(&team_id));
     page["requested_url"] = json!(payload.url);
@@ -8031,6 +8120,9 @@ pub struct InteractPayload {
     /// click (or type): a numbered ref from the page's clickable list instead of a label
     #[serde(default, rename = "ref")]
     pub ref_: Option<serde_json::Value>,
+    /// type: replace what the text field holds instead of adding to it
+    #[serde(default)]
+    pub replace: Option<bool>,
     /// upload: each a workspace-relative path under `downloads/` (or elsewhere in the bot's
     /// folder) or a chat attachment id, answering the currently open file picker.
     #[serde(default)]
@@ -8554,10 +8646,23 @@ async fn add_blocks(ctrl: &crate::sandbox::BrowserController, page: &mut serde_j
 pub async fn get_sandbox_page(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
+    query: Query<PageQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    read_page(State(state), Path(team_id), query, &Default::default()).await
+}
+
+/// [`get_sandbox_page`]; `end` hears when the page couldn't be read, which its answer doesn't say.
+pub async fn read_page(
+    State(state): State<AppState>,
+    Path(team_id): Path<String>,
     Query(query): Query<PageQuery>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let snap = ctrl.snapshot().await;
+    if snap.is_none() {
+        end.unread();
+    }
     let mut page = page_state_from(&ctrl, snap, query.find.as_deref().unwrap_or_default(), true).await;
     if query.wants_blocks() {
         add_blocks(&ctrl, &mut page).await;
@@ -8583,14 +8688,25 @@ pub struct CitePayload {
 /// opening the page with the quote highlighted. A quote that isn't there, or is there more than
 /// once, is refused with the reason (422). No model is asked; nothing on the page changes.
 pub async fn cite_sandbox(
+    state: State<AppState>,
+    team_id: Path<String>,
+    payload: Json<CitePayload>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    cite_page(state, team_id, payload, &Default::default()).await
+}
+
+/// [`cite_sandbox`]; `end` hears when the page couldn't be read, which is refused like a wrong quote.
+pub async fn cite_page(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<CitePayload>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use crate::sandbox::cite;
     let refuse = |msg: String| (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": msg })));
     let ctrl = page_controller(&state, &team_id).await?;
     let Some(frames) = ctrl.frame_texts().await else {
+        end.unread();
         return Err(refuse("Couldn't read the page to check the quote. Open a page first.".into()));
     };
     let text = payload.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -8777,6 +8893,41 @@ async fn sweep_upload_tmp(tmp_root: &std::path::Path) {
     }
 }
 
+/// `type` with `replace`: types `text` over what the field `r` (or the focused one) holds. Returns
+/// what was done, never what the field held (it may be a password), and whether it changed.
+async fn type_over(
+    ctrl: &crate::sandbox::BrowserController,
+    r: Option<&serde_json::Value>,
+    text: Option<&str>,
+    end: &super::busy_retry::StepEnd,
+) -> Result<(String, bool), String> {
+    let Some(text) = text else {
+        return Err("replace needs text: the new text, or \"\" to empty the field.".to_string());
+    };
+    // A ref that can't be read must not turn into "whatever has the focus"
+    let r = match r.filter(|r| !r.is_null()) {
+        None => None,
+        Some(r) => match crate::sandbox::ClickTarget::from_args(&json!({"ref": r})) {
+            Some(crate::sandbox::ClickTarget::Ref(n)) => Some(n),
+            _ => return Err("ref has to be a number from the clickable list.".to_string()),
+        },
+    };
+    let field = match r {
+        Some(n) => {
+            ctrl.check_replace(n).await.map_err(|e| end.failed(e))?;
+            Some(ctrl.click_ref(n).await.map_err(|e| end.failed(e))?)
+        }
+        None => None,
+    };
+    let changed = ctrl.replace_text(r, text).await.map_err(|e| end.failed(e))?;
+    let at = field.map_or_else(|| "the focused field".to_string(), |f| format!("\"{f}\""));
+    let done = match text.chars().count() {
+        0 => format!("emptied {at}"),
+        n => format!("replaced the text in {at} with {n} chars"),
+    };
+    Ok((done, changed))
+}
+
 /// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
@@ -8799,7 +8950,10 @@ pub async fn act_sandbox_allowed(
         "type" => crate::sandbox::ClickTarget::from_args(&json!({"ref": payload.ref_})),
         _ => clicks.clone(),
     };
-    let key = progress::action_key(&payload.action, target.as_ref(), payload.text.as_deref());
+    // Replacing with a text and adding it are different actions to the loop stop
+    let replace = payload.action == "type" && payload.replace == Some(true);
+    let action = if replace { "replace" } else { payload.action.as_str() };
+    let key = progress::action_key(action, target.as_ref(), payload.text.as_deref());
     let here = before.as_ref().map(|b| b.url.clone()).unwrap_or_default();
     let repeat = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).before(&here, key.as_deref());
     if let Some(stop) = repeat {
@@ -8809,7 +8963,14 @@ pub async fn act_sandbox_allowed(
         end.never_ran();
         return Ok(Json(page));
     }
+    let mut field_changed = false;
     let result: Result<String, String> = match (payload.action.as_str(), clicks) {
+        ("type", _) if replace => type_over(&ctrl, payload.ref_.as_ref(), payload.text.as_deref(), end)
+            .await
+            .map(|(done, changed)| {
+                field_changed = changed;
+                done
+            }),
         ("click_text" | "click", Some(target)) => ctrl
             .click_target(&target)
             .await
@@ -8929,6 +9090,18 @@ pub async fn act_sandbox_allowed(
         if refused.is_some() {
             ctrl.leave_refused_page().await;
             after = ctrl.snapshot().await;
+        }
+    }
+    // The snapshot only counts a field's length, and only outside frames
+    if field_changed && changed.is_none() {
+        changed = Some("The field's text was replaced.".to_string());
+    }
+    // Nobody saw the page after the step, so it settles nothing before it. One refused by its
+    // words alone (no ref, an unknown action, no such file) didn't run either
+    if after.is_none() {
+        match &result {
+            Ok(_) => end.unread(),
+            Err(_) => end.never_ran(),
         }
     }
     let stall = ctrl.progress.lock().unwrap_or_else(|e| e.into_inner()).after(changed.is_some());

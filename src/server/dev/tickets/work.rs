@@ -161,7 +161,11 @@ pub async fn rows_with_work(state: &AppState, space: &str, rows: &[TicketRow]) -
         let mut v = serde_json::to_value(row).unwrap_or(Value::Null);
         if let Some(o) = v.as_object_mut() {
             o.insert("work".into(), serde_json::to_value(work).unwrap_or(Value::Null));
-            o.insert("error".into(), store::error_json(row));
+            let note = match store::says_note(row) {
+                true => state.db.ticket_brief(space, &row.key).await.ok().flatten().and_then(|b| b.note),
+                false => None,
+            };
+            o.insert("error".into(), store::error_json(row, note.as_deref()));
         }
         out.push(v);
     }

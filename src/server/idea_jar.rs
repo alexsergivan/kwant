@@ -16,8 +16,9 @@
 //! Look now ignores the daily cap but still needs a free bot.
 //!
 //! A take that failed for kwant's own reasons ([`KWANT_CAUSES`]: a usage limit, a no-tools turn
-//! the engine refused, a restart) isn't the bot's doing: it fails at once with a plain reason, no
-//! retry, and counts toward neither the cap nor `peeks_today`. It pauses the space's scans for
+//! the engine refused, a restart, no account that could run it) isn't the bot's doing: it fails at
+//! once with a plain reason, no retry, and counts toward neither the cap nor `peeks_today`. The
+//! slip shows that reason (`failed_why`), never another error. It pauses the space's scans for
 //! [`PAUSE_MINUTES`], so an outage can't run through the jar. A take is never parked behind a
 //! usage limit: the retry would be an ordinary turn in the lead's chat.
 
@@ -26,7 +27,8 @@
 
 use super::continuity::{notify, Notification};
 use super::goals_remediation::untrusted;
-use super::routes::{scope_for, turn_once, TurnOpts};
+use super::profile_turn::{turn_or_why, TurnFailed};
+use super::routes::{scope_for, TurnOpts};
 use super::AppState;
 use crate::db::ideas::{Idea, IDEA_STATUSES};
 use crate::db::models::Kwant;
@@ -273,6 +275,22 @@ pub fn kwant_cause(error: &str) -> Option<(&'static str, String)> {
     None
 }
 
+/// Why a failed turn's take failed: its cause when that was kwant's doing, and the reason kept with
+/// it. With a cause the reason is shown on the slip, so it holds kwant's words only: an engine's own
+/// text can read like a usage limit, so the time comes from kwant's sentence, never from the error.
+fn failed_take(e: TurnFailed) -> (Option<&'static str>, String) {
+    match (kwant_cause(&e.error), e.cant_run) {
+        (Some(("usage_limit", _)), said) => {
+            let why = said.as_deref().and_then(kwant_cause).filter(|(c, _)| *c == "usage_limit").or_else(|| kwant_cause("out of usage"));
+            (Some("usage_limit"), why.map(|(_, w)| w).unwrap_or_default())
+        }
+        (Some((cause, why)), _) => (Some(cause), why),
+        // No account could run it: which one, and where to fix it
+        (None, Some(why)) => (Some("cant_run"), why),
+        (None, None) => (None, e.error),
+    }
+}
+
 // -- who peeks --------------------------------------------------------------------------------
 
 /// Whether `k` is free at `now`: nothing of it runs and its last turn is [`IDLE_MINUTES`] old.
@@ -345,14 +363,12 @@ pub async fn run(state: &AppState, idea: Idea, bot: Kwant, take_id: String) -> b
         let opts = take_opts();
         let before = state.turns.job_tokens(&job.id);
         let reply = match scope_for(state, k, None, None, job, 0).await {
-            Ok(scope) => tokio::time::timeout(TAKE_TIMEOUT, turn_once(&scope, k, p, opts))
-                .await
-                .unwrap_or_else(|_| Err("the take took longer than five minutes".into())),
-            Err(e) => Err(e),
+            Ok(scope) => turn_or_why(&scope, k, p, opts, TAKE_TIMEOUT, "the take took longer than five minutes").await,
+            Err(e) => Err(e.into()),
         };
         (reply, state.turns.job_tokens(&job.id).saturating_sub(before))
     };
-    run_with(state, idea.clone(), bot.clone(), take_id, ask).await
+    run_or_why(state, idea.clone(), bot.clone(), take_id, ask).await
 }
 
 /// [`run`] with `ask` in place of the turn: it gets the prompt and gives the reply (or why the
@@ -362,6 +378,21 @@ pub async fn run_with<F, Fut>(state: &AppState, idea: Idea, bot: Kwant, take_id:
 where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = (Result<String, String>, u64)>,
+{
+    let ask = move |p: String| {
+        let reply = ask(p);
+        async move {
+            let (reply, used) = reply.await;
+            (reply.map_err(TurnFailed::from), used)
+        }
+    };
+    run_or_why(state, idea, bot, take_id, ask).await
+}
+
+async fn run_or_why<F, Fut>(state: &AppState, idea: Idea, bot: Kwant, take_id: String, mut ask: F) -> bool
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = (Result<String, TurnFailed>, u64)>,
 {
     let space = SpaceId::new(&idea.space_id);
     let bots = state.db.list_kwants(&space).await.unwrap_or_default();
@@ -380,11 +411,11 @@ where
                 Ok(t) => take = Some(t),
                 Err(e) => last_error = Some(e),
             },
-            // A usage limit, a refused no-tools turn: a plain reason, and the take isn't counted
-            Err(e) => match kwant_cause(&e) {
-                Some((c, why)) => (cause, last_error) = (Some(c), Some(why)),
-                None => last_error = Some(e),
-            },
+            // kwant's doing (a usage limit, no account that can run it): a plain reason, not counted
+            Err(e) => {
+                let (c, why) = failed_take(e);
+                (cause, last_error) = (c, Some(why));
+            }
         }
         if used > MAX_TURN_TOKENS {
             over_cap = true;
@@ -544,8 +575,9 @@ async fn person(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     super::mcp_suggest::refuse_agent_tokens(state, headers, "only the person uses the idea jar").await
 }
 
-/// An idea as the API shows it: the row, with `take` parsed.
-pub fn idea_json(i: &Idea) -> Value {
+/// An idea as the API shows it: the row, with `take` parsed. `why` is kwant's own sentence for a
+/// failed one (`idea_failed_whys`).
+pub fn idea_json(i: &Idea, why: Option<&str>) -> Value {
     json!({
         "id": i.id,
         "space_id": i.space_id,
@@ -555,12 +587,20 @@ pub fn idea_json(i: &Idea) -> Value {
         "take": i.take.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()),
         "mission_id": i.mission_id,
         "error": i.error,
+        // What the slip may say; null when only `error` knows, which can hold an engine's words
+        "failed_why": why.filter(|_| i.status == "failed"),
         "created_at": i.created_at,
         "updated_at": i.updated_at,
         "peeked_at": i.peeked_at,
         // bot-drops-idea: the bot that left it with `idea_drop`, null when the person wrote it
         "from_kwant_id": i.from_kwant_id,
     })
+}
+
+/// [`idea_json`] of one idea, with its sentence when it failed.
+async fn shown(state: &AppState, i: &Idea) -> Value {
+    let whys = state.db.idea_failed_whys(&i.space_id, Some(&i.id)).await.unwrap_or_default();
+    idea_json(i, whys.first().map(|(_, why)| why.as_str()))
 }
 
 /// The idea text as typed, or why it can't be one.
@@ -662,10 +702,11 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, RawQuery(ra
     let day = super::work_ahead::day_of(Utc::now());
     let cap = daily_cap(&state).await;
     let peeks_today = state.db.idea_takes_started_on(&space, &day).await.unwrap_or(0);
+    let whys: std::collections::HashMap<String, String> = state.db.idea_failed_whys(space.as_str(), None).await.unwrap_or_default().into_iter().collect();
     let left = peeks_left(state.db.idea_scan_takes_on(&space, &day).await.ok(), cap);
     Json(json!({
         "space_id": space.as_str(),
-        "ideas": ideas.iter().map(idea_json).collect::<Vec<_>>(),
+        "ideas": ideas.iter().map(|i| idea_json(i, whys.get(&i.id).map(String::as_str))).collect::<Vec<_>>(),
         "counts": counts,
         "daily_cap": cap,
         "peeks_today": peeks_today,
@@ -691,7 +732,7 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, RawQuery(
         Err(r) => return r,
     };
     match drop_in(&state, &space, &b.text).await {
-        Ok(i) => (StatusCode::CREATED, Json(json!({"idea": idea_json(&i)}))).into_response(),
+        Ok(i) => (StatusCode::CREATED, Json(json!({"idea": idea_json(&i, None)}))).into_response(),
         Err(r) => r,
     }
 }
@@ -706,7 +747,7 @@ pub async fn get(State(state): State<AppState>, headers: HeaderMap, RawQuery(raw
         Err(r) => return r,
     };
     let takes = state.db.idea_takes(&id).await.unwrap_or_default();
-    Json(json!({"idea": idea_json(&idea), "takes": takes})).into_response()
+    Json(json!({"idea": shown(&state, &idea).await, "takes": takes})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -750,7 +791,7 @@ async fn busy(state: &AppState, id: &str) -> Response {
 
 async fn out(state: &AppState, id: &str) -> Response {
     match state.db.get_idea(id).await {
-        Ok(Some(i)) => Json(json!({"idea": idea_json(&i)})).into_response(),
+        Ok(Some(i)) => Json(json!({"idea": shown(state, &i).await})).into_response(),
         Ok(None) => err(StatusCode::NOT_FOUND, "not_found", "no such idea"),
         Err(e) => internal(e),
     }
@@ -1014,5 +1055,19 @@ mod tests {
         assert_eq!(kwant_cause("this turn had to run with no tools, but the claude CLI offered a tool, so kwnt stopped it and dropped its reply"), None);
         assert_eq!(kwant_cause("the take took longer than five minutes"), None);
         assert_eq!(kwant_cause("the CLI went away"), None);
+    }
+
+    #[test]
+    fn a_shown_reason_is_only_ever_kwants() {
+        let took = |error: &str, said: Option<&str>| failed_take(TurnFailed { error: error.into(), cant_run: said.map(str::to_string) });
+        // No account could run it: kwant's sentence, with a cause of its own
+        assert_eq!(took("⚠️ [Ann] Sign in again.", Some("Sign in again.")), (Some("cant_run"), "Sign in again.".into()));
+        // A usage limit keeps its cause and its sentence; the time is kwant's, never the engine's
+        let at = "Every model is out until 11:44 UTC.";
+        assert_eq!(took(at, Some(at)).1, "Every model was out of usage, so no bot could look at it. Use Look now after 11:44 UTC.");
+        let (c, why) = took("usage limit: out until you pay at example.com.", None);
+        assert_eq!((c, why.as_str()), (Some("usage_limit"), "Every model was out of usage, so no bot could look at it. Use Look now once the limit resets."));
+        // Anything else has no cause, so the slip never shows it
+        assert_eq!(took("Not logged in", None), (None, "Not logged in".into()));
     }
 }

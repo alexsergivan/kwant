@@ -34,6 +34,9 @@ struct Job {
     fresh_tokens: u64,
     /// A reply in it already went through the decide-first gate (see [`super::decide`]).
     decided: bool,
+    /// Cancelled by anything but the silent-turn sweep: a person's Stop, or an archive for them. Not
+    /// "the person pressed Stop": every way to cancel but [`TurnRegistry::cancel_lost`] sets it.
+    by_choice: bool,
     /// Cancelled by the silent-turn sweep ([`super::lost_turns`]), not by a person's Stop: its
     /// turn leaves the sweep's `turn_lost` line and no "Stopped. You stopped this reply.".
     lost: bool,
@@ -82,6 +85,10 @@ struct Inner {
     jobs: HashMap<String, Job>,
     /// The Needs-you item a reply opened itself, by job and bot (see [`TurnRegistry::keep_ask`]).
     asks: HashMap<(String, String), String>,
+    /// Whose busy browser step kwant follows up on, by job and bot (see [`TurnRegistry::mark_followed_up`]).
+    followed_up: HashSet<(String, String)>,
+    /// Those of `followed_up` the person was asked to check (see [`TurnRegistry::mark_asked_to_check`]).
+    asked_to_check: HashSet<(String, String)>,
     turns: HashMap<String, ActiveTurn>,
     /// Usage the engine reported so far in a running turn, by turn id (see [`TurnRegistry::book_usage`]).
     meters: HashMap<String, Meter>,
@@ -202,7 +209,10 @@ impl TurnRegistry {
         let token = CancellationToken::new();
         let mut keys: Vec<String> = keys.into_iter().map(Into::into).filter(|k: &String| !k.is_empty()).collect();
         keys.push(id.clone());
-        self.lock().jobs.insert(id.clone(), Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, lost: false, stopped: false });
+        self.lock().jobs.insert(
+            id.clone(),
+            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false },
+        );
         JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
     }
 
@@ -236,6 +246,42 @@ impl TurnRegistry {
         }
     }
 
+    /// A turn of `kwant_id` in the job ended on a busy browser step, and kwant asked the person to
+    /// check it or set a retry of it ([`super::busy_retry`]). That is its one follow-up: the reply
+    /// isn't also continued at the model-call limit.
+    pub fn mark_followed_up(&self, job_id: &str, kwant_id: &str) {
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.followed_up.insert((job_id.to_string(), kwant_id.to_string()));
+        }
+    }
+
+    /// Whether [`Self::mark_followed_up`] was called for `kwant_id` in the job.
+    pub fn followed_up(&self, job_id: &str, kwant_id: &str) -> bool {
+        self.lock().followed_up.contains(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
+    /// kwant asked the person to check the step a turn of `kwant_id` in the job ended on. The bot's
+    /// next step waits for them, so kwant starts none by itself; a harmless step's retry isn't one.
+    pub fn mark_asked_to_check(&self, job_id: &str, kwant_id: &str) {
+        self.mark_followed_up(job_id, kwant_id);
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.asked_to_check.insert((job_id.to_string(), kwant_id.to_string()));
+        }
+    }
+
+    /// Whether [`Self::mark_asked_to_check`] was called for `kwant_id` in the job.
+    pub fn asked_to_check(&self, job_id: &str, kwant_id: &str) -> bool {
+        self.lock().asked_to_check.contains(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
+    /// Whether a turn of any bot in the job asked the person to check a step: a teammate a reply
+    /// names answers in the same job.
+    pub fn anyone_asked_to_check(&self, job_id: &str) -> bool {
+        self.lock().asked_to_check.iter().any(|(job, _)| job == job_id)
+    }
+
     /// `kwant_id`'s reply in the job asked the person to check a step it ended on (`waiting_id`).
     /// That reply finishing doesn't close it, also when it was held and is decided first.
     pub fn keep_ask(&self, job_id: &str, kwant_id: &str, waiting_id: &str) {
@@ -259,14 +305,17 @@ impl TurnRegistry {
         let mut inner = self.lock();
         inner.jobs.remove(id);
         inner.asks.retain(|(job, _), _| job != id);
+        inner.followed_up.retain(|(job, _)| job != id);
+        inner.asked_to_check.retain(|(job, _)| job != id);
     }
 
     /// Cancels every job holding `key` (or every job when `None`); returns how many.
     pub fn cancel(&self, key: Option<&str>) -> usize {
-        let inner = self.lock();
+        let mut inner = self.lock();
         let mut n = 0;
-        for job in inner.jobs.values() {
+        for job in inner.jobs.values_mut() {
             if key.is_none_or(|k| job.keys.iter().any(|j| j == k)) {
+                job.by_choice = true;
                 job.token.cancel();
                 n += 1;
             }
@@ -295,6 +344,12 @@ impl TurnRegistry {
         self.lock().jobs.get(job_id).is_some_and(|j| j.lost)
     }
 
+    /// Whether only the silent-turn sweep stopped the job: its work failed, nobody chose to end it.
+    /// A person's Stop wins, before or after the sweep's. `false` once the job is over.
+    pub fn failed_as_lost(&self, job_id: &str) -> bool {
+        self.lock().jobs.get(job_id).is_some_and(|j| j.lost && !j.by_choice)
+    }
+
     /// The person's Stop: cancels as [`Self::cancel`] does and remembers that the person did it,
     /// so the work isn't started again by itself (stopped-task-stays-stopped).
     pub fn stop(&self, key: &str) -> usize {
@@ -304,6 +359,7 @@ impl TurnRegistry {
             if job.keys.iter().any(|j| j == key) {
                 // The sweep had already ended it: that stays the sweep's
                 job.stopped = !job.lost;
+                job.by_choice = true;
                 job.token.cancel();
                 n += 1;
             }
@@ -1285,6 +1341,33 @@ mod tests {
         drop(b);
         assert!(!r.has_job("chat-1"));
         assert!(r.has_job("thread-9"));
+    }
+
+    /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.
+    #[test]
+    fn a_persons_stop_wins_over_the_sweeps_in_either_order() {
+        let r = TurnRegistry::default();
+        let silent = r.start_job(["t-silent"]);
+        let stopped = r.start_job(["t-stopped"]);
+        assert!(!r.failed_as_lost(&silent.id), "it still runs");
+        r.cancel_lost("t-silent");
+        assert!(r.failed_as_lost(&silent.id));
+        r.cancel(Some("t-silent"));
+        assert!(!r.failed_as_lost(&silent.id), "Stop after the sweep's");
+        r.cancel(Some("t-stopped"));
+        r.cancel_lost("t-stopped");
+        assert!(!r.failed_as_lost(&stopped.id), "Stop before the sweep's");
+        // The Stop button's own call, in both orders
+        let silent = r.start_job(["t-silent-button"]);
+        let stopped = r.start_job(["t-stopped-button"]);
+        r.cancel_lost("t-silent-button");
+        assert!(r.failed_as_lost(&silent.id));
+        assert_eq!(r.stop("t-silent-button"), 1);
+        assert!(!r.failed_as_lost(&silent.id), "the button after the sweep's");
+        assert_eq!(r.stop("t-stopped-button"), 1);
+        r.cancel_lost("t-stopped-button");
+        assert!(!r.failed_as_lost(&stopped.id), "the button before the sweep's");
+        assert_eq!(r.cancel(None), 4);
     }
 
     /// stop-leaves-a-line after #1181: the sweep's cancel is told apart from a person's Stop.

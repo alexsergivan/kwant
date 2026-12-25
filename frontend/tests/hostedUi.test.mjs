@@ -14,7 +14,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLDetailsE
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
-g.window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+g.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 g.matchMedia = g.window.matchMedia;
 g.window.Element.prototype.scrollIntoView = function () {};
 class FakeEvents {

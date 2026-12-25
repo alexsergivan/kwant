@@ -309,9 +309,10 @@ test('the service worker registers only in a build over HTTPS or localhost', () 
   assert.deepEqual(http.calls, []);
 });
 
-test('the offline screen says offline, or that the server cannot be reached, never a raw fetch error', () => {
-  assert.match(pwa.offlineMessage(new TypeError('Failed to fetch'), false), /You're offline/);
-  assert.match(pwa.offlineMessage(new TypeError('Failed to fetch'), true), /Can't reach the kwant server/);
-  assert.match(pwa.offlineMessage(new TypeError('Load failed'), true), /Can't reach the kwant server/);
-  assert.equal(pwa.offlineMessage(new Error('Server returned 502'), true), 'Server returned 502');
+test('the start screen says offline, or that kwant is not answering, never a raw error', () => {
+  const noAnswer = 'kwant isn’t answering. Check that it’s running and that this device can reach it.';
+  assert.equal(pwa.offlineMessage(new TypeError('Failed to fetch'), false), 'You’re offline. kwant opens once this device is connected again.');
+  for (const e of [new TypeError('Failed to fetch'), new TypeError('Load failed'), new Error('Server returned 502'), 'odd']) {
+    assert.equal(pwa.offlineMessage(e, true), noAnswer);
+  }
 });
