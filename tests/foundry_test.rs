@@ -40,16 +40,22 @@ use tempfile::{tempdir, TempDir};
 use tower::ServiceExt;
 
 /// A stand-in `claude`: a prompt with `MODELFAILS` in it ends in a provider error after three model
-/// calls (so it is the turn's result, not a refusal); any other gets a plain answer, with no tool used.
+/// calls (so it is the turn's result, not a refusal), and `LONGERROR` in one with a longer text; any other
+/// gets a plain answer, with no tool used.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, sys
 args = sys.argv[1:]
 if args[:1] == ["auth"]:
     print('{"loggedIn":true}')
     sys.exit(0)
-failed = "MODELFAILS" in (args[-1] if args else "")
+prompt = args[-1] if args else ""
+failed = "MODELFAILS" in prompt or "LONGERROR" in prompt
+error = "API Error: 500 Internal server error"
+if "LONGERROR" in prompt:
+    error = "API Error: 500 with %s for %s at %s" % ("sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX", "hunter2-tracker-value",
+                                                     "https://api.example.com/v1/messages?user=ann-private")
 print(json.dumps({"type": "result", "is_error": failed, "num_turns": 3 if failed else 1,
-                  "result": "API Error: 500 Internal server error" if failed else "Looks fine to me.",
+                  "result": error if failed else "Looks fine to me.",
                   "usage": {"input_tokens": 10, "output_tokens": 10}}))
 "#;
 
@@ -364,6 +370,10 @@ async fn drafted_on_claude(class: &str) -> String {
     e.state.db.set_space_approvals(&SpaceId::default_space(), "off").await.unwrap();
     foundry_on(&e, 5).await;
     let ann = bot_on(&e, "Ann", "claude").await;
+    // A connection of the bot's own
+    let tracker = json!({"name": "tracker", "transport": "stdio", "command": "true", "env": {"TRACKER_TOKEN": "hunter2-tracker-value"}});
+    let tracker = person(&e, "POST", "/api/mcp/servers", Some(tracker)).await;
+    person(&e, "PUT", &format!("/api/kwants/{}/mcp-servers", ann.id), Some(json!({"server_ids": [tracker["id"]]}))).await;
     verified(&e, &ann, class, 3).await;
     let run = foundry::start_draft(&e.state, &cluster(&ann, class), "test").await.unwrap();
     foundry::drive_draft(&e.state, &run).await;
@@ -376,6 +386,17 @@ async fn drafted_on_claude(class: &str) -> String {
 #[tokio::test]
 async fn a_draft_whose_model_failed_says_the_models_error() {
     assert_eq!(drafted_on_claude("MODELFAILS").await, "the bot's turn ended without a draft: API Error: 500 Internal server error");
+}
+
+// draft errors read like chat errors: the saved reason reads the way a failed chat reply does
+#[tokio::test]
+async fn a_drafts_saved_error_reads_like_a_chat_error() {
+    let reason = drafted_on_claude("LONGERROR").await;
+    assert!(reason.starts_with("the bot's turn ended without a draft: API Error: 500 with "), "{reason}");
+    assert!(reason.contains("https://api.example.com/…"), "{reason}");
+    for hidden in ["ABCDEFGH", "hunter2-tracker-value", "ann-private"] {
+        assert!(!reason.contains(hidden), "{hidden}: {reason}");
+    }
 }
 
 // A guard, green before the change too

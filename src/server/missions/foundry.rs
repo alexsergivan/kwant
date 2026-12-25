@@ -219,7 +219,7 @@ pub async fn drive_draft(state: &AppState, run: &FoundryRun) {
             let mut opts = TurnOpts::strict_asking("Skill Foundry");
             (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(DRAFT_PURPOSE.into()));
             // An engine result flagged as an error is said in the run's reason
-            opts.error_result_fails = true;
+            (opts.error_result_fails, opts.clean_error) = (true, true);
             opts.tier = tier_of(model_mode(state).await);
             match tokio::time::timeout(DRAFT_TIMEOUT, turn_once(&scope, &owner, prompt, opts)).await {
                 Ok(r) => r,
@@ -243,7 +243,8 @@ pub async fn drive_draft(state: &AppState, run: &FoundryRun) {
             }
         }
         None => {
-            let why = match reply.err() {
+            // Reads like a failed chat reply; the whole text first, then the limit
+            let why = match reply.err().map(|e| crate::server::routes::clean_failure(&e, None)) {
                 Some(e) => format!("the bot's turn ended without a draft: {}", clip(e.lines().next().unwrap_or(&e), 300)),
                 None => "the bot's turn ended without a draft".into(),
             };

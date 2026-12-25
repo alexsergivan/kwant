@@ -1018,10 +1018,22 @@ const MAX_SAVED_ERROR_BYTES: usize = 600;
 /// The chat message saved when a turn fails. Other bots read it as history, so the turn's secrets,
 /// credentials and home folders are masked and a long error is clipped.
 fn turn_failed_text(name: &str, why: &str, activity: &super::activity::TurnActivity) -> String {
-    let shown = scrub_urls(&activity.redact(why));
+    let shown = clean_failure(why, Some(activity));
     let clipped = truncate_chars(&shown, MAX_SAVED_ERROR_BYTES);
     let ellipsis = if clipped.len() < shown.len() { "…" } else { "" };
     format!("⚠️ [{name}] Couldn't finish this reply: {clipped}{ellipsis}")
+}
+
+/// Why a turn failed, as the person may read it: credentials and home folders masked and addresses
+/// cut to their host, before any length limit. With the turn's `activity`, its own secrets too.
+pub(super) fn clean_failure(why: &str, activity: Option<&super::activity::TurnActivity>) -> String {
+    use crate::drivers::activity::{hide_home_paths, redact};
+    scrub_urls(&activity.map_or_else(|| hide_home_paths(&redact(why, &[])), |a| a.redact(why)))
+}
+
+/// The error a failed turn returns: cleaned for a draft ([`TurnOpts::clean_error`]), else as it is.
+fn returned_failure(why: String, opts: &TurnOpts, activity: &super::activity::TurnActivity) -> String {
+    if opts.clean_error { clean_failure(&why, Some(activity)) } else { why }
 }
 
 /// What a failed driver run says in the chat and on a teammate's card (32k): a CLI that exited
@@ -1527,6 +1539,8 @@ async fn continue_capped(
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
+        // It failed after a busy step that may have reached outside: the run fails, and says why
+        Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
         Err(_) => first,
     }
 }
@@ -2453,6 +2467,9 @@ pub(super) struct TurnOpts {
     /// A result the engine flagged as an error (`TurnOutput::is_error`) ends the turn with `Err`
     /// (its first line) instead of being the reply. Off for chats, which show it as the reply.
     pub(super) error_result_fails: bool,
+    /// A kwnt draft (a goal, a skill, a routine): the error it fails with is shown on its own, so
+    /// it reads like a failed chat reply (see [`clean_failure`]).
+    pub(super) clean_error: bool,
     /// The turn sends no `turn_finished` notification when it ends (the caller notifies, see
     /// [`super::missions::runner`]).
     pub(super) quiet_finish: bool,
@@ -3184,6 +3201,7 @@ pub(super) async fn turn_once(
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
+    let busy_slot = opts.busy_slot.clone();
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
@@ -3201,6 +3219,10 @@ pub(super) async fn turn_once(
         (Err(_), true) => "cancelled",
         (Err(_), false) => "failed",
     };
+    // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
+    if let ("failed", Some(slot)) = (ended.outcome, &busy_slot) {
+        super::busy_retry::leave_outward(&tag.turn_id, slot);
+    }
     // 33e: its notification says when the reply ended Blocked or Done
     if let Ok(text) = &reply {
         ended.reply = Some(text.as_str().into());
@@ -4904,7 +4926,7 @@ async fn run_kwant_turn_inner(
                     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
                 }
             }
-            return Err(text);
+            return Err(returned_failure(text, &opts, &event_broadcast.activity));
         } else if let Some(Ok(Ok(output))) = driver_result {
             // This chat got through: a turn parked behind a usage limit would only repeat it
             let _ = db
@@ -4962,7 +4984,7 @@ async fn run_kwant_turn_inner(
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
                     scope.save(&msg, super::activity::with_activity(meta, activity)).await;
                 }
-                return Err(why);
+                return Err(returned_failure(why, &opts, &event_broadcast.activity));
             }
 
             let mut reply_text = output.text.clone();
@@ -5251,7 +5273,7 @@ async fn run_kwant_turn_inner(
         if let Some(e) = driver_error {
             event_broadcast.send(e);
         }
-        Err(why)
+        Err(returned_failure(why, &opts, &event_broadcast.activity))
     }
 }
 
@@ -9618,6 +9640,41 @@ mod tests {
         let text = turn_failed_text("Lin", r"no config at /Users/Oleks Smith/.kwnt or C:\Users\Oleks Smith\.kwnt", &activity);
         assert!(!text.contains("Oleks") && !text.contains("Smith"), "{text}");
         assert!(text.ends_with(r"no config at ~/.kwnt or ~\.kwnt"), "{text}");
+    }
+
+    /// draft errors read like chat errors: the same cleaning, with and without a turn at hand.
+    #[test]
+    fn a_returned_error_is_cleaned_like_a_saved_one() {
+        let tag = crate::drivers::events::TurnTag {
+            turn_id: "t-returned".into(),
+            kwant_id: "k".into(),
+            context_id: "c".into(),
+            thread_id: None,
+        };
+        let activity = super::super::activity::TurnActivity::start(tokio::sync::broadcast::channel(4).0, tag);
+        activity.add_secrets(vec!["hunter2-mcp-value".into()]);
+        let why = "500 with sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX and hunter2-mcp-value from /home/ann/.kwnt at https://api.example.com/v1?user=ann";
+        for (shown, own) in [(super::clean_failure(why, Some(&activity)), true), (super::clean_failure(why, None), false)] {
+            assert!(shown.starts_with("500 with ") && shown.ends_with("from ~/.kwnt at https://api.example.com/…"), "{shown}");
+            assert!(!shown.contains("ABCDEFGH"), "{shown}");
+            assert_eq!(shown.contains("hunter2-mcp-value"), !own, "only the turn knows its own secrets: {shown}");
+        }
+        for plain in [
+            "check 1: spec.url must start with http:// or https://",
+            "the draft took longer than ten minutes",
+            "no answer within 90 seconds",
+            "API Error: 500 Internal server error",
+        ] {
+            assert_eq!(super::clean_failure(plain, None), plain);
+            assert_eq!(super::clean_failure(plain, Some(&activity)), plain);
+        }
+        // The turn cleans it, then the draft does: the second time changes nothing more
+        let once = super::clean_failure(why, Some(&activity));
+        assert_eq!(super::clean_failure(&once, None), once);
+        // Only a draft's turn returns it cleaned: AutoFix reads every other turn's error as it is
+        let opts = |clean_error| super::TurnOpts { clean_error, ..Default::default() };
+        assert_eq!(super::returned_failure(why.into(), &opts(false), &activity), why);
+        assert_eq!(super::returned_failure(why.into(), &opts(true), &activity), super::clean_failure(why, Some(&activity)));
     }
 
     #[test]
