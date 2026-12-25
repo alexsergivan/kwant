@@ -16,14 +16,14 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
-const STUCK: &str = "it got stuck, so the work was stopped";
-const STOPPED: &str = "stopped by the user";
+pub(crate) const STUCK: &str = "it got stuck, so the work was stopped";
+pub(crate) const STOPPED: &str = "stopped by the user";
 
-fn send() -> Value {
+pub(crate) fn send() -> Value {
     json!({"action": "click", "name": "Send"})
 }
 
-fn harmless() -> Value {
+pub(crate) fn harmless() -> Value {
     json!({"action": "scroll"})
 }
 
@@ -36,13 +36,13 @@ async fn hand_off(env: &Env, task: &str, title: &str) -> String {
 }
 
 /// Waits until the engine works on the turn with `marker`, so what comes next cuts it off mid-reply.
-async fn at_work(env: &Env, turn: &str, marker: &str) {
+pub(crate) async fn at_work(env: &Env, turn: &str, marker: &str) {
     wait_for("the engine to be asked", || async { !invocations_with(marker).is_empty() }).await;
     assert!(env.state.db.running_turn(turn).await.unwrap().is_some(), "the turn has its record");
 }
 
 /// The silence check, two hours on, stops `turn`. `seen` is what it remembers between two looks.
-async fn silence_check(env: &Env, turn: &str, seen: &mut HashSet<String>) {
+pub(crate) async fn silence_check(env: &Env, turn: &str, seen: &mut HashSet<String>) {
     let later = chrono::Utc::now() + chrono::Duration::hours(2);
     let stopped = lost_turns::sweep(&env.state, seen, later, Duration::from_secs(360)).await;
     assert_eq!(stopped, [(turn.to_string(), Lost::Silent)]);

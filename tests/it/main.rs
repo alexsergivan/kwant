@@ -87,3 +87,6 @@ mod late_answer_waits_test;
 
 // Groups 5 and 6: work kwant stopped because it went silent, right after a send it may have made
 mod stuck_work_says_check_first_test;
+
+// Groups 5 and 6: a routine run kwant stopped because it went silent
+mod stuck_routine_says_went_silent_test;

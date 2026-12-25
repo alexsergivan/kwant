@@ -1458,10 +1458,11 @@ async fn wait_late(state: &AppState, d: &Delegation, specialist: &Kwant, prompt:
 /// Why a turn that the silent-turn sweep stopped didn't finish, for whoever it reports to.
 pub(super) const WENT_SILENT: &str = "it got stuck, so the work was stopped";
 
-/// How a hand-off's work ended when `job` was stopped: by the person as `stopped`, by the silent-turn
-/// sweep as failed, keeping the sentence that names a busy step to check ([`super::busy_retry::gave_up`]).
-/// Asked while the job is still there: once it is dropped nobody knows who stopped it.
-fn if_stopped(state: &AppState, job: &super::turns::JobGuard, outcome: Result<String, String>) -> Result<String, String> {
+/// How work nobody watches (a hand-off, a routine) ended when `job` was stopped: by the person as
+/// `stopped`, by the silent-turn sweep as failed, keeping the sentence that names a busy step to
+/// check ([`super::busy_retry::gave_up`]). Asked while the job is still there: once it is dropped
+/// nobody knows who stopped it.
+pub(super) fn if_stopped(state: &AppState, job: &super::turns::JobGuard, outcome: Result<String, String>) -> Result<String, String> {
     match outcome {
         Err(e) if state.turns.failed_as_lost(&job.id) => Err(super::busy_retry::gave_up(&e).map_or(WENT_SILENT.to_string(), |_| e)),
         Err(_) if job.token.is_cancelled() => Err("stopped".to_string()),
