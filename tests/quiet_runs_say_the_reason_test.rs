@@ -201,7 +201,7 @@ async fn an_idea_asks_to_add_an_account_and_isnt_counted() {
 #[tokio::test]
 async fn an_idea_says_every_account_is_out_of_usage_until_a_take_works() {
     let env = out_of_usage().await;
-    let take = json!({"verdict": "worth_it", "why": "People ask.", "effort": "S", "risks": [], "plan": [{"title": "Add it", "done_when": "It shows"}], "questions": [], "bot": null});
+    let take = json!({"title": "A dark mode", "verdict": "worth_it", "why": "People ask.", "effort": "S", "risks": [], "plan": [{"title": "Add it", "done_when": "It shows"}], "questions": [], "bot": null});
     plan_replies("quietidea", &[&take.to_string()]);
     let id = drop_in(&env, "A dark mode REPLYSEQ:quietidea").await;
     let i = look(&env, &id).await;
@@ -227,7 +227,7 @@ async fn an_engines_own_words_never_reach_the_slip() {
 #[tokio::test]
 async fn a_good_second_try_leaves_no_failure_line() {
     let env = only_claude().await;
-    let take = json!({"verdict": "worth_it", "why": "People ask.", "effort": "S", "risks": [], "plan": [{"title": "Add it", "done_when": "It shows"}], "questions": [], "bot": null});
+    let take = json!({"title": "A dark mode", "verdict": "worth_it", "why": "People ask.", "effort": "S", "risks": [], "plan": [{"title": "Add it", "done_when": "It shows"}], "questions": [], "bot": null});
     plan_replies("quietsecond", &["Sorry, no.", &take.to_string()]);
     let id = drop_in(&env, "A dark mode REPLYSEQ:quietsecond").await;
     let i = look(&env, &id).await;
