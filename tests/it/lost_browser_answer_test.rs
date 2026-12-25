@@ -17,6 +17,10 @@ pub(crate) fn scroll() -> Value {
     json!({"action": "scroll"})
 }
 
+fn replace_with(text: &str) -> Value {
+    json!({"action": "type", "replace": true, "text": text})
+}
+
 pub(crate) fn browser_that_drops(step: Dropped) -> FakeBrowser {
     let browser = FakeBrowser::default();
     *browser.drops.lock().unwrap() = Some(step);
@@ -205,6 +209,30 @@ async fn a_busy_send_is_still_asked_about_after_a_step_while_a_person_had_the_br
     let token = start(&env, &running(&env, "lost-answer-person")).await;
     busy_send(&env, &browser, &token).await;
     scroll_while_a_person_has_the_browser(&env, &env.a, token).await;
+    restart(&env).await.asks_to_check(&env).await;
+}
+
+/// The words typed over a field can reach outside too.
+#[tokio::test]
+async fn a_replace_whose_answer_never_came_is_asked_about_after_a_restart() {
+    let browser = browser_that_drops(Dropped::Insert);
+    let env = env_with(&browser).await;
+    let token = start(&env, &running(&env, "lost-answer-replace")).await;
+    let (text, failed) = act(env.app.clone(), token, replace_with("Send")).await;
+    assert!(failed, "{text}");
+    restart(&env).await.asks_to_check(&env).await;
+}
+
+/// The page goes away under a harmless replace: the "Send" before it still may have gone out.
+#[tokio::test]
+async fn a_lost_send_is_still_asked_about_after_a_replace_on_a_page_that_went_away() {
+    let browser = browser_that_drops(Dropped::Send);
+    let env = env_with(&browser).await;
+    let token = start(&env, &running(&env, "lost-answer-replace-gone")).await;
+    lost_send(&env, &browser, &token).await;
+    browser.page_vanishes.store(true, Ordering::SeqCst);
+    let (text, failed) = act(env.app.clone(), token, replace_with("Berlin")).await;
+    assert!(failed && text.contains("Browser session no longer exists"), "{text}");
     restart(&env).await.asks_to_check(&env).await;
 }
 

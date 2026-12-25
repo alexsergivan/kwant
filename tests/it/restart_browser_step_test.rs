@@ -41,6 +41,8 @@ pub(crate) struct FakeBrowser {
     pub(crate) no_button: Arc<AtomicBool>,
     /// Refuses to open a page.
     pub(crate) no_page: Arc<AtomicBool>,
+    /// The page goes away as the next step reads it, before the step acts.
+    pub(crate) page_vanishes: Arc<AtomicBool>,
     /// The page has no text.
     pub(crate) empty_page: Arc<AtomicBool>,
     /// Where any address it opens redirects to; kwnt's site rules refuse that one.
@@ -56,6 +58,8 @@ pub(crate) enum Dropped {
     Send,
     SendWithClose,
     Scroll,
+    /// The text going into a field.
+    Insert,
     /// Reading the page's text.
     Read,
 }
@@ -112,6 +116,9 @@ impl FakeBrowser {
         if drops == Dropped::Scroll {
             return (cmd["params"]["type"] == "mouseWheel").then_some(drops);
         }
+        if drops == Dropped::Insert {
+            return (cmd["method"] == "Input.insertText").then_some(drops);
+        }
         if drops == Dropped::Read {
             return cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")).then_some(drops);
         }
@@ -120,6 +127,16 @@ impl FakeBrowser {
         }
         self.clicked.store(true, Ordering::SeqCst);
         Some(drops)
+    }
+
+    /// Takes the page away when `cmd` is the read a step makes before it acts.
+    fn vanishes(&self, cmd: &Value) -> bool {
+        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("document.body.innerText"));
+        let gone = reads && self.page_vanishes.swap(false, Ordering::SeqCst);
+        if gone {
+            self.targets.lock().unwrap().clear();
+        }
+        gone
     }
 
     /// The page kwnt opens redirects: its site rules hear of the new address and refuse it, and
@@ -185,6 +202,9 @@ async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, w
                 if how == Dropped::SendWithClose {
                     let _ = socket.send(Frame::Close(None)).await;
                 }
+                break;
+            }
+            if browser.vanishes(&cmd) {
                 break;
             }
             if browser.no_page.load(Ordering::SeqCst) && cmd["method"] == "Target.createTarget" {

@@ -107,6 +107,7 @@ impl Ended {
             BrowserError::Protocol(_)
             | BrowserError::Navigation(_)
             | BrowserError::StaleRef(_)
+            | BrowserError::NotReplaced(_)
             | BrowserError::SiteRule(_)
             | BrowserError::WorkspaceUnreachable(_) => Ended::Answered,
         }

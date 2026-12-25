@@ -895,6 +895,9 @@ pub enum BrowserError {
     /// A ref from the control list that can't be clicked any more (gone, hidden, covered).
     #[error("{0}")]
     StaleRef(String),
+    /// `replace` on something that isn't a text field it may type over (see [`REPLACE_JS`]).
+    #[error("{0}")]
+    NotReplaced(String),
     /// The driving bot's site rules refused the page its address led to, once it was opening (see
     /// [`super::site_guard`]).
     #[error("{}", .0.message)]
@@ -1252,6 +1255,78 @@ pub(crate) const FOCUSED_EDITABLE_JS: &str = r#"(() => {
   if (el.tagName !== 'INPUT') return false;
   const t = (el.type || 'text').toLowerCase();
   return !el.readOnly && !el.disabled && ['text','search','email','url','tel','password','number','date','datetime-local','month','time','week'].includes(t);
+})()"#;
+
+/// What `browser_act`'s `replace` checks before it types over a field, so it only ever selects the
+/// text of one plain text field: never a page editor, where selecting all takes the document.
+/// `(ref, after, text)`: with `after` false, before the click on `ref`, so a control that is no
+/// text field isn't even clicked; with `after` true, on the focused element (followed into shadow
+/// roots and same-origin frames), which it then selects. Returns null, or why not. The field's old
+/// value stays in the page: [`REPLACED_JS`] only says whether it is different now.
+pub(crate) const REPLACE_JS: &str = r#"function (ref, after, text) {
+  var reg = window[Symbol.for('kwnt.refs')];
+  var item = ref && reg && reg.items && reg.items[ref - 1];
+  var want = item && item.el;
+  if (want && want.tagName === 'LABEL' && want.control) want = want.control;
+  var only = 'replace only works in a one-line or multi-line text field.';
+  var editor = 'this is a page editor, where selecting all would take the whole document, and ' + only;
+  function why(el) {
+    var tag = el.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      if (el.isContentEditable || el.ownerDocument.designMode === 'on') return editor;
+      return (ref && !after ? 'ref ' + ref : 'what has the focus') + ' is not a text field, and ' + only;
+    }
+    // Code editors and terminals type through a hidden textarea
+    if (el.closest('.CodeMirror, .monaco-editor, .ace_editor, .xterm')) return editor;
+    if (tag === 'INPUT' && ['text', 'search', 'email', 'url', 'tel', 'password', 'number'].indexOf(el.type) < 0) {
+      return 'this is a ' + el.type + ' input, and ' + only;
+    }
+    if (el.matches(':disabled')) return 'the field is disabled.';
+    if (el.readOnly) return 'the field is read-only.';
+    return null;
+  }
+  if (!after) {
+    // A ref that is gone is the click's to report
+    if (!want || !want.isConnected) return null;
+    // A wrapper with the field inside it: the click decides where the focus lands
+    var box = !want.matches('input, textarea, button, a, select, [role=button]') && !want.isContentEditable
+      && (want.querySelector('input, textarea') || (want.shadowRoot && want.shadowRoot.querySelector('input, textarea')));
+    return box ? null : why(want);
+  }
+  var f = document.activeElement;
+  for (var i = 0; f && i < 8; i++) {
+    if (f.shadowRoot && f.shadowRoot.activeElement) { f = f.shadowRoot.activeElement; continue; }
+    if (f.tagName === 'IFRAME' || f.tagName === 'FRAME') {
+      var inner = null;
+      try { inner = f.contentDocument && f.contentDocument.activeElement; } catch (e) {}
+      if (inner) { f = inner; continue; }
+    }
+    break;
+  }
+  if (ref) {
+    // Another field may have had the focus before the click and kept it: never empty that one
+    var n = f;
+    while (n && n !== want) n = n.parentNode || n.host || (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement);
+    if (!want || !n) return 'clicking ref ' + ref + ' left the focus somewhere else; if the right field has the focus now, leave out ref.';
+  }
+  if (!f) return 'no field has the focus, and ' + only;
+  var no = why(f);
+  if (no) return no;
+  // A number field drops what it can't read and would be left empty
+  if (f.type === 'number' && text !== '' && !/^-?(\d+|\d*\.\d+)([eE][+-]?\d+)?$/.test(text)) {
+    return 'this is a number field, so the text has to be a plain number like 12.5.';
+  }
+  window[Symbol.for('kwnt.replaced')] = { el: f, old: f.value };
+  // The field's own selection, not a Ctrl+A: a page can cancel the key, and the text would be added
+  f.select();
+  return null;
+}"#;
+
+/// Whether the field [`REPLACE_JS`] selected holds something else now (null: the page is another).
+pub(crate) const REPLACED_JS: &str = r#"(() => {
+  var key = Symbol.for('kwnt.replaced'), was = window[key];
+  delete window[key];
+  return was ? was.el.value !== was.old : null;
 })()"#;
 
 /// Finds a visible CAPTCHA widget in the page (document, open shadow roots and same-origin
@@ -3246,6 +3321,40 @@ impl BrowserController {
         let _ = self.collect_captured_credentials().await;
         let _ = self.sync_location().await;
         self.capture_screenshot().await
+    }
+
+    /// Says why `replace` can't work on `r`, before anything is clicked (see [`REPLACE_JS`]).
+    pub async fn check_replace(&self, r: u32) -> Result<(), BrowserError> {
+        self.replace_step(Some(r), false, "").await
+    }
+
+    /// Types `text` over what the focused text field holds (`""` empties it); `r`: the ref just
+    /// clicked, which the focus must be in. Types nothing where [`REPLACE_JS`] says no. Returns
+    /// whether the field holds something else now.
+    pub async fn replace_text(&self, r: Option<u32>, text: &str) -> Result<bool, BrowserError> {
+        self.replace_step(r, true, text).await?;
+        self.interact_type(text).await?;
+        let res = self
+            .send_cdp_command("Runtime.evaluate", json!({ "expression": REPLACED_JS, "returnByValue": true }))
+            .await;
+        Ok(res.is_ok_and(|v| v["result"]["value"].as_bool() == Some(true)))
+    }
+
+    async fn replace_step(&self, r: Option<u32>, after: bool, text: &str) -> Result<(), BrowserError> {
+        let args = format!("{}, {after}, {}", r.unwrap_or(0), json!(text));
+        let res = self
+            .send_cdp_command(
+                "Runtime.evaluate",
+                json!({ "expression": format!("({REPLACE_JS})({args})"), "returnByValue": true }),
+            )
+            .await?;
+        if let Some(err) = res.get("exceptionDetails") {
+            return Err(BrowserError::Protocol(format!("field check failed: {}", err["text"])));
+        }
+        match res["result"]["value"].as_str() {
+            Some(why) => Err(BrowserError::NotReplaced(format!("Didn't replace anything: {why}"))),
+            None => Ok(()),
+        }
     }
 
     pub async fn interact_key(&self, key: &str, code: Option<&str>) -> Result<String, BrowserError> {
