@@ -13,7 +13,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputEle
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
-g.window.matchMedia = g.window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+g.window.matchMedia = (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} });
 g.matchMedia = g.window.matchMedia;
 g.ResizeObserver = g.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 g.window.scrollTo = () => {};
