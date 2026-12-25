@@ -8,13 +8,19 @@ use crate::chat_busy_send_test::CHECK;
 use crate::common::*;
 use crate::unwatched_busy_send_test::busy_step;
 use axum::http::StatusCode;
-use kwnt::db::{framework_changes::DriveState, waiting::STOPPED};
+use kwnt::db::{
+    framework_changes::DriveState,
+    models::{MessageExtra, NewMessage},
+    waiting::STOPPED,
+};
 use kwnt::server::{keep_going, stage_engine, waiting};
 use serde_json::{json, Value};
 
 /// Words only the prompt of a turn kwant starts for a next step has, and the watchdog's.
 const NEXT: &str = "step is next";
 const CARRY_ON: &str = "Carry on with the";
+/// The watchdog's prompt has this too when a browser step was checked during the step it carries on.
+const EARLIER: &str = "An earlier browser step of this work may already have gone through";
 const BRIEF_DONE: &str = "Done: brief at `_bmad-output/brief-search/brief-search.md`.";
 const PRD_DONE: &str = "Done: requirements at `_bmad-output/prd-search/prd-search.md`.";
 const LEAD: (&str, &str) = ("Ann", "Tech Lead");
@@ -494,4 +500,108 @@ async fn a_harmless_busy_step_holds_no_next_step_back() {
     assert_eq!(t.turns(NEXT), 1, "the Requirements start at once");
     let waiting = t.env.state.db.list_waiting(None).await.unwrap();
     assert!(waiting.iter().all(|i| i.kind.as_deref() != Some(STOPPED)), "and nobody is asked: {waiting:?}");
+}
+
+// nudge-says-check-an-earlier-step: the watchdog carries on a step during which the person was asked
+// to check a browser step, and its prompt says to check that first
+
+/// The lead's first turn on the Brief ended on the Send, and the Brief isn't done.
+async fn brief_begun_on_a_busy_send(tag: &'static str, next: &[&str]) -> Team {
+    let plan: Vec<&str> = std::iter::once("Here is a first outline.").chain(next.iter().copied()).collect();
+    let t = team(tag, "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang(tag))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    assert!(t.said("a first outline").await, "the Brief is begun");
+    t
+}
+
+/// The second time too, though the change was saved inside the step in between.
+#[tokio::test]
+async fn every_nudge_of_a_step_with_a_dismissed_check_says_to_check_it() {
+    let t = brief_begun_on_a_busy_send("nsecheck", &["Here is a second outline.", "Here is a third outline."]).await;
+    t.dismiss(&t.asked_once().await).await;
+    assert!(t.watchdog(11).await, "the Brief sat idle");
+    wait_for("the second outline", || async { t.said("a second outline").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(EARLIER)), (1, 1));
+
+    let mut change = t.env.state.db.open_framework_change(&t.chat).await.unwrap().expect("the change is open");
+    change.updated_at = chrono::Utc::now();
+    t.env.state.db.update_framework_change(&change).await.unwrap();
+    assert!(t.watchdog(30).await, "the Brief sat idle again");
+    wait_for("the third outline", || async { t.said("a third outline").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(EARLIER)), (2, 2));
+}
+
+#[tokio::test]
+async fn a_nudge_after_the_person_wrote_about_the_check_says_to_check_it() {
+    let t = brief_begun_on_a_busy_send("nsewrote", &["Good, thanks for checking.", "Here is a second outline."]).await;
+    t.asked_once().await;
+    t.say("@Ann it went out").await;
+    wait_for("the lead's thanks", || async { t.said("thanks for checking").await }).await;
+    t.over().await;
+    assert!(t.watchdog(11).await, "the Brief sat idle");
+    wait_for("the second outline", || async { t.said("a second outline").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(EARLIER)), (1, 1));
+}
+
+/// The Brief was fine; the Requirements' own turn ended on the Send and didn't finish them.
+#[tokio::test]
+async fn a_nudge_of_a_later_step_with_its_own_check_says_to_check_it() {
+    let brief = format!("Brief drafted. {}\n{BRIEF_DONE}", hang("nselater"));
+    let plan = [brief.as_str(), "Requirements begun.", "Requirements half written."];
+    let t = team("nselater", "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the Requirements' turn", || async { t.turns(NEXT) == 1 }).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    assert!(t.said("Requirements begun.").await, "the Requirements aren't done");
+    t.dismiss(&t.asked_once().await).await;
+    assert!(t.watchdog(11).await, "the Requirements sat idle");
+    wait_for("their next turn", || async { t.said("half written").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(EARLIER)), (1, 1));
+}
+
+// Guards, green before the change too
+
+#[tokio::test]
+async fn a_nudge_of_the_step_after_the_checked_one_does_not_mention_it() {
+    let t = brief_done_on_a_busy_send("nsenext", Some("never"), &["Requirements begun."]).await;
+    t.dismiss(&t.asked_once().await).await;
+    assert!(t.watchdog(11).await, "the Requirements sat idle");
+    wait_for("the Requirements' turn", || async { t.said("Requirements begun").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(EARLIER)), (1, 0));
+}
+
+#[tokio::test]
+async fn a_nudge_does_not_mention_another_chats_check() {
+    let plan = ["Here is a first outline.", "Here is a second outline."];
+    let t = team("nseelse", "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    let elsewhere = post(&t.env, "/api/channels", json!({"name": "elsewhere", "member_kwants": [t.bots[0]]})).await["id"].as_str().unwrap().to_string();
+    let note = NewMessage {
+        channel_id: Some(elsewhere.clone()),
+        direct_kwant_id: None,
+        sender_role: "system".into(),
+        sender_id: "kwnt".into(),
+        text: CHECK.into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let meta = json!({"kind": "browser_busy_stopped", "outward": true});
+    let note = t.env.state.db.insert_message_with(&note, &MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap();
+    t.env.state.db.add_stopped(&t.bots[0], Some(&elsewhere), None, None, Some(&note.id), CHECK, None).await.unwrap();
+    t.dismiss(&t.asked_once().await).await;
+    assert!(t.watchdog(11).await, "the Brief sat idle");
+    wait_for("the second outline", || async { t.said("a second outline").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(EARLIER)), (1, 0));
 }
