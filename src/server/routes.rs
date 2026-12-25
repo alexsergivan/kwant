@@ -983,6 +983,18 @@ fn stop_asks(scope: &TurnScope, opts: &TurnOpts) -> bool {
     )
 }
 
+/// chat-retry-says-check-the-send: a turn of a person's own chat whose last browser step was busy and
+/// may have sent something. If it fails, it isn't run again by itself, and its one ask is
+/// [`super::busy_retry::ask_after_failure`]'s instead of the failure's own.
+fn check_send_first(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
+    opts.busy_slot.is_none() && stop_asks(scope, opts) && super::busy_retry::may_have_sent(turn_id)
+}
+
+/// Whether a failed turn's own message asks the person to retry it (see [`stop_asks`]).
+fn failure_asks(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
+    stop_asks(scope, opts) && !check_send_first(scope, opts, turn_id)
+}
+
 /// The line a Stop the person pressed leaves in the chat (meta kind `stopped_by_person`).
 pub const STOPPED_BY_PERSON: &str = "Stopped. You stopped this reply.";
 
@@ -997,7 +1009,7 @@ pub(crate) fn reply_is_empty(text: &str, shared_a_file: bool) -> bool {
 
 /// #1807: saves an empty reply's failed line and its one Needs-you ask (Retry re-sends the
 /// message). Its own fn, boxed by [`run_kwant_turn_inner`], so that turn's future doesn't grow.
-/// `asks`: [`stop_asks`], read by the caller (a `&TurnOpts` held across an await isn't `Send`).
+/// `asks`: [`failure_asks`], read by the caller (a `&TurnOpts` held across an await isn't `Send`).
 async fn save_empty_reply(scope: &TurnScope, kwant_id: &str, asks: bool, msg: NewMessage, meta: Option<serde_json::Value>) {
     let saved = scope.save(&msg, meta).await;
     if let (Some(m), true) = (&saved, asks) {
@@ -3202,6 +3214,7 @@ pub(super) async fn turn_once(
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
+    let own_chat = busy_slot.is_none() && stop_asks(scope, &opts);
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
@@ -3222,6 +3235,9 @@ pub(super) async fn turn_once(
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
     if let ("failed", Some(slot)) = (ended.outcome, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
+    } else if ended.outcome == "failed" && own_chat {
+        // ...and in the person's own chat, they're asked to check it (boxed, as after a reply)
+        Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
     }
     // 33e: its notification says when the reply ended Blocked or Done
     if let Ok(text) = &reply {
@@ -4639,6 +4655,11 @@ async fn run_kwant_turn_inner(
             if cancelled {
                 break;
             }
+            // Known from the browser itself, whether or not the engine reported the call
+            if check_send_first(scope, &opts, &tag.turn_id) {
+                side_effects = true;
+                acted = true;
+            }
             if stalled {
                 let secs = stall_limit.map_or(0, |d| d.as_secs());
                 // The first stall starts the same attempt again (same message, context and account);
@@ -4920,7 +4941,7 @@ async fn run_kwant_turn_inner(
                 };
                 let meta = with_failure_meta(super::stopped::gave_up_meta(gave_up_meta, resumes_itself), &opts.failure_meta);
                 let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
-                if !resumes_itself && stop_asks(scope, &opts) {
+                if !resumes_itself && failure_asks(scope, &opts, &tag.turn_id) {
                     let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
                     let line = super::stopped::reply_line(&text);
                     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
@@ -4961,7 +4982,7 @@ async fn run_kwant_turn_inner(
                     };
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed", "reason": "empty_reply"})), &opts.failure_meta);
                     // Boxed: inline, its awaits grew this turn's future past a test thread's stack
-                    Box::pin(save_empty_reply(scope, &target_kwant.id, stop_asks(scope, &opts), msg, super::activity::with_activity(meta, activity))).await;
+                    Box::pin(save_empty_reply(scope, &target_kwant.id, failure_asks(scope, &opts, &tag.turn_id), msg, super::activity::with_activity(meta, activity))).await;
                 }
                 // Refreshes the chat, which then shows the saved line (no toast: said once)
                 event_broadcast.send(RuntimeEvent::Error {
@@ -5265,7 +5286,7 @@ async fn run_kwant_turn_inner(
             };
             let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
             let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
-            if let (Some(m), true) = (&saved, stop_asks(scope, &opts)) {
+            if let (Some(m), true) = (&saved, failure_asks(scope, &opts, &tag.turn_id)) {
                 let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
                 super::stopped::ask(state, &place, Some(&m.id), &super::stopped::reply_line(&m.text), super::stopped::Resume::ResendMessage).await;
             }

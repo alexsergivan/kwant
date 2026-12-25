@@ -55,3 +55,6 @@ mod settings_save_failure_test;
 
 // Group 4: signing in
 mod cloud_signin_test;
+
+// Group 5: a failed reply in the person's own chat
+mod chat_busy_send_test;
