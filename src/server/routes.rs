@@ -3267,10 +3267,17 @@ pub(super) async fn turn_once(
         (Err(_), true) => "cancelled",
         (Err(_), false) => "failed",
     };
+    // The silent-turn sweep stopped it, not the person: its open send is handed on as a failure's
+    let lost = reply.is_err() && scope.state.turns.failed_as_lost(&scope.job_id);
+    let failed = lost || ended.outcome == "failed";
+    let reply = match busy_slot {
+        Some(_) if lost => Err(super::delegation::WENT_SILENT.to_string()),
+        _ => reply,
+    };
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
-    if let ("failed", Some(slot)) = (ended.outcome, &busy_slot) {
+    if let (true, Some(slot)) = (failed, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
-    } else if ended.outcome == "failed" && says_to_check {
+    } else if failed && says_to_check {
         // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
         Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
     }

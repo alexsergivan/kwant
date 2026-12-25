@@ -34,6 +34,9 @@ struct Job {
     fresh_tokens: u64,
     /// A reply in it already went through the decide-first gate (see [`super::decide`]).
     decided: bool,
+    /// Cancelled by anything but the silent-turn sweep: a person's Stop, or an archive for them. Not
+    /// "the person pressed Stop": every way to cancel but [`TurnRegistry::cancel_lost`] sets it.
+    by_choice: bool,
     /// Cancelled by the silent-turn sweep ([`super::lost_turns`]), not by a person's Stop: its
     /// turn leaves the sweep's `turn_lost` line and no "Stopped. You stopped this reply.".
     lost: bool,
@@ -206,7 +209,10 @@ impl TurnRegistry {
         let token = CancellationToken::new();
         let mut keys: Vec<String> = keys.into_iter().map(Into::into).filter(|k: &String| !k.is_empty()).collect();
         keys.push(id.clone());
-        self.lock().jobs.insert(id.clone(), Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, lost: false, stopped: false });
+        self.lock().jobs.insert(
+            id.clone(),
+            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false },
+        );
         JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
     }
 
@@ -299,10 +305,11 @@ impl TurnRegistry {
 
     /// Cancels every job holding `key` (or every job when `None`); returns how many.
     pub fn cancel(&self, key: Option<&str>) -> usize {
-        let inner = self.lock();
+        let mut inner = self.lock();
         let mut n = 0;
-        for job in inner.jobs.values() {
+        for job in inner.jobs.values_mut() {
             if key.is_none_or(|k| job.keys.iter().any(|j| j == k)) {
+                job.by_choice = true;
                 job.token.cancel();
                 n += 1;
             }
@@ -331,6 +338,12 @@ impl TurnRegistry {
         self.lock().jobs.get(job_id).is_some_and(|j| j.lost)
     }
 
+    /// Whether only the silent-turn sweep stopped the job: its work failed, nobody chose to end it.
+    /// A person's Stop wins, before or after the sweep's. `false` once the job is over.
+    pub fn failed_as_lost(&self, job_id: &str) -> bool {
+        self.lock().jobs.get(job_id).is_some_and(|j| j.lost && !j.by_choice)
+    }
+
     /// The person's Stop: cancels as [`Self::cancel`] does and remembers that the person did it,
     /// so the work isn't started again by itself (stopped-task-stays-stopped).
     pub fn stop(&self, key: &str) -> usize {
@@ -340,6 +353,7 @@ impl TurnRegistry {
             if job.keys.iter().any(|j| j == key) {
                 // The sweep had already ended it: that stays the sweep's
                 job.stopped = !job.lost;
+                job.by_choice = true;
                 job.token.cancel();
                 n += 1;
             }
@@ -1321,6 +1335,33 @@ mod tests {
         drop(b);
         assert!(!r.has_job("chat-1"));
         assert!(r.has_job("thread-9"));
+    }
+
+    /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.
+    #[test]
+    fn a_persons_stop_wins_over_the_sweeps_in_either_order() {
+        let r = TurnRegistry::default();
+        let silent = r.start_job(["t-silent"]);
+        let stopped = r.start_job(["t-stopped"]);
+        assert!(!r.failed_as_lost(&silent.id), "it still runs");
+        r.cancel_lost("t-silent");
+        assert!(r.failed_as_lost(&silent.id));
+        r.cancel(Some("t-silent"));
+        assert!(!r.failed_as_lost(&silent.id), "Stop after the sweep's");
+        r.cancel(Some("t-stopped"));
+        r.cancel_lost("t-stopped");
+        assert!(!r.failed_as_lost(&stopped.id), "Stop before the sweep's");
+        // The Stop button's own call, in both orders
+        let silent = r.start_job(["t-silent-button"]);
+        let stopped = r.start_job(["t-stopped-button"]);
+        r.cancel_lost("t-silent-button");
+        assert!(r.failed_as_lost(&silent.id));
+        assert_eq!(r.stop("t-silent-button"), 1);
+        assert!(!r.failed_as_lost(&silent.id), "the button after the sweep's");
+        assert_eq!(r.stop("t-stopped-button"), 1);
+        r.cancel_lost("t-stopped-button");
+        assert!(!r.failed_as_lost(&stopped.id), "the button before the sweep's");
+        assert_eq!(r.cancel(None), 4);
     }
 
     /// stop-leaves-a-line after #1181: the sweep's cancel is told apart from a person's Stop.
