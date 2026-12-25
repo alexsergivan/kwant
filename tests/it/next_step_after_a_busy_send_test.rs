@@ -9,7 +9,7 @@ use crate::common::*;
 use crate::unwatched_busy_send_test::busy_step;
 use axum::http::StatusCode;
 use kwnt::db::{framework_changes::DriveState, waiting::STOPPED};
-use kwnt::server::{keep_going, stage_engine};
+use kwnt::server::{keep_going, stage_engine, waiting};
 use serde_json::{json, Value};
 
 /// Words only the prompt of a turn kwant starts for a next step has, and the watchdog's.
@@ -99,6 +99,27 @@ impl Team {
     async fn watchdog(&self, minutes: i64) -> bool {
         let at = chrono::Utc::now() + chrono::Duration::minutes(minutes);
         !stage_engine::drive(&self.env.state, at).await.is_empty()
+    }
+
+    /// Moves all that happened so far `hours` back: the change, its chat and the item to check.
+    async fn hours_pass(&self, hours: i64) {
+        for (table, column, chat) in [
+            ("framework_changes", "created_at", "context_id"),
+            ("framework_changes", "updated_at", "context_id"),
+            ("messages", "created_at", "channel_id"),
+            ("waiting_on_person", "created_at", "channel_id"),
+        ] {
+            let sql = format!("UPDATE {table} SET {column} = datetime({column}, '-{hours} hours') WHERE {chat} = '{}'", self.chat);
+            self.env.state.db.exec_raw_for_test(&sql).await.unwrap();
+        }
+    }
+
+    async fn dismiss(&self, item: &str) {
+        post(&self.env, &format!("/api/waiting/{item}/dismiss"), json!({})).await;
+    }
+
+    async fn change_id(&self) -> String {
+        self.env.state.db.open_framework_change(&self.chat).await.unwrap().expect("the change is open").change_id
     }
 
     /// The person was asked to check the browser step, once. Returns the item's id.
@@ -287,7 +308,153 @@ async fn after_a_stop_on_that_reply_the_step_waits_until_the_person_writes_again
     assert_eq!((t.turns_on("Specify"), t.turns(CARRY_ON)), (1, 1), "one turn, its own bot's");
 }
 
+// dismissed-check-after-a-day: the watchdog leaves a change alone a day after its last step, but the
+// person may deal with the check later than that
+
+#[tokio::test]
+async fn a_check_dismissed_after_a_day_starts_the_next_step_once() {
+    let t = brief_done_on_a_busy_send("nsslate", None, &["Requirements drafted for your read."]).await;
+    let item = t.asked_once().await;
+    t.hours_pass(30).await;
+    t.dismiss(&item).await;
+    for minutes in [1, 9] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: not quiet for 10 minutes since the Dismiss");
+    }
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(CARRY_ON), t.turns(NEXT)), (1, 1, 0), "one turn, the watchdog's");
+    assert!(!t.watchdog(30).await, "the draft is for the person to read now");
+}
+
+/// What kwant keeps in memory about a change is under its id: under a new one it knows only what the
+/// database says, as after a restart.
+#[tokio::test]
+async fn a_check_dismissed_after_a_day_starts_the_next_step_after_a_restart_too() {
+    let t = brief_done_on_a_busy_send("nsslateboot", None, &["Requirements drafted for your read."]).await;
+    let item = t.asked_once().await;
+    t.hours_pass(30).await;
+    t.dismiss(&item).await;
+    let id = t.change_id().await;
+    let sql = format!("UPDATE framework_changes SET change_id = '{id}-restarted' WHERE change_id = '{id}'");
+    assert_eq!(t.env.state.db.exec_raw_for_test(&sql).await.unwrap(), 1);
+    assert!(!t.watchdog(9).await, "not quiet for 10 minutes since the Dismiss");
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(CARRY_ON), t.turns(NEXT)), (1, 1, 0), "one turn, the watchdog's");
+    assert!(!t.watchdog(30).await, "the draft is for the person to read now");
+}
+
+#[tokio::test]
+async fn a_reply_after_a_day_the_lead_only_thanks_for_starts_a_teammates_step_once() {
+    let product = ("Pam", "Product Manager");
+    let rules = "Constitution written.\nDone: the constitution is in `.specify/memory/constitution.md`.";
+    let plan = [rules, "Good, thanks for checking.", "Spec written for your read."];
+    let t = team("nsslatethanks", "spec-kit", None, &[LEAD, product, BUILDER], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang("nsslatethanks"))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    t.asked_once().await;
+    t.hours_pass(30).await;
+    t.say("@Ann it went out").await;
+    wait_for("the lead's thanks", || async { t.said("thanks for checking").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Specify"), t.turns(NEXT)), (0, 0), "nothing starts on their words");
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    wait_for("the spec's turn", || async { t.said("Spec written").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Specify"), t.turns(CARRY_ON)), (1, 1), "one turn, its own bot's");
+    assert!(!t.watchdog(30).await, "the spec is for the person to read now");
+}
+
 // Guards, green before the change too
+
+#[tokio::test]
+async fn a_check_still_open_after_a_day_starts_nothing() {
+    let t = brief_done_on_a_busy_send("nssopen", None, &["Requirements drafted for your read."]).await;
+    t.hours_pass(30).await;
+    for minutes in [1, 11, 60] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: it waits for the person");
+    }
+    t.asked_once().await;
+}
+
+/// The Brief isn't done and there is nothing to check: the person's words don't wake it after a day.
+#[tokio::test]
+async fn a_change_a_day_old_with_nothing_to_check_starts_nothing() {
+    let plan = ["Here is a first outline.", "Glad to hear it.", "Brief drafted."];
+    let t = team("nssnocheck", "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    let id = t.change_id().await;
+    t.hours_pass(30).await;
+    assert!(!t.watchdog(11).await, "a day old");
+    t.say("@Ann it went out").await;
+    wait_for("the lead's answer", || async { t.said("Glad to hear it").await }).await;
+    t.over().await;
+    assert_eq!(t.change_id().await, id, "still the same change");
+    for minutes in [11, 60] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: a day old, and nobody was asked to check a step");
+    }
+    assert_eq!(t.turns(CARRY_ON), 0);
+}
+
+#[tokio::test]
+async fn a_check_dismissed_over_a_week_after_the_step_starts_nothing() {
+    let t = brief_done_on_a_busy_send("nssweek", None, &["Requirements drafted for your read."]).await;
+    let item = t.asked_once().await;
+    t.hours_pass(8 * 24).await;
+    t.dismiss(&item).await;
+    for minutes in [1, 11, 60] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: old work stays put");
+    }
+    assert_eq!(t.turns(CARRY_ON), 0);
+}
+
+/// Within the day nothing changed: the chat was quiet for long enough already.
+#[tokio::test]
+async fn a_check_dismissed_within_the_day_starts_the_next_step_at_the_next_look() {
+    let t = brief_done_on_a_busy_send("nssday", None, &["Requirements drafted for your read."]).await;
+    let item = t.asked_once().await;
+    t.hours_pass(20).await;
+    assert!(!t.watchdog(1).await, "it waits for the person");
+    t.dismiss(&item).await;
+    assert!(t.watchdog(1).await, "the watchdog goes on");
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(CARRY_ON)), (1, 1));
+}
+
+#[tokio::test]
+async fn after_a_late_dismiss_a_new_request_still_replaces_the_old_change() {
+    let t = brief_done_on_a_busy_send("nssreplace", None, &["Here is a first outline."]).await;
+    let (item, old) = (t.asked_once().await, t.change_id().await);
+    t.hours_pass(30).await;
+    t.dismiss(&item).await;
+    t.say("@Ann add a contact page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    assert_ne!(t.change_id().await, old, "the new request has its own change");
+}
+
+/// A bot's message closes the note of a step that sent nothing: the person dealt with nothing.
+#[tokio::test]
+async fn a_bots_message_after_a_day_that_closes_the_note_starts_nothing() {
+    let t = brief_done_on_a_busy_send("nssbotwrote", None, &["Requirements drafted for your read."]).await;
+    t.asked_once().await;
+    t.hours_pass(30).await;
+    let kind = "json_extract(meta, '$.kind') = 'browser_busy_stopped'";
+    let sql = format!("UPDATE messages SET meta = json_set(meta, '$.outward', json('false')) WHERE channel_id = '{}' AND {kind}", t.chat);
+    t.env.state.db.exec_raw_for_test(&sql).await.unwrap();
+    waiting::person_wrote(&t.env.state, Some(&t.chat), None, None, false).await;
+    assert!(t.env.state.db.list_waiting(None).await.unwrap().iter().all(|i| i.kind.as_deref() != Some(STOPPED)), "the note is closed");
+    for minutes in [11, 60] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: a day old, and the person said nothing");
+    }
+    assert_eq!(t.turns(CARRY_ON), 0);
+}
 
 /// The person's message and a next step's own turn each finish a step: the next one starts at once.
 #[tokio::test]
