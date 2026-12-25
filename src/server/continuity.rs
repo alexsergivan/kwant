@@ -1407,7 +1407,7 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
         let (_, Json(body)) = super::routes::page_refused(state, *refusal);
-        super::busy_retry::note(&reader, name, args, super::busy_retry::is_busy(&body));
+        super::busy_retry::step_ended(&state.db, &reader, name, args, super::busy_retry::is_busy(&body)).await;
     }
     match opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),
@@ -1416,8 +1416,9 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
         }
         Err(super::routes::PageRefusal::Unavailable) => {}
     }
+    super::busy_retry::step_starts(&state.db, &reader, name, args).await;
     let (text, is_error, busy) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
-    super::busy_retry::note(&reader, name, args, busy);
+    super::busy_retry::step_ended(&state.db, &reader, name, args, busy).await;
     // A CAPTCHA wall: ask the person to solve it, then show the agent the page they left. Also
     // when the call itself failed: a click that stalled, was covered or timed out because a
     // check slid over the page is still a check for the person

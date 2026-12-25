@@ -120,6 +120,11 @@ pub struct RunningTurn {
     /// person instead of continuing again.
     #[sqlx(default)]
     pub resumed: Option<bool>,
+    /// The turn's last browser step that may reach outside, as `server::restart_resume::Step` JSON,
+    /// from just before it runs until the browser answers (0.12.40, see `server::busy_retry`).
+    /// `None`: nothing known.
+    #[sqlx(default)]
+    pub browser_step: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -400,8 +405,8 @@ impl Database {
         if has_asks == 0 {
             sqlx::query("ALTER TABLE running_turns ADD COLUMN asks INTEGER").execute(&self.pool).await?;
         }
-        // 0.9.5 (additive): what a restart needs to continue the turn by itself
-        for (col, ty) in [("prompt", "TEXT"), ("steps", "TEXT"), ("resumed", "INTEGER")] {
+        // 0.9.5 (additive): what a restart needs to continue the turn by itself; 0.12.40: `browser_step`
+        for (col, ty) in [("prompt", "TEXT"), ("steps", "TEXT"), ("resumed", "INTEGER"), ("browser_step", "TEXT")] {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('running_turns') WHERE name = ?1")
                 .bind(col)
                 .fetch_one(&self.pool)
@@ -1492,7 +1497,7 @@ impl Database {
     pub async fn add_running_turn(&self, turn: &RunningTurn) -> Result<(), DbError> {
         sqlx::query(
             "INSERT OR REPLACE INTO running_turns (turn_id, kwant_id, kwant_name, channel_id, direct_kwant_id, thread_id, started_at, asks, \
-             prompt, steps, resumed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             prompt, steps, resumed, browser_step) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )
         .bind(&turn.turn_id)
         .bind(&turn.kwant_id)
@@ -1505,6 +1510,7 @@ impl Database {
         .bind(&turn.prompt)
         .bind(&turn.steps)
         .bind(turn.resumed)
+        .bind(&turn.browser_step)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1513,6 +1519,19 @@ impl Database {
     /// Records a running turn's tool steps so far (see [`RunningTurn::steps`]).
     pub async fn set_running_steps(&self, turn_id: &str, steps: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE running_turns SET steps = ?1 WHERE turn_id = ?2").bind(steps).bind(turn_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Keeps `step` as a running turn's browser step (see [`RunningTurn::browser_step`]), only for a
+    /// reply in a person's own chat: a restart continues no other turn.
+    pub async fn set_running_browser_step(&self, turn_id: &str, step: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE running_turns SET browser_step = ?1 WHERE turn_id = ?2 AND asks = 1").bind(step).bind(turn_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Forgets a running turn's browser step, if it is still `step` (a newer one stays).
+    pub async fn clear_running_browser_step(&self, turn_id: &str, step: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE running_turns SET browser_step = NULL WHERE turn_id = ?1 AND browser_step = ?2").bind(turn_id).bind(step).execute(&self.pool).await?;
         Ok(())
     }
 
