@@ -172,6 +172,10 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
 /// a pointer cursor whose parent has none: a tile with a JS click listener), so tiles never push
 /// ordinary controls out of a capped list. An icon-only control
 /// is named by its aria-label or title, else by its icon word (`more_vert` reads "More").
+/// A field, text editor or dropdown that has none of those names is still listed, named by its
+/// `aria-labelledby`, `<label>` or the text just before it (`field without a name` with no such
+/// text), and so is an empty pointer box under a label. These are matched after everything else,
+/// and everything listed without them is listed and matched as before.
 /// With a needle, picks the best label match (controls listed before cards and hover controls
 /// existed first) and either returns its viewport center (when nothing covers it), clicks it
 /// directly, or, for a control shown on hover, keeps it for `REF_JS('hovered')` and says
@@ -183,13 +187,20 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // Clickable cards (a div with a JS click listener) and controls shown only on hover are listed
   // at most this many each, after the ordinary controls, so a busy page doesn't flood the list
   var CARD_CAP = 40, HOVER_CAP = 40;
+  // Text editors and dropdowns made of other elements. Listed after SEL's controls and cards had
+  // their say, so SEL (and what counts as a card) stays as it was
+  var ROLES = '[role=textbox],[role=combobox],[role=listbox],[aria-haspopup]:not([aria-haspopup=false])';
+  // What holds another field's value: the text before it is that field's name, not ours
+  var FIELDS = 'input:not([type=hidden]),textarea,select,iframe,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox]';
+  // Controls that had no name, listed at most this many
+  var MADE_CAP = 40;
   // The word a person reads for an icon-only control's icon-font word (Material icons and symbols)
   var ICONS = { more_vert: 'More', more_horiz: 'More', download: 'Download', file_download: 'Download',
     close: 'Close', delete: 'Delete', delete_outline: 'Delete', edit: 'Edit', share: 'Share', ios_share: 'Share',
     content_copy: 'Copy', play_arrow: 'Play', pause: 'Pause', search: 'Search', menu: 'Menu', settings: 'Settings',
     upload: 'Upload', file_upload: 'Upload', add: 'Add', arrow_back: 'Back', favorite: 'Like', favorite_border: 'Like' };
   var ICON_SEL = 'i,mat-icon,[class*=icon],[class*=Icon],[class*=symbol],[class*=Symbol]';
-  var items = [], cards = [], hovers = [], seq = 0;
+  var items = [], cards = [], hovers = [], made = [], tiles = new Set(), seq = 0;
   var styles = new Map(), fades = new Map();
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
   function style(el) { var s = styles.get(el); if (!s) { s = getComputedStyle(el); styles.set(el, s); } return s; }
@@ -244,8 +255,126 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     if (word) return clean(el.getAttribute('aria-label') || el.title) || (ICONS.hasOwnProperty(word) ? ICONS[word] : word);
     return clean(text || el.getAttribute('aria-label') || el.title || el.value);
   }
+  // The outermost element of a text editor (its paragraphs and marks are not listed)
+  function isEditor(el) {
+    if (!el.isContentEditable || el.tagName === 'HTML') return false;
+    var p = up(el);
+    return el.tagName === 'BODY' || !p || !p.isContentEditable;
+  }
+  function inEditor(el) { var p = up(el); return !!p && !!p.isContentEditable && !isEditor(el); }
+  // A field, editor or dropdown: the controls listed even with no name of their own
+  function fieldish(el) {
+    var tag = el.tagName, t = (el.type || '').toLowerCase();
+    if (tag === 'INPUT') return ['hidden', 'submit', 'button', 'image', 'reset'].indexOf(t) < 0;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'BUTTON' || tag === 'A' || /^(button|link)$/i.test(el.getAttribute('role') || '')) return false;
+    return isEditor(el) || el.matches(ROLES);
+  }
+  function shownAtAll(el) { var cs = style(el); return cs.display !== 'none' && cs.visibility === 'visible'; }
+  // A line with a letter or a digit in it: the first one, or the last (the one nearest what follows)
+  function lineOf(text, last) {
+    var lines = (text || '').split('\n');
+    if (last) lines.reverse();
+    for (var i = 0; i < lines.length; i++) if (/[\p{L}\p{N}]/u.test(lines[i])) return clean(lines[i]);
+    return '';
+  }
+  // What a label says, without what the fields inside it show (a select's options)
+  function wordsOf(label) {
+    var out = '';
+    (function read(node) {
+      for (var c = node.firstChild; c && out.length < 200; c = c.nextSibling) {
+        if (c.nodeType === 3) out += c.nodeValue;
+        else if (c.nodeType === 1 && !c.matches(FIELDS) && style(c).display !== 'none') { out += ' '; read(c); out += ' '; }
+      }
+    })(label);
+    return clean(out);
+  }
+  function labelledBy(el) {
+    var ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/), root = el.getRootNode(), said = [];
+    for (var i = 0; i < ids.length; i++) {
+      var n = ids[i] && root.getElementById ? root.getElementById(ids[i]) : null;
+      if (n && n !== el) said.push(wordsOf(n));
+    }
+    return clean(said.join(' '));
+  }
+  // The field's own <label>: one for its id, or one around it
+  function ownLabels(el) {
+    var found = Array.prototype.slice.call(el.labels || []), root = el.getRootNode();
+    if (!found.length && el.id && root.querySelector) {
+      var bound = root.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (bound) found.push(bound);
+    }
+    if (!found.length && el.closest('label')) found.push(el.closest('label'));
+    for (var i = 0; i < found.length; i++) if (wordsOf(found[i])) return wordsOf(found[i]);
+    return '';
+  }
+  // node and what is in it, the first few: a chip's remove mark, a dropdown drawn with boxes
+  function parts(node) { return [node].concat(Array.prototype.slice.call(node.querySelectorAll('*'), 0, 40)); }
+  function clicky(node) { return parts(node).some(function (n) { return style(n).cursor === 'pointer'; }); }
+  function dropbox(node) {
+    return parts(node).some(function (n) {
+      if (n.matches('button,a,label,[role=button]') || style(n).cursor !== 'pointer' || style(up(n)).cursor === 'pointer') return false;
+      var r = n.getBoundingClientRect();
+      return r.width >= 80 && r.height >= 20;
+    });
+  }
+  // The words just before el, the closest block first: a <label> or <legend> there that isn't
+  // another field's, else the nearest line of text. Another field or dropdown ends the search, so
+  // one field's words never name the next one. labelFirst: for a dropdown the lines close by are
+  // its value, so a label further out still wins over them
+  function textBefore(el, labelFirst) {
+    var buttons = 'button,[role=button]', line = '';
+    for (var a = el, d = 0; a && d < 6; a = up(a), d++) {
+      if (a.tagName === 'BODY' || a.tagName === 'FORM' || a.tagName === 'HTML') break;
+      for (var s = a.previousSibling, k = 0; s && k < 8; s = s.previousSibling) {
+        if (s.nodeType === 3) line = line || lineOf(s.nodeValue, true);
+        if (s.nodeType !== 1) continue;
+        k++;
+        if (style(s).display === 'none' || s.matches('[role=toolbar]')) continue;
+        var other = FIELDS + ',' + ROLES;
+        if (s.matches(other) || s.querySelector(other)) return line;
+        var l = s.matches('label,legend') ? s : null;
+        if (!l) {
+          if (dropbox(s)) return line;
+          l = s.querySelector('label,legend');
+        }
+        if (l) {
+          if ((l.htmlFor && l.htmlFor !== el.id) || (l.control && l.control !== el)) return line;
+          if (wordsOf(l)) return wordsOf(l);
+        }
+        // A toolbar, or a tag with its remove mark, is not the field's name
+        if (line || !shownAtAll(s) || s.matches(buttons) || s.querySelector(buttons) || clicky(s)) continue;
+        line = lineOf(s.innerText, true);
+      }
+      if (line && !labelFirst) return line;
+    }
+    return line;
+  }
+  // The name of a control that has none of its own: the page's words next to it. '' only for an
+  // empty pointer box, which is listed only when a label or text names it
+  function madeName(el) {
+    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName), editor = isEditor(el);
+    var role = (el.getAttribute('role') || '').toLowerCase();
+    var box = !el.matches(SEL) && !editor && !el.matches(ROLES);
+    var choice = /^(combobox|listbox)$/.test(role) || el.getAttribute('aria-haspopup') === 'listbox';
+    var menu = !field && !editor && !box && !choice && role !== 'textbox';
+    var name = box ? '' : clean(el.getAttribute('aria-label'));
+    name = name || labelledBy(el) || ownLabels(el);
+    // A menu's trigger says what it is; a dropdown shows its value, so the words before it come first
+    if (!name && menu) name = lineOf(el.innerText);
+    name = name || textBefore(el, choice);
+    if (!name && !box) name = clean(el.title || el.getAttribute('aria-placeholder') || el.getAttribute('data-placeholder'));
+    if (!name && choice && !field) name = lineOf(el.innerText);
+    var frame = !name && el.tagName === 'BODY' && el.ownerDocument.defaultView.frameElement;
+    if (frame) name = clean(frame.title || frame.getAttribute('aria-label')) || textBefore(frame);
+    return name.slice(0, 60) || (box ? '' : 'field without a name');
+  }
+  // The name as listed before fields without one were: '' for what only ROLES or a box lists
+  function ownName(el, old) { return el.matches(SEL) ? nameOf(el, old) : ''; }
   function labelOf(el, old) {
-    var name = nameOf(el, old), tag = el.tagName, t = (el.type || '').toLowerCase();
+    var name = ownName(el, old), tag = el.tagName, t = (el.type || '').toLowerCase();
+    // A made-up name never stands in for part of a control's own, only for none at all
+    if (!name && !ownName(el, false) && (!el.matches(SEL) || fieldish(el))) name = madeName(el);
     if (!name || !(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') || t === 'submit' || t === 'button') return name;
     return name + ' (' + (t === 'checkbox' || t === 'radio' ? t : 'field') + ')';
   }
@@ -324,6 +453,68 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     }
     return { x: Math.round(x), y: Math.round(y), inView: inView, onTop: onTop };
   }
+  // Something inside el that is listed by itself, so el is only its wrapper
+  function holds(el) {
+    var inner = el.querySelectorAll('*');
+    for (var i = 0; i < inner.length; i++) {
+      var c = inner[i], control = (c.matches(SEL) && c.tagName !== 'LABEL') || isEditor(c);
+      var pointer = !control && style(c).cursor === 'pointer' && style(up(c)).cursor !== 'pointer';
+      if (!control && !pointer) continue;
+      var q = c.getBoundingClientRect();
+      if (q.width < 2 || q.height < 2 || !shownAtAll(c) || faded(c) || c.closest('[aria-hidden=true]')) continue;
+      if (control || q.width >= 80 || cardLabel(c)) return true;
+    }
+    return false;
+  }
+  // A listed card around el that is hardly larger than it: the same box
+  function sameAsTile(el, r) {
+    for (var a = up(el); a; a = up(a)) {
+      if (!tiles.has(a)) continue;
+      var q = a.getBoundingClientRect();
+      return q.width * q.height < 2 * r.width * r.height;
+    }
+    return false;
+  }
+  // Lists a control that has no name of its own: a field, editor, dropdown or empty box
+  function addMade(el, r, root, ox, oy) {
+    var cs = style(el), win = el.ownerDocument.defaultView || window, t = (el.type || '').toLowerCase();
+    if (r.width < 2 || r.height < 2 || cs.display === 'none' || cs.visibility !== 'visible' || faded(el)) return;
+    if (el.closest('[aria-hidden=true]') || inEditor(el) || r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return;
+    // A checkbox or radio with a label is reached through the label, which is listed
+    if ((t === 'checkbox' || t === 'radio') && ownLabels(el)) return;
+    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName), editor = isEditor(el);
+    if (!field && !editor && (holds(el) || sameAsTile(el, r))) return;
+    var label = labelOf(el, false);
+    if (!label) return;
+    var name = label.replace(/ \((field|checkbox|radio)\)$/, '');
+    var explicit = (el.getAttribute('role') || '').toLowerCase();
+    var role = editor || explicit === 'textbox' ? 'field' : field ? roleOf(el) : 'combobox';
+    var p = place(el, r, root, ox, oy);
+    made.push({ seq: seq++, label: label, old: label, name: name, role: role, kind: 'control', made: true,
+                x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 2, card: null, cardLabel: '' });
+  }
+  // Lists el as a card, if it is one; an empty box as wide as a field takes a label's name
+  function addCard(el, root, ox, oy) {
+    if (!isCard(el)) return false;
+    var r = el.getBoundingClientRect();
+    var win = el.ownerDocument.defaultView || window;
+    if (r.width < 16 || r.height < 16 || (r.width >= win.innerWidth * 0.95 && r.height >= win.innerHeight * 0.95)) return false;
+    var cs = style(el);
+    if (cs.visibility !== 'visible' || cs.display === 'none' || faded(el) || filled(el, r)) return false;
+    var name = cardLabel(el);
+    if (!name) {
+      if (r.width < 80 || r.height < 20 || r.height > 120 || el.matches(ROLES) || isEditor(el)) return false;
+      if (el.querySelector('img,video,canvas') || holds(el)) return false;
+      addMade(el, r, root, ox, oy);
+      return true;
+    }
+    var p = place(el, r, root, ox, oy);
+    var explicit = (el.getAttribute('role') || '').toLowerCase();
+    var role = isEditor(el) || explicit === 'textbox' ? 'field' : el.matches(ROLES) ? 'combobox' : 'card';
+    tiles.add(el);
+    cards.push({ seq: seq++, label: name, old: name, name: name, role: role, kind: 'card', x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 1 });
+    return true;
+  }
   function walk(root, ox, oy) {
     var all;
     try { all = root.querySelectorAll('*'); } catch (e) { return; }
@@ -336,22 +527,14 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
       }
       var r, cs, p;
       if (!el.matches(SEL)) {
-        if (!isCard(el)) continue;
-        r = el.getBoundingClientRect();
-        var win = el.ownerDocument.defaultView || window;
-        if (r.width < 16 || r.height < 16 || (r.width >= win.innerWidth * 0.95 && r.height >= win.innerHeight * 0.95)) continue;
-        cs = style(el);
-        if (cs.visibility !== 'visible' || cs.display === 'none' || faded(el) || filled(el, r)) continue;
-        var name = cardLabel(el);
-        if (!name) continue;
-        p = place(el, r, root, ox, oy);
-        cards.push({ seq: seq++, label: name, old: name, name: name, role: 'card', kind: 'card', x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 1 });
+        if (!addCard(el, root, ox, oy) && (isEditor(el) || el.matches(ROLES))) addMade(el, el.getBoundingClientRect(), root, ox, oy);
         continue;
       }
       r = el.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) continue;
       cs = style(el);
       if (cs.display === 'none') continue;
+      if (fieldish(el) && !nameOf(el, false)) { addMade(el, r, root, ox, oy); continue; }
       // Hidden only until the mouse is over something around it: a ⋮ button at opacity 0 on a tile
       var hidden = cs.visibility === 'hidden' || Number(cs.opacity) === 0;
       var role = roleOf(el), card = null;
@@ -370,7 +553,8 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // Each kind topmost first, then in page order. Ordinary controls come first, then the ones shown
   // on hover, then cards, so a page of many tiles never pushes its buttons out of a capped list
   function order(a, b) { return (b.onTop - a.onTop) || (b.inView - a.inView) || (a.seq - b.seq); }
-  items = items.sort(order).concat(hovers.sort(order).slice(0, HOVER_CAP), cards.sort(order).slice(0, CARD_CAP));
+  items = items.concat(made.sort(order).slice(0, MADE_CAP)).sort(order)
+    .concat(hovers.sort(order).slice(0, HOVER_CAP), cards.sort(order).slice(0, CARD_CAP));
   function registry() {
     var reg = window[Symbol.for('kwnt.refs')];
     if (!reg) {
@@ -384,7 +568,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     // The controls listed before cards and hover-only controls existed first, so a label that
     // matched one of those still picks the same element (the payment floor judges that one)
     var n = clean(needle).toLowerCase(), best = 0;
-    for (var tier = 0; tier < 2 && !best; tier++) {
+    for (var tier = 0; tier < 3 && !best; tier++) {
       for (var j = 0; j < items.length; j++) {
         if (items[j].tier !== tier) continue;
         var l = items[j].label.toLowerCase();
@@ -392,7 +576,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
         if (s > best) { best = s; match = items[j]; }
       }
     }
-    if (probe) return match ? { el: match.el, label: match.old || match.label, item: match } : null;
+    if (probe) return match ? { el: match.el, label: match.old || match.label, item: match, made: match.made } : null;
     if (match) {
       var m = match.el;
       if (match.card) {
@@ -412,17 +596,27 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   if (!needle) {
     // Listed, a control inside a see-through wrapper (shown on hover too, but matched with the
     // ordinary controls, as before cards existed) joins the other hover controls
-    var plain = [], onHover = [], tiles = [];
-    items.forEach(function (i) { (i.kind === 'card' ? tiles : i.card ? onHover : plain).push(i); });
-    items = plain.concat(onHover.sort(order), tiles);
+    var plain = [], onHover = [], boxes = [];
+    items.forEach(function (i) { (i.kind === 'card' ? boxes : i.card ? onHover : plain).push(i); });
+    items = plain.concat(onHover.sort(order), boxes);
   }
   // A peek (no needle, probe): the items with their elements, without numbering them
   if (!needle && probe) return items;
   if (!needle) {
     // A listing numbers the controls (ref = position + 1) and keeps their elements in the page,
     // so the next `act` by ref hits exactly this element or says it is gone
-    var twins = {};
-    for (var k = 0; k < items.length; k++) (twins[items[k].name] = twins[items[k].name] || []).push(items[k].el);
+    // Names repeat among the controls that have their own; one without also counts the rest
+    var twins = {}, all = {};
+    for (var k = 0; k < items.length; k++) {
+      var key = items[k].name;
+      (all[key] = all[key] || []).push(items[k].el);
+      if (!items[k].made) (twins[key] = twins[key] || []).push(items[k].el);
+    }
+    function near(i) {
+      if (i.name === 'field without a name') return contextOf(i.el, i.name, items.map(function (o) { return o.el; }));
+      var same = items.filter(function (o) { return o.name === i.name && o.role === i.role; });
+      return same.length > 1 ? contextOf(i.el, i.name, all[i.name]) : '';
+    }
     var reg = registry();
     // A control is new when its element wasn't in this page's previous list (a dropdown's
     // options, a dialog's buttons). The first list of a page, and one after the address changed
@@ -431,13 +625,13 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     var before = reg.items && reg.href === here ? new Set(reg.items.map(function (i) { return i.el; })) : null;
     reg.gen += 1;
     reg.href = here;
-    reg.items = items.map(function (i) { return { el: i.el, label: i.label, old: i.old, kind: i.kind, card: i.card, cardLabel: i.cardLabel }; });
+    reg.items = items.map(function (i) { return { el: i.el, label: i.label, old: i.old, kind: i.kind, card: i.card, cardLabel: i.cardLabel, made: i.made }; });
     reg.labelOf = labelOf;
     reg.cardLabel = cardLabel;
     return { gen: reg.gen, items: items.map(function (i, k) {
       return { ref: k + 1, label: i.label, name: i.name, role: i.role, onTop: i.onTop, hover: !!i.card,
                new: !!before && !before.has(i.el),
-               context: i.card ? i.cardLabel : twins[i.name].length > 1 ? contextOf(i.el, i.name, twins[i.name]) : '' };
+               context: i.card ? i.cardLabel : i.made ? near(i) : twins[i.name].length > 1 ? contextOf(i.el, i.name, twins[i.name]) : '' };
     }) };
   }
   return { items: items.map(function (i) { return { label: i.label, onTop: i.onTop }; }), match: match };
@@ -613,7 +807,8 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     var f = el.form || (el.closest && el.closest('form'));
     return f || null;
   }
-  function describe(el, label) {
+  // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
+  function describe(el, label, made) {
     if (!el) return null;
     var tag = el.tagName, role = (el.getAttribute('role') || '').toLowerCase(), t = (el.type || '').toLowerCase();
     var kind = 'other';
@@ -621,6 +816,8 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
         || el.hasAttribute('onclick') || tag === 'SUMMARY') kind = 'button';
     else if (tag === 'A' || role === 'link') kind = 'link';
     else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') kind = 'field';
+    // Such a box or dropdown may be a button in all but name, so it is judged as one
+    if (made && kind !== 'field' && !el.isContentEditable && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
       var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : (f.getAttribute('action') ? f.action : '');
@@ -628,12 +825,13 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
       var inputs = f.querySelectorAll('input');
       for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el) };
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made };
   }
   var target = null;
   if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
-    if (m) target = describe(m.el, m.label);
+    var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
+    if (m) target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
   } else {
     var a = document.activeElement;
     try { while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; } catch (e) {}

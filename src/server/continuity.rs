@@ -826,6 +826,11 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             None => return (None, None),
         },
         "key" => None,
+        // `type` with a ref clicks that element first (see the made_name check below)
+        "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
+            Some(needle) => Some(needle),
+            None => return (None, None),
+        },
         _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
@@ -845,6 +850,12 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         if let Some(why) = browser_act_reason(args, Some(now)) {
             return (Some(why), click);
         }
+    }
+    if action == "type" {
+        // A box or dropdown listed by the words next to it had no ref before, so the click that
+        // comes before the typing is judged like any click on it. Fields are typed into as before
+        let boxed = signals.target.as_ref().is_some_and(|t| t.made_name && t.kind == "button");
+        return (boxed.then(|| page_reason("click", None, &signals)).flatten(), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
