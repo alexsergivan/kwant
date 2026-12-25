@@ -402,8 +402,9 @@ because kwant counts tokens when a model call returns.
   → `cancelled`: also kwant, when a hand-off is cancelled.
 - Event kind `released` is used when a runner turn ends with the task still `working` (`attempts` +1).
   If that was the last attempt, kwant then moves it `ready` → `blocked`. `blocked_reason`, which the
-  chat line quotes, is the turn's error (its first line) or the denied action, masked and at most 160
-  characters; after a stall or a usage limit it is "no review after its last attempt".
+  chat line quotes, is the turn's error (its first line, plus the next one when it ends in ":") or the
+  denied action (the tool named once), masked, on one line and at most 160 characters; after a stall or
+  a usage limit it is "no review after its last attempt".
 - `POST /api/tasks/:id/retry` resets `attempts` to 0.
 - `POST /api/missions` also takes `tasks` (same shape as `mission_plan` tasks) and `lead_kwant_id`,
   `channel_id`, `thread_id`. A command check in a person-created mission is approved at once.

@@ -254,10 +254,11 @@ const MASK: &str = "[redacted]";
 /// `user:pass@host`, plus `key=x`, `--key x` and a password flag of a tool that takes one,
 /// [`mask_flags`]); a word with a known key prefix (`sk-`, `ghp_`…); and a bare word that reads
 /// as random ([`looks_random`]). A short bare password with no label can't be told from a word
-/// and is not masked.
+/// and is not masked. A label that ends its line has its value on the next one ([`mask_next_line`]).
 pub fn redact(text: &str) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || "-_.=/+".contains(c);
-    text.lines()
+    mask_next_line(text)
+        .lines()
         .map(|line| {
             let line = mask_flags(&crate::profiles::classify::mask_credentials(line));
             let mut out = String::with_capacity(line.len());
@@ -278,6 +279,102 @@ pub fn redact(text: &str) -> String {
         .join("\n")
 }
 
+/// [`redact`] for a text shown as a failure: its links are masked too ([`mask_links`]). Not part of
+/// `redact` itself, which also runs on checks, questions and comments whose links have to work.
+pub(super) fn redact_failure(text: &str) -> String {
+    mask_links(&redact(text))
+}
+
+/// The labelled values, flags and links in one argument of a tool call. Bare words stay, unlike in
+/// [`redact`]: they are mostly ids and commits.
+pub(super) fn mask_argument(text: &str) -> String {
+    let lines: Vec<String> = mask_next_line(&crate::profiles::classify::mask_credentials(text)).split('\n').map(mask_flags).collect();
+    mask_links(&lines.join("\n"))
+}
+
+/// Masks the value under a credential's name that ends its line with `:` or `=`: the first word (or
+/// quoted text) of the next line with anything on it. A line that starts with a label of its own
+/// (`user: bob`) is not a value.
+fn mask_next_line(text: &str) -> String {
+    let mut waiting = false;
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let value = line.trim_start();
+        if !waiting || value.trim_end().is_empty() {
+            out.push(line.to_string());
+            waiting = waiting || names_a_value(line);
+            continue;
+        }
+        waiting = names_a_value(line);
+        // `Bearer x` keeps its scheme, as on one line
+        let scheme = ["bearer ", "basic ", "digest "].iter().find(|s| value.get(..s.len()).is_some_and(|v| v.eq_ignore_ascii_case(s))).map_or(0, |s| s.len());
+        let value = value[scheme..].trim_start();
+        let lead = &line[..line.len() - value.len()];
+        let quoted = value.chars().next().filter(|q| "\"'".contains(*q)).and_then(|q| value[1..].find(q)).map(|e| e + 2);
+        let (word, rest) = value.split_at(quoted.unwrap_or_else(|| value.find(char::is_whitespace).unwrap_or(value.len())));
+        let label = word.split_once([':', '=']).is_some_and(|(name, after)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_\"'".contains(c)) && (word[name.len()..].starts_with(':') || !after.trim_matches('=').is_empty())
+        });
+        let masked = if label || !word.chars().any(char::is_alphanumeric) { word.to_string() } else { mask_word(word) };
+        out.push(format!("{lead}{masked}{rest}"));
+    }
+    out.join("\n")
+}
+
+/// Whether `line` ends in a credential's name and its `:` or `=`. "The tests pass:" is prose.
+fn names_a_value(line: &str) -> bool {
+    let Some(name) = line.trim_end().strip_suffix([':', '=']) else { return false };
+    let name = name.trim_end().trim_end_matches(['"', '\'']);
+    let start = name.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).map_or(0, |i| i + name[i..].chars().next().map_or(1, char::len_utf8));
+    let name = name[start..].to_ascii_lowercase();
+    name != "pass" && crate::profiles::classify::is_credential_key(&name)
+}
+
+/// Masks two things inside links only: a part of the path that reads as a generated key
+/// ([`random_part`]) and the value of `code=` in the query. The rest of the link stays.
+fn mask_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, link) = rest.split_at(at + 3);
+        out.push_str(before);
+        let end = link.find(|c: char| c.is_whitespace() || "\"'<>`".contains(c)).unwrap_or(link.len());
+        // the host stays as it is
+        let host = link[..end].find(['/', '?', '#']).unwrap_or(end);
+        out.push_str(&link[..host]);
+        let mut tail = &link[host..end];
+        let mut query = false;
+        while let Some(mark) = tail.chars().next() {
+            // every pass starts at one of `/?&#`, all one byte long
+            query = query || mark == '?' || mark == '#';
+            out.push(mark);
+            tail = &tail[1..];
+            let code = query && tail.get(..5).is_some_and(|n| n.eq_ignore_ascii_case("code="));
+            let stops: &[char] = if code { &['&', '#'] } else { &['/', '?', '&', '#'] };
+            let (part, next) = tail.split_at(tail.find(stops).unwrap_or(tail.len()));
+            let (name, value) = part.split_at(if code { 5 } else { 0 });
+            // punctuation after the link is not part of it
+            let core = value.trim_end_matches(|c| ".,;:!)]}*".contains(c));
+            out.push_str(name);
+            out.push_str(if (code && !core.is_empty() && !core.starts_with("[redacted")) || random_part(core) { MASK } else { core });
+            out.push_str(&value[core.len()..]);
+            tail = next;
+        }
+        rest = &link[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether one part of a link's path reads as a generated key: as [`looks_random`], with pieces of
+/// up to four characters on average, but only with a long run that mixes digits with letters past
+/// `f`. A commit, a UUID (also after a prefix), an encoded title, a file name and an article's slug
+/// have no such run.
+fn random_part(part: &str) -> bool {
+    let mixed = |run: &str| run.len() >= 8 && run.bytes().any(|b| b.is_ascii_digit()) && run.bytes().any(|b| b.is_ascii_alphabetic() && !b.is_ascii_hexdigit());
+    part.split('.').any(|p| breaks_into_pieces(p, 4) && p.split(|c: char| !c.is_ascii_alphanumeric()).any(mixed))
+}
+
 /// Tools whose password flag is a single letter: `mysql -phunter2`, `sshpass -p hunter2`,
 /// `redis-cli -a hunter2`. Elsewhere `-p` is a port or "parents" and stays readable.
 const PASSWORD_FLAGS: [(&str, &str); 7] = [
@@ -290,18 +387,44 @@ const PASSWORD_FLAGS: [(&str, &str); 7] = [
     ("redis-cli", "-a"),
 ];
 
+/// What a separator can be part of without ending the command: how it opens and how it closes.
+const NESTS: [(&str, char); 5] = [("\"", '"'), ("'", '\''), ("`", '`'), ("(", ')'), ("${", '}')];
+
 /// The values [`mask_credentials`](crate::profiles::classify::mask_credentials) leaves: `key=x`,
 /// `"key": "x"`, `--key x` / `--key=x` (and `--…-key`), and the password flag of a tool in
-/// [`PASSWORD_FLAGS`] used on this line, glued (`-phunter2`) or not. A value already masked is
-/// left as it is.
+/// [`PASSWORD_FLAGS`] after that tool, up to the next command, glued (`-phunter2`) or not. A value
+/// already masked is left as it is. A separator with one of [`NESTS`] opened between the tool and it,
+/// and a matching close anywhere after it, doesn't end the command. Quotes are not paired up, as an
+/// escaped one or an apostrophe would throw the count off.
 fn mask_flags(line: &str) -> String {
     let tokens: Vec<&str> = line.split(' ').collect();
-    let program = |t: &str| t.rsplit('/').next().unwrap_or(t).to_string();
-    let flags: Vec<&str> = PASSWORD_FLAGS.iter().filter(|(tool, _)| tokens.iter().any(|t| program(t) == *tool)).map(|(_, f)| *f).collect();
+    let program = |t: &str| t.rsplit(['/', '"', '\'', '(', '`', '=']).next().unwrap_or(t).to_string();
+    let mut flags: Vec<&str> = Vec::new();
+    let closes = NESTS.map(|(_, close)| line.rfind(close).unwrap_or(0));
+    let mut opened = [false; NESTS.len()];
+    let mut next_at = 0;
     let is_key_flag = |t: &str| t.starts_with("--") && (t == "--key" || t.ends_with("-key")) && !t.starts_with("--no-");
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut hide_next = false;
     for t in &tokens {
+        let at = next_at;
+        next_at += t.len() + 1;
+        if matches!(*t, "&&" | "||" | "|" | ";") && !opened.iter().zip(closes).any(|(open, close)| *open && close > at) {
+            flags.clear();
+            opened = [false; NESTS.len()];
+            hide_next = false;
+        }
+        if !flags.is_empty() {
+            for (open, (mark, _)) in opened.iter_mut().zip(NESTS) {
+                *open = *open || t.contains(mark);
+            }
+        }
+        let name = program(t);
+        for (_, flag) in PASSWORD_FLAGS.iter().filter(|(tool, _)| name == *tool) {
+            if !flags.contains(flag) {
+                flags.push(flag);
+            }
+        }
         if hide_next && !t.is_empty() && !t.starts_with('-') {
             out.push(mask_word(t));
             hide_next = false;
@@ -380,9 +503,11 @@ fn bare_secret(w: &str) -> bool {
 /// where digits meet letters or a lower-case letter meets an upper-case one; a capital followed
 /// by lower case letters is one piece (`Health`). A UUID is an id, not a secret.
 fn looks_random(w: &str) -> bool {
-    if is_uuid(w) {
-        return false;
-    }
+    !is_uuid(w) && breaks_into_pieces(w, 3)
+}
+
+/// At least 20 letters and digits, both among them, in pieces shorter than `len` on average.
+fn breaks_into_pieces(w: &str, len: usize) -> bool {
     let class = |c: char| if c.is_ascii_digit() { 0 } else if c.is_ascii_uppercase() { 1 } else { 2 };
     let chars: Vec<char> = w.chars().filter(char::is_ascii_alphanumeric).collect();
     let n = chars.len();
@@ -390,7 +515,7 @@ fn looks_random(w: &str) -> bool {
         return false;
     }
     let pieces = 1 + chars.windows(2).filter(|p| class(p[0]) != class(p[1]) && !(class(p[0]) == 1 && class(p[1]) == 2)).count();
-    pieces >= 5 && pieces * 3 > n
+    pieces >= 5 && pieces * len > n
 }
 
 fn is_uuid(w: &str) -> bool {
@@ -541,9 +666,9 @@ pub async fn record(state: &AppState, task_id: &str, source: &str, status: &str,
     }
     let task = state.db.get_task(task_id).await.ok().flatten()?;
     let class = classify(source, status, text);
-    let clean = redact(text);
+    let clean = redact_failure(text);
     let excerpt = (!clean.trim().is_empty()).then(|| cut(clean.trim(), super::MAX_EXCERPT));
-    let summary = cut(&redact(summary), 200);
+    let summary = cut(&redact_failure(summary), 200);
     let name = uuid::Uuid::new_v4().to_string();
     let diagnostics_path = (!clean.trim().is_empty()).then(|| write_diagnostics(state, &task.id, &name, &clean)).flatten();
     let checkpoint_id = state
@@ -1495,6 +1620,54 @@ mod tests {
         assert_eq!(redact("mkdir -p out && ssh -p 2222 host"), "mkdir -p out && ssh -p 2222 host");
         assert_eq!(redact("the key point: it works"), "the key point: it works");
         assert_eq!(redact("cargo test --no-key x"), "cargo test --no-key x");
+    }
+
+    #[test]
+    fn a_label_at_the_end_of_a_line_reads_with_the_line_below() {
+        for (text, want) in [
+            ("password:\n  tulip7 was refused", "password:\n  [redacted] was refused"),
+            ("DB_PASSWORD=\n\n'two words' ok", "DB_PASSWORD=\n\n'[redacted]' ok"),
+            ("Authorization:\nBearer t1", "Authorization:\nBearer [redacted]"),
+            ("{\"token\":\n  \"t1\", \"a\": 1}", "{\"token\":\n  \"[redacted]\", \"a\": 1}"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+        for text in ["password: \nuser: bob", "TOKEN=\nPORT=80", "all tests pass:\nfirst", "the error:\ntulip7", "the password\ntulip7", "exit code:\n1"] {
+            assert_eq!(redact(text), text);
+        }
+        assert_eq!(redact("docker run -p3306:3306 mysql"), "docker run -p3306:3306 mysql");
+    }
+
+    #[test]
+    fn a_separator_inside_quotes_does_not_end_the_command() {
+        for (text, want) in [
+            (r#"mysql -e "a ; b" -ptulip7"#, r#"mysql -e "a ; b" -p[redacted]"#),
+            ("mysql -e 'select 1 || 2' -ptulip7", "mysql -e 'select 1 || 2' -p[redacted]"),
+            (r#"mysql -u root -e "a ; b" -p tulip7 db"#, r#"mysql -u root -e "a ; b" -p [redacted] db"#),
+            (r#"redis-cli -h "a | b" -a tulip7"#, r#"redis-cli -h "a | b" -a [redacted]"#),
+            // an escaped quote, an apostrophe, a command inside the command, the tool's name in the text
+            (r#"mysql -e "say \"a ; b\"" -ptulip7"#, r#"mysql -e "say \"a ; b\"" -p[redacted]"#),
+            ("it's mysql -e 'a ; b' -ptulip7", "it's mysql -e 'a ; b' -p[redacted]"),
+            ("mysql -u $(cat a | head) -ptulip7", "mysql -u $(cat a | head) -p[redacted]"),
+            ("mysql -e 'a ; mysql ; b' -ptulip7", "mysql -e 'a ; mysql ; b' -p[redacted]"),
+            ("mysql --defaults-extra-file=<(cat a | head) -ptulip7", "mysql --defaults-extra-file=<(cat a | head) -p[redacted]"),
+            ("mysql -u ${U:-a ; b} -ptulip7", "mysql -u ${U:-a ; b} -p[redacted]"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+        for text in [
+            "mkdir -p out && mysql db",
+            "mysql db && mkdir -p out",
+            "mysql db | tee -a out.log",
+            "docker run -p3306:3306 mysql",
+            // here the separator does end the command, inside quotes or after them
+            r#"bash -c "mysql db && mkdir -p out""#,
+            r#"mysql -e "select 1" && mkdir -p out"#,
+        ] {
+            assert_eq!(redact(text), text);
+        }
     }
 
     #[test]

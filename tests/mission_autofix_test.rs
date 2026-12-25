@@ -1312,6 +1312,31 @@ async fn a_stopped_task_says_which_action_was_denied() {
     assert_eq!(why_it_stopped(None, Some("send text=Hello\n\nBob.")).await, "denied: mcp__gmail__send: send text=Hello Bob");
 }
 
+#[tokio::test]
+async fn a_stopped_task_names_the_denied_tool_once() {
+    let summary = kwnt::server::missions::checkpoints::summary;
+    let send = summary("mcp__gmail__send", &json!({"to": "bob@example.com"}));
+    assert_eq!(why_it_stopped(None, Some(&send)).await, "denied: mcp__gmail__send: to=bob@example.com");
+    let bare = summary("mcp__gmail__send", &json!({}));
+    assert_eq!(why_it_stopped(None, Some(&bare)).await, "denied: mcp__gmail__send");
+}
+
+#[tokio::test]
+async fn a_stopped_task_says_the_cause_under_its_first_line() {
+    let err = "Grok finished without an answer. Its last output:\n\n  connection to the model was lost\nat run (main.rs:1)";
+    assert_eq!(why_it_stopped(Some(err), None).await, "Grok finished without an answer. Its last output: connection to the model was lost");
+    // Nothing under it: the line as it is
+    assert_eq!(why_it_stopped(Some("Its last output:\n \n"), None).await, "Its last output:");
+}
+
+#[tokio::test]
+async fn a_stopped_task_says_its_error_on_one_clean_line() {
+    let err = "\u{200b}\n\u{1b}[31mBuild\u{1b}[0m\tfailed\rin\u{2028}step   tw\u{200b}o\u{7}\nmore";
+    assert_eq!(why_it_stopped(Some(err), None).await, "Build failed in step two");
+    let err = "Could not open https://example.com/in/Zq8VwK3mT9pL2rX7nB4c/go twice";
+    assert_eq!(why_it_stopped(Some(err), None).await, "Could not open https://example.com/in/[redacted]/go twice");
+}
+
 // The whole way: a mission's runner turn whose model fails, and the line in the mission's chat
 #[tokio::test]
 async fn a_mission_task_whose_model_fails_on_its_last_attempt_says_so_in_the_chat() {
