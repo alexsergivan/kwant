@@ -864,8 +864,8 @@ pub async fn cancel_chat(
     };
     // Without an id, "stop all" stops only the request's space (Default when no ?space=)
     let cancelled = match &key {
-        Some(k) => state.turns.cancel(Some(k)),
-        None => super::spaces::stop_turns(&state, &space).await,
+        Some(k) => state.turns.stop(k),
+        None => super::spaces::turn_keys(&state, &space).await.iter().map(|k| state.turns.stop(k)).sum(),
     };
     // A listed turn no job holds has nothing to cancel, and kept its chat "getting started" after
     // Stop (stuck-getting-started, 0.9.51): it ends here, so every app clears it
@@ -983,6 +983,18 @@ fn stop_asks(scope: &TurnScope, opts: &TurnOpts) -> bool {
     )
 }
 
+/// chat-retry-says-check-the-send: a turn of a person's own chat whose last browser step was busy and
+/// may have sent something. If it fails, it isn't run again by itself, and its one ask is
+/// [`super::busy_retry::ask_after_failure`]'s instead of the failure's own.
+fn check_send_first(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
+    opts.busy_slot.is_none() && stop_asks(scope, opts) && super::busy_retry::may_have_sent(turn_id)
+}
+
+/// Whether a failed turn's own message asks the person to retry it (see [`stop_asks`]).
+fn failure_asks(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
+    stop_asks(scope, opts) && !check_send_first(scope, opts, turn_id)
+}
+
 /// The line a Stop the person pressed leaves in the chat (meta kind `stopped_by_person`).
 pub const STOPPED_BY_PERSON: &str = "Stopped. You stopped this reply.";
 
@@ -997,7 +1009,7 @@ pub(crate) fn reply_is_empty(text: &str, shared_a_file: bool) -> bool {
 
 /// #1807: saves an empty reply's failed line and its one Needs-you ask (Retry re-sends the
 /// message). Its own fn, boxed by [`run_kwant_turn_inner`], so that turn's future doesn't grow.
-/// `asks`: [`stop_asks`], read by the caller (a `&TurnOpts` held across an await isn't `Send`).
+/// `asks`: [`failure_asks`], read by the caller (a `&TurnOpts` held across an await isn't `Send`).
 async fn save_empty_reply(scope: &TurnScope, kwant_id: &str, asks: bool, msg: NewMessage, meta: Option<serde_json::Value>) {
     let saved = scope.save(&msg, meta).await;
     if let (Some(m), true) = (&saved, asks) {
@@ -1018,10 +1030,22 @@ const MAX_SAVED_ERROR_BYTES: usize = 600;
 /// The chat message saved when a turn fails. Other bots read it as history, so the turn's secrets,
 /// credentials and home folders are masked and a long error is clipped.
 fn turn_failed_text(name: &str, why: &str, activity: &super::activity::TurnActivity) -> String {
-    let shown = scrub_urls(&activity.redact(why));
+    let shown = clean_failure(why, Some(activity));
     let clipped = truncate_chars(&shown, MAX_SAVED_ERROR_BYTES);
     let ellipsis = if clipped.len() < shown.len() { "…" } else { "" };
     format!("⚠️ [{name}] Couldn't finish this reply: {clipped}{ellipsis}")
+}
+
+/// Why a turn failed, as the person may read it: credentials and home folders masked and addresses
+/// cut to their host, before any length limit. With the turn's `activity`, its own secrets too.
+pub(super) fn clean_failure(why: &str, activity: Option<&super::activity::TurnActivity>) -> String {
+    use crate::drivers::activity::{hide_home_paths, redact};
+    scrub_urls(&activity.map_or_else(|| hide_home_paths(&redact(why, &[])), |a| a.redact(why)))
+}
+
+/// The error a failed turn returns: cleaned for a draft ([`TurnOpts::clean_error`]), else as it is.
+fn returned_failure(why: String, opts: &TurnOpts, activity: &super::activity::TurnActivity) -> String {
+    if opts.clean_error { clean_failure(&why, Some(activity)) } else { why }
 }
 
 /// What a failed driver run says in the chat and on a teammate's card (32k): a CLI that exited
@@ -1353,7 +1377,7 @@ pub(super) async fn run_routine_turn(
         extra_meta: Some(serde_json::json!({ key: run_id })),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new()).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), Some(run_id)).await
 }
 
 /// pa14b: a wall's one best-30 pick (see [`crate::pocket::wall_pick`]). Nobody asked for the
@@ -1374,7 +1398,7 @@ pub(crate) async fn run_pocket_pick_turn(
         purpose: Some(label.to_string()),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new()).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), None).await
 }
 
 /// [`run_routine_turn`] with the routing card for the reply (`meta.routing`) and extra stop keys
@@ -1391,11 +1415,12 @@ pub(super) async fn run_routed_turn(
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
     let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys, None).await
 }
 
 /// [`run_routed_turn`] with any turn options (`opts` makes them; called again for each busy
-/// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]).
+/// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]). `run_id` is the routine run
+/// it works for: a Stop by the person is noted for it, so the run isn't started again by itself.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn_with(
     state: &AppState,
@@ -1406,6 +1431,7 @@ async fn run_turn_with(
     mut opts: impl FnMut() -> TurnOpts,
     unwatched: bool,
     stop_keys: Vec<String>,
+    run_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     let context_key = thread_id.clone().or_else(|| channel_id.clone()).unwrap_or_else(|| kwant.id.clone());
     let job = state.turns.start_job(std::iter::once(context_key.clone()).chain(stop_keys));
@@ -1428,6 +1454,9 @@ async fn run_turn_with(
         let reply = try_kwant_turn(&scope, kwant, prompt.clone(), opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
+    if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
+        state.turns.note_stopped_run(run);
+    }
     match reply {
         Ok(text) => {
             let reply_id = state
@@ -1527,6 +1556,8 @@ async fn continue_capped(
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
+        // It failed after a busy step that may have reached outside: the run fails, and says why
+        Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
         Err(_) => first,
     }
 }
@@ -2453,6 +2484,9 @@ pub(super) struct TurnOpts {
     /// A result the engine flagged as an error (`TurnOutput::is_error`) ends the turn with `Err`
     /// (its first line) instead of being the reply. Off for chats, which show it as the reply.
     pub(super) error_result_fails: bool,
+    /// A kwnt draft (a goal, a skill, a routine): the error it fails with is shown on its own, so
+    /// it reads like a failed chat reply (see [`clean_failure`]).
+    pub(super) clean_error: bool,
     /// The turn sends no `turn_finished` notification when it ends (the caller notifies, see
     /// [`super::missions::runner`]).
     pub(super) quiet_finish: bool,
@@ -3160,6 +3194,7 @@ pub(super) async fn turn_once(
         prompt: (!opts.asks_its_own_way()).then(|| truncate_chars(&prompt, 64 * 1024).to_string()),
         steps: None,
         resumed: Some(opts.resumed_after_restart),
+        browser_step: None,
     };
     if scope.state.db.add_running_turn(&running).await.is_ok() {
         ended.running_row = Some(scope.state.db.clone());
@@ -3184,6 +3219,8 @@ pub(super) async fn turn_once(
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
+    let busy_slot = opts.busy_slot.clone();
+    let own_chat = busy_slot.is_none() && stop_asks(scope, &opts);
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
@@ -3201,6 +3238,13 @@ pub(super) async fn turn_once(
         (Err(_), true) => "cancelled",
         (Err(_), false) => "failed",
     };
+    // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
+    if let ("failed", Some(slot)) = (ended.outcome, &busy_slot) {
+        super::busy_retry::leave_outward(&tag.turn_id, slot);
+    } else if ended.outcome == "failed" && own_chat {
+        // ...and in the person's own chat, they're asked to check it (boxed, as after a reply)
+        Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
+    }
     // 33e: its notification says when the reply ended Blocked or Done
     if let Ok(text) = &reply {
         ended.reply = Some(text.as_str().into());
@@ -3477,6 +3521,22 @@ impl RanOn {
             "profile_id": self.profile_id,
             "account": self.account,
         })
+    }
+
+    /// [`Self::to_json`] for the saved reply, with the model the engine said wrote it:
+    /// `reported_model` (its id) and `reported_name` (its catalog name, when it has a row). `model`
+    /// stays the pick. An alias such as `opus` moves to newer models, so only these say what an old
+    /// reply ran on. Both are left out when the engine didn't say.
+    fn reply_json(&self, turn_model: Option<&str>, reported: Option<&str>, picked_by: &str, effort: &str) -> serde_json::Value {
+        let mut v = self.to_json(turn_model, picked_by, effort);
+        if let Some(id) = reported {
+            v["reported_model"] = id.into();
+            // By id only: a reported alias would be named by what it means today
+            if let Some(row) = crate::drivers::model_catalog::row(id) {
+                v["reported_name"] = row.name.into();
+            }
+        }
+        v
     }
 }
 
@@ -4601,6 +4661,13 @@ async fn run_kwant_turn_inner(
             if cancelled {
                 break;
             }
+            // Known from the browser itself, whether or not the engine reported the call; in a turn
+            // nobody watches too (its failure says to check the step: `leave_outward`)
+            let unwatched_send = opts.busy_slot.is_some() && super::busy_retry::may_have_sent(&tag.turn_id);
+            if unwatched_send || check_send_first(scope, &opts, &tag.turn_id) {
+                side_effects = true;
+                acted = true;
+            }
             if stalled {
                 let secs = stall_limit.map_or(0, |d| d.as_secs());
                 // The first stall starts the same attempt again (same message, context and account);
@@ -4882,13 +4949,13 @@ async fn run_kwant_turn_inner(
                 };
                 let meta = with_failure_meta(super::stopped::gave_up_meta(gave_up_meta, resumes_itself), &opts.failure_meta);
                 let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
-                if !resumes_itself && stop_asks(scope, &opts) {
+                if !resumes_itself && failure_asks(scope, &opts, &tag.turn_id) {
                     let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
                     let line = super::stopped::reply_line(&text);
                     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
                 }
             }
-            return Err(text);
+            return Err(returned_failure(text, &opts, &event_broadcast.activity));
         } else if let Some(Ok(Ok(output))) = driver_result {
             // This chat got through: a turn parked behind a usage limit would only repeat it
             let _ = db
@@ -4923,7 +4990,7 @@ async fn run_kwant_turn_inner(
                     };
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed", "reason": "empty_reply"})), &opts.failure_meta);
                     // Boxed: inline, its awaits grew this turn's future past a test thread's stack
-                    Box::pin(save_empty_reply(scope, &target_kwant.id, stop_asks(scope, &opts), msg, super::activity::with_activity(meta, activity))).await;
+                    Box::pin(save_empty_reply(scope, &target_kwant.id, failure_asks(scope, &opts, &tag.turn_id), msg, super::activity::with_activity(meta, activity))).await;
                 }
                 // Refreshes the chat, which then shows the saved line (no toast: said once)
                 event_broadcast.send(RuntimeEvent::Error {
@@ -4946,7 +5013,7 @@ async fn run_kwant_turn_inner(
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
                     scope.save(&msg, super::activity::with_activity(meta, activity)).await;
                 }
-                return Err(why);
+                return Err(returned_failure(why, &opts, &event_broadcast.activity));
             }
 
             let mut reply_text = output.text.clone();
@@ -5034,7 +5101,7 @@ async fn run_kwant_turn_inner(
                 };
                 let mut meta = ran_on
                     .as_ref()
-                    .map(|r| serde_json::json!({ "ran_on": r.to_json(output.model.as_deref(), pick, &effort_level) }));
+                    .map(|r| serde_json::json!({ "ran_on": r.reply_json(output.model.as_deref(), output.reported_model.as_deref(), pick, &effort_level) }));
                 // The badge's resting value, kept for the bot list before the reply goes out
                 if let Some(r) = meta.as_ref().map(|m| &m["ran_on"]) {
                     let last = crate::db::last_ran_on::last_ran_on(r, left_first, chrono::Utc::now());
@@ -5227,7 +5294,7 @@ async fn run_kwant_turn_inner(
             };
             let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
             let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
-            if let (Some(m), true) = (&saved, stop_asks(scope, &opts)) {
+            if let (Some(m), true) = (&saved, failure_asks(scope, &opts, &tag.turn_id)) {
                 let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
                 super::stopped::ask(state, &place, Some(&m.id), &super::stopped::reply_line(&m.text), super::stopped::Resume::ResendMessage).await;
             }
@@ -5235,7 +5302,7 @@ async fn run_kwant_turn_inner(
         if let Some(e) = driver_error {
             event_broadcast.send(e);
         }
-        Err(why)
+        Err(returned_failure(why, &opts, &event_broadcast.activity))
     }
 }
 
@@ -8585,7 +8652,7 @@ pub async fn act_sandbox(
         ));
         return Ok(Json(page));
     }
-    act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller).await
+    act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -8716,11 +8783,13 @@ async fn sweep_upload_tmp(tmp_root: &std::path::Path) {
 }
 
 /// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<InteractPayload>,
     caller: UploadCaller<'_>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let _permit = ctrl.control.try_read().map_err(|_| browser_request_failed(crate::sandbox::BrowserError::HumanControl))?;
@@ -8742,6 +8811,7 @@ pub async fn act_sandbox_allowed(
         let mut page = page_state_from(&ctrl, before, "", false).await;
         page["stalled"] = json!(true);
         page["error"] = json!(stop);
+        end.never_ran();
         return Ok(Json(page));
     }
     let result: Result<String, String> = match (payload.action.as_str(), clicks) {
@@ -8749,7 +8819,7 @@ pub async fn act_sandbox_allowed(
             .click_target(&target)
             .await
             .map(|label| format!("clicked \"{}\"", label))
-            .map_err(|e| e.to_string()),
+            .map_err(|e| end.failed(e)),
         // type with a ref: click that field first, then type into it
         ("type", _) => {
             let focus = match crate::sandbox::ClickTarget::from_args(&json!({"ref": payload.ref_})) {
@@ -8764,8 +8834,8 @@ pub async fn act_sandbox_allowed(
                         Some(f) => format!("typed {} chars into \"{f}\"", text.chars().count()),
                         None => format!("typed {} chars", text.chars().count()),
                     })
-                    .map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
+                    .map_err(|e| end.failed(e)),
+                Err(e) => Err(end.failed(e)),
             }
         }
         ("key", _) => {
@@ -8773,13 +8843,13 @@ pub async fn act_sandbox_allowed(
             ctrl.interact_key(&key, payload.code.as_deref())
                 .await
                 .map(|_| format!("pressed {}", key))
-                .map_err(|e| e.to_string())
+                .map_err(|e| end.failed(e))
         }
         ("scroll", _) => ctrl
             .interact_scroll(640, 400, 0.0, payload.delta_y.unwrap_or(600.0))
             .await
             .map(|_| "scrolled".to_string())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| end.failed(e)),
         ("upload", _) => {
             let files = payload.files.clone().unwrap_or_default();
             if files.is_empty() {
@@ -8808,6 +8878,11 @@ pub async fn act_sandbox_allowed(
                                         }
                                     }
                                     message
+                                }).map_err(|e| {
+                                    if let Some(cause) = e.cause {
+                                        end.failed(*cause);
+                                    }
+                                    e.said
                                 })
                             }
                             Err(e) => Err(e),
@@ -8818,7 +8893,7 @@ pub async fn act_sandbox_allowed(
             }
         }
         // Shows what a page shows on hover (a tile's ⋮ menu) and says what appeared; clicks nothing
-        ("hover", Some(target)) => ctrl.hover_target(&target).await.map_err(|e| e.to_string()),
+        ("hover", Some(target)) => ctrl.hover_target(&target).await.map_err(|e| end.failed(e)),
         ("click_text" | "click", None) => Err("click needs ref (a number from the clickable list) or text (a label).".to_string()),
         ("hover", None) => Err("hover needs ref (a number from the clickable list) or text (a label).".to_string()),
         (other, _) => Err(format!(
@@ -9094,6 +9169,30 @@ mod tests {
         assert_eq!(handoff_title("`@QA` please revise your part.", "QA").as_deref(), Some("Please revise your part."));
         assert_eq!(handoff_title("`@QA run the smoke tests`", "QA").as_deref(), Some("Run the smoke tests"));
         assert_eq!(handoff_title("@QA run `cargo test` on staging.", "QA").as_deref(), Some("Run `cargo test` on staging."));
+    }
+
+    /// The saved reply keeps the pick and the model that wrote it apart: `opus` moves on, the
+    /// reply doesn't.
+    #[test]
+    fn a_reply_keeps_the_model_the_engine_said_wrote_it() {
+        use super::RanOn;
+        use crate::drivers::engines::{EngineId, ModelChoice};
+        let ran = RanOn {
+            engine: EngineId::Claude,
+            profile_id: None,
+            account: None,
+            choice: Some(ModelChoice { id: "opus".into(), label: "Claude Opus (latest)".into(), tier: None }),
+        };
+        let reply = |reported: Option<&str>| ran.reply_json(None, reported, "pinned_model", "auto");
+        for id in ["claude-opus-5-5", "claude-opus-5-5-20260901"] {
+            let v = reply(Some(id));
+            assert_eq!((&v["model"], &v["model_label"]), (&json!("opus"), &json!("Claude Opus (latest)")), "the pick stays");
+            assert_eq!((&v["reported_model"], &v["reported_name"]), (&json!(id), &json!("Claude Opus 5.5")));
+        }
+        let newer = reply(Some("claude-opus-9"));
+        assert_eq!(newer["reported_model"], "claude-opus-9");
+        assert!(newer.get("reported_name").is_none(), "no row, no name: {newer}");
+        assert_eq!(reply(None), ran.to_json(None, "pinned_model", "auto"), "an engine that didn't say adds nothing");
     }
 
     #[test]
@@ -9578,6 +9677,41 @@ mod tests {
         let text = turn_failed_text("Lin", r"no config at /Users/Oleks Smith/.kwnt or C:\Users\Oleks Smith\.kwnt", &activity);
         assert!(!text.contains("Oleks") && !text.contains("Smith"), "{text}");
         assert!(text.ends_with(r"no config at ~/.kwnt or ~\.kwnt"), "{text}");
+    }
+
+    /// draft errors read like chat errors: the same cleaning, with and without a turn at hand.
+    #[test]
+    fn a_returned_error_is_cleaned_like_a_saved_one() {
+        let tag = crate::drivers::events::TurnTag {
+            turn_id: "t-returned".into(),
+            kwant_id: "k".into(),
+            context_id: "c".into(),
+            thread_id: None,
+        };
+        let activity = super::super::activity::TurnActivity::start(tokio::sync::broadcast::channel(4).0, tag);
+        activity.add_secrets(vec!["hunter2-mcp-value".into()]);
+        let why = "500 with sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX and hunter2-mcp-value from /home/ann/.kwnt at https://api.example.com/v1?user=ann";
+        for (shown, own) in [(super::clean_failure(why, Some(&activity)), true), (super::clean_failure(why, None), false)] {
+            assert!(shown.starts_with("500 with ") && shown.ends_with("from ~/.kwnt at https://api.example.com/…"), "{shown}");
+            assert!(!shown.contains("ABCDEFGH"), "{shown}");
+            assert_eq!(shown.contains("hunter2-mcp-value"), !own, "only the turn knows its own secrets: {shown}");
+        }
+        for plain in [
+            "check 1: spec.url must start with http:// or https://",
+            "the draft took longer than ten minutes",
+            "no answer within 90 seconds",
+            "API Error: 500 Internal server error",
+        ] {
+            assert_eq!(super::clean_failure(plain, None), plain);
+            assert_eq!(super::clean_failure(plain, Some(&activity)), plain);
+        }
+        // The turn cleans it, then the draft does: the second time changes nothing more
+        let once = super::clean_failure(why, Some(&activity));
+        assert_eq!(super::clean_failure(&once, None), once);
+        // Only a draft's turn returns it cleaned: AutoFix reads every other turn's error as it is
+        let opts = |clean_error| super::TurnOpts { clean_error, ..Default::default() };
+        assert_eq!(super::returned_failure(why.into(), &opts(false), &activity), why);
+        assert_eq!(super::returned_failure(why.into(), &opts(true), &activity), super::clean_failure(why, Some(&activity)));
     }
 
     #[test]

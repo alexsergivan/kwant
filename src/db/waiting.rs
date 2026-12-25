@@ -377,17 +377,20 @@ impl Database {
         Ok((row, replaced))
     }
 
-    /// The bot's work in that chat went on (a later reply finished): its stopped items there close.
+    /// The bot's work in that chat went on (a later reply finished): its stopped items there close,
+    /// all but `keep` (the one that reply opened itself).
     pub async fn close_stopped(
         &self,
         kwant_id: &str,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
+        keep: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>(&format!(
-            "UPDATE waiting_on_person SET status = 'closed' WHERE kind = 'stopped' AND status != 'closed' AND {SAME_CHAT} RETURNING *"
+            "UPDATE waiting_on_person SET status = 'closed' WHERE kind = 'stopped' AND status != 'closed' AND id != ? AND {SAME_CHAT} RETURNING *"
         ))
+        .bind(keep.unwrap_or(""))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
@@ -628,7 +631,8 @@ mod tests {
         assert!(db.take_due_waiting(Utc::now() + Duration::days(30)).await.unwrap().is_empty());
         // A stop elsewhere is untouched; a later reply of the bot there closes only that chat's
         db.add_stopped("k", Some("c1"), None, None, None, "In the channel", None).await.unwrap();
-        assert_eq!(db.close_stopped("k", None, Some("k"), None).await.unwrap().len(), 1);
+        assert!(db.close_stopped("k", None, Some("k"), None, Some(&b.id)).await.unwrap().is_empty(), "its own reply leaves it");
+        assert_eq!(db.close_stopped("k", None, Some("k"), None, None).await.unwrap().len(), 1);
         assert_eq!(db.list_waiting(None).await.unwrap().len(), 1);
         // Plain closes don't take a stopped item with them, a write does
         db.add_waiting(&item("k", Some("c1"), None, None, None)).await.unwrap();
