@@ -2794,13 +2794,15 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
 /// `?=`. A word may have 75.
 const TITLE_WORD_BYTES: usize = 45;
 
-/// `title` as the webhook's `Title` header. A header holds plain ASCII only, so any other title goes as
-/// RFC 2047 words, which ntfy decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does
-/// one with `=?` in it, which the receiver would decode. Line breaks and other control characters
-/// become a space.
+/// `title` as the webhook's `Title` header. A header holds plain ASCII only, and not every receiver decodes
+/// anything else, so the signs kwant itself puts in a title ("·", "…", "“ ”") go as "-", "..." and `"` when
+/// that makes the whole title plain. Any other title keeps its signs and goes as RFC 2047 words, which ntfy
+/// decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does one with `=?` in it, which the
+/// receiver would decode. Line breaks and other control characters become a space.
 fn webhook_title(title: &str) -> String {
-    if title.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !title.contains("=?") {
-        return title.to_string();
+    let plain = title.replace('·', "-").replace('…', "...").replace(['“', '”'], "\"");
+    if plain.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !plain.contains("=?") {
+        return plain;
     }
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     let line = title.split(breaks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
