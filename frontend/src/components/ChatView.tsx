@@ -4533,7 +4533,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             className={
               phone
-                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-body leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
+                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} transition-none min-w-0 bg-transparent px-3 text-body leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
                 : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-body text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
             }
           />

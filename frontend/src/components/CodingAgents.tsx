@@ -9,7 +9,6 @@ import {
   limitText,
   NAME_MAX,
   NewConnection,
-  READ_LIMIT_MS,
   SETUP_TOOLS,
   SetupTool,
   TOKEN_WARNING,
@@ -20,13 +19,14 @@ import {
   createBody,
   lastUsed,
   nameError,
-  readWithin,
   serverUrl,
   setupSnippets,
   shortDate,
   spacesLine,
 } from '../agentConnections';
 import { copyText } from '../copyText';
+import { READ_LIMIT_MS, readWithin } from '../readWithin';
+import { ReadFailed } from './ReadFailed';
 import { spacesApi } from '../spaces';
 
 export interface ScopeSpace {
@@ -143,20 +143,6 @@ const FormLoading: React.FC<{ text: string }> = ({ text }) => (
   </p>
 );
 
-/** The form's line for a list that didn't load. Retry leaves with it, so `onRetry` first puts focus somewhere that stays. */
-const FormFailed: React.FC<{ text: string; onRetry: (button: HTMLButtonElement) => void }> = ({ text, onRetry }) => (
-  <p role="alert" className="flex items-center gap-2 min-h-[32px] text-meta text-bad">
-    <span className="flex-1 min-w-0 break-words">{text}</span>
-    <button
-      type="button"
-      onClick={(e) => onRetry(e.currentTarget)}
-      className="inline-flex shrink-0 items-center gap-1 min-h-[24px] max-md:-my-1.5 text-zinc-300 underline underline-offset-2"
-    >
-      <RotateCcw size={11} aria-hidden="true" /> Retry
-    </button>
-  </p>
-);
-
 /** Name, spaces, and all of their bots or some. */
 export const NewConnectionForm: React.FC<{
   spaces: ScopeSpace[];
@@ -229,7 +215,7 @@ export const NewConnectionForm: React.FC<{
         {spacesState === 'loading' ? (
           <FormLoading text="Loading your spaces…" />
         ) : spacesState === 'failed' ? (
-          <FormFailed
+          <ReadFailed
             text={SPACES_FAILED}
             onRetry={() => {
               spacesRef.current?.focus();
@@ -267,7 +253,7 @@ export const NewConnectionForm: React.FC<{
                 {s.botsState === 'loading' ? (
                   <FormLoading text={`Loading the bots in ${s.name}…`} />
                 ) : s.botsState === 'failed' ? (
-                  <FormFailed
+                  <ReadFailed
                     text={`Couldn’t load the bots in ${s.name}.`}
                     onRetry={(button) => {
                       button.closest<HTMLElement>('[role="group"]')?.focus();
