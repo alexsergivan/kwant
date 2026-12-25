@@ -588,7 +588,7 @@ pub async fn record_failure(state: &AppState, profile: &LlmProfile, failure: &Pr
             &profile.id,
             ProfileStatus {
                 signed_in: Some(false),
-                account_label: None,
+                ..Default::default()
             },
         );
     }
