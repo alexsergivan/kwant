@@ -851,9 +851,13 @@ pub fn blocked_line(title: &str, reason: Option<&str>) -> String {
 
 /// The chat line for a task that ended failed. One a usage limit stopped (`why`, the reason it
 /// failed, classed `quota` like AutoFix classes it) didn't fail a check: it says who hit the limit
-/// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). `bot`: the
+/// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). One whose last
+/// browser step may have reached outside says to check that first, as the board does. `bot`: the
 /// task owner's name; `lead`: who gets the result, left out when it's the owner itself.
 pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&str>, lead: Option<&str>) -> String {
+    if why == Some(autofix::BUSY_OUTWARD_FIX) {
+        return format!("Failed: \"{title}\". {}", autofix::BUSY_OUTWARD_FIX);
+    }
     if !why.is_some_and(|w| autofix::classify("handoff", "error", w) == "quota") {
         return format!("Failed: \"{title}\" didn't pass its checks after {attempts} attempts. Retry it on the board.");
     }
@@ -1310,6 +1314,12 @@ mod tests {
         for why in [None, Some("the CLI exited"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
             assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
         }
+    }
+
+    #[test]
+    fn a_task_whose_last_step_may_have_reached_outside_says_to_check_it_first() {
+        let line = failed_line("Post the news", 1, Some(autofix::BUSY_OUTWARD_FIX), Some("Researcher"), Some("Assistant"));
+        assert_eq!(line, format!("Failed: \"Post the news\". {}", autofix::BUSY_OUTWARD_FIX));
     }
 
     #[test]
