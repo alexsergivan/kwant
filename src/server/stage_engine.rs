@@ -2191,8 +2191,9 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     // Outside `never`, a bot that spoke last without finishing a step waits on the person (it asked
     // them, or posted something for their read); a failed turn or a finished step waits on nobody.
     // Nor does the note of a browser step to check, once they dealt with it (its item, above, is
-    // closed), or a step that waited for that check only
-    let checked = c.now_index().is_some_and(|i| with_starts(&c.change_id, |s| s.checking.as_deref() == Some(c.steps[i].id.as_str())));
+    // closed), or a step that waited for that check only, unless they pressed Stop since they wrote
+    let stopped = msgs.iter().rev().take_while(|m| !super::routes::is_persons(m)).any(|m| has_kind(m, "stopped_by_person"));
+    let checked = !stopped && c.now_index().is_some_and(|i| with_starts(&c.change_id, |s| s.checking.as_deref() == Some(c.steps[i].id.as_str())));
     let spoke_last = msgs.iter().rev().find(|m| !has_kind(m, super::busy_retry::STOPPED_NOTE));
     !never && !checked && spoke_last.is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
 }

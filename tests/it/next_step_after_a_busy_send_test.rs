@@ -253,6 +253,40 @@ async fn after_a_reply_the_lead_only_thanks_for_a_teammates_step_starts_once() {
     assert!(!t.watchdog(30).await, "the spec is for the person to read now");
 }
 
+/// The person answers the check, then presses Stop on the lead's reply: the step stays put until
+/// they write again.
+#[tokio::test]
+async fn after_a_stop_on_that_reply_the_step_waits_until_the_person_writes_again() {
+    let product = ("Pam", "Product Manager");
+    let rules = "Constitution written.\nDone: the constitution is in `.specify/memory/constitution.md`.";
+    let plan = [rules, "Good, thanks for checking.", "Spec written for your read."];
+    let t = team("nssstop", "spec-kit", None, &[LEAD, product, BUILDER], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang("nssstop"))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    t.asked_once().await;
+    t.say("@Ann it went out HANGONCE:nssstopreply:20000").await;
+    wait_for("the lead's turn on the reply", || async { t.turns("it went out") > 0 }).await;
+    let turn = t.env.state.turns.active_turns().first().expect("the lead's turn runs").turn_id.clone();
+    post(&t.env, "/api/chat/cancel", json!({"turn_id": turn})).await;
+    t.over().await;
+    assert!(t.said("You stopped this reply.").await && !t.said("thanks for checking").await, "the reply was stopped");
+    let waiting = t.env.state.db.list_waiting(None).await.unwrap();
+    assert!(waiting.iter().all(|i| i.kind.as_deref() != Some(STOPPED)), "the check itself is answered: {waiting:?}");
+    for minutes in [11, 30] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: the person stopped it");
+    }
+    assert_eq!((t.turns_on("Specify"), t.turns(NEXT)), (0, 0));
+
+    t.say("@Ann you can go on").await;
+    wait_for("the lead's thanks", || async { t.said("thanks for checking").await }).await;
+    t.over().await;
+    assert!(t.watchdog(11).await, "they wrote again: the watchdog goes on");
+    wait_for("the spec's turn", || async { t.said("Spec written").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Specify"), t.turns(CARRY_ON)), (1, 1), "one turn, its own bot's");
+}
+
 // Guards, green before the change too
 
 /// The person's message and a next step's own turn each finish a step: the next one starts at once.
