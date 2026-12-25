@@ -983,16 +983,33 @@ fn stop_asks(scope: &TurnScope, opts: &TurnOpts) -> bool {
     )
 }
 
-/// chat-retry-says-check-the-send: a turn of a person's own chat whose last browser step was busy and
-/// may have sent something. If it fails, it isn't run again by itself, and its one ask is
-/// [`super::busy_retry::ask_after_failure`]'s instead of the failure's own.
-fn check_send_first(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
-    opts.busy_slot.is_none() && stop_asks(scope, opts) && super::busy_retry::may_have_sent(turn_id)
+/// Whether kwant itself says to check a busy browser step this turn ended on that may have gone out.
+/// Wider than [`stop_asks`]: also a discussion round, the turns that decide a held reply (quiet, and
+/// a teammate's view unsaved, but with the browser), and a turn below the person's chat, which gets
+/// the line in its thread. Not a turn whose caller reports it (a busy slot, any other hidden turn).
+fn says_to_check(opts: &TurnOpts) -> bool {
+    let decides = opts.purpose.as_deref() == Some(super::decide::PURPOSE);
+    opts.busy_slot.is_none()
+        && super::stopped::for_turn(
+            0,
+            opts.quiet_failure && !decides,
+            opts.unsaved && !decides,
+            false,
+            opts.rehearse.is_some(),
+            opts.source.as_ref().is_some_and(|s| s.kind == "routine"),
+        )
+}
+
+/// chat-retry-says-check-the-send: a turn whose last browser step was busy and may have sent
+/// something, and which kwant itself says to check. If it fails, it isn't run again by itself, and
+/// its one ask is [`super::busy_retry::ask_after_failure`]'s instead of the failure's own.
+fn check_send_first(opts: &TurnOpts, turn_id: &str) -> bool {
+    says_to_check(opts) && super::busy_retry::may_have_sent(turn_id)
 }
 
 /// Whether a failed turn's own message asks the person to retry it (see [`stop_asks`]).
 fn failure_asks(scope: &TurnScope, opts: &TurnOpts, turn_id: &str) -> bool {
-    stop_asks(scope, opts) && !check_send_first(scope, opts, turn_id)
+    stop_asks(scope, opts) && !check_send_first(opts, turn_id)
 }
 
 /// The line a Stop the person pressed leaves in the chat (meta kind `stopped_by_person`).
@@ -1504,7 +1521,8 @@ pub(super) async fn continue_once_if_capped(
 }
 
 /// [`continue_once_if_capped`] for an unwatched turn: the continuation, when there is one, is the
-/// turn that ended last, so only its busy step (if any) is left in `busy_slot`. `extra_meta` is
+/// turn that ended last, so only its busy step (if any) is left in `busy_slot`. There is none after
+/// a busy step that may have gone out: it stays in the slot, for the caller to report. `extra_meta` is
 /// the first turn's [`TurnOpts::extra_meta`], saved on the continuation's reply too.
 pub(super) async fn continue_once_if_capped_into(
     scope: &TurnScope,
@@ -1543,7 +1561,7 @@ async fn continue_capped(
     let Ok(text) = &first else {
         return first;
     };
-    if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() {
+    if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() || busy_slot.is_some_and(super::busy_retry::Slot::may_have_sent) {
         return first;
     }
     tracing::info!(kwant = %kwant.id, "turn hit the model-call cap: one automatic continuation");
@@ -3221,7 +3239,7 @@ pub(super) async fn turn_once(
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
-    let own_chat = busy_slot.is_none() && stop_asks(scope, &opts);
+    let says_to_check = says_to_check(&opts);
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
@@ -3242,8 +3260,8 @@ pub(super) async fn turn_once(
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
     if let ("failed", Some(slot)) = (ended.outcome, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
-    } else if ended.outcome == "failed" && own_chat {
-        // ...and in the person's own chat, they're asked to check it (boxed, as after a reply)
+    } else if ended.outcome == "failed" && says_to_check {
+        // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
         Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
     }
     // 33e: its notification says when the reply ended Blocked or Done
@@ -4665,7 +4683,7 @@ async fn run_kwant_turn_inner(
             // Known from the browser itself, whether or not the engine reported the call; in a turn
             // nobody watches too (its failure says to check the step: `leave_outward`)
             let unwatched_send = opts.busy_slot.is_some() && super::busy_retry::may_have_sent(&tag.turn_id);
-            if unwatched_send || check_send_first(scope, &opts, &tag.turn_id) {
+            if unwatched_send || check_send_first(&opts, &tag.turn_id) {
                 side_effects = true;
                 acted = true;
             }
@@ -5059,7 +5077,7 @@ async fn run_kwant_turn_inner(
                 let checked = opts.delivery_checked();
                 // What the bot's own tools did: kwnt's link open before the turn counts only as `page_failed` (28g)
                 let own_steps = super::activity::without_link_open(activity.as_ref());
-                let verdict = if checked {
+                let mut verdict = if checked {
                     // Follow-through (0.9.4): the turn's last tool step, if it failed, and a declined card
                     let (ran_tools, failed_step, declined) = super::delivery_check::tool_steps_in(own_steps.as_ref());
                     let own = super::delivery_check::Seen {
@@ -5085,6 +5103,12 @@ async fn run_kwant_turn_inner(
                 } else {
                     super::delivery_check::Verdict::default()
                 };
+                // A reply that ended on a busy step that may have gone out isn't continued by itself
+                // (the continuation could do it again), nor is its decided reply when it's held
+                let may_have_sent = super::busy_retry::may_have_sent(&tag.turn_id);
+                if may_have_sent {
+                    verdict.continue_with = None;
+                }
                 let text = super::delivery_check::apply(text, &verdict, &target_kwant.name);
                 if opts.discussion.is_none() {
                     reply_text = text.clone();
@@ -5216,7 +5240,7 @@ async fn run_kwant_turn_inner(
                                 msg: asst_msg,
                                 meta,
                                 delivery: plan.clone(),
-                                delivery_next: opts.delivery_next.clone(),
+                                delivery_next: opts.delivery_next.clone().filter(|_| !may_have_sent),
                                 delivery_seen: opts.delivery_seen.clone(),
                                 failed_before,
                             });
@@ -5265,9 +5289,10 @@ async fn run_kwant_turn_inner(
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
             let busy_step = super::busy_retry::take(&tag.turn_id);
+            let check_step = says_to_check(&opts) && busy_step.as_ref().is_some_and(super::busy_retry::may_reach_outside);
             if let (Some(step), false, false, Some(slot)) = (&busy_step, continues, opts.no_tools, &opts.busy_slot) {
                 slot.put(step.clone());
-            } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts)) {
+            } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts) || check_step) {
                 // boxed: inline, its state made this turn's future overflow a test thread's stack
                 Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries, !opts.asks_its_own_way())).await;
             } else if !continues && !opts.no_tools && stop_asks(scope, &opts) {

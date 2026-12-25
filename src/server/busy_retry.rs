@@ -405,7 +405,9 @@ pub(super) async fn after_turn(
     }
 }
 
-/// The note and the one Needs-you ask for a busy step that isn't run again by itself.
+/// The note and the one Needs-you ask for a busy step that isn't run again by itself. Below the
+/// person's own chat (a lead working on a hand-off) only the note: it's in the thread that turn
+/// answers in, for whoever reads it there, as its failures are.
 async fn ask_person(
     scope: &super::routes::TurnScope,
     kwant: &crate::db::models::Kwant,
@@ -416,6 +418,9 @@ async fn ask_person(
     let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
     let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
+    if scope.delegation_depth > 0 {
+        return None;
+    }
     let place = super::stopped::Place::of_turn(scope, &kwant.id);
     super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await
 }
@@ -439,6 +444,11 @@ impl Slot {
     pub fn is_left(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
+
+    /// Whether the step left here may have gone out, without forgetting it.
+    pub(super) fn may_have_sent(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(may_reach_outside)
+    }
 }
 
 /// For a turn that failed (its engine, its model or a usage limit; never one the person stopped):
@@ -452,22 +462,30 @@ pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
 
 /// The turn's last busy step, if it may reach outside. Forgets the step either way.
 fn take_outward(turn_id: &str) -> Option<Step> {
-    take(turn_id).filter(|s| decide(s, 0) == Exit::Outward)
+    take(turn_id).filter(may_reach_outside)
+}
+
+/// Whether a busy `step` may reach outside, so it's never run again by itself.
+pub(super) fn may_reach_outside(step: &Step) -> bool {
+    decide(step, 0) == Exit::Outward
 }
 
 /// Whether the turn's last browser step failed busy and may reach outside, so the send may have
 /// gone out. Doesn't forget the step.
 pub(super) fn may_have_sent(turn_id: &str) -> bool {
     let steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
-    steps.get(turn_id).is_some_and(|s| decide(s, 0) == Exit::Outward)
+    steps.get(turn_id).is_some_and(may_reach_outside)
 }
 
-/// For a reply in a person's own chat that failed (never one the person stopped): after a busy step
-/// that may reach outside, the person's one ask is to check it first ([`ask_line`]). The failure's
-/// own message, with its reason and Retry, is already in the chat. After any other step: nothing.
+/// For a reply that failed (never one the person stopped): after a busy step that may reach
+/// outside, the one ask is to check it first ([`ask_line`]). The failure's own message, with its
+/// reason and Retry, is already in the chat. After any other step: nothing. The ask stays when the
+/// same work still posts a reply of this bot (the held one, a discussion's summary).
 pub(super) async fn ask_after_failure(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, turn_id: &str) {
     if let Some(step) = take_outward(turn_id) {
-        ask_person(scope, kwant, &step, &Exit::Outward).await;
+        if let Some(item) = ask_person(scope, kwant, &step, &Exit::Outward).await {
+            scope.state.turns.keep_ask(&scope.job_id, &kwant.id, &item.id);
+        }
     }
 }
 
