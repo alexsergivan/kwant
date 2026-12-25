@@ -199,7 +199,10 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         return false;
     }
     if let Some(d) = &p.delegation_id {
-        return super::delegation::retry_parked_for(state, d, p.reason == "bot_budget").await;
+        let budget = p.reason == "bot_budget";
+        // The turn after the person's late answer: it goes on with that answer, not with the task
+        let answer = p.late_answer().map(|a| if budget { budget_retry_prompt(a) } else { retry_prompt(a) });
+        return super::delegation::retry_parked_for(state, d, budget, answer).await;
     }
     // A row from an older kwant in an outside person's thread: it doesn't say which options its
     // turn had, so it is over. After a limit or a busy browser that person already had an answer;

@@ -76,3 +76,6 @@ mod lost_browser_answer_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
 mod late_answer_fails_test;
+
+// Groups 5 and 6: a hand-off whose turn after a late answer waits for a limit
+mod late_answer_waits_test;
