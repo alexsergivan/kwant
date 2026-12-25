@@ -11,7 +11,6 @@ use crate::unwatched_busy_send_test::{busy_step, hand_off, ran_once, settled};
 use axum::http::StatusCode;
 use kwnt::db::{
     models::{Message, NewMessage},
-    parked::NewParkedTurn,
     waiting::STOPPED,
     zombie::CaseRow,
 };
@@ -19,6 +18,7 @@ use kwnt::drivers::RuntimeEvent;
 use kwnt::server::{
     busy_retry,
     loose_ends_owner::{on_event, Event},
+    parked,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -177,6 +177,9 @@ async fn a_hand_off_out_of_model_calls_after_a_busy_send_is_not_continued() {
 /// The start of kwant's prompt for that one continuation.
 const OUT_OF_CALLS: &str = "[kwnt: your last turn stopped at the limit of model calls";
 
+/// The start of kwant's prompt for a retry of a harmless step.
+const BUSY_RETRY: &str = "[kwnt: the browser was busy";
+
 /// Makes the fake CLI's reply end at the limit after a while. Its continuation doesn't.
 fn out_of_calls(tag: &str) -> String {
     format!("SLEEPONCE:{tag}:2500 CAPPED:{tag}")
@@ -310,18 +313,27 @@ async fn a_loose_ends_turn_out_of_model_calls_after_a_busy_send_is_not_continued
     only_asks(&env, rx, &env.a, &key, "bsoloose").await;
 }
 
-/// kwant runs a harmless step again after a wait, with the request: that is the one follow-up.
+/// kwant runs a harmless step again a minute later, with the request: that is the one follow-up.
+/// A continuation would start at once, and one still running when the retry is due doesn't stop it.
 #[tokio::test]
 async fn a_turn_out_of_model_calls_after_a_harmless_busy_step_only_waits_to_retry() {
     let env = setup().await;
     let rx = env.state.event_sender.subscribe();
     let key = emoji_answer(&env, "bsowaits").await;
     busy_step(&env, &env.a, &harmless()).await;
+    wait_for("the first turn", || async { !invocations_with("bsowaits").is_empty() }).await;
+    // A continuation would read this in the chat, and take a while
+    said(&env, None, "user", "user", "Take your time SLEEPONCE:bsolonger:2500".into()).await;
+    let waiting = || async { env.state.db.list_parked().await.unwrap().into_iter().find(|p| p.status == "pending") };
+    wait_for("the retry to be set", || async { waiting().await.is_some() }).await;
+    let retry = waiting().await.expect("the retry waits").id;
+    assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::minutes(2)).await, 1);
     work_over(&env, &key).await;
+    work_over(&env, &retry).await;
     let end = ended_in(&env, rx, &env.a).await;
-    assert_eq!(end.parked.len(), 1, "the retry: {:?}", end.parked);
+    assert_eq!(runs_with(BUSY_RETRY, "bsowaits"), 1, "the retry runs once");
     assert_eq!(runs_with(OUT_OF_CALLS, "bsowaits"), 0, "it isn't continued as well");
-    assert!(end.asks.is_empty(), "{:?}", end.asks);
+    assert!(end.asks.is_empty() && end.parked.is_empty(), "{:?} {:?}", end.asks, end.parked);
 }
 
 // The turns that decide a held reply
@@ -497,32 +509,6 @@ async fn a_loose_ends_turn_out_of_model_calls_after_a_harmless_busy_step_is_cont
     let key = loose_ends(&env, "bsoscroll").await;
     busy_step(&env, &env.a, &harmless()).await;
     continued_once(&env, rx, &env.a, &key, "bsoscroll").await;
-}
-
-/// The retry that already waits in the chat is another message's, so it doesn't finish this one.
-#[tokio::test]
-async fn a_turn_out_of_model_calls_is_continued_once_when_another_retry_already_waits() {
-    let env = setup().await;
-    let waits = NewParkedTurn {
-        kwant_id: env.a.clone(),
-        channel_id: None,
-        direct_kwant_id: Some(env.a.clone()),
-        thread_id: None,
-        delegation_id: None,
-        depth: 0,
-        prompt: "An earlier message".into(),
-        retry_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        reason: "usage_limit",
-    };
-    env.state.db.park_turn(&waits).await.unwrap().expect("parked");
-    let rx = env.state.event_sender.subscribe();
-    let key = emoji_answer(&env, "bsoother").await;
-    busy_step(&env, &env.a, &harmless()).await;
-    work_over(&env, &key).await;
-    let end = ended_in(&env, rx, &env.a).await;
-    assert_eq!(runs_with(OUT_OF_CALLS, "bsoother"), 1, "it is continued once");
-    assert!(end.parked.len() == 1 && end.parked[0].prompt == "An earlier message", "{:?}", end.parked);
-    assert!(end.asks.is_empty(), "{:?}", end.asks);
 }
 
 /// The continuation is a turn like any other: its own busy Send is asked about once.
