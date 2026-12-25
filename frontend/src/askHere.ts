@@ -113,6 +113,15 @@ export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'a
 
 const failed = (item: Pick<AwayItem, 'status'>) => item.status === 'failed' || item.status === 'interrupted' || item.status === 'error';
 
+const CHECK_LINE = 'Check whether it went through before you run it again.';
+const CHECK_WHY = 'It may have sent, posted or paid for something.';
+/** The server's sentence for a routine run to check before running it again (`CHECK_FIRST`, src/server/away.rs). */
+export const CHECK_FIRST = `${CHECK_LINE} ${CHECK_WHY}`;
+
+/** Whether an item is that run: the person checks first, then runs it again (Mira's words). `incomplete` is the server's other failed status. */
+export const checkFirst = (item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'summary'>>): boolean =>
+  item.kind === 'routine_run' && (failed(item) || item.status === 'incomplete') && item.summary === CHECK_FIRST;
+
 /** The strip's kind word, the same words as the sidebar tooltip (design.md §2, §4). */
 export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause'>>, action: AskAction | null): string {
   // BR-03: a run the browser outage stopped is "Stopped", never Stuck or Failed (it reaches the strip only once it's back).
@@ -141,7 +150,12 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<A
 }
 
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold'>>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold' | 'summary'>>, action: AskAction | null, bot: string, clearable = true): string {
+  // The check comes before every other hint for a failed run, also when the browser outage stopped it.
+  if (checkFirst(item)) {
+    if (action === 'run_again') return `${CHECK_WHY} ${clearable ? 'If it went through, mark it handled. If not, run it again here.' : 'If it didn’t go through, run it again here.'}`;
+    if (!action && clearable) return `${CHECK_WHY} If it went through, mark it handled. If not, press Run now on it in Routines.`;
+  }
   // BR-03 (design 02): the browser is back and kwant didn't resume the run; Run again can work now.
   if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
   // No button and nothing to clear it with: it clears on its own once handled (Mira's fix 4).
@@ -246,8 +260,15 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
 /** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
 const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
 
-/** The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d). */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>, action: AskAction | null): string {
+/**
+ * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).
+ * A run to check first says so after the routine's name; `askLine` keeps the short name for the sidebar's tooltip.
+ */
+export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>, action: AskAction | null): string {
+  if (checkFirst(item)) {
+    const name = (item.title ?? '').trim();
+    return name ? `${name}: ${CHECK_LINE.charAt(0).toLowerCase()}${CHECK_LINE.slice(1)}` : CHECK_LINE;
+  }
   const line = askLine(item);
   if (action !== 'retry') return line;
   const cut = line.replace(RETRY_IN_CHAT, '');

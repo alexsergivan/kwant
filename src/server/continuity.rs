@@ -1252,13 +1252,14 @@ fn browser_tools() -> Vec<Value> {
         }),
         json!({
             "name": BROWSER_ACT,
-            "description": "Do one thing on the current page and get the page back. click clicks a control by its ref, the number in the page's clickable list ([3] button \"Add to cart\"), or by its visible label in text; a line starting with * (*[12] option \"Large\") is a control that appeared since your last look, e.g. the options a click opened; if the ref is gone, hidden or covered nothing is clicked and you get a fresh list. A control marked (on hover) ([7] button \"More\" (on hover) · Clip 1) shows only when the mouse is over its card; click it as usual and the card is hovered first. hover puts the mouse over a ref or label and says what appeared, without clicking. type types into the field with that ref, or the focused field; key presses a key (Enter, Tab, Escape, ArrowDown…); scroll scrolls by delta_y pixels (negative is up).",
+            "description": "Do one thing on the current page and get the page back. click clicks a control by its ref, the number in the page's clickable list ([3] button \"Add to cart\"), or by its visible label in text; a line starting with * (*[12] option \"Large\") is a control that appeared since your last look, e.g. the options a click opened; if the ref is gone, hidden or covered nothing is clicked and you get a fresh list. A control marked (on hover) ([7] button \"More\" (on hover) · Clip 1) shows only when the mouse is over its card; click it as usual and the card is hovered first. hover puts the mouse over a ref or label and says what appeared, without clicking. type types into the field with that ref, or the focused field, adding to what is there (replace: true types over a text field's text instead); key presses a key (Enter, Tab, Escape, ArrowDown…); scroll scrolls by delta_y pixels (negative is up).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["click", "click_text", "hover", "type", "key", "scroll"]},
                     "ref": {"type": "integer", "description": "click, hover or type: the control's number from the clickable list"},
                     "text": {"type": "string", "description": "click or hover: a visible label, when there's no ref; type: the text to type"},
+                    "replace": {"type": "boolean", "description": "type: replace what the text field holds (\"\" empties it); not for page editors"},
                     "key": {"type": "string", "description": "key: the key to press"},
                     "delta_y": {"type": "number", "description": "scroll: pixels to scroll, default 600"},
                 },
@@ -1405,7 +1406,11 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
-        Err(held) => (held, true),
+        Err(held) => {
+            let turn = scope.turn_id.as_deref().unwrap_or_default();
+            super::busy_retry::step_ended(&state.db, turn, name, args, Ended::NeverRan).await;
+            (held, true)
+        }
         Ok(None) => use_browser(state, scope, target, name, args).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
         Ok(Some(note)) => {
@@ -1514,7 +1519,7 @@ async fn run_browser_tool_coded(
     scope: Option<&SelfScope>,
 ) -> (String, bool, Ended) {
     use super::routes::{
-        act_sandbox_allowed, cite_sandbox, get_sandbox_page, navigate_sandbox, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
+        act_sandbox_allowed, cite_page, open_address, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
         PageQuery, UploadCaller,
     };
     let caller = match scope {
@@ -1531,23 +1536,23 @@ async fn run_browser_tool_coded(
     let result = match name {
         BROWSER_OPEN => {
             let Some(url) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) else {
-                return ("url is required".into(), true, Ended::Answered);
+                return ("url is required".into(), true, Ended::NeverRan);
             };
-            navigate_sandbox(state, target, Json(NavigatePayload { url: url.to_string() })).await
+            open_address(state, target, Json(NavigatePayload { url: url.to_string() }), &end).await
         }
         BROWSER_PAGE => {
             let find = args["find"].as_str().map(str::to_string);
             let blocks = (args["blocks"].as_bool() == Some(true)).then(|| "1".to_string());
-            get_sandbox_page(state, target, Query(PageQuery { find, since: None, blocks })).await
+            read_page(state, target, Query(PageQuery { find, since: None, blocks }), &end).await
         }
         BROWSER_CITE => {
             let payload = CitePayload { text: args["text"].as_str().map(str::to_string), block: args["block"].as_str().map(str::to_string) };
-            cite_sandbox(state, target, Json(payload)).await
+            cite_page(state, target, Json(payload), &end).await
         }
         BROWSER_UPLOAD => {
             let files: Vec<String> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
             if files.is_empty() {
-                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::Answered);
+                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::NeverRan);
             }
             let payload = InteractPayload {
                 action: "upload".to_string(),
@@ -1559,13 +1564,14 @@ async fn run_browser_tool_coded(
                 delta_x: None,
                 delta_y: None,
                 ref_: None,
+                replace: None,
                 files: Some(files),
             };
             act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
         _ => {
             let Some(action) = args["action"].as_str() else {
-                return ("action is required: click, type, key or scroll".into(), true, Ended::Answered);
+                return ("action is required: click, type, key or scroll".into(), true, Ended::NeverRan);
             };
             let payload = InteractPayload {
                 action: action.to_string(),
@@ -1577,6 +1583,8 @@ async fn run_browser_tool_coded(
                 delta_x: None,
                 delta_y: args["delta_y"].as_f64(),
                 ref_: Some(args["ref"].clone()).filter(|r| !r.is_null()),
+                // "true" as text too: replace must never turn into adding
+                replace: Some(args["replace"] == true || args["replace"] == "true"),
                 files: None,
             };
             // SelfToolsApprover already gave a payment its card (browser_act_payment)
@@ -1605,7 +1613,7 @@ async fn run_browser_tool_coded(
         Err((status, Json(body))) => (
             body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Browser error (HTTP {}).", status.as_u16())),
             true,
-            Ended::refused(name, status, &body),
+            end.told().unwrap_or_else(|| Ended::refused(name, status, &body)),
         ),
     }
 }

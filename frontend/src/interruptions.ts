@@ -33,8 +33,13 @@ export interface GaveUpAccount {
 
 /** The account a gave-up reply's meta names (`gave_up: true, account: {profile_id, name, fix}`), or undefined. */
 export function gaveUpAccount(m: Record<string, unknown> | null | undefined): GaveUpAccount | undefined {
-  if (!m || m.gave_up !== true || !m.account || typeof m.account !== 'object') return undefined;
-  const a = m.account as Record<string, unknown>;
+  return m?.gave_up === true ? namedAccount(m.account) : undefined;
+}
+
+/** A saved `account: {profile_id, name, fix}`, or undefined when it names none. */
+export function namedAccount(raw: unknown): GaveUpAccount | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const a = raw as Record<string, unknown>;
   if (typeof a.profile_id !== 'string' || !a.profile_id) return undefined;
   return {
     profileId: a.profile_id,

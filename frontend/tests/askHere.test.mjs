@@ -816,3 +816,66 @@ test('33h: a stopped ask with Retry says the Retry advice once in the band; the 
   // A line that is nothing but the advice keeps it.
   assert.equal(m.bandLine(item('stopped', { title: RETRY_IN_CHAT }), 'retry'), RETRY_IN_CHAT);
 });
+
+// strip-says-check-first: the strip says what to check before Run again, like the Inbox row.
+const CHECK = 'Check whether it went through before you run it again. It may have sent, posted or paid for something.';
+const checkRun = (over = {}) => item('routine_run', { id: 'rr1', status: 'error', title: 'Daily post', summary: CHECK, routine_id: 'rt1', dismissable: true, ...over });
+const CHECK_HINT = 'It may have sent, posted or paid for something. If it went through, mark it handled. If not, run it again here.';
+const stripText = (it) => {
+  const d = parse(h(m.NeedsYouStrip, { asks: [it], onAction: noop, onDismiss: async () => {}, onShow: noop, now: NOW }));
+  const t = (x) => d.querySelector(x)?.textContent ?? null;
+  return { kind: t('[data-strip-kind] span'), line: t('[data-strip-line]'), hint: t('[data-strip-hint]'), action: t('[data-strip-action]'), handled: t('[data-strip-dismiss]') };
+};
+
+test('check first: the sentence is the server’s own, word for word (src/server/away.rs)', () => {
+  const rs = readFileSync(new URL('../../src/server/away.rs', import.meta.url), 'utf8');
+  const sentence = rs.match(/^const CHECK_FIRST: &str = "([^"]+)";$/m)?.[1];
+  assert.ok(sentence, 'CHECK_FIRST is in away.rs');
+  assert.equal(m.CHECK_FIRST, sentence);
+});
+
+test('check first: the strip’s line names the routine and says to check, with and without a name', () => {
+  assert.deepEqual(stripText(checkRun()), {
+    kind: 'Failed',
+    line: 'Daily post: check whether it went through before you run it again.',
+    hint: CHECK_HINT,
+    action: 'Run again',
+    handled: 'Mark handled',
+  });
+  for (const title of ['', '  ']) assert.equal(stripText(checkRun({ title })).line, 'Check whether it went through before you run it again.');
+  // A name the server cut keeps its place: the line never turns into the summary.
+  assert.equal(stripText(checkRun({ title: 'A very long name…' })).line, 'A very long name…: check whether it went through before you run it again.');
+});
+
+test('check first: the hint fits the buttons the strip has', () => {
+  assert.equal(stripText(checkRun()).hint, CHECK_HINT);
+  // The server's other failed status, which can't be marked handled.
+  const only = stripText(checkRun({ status: 'incomplete', dismissable: false }));
+  assert.equal(only.hint, 'It may have sent, posted or paid for something. If it didn’t go through, run it again here.');
+  assert.deepEqual([only.action, only.handled], ['Run again', null]);
+  const noRun = stripText(checkRun({ routine_id: null }));
+  assert.equal(noRun.hint, 'It may have sent, posted or paid for something. If it went through, mark it handled. If not, press Run now on it in Routines.');
+  assert.deepEqual([noRun.action, noRun.handled], [null, 'Mark handled']);
+});
+
+test('check first: a browser outage as the cause keeps the check', () => {
+  const s = stripText(checkRun({ cause: 'browser_down', browser_down_since: null }));
+  assert.equal(s.line, 'Daily post: check whether it went through before you run it again.');
+  assert.equal(s.hint, CHECK_HINT);
+});
+
+test('check first, guard: other failed runs, a failed hand-off and other kinds keep their line and hint', () => {
+  const plain = stripText(checkRun({ summary: 'the provider timed out' }));
+  assert.equal(plain.line, 'Daily post');
+  assert.equal(plain.hint, 'Run it again here, or mark it handled once it’s done.');
+  const quoted = stripText(checkRun({ summary: `The bot said: ${CHECK}` }));
+  assert.equal(quoted.line, 'Daily post', 'only the exact sentence counts');
+  const hand = stripText(item('delegation', { status: 'failed', title: 'The hand-off to Quant failed', summary: CHECK, action: null, dismissable: true }));
+  assert.equal(hand.line, 'The hand-off to Quant failed');
+  assert.equal(hand.hint, 'There’s no button for this one. Ask Quant again here, or mark it handled once it’s done.');
+  assert.equal(m.checkFirst?.(checkRun({ status: 'ok' })) ?? false, false, 'a finished run has nothing to check');
+});
+
+test('check first, guard: the sidebar tooltip’s line stays the routine’s name', () => {
+  assert.equal(m.askLine(checkRun()), 'Daily post');
+});

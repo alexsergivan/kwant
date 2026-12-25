@@ -121,6 +121,7 @@ import { showToast, type ToastTone } from './toastStore';
 import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
+import { readWithoutLive, type WithoutLive } from './withoutLive';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
 import { setBadgeBots, setBadgeEngines, setBadgeProfiles, setBadgeSpace } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
@@ -221,7 +222,7 @@ import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
-import { PersonCancelledError, UNAUTHORIZED_EVENT, personFetch } from './auth';
+import { PersonCancelledError, SIGNED_OUT_EVENT, personFetch } from './auth';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
@@ -986,6 +987,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     awayTimerRef.current = setTimeout(() => {
       void loadInbox();
       awayApi.get().then((r) => {
+        if (!r?.unseen) return; // no counts in it: what shows stays
         setAwayCount(r.unseen.total);
         setAwayWaiting(r.unseen.waiting);
         setAwayItems(r.waiting);
@@ -1352,7 +1354,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
 
   /** Running turns after a (re)connect; chats whose reply ended meanwhile stop spinning. */
-  const hydrateFromServer = async () => {
+  const hydrateFromServer = async (fresh = false) => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
     refreshAwayCount();
     awayApi.approvals('allowed_once').then((rows) => setSettledApprovals((prev) => addSettled(prev, settledFromRecords(rows))), () => undefined);
@@ -1376,9 +1378,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       });
     }, () => undefined);
     try {
-      await rereadTurns();
+      await rereadTurns(fresh);
     } catch {
-      clearAllTurns();
+      if (!fresh) clearAllTurns();
     }
     setTurnsHydrated((n) => n + 1);
   };
@@ -1802,6 +1804,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  const withoutLiveRef = useRef<WithoutLive | null>(null);
+  const sendingRef = useRef(0);
   // Connect to SSE stream
   useEffect(() => {
     let dropped = false;
@@ -2492,6 +2496,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     };
 
+    // send-works-without-live-updates: kwant answers but the stream isn't open, so the open chat is read instead.
+    const withoutLive = (withoutLiveRef.current = readWithoutLive({
+      busy: () => {
+        const ctx = openCtxRef.current;
+        return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
+      },
+      sending: () => sendingRef.current > 0,
+      readChat: () => refreshContext(openCtxRef.current),
+      readTurns: () => rereadTurnsRef.current(true),
+      readCards: () => hydrateFromServer(true),
+    }));
+
     // QA F1/F2 (#2321): a closed stream (a proxy's 502 while kwant restarts) is reopened, a blip in about 1 s; signed
     // out from another device, the sign-in screen takes over instead of a bar that never clears.
     const stream = keepStreamOpen({
@@ -2503,7 +2519,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpen: onStreamOpen,
       onError: onStreamError,
       signedIn: (left) => streamSignInCheck(undefined, left),
-      onSignedOut: () => window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)),
+      onSignedOut: () => window.dispatchEvent(new Event(SIGNED_OUT_EVENT)),
+      onReach: (answered) => {
+        link.reach(answered);
+        if (!answered) return;
+        dropped = true; // when the stream opens, the chat is read once more
+        void withoutLive.read();
+      },
     });
 
     return () => {
@@ -2641,6 +2663,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
 
     const attachment_ids = attachments.map((a) => a.id);
+    // A read without live updates that began before this send doesn't take its message or its working line away.
+    if (withoutLiveRef.current?.reading()) chatLoadsRef.current.noteLive(targetId, userMsg);
+    turnEventsRef.current += 1;
+    sendingRef.current += 1;
     try {
       const res = await fetch('/api/chat/send', {
         method: 'POST',
@@ -2730,6 +2756,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         streamingContextIdRef.current = null;
       }
       return false;
+    } finally {
+      sendingRef.current -= 1;
     }
   };
 
@@ -6776,7 +6804,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <p role="status" aria-live="polite" className="sr-only" data-jar-live>
         {jarAnnouncement}
       </p>
-      <ConnectionBar state={connection} />
+      <ConnectionBar state={connection} chat={page === 'chat'} />
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       {!isPhone && pipHome('rail')}

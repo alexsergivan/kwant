@@ -17,7 +17,8 @@ use crate::db::models::Kwant;
 use crate::db::questions::{Question as Card, QuestionPlace, QuestionReason};
 use crate::db::spaces::SpaceId;
 use crate::server::missions::{self, Actor};
-use crate::server::routes::{scope_for, turn_once, TurnOpts};
+use crate::server::profile_turn::turn_or_why;
+use crate::server::routes::{scope_for, TurnOpts};
 use crate::server::AppState;
 use chrono::Utc;
 use std::path::PathBuf;
@@ -340,7 +341,12 @@ async fn run_turn(state: &AppState, lead: &Kwant, thread_id: &str, key: &str, pr
     // A failed brief fails the card, which says why and offers Try again (`after_turn`)
     opts.quiet_failure = true;
     tracing::info!(%key, kwant_id = %lead.id, "dev: reading a ticket for its brief");
-    tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the brief took longer than 15 minutes".into()))
+    turn_or_why(&scope, lead, prompt, opts, TURN_TIMEOUT, "the brief took longer than 15 minutes").await.map_err(|e| {
+        if let Some(why) = e.cant_run {
+            tools::cant_run(thread_id, why);
+        }
+        e.error
+    })
 }
 
 /// The brief turn ended: its brief asks its questions or starts the work; without one, the card
@@ -376,8 +382,17 @@ pub async fn after_turn(state: &AppState, space_id: &str, key: &str, thread_id: 
         };
         // D6: a refused engine is its own reason on the card, in kwant's words, not a failure
         let refused = error.as_deref().is_some_and(super::is_engine_refusal);
+        // No account could run it: kwant's sentence says which one and where to fix it
+        let cant_run = session.and_then(|s| s.cant_run).filter(|_| error.is_some() && !refused);
+        let code = match (refused, &cant_run) {
+            (true, _) => super::store::FailCode::EngineRefused,
+            (_, Some(_)) => super::store::FailCode::CantRun,
+            _ => super::store::FailCode::BriefFailed,
+        };
         let note = if refused {
             super::store::FailCode::EngineRefused.message()
+        } else if let Some(why) = cant_run {
+            why
         } else if over {
             "The brief went over its token budget; press Start to try again.".to_string()
         } else {
@@ -387,7 +402,6 @@ pub async fn after_turn(state: &AppState, space_id: &str, key: &str, thread_id: 
             }
         };
         close_task(state, r.task_id.as_deref(), false, &note).await;
-        let code = if refused { super::store::FailCode::EngineRefused } else { super::store::FailCode::BriefFailed };
         fail_with(state, space_id, key, &note, code).await;
         return;
     };
