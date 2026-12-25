@@ -1,7 +1,7 @@
 // signed-out-in-the-sidebar-too: which account to name when nothing can run because a sign-in or a key was refused.
 // The sidebar's bottom line and the "Getting started" bar both ask here, so they never disagree.
 import { canRunNow, type EngineInfo } from './engines';
-import { fixAccountLabel, type GaveUpAccount } from './interruptions';
+import type { GaveUpAccount } from './interruptions';
 import { cardOf, ENGINES, type Profile } from './profiles';
 
 export interface LostAccount extends GaveUpAccount {
@@ -33,6 +33,5 @@ export function lostAccount(profiles: readonly Profile[] | null | undefined, eng
   return { profileId: lost.id, name: lost.name, engine, fix: onKey(lost) ? 'update_key' : 'sign_in' };
 }
 
-/** The sidebar's line for it: what happened, then the card's own button. */
-export const lostAccountLine = (a: LostAccount): string =>
-  `${a.fix === 'sign_in' ? `${a.engine} is signed out` : `${a.engine}’s key stopped working`} · ${fixAccountLabel(a)}`;
+/** The first half of the sidebar's line for it; the card's own button (`fixAccountLabel`) is the second. */
+export const lostAccountWhat = (a: LostAccount): string => (a.fix === 'sign_in' ? `${a.engine} is signed out` : `${a.engine}’s key stopped working`);

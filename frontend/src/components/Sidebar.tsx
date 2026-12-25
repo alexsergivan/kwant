@@ -8,7 +8,8 @@ import { ModernAvatar, modelBadgeNames, modelBadgeSnapshot, useModelBadge } from
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
-import { lostAccountLine, type LostAccount } from '../lostAccount';
+import { fixAccountLabel } from '../interruptions';
+import { lostAccountWhat, type LostAccount } from '../lostAccount';
 import { statusOf, type BotStatus } from '../botStatus';
 import { attentionRowInput, listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
@@ -1730,7 +1731,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? 'Checking accounts…'
                   : readyCount === 0
                     ? lost
-                      ? lostAccountLine(lost)
+                      ? <>{lostAccountWhat(lost)} · <span className="whitespace-nowrap">{fixAccountLabel(lost)}</span></>
                       : 'No account yet · Getting started'
                     : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
               </span>
