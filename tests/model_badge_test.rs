@@ -26,7 +26,8 @@ use std::path::Path;
 use std::time::Duration;
 use tower::ServiceExt;
 
-/// Prints Claude's session-limit line as its whole reply while `$FAKE_DIR/claude.out` exists.
+/// Prints Claude's session-limit line as its whole reply while `$FAKE_DIR/claude.out` exists, and
+/// names the model in `$FAKE_DIR/claude.model` as the one that answered while that file exists.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   --version) echo "7.0.1 (Claude Code)"; exit 0 ;;
@@ -36,6 +37,9 @@ echo "$*" | tr "\n" " " >> "$FAKE_DIR/claude.argv"; echo >> "$FAKE_DIR/claude.ar
 if [ -f "$FAKE_DIR/claude.out" ]; then
   echo '{"type":"result","is_error":false,"num_turns":1,"result":"You'"'"'ve hit your session limit · resets 3am (Europe/Berlin)"}'
   exit 0
+fi
+if [ -f "$FAKE_DIR/claude.model" ]; then
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"'"$(cat "$FAKE_DIR/claude.model")"'","content":[{"type":"text","text":"hello from fake claude"}]}}'
 fi
 echo '{"type":"result","is_error":false,"num_turns":1,"result":"hello from fake claude","usage":{"input_tokens":3,"output_tokens":4}}'
 "#;
@@ -263,6 +267,36 @@ async fn turns_say_what_they_run_on_and_the_bot_list_remembers_it() {
     same_model(&ro[0], &ran_on);
     let last = kwant(&app, &kid).await["last_ran_on"].clone();
     assert_eq!((last["model"].clone(), last["picked_by"].clone()), (json!("sonnet"), json!("pinned")), "{last}");
+
+    // 4b. The reply keeps the model claude said wrote it, beside the pick: `sonnet` was 5.5 here
+    // and is 5.6 in the catalog, and the reply still says 5.5
+    std::fs::write(tmp.path().join("claude.model"), "claude-sonnet-5-5").unwrap();
+    run_turn(&app, &state, &kid).await;
+    std::fs::remove_file(tmp.path().join("claude.model")).unwrap();
+    let ran_on = last_reply_meta(&state, &kid).await["ran_on"].clone();
+    let last = kwant(&app, &kid).await["last_ran_on"].clone();
+    for v in [&ran_on, &last] {
+        assert_eq!(v["model"], "sonnet", "the pick stays: {v}");
+        assert_eq!((&v["reported_model"], &v["reported_name"]), (&json!("claude-sonnet-5-5"), &json!("Claude Sonnet 5.5")), "{v}");
+    }
+
+    // 4c. "Run Claude inside the VM": the aliases are named by the VM's own Claude Code, not by
+    // this computer's (the fake one is newer)
+    #[cfg(target_os = "linux")]
+    {
+        use kwnt::{drivers::engines::EngineId, drivers::model_catalog::facts_on_version, sandbox::agent_vm};
+        for (key, value) in [("computer_mode", "vm"), (agent_vm::SETTING_KEY, "true")] {
+            state.db.set_setting(key, value).await.unwrap();
+        }
+        let (s, catalog) = call(&app, "GET", "/api/models/catalog", None).await;
+        assert_eq!(s, StatusCode::OK, "{catalog}");
+        for alias in ["opus", "sonnet"] {
+            let m = catalog["models"].as_array().unwrap().iter().find(|m| m["engine"] == "claude" && m["id"] == alias).unwrap_or_else(|| panic!("{alias} in {catalog}"));
+            let in_the_vm = facts_on_version(EngineId::Claude, Some(agent_vm::CLAUDE_VERSION), alias).name;
+            assert_eq!(m["name"].as_str(), in_the_vm, "{alias}");
+        }
+        state.db.set_setting(agent_vm::SETTING_KEY, "false").await.unwrap();
+    }
 
     // 5. Failover: Claude is out, so a second turn_runs_on names Codex, picked_by "fallback"
     pin(&app, &kid, "claude").await;
