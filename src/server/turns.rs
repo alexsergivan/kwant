@@ -351,14 +351,15 @@ impl TurnRegistry {
     }
 
     /// The person's Stop: cancels as [`Self::cancel`] does and remembers that the person did it,
-    /// so the work isn't started again by itself (stopped-task-stays-stopped).
+    /// so the work isn't started again by itself (stopped-task-stays-stopped), before or after the
+    /// silent-turn sweep's cancel. [`Self::cancelled_as_lost`] keeps saying what the sweep did.
     pub fn stop(&self, key: &str) -> usize {
         let mut inner = self.lock();
         let mut n = 0;
         for job in inner.jobs.values_mut() {
             if job.keys.iter().any(|j| j == key) {
-                // The sweep had already ended it: that stays the sweep's
-                job.stopped = !job.lost;
+                // Theirs even when the sweep ended it first, or when they press it twice
+                job.stopped = true;
                 job.by_choice = true;
                 job.token.cancel();
                 n += 1;
@@ -1383,7 +1384,7 @@ mod tests {
         assert!(r.cancelled_as_lost(&silent.id), "the sweep's cancel");
         assert!(!r.cancelled_as_lost(&stopped.id), "a person's Stop is not the sweep's");
         assert!(!other.token.is_cancelled() && !r.cancelled_as_lost(&other.id));
-        // A person's Stop after the sweep's doesn't make it a person's Stop
+        // Another cancel after the sweep's leaves it marked as the sweep's too
         assert_eq!(r.cancel(Some("t-silent")), 1);
         assert!(r.cancelled_as_lost(&silent.id));
         assert_eq!(r.cancel_lost("nobody"), 0);
@@ -1407,10 +1408,32 @@ mod tests {
         assert!(!r.stopped_by_person(&cancelled.id), "an archive or a move");
         assert!(!r.stopped_by_person(&lost.id), "the sweep");
         assert!(!other.token.is_cancelled() && !r.stopped_by_person(&other.id));
-        // Pressing Stop on a turn the sweep already ended leaves it the sweep's
+        // Pressing Stop on a turn the sweep already ended makes it the person's; the sweep's line stays
         assert_eq!(r.stop("chat-3"), 1);
-        assert!(!r.stopped_by_person(&lost.id) && r.cancelled_as_lost(&lost.id));
+        assert!(r.stopped_by_person(&lost.id) && r.cancelled_as_lost(&lost.id));
         assert_eq!(r.stop("nobody"), 0);
+    }
+
+    /// quick-stop-after-the-silence-check: Stop, the sweep, then Stop again.
+    #[test]
+    fn a_second_stop_after_the_sweep_is_still_the_persons() {
+        let r = TurnRegistry::default();
+        let job = r.start_job(["chat-1"]);
+        assert_eq!(r.stop("chat-1"), 1);
+        assert_eq!(r.cancel_lost("chat-1"), 1);
+        assert!(r.stopped_by_person(&job.id), "the sweep takes nothing back");
+        assert_eq!(r.stop("chat-1"), 1);
+        assert!(r.stopped_by_person(&job.id) && !r.failed_as_lost(&job.id));
+    }
+
+    /// A guard, green before the change too: an archive or a move isn't the person's Stop.
+    #[test]
+    fn a_cancel_after_the_sweep_is_not_the_persons_stop() {
+        let r = TurnRegistry::default();
+        let job = r.start_job(["chat-1"]);
+        assert_eq!(r.cancel_lost("chat-1"), 1);
+        assert_eq!(r.cancel(Some("chat-1")), 1);
+        assert!(!r.stopped_by_person(&job.id) && r.cancelled_as_lost(&job.id));
     }
 
     #[test]
