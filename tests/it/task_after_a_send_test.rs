@@ -501,3 +501,123 @@ async fn a_watcher_restarts_a_task_a_newer_run_blocked_another_way() {
     assert!(applied, "{why}");
     assert_eq!(b.state(&t).await, "ready");
 }
+
+// The person's Stop (stopped-task-stays-stopped) while the run's browser step is open
+
+/// How many real turns the board has started for `task`.
+fn turns_of(task: &str) -> usize {
+    invocations_with(&format!("You hold task {task}")).len()
+}
+
+/// The `fix_needed` items the board shows on `task`.
+fn fixes(shown: &Value) -> Vec<&Value> {
+    shown["needs_you"].as_array().unwrap().iter().filter(|i| i["kind"] == "fix_needed").collect()
+}
+
+impl Board {
+    /// The board starts a new task of bot A in a real turn; `markers` in its title tell the
+    /// stand-in CLI what to do. Returns the task and the turn once the CLI is at work.
+    async fn starts(&self, markers: &str) -> (String, Turn) {
+        let (env, space) = (&self.env, SpaceId::default_space());
+        std::fs::create_dir_all(&self.mission.workspace_path).unwrap();
+        env.state.db.set_space_approvals(&space, "off").await.unwrap();
+        let task = self.task(0).await;
+        let title = format!("UPDATE tasks SET title = 'Send the news {markers}' WHERE id = '{task}'");
+        assert_eq!(env.state.db.exec_raw_for_test(&title).await.unwrap(), 1);
+        runner::tick(&env.state).await;
+        wait_for("the CLI to work on the task", || async { turns_of(&task) == 1 }).await;
+        let active = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a && t.state == "running").expect("bot A's turn runs");
+        // The turn's own tools, called from here
+        let bot = env.state.db.get_kwant(&env.a).await.unwrap().unwrap();
+        let scope = SelfScope {
+            kwant_id: env.a.clone(),
+            kwant_name: bot.name.clone(),
+            origin: Some(TurnOrigin { channel_id: Some(self.channel.clone()), ..Default::default() }),
+            turn_id: Some(active.turn_id.clone()),
+            sandbox_target: Some(env.a.clone()),
+            ..Default::default()
+        };
+        let token = mcp_runtime::prepare_turn_with_self(&env.state, &bot, Some(active.turn_id.clone()), None, Some(scope)).await.unwrap().1;
+        (task, Turn { id: active.turn_id, token, started_ms: active.since.timestamp_millis() })
+    }
+
+    /// The person presses Stop on `turn`. `task` ends stopped, as any stopped task does: nothing
+    /// is planned or sent, and the board starts nothing in its next `ticks`, 250 ms apart.
+    async fn is_stopped(&self, task: &str, turn: &Turn, ticks: usize) {
+        let state = &self.env.state;
+        let mut events = state.event_sender.subscribe();
+        let notifier = kwnt::server::continuity::spawn_notifier(state.clone());
+        self.person("POST", "/api/chat/cancel", Some(json!({"turn_id": turn.id}))).await;
+        wait_for("the run to end", || async { !runner::is_running(state, &self.mission.id) }).await;
+        let mut notified = Vec::new();
+        for _ in 0..ticks {
+            runner::tick(state).await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            while let Ok(event) = events.try_recv() {
+                if let kwnt::drivers::events::RuntimeEvent::Notify { kind, body, .. } = event.unscoped() {
+                    notified.push(format!("{kind}: {body}"));
+                }
+            }
+        }
+        notifier.abort();
+        assert_eq!(self.state(task).await, "failed");
+        assert_eq!(turns_of(task), 1, "it isn't run again");
+        let failures = self.person("GET", &format!("/api/tasks/{task}/failures"), None).await;
+        assert_eq!(failures.as_array().unwrap().len(), 1, "{failures}");
+        assert_eq!((&failures[0]["class"], &failures[0]["summary"]), (&json!("stopped"), &json!("stopped by the user")), "{failures}");
+        let planned = state.db.attempts_of(task).await.unwrap();
+        assert!(planned.is_empty(), "no retry is planned or suggested: {planned:?}");
+        assert!(notified.is_empty(), "no notification: {notified:?}");
+        let lines = state.db.list_messages(&self.channel, 50).await.unwrap();
+        assert!(lines.iter().all(|m| !m.text.starts_with("Failed: ")), "no line in the chat: {lines:?}");
+    }
+}
+
+/// The person knows that they stopped it, not whether the step went out: that is the one thing
+/// the task asks. The browser was busy at "Send", or hadn't answered it yet.
+#[tokio::test]
+async fn a_task_the_person_stopped_after_a_send_says_to_check_it() {
+    for (autofix, unanswered) in [("off", false), ("on", false), ("on", true)] {
+        let case = format!("AutoFix {autofix}, unanswered {unanswered}");
+        let b = board(autofix).await;
+        let (t, turn) = if unanswered {
+            b.browser.holds_the_click.store(true, Ordering::SeqCst);
+            let started = b.starts(&call_tool_marker("browser_act", send())).await;
+            wait_for("the click to reach the browser", || async { b.browser.clicked.load(Ordering::SeqCst) }).await;
+            started
+        } else {
+            let started = b.starts(&format!("HANGONCE:stopsend{autofix}:60000")).await;
+            b.step(&started.1, send(), true).await;
+            started
+        };
+        // Unanswered: longer than kwnt waits for the browser's answer (15 s)
+        b.is_stopped(&t, &turn, if unanswered { 64 } else { 4 }).await;
+        let shown = b.shown(&t).await;
+        let asked: Vec<&Value> = fixes(&shown).into_iter().map(|i| &i["text"]).collect();
+        assert_eq!(asked, [BUSY_OUTWARD_FIX], "{case}: {shown}");
+        let (applied, why) = b.watcher_restarts(&t).await;
+        assert!(!applied && why.contains("it's finished"), "{case}: only the person starts it again: {why}");
+        assert_eq!(b.state(&t).await, "failed", "{case}");
+
+        // Retry: they checked
+        b.person("POST", &format!("/api/tasks/{t}/retry"), None).await;
+        let shown = b.shown(&t).await;
+        assert_eq!(shown["state"], "ready", "{case}: {shown}");
+        assert!(fixes(&shown).is_empty(), "{case}: {shown}");
+        runner::tick(&b.env.state).await;
+        wait_for("the task to run again", || async { turns_of(&t) == 2 }).await;
+    }
+}
+
+/// A guard, green before the change too: after a step that stays on the page, a Stop asks nothing.
+#[tokio::test]
+async fn a_task_the_person_stopped_after_a_scroll_asks_nothing() {
+    for autofix in ["off", "on"] {
+        let b = board(autofix).await;
+        let (t, turn) = b.starts(&format!("HANGONCE:stopscroll{autofix}:60000")).await;
+        b.step(&turn, scroll(), true).await;
+        b.is_stopped(&t, &turn, 4).await;
+        let shown = b.shown(&t).await;
+        assert!(fixes(&shown).is_empty(), "AutoFix {autofix}: {shown}");
+    }
+}
