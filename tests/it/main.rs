@@ -22,6 +22,8 @@
 mod common;
 #[path = "../support/mock_github.rs"]
 mod mock_github;
+#[path = "../support/number_browser.rs"]
+mod number_browser;
 
 // Group 1: Dev mode
 mod dev_any_git_test;
@@ -64,4 +66,5 @@ mod restart_browser_step_test;
 mod unwatched_busy_send_test;
 
 // Groups 5 and 6: a browser step whose answer never came
+mod click_by_number_test;
 mod lost_browser_answer_test;
