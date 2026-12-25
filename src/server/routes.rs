@@ -3713,7 +3713,12 @@ async fn run_kwant_turn_inner(
                 Some(root) if pinned_ollama && ollama_on => {
                     crate::drivers::engines::ollama_down_notice(&target_kwant.name, root)
                 }
-                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, !host_off.is_empty()),
+                // An account that worked until its sign-in was lost is named, never "add one"
+                _ if host_off.is_empty() => match Box::pin(super::profile_turn::lost_sign_in(state, &space)).await {
+                    Some((account, keyed)) => super::profile_turn::signed_out_notice(&target_kwant.name, &account, keyed),
+                    None => crate::drivers::engines::no_engine_notice(&target_kwant.name, false),
+                },
+                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, true),
             };
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
@@ -3722,11 +3727,14 @@ async fn run_kwant_turn_inner(
                 kwant_id: Some(target_kwant.id.clone()),
                 profile_id: None,
             });
-            let msg = NewMessage {
-                reasoning_content: opts.label.clone(),
-                ..scope.message("kwant", &target_kwant.name, text.clone())
-            };
-            scope.save(&msg, Some(meta)).await;
+            // A quiet turn (work ahead, kwnt's own checks) reports its failure itself: no card
+            if !opts.quiet_failure {
+                let msg = NewMessage {
+                    reasoning_content: opts.label.clone(),
+                    ..scope.message("kwant", &target_kwant.name, text.clone())
+                };
+                scope.save(&msg, Some(meta)).await;
+            }
             return Err(text);
         }
         let route = match &opts.routed {

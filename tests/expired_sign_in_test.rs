@@ -1,0 +1,358 @@
+//! expired-sign-in-says-so: a Claude sign-in whose own time is up is a lost sign-in. The next
+//! account answers; without one the chat says to sign in again, and so does every later turn until
+//! someone does. Claude Code's own sentence is never a reply, and a quiet overnight run says
+//! nothing. Fake claude and codex CLIs on PATH, no real login. Its own test binary: it changes
+//! PATH, HOME and the process env.
+
+#[path = "common/exe.rs"]
+mod exe;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use chrono::{Duration as Span, Utc};
+use kwnt::{
+    broker::PermissionBroker,
+    config::Config,
+    db::{
+        models::{Message, NewMessage},
+        Database,
+    },
+    drivers::{
+        engines::{EngineId, DISABLED_SETTING},
+        RuntimeEvent,
+    },
+    profiles::classify::{FailClass, ProviderFailure},
+    router::LayaRouter,
+    server::{create_router, engine_routes, AppState},
+    tools::ToolRunner,
+};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::sync::{broadcast, Mutex, MutexGuard};
+use tower::ServiceExt;
+
+/// `$FAKE_DIR/login` holds the state of the sign-in: `good`, `expired` (the next turn is refused and
+/// Claude Code drops the saved login, so it becomes `out`) or `out`.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+login=$(cat "$FAKE_DIR/login")
+case "$1" in
+  --version) echo "2.1.358 (Claude Code)"; exit 0 ;;
+  auth)
+    if [ "$login" = out ]; then echo '{"loggedIn":false}'; exit 1; fi
+    echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
+esac
+if [ "$login" != good ]; then
+  echo out > "$FAKE_DIR/login"
+  echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs","usage":{"input_tokens":0,"output_tokens":0}}'
+  exit 1
+fi
+echo '{"type":"result","is_error":false,"num_turns":1,"result":"hello from fake claude","usage":{"input_tokens":3,"output_tokens":4}}'
+"#;
+
+const FAKE_CODEX: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "--version "*) echo "codex-cli 0.162.1"; exit 0 ;;
+  "login status") echo "Logged in using ChatGPT"; exit 0 ;;
+  "debug models") echo '{"models":[{"slug":"gpt-6.1-sol","display_name":"GPT-6.1 Sol","description":"Latest workhorse model","visibility":"list","priority":1}]}'; exit 0 ;;
+  "mcp list") echo '[]'; exit 0 ;;
+esac
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+[ -n "$out" ] && echo "hello from fake codex" > "$out"
+exit 0
+"#;
+
+/// Pieces of Claude Code's own sentence, which no kwnt text has.
+const NOT_ALLOWED: [&str; 3] = ["reached its time limit", "setup-token", "Failed to authenticate"];
+
+struct Env {
+    app: Router,
+    state: AppState,
+    ann: String,
+    login: PathBuf,
+    _tmp: tempfile::TempDir,
+    _one_at_a_time: MutexGuard<'static, ()>,
+}
+
+/// Ann on Claude, with the sign-in in state `login` and only the engines `on` turned on.
+async fn setup(login: &str, on: &[EngineId]) -> Env {
+    static ONE: Mutex<()> = Mutex::const_new(());
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    let one_at_a_time = ONE.lock().await;
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, script) in [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)] {
+            exe::write_executable(bin.join(name), script);
+        }
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        std::env::set_var("HOME", &dir);
+        std::env::set_var("FAKE_DIR", &dir);
+        for var in [
+            "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY", "OLLAMA_MODEL", "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ] {
+            std::env::remove_var(var);
+        }
+        std::env::set_var("OLLAMA_URL", "http://127.0.0.1:9");
+        dir
+    });
+    let file = dir.join("login");
+    std::fs::write(&file, login).unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    let config = Config {
+        data_dir: tmp.path().to_path_buf(),
+        laya_url: "http://127.0.0.1:9".into(),
+        browser_cdp_url: Some("http://127.0.0.1:9".into()),
+        ..Config::default()
+    };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(tmp.path().join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    let app = create_router(state.clone());
+    only_on(&state, on).await;
+    ok(&app, "POST", "/api/engines/recheck", None).await;
+    for (id, priority) in [("prf_system_claude", 10), ("prf_system_codex", 20)] {
+        ok(&app, "PATCH", &format!("/api/profiles/{id}"), Some(json!({"priority": priority}))).await;
+    }
+    let bot = json!({"name": "Ann", "title": "Ann the tester", "persona_prompt": "Test persona", "avatar_sprite": "s",
+        "driver_type": "cli", "preferred_model": "claude"});
+    let ann = ok(&app, "POST", "/api/kwants", Some(bot)).await["id"].as_str().unwrap().to_string();
+    Env { app, state, ann, login: file, _tmp: tmp, _one_at_a_time: one_at_a_time }
+}
+
+/// Turns every engine but `on` off as Settings does: saved, so a re-check keeps them off.
+async fn only_on(state: &AppState, on: &[EngineId]) {
+    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
+    state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
+    engine_routes::load_disabled(state).await;
+    for e in EngineId::ALL {
+        assert_eq!(state.engines.is_enabled(e), on.contains(&e), "{e:?}");
+    }
+}
+
+async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value {
+    let req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+    let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let s = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let v = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+    assert_eq!(s, StatusCode::OK, "{method} {uri}: {v}");
+    v
+}
+
+fn meta(m: &Message) -> Value {
+    m.meta.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null)
+}
+
+impl Env {
+    /// Ann's reply to "hi": its saved text and meta. What was streamed never had Claude's sentence.
+    async fn turn(&self) -> (String, Value) {
+        let mut rx = self.state.event_sender.subscribe();
+        ok(&self.app, "POST", "/api/chat/send", Some(json!({"kwant_id": self.ann, "prompt": "hi", "sender_id": "user"}))).await;
+        let mut streamed = String::new();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let e = rx.recv().await.unwrap();
+                if let RuntimeEvent::TextDelta(t) = e.unscoped() {
+                    streamed.push_str(t);
+                }
+                if matches!(&e, RuntimeEvent::TurnEnded { kwant_id, .. } if *kwant_id == self.ann) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the turn ends in 60 s");
+        for raw in NOT_ALLOWED {
+            assert!(!streamed.contains(raw), "{streamed}");
+        }
+        let chat = self.chat().await;
+        let last = chat.iter().rev().find(|m| m.sender_role == "kwant").expect("a saved reply");
+        (last.text.clone(), meta(last))
+    }
+
+    async fn last_error(&self, profile: &str) -> Value {
+        let profiles = ok(&self.app, "GET", "/api/profiles", None).await;
+        profiles.as_array().unwrap().iter().find(|p| p["id"] == profile).expect("the account")["last_error"].clone()
+    }
+
+    /// Ann's chat, which never has Claude Code's own sentence in it.
+    async fn chat(&self) -> Vec<Message> {
+        let chat = self.state.db.list_messages(&self.ann, 100).await.unwrap();
+        for m in &chat {
+            assert!(!NOT_ALLOWED.iter().any(|raw| m.text.contains(raw)), "{}", m.text);
+        }
+        chat
+    }
+
+    /// A question and its answer in Ann's chat from this afternoon, so work ahead may run there.
+    async fn quiet_chat(&self) {
+        for (role, sender, text, hours) in [("user", "user", "Draft the note.", 8), ("kwant", "Ann", "Outline is ready.", 7)] {
+            let m = NewMessage {
+                channel_id: None,
+                direct_kwant_id: Some(self.ann.clone()),
+                sender_role: role.into(),
+                sender_id: sender.into(),
+                text: text.into(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            };
+            let saved = self.state.db.insert_message(&m).await.unwrap();
+            self.set_time("UPDATE messages SET created_at = ? WHERE id = ?", hours, &saved.id).await;
+        }
+    }
+
+    /// Runs `sql` with the time `hours` ago and `id`.
+    async fn set_time(&self, sql: &str, hours: i64, id: &str) {
+        let url = format!("sqlite://{}", self.state.config.data_dir.join("kwnt.db").display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        sqlx::query(sql).bind(Utc::now() - Span::hours(hours)).bind(id).execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+
+    /// One work-ahead run in Ann's chat, to its end: its status and the notifications it sent.
+    async fn overnight(&self) -> (String, Vec<String>) {
+        let mut rx = self.state.event_sender.subscribe();
+        let started = ok(&self.app, "POST", "/api/work-ahead/run", None).await["started"].as_array().unwrap().len();
+        assert_eq!(started, 1, "the chat is quiet, so a run starts");
+        let mut last = None;
+        for _ in 0..400 {
+            last = self.state.db.last_work_ahead_run(&self.ann).await.unwrap().map(|r| r.status);
+            if last.as_deref().is_some_and(|s| s != "running") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut kinds = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(e) => {
+                    if let RuntimeEvent::Notify { kind, .. } = e.unscoped() {
+                        kinds.push(kind.clone());
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(n)) => panic!("missed {n} events"),
+                Err(_) => break,
+            }
+        }
+        (last.expect("a run"), kinds)
+    }
+}
+
+#[tokio::test]
+async fn an_expired_sign_in_moves_the_turn_to_the_next_account() {
+    let env = setup("expired", &[EngineId::Claude, EngineId::Codex]).await;
+    let (reply, meta) = env.turn().await;
+    assert_eq!(reply.trim(), "hello from fake codex");
+    assert_eq!(meta["ran_on"]["engine"], "codex", "{meta}");
+    assert_eq!(env.last_error("prf_system_claude").await, "auth");
+}
+
+#[tokio::test]
+async fn with_no_other_account_the_chat_says_to_sign_in_again_until_someone_does() {
+    let env = setup("expired", &[EngineId::Claude]).await;
+    // The turn the sign-in ran out in: the notice with "Sign in again"
+    let (reply, meta) = env.turn().await;
+    assert!(reply.contains("Claude on this computer is signed out"), "{reply}");
+    assert_eq!((&meta["gave_up"], &meta["account"]["fix"]), (&json!(true), &json!("sign_in")), "{meta}");
+
+    // Every later turn has nothing to run on: it names the account, not "no account yet"
+    let (reply, meta) = env.turn().await;
+    assert_eq!(
+        reply,
+        "⚠️ [Ann] The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."
+    );
+    assert_eq!(
+        meta,
+        json!({
+            "kind": "setup_needed", "reason": "signed_out", "line": "The Claude sign-in on this computer no longer works.",
+            "account": {"profile_id": "prf_system_claude", "name": "This machine", "engine": "Claude", "fix": "sign_in"},
+        })
+    );
+
+    // Signed in again: the next turn is answered
+    std::fs::write(&env.login, "good").unwrap();
+    ok(&env.app, "POST", "/api/engines/recheck", None).await;
+    let (reply, _) = env.turn().await;
+    assert_eq!(reply.trim(), "hello from fake claude");
+    assert_eq!(env.last_error("prf_system_claude").await, Value::Null, "an answered turn forgets the lost sign-in");
+}
+
+/// Guard: a space where no account ever worked is still asked to add one.
+#[tokio::test]
+async fn a_space_that_never_had_an_account_is_asked_to_add_one() {
+    let env = setup("out", &[EngineId::Claude]).await;
+    let (reply, meta) = env.turn().await;
+    assert!(reply.contains(kwnt::drivers::engines::NO_ENGINE_MESSAGE), "{reply}");
+    assert_eq!(meta, json!({"kind": "setup_needed", "reason": "no_account"}));
+}
+
+/// Guards on which account is named: only one whose sign-in was lost, and only while its engine is on.
+#[tokio::test]
+async fn only_a_lost_sign_in_that_can_be_fixed_is_named() {
+    let env = setup("out", &[EngineId::Claude]).await;
+    // Another failure than a lost sign-in
+    env.state.db.record_profile_failure("prf_system_claude", "transient", None).await.unwrap();
+    assert_eq!(env.turn().await.1["reason"], "no_account");
+    env.state.db.record_profile_failure("prf_system_claude", "auth", None).await.unwrap();
+    assert_eq!(env.turn().await.1["reason"], "signed_out");
+    // Claude turned off in Settings since: signing in again wouldn't help
+    only_on(&env.state, &[]).await;
+    assert_eq!(env.turn().await.1["reason"], "no_account");
+}
+
+/// With more than one lost sign-in, the newest is the one named.
+#[tokio::test]
+async fn the_newest_lost_sign_in_is_named() {
+    let env = setup("out", &[EngineId::Claude, EngineId::Codex]).await;
+    let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() };
+    env.state.engines.record_failure(EngineId::Codex, &auth);
+    for id in ["prf_system_claude", "prf_system_codex"] {
+        env.state.db.record_profile_failure(id, "auth", None).await.unwrap();
+    }
+    for (older, named) in [("prf_system_claude", "Codex"), ("prf_system_codex", "Claude")] {
+        env.set_time("UPDATE llm_profile_state SET updated_at = datetime(?) WHERE profile_id = ?", if named == "Codex" { 2 } else { 3 }, older).await;
+        let (reply, meta) = env.turn().await;
+        assert_eq!(meta["reason"], "signed_out", "{meta}");
+        assert_eq!(meta["account"]["engine"], named, "{meta}");
+        assert!(reply.contains(&format!("The {named} sign-in on this computer")), "{reply}");
+    }
+}
+
+/// The night the sign-in runs out: the run fails, and nobody reads or hears about it.
+#[tokio::test]
+async fn an_overnight_run_on_an_expired_sign_in_posts_and_sends_nothing() {
+    let env = setup("expired", &[EngineId::Claude]).await;
+    env.quiet_chat().await;
+    assert_eq!(env.overnight().await, ("failed".to_string(), vec![]));
+    assert_eq!(env.chat().await.len(), 2, "only the seeded messages");
+}
+
+/// ...and so does a run that finds no account to run on.
+#[tokio::test]
+async fn an_overnight_run_with_no_account_posts_and_sends_nothing() {
+    let env = setup("out", &[EngineId::Claude]).await;
+    env.quiet_chat().await;
+    assert_eq!(env.overnight().await, ("failed".to_string(), vec![]));
+    let chat = env.chat().await;
+    assert_eq!(chat.len(), 2, "only the seeded messages: {:?}", chat.iter().map(|m| &m.text).collect::<Vec<_>>());
+}
