@@ -589,9 +589,8 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         if chain {
             super::keep_going::after_lead_turn(&scope, &kwant, snap, reply).await;
         }
-        // #1784: an approved card or an answer let a step end: the next one starts, unless the
-        // person was asked to check this turn's last browser step first
-        if in_chat && !scope.state.turns.asked_to_check(&scope.job_id, &kwant.id) {
+        // #1784: an approved card or an answer let a step end: the next one starts
+        if in_chat {
             super::stage_engine::start_next(&scope, &kwant).await;
         }
     });
