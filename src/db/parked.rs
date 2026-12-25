@@ -205,23 +205,24 @@ impl Database {
     }
 
     /// A later turn in the same chat got through: the parked one would repeat it, so it's dropped.
+    /// Returns the [`ParkedTurn::reason`] of what it dropped, each row once.
     pub async fn drop_parked_for_chat(
         &self,
         kwant_id: &str,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
-    ) -> Result<u64, DbError> {
-        let res = sqlx::query(&format!(
-            "UPDATE parked_turns SET status = 'dropped' WHERE status = 'pending' AND delegation_id IS NULL AND {SAME_CHAT}"
+    ) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(&format!(
+            "UPDATE parked_turns SET status = 'dropped' WHERE status = 'pending' AND delegation_id IS NULL AND {SAME_CHAT} \
+             RETURNING reason"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected())
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn parked_for_delegation(&self, delegation_id: &str) -> Result<Option<ParkedTurn>, DbError> {
@@ -312,6 +313,21 @@ mod tests {
             retry_at,
             reason,
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_a_chats_parked_turn_says_what_it_dropped_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        db.park_turn(&turn("res", "th1", back, "browser_busy_1")).await.unwrap().unwrap();
+        db.park_turn(&turn("res", "th2", back, "usage_limit")).await.unwrap().unwrap();
+        let handed = NewParkedTurn { delegation_id: Some("d1".into()), ..turn("res", "th3", back, "browser_busy_1") };
+        db.park_turn(&handed).await.unwrap().unwrap();
+        for (thread, dropped) in [("th1", vec!["browser_busy_1"]), ("th1", vec![]), ("th2", vec!["usage_limit"]), ("th3", vec![])] {
+            assert_eq!(db.drop_parked_for_chat("res", None, None, Some(thread)).await.unwrap(), dropped, "{thread}");
+        }
+        assert!(db.parked_for_delegation("d1").await.unwrap().is_some(), "a hand-off's own retry stays");
     }
 
     #[tokio::test]
