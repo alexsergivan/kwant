@@ -1465,6 +1465,8 @@ A goal that stops being met opens a **remediation mission** on the Mission Contr
 
 At most 2 attempts per incident (`MAX_ATTEMPTS`), a 10 minute cooldown between them (`COOLDOWN_MS`), `max_fixes_per_day` (default 3; an Investigate plus its Fix counts as one) and the goal's token budget. Past any bound the goal goes `needs_you` with a reason: `budget`, `max_fixes`, `max_attempts`, `fix_failed`, `conflict`, `declined` or `fix_ready` (diagnosis ready, Fix held). A replan logs `replanned`.
 
+When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
+
 ### Priority and conflicts
 
 Priority 1/2/3. One remediation per folder runs at a time; a goal that waits is `waiting` with `status_reason` set to the other goal's id. After a verified fix, the folder's other approved goals are re-checked; a goal that flips met to not_met logs `conflict`, goes `needs_you` and gets no automatic fix (so two goals cannot undo each other).
@@ -1485,11 +1487,11 @@ List rows and `GET /api/goals/:id` carry `open_mission {id,title,status,attempt,
 
 ### Timeline events
 
-`investigated`, `fix_approved`, `replanned`, `conflict`, `waiting`, `grouped`, `notice_capped`.
+`investigated`, `fix_approved`, `stopped` (`what`: `look` or `fix`), `replanned`, `conflict`, `waiting`, `grouped`, `notice_capped`.
 
 ### Known limits
 
-Read-only Investigate is enforced by the brief only. A failed Investigate or Fix replans while attempts remain. Typed predicates are not evaluated by a task's own checks: the goal's re-check decides. `from_task` defaults: interval 60 minutes, confirm_failures 2, budget 0, max_fixes 3, priority 2, mode `suggest`.
+Read-only Investigate is enforced by the brief only. An Investigate or Fix that fails by itself replans while attempts remain. A stopped one tried again may run beside a remediation another goal of the folder opened meanwhile. Typed predicates are not evaluated by a task's own checks: the goal's re-check decides. `from_task` defaults: interval 60 minutes, confirm_failures 2, budget 0, max_fixes 3, priority 2, mode `suggest`.
 
 ## 23. Lessons (0.6.8, self-improving bots round 1)
 
