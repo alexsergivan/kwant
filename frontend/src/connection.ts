@@ -90,8 +90,17 @@ export function watchConnection(
  * blip reconnects well inside the grace. Before each new stream `signedIn()` asks the server whether this browser
  * is still signed in; when it is not (a 401 or 403 on the stream, signed out from another device), `onSignedOut`
  * runs once and nothing reopens, so the sign-in screen takes over instead of a stuck "reconnecting…".
+ *
+ * A stream that has neither opened nor failed after `OPEN_LIMIT_MS` counts as an error too: a browser fires no event
+ * while it waits for the answer. Once a stream is open it may be silent for as long as it likes.
  */
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
+
+/**
+ * How long a new stream may take to open. Well over 15 s on purpose: the server sends its first keep-alive after 15 s,
+ * and some proxies (Vite's in `npm run dev`) pass nothing on before that, so a healthy stream can take that long.
+ */
+export const OPEN_LIMIT_MS = 30_000;
 
 export interface StreamLike {
   onopen: ((ev: Event) => unknown) | null;
@@ -128,19 +137,26 @@ export function keepStreamOpen({
   let failures = 0;
   let done = false;
   let retry: unknown = null;
+  let opening: unknown = null;
   let stream: StreamLike | null = null;
   const left = new AbortController();
+  const stopOpening = () => {
+    if (opening !== null) timers.clear(opening);
+    opening = null;
+  };
   const start = () => {
     if (done) return;
     const s = open();
     stream = s;
     s.onopen = () => {
       if (done || stream !== s) return;
+      stopOpening();
       failures = 0;
       onOpen();
     };
-    s.onerror = () => {
+    const fail = () => {
       if (done || stream !== s) return;
+      stopOpening();
       s.close();
       stream = null;
       onError();
@@ -161,12 +177,15 @@ export function keepStreamOpen({
           });
       }, wait);
     };
+    s.onerror = fail;
+    opening = timers.set(fail, OPEN_LIMIT_MS);
   };
   start();
   return {
     dispose() {
       done = true;
       left.abort();
+      stopOpening();
       if (retry !== null) timers.clear(retry);
       retry = null;
       stream?.close();
