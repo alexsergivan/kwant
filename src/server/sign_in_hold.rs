@@ -48,9 +48,6 @@ pub fn waiting_text(p: &LlmProfile, keyed: bool) -> String {
 async fn lost(state: &AppState, routine: &RoutineRow) -> Option<String> {
     let kwant = state.db.get_kwant(&routine.kwant_id).await.ok().flatten()?;
     let space = SpaceId::new(&kwant.space_id);
-    if state.db.lost_sign_in_ids(&space).await.ok()?.is_empty() {
-        return None;
-    }
     profile_turn::finish_first_checks(state, &space).await;
     match profile_turn::can_run(state, &space, &kwant.preferred_model).await {
         Err(profile_turn::Stuck::SignedOut(account, keyed)) => Some(waiting_text(&account, keyed)),
