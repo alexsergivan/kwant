@@ -807,6 +807,13 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     var f = el.form || (el.closest && el.closest('form'));
     return f || null;
   }
+  // Where a form sends. A form answers `f.action`, `f.getAttribute` and the like with its field
+  // of that name when it has one, so these are read past its fields
+  function formAddress(f) {
+    var a = Element.prototype.getAttribute.call(f, 'action');
+    if (!a) return '';
+    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f)).href; } catch (e) { return a; }
+  }
   // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
   function describe(el, label, made) {
     if (!el) return null;
@@ -820,9 +827,9 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     if (made && kind !== 'field' && !el.isContentEditable && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
-      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : (f.getAttribute('action') ? f.action : '');
+      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : formAddress(f);
       action = String(a || '');
-      var inputs = f.querySelectorAll('input');
+      var inputs = Element.prototype.querySelectorAll.call(f, 'input');
       for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
     }
     // What typing fills in rather than presses; a label stands for its control
