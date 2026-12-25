@@ -1250,6 +1250,96 @@ async fn auth_budget_and_denied_are_never_retried_and_ask_the_person() {
     assert_eq!(task(&e, &budget).await["state"], "blocked");
 }
 
+// stopped-line-says-why: a task that stops after its last attempt says in its chat what went wrong
+
+/// The chat lines saying that the task `title` stopped.
+async fn blocked_lines(e: &Env, chat: &str, title: &str) -> Vec<String> {
+    let start = format!("Blocked: \"{title}\"");
+    e.state.db.list_messages(chat, 50).await.unwrap().into_iter().map(|m| m.text).filter(|t| t.starts_with(&start)).collect()
+}
+
+/// The last attempt of a task ends with `err`, after `denied` (a call's summary) was denied in it.
+/// Returns why the one line in the owner's chat says it stopped.
+async fn why_it_stopped(err: Option<&str>, denied: Option<&str>) -> String {
+    let e = setup().await;
+    autofix(&e, "off", 25).await;
+    let tid = person_task(&e, json!([])).await;
+    e.state.db.exec_raw_for_test(&format!("UPDATE tasks SET max_attempts = 1 WHERE id = '{tid}'")).await.unwrap();
+    let started = Utc::now();
+    let (turn_id, _) = claim(&e, &tid).await;
+    if let Some(summary) = denied {
+        e.state.db.log_tool_call(&turn_id, &e.bot.id, &tid, "mcp__gmail__send", "external", summary, "denied", None, None).await.unwrap();
+    }
+    runner::after_turn(&e.state, &tid, err, started).await;
+    let t = task(&e, &tid).await;
+    assert_eq!(t["state"], "blocked", "{t}");
+    let lines = blocked_lines(&e, &e.bot.id, "Fix it").await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let why = lines[0].strip_prefix("Blocked: \"Fix it\" stopped (").and_then(|l| l.strip_suffix("). Move it back to the backlog on the board to carry on."));
+    why.unwrap_or_else(|| panic!("{}", lines[0])).to_string()
+}
+
+const NO_REVIEW: &str = "no review after its last attempt";
+
+#[tokio::test]
+async fn a_stopped_task_says_its_program_could_not_be_started() {
+    let err = "kwant couldn't start Claude on this computer. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.";
+    // The whole of it, without a second full stop at the end
+    assert_eq!(why_it_stopped(Some(err), None).await, err.trim_end_matches('.'));
+}
+
+#[tokio::test]
+async fn a_stopped_task_says_the_first_line_of_its_error() {
+    let err = "\n  API Error: 500 Internal server error.\n    at send (client.js:10)\nTry again later";
+    assert_eq!(why_it_stopped(Some(err), None).await, "API Error: 500 Internal server error");
+}
+
+#[tokio::test]
+async fn a_stopped_task_masks_a_key_in_its_error_and_keeps_it_short() {
+    let why = why_it_stopped(Some("The server refused the key sk-made-up-for-this-test-0001 twice"), None).await;
+    assert_eq!(why, "The server refused the key [redacted] twice");
+    // Masked before it is cut: a key across the cut leaves no part of itself
+    let long = format!("{}sk-made-up-for-this-test-0002 was refused", "word ".repeat(30));
+    let why = why_it_stopped(Some(&long), None).await;
+    assert!(!why.contains("sk-") && why.ends_with('…'), "{why}");
+    assert_eq!(why.chars().count(), 160, "{why}");
+}
+
+#[tokio::test]
+async fn a_stopped_task_says_which_action_was_denied() {
+    assert_eq!(why_it_stopped(None, Some("send to bob@example.com")).await, "denied: mcp__gmail__send: send to bob@example.com");
+    // On one line, whatever the call held
+    assert_eq!(why_it_stopped(None, Some("send text=Hello\n\nBob.")).await, "denied: mcp__gmail__send: send text=Hello Bob");
+}
+
+// The whole way: a mission's runner turn whose model fails, and the line in the mission's chat
+#[tokio::test]
+async fn a_mission_task_whose_model_fails_on_its_last_attempt_says_so_in_the_chat() {
+    let e = setup().await;
+    autofix(&e, "off", 25).await;
+    let (_, mid, tid) = run_titled(&e, "MODELFAILS", json!([])).await;
+    e.state.db.exec_raw_for_test(&format!("UPDATE tasks SET max_attempts = 1 WHERE id = '{tid}'")).await.unwrap();
+    person(&e, "POST", &format!("/api/missions/{mid}/run"), Some(json!({"max_tasks": 1}))).await;
+    wait_state(&e, &tid, "blocked").await;
+    runner_idle(&e.state, &mid).await;
+    let lines = blocked_lines(&e, &e.general, "MODELFAILS").await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("API Error: 500 Internal server error"), "{}", lines[0]);
+}
+
+// Guards, green before the change too: nothing more to say after a stall, and a usage limit or a
+// turn that was cut off (which the person didn't stop) keeps the old words
+#[tokio::test]
+async fn a_task_that_stalled_on_its_last_attempt_says_what_it_said_before() {
+    assert_eq!(why_it_stopped(None, None).await, NO_REVIEW);
+}
+
+#[tokio::test]
+async fn a_task_a_usage_limit_or_a_cut_off_turn_stopped_says_what_it_said_before() {
+    assert_eq!(why_it_stopped(Some("Claude AI usage limit reached|1792162800"), None).await, NO_REVIEW);
+    assert_eq!(why_it_stopped(Some("stopped by the user"), None).await, NO_REVIEW);
+}
+
 // 7
 #[tokio::test]
 async fn a_failed_routine_run_is_retried_as_a_new_linked_run() {
