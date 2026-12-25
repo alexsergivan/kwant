@@ -47,7 +47,7 @@ async fn note_busy_step(env: &Env, step: Value) -> String {
 }
 
 /// How a reply ended: the chat, what is parked, and the open Needs-you lines.
-struct End {
+pub(crate) struct End {
     chat: Vec<Message>,
     /// Still waiting to run: a turn that ran keeps its row (`run_by_itself` leaves one).
     parked: Vec<ParkedTurn>,
@@ -56,7 +56,7 @@ struct End {
     opened: usize,
 }
 
-async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
+pub(crate) async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
     wait_for("the reply to end", || async { env.state.turns.active_turns().is_empty() }).await;
     let items = env.state.db.list_waiting(None).await.unwrap();
     let mut opened = 0;
@@ -81,7 +81,7 @@ impl End {
     }
 
     /// One ask, to check the step first; `reason` is still in the chat on the line Retry is offered on.
-    fn asks_to_check(&self, kind: &str, reason: &str) {
+    pub(crate) fn asks_to_check(&self, kind: &str, reason: &str) {
         assert_eq!(self.asks.len(), 1, "one item: {:?}", self.asks);
         assert!(self.asks[0].contains(CHECK) && !self.asks[0].contains(RETRY), "{}", self.asks[0]);
         assert_eq!(self.opened, 1, "and only ever one");
@@ -94,7 +94,7 @@ impl End {
     }
 
     /// One ask, the failure's own, with nothing about a step to check.
-    fn asks_as_before(&self) {
+    pub(crate) fn asks_as_before(&self) {
         assert_eq!(self.asks.len(), 1, "one item: {:?}", self.asks);
         assert!(self.asks[0].contains(RETRY) && !self.asks[0].contains(CHECK), "{}", self.asks[0]);
         assert!(self.with_meta("browser_busy").is_empty(), "{:#?}", self.chat);
@@ -102,7 +102,7 @@ impl End {
 }
 
 /// Nothing waits to run, and nothing runs the message again.
-async fn not_run_again(env: &Env, end: &End, tag: &str) {
+pub(crate) async fn not_run_again(env: &Env, end: &End, tag: &str) {
     assert!(end.parked.is_empty(), "{:?}", end.parked);
     assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
     assert_eq!(invocations_with(tag).len(), 1, "it ran once");

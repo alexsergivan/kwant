@@ -169,7 +169,11 @@ pub(crate) fn running(env: &Env, turn_id: &str) -> RunningTurn {
 
 /// kwnt with its bots' browser at `browser`.
 pub(crate) async fn env_with(browser: &FakeBrowser) -> Env {
-    let url = browser.serve().await;
+    env_at(browser.serve().await).await
+}
+
+/// kwnt with its bots' browser served at `url`.
+pub(crate) async fn env_at(url: String) -> Env {
     let env = setup_with(|state| {
         state.browser_service = Arc::new(BrowserService::new(state.config.data_dir.clone(), Some(url)));
         state.job_pages.set_retry_window(Duration::from_millis(1));

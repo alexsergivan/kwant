@@ -599,6 +599,16 @@ mod tests {
     }
 
     #[test]
+    fn a_click_by_words_may_send_when_a_sending_word_stands_whole_in_them() {
+        for text in ["Send newsletter", "Post reply", "Submit the form"] {
+            assert_eq!(decide(&act(json!({"action": "click", "text": text})), 0), Exit::Outward, "{text}");
+        }
+        for text in ["Posts", "Sender", "Next page"] {
+            assert!(matches!(decide(&act(json!({"action": "click", "text": text})), 0), Exit::Retry { .. }), "{text}");
+        }
+    }
+
+    #[test]
     fn busy_is_matched_on_the_code_never_the_text() {
         // #544's 503 body
         let busy = json!({"error": "The browser isn't responding right now (it is overloaded, not gone). This is temporary: retry the same step in a minute.",

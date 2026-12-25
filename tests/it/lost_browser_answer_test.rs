@@ -102,7 +102,7 @@ async fn a_busy_send_is_still_asked_about_after_a_step_while_a_person_had_the_br
 // While kwnt runs
 
 /// A tool token for `bot`'s running turn, as its engine has one.
-async fn token_of_running(env: &Env, bot: &str) -> String {
+pub(crate) async fn token_of_running(env: &Env, bot: &str) -> String {
     for _ in 0..600 {
         let turns = env.state.turns.active_turns();
         if let Some(t) = turns.iter().find(|t| t.kwant_id == bot && t.state == "running") {
