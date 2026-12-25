@@ -399,6 +399,8 @@ pub struct Team {
     pub lead_kwant_id: String,
     pub member_kwants: String, // JSON array string
     pub workspace_path: Option<String>,
+    /// As typed: what a clone uses. As JSON it's [`shown_link`](crate::server::dev::git::shown_link).
+    #[serde(serialize_with = "as_shown_link")]
     pub repo_url: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
     /// Pinned instructions every agent turn in the team's channel sees.
@@ -408,6 +410,10 @@ pub struct Team {
     /// The space this row belongs to.
     #[serde(default = "crate::db::spaces::default_space_id")]
     pub space_id: String,
+}
+
+fn as_shown_link<S: serde::Serializer>(link: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    link.as_deref().map(crate::server::dev::git::shown_link).serialize(s)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

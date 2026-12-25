@@ -388,11 +388,13 @@ const AUXILIARIES: &[&str] = &[
     "can", "can't", "could", "do", "does", "doesn't", "did", "has", "is", "isn't", "should", "will", "won't", "would",
 ];
 const WH_WORDS: &[&str] = &["what", "which", "who", "when", "where", "why", "how"];
-/// What may stand before the question itself. No "yes", "no" or "ok": those already answer the bot.
+/// What may stand before the question itself ("Actually, how do I…"). No "yes", "no" or "ok": those
+/// already answer the bot.
 const LEAD_INS: &[&str] = &[
     "can you tell me", "could you tell me", "do you know", "tell me", "by the way", "btw", "quick question",
-    "one question", "thank you", "thanks", "hi", "hello", "hey", "pip", "please", "sorry", "wait", "first", "so",
-    "and", "but", "also",
+    "one question", "another question", "different question", "one more thing", "before that", "just wondering",
+    "thank you", "thanks", "hi", "hello", "hey", "pip", "please", "sorry", "wait", "first", "so", "and", "but", "also",
+    "actually", "hmm", "oh",
 ];
 /// Right after a [`THINGS`] word these leave it a thing of its own ("a key for Kimi", "a routine
 /// that runs"); any other word makes it part of something else ("the team photo", "the key dates").
@@ -710,6 +712,16 @@ mod tests {
             "What is the Concierge?",
             "What\u{2019}s new in this version?",
             "What's new in 0.12.38?",
+            // A few ordinary words in front
+            "Actually, how do I delete a bot?",
+            "Hmm, where is the inbox?",
+            "Oh! Where are my bots?",
+            "Before that, where is the inbox?",
+            "One more thing: how do I add a routine?",
+            "Another question: how do I add a key for Kimi?",
+            "Different question: how do I create a team?",
+            "Just wondering, does kwant work on a phone?",
+            "Oh, and one more thing: can I rename a channel?",
         ] {
             assert!(asks_about_the_app(q), "asks about the app: {q}");
         }
@@ -730,6 +742,15 @@ mod tests {
             "What's new in the second draft?",
             "Can I add the team photo?",
             "How do I make more space at the top?",
+            // The words in front don't make a question of what follows
+            "Actually, the kwant one",
+            "Hmm, kwant.si",
+            "Oh, and add the team photo",
+            "Before that, make more space at the top",
+            "One more thing: rename the channel to Fair",
+            "Actually, is the kwant one ready?",
+            // A request the bot that asked may well be meant to do
+            "Can you help me set up a routine?",
             // An answer with a question behind it: the answer would be lost
             "Yes. How do I connect my email to kwant?",
             "The blue one. Where is the inbox?",
