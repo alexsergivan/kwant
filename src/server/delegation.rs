@@ -871,10 +871,7 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         }
     })
     .await;
-    let outcome = match outcome {
-        Err(_) if job.token.is_cancelled() => Err("stopped".to_string()),
-        other => other,
-    };
+    let outcome = if_stopped(&state, &job, outcome);
     // The hand-off and its chat stay busy until `finish` has reported it and handed over to the
     // lead's own job (a sweep or a Stop asking meanwhile sees it). The specialist's thread is
     // free from here, so it doesn't read busy while the lead's resume runs.
@@ -1343,12 +1340,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             }
         })
         .await;
-        let outcome = match outcome {
-            // The silent-turn sweep stopped it, not the person: it failed
-            Err(e) if state.turns.cancelled_as_lost(&job.id) && super::busy_retry::gave_up(&e).is_none() => Err(WENT_SILENT.to_string()),
-            Err(_) if job.token.is_cancelled() => Err("stopped".to_string()),
-            other => other,
-        };
+        let outcome = if_stopped(&state, &job, outcome);
         // Busy until the result is posted and the lead's own job took over, as in `run`
         let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&d.lead_kwant_id).to_string()]);
         drop(job);
@@ -1463,8 +1455,19 @@ async fn wait_late(state: &AppState, d: &Delegation, specialist: &Kwant, prompt:
     false
 }
 
-/// Why a late answer's turn that the silent-turn sweep stopped didn't finish.
-const WENT_SILENT: &str = "it got stuck, so the work was stopped";
+/// Why a turn that the silent-turn sweep stopped didn't finish, for whoever it reports to.
+pub(super) const WENT_SILENT: &str = "it got stuck, so the work was stopped";
+
+/// How a hand-off's work ended when `job` was stopped: by the person as `stopped`, by the silent-turn
+/// sweep as failed, keeping the sentence that names a busy step to check ([`super::busy_retry::gave_up`]).
+/// Asked while the job is still there: once it is dropped nobody knows who stopped it.
+fn if_stopped(state: &AppState, job: &super::turns::JobGuard, outcome: Result<String, String>) -> Result<String, String> {
+    match outcome {
+        Err(e) if state.turns.failed_as_lost(&job.id) => Err(super::busy_retry::gave_up(&e).map_or(WENT_SILENT.to_string(), |_| e)),
+        Err(_) if job.token.is_cancelled() => Err("stopped".to_string()),
+        other => other,
+    }
+}
 
 /// Saves how the turn after a late answer ended on the row of `d`, which had already ended, by the
 /// same rule as a run's end ([`ended_as`]); its first end time stays. Returns the row as it is now

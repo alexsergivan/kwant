@@ -83,3 +83,6 @@ mod late_answer_fails_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer waits for a limit
 mod late_answer_waits_test;
+
+// Groups 5 and 6: work kwant stopped because it went silent, right after a send it may have made
+mod stuck_work_says_check_first_test;
