@@ -16,17 +16,17 @@ fn asks(question: &str) -> String {
     call_tool_marker("ask_user", ask)
 }
 
-async fn row(env: &Env, id: &str) -> Delegation {
+pub(crate) async fn row(env: &Env, id: &str) -> Delegation {
     env.state.db.get_delegation(id).await.unwrap().unwrap()
 }
 
-async fn quiet(env: &Env) {
+pub(crate) async fn quiet(env: &Env) {
     wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
 }
 
 /// Bot A hands bot B a task that asks the person; the wait runs out, the hand-off ends as completed
 /// and A hears so. Returns the hand-off.
-async fn asked(env: &Env, tag: &str, title: &str) -> Delegation {
+pub(crate) async fn asked(env: &Env, tag: &str, title: &str) -> Delegation {
     env.state.questions.set_wait(Duration::from_millis(300));
     let task = format!("Pick a region. {} REPLYTAG:{tag}asked", asks(&format!("Which region for {tag}?")));
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "kwant_id": env.a, "task": task, "title": title});
@@ -41,7 +41,7 @@ async fn asked(env: &Env, tag: &str, title: &str) -> Delegation {
 }
 
 /// A task from the same chat, for bot B too, that starts once `after` has its result.
-async fn waits_for(env: &Env, after: &str, task: &str, title: &str) -> String {
+pub(crate) async fn waits_for(env: &Env, after: &str, task: &str, title: &str) -> String {
     let new = NewDelegation {
         lead_kwant_id: env.a.clone(),
         specialist_kwant_id: env.b.clone(),
@@ -61,7 +61,7 @@ async fn waits_for(env: &Env, after: &str, task: &str, title: &str) -> String {
 }
 
 /// The person answers the question open in `d`'s thread, and `d` carries on after it.
-async fn answer(env: &Env, d: &Delegation, text: &str) {
+pub(crate) async fn answer(env: &Env, d: &Delegation, text: &str) {
     let (_, open) = call(&env.app, "GET", &format!("/api/questions?status=open&context_id={}", d.thread_id), None).await;
     let id = open[0]["id"].as_str().expect("an open question").to_string();
     let (s, v) = call(&env.app, "POST", &format!("/api/questions/{id}/answer"), Some(json!({"text": text}))).await;
@@ -70,7 +70,7 @@ async fn answer(env: &Env, d: &Delegation, text: &str) {
 }
 
 /// Waits until the task has started and ended, or ended without starting, and no turn runs.
-async fn ended(env: &Env, id: &str) -> Delegation {
+pub(crate) async fn ended(env: &Env, id: &str) -> Delegation {
     wait_for("the waiting task to end", || async { !row(env, id).await.is_open() }).await;
     // The lead's turn comes right after it
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -79,14 +79,14 @@ async fn ended(env: &Env, id: &str) -> Delegation {
 }
 
 /// The lead's turns that name this hand-off, after the first one with its question.
-fn lead_turns(title: &str) -> Vec<String> {
+pub(crate) fn lead_turns(title: &str) -> Vec<String> {
     let results = invocations_with("Check each result against what the user asked");
     let later = |p: &String| p.contains("got the person's reply") || !p.contains("finished the task you delegated");
     results.into_iter().filter(|p| p.contains(&format!("“{title}”\n")) && later(p)).collect()
 }
 
 /// The id of bot B's running turn, once there is one.
-async fn running(env: &Env) -> String {
+pub(crate) async fn running(env: &Env) -> String {
     let turn = || env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.b && t.state == "running");
     wait_for("the turn after the answer", || async { turn().is_some() }).await;
     turn().expect("a running turn").turn_id
@@ -94,11 +94,11 @@ async fn running(env: &Env) -> String {
 
 /// The teammate's own runs of the task with `marker` in its brief. Not every call with the marker:
 /// once the task has a result, the lead's review and the Swarm Auditor's challenge quote its brief.
-fn runs_of(marker: &str) -> Vec<String> {
+pub(crate) fn runs_of(marker: &str) -> Vec<String> {
     invocations_with(marker).into_iter().filter(|p| p.contains("delegated this task to you")).collect()
 }
 
-const NOT_STARTED: &str = "not started: it waited for";
+pub(crate) const NOT_STARTED: &str = "not started: it waited for";
 
 #[tokio::test]
 async fn a_late_answer_that_ends_on_a_busy_send_starts_nobody() {
