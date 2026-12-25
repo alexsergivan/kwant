@@ -269,11 +269,13 @@ test('desk, no team, not connected: says to connect GitHub with a button that op
   const root = await linked();
   const form = $('[data-dv-link-form]');
   assert.match(form.textContent, /Connect GitHub so bots can read demo-org\/demo-app\. Dev mode is on/);
+  assert.match(form.textContent, /Save adds it to this space’s repos\. Bots only read it\./, 'nothing was added yet');
   assert.equal(form.querySelector('input').value, REPO);
   await click(form.querySelector('[data-dv-link-connect]'));
   await connect();
   assert.equal(puts().length, 1, 'the person presses Save');
   assert.doesNotMatch($('[data-dv-link-form]').textContent, /Connect GitHub so bots/, 'connected now, so the reason is gone');
+  assert.match($('[data-dv-link-form]').textContent, /Save adds it to this space’s repos\. Bots only read it\./, 'still the person’s press');
   assert.equal($('[data-dv-link-form] input').value, REPO);
   assert.equal(focused(), 'button Save');
   await submit($('[data-dv-link-form]'));

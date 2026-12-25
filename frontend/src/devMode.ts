@@ -498,8 +498,8 @@ export const removedText = (repo: string) => `Stopped watching ${repo}. Its card
 export const clearedText = (team: string) => `Cleared ${team}’s repo link.`;
 /** The Remove and Clear toasts stay this long unless the person is on them (Ada's addendum: 5 s). */
 export const UNDO_TOAST_MS = 5000;
-export const LINK_HELP = 'Saved as this team’s repo link. Bots only read it.';
-export const LINK_HELP_HAND = 'Added by you. Bots only read it.';
+export const LINK_HELP = 'Save makes it this team’s repo link. Bots only read it.';
+export const LINK_HELP_HAND = 'Save adds it to this space’s repos. Bots only read it.';
 export const LINK_ERROR = 'Couldn’t find that repo. Check the name, or connect GitHub first.';
 export const LINK_PLACEHOLDER = 'owner/name or its URL';
 /** Ada's answer 2 with Mira's copy (0.7.2): with Dev mode off a `watching` repo isn't watched yet: a neutral chip. */
