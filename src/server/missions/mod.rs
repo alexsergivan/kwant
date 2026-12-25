@@ -881,14 +881,31 @@ async fn stopped_by_person(state: &AppState, task: &Task) -> bool {
     failed_detail(state, task).await.is_some_and(|d| d["stopped"] == true)
 }
 
-/// When the person stopped `task`'s turn (epoch ms), if that is why it is failed now; None once it
-/// was tried again or failed by itself.
-pub(crate) async fn stopped_at(state: &AppState, task: &Task) -> Option<i64> {
-    if task.state != "failed" {
-        return None;
+/// How the person ended a task, by its own history. The times are when they stopped it (epoch ms).
+pub(crate) enum EndedByPerson {
+    /// Stopped its turn: it is failed now and waits for Try again.
+    Stopped(i64),
+    /// Stopped it, then cancelled it.
+    StoppedThenCancelled(i64),
+    /// Cancelled it without stopping it first.
+    Cancelled,
+}
+
+/// How the person ended `task`; None while it goes on, once it was tried again, or when it failed
+/// or was cancelled by something else. An error when its history can't be read: the caller can't
+/// tell the person's stop from a failure then.
+pub(crate) async fn ended_by_person(state: &AppState, task: &Task) -> Result<Option<EndedByPerson>, DbError> {
+    if !matches!(task.state.as_str(), "failed" | "cancelled") {
+        return Ok(None);
     }
-    let e = failed_event(state, task).await?;
-    (e.detail_value()["stopped"] == true).then(|| e.created_at.timestamp_millis())
+    let events = state.db.task_events(&task.id, 50).await?;
+    let last = |to: &str| events.iter().rev().find(|e| e.to_state.as_deref() == Some(to));
+    let stopped = last("failed").filter(|e| e.detail_value()["stopped"] == true).map(|e| e.created_at.timestamp_millis());
+    if task.state == "failed" {
+        return Ok(stopped.map(EndedByPerson::Stopped));
+    }
+    let by_person = last("cancelled").is_some_and(|e| e.actor == "person");
+    Ok(by_person.then(|| stopped.map_or(EndedByPerson::Cancelled, EndedByPerson::StoppedThenCancelled)))
 }
 
 /// The detail of `task`'s last move to failed.
