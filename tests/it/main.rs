@@ -68,3 +68,6 @@ mod busy_send_other_turns_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod lost_browser_answer_test;
+
+// Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
+mod late_answer_fails_test;
