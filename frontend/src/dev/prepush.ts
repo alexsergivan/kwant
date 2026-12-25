@@ -355,7 +355,7 @@ export type Phase =
   | 'P2' // all clear
   | 'P3' // blocked on findings, the bot is fixing them (prepush-bots-fix: always, until kwant hands off)
   | 'P4' // needs you: only after kwant handed the push off
-  | 'P6' // pushed anyway (overridden, or pushed: its one push went)
+  | 'P6' // let go anyway (overridden: the push hasn't gone yet; pushed: its one push went)
   | 'P7' // a check couldn't run (failed, or blocked with nothing to fix), before needs_you: kwant re-runs it itself
   | 'RT' // the person asked for a re-check (retried)
   | 'SS' // superseded: a newer push of the branch replaced it
@@ -486,7 +486,23 @@ export interface StatusChip {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function statusChip(c: PrepushCard): StatusChip | null {
+/**
+ * chip-says-pushed-only-when-pushed: `overridden` means the person let the push go, not that it went, so the chip
+ * follows the card's own story step and says "Pushed" only for `pushed`. Without a story the card reads its own step
+ * (it can't see an approval then), and any step it doesn't know reads as not pushed yet.
+ */
+function letGoChip(c: PrepushCard, story: Story | null): StatusChip {
+  const plain = (text: string): StatusChip => ({ tone: 'plain', text, led: null });
+  if (c.status === 'pushed') return plain('Pushed');
+  // The step doesn't depend on the bot's name
+  const step = (story ?? storyOf(c, [c], ''))?.step;
+  if (step === 'asks') return { tone: 'warn', text: 'Needs you', led: null };
+  // A push GitHub didn't answer in time may have gone, also after the 2 hours ran out: claim neither
+  if (c.push_failed?.kind === 'timeout') return plain('Maybe pushed');
+  return plain(step === 'not_pushed' || step === 'expired' ? 'Not pushed' : 'Not pushed yet');
+}
+
+export function statusChip(c: PrepushCard, story: Story | null = null): StatusChip | null {
   switch (phaseOf(c)) {
     case 'P0':
       return null;
@@ -501,7 +517,7 @@ export function statusChip(c: PrepushCard): StatusChip | null {
     case 'P4':
       return { tone: 'warn', text: 'Needs you', led: null };
     case 'P6':
-      return { tone: 'plain', text: c.status === 'pushed' ? 'Pushed' : 'Pushed anyway', led: null };
+      return letGoChip(c, story);
     case 'P7':
       return c.fixing === true ? { tone: 'plain', text: 'Checking again', led: 'run' } : { tone: 'plain', text: "Couldn't check", led: null };
     case 'RT':
@@ -1089,7 +1105,8 @@ export const elsewhereDetails = (c: PrepushCard): string[] =>
 
 /**
  * The approval a push the person already let go still has to get (floor or payment), from the chat's
- * pending approvals: the same bot, asked after the press, and one the floor raised. Never the ordinary
+ * pending approvals: the same bot, asked after the press, and one the floor raised for a call with a
+ * push in it (`details.has_push`), not for the bot's next deploy or payment. Never the ordinary
  * approval: the grant replaces that one, so if one shows up it isn't this push's.
  */
 export function pushApproval(
@@ -1103,6 +1120,8 @@ export function pushApproval(
     if (kw !== c.kwant_id) continue;
     const asked = a.asked_at ? Date.parse(a.asked_at) : NaN;
     if (Number.isFinite(asked) && asked + 5_000 < after) continue;
+    // The server says whether the call has a push in it; an approval from before it did says nothing
+    if (a.details.has_push === false) continue;
     const floor = isObj(a.details.prod_floor) ? a.details.prod_floor : null;
     const pay = str(a.details.payment_reason, 300);
     if (!floor && !pay) continue;

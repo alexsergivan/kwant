@@ -17,8 +17,11 @@ use base64::Engine;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(180);
-/// The API model when the settings name none: it must see images.
-pub const DEFAULT_API_MODEL: &str = "claude-sonnet-5-5";
+/// The API model when the settings name none: what `sonnet` means now, as the catalog resolves it
+/// (the API takes full ids only). It must see images.
+pub fn default_api_model() -> &'static str {
+    crate::drivers::model_catalog::newest_of("sonnet")
+}
 const MAX_TOKENS: u32 = 4000;
 /// A server read estimated over this many input tokens is refused before it is sent (Life spec,
 /// Lin review R3.6): far under the gateway's 100k, where the price is 5×.
@@ -181,7 +184,7 @@ impl ApiReader {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
-        let model = if model.trim().is_empty() || model == "claude" { DEFAULT_API_MODEL } else { model.trim() };
+        let model = if model.trim().is_empty() || model == "claude" { default_api_model() } else { model.trim() };
         Self { http, url: messages_url(base), key: key.into(), model: model.into(), max_tokens: MAX_TOKENS, gateway: false }
     }
 
@@ -467,13 +470,29 @@ mod tests {
         let r = ApiReader::new("https://api.example", "k".into(), "");
         let b = r.body("sys", "read it", &[png(), Page { mime: "application/pdf".into(), bytes: b"%PDF".to_vec() }]);
         assert!(b.get("tools").is_none());
-        assert_eq!(b["model"], DEFAULT_API_MODEL);
+        assert_eq!(b["model"], default_api_model());
         let content = b["messages"][0]["content"].as_array().unwrap();
         assert_eq!(content[0]["type"], "image");
         assert_eq!(content[0]["source"]["media_type"], "image/png");
         assert_eq!(content[1]["type"], "document");
         assert_eq!(content[2]["text"], "read it");
-        assert_eq!(r.name(), format!("api:{DEFAULT_API_MODEL}"));
+        assert_eq!(r.name(), format!("api:{}", default_api_model()));
+    }
+
+    /// With no model in the settings, letters are read by the model `sonnet` names in the picker,
+    /// so a new Sonnet reaches them with the alias. It has to see the pages.
+    #[test]
+    fn the_default_model_follows_the_sonnet_alias() {
+        use crate::drivers::{engines::EngineId, model_catalog::facts};
+        let sonnet = facts(Some(EngineId::Claude), "sonnet");
+        for unset in ["", "  ", "claude"] {
+            let b = ApiReader::new("https://api.example", "k".into(), unset).body("sys", "read it", &[]);
+            assert_eq!(b["model"].as_str(), sonnet.catalog_id, "{unset:?}");
+        }
+        assert_eq!(sonnet.abilities.vision, Some(true));
+        // A model the settings do name is used as it is
+        let b = ApiReader::new("https://api.example", "k".into(), "claude-opus-5-5").body("sys", "read it", &[]);
+        assert_eq!(b["model"], "claude-opus-5-5");
     }
 
     #[test]
