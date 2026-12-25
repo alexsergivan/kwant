@@ -987,6 +987,32 @@ async fn a_lost_task_turn_is_still_run_again() {
     assert_eq!(attempts(&e, &tid).await[0].strategy, "retry_same");
 }
 
+// quick-stop-after-the-silence-check: the person's Stop right after the sweep's is theirs
+#[tokio::test]
+async fn a_lost_task_turn_you_stop_too_stays_stopped() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY", failing_check()).await;
+    let turn = running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    // Nothing runs between the two, so the turn meets both
+    assert_eq!((e.state.turns.cancel_lost(&turn), e.state.turns.stop(&turn)), (1, 1));
+    runner_idle(&e.state, &mid).await;
+
+    // The next ticks, and time for a retry of its own, start nothing
+    for _ in 0..12 {
+        runner::tick(&e.state).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(prompts(&tid).len(), 1, "it isn't run again: {:?}", attempts(&e, &tid).await);
+    let t = task(&e, &tid).await;
+    assert_eq!(t["state"], "failed", "{t}");
+    let f = failures(&e, &tid).await;
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!((f[0]["class"].as_str(), f[0]["summary"].as_str()), (Some("stopped"), Some("stopped by the user")), "{f:?}");
+    assert!(attempts(&e, &tid).await.is_empty(), "AutoFix plans nothing: {:?}", attempts(&e, &tid).await);
+}
+
 // A guard, green before the change too: a bot that ends without handing the task in is run again
 #[tokio::test]
 async fn a_stalled_task_is_still_continued() {
