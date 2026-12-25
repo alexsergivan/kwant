@@ -3,7 +3,7 @@
 //! this server's past runs. Read-only; it never checks an engine or a server (it reads the cached
 //! checks `GET /api/engines` and `GET /api/profiles` read).
 
-use super::profile_turn::with_accounts;
+use super::profile_turn::{claude_runs_in_vm, with_accounts};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::usage::ModelSpeed;
@@ -68,7 +68,10 @@ pub struct CustomOffer {
 }
 
 pub async fn catalog(State(state): State<AppState>, Scope(space): Scope) -> Json<CatalogResponse> {
-    let engines = with_accounts(&state, &space, state.engines.snapshot()).await;
+    let mut engines = with_accounts(&state, &space, state.engines.snapshot()).await;
+    if claude_runs_in_vm(&state).await {
+        on_claude_code(&mut engines, crate::sandbox::agent_vm::CLAUDE_VERSION);
+    }
     let profiles = state.db.list_profiles(&space).await.unwrap_or_default();
     let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
     let custom: Vec<CustomOffer> = profiles
@@ -92,6 +95,14 @@ pub async fn catalog(State(state): State<AppState>, Scope(space): Scope) -> Json
         Vec::new()
     });
     Json(CatalogResponse { checked_on: model_catalog::CHECKED_ON, models: offered(&engines, &custom, &speeds), rows: model_catalog::ROWS })
+}
+
+/// Claude's turns run on Claude Code `version` (the VM's own), whatever this computer has: its
+/// aliases are named from that one.
+fn on_claude_code(engines: &mut [EngineReport], version: &str) {
+    for r in engines.iter_mut().filter(|r| r.id == EngineId::Claude) {
+        r.version = Some(version.into());
+    }
 }
 
 /// Every model `engines` and the `custom` accounts offer, as the picker lists them (a Custom API
@@ -248,6 +259,22 @@ mod tests {
         for v in [None, Some("nightly"), Some("2.1")] {
             assert_eq!(named(v), now, "{v:?}: an unread version counts as current");
         }
+    }
+
+    /// "Run Claude inside the VM": the turns run on the VM's Claude Code, so its version names the
+    /// aliases, not this computer's.
+    #[test]
+    fn claude_in_the_vm_is_named_by_the_vms_claude_code() {
+        let mut claude = engine(EngineId::Claude, claude_cli_models());
+        claude.version = Some("2.1.357".into());
+        let mut codex = engine(EngineId::Codex, vec![model("gpt-6.2")]);
+        codex.version = Some("0.162.1".into());
+        let mut engines = vec![claude, codex];
+        let opus = |engines: &[EngineReport]| offered(engines, &[], &[]).iter().find(|m| m.id == "opus").unwrap().facts.name;
+        assert_eq!(opus(&engines), Some("Claude Opus 5.6"));
+        on_claude_code(&mut engines, "2.1.353");
+        assert_eq!(opus(&engines), Some("Claude Opus 5.5"));
+        assert_eq!(engines[1].version.as_deref(), Some("0.162.1"), "other engines keep theirs");
     }
 
     #[test]

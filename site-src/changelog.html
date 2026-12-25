@@ -27,6 +27,28 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01239" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.39</p>
+      <h2>Kwant on Kubernetes, and one yes for merging</h2>
+    </div>
+    <ul class="rel-hi">
+      <li id="helm-chart">{{icon:wn-space}}<h3>Run kwant on Kubernetes</h3><p>A new Helm chart installs kwant on your own cluster with one command and keeps its data on a volume. The install page shows how to put it on your own address.</p></li>
+      <li id="always-allow-merging">{{icon:wn-approval}}<h3>Approve merging just once</h3><p>Press Always allow when a bot asks to merge, and it may merge its own finished pull requests in chats and routines too, once checks pass. A merge rule you wrote yourself still comes first.</p></li>
+    </ul>
+    <div class="rel-also" id="fixes-01239">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>In #general, your answers go to the bot that asked, even when they mention kwant, and questions about kwant go to Pip. A "yes" after a routine's post goes to that routine's bot.</li><li>When the model fails during a board task, a goal draft or a skill draft, you now see its error as the reason. After an error that may pass, a board task waits about a minute before its first retry.</li><li>When a sign-in card has gone unanswered for 30 minutes or more and the bot needs its browser, kwant closes the card, says so in the chat and the bot carries on. Done or Skip on an old card now picks up the newest job it was blocking.</li><li>If the disk filled up while you saved your settings, kwant could say "saved" and keep the old value. Now it says so and names the setting it couldn't save.</li><li>After a full disk, saving works again as soon as there is space, without restarting kwant. New teams and bots could keep failing until a restart.</li><li>When a bot needs you to do a step in its browser, such as signing in, kwant and the bot now call the card's buttons by their real names, Done and Skip.</li><li>When a board task fails because Claude, Codex or Grok couldn't be started, AutoFix now waits 1 minute, then 5, before it tries again, and the board shows when. Before, it tried again at once, and only once.</li><li>Sign-in filling is more careful about which form it fills.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>After you let a push go, its card no longer links to a deploy, deletion or payment by the same bot. It also stops saying pushes always ask when you can choose Always allow.</li><li>A bot's new question in a plain message now gets its reminder, even when an older one is unanswered.</li><li>Pip's help: tapping a suggestion shows your question at the bottom at once, and a failed send keeps the box in view.</li><li>When Claude, Codex or Grok can't be started, the reply is marked as failed and asks you to check that it's installed. A hand-off or a routine then counts as failed too, not as done.</li><li>Grok bots answer in very long chats again. On Linux, a long enough chat stopped Grok from starting. Grok also gets the whole chat now, where it could be given only parts of a long one.</li><li>An @ in a message now reaches Claude and Grok as plain text.</li><li>A reply that kwant runs again keeps the options it started with.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Connecting a coding agent: if a space's bots can't be loaded, the form says so and offers Retry, instead of saying the space has no bots yet.</li><li>Settings › Coding agents: while your spaces load, or if they can't be loaded, a connection shows how many spaces it reaches. Once they are here, it shows their names.</li><li>Settings › Coding agents: a connection that reaches an archived space now shows its name, for example "Home (archived)".</li><li>Settings › Coding agents: if a list takes too long to load, it now says so and offers Retry, instead of loading forever.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>A Claude reply's details name the model that really wrote it, also after an upgrade or a model switch.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01238" class="fgroup">
   <div class="wrap">
     <div class="section-head">

@@ -29,6 +29,7 @@ use tower::ServiceExt;
 
 /// - a work-ahead run in a chat that says QUIETNOTHING: `[NOTHING]`;
 /// - one that says QUIETDECIDE: a report ending in a `[DECISIONS]` block on one line;
+/// - one in a chat that says QUIETLIMIT: Claude's usage-limit error, which resets in 2 s;
 /// - any other work-ahead run: a short report with a prediction;
 /// - anything else: "answer".
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -40,6 +41,9 @@ case "$last" in
   *"[Work ahead]"*)
     case "$last" in
       *QUIETNOTHING*) out='[NOTHING]' ;;
+      *QUIETLIMIT*)
+        printf '%s\n' "{\"type\":\"result\",\"is_error\":true,\"num_turns\":1,\"result\":\"Claude AI usage limit reached|$(($(date +%s) + 2))\"}"
+        exit 1 ;;
       *QUIETDECIDE*) out='I updated the daily overview with a leave-by line.\n\n[DECISIONS] question: Arrival buffer | options: 5 min; 10 min; 15 min | picked: 10 min | why: time to park question: Traffic on days off | options: Run Maps anyway; One-line note | picked: One-line note | why: noise [/DECISIONS]' ;;
       *) out='While you were away I ran the pricing page link check: all 14 links work.\nNext I expect you will want the press note draft.' ;;
     esac ;;
@@ -339,4 +343,19 @@ async fn a_failed_run_is_tried_again_the_next_day() {
     env.routine_ran(&env.channel, false).await;
     assert_eq!(env.run_now().await.len(), 1);
     assert_eq!(env.settle_run(&env.channel).await, "posted");
+}
+
+/// A run a usage limit stopped is over, as any failed run: it doesn't come back as an ordinary
+/// turn in the chat when the limit resets.
+#[tokio::test]
+async fn a_run_a_usage_limit_stopped_is_not_run_again_when_it_resets() {
+    let env = setup().await;
+    env.quiet_channel("Plan the launch week. QUIETLIMIT").await;
+    assert_eq!(env.run_now().await.len(), 1);
+    assert_eq!(env.settle_run(&env.channel).await, "failed");
+    let waiting: Vec<String> = env.state.db.list_parked().await.unwrap().into_iter().map(|p| p.reason).collect();
+    assert!(waiting.is_empty(), "nothing waits for the limit: {waiting:?}");
+    assert_eq!(kwnt::server::parked::run_due(&env.state, Utc::now() + Hours::minutes(10)).await, 0);
+    let all = env.state.db.list_messages(&env.channel, 100).await.unwrap();
+    assert_eq!(all.len(), 2, "only the seeded messages");
 }

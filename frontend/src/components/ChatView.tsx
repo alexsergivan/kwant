@@ -1051,6 +1051,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [skillsSeen, setSkillsSeen] = useState(false);
   // Kept per space outside this view: the status bar names the bot's model from the same rows.
   const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
+  // Up here because the rows read it too: on kwant Cloud a reply's Details call the AI "kwant AI" (rowDeps).
+  const { hosted } = useHosted();
   // Declared up here and kept stable: renderMessage (Details' Ran on) reads it as well as the Model chip, and it is in rowDeps.
   const fallbackRows = useMemo(() => engineRows(enginesProp, profilesProp), [enginesProp, profilesProp]);
   // settings-model-name-match: the catalog's names reach the chip and the bar before the big picker is opened.
@@ -3407,6 +3409,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,
     // reply-details-model-name: Details' Ran on names the model from these (the catalog arrives after idle).
     catalogRows, fallbackRows,
+    // cloud-hides-the-internal-model-name: Details' effort and run line are read differently on kwant Cloud.
+    hosted,
   ];
   const drawRows = () => (
     <>
@@ -3623,7 +3627,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const botModel = chipBot?.preferred_model || 'auto';
   const modelChipLabel = chipLabelOf(chipBot, catalogRows, fallbackRows);
   // H2: on kwant Cloud the model is picked for each job, so no model chip under the composer.
-  const { hosted } = useHosted();
   const showModelChip = !hosted && !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
   const showSkillsChip = !!chipBot && !ideaMode;
   const openModelPicker = () => {

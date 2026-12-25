@@ -1206,3 +1206,178 @@ async fn a_make_desk_past_its_cap_says_resting_and_tells_no_host() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     wait_msg(&d, &code, &key, "bot", "answer rest14back").await;
 }
+
+// ---- A reply kwant doesn't run again by itself ----
+
+/// The turn bot A runs now: its id and thread.
+async fn turn_now(env: &Env) -> (String, String) {
+    for _ in 0..1200 {
+        if let Some(t) = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a && t.state == "running") {
+            return (t.turn_id, t.thread_id.expect("it runs in a thread"));
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    panic!("bot A never started a turn");
+}
+
+/// The record a restart finds of the turn bot A runs now.
+async fn record_now(env: &Env) -> kwnt::db::continuity::RunningTurn {
+    let (id, _) = turn_now(env).await;
+    for _ in 0..200 {
+        if let Some(r) = env.state.db.running_turn(&id).await.unwrap() {
+            return r;
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    panic!("the turn was never recorded");
+}
+
+async fn all_turns_over(env: &Env) {
+    common::wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+}
+
+/// kwant restarts with only `record` in progress: its turn was cut off.
+async fn restarts_with(env: &Env, record: &kwnt::db::continuity::RunningTurn) {
+    all_turns_over(env).await;
+    tokio::time::sleep(StdDuration::from_millis(300)).await;
+    let _ = env.state.db.take_running_turns().await;
+    env.state.db.add_running_turn(record).await.unwrap();
+    assert_eq!(kwnt::server::routes::interrupt_running_turns(&env.state).await, 1);
+}
+
+/// Ten minutes on, every turn that waited to run again has had its chance: how many did, how
+/// often the model saw `tag`, how many of bot A's calls went through without the person, and how
+/// many turns still wait in `thread`.
+async fn ten_minutes_on(env: &Env, thread: &str, tag: &str) -> (usize, usize, usize, usize) {
+    let before = invocations_with(tag).len();
+    let ran = kwnt::server::parked::run_due(&env.state, Utc::now() + Duration::minutes(10)).await;
+    if ran > 0 {
+        for _ in 0..200 {
+            if invocations_with(tag).len() > before && env.state.turns.active_turns().is_empty() {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(100)).await;
+        }
+    }
+    let auto = env.state.db.list_approvals(&SpaceId::default_space(), Some("auto_allowed"), Some(&env.a)).await.unwrap().len();
+    let waiting = env.state.db.list_parked().await.unwrap().iter().filter(|p| p.thread_id.as_deref() == Some(thread) && p.status == "pending").count();
+    (ran, invocations_with(tag).len(), auto, waiting)
+}
+
+/// The call bot A's turn waits with, once the person allows it: its tool's name.
+async fn allow_the_waiting_call(env: &Env) -> String {
+    common::wait_for("the card", || async { !env.state.db.list_approvals(&SpaceId::default_space(), Some("pending"), Some(&env.a)).await.unwrap().is_empty() }).await;
+    let card = env.state.db.list_approvals(&SpaceId::default_space(), Some("pending"), Some(&env.a)).await.unwrap().remove(0);
+    let mut s = StatusCode::CONFLICT;
+    for _ in 0..100 {
+        s = call(&env.app, "POST", &format!("/api/approvals/{}/resolve", card.id), Some(json!({"decision": "allow_once"}))).await.0;
+        if s != StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+    assert_eq!(s, StatusCode::OK);
+    card.tool_name
+}
+
+/// A row an older kwant left in `thread`, due now.
+async fn older_row(env: &Env, thread: &str, prompt: &str, reason: &'static str) {
+    let row = kwnt::db::parked::NewParkedTurn {
+        kwant_id: env.a.clone(),
+        channel_id: None,
+        direct_kwant_id: None,
+        thread_id: Some(thread.to_string()),
+        delegation_id: None,
+        depth: 0,
+        prompt: prompt.to_string(),
+        retry_at: Utc::now(),
+        reason,
+    };
+    assert!(env.state.db.park_turn(&row).await.unwrap().is_some());
+}
+
+/// The notes the guest sees, oldest first.
+async fn notes_of(d: &D, code: &str, key: &str) -> Vec<String> {
+    msgs(&state_of(d, code, key).await).iter().filter(|m| m["from"] == "note").map(|m| m["note"].as_str().unwrap_or("").to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_guests_message_a_usage_limit_stopped_goes_to_the_host_once() {
+    let d = setup().await;
+    d.env.state.db.set_space_approvals(&SpaceId::default_space(), "off").await.unwrap();
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let marker = call_tool_marker("memory_search", json!({"query": "parking"}));
+    let r = say(&d, &code, &key, &format!("Where do I park? {marker} ASKFIRST QUOTAONCE:desklim REPLYTAG:desklim")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    common::wait_for("the host_away note", || async { notes_of(&d, &code, &key).await == ["host_away"] }).await;
+    let items = desk_items(&d).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    let thread = items[0]["thread_id"].as_str().expect("the item opens the thread").to_string();
+
+    // The limit resets (after 2 s)
+    all_turns_over(&d.env).await;
+    tokio::time::sleep(StdDuration::from_millis(3500)).await;
+    assert_eq!(ten_minutes_on(&d.env, &thread, "REPLYTAG:desklim").await, (0, 1, 0, 0), "it isn't run again by itself");
+    assert_eq!(notes_of(&d, &code, &key).await, ["host_away"], "told once");
+
+    // The guest's next message is answered as ever. The limit came before the bot made its call,
+    // so with the first message in the chat it makes the call now, and that waits for the host
+    // as every call in a guest's turn does
+    let r = say(&d, &code, &key, "Is there a lift? REPLYTAG:desklimb").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let tool = allow_the_waiting_call(&d.env).await;
+    assert!(tool.contains("memory_search"), "{tool}");
+    let reply = wait_msg(&d, &code, &key, "bot", "answer desklimb").await;
+    assert!(reply["text"].as_str().unwrap().contains("TOOL["), "the allowed call ran: {reply}");
+}
+
+#[tokio::test]
+async fn a_guests_reply_that_ended_on_a_busy_browser_stands_as_it_is() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let r = say(&d, &code, &key, "Is the pool open? SLEEPONCE:deskbusy:4000 REPLYTAG:deskbusy").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let (turn, thread) = turn_now(&d.env).await;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+    wait_msg(&d, &code, &key, "bot", "answer deskbusy").await;
+    all_turns_over(&d.env).await;
+    assert_eq!(ten_minutes_on(&d.env, &thread, "REPLYTAG:deskbusy").await, (0, 1, 0, 0), "it isn't run again by itself");
+    assert!(notes_of(&d, &code, &key).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_guests_message_a_restart_cut_off_goes_to_the_host() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let r = say(&d, &code, &key, "Is there a crib? SLEEPONCE:deskcut:3000 REPLYTAG:deskcut").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let record = record_now(&d.env).await;
+    let thread = record.thread_id.clone().unwrap();
+    wait_msg(&d, &code, &key, "bot", "answer deskcut").await;
+    wait_idle(&d, &code, &key).await;
+
+    restarts_with(&d.env, &record).await;
+    assert_eq!(ten_minutes_on(&d.env, &thread, "REPLYTAG:deskcut").await, (0, 1, 0, 0), "it isn't run again by itself");
+    common::wait_for("the host_away note", || async { notes_of(&d, &code, &key).await == ["host_away"] }).await;
+    assert_eq!(desk_items(&d).await.len(), 1, "the host has it in Needs you");
+}
+
+/// What an older kwant left waiting in a guest's thread after a usage limit: the guest was
+/// already told then.
+#[tokio::test]
+async fn a_guests_turn_an_older_kwant_left_waiting_is_over() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    say(&d, &code, &key, "Hi SLEEPONCE:deskold:2000 REPLYTAG:deskold").await;
+    let (_, thread) = turn_now(&d.env).await;
+    wait_msg(&d, &code, &key, "bot", "answer deskold").await;
+    wait_idle(&d, &code, &key).await;
+    all_turns_over(&d.env).await;
+    older_row(&d.env, &thread, &format!("Towels? REPLYTAG:deskrow\n\n{CUSTOMER_NOTE}"), "usage_limit").await;
+    assert_eq!(ten_minutes_on(&d.env, &thread, "REPLYTAG:deskrow").await, (0, 0, 0, 0), "it isn't run again by itself");
+    assert!(notes_of(&d, &code, &key).await.is_empty());
+}
