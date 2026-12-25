@@ -84,6 +84,8 @@ struct Inner {
     asks: HashMap<(String, String), String>,
     /// Whose busy browser step kwant follows up on, by job and bot (see [`TurnRegistry::mark_followed_up`]).
     followed_up: HashSet<(String, String)>,
+    /// Those of `followed_up` the person was asked to check (see [`TurnRegistry::mark_asked_to_check`]).
+    asked_to_check: HashSet<(String, String)>,
     turns: HashMap<String, ActiveTurn>,
     /// Usage the engine reported so far in a running turn, by turn id (see [`TurnRegistry::book_usage`]).
     meters: HashMap<String, Meter>,
@@ -253,6 +255,21 @@ impl TurnRegistry {
         self.lock().followed_up.contains(&(job_id.to_string(), kwant_id.to_string()))
     }
 
+    /// kwant asked the person to check the step a turn of `kwant_id` in the job ended on. The bot's
+    /// next step waits for them, so kwant starts none by itself; a harmless step's retry isn't one.
+    pub fn mark_asked_to_check(&self, job_id: &str, kwant_id: &str) {
+        self.mark_followed_up(job_id, kwant_id);
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.asked_to_check.insert((job_id.to_string(), kwant_id.to_string()));
+        }
+    }
+
+    /// Whether [`Self::mark_asked_to_check`] was called for `kwant_id` in the job.
+    pub fn asked_to_check(&self, job_id: &str, kwant_id: &str) -> bool {
+        self.lock().asked_to_check.contains(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
     /// `kwant_id`'s reply in the job asked the person to check a step it ended on (`waiting_id`).
     /// That reply finishing doesn't close it, also when it was held and is decided first.
     pub fn keep_ask(&self, job_id: &str, kwant_id: &str, waiting_id: &str) {
@@ -277,6 +294,7 @@ impl TurnRegistry {
         inner.jobs.remove(id);
         inner.asks.retain(|(job, _), _| job != id);
         inner.followed_up.retain(|(job, _)| job != id);
+        inner.asked_to_check.retain(|(job, _)| job != id);
     }
 
     /// Cancels every job holding `key` (or every job when `None`); returns how many.

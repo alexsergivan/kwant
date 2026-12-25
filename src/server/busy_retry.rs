@@ -419,7 +419,7 @@ async fn ask_person(
     exit: &Exit,
 ) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
-    state.turns.mark_followed_up(&scope.job_id, &kwant.id);
+    state.turns.mark_asked_to_check(&scope.job_id, &kwant.id);
     let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
     let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;

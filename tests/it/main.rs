@@ -67,6 +67,9 @@ mod restart_browser_step_test;
 // Group 6: work that runs by itself
 mod unwatched_busy_send_test;
 
+// Groups 5 and 6: what kwant starts by itself after a lead's turn that ended on a busy browser step
+mod keep_going_after_a_busy_send_test;
+
 // Groups 5 and 6: a busy browser step in the turns that aren't a plain reply or hand-off
 mod busy_send_other_turns_test;
 mod check_question_stays_test;
