@@ -11,8 +11,8 @@ use kwnt::server::{busy_retry, parked, routes};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const CHECK: &str = "Check whether it went through";
-const LIMIT: &str = "is out of usage";
+pub(crate) const CHECK: &str = "Check whether it went through";
+pub(crate) const LIMIT: &str = "is out of usage";
 
 fn send() -> Value {
     json!({"action": "click", "name": "Send"})
@@ -23,7 +23,7 @@ fn harmless() -> Value {
 }
 
 /// The provider's usage limit, back in an hour, on every call.
-fn limit() -> String {
+pub(crate) fn limit() -> String {
     late_error_marker(&format!("Claude AI usage limit reached|{}", chrono::Utc::now().timestamp() + 3600))
 }
 
@@ -42,7 +42,7 @@ async fn busy_step(env: &Env, bot: &str, step: &Value) -> String {
 }
 
 /// Bot A hands `task` to bot B and isn't resumed after it. Returns the hand-off's id.
-async fn hand_off(env: &Env, task: &str) -> String {
+pub(crate) async fn hand_off(env: &Env, task: &str) -> String {
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "kwant_id": env.a,
         "task": task, "title": "The post", "continue_lead": false});
     let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body)).await;
@@ -55,7 +55,7 @@ async fn parked_rows(env: &Env) -> Vec<ParkedTurn> {
 }
 
 /// The hand-off's status and error, once it has failed or waits for a reset, and no turn runs.
-async fn settled(env: &Env, id: &str) -> (String, String) {
+pub(crate) async fn settled(env: &Env, id: &str) -> (String, String) {
     wait_for("the hand-off to fail or wait", || async {
         let d = env.state.db.get_delegation(id).await.unwrap().unwrap();
         let settled = !d.is_open() || !parked_rows(env).await.is_empty();
@@ -67,7 +67,7 @@ async fn settled(env: &Env, id: &str) -> (String, String) {
 }
 
 /// Ran once, and nothing is kept to run it again later.
-async fn ran_once(env: &Env, tag: &str) {
+pub(crate) async fn ran_once(env: &Env, tag: &str) {
     let parked = parked_rows(env).await;
     assert!(parked.is_empty(), "nothing waits to run it again: {parked:?}");
     assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
@@ -75,7 +75,7 @@ async fn ran_once(env: &Env, tag: &str) {
 }
 
 /// What to check comes first, then why it stopped.
-fn says_to_check_first(error: &str, why: &str) {
+pub(crate) fn says_to_check_first(error: &str, why: &str) {
     let (check, reason) = (error.find(CHECK), error.find(why));
     assert!(check.is_some() && check < reason, "what to check, then the reason: {error}");
 }

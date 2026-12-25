@@ -107,12 +107,12 @@ pub fn outage(error: &BrowserError) -> Outage {
         "docker:",
     ];
     match error {
-        BrowserError::Timeout => Outage::Busy,
+        BrowserError::Timeout | BrowserError::Closed => Outage::Busy,
         BrowserError::Http(text) | BrowserError::Ws(text) | BrowserError::Protocol(text) => {
             let text = text.to_ascii_lowercase();
             if UNREACHABLE.iter().any(|u| text.contains(u)) {
                 Outage::Unreachable
-            } else if matches!(error, BrowserError::Protocol(_)) && !text.contains("connection closed before response") {
+            } else if matches!(error, BrowserError::Protocol(_)) {
                 Outage::Other
             } else {
                 Outage::Busy
@@ -120,6 +120,26 @@ pub fn outage(error: &BrowserError) -> Outage {
         }
         _ => Outage::Other,
     }
+}
+
+/// How long Chrome has to answer one command.
+const ANSWER_WAIT: Duration = Duration::from_secs(15);
+
+/// Test-only: browsers (by address) whose commands wait this long instead of [`ANSWER_WAIT`].
+/// Empty in a real run.
+fn quick_browsers() -> &'static std::sync::Mutex<std::collections::HashMap<String, Duration>> {
+    static BROWSERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Duration>>> = std::sync::OnceLock::new();
+    BROWSERS.get_or_init(Default::default)
+}
+
+/// Test-only: commands to the browser at `endpoint` wait `wait` for their answer.
+#[doc(hidden)]
+pub fn quick_answers_at(endpoint: &str, wait: Duration) {
+    quick_browsers().lock().unwrap_or_else(|e| e.into_inner()).insert(endpoint.trim_end_matches('/').to_string(), wait);
+}
+
+fn answer_wait(endpoint: &str) -> Duration {
+    quick_browsers().lock().unwrap_or_else(|e| e.into_inner()).get(endpoint).copied().unwrap_or(ANSWER_WAIT)
 }
 
 /// Reads `ws` until the reply to command `id`. The outer `Err` means the connection broke (closed
@@ -137,12 +157,12 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
                 }
                 return Ok(Ok(parsed.get("result").cloned().unwrap_or(Value::Null)));
             }
-            Ok(Message::Close(_)) => return Err(BrowserError::Protocol("Connection closed before response".into())),
+            Ok(Message::Close(_)) => return Err(BrowserError::Closed),
             Err(e) => return Err(BrowserError::Ws(e.to_string())),
             _ => continue,
         }
     }
-    Err(BrowserError::Protocol("Connection closed before response".into()))
+    Err(BrowserError::Closed)
 }
 
 /// `function(needle, probe)` evaluated in the page. Collects visible interactive elements (incl.
@@ -639,6 +659,12 @@ pub enum BrowserError {
     Protocol(String),
     #[error("Operation timed out")]
     Timeout,
+    /// Chrome closed the DevTools connection before it answered the command.
+    #[error("Protocol error: Connection closed before response")]
+    Closed,
+    /// The page the command was for is no longer open (it closed, or Chrome restarted).
+    #[error("Protocol error: Browser session no longer exists")]
+    PageGone,
     #[error("Browser is controlled by a person. Retry after control is returned.")]
     HumanControl,
     /// Take over from a live view while another of the person's live views has control (not a
@@ -1776,7 +1802,7 @@ impl BrowserController {
     /// Answers the currently open chooser on this session with `files`. Refuses with a plain
     /// message if no download/chooser connection is running (the session was never configured)
     /// or no picker is open.
-    pub async fn answer_upload(&self, local: bool, files: Vec<super::browser_downloads::UploadFile>) -> Result<Vec<String>, String> {
+    pub async fn answer_upload(&self, local: bool, files: Vec<super::browser_downloads::UploadFile>) -> Result<Vec<String>, super::browser_downloads::UploadFailed> {
         let center = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(center) = center else {
             return Err("This session isn't set up to answer file pickers yet.".into());
@@ -1912,7 +1938,7 @@ impl BrowserController {
                 }
             }
         }
-        if self.target_id.is_some() { return Err(BrowserError::Protocol("Browser session no longer exists".into())); }
+        if self.target_id.is_some() { return Err(BrowserError::PageGone); }
         }
 
         // 2. Fallback to /json/version
@@ -2098,7 +2124,7 @@ impl BrowserController {
                 .map_err(|e| BrowserError::Ws(e.to_string()))?;
         }
 
-        let deadline = Duration::from_secs(15);
+        let deadline = answer_wait(&self.endpoint);
         let ws = guard.as_mut().unwrap();
         match timeout(deadline, await_reply(ws, id)).await {
             // Chrome answered with an error: the connection is fine, and replacing it would
@@ -3377,7 +3403,8 @@ mod outage_tests {
         assert_eq!(outage(&BrowserError::Ws("Connection reset without closing handshake".into())), Outage::Busy);
         assert_eq!(outage(&BrowserError::Http("error sending request: connection closed before message completed".into())), Outage::Busy);
         // Chrome dropped the page's socket before it answered
-        assert_eq!(outage(&BrowserError::Protocol("Connection closed before response".into())), Outage::Busy);
+        assert_eq!(outage(&BrowserError::Closed), Outage::Busy);
+        assert_eq!(BrowserError::Closed.to_string(), "Protocol error: Connection closed before response", "the bot reads the same words");
     }
 
     #[test]
@@ -3396,6 +3423,8 @@ mod outage_tests {
     #[test]
     fn everything_else_is_neither() {
         assert_eq!(outage(&BrowserError::Protocol("{\"code\":-32000,\"message\":\"No target with given id\"}".into())), Outage::Other);
+        assert_eq!(outage(&BrowserError::PageGone), Outage::Other);
+        assert_eq!(BrowserError::PageGone.to_string(), "Protocol error: Browser session no longer exists", "the bot reads the same words");
         assert_eq!(outage(&BrowserError::HumanControl), Outage::Other);
         assert_eq!(outage(&BrowserError::Navigation("net::ERR_NAME_NOT_RESOLVED".into())), Outage::Other);
     }
