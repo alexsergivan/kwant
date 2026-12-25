@@ -59,7 +59,7 @@ pub fn settings_error(mode: Option<&str>, pct: Option<i64>) -> Option<String> {
 
 // Classification
 
-const AUTH: [&str; 16] = [
+const AUTH: [&str; 18] = [
     "not logged in",
     "not signed in",
     "/login",
@@ -75,6 +75,8 @@ const AUTH: [&str; 16] = [
     "signed out",
     "key was rejected",
     "no account can run bots",
+    "no longer works. sign in again",
+    "no longer works. update it",
     "no other account is on",
     "no custom api account is on",
 ];
@@ -1444,7 +1446,7 @@ mod tests {
     fn kwants_own_no_account_messages_are_auth() {
         use crate::db::models::LlmProfile;
         use crate::profiles::classify::{FailClass, ProviderFailure};
-        use crate::server::profile_turn::{give_up_notice, switch_notice};
+        use crate::server::profile_turn::{give_up_notice, signed_out_notice, switch_notice};
         let p = |name: &str| LlmProfile {
             id: name.into(),
             engine: "claude".into(),
@@ -1465,6 +1467,8 @@ mod tests {
             switch_notice(&p("Work"), &p("Personal"), &auth, "UTC"),
             crate::drivers::engines::no_engine_notice("Ann", false).0,
             crate::drivers::engines::no_engine_notice("Ann", true).0,
+            signed_out_notice("Ann", &p("Work"), false).0,
+            signed_out_notice("Ann", &p("Work"), true).0,
             crate::drivers::engines::NO_CUSTOM_ACCOUNT.to_string(),
         ];
         for t in &texts {

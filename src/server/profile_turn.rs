@@ -665,6 +665,47 @@ pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool
     }))
 }
 
+/// The account to name when nothing in `space` can run a turn because a sign-in was lost: an
+/// enabled account whose last turn was refused as signed out or with a bad key, the newest first.
+/// With it, whether it runs on a key. `None` when no account was: the space never had one that
+/// worked, or its engine was turned off or uninstalled since, which signing in wouldn't fix.
+pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfile, bool)> {
+    let ids = state.db.lost_sign_in_ids(space).await.ok().filter(|ids| !ids.is_empty())?;
+    let profiles = state.db.list_profiles(space).await.ok()?;
+    let keyed = super::profile_routes::keyed_ids(state, &profiles).await;
+    ids.iter().filter_map(|id| profiles.iter().find(|p| &p.id == id)).find_map(|p| {
+        let keyed = matches!(p.kind.as_str(), "api_key" | "custom_api") || keyed.contains(&p.id);
+        let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
+        let engine = if keyed { api } else { cli };
+        let gone = !keyed && state.engines.status(engine) == EngineStatus::NotInstalled;
+        (state.engines.is_enabled(engine) && !gone).then(|| (p.clone(), keyed))
+    })
+}
+
+/// The chat message `bot` leaves when nothing can run its turn because the sign-in (or key,
+/// `keyed`) of account `p` was refused, and its `meta`: kind `setup_needed`, reason `signed_out`,
+/// with the card's own line and the account its button opens (as in [`gave_up_account`]).
+pub fn signed_out_notice(bot: &str, p: &LlmProfile, keyed: bool) -> (String, serde_json::Value) {
+    let what = if keyed { "key" } else { "sign-in" };
+    let label = engine_label(p);
+    let which = match p.kind.as_str() {
+        "system" => format!("The {label} {what} on this computer"),
+        "custom_api" => format!("The {what} for the Custom API account \"{}\"", p.name),
+        _ => format!("The {what} for the {label} account \"{}\"", p.name),
+    };
+    let line = format!("{which} no longer works.");
+    let (fix, act) = if keyed { ("update_key", "Update it") } else { ("sign_in", "Sign in again") };
+    (
+        format!("⚠️ [{bot}] {line} {act} in {ACCOUNTS_PAGE}."),
+        serde_json::json!({
+            "kind": "setup_needed",
+            "reason": "signed_out",
+            "line": line,
+            "account": { "profile_id": p.id, "name": p.name, "engine": label, "fix": fix },
+        }),
+    )
+}
+
 /// How a person names an account's engine: "Claude", "Codex", "Grok", "Mistral", or a Custom API
 /// account by its own name ("Maestro").
 pub fn engine_label(p: &LlmProfile) -> String {
@@ -825,6 +866,29 @@ mod tests {
         assert_eq!(gave_up_account(&host, &auth, true).unwrap()["account"]["fix"], "update_key");
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         assert_eq!(gave_up_account(&work, &quota, false), None);
+    }
+
+    #[test]
+    fn signed_out_notice_names_the_account_and_what_fixes_it() {
+        let host = profile("h", "This machine", "system", 0, false);
+        let work = profile("p1", "Work", "subscription", 0, true);
+        let page = "Settings › This space › Apps & accounts";
+        for (p, keyed, line, act) in [
+            (&host, false, "The Claude sign-in on this computer no longer works.", "Sign in again"),
+            (&host, true, "The Claude key on this computer no longer works.", "Update it"),
+            (&work, false, "The sign-in for the Claude account \"Work\" no longer works.", "Sign in again"),
+            (&profile("p2", "Work", "api_key", 0, true), true, "The key for the Claude account \"Work\" no longer works.", "Update it"),
+            (&profile("p3", "Maestro", "custom_api", 0, true), true, "The key for the Custom API account \"Maestro\" no longer works.", "Update it"),
+        ] {
+            let (text, meta) = signed_out_notice("Ann", p, keyed);
+            assert_eq!(text, format!("⚠️ [Ann] {line} {act} in {page}."));
+            assert_eq!(meta["kind"], "setup_needed");
+            assert_eq!(meta["reason"], "signed_out");
+            assert_eq!(meta["line"], line);
+            assert_eq!(meta["account"]["profile_id"], p.id.as_str());
+            assert_eq!(meta["account"]["fix"], if keyed { "update_key" } else { "sign_in" });
+        }
+        assert_eq!(signed_out_notice("Ann", &host, false).1["account"]["engine"], "Claude");
     }
 
     #[test]
