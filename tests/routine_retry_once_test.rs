@@ -261,7 +261,8 @@ async fn a_routine_whose_model_dies_after_a_busy_send_is_not_run_again() {
     assert!(check.is_some() && check < why, "what to check, then the model's reason: {error}");
     let failed: Vec<_> = told.notices.iter().filter(|(k, ..)| k == "routine_failed").collect();
     assert_eq!(failed.len(), 1, "one notice: {told:?}");
-    assert!(failed[0].2.contains("may reach outside") && !failed[0].2.contains("retried"), "{}", failed[0].2);
+    let body = &failed[0].2;
+    assert!(body.contains("Check whether it went through before you run it again.") && !body.contains("retried"), "{body}");
 }
 
 /// A guard, green before the change too: after a busy step that can't reach outside, a dead model

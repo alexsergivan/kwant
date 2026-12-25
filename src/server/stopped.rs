@@ -150,10 +150,11 @@ pub async fn ask(state: &AppState, place: &Place, message_id: Option<&str>, line
 }
 
 /// A reply of the bot in that chat finished: whatever stopped there before has moved on, and so
-/// has a failed hand-off or routine run of this bot there (22i). Each close is said live.
-pub async fn recovered(state: &AppState, place: &Place) {
+/// has a failed hand-off or routine run of this bot there (22i). Each close is said live. `own` is
+/// the item this very reply opened, if it did: it stays.
+pub async fn recovered(state: &AppState, place: &Place, own: Option<&str>) {
     let (channel, direct, thread) = (place.channel_id.as_deref(), place.direct_kwant_id.as_deref(), place.thread_id.as_deref());
-    let rows = state.db.close_stopped(&place.kwant_id, channel, direct, thread).await.unwrap_or_default();
+    let rows = state.db.close_stopped(&place.kwant_id, channel, direct, thread, own).await.unwrap_or_default();
     super::waiting::closed(state, &rows, super::waiting::REASON_LATER_REPLY);
     let failed = state.db.close_failed_in_chat(&place.kwant_id, channel, direct, thread).await.unwrap_or_default();
     super::waiting::closed_failed(state, &place.kwant_id, (channel, direct, thread), &failed, super::waiting::REASON_LATER_REPLY);

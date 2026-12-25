@@ -179,7 +179,8 @@ test('card icons never shrink when a line wraps on a phone (shrink-0 on every ic
     assert.ok(icons.length > 0, `${name}: has icons`);
     for (const cls of icons) {
       assert.match(cls, /(^|\s)shrink-0(\s|$)/, `${name}: ${cls}`);
-      seen.add(cls.match(/lucide-[a-z0-9-]+/g).pop());
+      // lucide 1.x also writes an icon's older names as classes, so take them all
+      for (const name of cls.match(/lucide-[a-z0-9-]+/g)) seen.add(name);
     }
     // The status line icon is a flex child of a wrapping line: the one Rigel saw shrink to a dot
     assert.match(html, /role="status"[^>]*><span class="inline-flex[^"]*"><svg[^>]*class="[^"]*\bshrink-0\b/, `${name}: status icon`);
