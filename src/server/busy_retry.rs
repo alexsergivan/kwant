@@ -16,7 +16,8 @@
 //! Turns nobody watches (a routine run, a hand-off) get the same bounds through [`unwatched`]: the
 //! turn leaves its busy step in a [`Slot`] instead of parking a retry in a chat, its caller waits
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
-//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead.
+//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
+//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -239,6 +240,20 @@ impl Slot {
     pub fn take(&self) -> Option<Step> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
+
+    /// Whether a step is left here, without forgetting it.
+    pub fn is_left(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+/// For a turn that failed (its engine, its model or a usage limit; never one the person stopped):
+/// leaves its last busy step in `slot` only when that step may reach outside, since the send may
+/// have gone out. After any other busy step the failure is reported as it is.
+pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
+    if let Some(step) = take(turn_id).filter(|s| decide(s, 0) == Exit::Outward) {
+        slot.put(step);
+    }
 }
 
 /// How [`unwatched_failure`]'s two errors start. AutoFix tells them apart from any other failed
@@ -293,8 +308,10 @@ pub fn quick_cooldown_in(channel_id: &str, wait: Duration) {
 /// [`Slot`] it leaves a busy end in; `wait` says the retry in its chat, waits the cooldown and
 /// answers `false` if the run was stopped meanwhile. A turn that ended on a busy step runs again
 /// (the `attempt`th retry, told to retry that step) up to [`MAX_RETRIES`] times; then, or at once
-/// for an outward step, it fails with [`unwatched_failure`]. A turn that failed, or didn't end
-/// busy, is returned as it is.
+/// for an outward step, it fails with [`unwatched_failure`]. A turn that failed after an outward
+/// step ([`leave_outward`]) fails with that same sentence and then its own reason, so whoever reads
+/// it checks the send first and AutoFix ([`gave_up`]) doesn't run it again. Any other turn that
+/// failed, or didn't end busy, is returned as it is.
 pub async fn retry_loop<R, RF, W, WF>(original: &str, mut run: R, mut wait: W) -> Result<String, String>
 where
     R: FnMut(String, Slot) -> RF,
@@ -308,10 +325,17 @@ where
         let slot = Slot::default();
         let outcome = run(next, slot.clone()).await;
         let step = slot.take();
-        let (Ok(_), Some(step)) = (&outcome, step) else {
+        let Some(step) = step else {
             return outcome;
         };
-        match decide(&step, done) {
+        let exit = decide(&step, done);
+        if let Err(why) = outcome {
+            return Err(match exit {
+                Exit::Outward => format!("{}: {why}", unwatched_failure(&step, &exit)),
+                _ => why,
+            });
+        }
+        match exit {
             Exit::Retry { attempt, after } => {
                 if !wait(step.clone(), attempt, after).await {
                     return Err("stopped".into());
@@ -541,6 +565,60 @@ mod tests {
         let err = outcome.unwrap_err();
         assert!(err.contains("may reach outside") && err.contains("wasn't run again by itself"), "{err}");
         assert_eq!(super::super::delegation::ended_as(&Err(err)).0, "failed");
+    }
+
+    /// One run that fails with `why`, its busy `step` left in the slot.
+    async fn drive_failing(step: Step, why: &str) -> (Result<String, String>, usize) {
+        let runs = Mutex::new(0);
+        let outcome = retry_loop(
+            "Post it",
+            |_, slot| {
+                *runs.lock().unwrap() += 1;
+                slot.put(step.clone());
+                async move { Err::<String, String>(why.to_string()) }
+            },
+            |_, _, _| async { panic!("a failed run never waits for a retry") },
+        )
+        .await;
+        (outcome, runs.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_run_that_failed_after_an_outward_step_says_to_check_it_then_why() {
+        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        for why in ["API Error: 500 Internal server error", "Claude AI usage limit reached|1792162800", "API Error: 401 Invalid authentication credentials"] {
+            let (outcome, runs) = drive_failing(send.clone(), why).await;
+            let err = outcome.unwrap_err();
+            assert_eq!(runs, 1, "{why}");
+            assert_eq!(err, format!("{}: {why}", unwatched_failure(&send, &Exit::Outward)));
+            assert!(err.contains("Check whether it went through"), "{err}");
+            assert_eq!(gave_up(&err), Some(Exit::Outward), "AutoFix doesn't run it again: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_failed_after_a_harmless_step_fails_as_it_did() {
+        let why = "API Error: 500 Internal server error";
+        assert_eq!(drive_failing(act(json!({"action": "scroll"})), why).await, (Err(why.to_string()), 1));
+    }
+
+    #[test]
+    fn a_failed_turn_leaves_only_an_outward_step() {
+        let turn = format!("t-{}", uuid::Uuid::new_v4());
+        for (args, left) in [(json!({"action": "click", "name": "Send"}), true), (json!({"action": "scroll"}), false)] {
+            let slot = Slot::default();
+            note(&turn, "browser_act", &args, true);
+            leave_outward(&turn, &slot);
+            assert_eq!(slot.is_left(), left, "{args}");
+            assert_eq!(slot.take().is_some(), left);
+            assert_eq!(take(&turn), None, "nothing stays noted for the ended turn");
+        }
+        // The browser answered since: nothing to check
+        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        note(&turn, "browser_open", &json!({}), false);
+        let slot = Slot::default();
+        leave_outward(&turn, &slot);
+        assert!(!slot.is_left());
     }
 
     #[tokio::test]

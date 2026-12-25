@@ -43,6 +43,8 @@ use tower::ServiceExt;
 /// A task titled SLOWBUSY: works 3 s, then ends without handing it in. One titled with a key of
 /// MODEL_ERRORS: its model fails after a few steps with that error (three model calls, so it is the
 /// turn's result and not a refusal); with HANDSIN in the title too, only after handing the task in.
+/// With SLOWBUSY too: a tool call, 3 s of work, then the error (HITSLIMIT's text is a refusal however
+/// many calls it made). SLOWBUSY and PROGRAMDIES: 3 s, then the program exits with no answer.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
 import json, os, re, sys, time, urllib.request
 args = sys.argv[1:]
@@ -50,6 +52,7 @@ MODEL_ERRORS = {
     "MODELFAILS": "API Error: 500 Internal server error",
     "OUTOFCREDIT": "API Error: 400 Your credit balance is too low to run this model",
     "SIGNEDOUT": "API Error: 401 Invalid authentication credentials",
+    "HITSLIMIT": "You've hit your 5-hour limit \u00b7 resets 9pm (UTC)",
 }
 if args[:1] == ["auth"]:
     print('{"loggedIn":true}')
@@ -66,7 +69,14 @@ if held and "--mcp-config" in args:
         f.write(json.dumps({"task": held.group(1), "prompt": prompt}) + "\n")
     if "SLOWBUSY" in prompt:
         # A turn that works a while (for a test to see it running), then ends without hand-in
+        if error:
+            tool = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "echo working"}}
+            print(json.dumps({"type": "assistant", "message": {"id": "msg_1", "content": [tool]}}), flush=True)
         time.sleep(3)
+        if error:
+            model_error()
+        if "PROGRAMDIES" in prompt:
+            sys.exit(3)
         print(json.dumps({"type": "result", "is_error": False, "num_turns": 1, "result": "still on it",
                           "usage": {"input_tokens": 10, "output_tokens": 10}}))
         sys.exit(0)
@@ -532,6 +542,131 @@ async fn a_task_turn_out_of_credit_or_signed_out_keeps_that_class_and_is_not_ret
         runner_idle(&e.state, &mid).await;
         assert_eq!(prompts(&tid).len(), 1, "{title}: no second run");
     }
+}
+
+// failed-runs-remember-a-busy-send: the browser was busy on the turn's last step, then the model
+// failed in the same turn
+
+/// Runs `mid` once; Ann's turn ends on the busy browser step `args` and then fails. Waits for
+/// `tid`'s first failure and AutoFix's answer to it, and for the runner to be done.
+async fn fails_after_a_busy_step(e: &Env, ann: &str, mid: &str, tid: &str, args: Value) -> (Value, kwnt::db::autofix::Attempt) {
+    let busy = async {
+        for _ in 0..600 {
+            if let Some(t) = e.state.turns.active_turns().into_iter().find(|t| t.kwant_id == ann && t.state == "running") {
+                kwnt::server::busy_retry::note(&t.turn_id, "browser_act", &args, true);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("Ann's runner turn never started");
+    };
+    let (failed, ()) = tokio::join!(first_failure(e, mid, tid), busy);
+    runner_idle(&e.state, mid).await;
+    failed
+}
+
+/// A task titled `title` whose turn fails after a busy step that may have sent something: the
+/// failure says to check the send and why the model failed (`says`), and nothing runs it again.
+async fn a_busy_send_is_not_forgotten(title: &str, says: &str) {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, title, failing_check()).await;
+    let (f, a) = fails_after_a_busy_step(&e, &ann, &mid, &tid, json!({"action": "click", "name": "Send"})).await;
+
+    let (summary, excerpt) = (f["summary"].as_str().unwrap(), f["excerpt"].as_str().unwrap());
+    assert!(summary.contains("Check whether it went through"), "{title}: {f}");
+    let (check, reason) = (excerpt.find("Check whether it went through"), excerpt.find(says));
+    assert!(check.is_some() && check < reason, "{title}: what to check first, then the model's reason: {f}");
+    let t = task(&e, &tid).await;
+    assert_eq!(t["state"], "failed", "{title}: {t}");
+    let fix: Vec<&Value> = t["needs_you"].as_array().unwrap().iter().filter(|i| i["kind"] == "fix_needed").collect();
+    assert_eq!(fix.len(), 1, "{title}: {t}");
+    assert_eq!(fix[0]["text"], kwnt::server::missions::autofix::BUSY_OUTWARD_FIX, "{title}: {t}");
+
+    assert_eq!((a.strategy.as_str(), a.status.as_str()), ("none", "skipped"), "{title}: {a:?}");
+    assert!(a.reason.starts_with("not_retryable: "), "{title}: {a:?}");
+    kwnt::server::missions::autofix::run_due(&e.state).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(prompts(&tid).len(), 1, "{title}: it isn't run again by itself");
+    assert_eq!(failures(&e, &tid).await.len(), 1, "{title}: one failure");
+}
+
+#[tokio::test]
+async fn a_task_whose_model_fails_after_a_busy_send_says_to_check_it_and_is_not_run_again() {
+    a_busy_send_is_not_forgotten("SLOWBUSY MODELFAILS", "API Error: 500 Internal server error").await;
+}
+
+#[tokio::test]
+async fn a_task_that_runs_out_of_credit_after_a_busy_send_says_to_check_it() {
+    a_busy_send_is_not_forgotten("SLOWBUSY OUTOFCREDIT", "credit balance is too low").await;
+}
+
+#[tokio::test]
+async fn a_task_that_hits_a_usage_limit_after_a_busy_send_says_to_check_it() {
+    a_busy_send_is_not_forgotten("SLOWBUSY HITSLIMIT", "is out of usage").await;
+}
+
+#[tokio::test]
+async fn a_task_whose_sign_in_is_lost_after_a_busy_send_says_to_check_it() {
+    a_busy_send_is_not_forgotten("SLOWBUSY SIGNEDOUT", "API Error: 401").await;
+}
+
+#[tokio::test]
+async fn a_task_whose_models_program_dies_after_a_busy_send_says_to_check_it_and_is_not_run_again() {
+    a_busy_send_is_not_forgotten("SLOWBUSY PROGRAMDIES", "its model stopped without an answer").await;
+}
+
+// A guard, green before the change too: a step that can't reach outside changes nothing, the
+// model's error is the task's failure and AutoFix answers it as ever
+#[tokio::test]
+async fn a_model_error_after_a_busy_step_that_reaches_nothing_is_handled_as_before() {
+    let rows = [
+        ("SLOWBUSY MODELFAILS", "transient", "API Error: 500", ("wait_and_retry", "scheduled")),
+        ("SLOWBUSY SIGNEDOUT", "auth", "API Error: 401", ("none", "skipped")),
+    ];
+    for (title, class, says, answer) in rows {
+        let e = setup().await;
+        autofix(&e, "on", 25).await;
+        let (ann, mid, tid) = run_titled(&e, title, failing_check()).await;
+        let (f, a) = fails_after_a_busy_step(&e, &ann, &mid, &tid, json!({"action": "scroll"})).await;
+        assert_eq!(f["class"], class, "{title}: {f}");
+        assert!(f["summary"].as_str().unwrap().starts_with(says), "{title}: {f}");
+        assert!(!f.to_string().contains("busy"), "{title}: nothing about the browser: {f}");
+        assert_eq!((a.strategy.as_str(), a.status.as_str()), answer, "{title}: {a:?}");
+        assert_eq!(prompts(&tid).len(), 1, "{title}: one run so far");
+    }
+}
+
+// A guard, green before the change too: a turn the person stopped ends stopped, whatever its
+// browser met; nothing is added about the send
+#[tokio::test]
+async fn a_task_turn_the_person_stopped_after_a_busy_send_is_only_stopped() {
+    let e = setup().await;
+    autofix(&e, "off", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY MODELFAILS", failing_check()).await;
+    person(&e, "POST", &format!("/api/missions/{mid}/run"), Some(json!({"max_tasks": 1}))).await;
+    let mut turn = None;
+    for _ in 0..600 {
+        turn = e.state.turns.active_turns().into_iter().find(|t| t.kwant_id == ann && t.state == "running");
+        if turn.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let turn = turn.expect("Ann's runner turn started");
+    kwnt::server::busy_retry::note(&turn.turn_id, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+    person(&e, "POST", "/api/chat/cancel", Some(json!({"turn_id": turn.turn_id}))).await;
+    for _ in 0..200 {
+        if !failures(&e, &tid).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    runner_idle(&e.state, &mid).await;
+    let f = failures(&e, &tid).await;
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["summary"], "stopped by the user", "{f:?}");
+    assert!(!json!(f).to_string().contains("went through"), "{f:?}");
 }
 
 // A guard, green before the change too: the work was handed in, so its one notification still

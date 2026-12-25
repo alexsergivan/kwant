@@ -65,6 +65,8 @@ lines=$(printf '%s\n' "$last" | sed -n 's/.*LINES:\([A-Za-z0-9_]*:[0-9]*\).*/\1/
 case "$last" in *"finished the task you delegated"*|*"tasks you delegated have ended"*|*"mentioned you"*) lines="" ;; esac
 # A hand-off turn that works a while (for a test to see it running)
 case "$last" in *SLOWHANDOFF*) case "$last" in *"delegated this task to you"*|*"handed this conversation to you"*) sleep 3 ;; esac ;; esac
+# ...and one whose program dies after that work
+case "$last" in *DIESBUSY*) case "$last" in *"delegated this task to you"*) echo "boom" >&2; exit 1 ;; esac ;; esac
 out="answer ${tag:-none}"
 for n in $(printf '%s' "$mention" | tr '+' ' '); do out="$out @$n"; done
 for n in $(printf '%s' "$followup" | tr '+' ' '); do out="$out \`@$n\` please revise your part."; done
@@ -1217,6 +1219,11 @@ async fn running_turn_of(env: &Env, kwant: &str) -> String {
     panic!("no running turn of {kwant}");
 }
 
+/// Its last browser step may have sent something, and the browser was busy.
+fn ends_on_a_busy_send(turn_id: &str) {
+    kwnt::server::busy_retry::note(turn_id, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+}
+
 /// Its last browser step was refused because the browser was busy (by code, as a browser tool
 /// call notes it).
 fn ends_busy(turn_id: &str) {
@@ -1259,6 +1266,36 @@ async fn a_leads_mention_that_ends_on_a_busy_browser_step_is_retried_as_a_hand_o
         env.state.db.list_parked().await.unwrap().iter().all(|p| p.kwant_id != env.specialist),
         "a hand-off retries in its own run, nothing is parked in a chat"
     );
+}
+
+/// failed-runs-remember-a-busy-send: a delegated turn whose model dies after a busy step that may
+/// have sent something fails once, back to its lead: check the send first, then why it died.
+#[tokio::test]
+async fn a_hand_off_whose_model_dies_after_a_busy_send_says_to_check_it_and_is_not_run_again() {
+    let env = setup().await;
+    let d = delegate(&env, "Post it SLOWHANDOFF DIESBUSY SENDMARK").await;
+    let id = d["id"].as_str().unwrap().to_string();
+    ends_on_a_busy_send(&running_turn_of(&env, &env.specialist).await);
+    wait_for("the hand-off to fail", || async { delegation_status(&env, &id).await == "failed" }).await;
+    let error = env.state.db.get_delegation(&id).await.unwrap().unwrap().error.unwrap_or_default();
+    let (check, why) = (error.find("Check whether it went through"), error.find("its model stopped without an answer"));
+    assert!(check.is_some() && check < why, "what to check, then the model's reason: {error}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let runs = prompts_with("SENDMARK").into_iter().filter(|p| p.contains("delegated this task to you")).count();
+    assert_eq!(runs, 1, "it isn't run again by itself");
+}
+
+/// A guard, green before the change too: after a busy step that can't reach outside, the hand-off
+/// fails with the model's reason alone, as ever.
+#[tokio::test]
+async fn a_hand_off_whose_model_dies_after_a_harmless_busy_step_fails_as_before() {
+    let env = setup().await;
+    let d = delegate(&env, "Read it SLOWHANDOFF DIESBUSY READMARK").await;
+    let id = d["id"].as_str().unwrap().to_string();
+    ends_busy(&running_turn_of(&env, &env.specialist).await);
+    wait_for("the hand-off to fail", || async { delegation_status(&env, &id).await == "failed" }).await;
+    let error = env.state.db.get_delegation(&id).await.unwrap().unwrap().error.unwrap_or_default();
+    assert!(error.starts_with("its model stopped without an answer") && !error.contains("busy"), "{error}");
 }
 
 /// ...and a teammate's @mention (not the lead's) is a direct hand-off turn in the person's chat,
