@@ -1511,6 +1511,8 @@ This is your one automatic continuation: pick up where you left off, finish the 
 /// result has all of it. A turn that didn't hit the cap, or failed, is returned as it is.
 /// `started_by` is the label of a turn kwnt started on its own: the continuation is one too
 /// ([`TurnOpts::always_ask`], its cards say what started it). `None` for any other turn.
+/// The turn reports its own busy browser step, and once kwant asked about it or set a retry of it,
+/// nothing is continued ([`super::turns::TurnRegistry::followed_up`]).
 pub(super) async fn continue_once_if_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1550,7 +1552,8 @@ pub(super) async fn continue_once_if_capped_as(
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
-/// The one continuation both run; `opts` are its options besides the label and the busy slot.
+/// The one continuation all of them run; `opts` are its options besides the label and the busy slot.
+/// A caller says nothing about the last browser step: it is in the slot, or the job knows it.
 async fn continue_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1561,7 +1564,14 @@ async fn continue_capped(
     let Ok(text) = &first else {
         return first;
     };
-    if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() || busy_slot.is_some_and(super::busy_retry::Slot::may_have_sent) {
+    if !crate::drivers::api::hit_call_cap(text) || scope.cancel_token.is_cancelled() {
+        return first;
+    }
+    let step_comes_first = match busy_slot {
+        Some(slot) => slot.may_have_sent(),
+        None => scope.state.turns.followed_up(&scope.job_id, &kwant.id),
+    };
+    if step_comes_first {
         return first;
     }
     tracing::info!(kwant = %kwant.id, "turn hit the model-call cap: one automatic continuation");

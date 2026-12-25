@@ -388,12 +388,16 @@ pub(super) async fn after_turn(
             .await;
         match parked {
             Ok(Some(_)) => {
+                // A continuation that gets through drops this retry, but not once it is due: a longer
+                // one would be followed by the retry, so there is none
+                state.turns.mark_followed_up(&scope.job_id, &kwant.id);
                 let note = scope.message("system", "kwnt", retry_note(&kwant.name, step, *attempt, at));
                 scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_retry", "attempt": attempt}))).await;
                 tracing::info!(kwant = %kwant.id, attempt, tool = %step.tool, "the browser was busy: retrying the step by itself");
                 state.scheduler_wake.notify_one();
             }
-            // Another retry already waits in this chat (a usage limit): that one runs it again
+            // Another retry already waits in this chat (a hand-off's: this reply dropped any other).
+            // It has its own prompt, so this reply isn't marked as followed up
             Ok(None) => {}
             Err(e) => tracing::warn!(kwant = %kwant.id, "couldn't park a busy-browser retry: {e}"),
         }
@@ -415,6 +419,7 @@ async fn ask_person(
     exit: &Exit,
 ) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
+    state.turns.mark_followed_up(&scope.job_id, &kwant.id);
     let line = ask_line(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
     let saved = scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_stopped", "outward": *exit == Exit::Outward}))).await;
