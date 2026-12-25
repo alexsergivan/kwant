@@ -25,8 +25,10 @@ pub(crate) async fn quiet(env: &Env) {
 }
 
 /// Bot A hands bot B a task that asks the person; the wait runs out, the hand-off ends as completed
-/// and A hears so. Returns the hand-off.
+/// and A hears so. Returns the hand-off, with nothing of it still running.
 pub(crate) async fn asked(env: &Env, tag: &str, title: &str) -> Delegation {
+    // No third bot looks at the result, so only this test's turns run
+    env.state.db.set_setting("auditor", "off").await.unwrap();
     env.state.questions.set_wait(Duration::from_millis(300));
     let task = format!("Pick a region. {} REPLYTAG:{tag}asked", asks(&format!("Which region for {tag}?")));
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "kwant_id": env.a, "task": task, "title": title});
@@ -34,8 +36,12 @@ pub(crate) async fn asked(env: &Env, tag: &str, title: &str) -> Delegation {
     assert_eq!(s, StatusCode::ACCEPTED, "{d}");
     let told = format!("finished the task you delegated (“{title}”)");
     wait_for("the lead's turn", || async { !invocations_with(&told).is_empty() }).await;
+    // Its review turn comes right after it, and between the two no turn is listed: the hand-off's
+    // job covers both
+    let id = d["id"].as_str().unwrap();
+    wait_for("the lead's review to end", || async { !env.state.turns.has_job(id) }).await;
     quiet(env).await;
-    let d = row(env, d["id"].as_str().unwrap()).await;
+    let d = row(env, id).await;
     assert_eq!(d.status, "completed");
     d
 }
