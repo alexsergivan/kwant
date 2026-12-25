@@ -1815,8 +1815,11 @@ async fn continue_lead(
         // Nothing handed on, asked or marked done: the lead goes on (after the review above, so
         // a review line isn't where the chat stops)
         super::keep_going::after_lead_turn(&scope, &lead, before, reply).await;
-        // #1784: a step the results or this turn ended lets the next one start
-        super::stage_engine::start_next(&scope, &lead).await;
+        // #1784: a step the results or this turn ended lets the next one start, unless the person
+        // was asked to check the lead's last browser step first
+        if !state.turns.asked_to_check(&scope.job_id, &lead.id) {
+            super::stage_engine::start_next(&scope, &lead).await;
+        }
     }
 }
 
