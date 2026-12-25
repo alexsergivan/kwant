@@ -111,7 +111,7 @@ export const IdeaSlip: React.FC<IdeaSlipProps> = ({ idea, botName, botNames, now
       )}
       {failed && !editing && (
         <p className="text-meta leading-4 text-muted" data-failed-line>
-          {failedLine(botName)}
+          {idea.failed_why ?? failedLine(botName)}
         </p>
       )}
       {notice && (

@@ -5527,7 +5527,7 @@ async fn idea_from_chat(
         return r;
     }
     match super::idea_jar::drop_in(state, &space, text).await {
-        Ok(idea) => (StatusCode::CREATED, Json(serde_json::json!({"handled": "idea", "idea": super::idea_jar::idea_json(&idea)}))).into_response(),
+        Ok(idea) => (StatusCode::CREATED, Json(serde_json::json!({"handled": "idea", "idea": super::idea_jar::idea_json(&idea, None)}))).into_response(),
         Err(r) => r,
     }
 }
