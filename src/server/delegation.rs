@@ -6,7 +6,7 @@ use super::routes::{continue_once_if_capped_as, scope_for, try_kwant_turn, TurnO
 use super::AppState;
 use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use crate::db::spaces::SpaceId;
-use crate::db::threads::{Delegation, NewDelegation, Thread, MAX_TASK_CHARS};
+use crate::db::threads::{Delegation, DelegationLinks, NewDelegation, Thread, MAX_TASK_CHARS};
 use crate::drivers::RuntimeEvent;
 use axum::{
     extract::{Path, Query, State},
@@ -457,42 +457,21 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     let minutes = follow_up_minutes(state).await;
     let title = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(task);
     let title = crate::router::runs_on::without_brackets(title).trim_start_matches([':', ' ']);
-    let (thread, d) = state
-        .db
-        .create_delegation(&NewDelegation {
-            lead_kwant_id: req.lead.id.clone(),
-            specialist_kwant_id: req.specialist.id.clone(),
-            origin_channel_id: o.channel_id.clone(),
-            origin_kwant_id: o.kwant_id.clone(),
-            origin_thread_id: o.thread_id.clone(),
-            team_id,
-            task: task.to_string(),
-            title: title.to_string(),
-            continue_lead: req.continue_lead,
-            depth: req.origin_depth + 1,
-            follow_up_at: (minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(minutes)),
-        })
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".into()))?;
-
-    // Linked before it runs, so the lead's batch waits for it (see `finished_batch`)
-    let d = match &req.relayed_from {
-        Some(from) => {
-            let _ = state.db.set_delegation_relayed_from(&d.id, from).await;
-            state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
-        }
-        None => d,
+    let new = NewDelegation {
+        lead_kwant_id: req.lead.id.clone(),
+        specialist_kwant_id: req.specialist.id.clone(),
+        origin_channel_id: o.channel_id.clone(),
+        origin_kwant_id: o.kwant_id.clone(),
+        origin_thread_id: o.thread_id.clone(),
+        team_id,
+        task: task.to_string(),
+        title: title.to_string(),
+        continue_lead: req.continue_lead,
+        depth: req.origin_depth + 1,
+        follow_up_at: (minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(minutes)),
     };
-    // Also before it runs: the lead hears it with the turn's other hand-offs (see `finished_batch`)
-    let d = match &req.lead_turn {
-        Some(turn) => {
-            let _ = state.db.set_delegation_lead_turn(&d.id, turn).await;
-            state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
-        }
-        None => d,
-    };
-
-    // Waits for a sibling of the same lead and chat that is still open; anything else is ignored
+    // Waits for a sibling of the same lead and chat that is still open; anything else is ignored.
+    // One that ends from here on is noticed when this one starts (see [`Created::start`])
     let prereq = match &req.after {
         Some(id) => state
             .db
@@ -500,16 +479,21 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
             .await
             .ok()
             .flatten()
-            .filter(|p| p.lead_kwant_id == d.lead_kwant_id && p.origin_context() == d.origin_context() && p.is_open()),
+            .filter(|p| p.lead_kwant_id == new.lead_kwant_id && p.origin_context() == new.origin_context() && p.is_open()),
         None => None,
     };
-    let d = match &prereq {
-        Some(p) => {
-            let _ = state.db.set_delegation_after(&d.id, &p.id).await;
-            state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
-        }
-        None => d,
+    // Saved with everything it is linked to, in one write: a restart never finds it without what it
+    // waits for, and the lead's batch waits for it from the start (see `finished_batch`)
+    let links = DelegationLinks {
+        after: prereq.as_ref().map(|p| p.id.clone()),
+        relayed_from: req.relayed_from.clone(),
+        lead_turn: req.lead_turn.clone(),
     };
+    let (thread, d) = state
+        .db
+        .create_linked_delegation(&new, &links)
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".into()))?;
 
     // The task opens the thread, from the lead, so the specialist's history shows who asked
     let task_msg = NewMessage {
@@ -560,6 +544,14 @@ fn spawn_run(state: &AppState, d: Delegation, lead: Kwant, specialist: Kwant) {
     tokio::spawn(async move { run(runner_state, job, d, lead, specialist, RunAs::default()).await });
 }
 
+/// What [`release_dependents`] did with the tasks parked behind a hand-off.
+#[derive(Default)]
+pub(super) struct Released {
+    started: usize,
+    /// The ids of those that ended as "not started", down the chain.
+    ended: Vec<String>,
+}
+
 /// What a parked task gets of the result it waited for, at most.
 const WAITED_RESULT_CHARS: usize = 4000;
 
@@ -570,10 +562,10 @@ const WAITED_RESULT_CHARS: usize = 4000;
 ///   (the answer continues it, and [`resume_after_answer`] calls this again);
 /// - it failed, was stopped or cut short: they don't start and end as failed, saying why.
 ///
-/// Returns how many started.
-pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usize {
+/// Returns how many started, and which ended without starting.
+pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> Released {
     pause_point(prereq_id).await;
-    let mut started = 0;
+    let mut released = Released::default();
     // The tasks this ends: parked behind each of them, a task is on its way too until we're done.
     // Only when the caller holds `prereq_id` (see [`Releasing`]): its report of the batch follows
     let held = Releasing::holds(prereq_id);
@@ -603,6 +595,7 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
                 let name = name_of(state, &d.specialist_kwant_id).await;
                 let why = "not started: a bot it needed no longer exists";
                 if let Some(id) = end_parked(state, &d, "failed", why, &name, held.then_some(&mut ending)).await {
+                    released.ended.push(id.clone());
                     work.push(id);
                 }
                 continue;
@@ -627,7 +620,7 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
                     emit_delegation(state, &d);
                     tracing::info!(delegation = %d.id, after = %p.id, "parked delegation started");
                     spawn_run(state, d, lead, specialist);
-                    started += 1;
+                    released.started += 1;
                 }
                 ("completed", Some(q)) => {
                     let mut m = meta("delegation_waiting", &d, &specialist.name);
@@ -661,13 +654,14 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
                     };
                     let ended = if stopped { "cancelled" } else { "failed" };
                     if let Some(id) = end_parked(state, &d, ended, &why, &specialist.name, held.then_some(&mut ending)).await {
+                        released.ended.push(id.clone());
                         work.push(id);
                     }
                 }
             }
         }
     }
-    started
+    released
 }
 
 /// Ends parked task `d` as `ended` with `why` (which starts "not started: ") and says so in the
@@ -792,15 +786,19 @@ async fn pause_point(id: &str) {
 
 /// The background part: the specialist's turn in the thread, then the report in the origin chat.
 async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: Kwant, specialist: Kwant, how: RunAs) {
-    let RunAs { retried, after_restart, carry_on, sent_back } = how;
-    let carried_on = carry_on.is_some() || sent_back.is_some();
+    let RunAs { retried, after_restart, carry_on, sent_back, answer } = how;
+    let told = match &answer {
+        _ if carry_on.is_some() || sent_back.is_some() => Told::SentBack,
+        Some(_) => Told::LateAnswer,
+        None => Told::Batch,
+    };
     // H3: a hand-off held for a stuck or waiting specialist starts once it can take it
     if !super::bot_status::wait_released(&state, &d.id, &job.token).await {
-        return finish(&state, &d, &specialist, Err("stopped".into()), carried_on, None, None).await;
+        return finish(&state, &d, &specialist, Err("stopped".into()), told, None, None).await;
     }
     let scope = match scope_for(&state, &specialist, None, Some(d.thread_id.clone()), &job, d.depth).await {
         Ok(s) => s,
-        Err(why) => return finish(&state, &d, &specialist, Err(why), carried_on, None, None).await,
+        Err(why) => return finish(&state, &d, &specialist, Err(why), told, None, None).await,
     };
     // 32m: this run's replies are the ones saved after this, for the account switch on its result
     let mark = thread_mark(&state, &d.thread_id).await;
@@ -837,12 +835,16 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
             lead = lead.name,
         ),
     };
-    let prompt = format!(
-        "{opening}\n\n{task}{origin}{again}",
-        task = crate::drivers::peer_message(&lead.name, &format!("Task: {}\n\n{}", d.title, d.task)),
-        origin = origin_brief(&state, &d).await,
-        again = if after_restart { RESTARTED_NOTE } else { "" },
-    );
+    let prompt = match answer {
+        // The task is above in the thread: the bot goes on from there with the person's answer
+        Some(answer) => answer,
+        None => format!(
+            "{opening}\n\n{task}{origin}{again}",
+            task = crate::drivers::peer_message(&lead.name, &format!("Task: {}\n\n{}", d.title, d.task)),
+            origin = origin_brief(&state, &d).await,
+            again = if after_restart { RESTARTED_NOTE } else { "" },
+        ),
+    };
     // 0.9.5: nobody watches a hand-off, so a busy browser step it ends on is retried here, bounded
     // (see [`super::busy_retry::unwatched`]); one that still ends busy fails back to its lead
     let mut on_started: Option<futures::future::BoxFuture<'static, ()>> = Some(on_started);
@@ -882,28 +884,25 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
     // limit resets
     if outcome.is_err() {
         if let Ok(Some(p)) = state.db.parked_for_delegation(&d.id).await {
-            let text = if p.reason == "bot_budget" {
-                format!("{} is paused at its monthly budget; the hand-off “{}” runs when it resumes.", specialist.name, d.title)
-            } else {
-                format!("{} hit a usage limit on “{}”. {}", specialist.name, d.title, super::parked::retry_line_for(&state, p.retry_at).await)
-            };
-            post_to_origin(
-                &state,
-                &d,
-                "system",
-                "kwnt",
-                text,
-                meta("delegation_started", &d, &specialist.name),
-            )
-            .await;
-            return;
+            return say_waiting(&state, &d, &specialist, &p).await;
         }
     }
     let failover = match &outcome {
         Ok(_) => last_switch(&state, &d.thread_id, &specialist.name, mark.as_deref()).await,
         Err(_) => None,
     };
-    finish(&state, &d, &specialist, outcome, carried_on, Some(&reporting.token), failover).await;
+    finish(&state, &d, &specialist, outcome, told, Some(&reporting.token), failover).await;
+}
+
+/// Says in the chat `d` came from that it waits as `p` (a usage limit, or the specialist's monthly
+/// budget) and goes on by itself.
+async fn say_waiting(state: &AppState, d: &Delegation, specialist: &Kwant, p: &crate::db::parked::ParkedTurn) {
+    let text = if p.reason == "bot_budget" {
+        format!("{} is paused at its monthly budget; the hand-off “{}” runs when it resumes.", specialist.name, d.title)
+    } else {
+        format!("{} hit a usage limit on “{}”. {}", specialist.name, d.title, super::parked::retry_line_for(state, p.retry_at).await)
+    };
+    post_to_origin(state, d, "system", "kwnt", text, meta("delegation_started", d, &specialist.name)).await;
 }
 
 /// How [`run`] runs a delegation's task.
@@ -919,6 +918,20 @@ struct RunAs {
     carry_on: Option<String>,
     /// The lead's review sent the finished task back: its note. Reported like a carry-on.
     sent_back: Option<String>,
+    /// The turn after the person's late answer waited for a limit (see [`wait_late`]): its whole
+    /// prompt, which has the answer.
+    answer: Option<String>,
+}
+
+/// How the lead hears that a run ended (see [`finish`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    /// With its batch.
+    Batch,
+    /// On its own, after it was sent back or carried on: its batch already went to the lead.
+    SentBack,
+    /// With what ended while it waited to go on after the person's late answer.
+    LateAnswer,
 }
 
 /// Most of the person's request, and of the origin chat's instructions, a delegated task quotes.
@@ -1023,7 +1036,7 @@ pub(super) fn report_text(title: &str, outcome: &Result<String, String>) -> Stri
 }
 
 /// Ends `d` with `outcome`: the result in the origin chat, then the lead (with its batch, or on
-/// its own when the person sent the task back: `carried_on`). `stop` is the token of the job that
+/// its own when the person sent the task back: see [`Told`]). `stop` is the token of the job that
 /// holds the origin chat meanwhile (see `run`): a Stop on that chat skips the lead's resume.
 /// `failover`: the account switch of the specialist's run (see [`last_switch`]), shown on the
 /// result card as `meta.failover`.
@@ -1032,13 +1045,13 @@ async fn finish(
     d: &Delegation,
     specialist: &Kwant,
     outcome: Result<String, String>,
-    carried_on: bool,
+    told: Told,
     stop: Option<&CancellationToken>,
     failover: Option<Value>,
 ) {
     let (status, error) = ended_as(&outcome);
     // A carried-on result goes to the lead on its own, not with its batch: nothing to hold for
-    let releasing = (!carried_on).then(|| Releasing::hold(&d.id));
+    let releasing = (told != Told::SentBack).then(|| Releasing::hold(&d.id));
     // Someone may have cancelled it meanwhile; then the cancel already reported it
     if !state.db.finish_delegation(&d.id, status, error.as_deref(), None).await.unwrap_or(false) {
         return;
@@ -1050,6 +1063,9 @@ async fn finish(
     let mut m = meta("delegation_result", &done, &specialist.name);
     if let (Ok(_), Some(f)) = (&outcome, failover) {
         m["failover"] = f;
+    }
+    if told == Told::LateAnswer {
+        m["late"] = json!(true);
     }
     let result_id = post_to_origin(state, &done, "kwant", &specialist.name, text, m).await;
     if let Some(id) = &result_id {
@@ -1091,9 +1107,17 @@ async fn finish(
         },
     )
     .await;
-    release_dependents(state, &done.id).await;
+    let released = release_dependents(state, &done.id).await;
     drop(releasing);
-    if !carried_on {
+    if told == Told::LateAnswer {
+        // The lead heard of it when it first ended: this end is news, unless the person stopped it
+        if status != "cancelled" {
+            forget_batches(&done.id);
+        }
+        let opening = (status != "cancelled").then(|| late_opening(&specialist.name, &done.title, outcome.is_err(), !released.ended.is_empty()));
+        return report_to_lead(state, &done, opening, stop).await;
+    }
+    if told == Told::Batch {
         // Teammates the result @mentions start first, so the lead's batch waits for them too
         if let Ok(reply) = &outcome {
             relay_mentions(state, &done, specialist, reply).await;
@@ -1278,8 +1302,11 @@ async fn open_question(state: &AppState, d: &Delegation) -> Option<crate::db::qu
 
 /// A late answer to a question the specialist asked in an ended delegation's thread: the
 /// specialist continues there, its new result is posted to the origin chat, and the lead gets
-/// a turn with it. `false` when the delegation can't continue (a bot is gone, or it is still
-/// running and the answer is just a new turn in its thread).
+/// a turn with it. A turn that fails ends the delegation as failed ([`end_late`]): the tasks
+/// parked behind it don't start, and the lead hears both in that one turn. A stopped one ends it as
+/// stopped, and the lead isn't resumed. One that a limit stopped before it did anything opens the
+/// delegation again until its retry has run ([`wait_late`]). `false` when the delegation can't
+/// continue (a bot is gone, or it is still running and the answer is just a new turn in its thread).
 pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &str, prompt: String) -> bool {
     if d.is_open() {
         return false;
@@ -1297,52 +1324,163 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Err(_) => return,
         };
         let mark = thread_mark(&state, &d.thread_id).await;
-        let mut opts = TurnOpts::default();
-        // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
-        // turn, so it's posted as "Couldn't finish … after your reply", never as the result
-        opts.error_result_fails = true;
-        // As in `run`: the options of the chat the task came from
+        // Nobody watches this turn either: a busy browser step it ends on is retried or fails it, as in `run`
+        // As in `run`: the options of the chat the task came from, a retry included
         let follow = super::outsider_turns::follow_hand_off(&state, &d).await;
-        follow.apply(&mut opts);
-        let outcome = try_kwant_turn(&scope, &specialist, prompt, opts).await;
-        let outcome = continue_once_if_capped_as(&scope, &specialist, outcome, None, &follow).await;
-        let stopped = job.token.is_cancelled();
+        let outcome = super::busy_retry::unwatched(&scope, &specialist.name, &prompt, |p, slot| {
+            let mut opts = TurnOpts::default();
+            opts.busy_slot = Some(slot.clone());
+            // At a usage limit or the bot's budget it waits as the hand-off's, as in `run`
+            opts.delegation_id = Some(d.id.clone());
+            // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
+            // turn, so it's posted as "Couldn't finish … after your reply", never as the result
+            opts.error_result_fails = true;
+            follow.apply(&mut opts);
+            let (scope, specialist, follow) = (&scope, &specialist, &follow);
+            async move {
+                let outcome = Box::pin(try_kwant_turn(scope, specialist, p, opts)).await;
+                Box::pin(continue_once_if_capped_as(scope, specialist, outcome, Some(&slot), follow)).await
+            }
+        })
+        .await;
+        let outcome = match outcome {
+            // The silent-turn sweep stopped it, not the person: it failed
+            Err(e) if state.turns.cancelled_as_lost(&job.id) && super::busy_retry::gave_up(&e).is_none() => Err(WENT_SILENT.to_string()),
+            Err(_) if job.token.is_cancelled() => Err("stopped".to_string()),
+            other => other,
+        };
         // Busy until the result is posted and the lead's own job took over, as in `run`
         let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&d.lead_kwant_id).to_string()]);
         drop(job);
+        if let Err(why) = &outcome {
+            if wait_late(&state, &d, &specialist, &prompt, why == "stopped").await {
+                return;
+            }
+        }
         let failover = match &outcome {
             Ok(_) => last_switch(&state, &d.thread_id, &specialist.name, mark.as_deref()).await,
             Err(_) => None,
         };
-        let reply = match outcome {
-            Ok(reply) => reply,
-            // A failed turn already said why in the thread; a stopped one was the person's choice
-            Err(e) if stopped => return tracing::info!(delegation = %d.id, error = %e, "late answer's turn stopped"),
-            Err(e) => format!("Couldn't finish “{}” after your reply: {}", d.title, clip(&e, 500)),
+        // Saved before anything is posted or released: what waits for this result goes by the row
+        let saved = end_late(&state, &d, &outcome).await;
+        let (d, changed, went_on) = match saved {
+            Some((now, changed)) => (now, changed, false),
+            None => (d, false, true),
         };
-        let text = result_text(&reply);
+        let text = match &outcome {
+            Ok(reply) => result_text(reply),
+            // The person's choice: what waited for it is stopped too, and the lead isn't resumed
+            Err(e) if e == "stopped" => {
+                tracing::info!(delegation = %d.id, "late answer's turn stopped");
+                if !went_on {
+                    emit_delegation(&state, &d);
+                    release_dependents(&state, &d.id).await;
+                }
+                return;
+            }
+            Err(e) => format!("Couldn't finish “{}” after your reply: {}", d.title, clip(e, 500)),
+        };
         let mut m = meta("delegation_result", &d, &specialist.name);
         m["late"] = json!(true);
         if let Some(f) = failover {
             m["failover"] = f;
         }
-        if let Some(id) = post_to_origin(&state, &d, "kwant", &specialist.name, text, m).await {
+        let posted = post_to_origin(&state, &d, "kwant", &specialist.name, text, m).await;
+        // Sent back or carried on meanwhile: that run has its own result and tells the lead. This
+        // failure is only said in the chat; nothing starts, ends or is reported on it
+        if went_on && outcome.is_err() {
+            return tracing::info!(delegation = %d.id, "late answer's turn failed after the hand-off went on");
+        }
+        if let Some(id) = posted {
             let _ = state.db.set_delegation_result_message(&d.id, &id).await;
         }
-        tracing::info!(delegation = %d.id, "delegation continued after a late answer");
+        if changed {
+            if let Ok(Some(now)) = state.db.get_delegation(&d.id).await {
+                emit_delegation(&state, &now);
+            }
+        }
+        tracing::info!(delegation = %d.id, status = %d.status, "delegation continued after a late answer");
+        let released = release_dependents(&state, &d.id).await;
         // A teammate waited for this result: it starts now, and the lead hears from both when it ends
-        if release_dependents(&state, &d.id).await > 0 {
+        if released.started > 0 {
             return;
         }
         if d.continue_lead {
-            let opening = format!(
-                "{} got the person's reply and continued the task you delegated (“{}”).",
-                specialist.name, d.title
-            );
-            continue_lead(&state, &d, std::slice::from_ref(&d), Some(opening), Some(&reporting.token)).await;
+            let mut batch = vec![d.clone()];
+            if outcome.is_err() {
+                // The tasks this failure ended are told in the same turn
+                for id in &released.ended {
+                    let Ok(Some(w)) = state.db.get_delegation(id).await else { continue };
+                    if w.continue_lead && w.lead_kwant_id == d.lead_kwant_id && w.origin_context() == d.origin_context() {
+                        batch.push(w);
+                    }
+                }
+            }
+            let opening = late_opening(&specialist.name, &d.title, outcome.is_err(), batch.len() > 1);
+            continue_lead(&state, &d, &batch, Some(opening), Some(&reporting.token)).await;
         }
     });
     true
+}
+
+/// The first line of the lead's turn with what came of a late answer. `more`: the failure also
+/// ended tasks that waited for the result.
+fn late_opening(who: &str, title: &str, failed: bool, more: bool) -> String {
+    let how = match (failed, more) {
+        (false, _) => "",
+        (true, false) => " It failed.",
+        (true, true) => " It failed, and what waited for its result didn't start.",
+    };
+    format!("{who} got the person's reply and continued the task you delegated (“{title}”).{how}")
+}
+
+/// The turn after a late answer (`prompt`) ended without a reply. Whether it waits for a usage limit
+/// or the bot's budget: then `d` is open again, so what waits for it keeps waiting and nothing is
+/// reported, until the retry has run with the answer (see [`super::parked`]). `false` when nothing
+/// waits, the person stopped it, or `d` went on meanwhile (sent back or carried on): this turn's own
+/// retry is dropped then, so it never runs beside that one.
+async fn wait_late(state: &AppState, d: &Delegation, specialist: &Kwant, prompt: &str, stopped: bool) -> bool {
+    let Ok(Some(p)) = state.db.parked_for_delegation(&d.id).await else { return false };
+    if !stopped {
+        // Another late answer already waits, and this one was added to its retry
+        if p.late_answer().is_some_and(|waiting| waiting.ends_with(prompt)) {
+            return true;
+        }
+        match state.db.reopen_delegation_late(&d.id, d.ended_at, &p.id).await {
+            Ok(true) => {
+                if let Ok(Some(open)) = state.db.get_delegation(&d.id).await {
+                    emit_delegation(state, &open);
+                }
+                tracing::info!(delegation = %d.id, parked = %p.id, "a late answer waits for its retry: the hand-off is open again");
+                say_waiting(state, d, specialist, &p).await;
+                return true;
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(delegation = %d.id, error = %e, "could not open a hand-off again for its late answer"),
+        }
+    }
+    let _ = state.db.drop_parked_for_delegation(&d.id, Some(prompt)).await;
+    false
+}
+
+/// Why a late answer's turn that the silent-turn sweep stopped didn't finish.
+const WENT_SILENT: &str = "it got stuck, so the work was stopped";
+
+/// Saves how the turn after a late answer ended on the row of `d`, which had already ended, by the
+/// same rule as a run's end ([`ended_as`]); its first end time stays. Returns the row as it is now
+/// and whether this changed it (a result on a completed one doesn't). `None` when it went on
+/// meanwhile (sent back or carried on) or couldn't be saved: nothing may go by this outcome then.
+async fn end_late(state: &AppState, d: &Delegation, outcome: &Result<String, String>) -> Option<(Delegation, bool)> {
+    let (status, error) = ended_as(outcome);
+    let changed = match state.db.end_delegation_late(&d.id, d.ended_at, status, error.as_deref()).await {
+        Ok(changed) => changed,
+        Err(e) => {
+            tracing::warn!(delegation = %d.id, error = %e, "could not save how a late answer's turn ended");
+            return None;
+        }
+    };
+    let now = state.db.get_delegation(&d.id).await.ok().flatten()?;
+    (changed || (now.status == status && now.ended_at == d.ended_at)).then_some((now, changed))
 }
 
 /// Hand-offs whose lead's results turn the person stopped (or whose resume a Stop skipped), so
@@ -1400,6 +1538,14 @@ enum Ended {
 /// them those given out as [`Ended::Stopped`] (see [`finished_batch`]).
 static RESUMED_BATCHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 const ALL_STOPPED: &str = "stopped:";
+
+/// Hand-off `id` was opened again after its lead heard of it and ended anew: the batches it was in are
+/// no longer claimed, so this end is told too.
+fn forget_batches(id: &str) {
+    if let Some(claimed) = RESUMED_BATCHES.get() {
+        claimed.lock().unwrap_or_else(|e| e.into_inner()).retain(|batch| !batch.split(',').any(|b| b == id));
+    }
+}
 
 /// The delegations a lead sent from one chat that ran at the same time as `d`, once all of them
 /// have ended. `None` while one is still open, or when the batch was already claimed: the first
@@ -1669,8 +1815,11 @@ async fn continue_lead(
         // Nothing handed on, asked or marked done: the lead goes on (after the review above, so
         // a review line isn't where the chat stops)
         super::keep_going::after_lead_turn(&scope, &lead, before, reply).await;
-        // #1784: a step the results or this turn ended lets the next one start
-        super::stage_engine::start_next(&scope, &lead).await;
+        // #1784: a step the results or this turn ended lets the next one start, unless the person
+        // was asked to check the lead's last browser step first
+        if !state.turns.asked_to_check(&scope.job_id, &lead.id) {
+            super::stage_engine::start_next(&scope, &lead).await;
+        }
     }
 }
 
@@ -1957,6 +2106,8 @@ pub async fn cancel(state: &AppState, id: &str) -> Option<Delegation> {
     if !state.db.finish_delegation(&d.id, "cancelled", Some("stopped by the user"), None).await.unwrap_or(false) {
         return None;
     }
+    // One that waited for a limit doesn't run when it resets, also not if it is carried on later
+    let _ = state.db.drop_parked_for_delegation(&d.id, None).await;
     let done = state.db.get_delegation(id).await.ok().flatten()?;
     let specialist = name_of(state, &done.specialist_kwant_id).await;
     if let Some(mid) = post_to_origin(
@@ -2075,17 +2226,18 @@ pub async fn interrupt_open(state: &AppState) {
             meta("delegation_started", &d, &specialist),
         )
         .await;
-        restart(state, d, false, true).await;
+        restart(state, d, RunAs { after_restart: true, ..Default::default() }).await;
     }
 }
 
 /// The retry of a delegation a usage limit stopped (see [`super::parked`]).
 pub async fn retry_parked(state: &AppState, delegation_id: &str) -> bool {
-    retry_parked_for(state, delegation_id, false).await
+    retry_parked_for(state, delegation_id, false, None).await
 }
 
 /// [`retry_parked`]; `budget`: it was held at the specialist's monthly budget (G2), not a usage limit.
-pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: bool) -> bool {
+/// `answer`: the prompt with the person's late answer it goes on with, instead of the task.
+pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: bool, answer: Option<String>) -> bool {
     let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else {
         return false;
     };
@@ -2106,12 +2258,13 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
         meta("delegation_started", &d, &specialist),
     )
     .await;
-    restart(state, d, true, false).await
+    restart(state, d, RunAs { retried: true, answer, ..Default::default() }).await
 }
 
-/// Runs an open delegation's task again in its thread. `after_restart`: kwnt restarted during
-/// the earlier run (see [`RESTARTED_NOTE`]); a usage-limit retry ran nothing before it parked.
-async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: bool) -> bool {
+/// Runs an open delegation's task again in its thread, as `how` says: after kwnt restarted during
+/// the earlier run (see [`RESTARTED_NOTE`]), or as a usage-limit retry, which ran nothing before it
+/// parked.
+async fn restart(state: &AppState, d: Delegation, how: RunAs) -> bool {
     // A failed read cancels nothing: the hand-off stays open for the next restart
     match super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await {
         Some(false) => {}
@@ -2147,8 +2300,8 @@ async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: 
         return false;
     };
     let job = state.turns.start_job([d.id.clone(), d.thread_id.clone()]);
-    tracing::info!(delegation = %d.id, retried, "delegation restarted");
-    tokio::spawn(run(state.clone(), job, d, lead, specialist, RunAs { retried, after_restart, ..Default::default() }));
+    tracing::info!(delegation = %d.id, retried = how.retried, "delegation restarted");
+    tokio::spawn(run(state.clone(), job, d, lead, specialist, how));
     true
 }
 

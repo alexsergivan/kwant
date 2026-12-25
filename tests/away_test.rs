@@ -17,7 +17,12 @@ use kwnt::{
         Database,
     },
     router::LayaRouter,
-    server::{create_router, mcp_runtime, turns::ActiveTurn, AppState},
+    server::{
+        busy_retry::{retry_loop, Step},
+        create_router, mcp_runtime,
+        turns::ActiveTurn,
+        AppState,
+    },
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -586,4 +591,128 @@ async fn routine_run_items_carry_their_routine_id() {
     null_routine(find(&v["items"], &ticket.id));
     null_routine(find(&v["items"], &q.id));
     null_routine(find(&v["items"], &failed));
+}
+
+/// What a failed routine run's row says when its last step may have gone out (Mira's words).
+const CHECK_FIRST: &str = "Check whether it went through before you run it again. It may have sent, posted or paid for something.";
+
+/// The error kwnt records for a run whose browser step `args` was still open, from the real retry
+/// loop: `why` the turn itself failed, or `None` when it just ended there.
+async fn open_step_error(args: Value, why: Option<&str>) -> String {
+    let step = Step { tool: "browser_act".into(), args: args.to_string() };
+    let outcome = retry_loop(
+        "Post it",
+        |_, slot| {
+            slot.put(step.clone());
+            let ended = match why {
+                Some(w) => Err(w.to_string()),
+                None => Ok("Done for now.".to_string()),
+            };
+            async move { ended }
+        },
+        |_, _, _| async { true },
+    )
+    .await;
+    // As the scheduler records it (`routes::routine_turn_error`)
+    format!("the bot's turn failed: {}", outcome.unwrap_err())
+}
+
+async fn open_send_error(why: Option<&str>) -> String {
+    open_step_error(json!({"action": "click", "ref": "e4", "name": "Send"}), why).await
+}
+
+/// A run of its own new routine that ended in `status` with `error`, and `said` as the bot's reply.
+async fn ended_run(state: &AppState, kwant: &str, status: &str, error: &str, said: Option<&str>) -> String {
+    let routine = state
+        .db
+        .create_routine(&NewRoutine {
+            kwant_id: kwant.into(),
+            name: "Daily post".into(),
+            instructions: "Post it".into(),
+            schedule: json!({"type": "interval", "every_minutes": 60}).to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let run = state.db.start_routine_run(&routine.id, "manual", "running", None).await.unwrap();
+    let message = match said {
+        Some(text) => Some(state.db.insert_message(&reply(kwant, text)).await.unwrap().id),
+        None => None,
+    };
+    state.db.finish_routine_run(&run.id, status, Some(error), message.as_deref()).await.unwrap();
+    run.id
+}
+
+/// The row's line, the same in "while you were away" and in the Inbox.
+async fn row_line(app: &Router, id: &str) -> String {
+    let away = get(app, "/api/away").await;
+    let line = find(&away["failed"], id)["summary"].clone();
+    let inbox = get(app, "/api/inbox").await;
+    assert_eq!(find(&inbox["items"], id)["summary"], line, "the Inbox and the away list say the same");
+    line.as_str().unwrap().to_string()
+}
+
+async fn first_kwant(state: &AppState) -> String {
+    state.db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap()[0].id.clone()
+}
+
+/// inbox-row-says-check-first: such a run's row says what to check, not the raw error.
+#[tokio::test]
+async fn a_routine_stopped_at_an_open_send_says_check_first_in_its_row() {
+    let (app, state, _tmp) = setup().await;
+    let kwant = first_kwant(&state).await;
+    for why in [None, Some("API Error: 500 Internal server error"), Some("Claude AI usage limit reached|1792162800")] {
+        let id = ended_run(&state, &kwant, "error", &open_send_error(why).await, None).await;
+        assert_eq!(row_line(&app, &id).await, CHECK_FIRST, "{why:?}");
+    }
+}
+
+/// inbox-row-says-check-first: it also comes before a reply the bot wrote before it stopped.
+#[tokio::test]
+async fn check_first_wins_over_the_reply_of_a_routine_stopped_at_an_open_send() {
+    let (app, state, _tmp) = setup().await;
+    let kwant = first_kwant(&state).await;
+    for status in ["error", "incomplete"] {
+        let id = ended_run(&state, &kwant, status, &open_send_error(None).await, Some("I wrote the post.")).await;
+        assert_eq!(row_line(&app, &id).await, CHECK_FIRST, "{status}");
+    }
+}
+
+/// Guard: every other failed routine run's row reads as before.
+#[tokio::test]
+async fn other_failed_routine_runs_keep_their_line() {
+    let (app, state, _tmp) = setup().await;
+    let kwant = first_kwant(&state).await;
+
+    let id = ended_run(&state, &kwant, "error", "the provider timed out", None).await;
+    assert_eq!(row_line(&app, &id).await, "the provider timed out");
+    let id = ended_run(&state, &kwant, "error", "the provider timed out", Some("I read two pages.")).await;
+    assert_eq!(row_line(&app, &id).await, "I read two pages.");
+
+    // A step that can't have sent anything, still busy after its retries
+    let harmless = open_step_error(json!({"action": "scroll"}), None).await;
+    let id = ended_run(&state, &kwant, "error", &harmless, None).await;
+    assert_eq!(row_line(&app, &id).await, "the bot's turn failed: the browser stayed busy after 2 automatic retries of `browser_act`");
+
+    // A usage-limit line is still left out
+    let limit = "You've hit your session limit · resets 3am (Europe/Berlin)";
+    let id = ended_run(&state, &kwant, "error", limit, None).await;
+    assert_eq!(row_line(&app, &id).await, "Failed");
+
+    // The reply doesn't decide, only the run's own error does
+    let quoted = open_send_error(None).await;
+    let id = ended_run(&state, &kwant, "error", "the provider timed out", Some(&quoted)).await;
+    let line = row_line(&app, &id).await;
+    assert!(line.starts_with("the bot's turn failed: the browser was busy at `browser_act`"), "{line}");
+}
+
+/// Guard: a failed hand-off's row is unchanged, also when it stopped at an open Send.
+#[tokio::test]
+async fn a_failed_hand_off_keeps_its_line() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap();
+    let error = open_send_error(None).await;
+    let (id, _) = delegation(&state, &kwants[0].id, &kwants[1].id, "Post it", "failed", Some(&error)).await;
+    let line = row_line(&app, &id).await;
+    assert!(line.starts_with("the bot's turn failed: the browser was busy at `browser_act`"), "{line}");
 }

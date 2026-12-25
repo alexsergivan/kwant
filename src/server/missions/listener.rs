@@ -203,7 +203,10 @@ async fn hold(state: &AppState, task: &Task, owner: &str, context_id: &str) {
 /// the task moved.
 async fn finish(state: &AppState, task: &Task, to: &str, why: &str) -> bool {
     let mut from = task.state.clone();
-    if !matches!(from.as_str(), "working" | "needs_you") {
+    // A hand-off whose turn after a late answer failed or was stopped: its card went to review with
+    // the first result, and nobody is asked to review that one any more
+    let late = from == "review" && matches!(to, "failed" | "cancelled") && task.source_kind == "delegation";
+    if !late && !matches!(from.as_str(), "working" | "needs_you") {
         return false;
     }
     if to == "review" && from == "needs_you" {
@@ -267,6 +270,13 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
     match (task, d.status.as_str()) {
         (None, _) => {}
         (Some(t), _) if live && t.state == "ready" => hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await,
+        // Open again: the turn after a late answer waits for a limit. Nobody reviews the first
+        // result any more, so its card is at work until the retry has run
+        (Some(t), _) if live && t.state == "review" => {
+            if let Ok(t) = transition(state, &t.id, "review", "ready", Actor::Kwant, "kwant", TaskChange::default()).await {
+                hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await;
+            }
+        }
         // Sent back to Ready after the hand-off ended (the person unblocked or retried the card,
         // or AutoFix retried it): the board never runs hand-offs itself, so it goes on here
         (Some(t), status) if t.state == "ready" => {

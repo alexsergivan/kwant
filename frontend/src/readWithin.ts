@@ -5,6 +5,9 @@ type Fetch = typeof fetch;
 /** How long a screen waits for a list before it says the list didn't load. */
 export const READ_LIMIT_MS = 15_000;
 
+/** What `readWithin` fails with when the limit ran out, so a caller can tell it from an answer that failed. */
+export class NoAnswerInTime extends Error {}
+
 /**
  * One read, its answer's text included, that fails when it isn't done after `ms`. Only for reads: a change may have
  * worked although no answer came. An answer after the limit is dropped. When `left` aborts (the page is gone), the
@@ -23,7 +26,7 @@ export function readWithin<T>(send: Fetch, ms: number, left: AbortSignal, read: 
       request.abort();
     };
     const timer = setTimeout(() => {
-      reject(new Error('No answer in time'));
+      reject(new NoAnswerInTime('No answer in time'));
       leave();
     }, ms);
     left.addEventListener('abort', leave);
