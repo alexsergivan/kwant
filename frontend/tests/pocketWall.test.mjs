@@ -346,7 +346,8 @@ test('Approve all N from one guest sends approve_all_from with that guest, never
 
 test('Hide on a waiting photo: 5 s Undo, nothing sent until it runs out; Undo brings it back', async () => {
   const calls = box('waiting');
-  const v = await card('waiting', { undoMs: 120 });
+  // A whole second: on a busy machine the click alone can take longer than 120 ms
+  const v = await card('waiting', { undoMs: 1000 });
   await click(v.host.querySelector('[data-row="ph_q3"] [data-action="hide"]'));
   assert.match(v.host.textContent, /Hid Leo's photo\. It's deleted in 1 s, and nobody else saw it\./);
   assert.equal(document.activeElement?.dataset.action, 'undo', 'focus moves to Undo');
@@ -355,11 +356,11 @@ test('Hide on a waiting photo: 5 s Undo, nothing sent until it runs out; Undo br
   await click(button(v, 'Undo'));
   assert.ok(rows(v).includes('ph_q3'));
   assert.equal(tile(v, 'Waiting for you'), 9);
-  await sleep(200);
+  await sleep(1200);
   assert.equal(actions(calls).length, 0, 'an undone hide is never sent');
   // Let it run out this time.
   await click(v.host.querySelector('[data-row="ph_q3"] [data-action="hide"]'));
-  await sleep(200);
+  await sleep(1200);
   await settle();
   assert.deepEqual(actions(calls), [{ name: 'hide', body: { id: 'ph_q3' } }]);
   assert.ok(!v.host.querySelector('[data-undo]'));

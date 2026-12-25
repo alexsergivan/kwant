@@ -2502,7 +2502,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       },
       onOpen: onStreamOpen,
       onError: onStreamError,
-      signedIn: () => streamSignInCheck(),
+      signedIn: (left) => streamSignInCheck(undefined, left),
       onSignedOut: () => window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)),
     });
 

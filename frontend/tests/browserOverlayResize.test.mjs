@@ -40,6 +40,13 @@ const m = await loadBundled(`
   export { BrowserControlOverlay, fitWidthView, PINCH_HINT_KEY, PINCH_HINT_MS, PINCH_HINT_FADE_MS, OVERLAY_RESIZE_DEBOUNCE_MS } from './src/components/BrowserControlOverlay';
   export { fitView, zoomToBox } from './src/browserGestures';
 `);
+// The transform as jsdom writes it back (it shortens `translate(0px, 0px)` and rounds long numbers)
+const asWritten = (transform) => {
+  const el = document.createElement('i');
+  el.style.transform = transform;
+  assert.notEqual(el.style.transform, '', transform);
+  return el.style.transform;
+};
 const settle = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -113,7 +120,7 @@ test('a page that keeps its own size opens fit-width and top-aligned, not fit-co
   const scale = 844 / 1280;
   assert.notEqual(m.fitView(stageSize, page).scale, scale, 'contain would differ here');
   assert.deepEqual(m.fitWidthView(stageSize, page), { scale, tx: 0, ty: 0 });
-  assert.equal(o.img().style.transform, `translate(0px, 0px) scale(${scale})`);
+  assert.equal(o.img().style.transform, asWritten(`translate(0px, 0px) scale(${scale})`));
   await o.unmount();
 });
 
@@ -123,7 +130,7 @@ test('a known CAPTCHA box still wins over fit-width', async () => {
   const target = { x: 500, y: 300, width: 300, height: 80 };
   const o = await renderOverlay({ resizeIgnored: true, page, captcha: { target } });
   const v = m.zoomToBox(target, stageSize, page);
-  assert.equal(o.img().style.transform, `translate(${v.tx}px, ${v.ty}px) scale(${v.scale})`);
+  assert.equal(o.img().style.transform, asWritten(`translate(${v.tx}px, ${v.ty}px) scale(${v.scale})`));
   await o.unmount();
 });
 

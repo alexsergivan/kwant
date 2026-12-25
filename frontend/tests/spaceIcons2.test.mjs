@@ -14,6 +14,8 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'N
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 g.IS_REACT_ACT_ENVIRONMENT = false;
+// jsdom has no AnimationEvent; without one React listens for webkitAnimationEnd instead of animationend
+g.AnimationEvent = g.window.AnimationEvent = class extends g.window.Event {};
 let reduced = false;
 g.window.matchMedia = (q) => ({ matches: reduced && q.includes('prefers-reduced-motion'), media: q, addEventListener() {}, removeEventListener() {} });
 g.fetch = g.window.fetch = async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -85,6 +87,7 @@ test('a new space takes the first unused icon of the 24', async () => {
 test('arrows, Home and End move the pick; aria-checked and focus follow; up/down use the live column count', async () => {
   const host = await newSpace();
   const grid = host.querySelector('[role="radiogroup"]');
+  grid.style.gridTemplateColumns = '40px '.repeat(8); // no stylesheet here, so say the 8 columns
   const at = () => checked(host).getAttribute('aria-label');
   await key(checked(host), 'ArrowRight');
   assert.equal(at(), 'Icon: code');
