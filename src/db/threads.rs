@@ -498,6 +498,7 @@ impl Database {
             "DELETE FROM delegations WHERE thread_id = ?1",
             "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ?1",
             "DELETE FROM questions WHERE thread_id = ?1",
+            "DELETE FROM outsider_thread_turns WHERE thread_id = ?1",
         ] {
             sqlx::query(sql).bind(id).execute(&mut *tx).await?;
         }

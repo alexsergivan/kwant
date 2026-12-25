@@ -195,7 +195,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         extra_meta: json!({ "pocket_code": code, "guest_reply": true }),
     };
     let mark = state.db.thread_mark(&thread_id).await.ok();
-    let Some(result) = outsider::run_outsider_turn(state, turn).await else {
+    let Some((_job, result)) = outsider::run_outsider_turn(state, turn).await else {
         let _ = pocket::server_event(state, code, "idle", &json!({ "guest": guest })).await;
         return false;
     };
@@ -252,6 +252,12 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, 
     if deliver(state, &code, &guest, maker, &label, kwant, result, None).await.is_err() {
         tracing::info!(code = %code, "a resumed guest turn's reply found no guest to reach");
     }
+}
+
+/// Whether this guest was handed to the host since `since` ([`outsider::card_closed`]).
+pub(in crate::server) async fn handed_over_since(state: &AppState, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some((_, s, guest, _)) = guest_of_thread(state, thread_id).await else { return false };
+    desk::waiting_guests(&s.spec, &s.kit_state).iter().any(|w| w.guest == guest && w.booking.is_none() && w.at >= since)
 }
 
 /// late-approval-reaches-outsider: the note a resumed guest turn's prompt ends with, the one

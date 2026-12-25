@@ -191,7 +191,7 @@ test('a failed send takes the bubble back, puts the question in the box, and Sen
     assert.equal(p.times(ONE), 0, 'no bubble for what was not sent');
     assert.doesNotMatch(p.reads(), /Reading the manual/);
     assert.equal(p.field().value, ONE);
-    assert.deepEqual(p.chips(), [WHO, MAKE], 'the one in the box is not offered twice');
+    assert.deepEqual(p.chips(), [], 'no strip beside the error: on a short page the two push the box out of view');
     m.flushSync(() => again.click());
     assert.deepEqual(p.sends.map((s) => s.prompt), [ONE, ONE]);
     assert.equal(p.times(ONE), 1);
@@ -219,7 +219,7 @@ for (const [status, why, cause] of DRAFT_CASES)
       assert.ok(said.includes('Not sent to Pip'), said);
       assert.ok(said.includes(`${cause} Send again sends “${ONE}”.`), said);
       assert.doesNotMatch(said, /Your text is kept|comes back by itself/);
-      assert.deepEqual(p.chips(), [WHO, MAKE], 'the one behind Send again is not offered twice');
+      assert.deepEqual(p.chips(), [], 'no strip beside the error');
       m.flushSync(() => again.click());
       assert.equal(p.sends[1].prompt, ONE);
       p.sends[1].accept();
@@ -261,5 +261,129 @@ test('a long question is cut at 60 characters where the error names it, and sent
     assert.equal(p.sends[1].prompt, long);
   } finally {
     p.close();
+  }
+});
+
+// ---------- pip-chips-short-page ----------
+
+const sendAgain = (p) => [...p.host.querySelectorAll('button')].find((b) => b.textContent === 'Send again');
+const said = (p) => p.host.querySelector('[data-problem="pip-send"]')?.textContent ?? '';
+
+test('no strip beside any failed send, a restart too; it comes back when the failed question is deleted', async () => {
+  for (const status of [500, 503, 404]) {
+    const p = await panel([pips('Hi, I am Pip.')], { phone: true });
+    try {
+      p.tap(ONE);
+      p.sends[0].refuse(status);
+      await until('the error', () => said(p));
+      assert.equal(p.field().value, ONE);
+      assert.deepEqual(p.chips(), [], `${status}: only the error and the box`);
+      assert.doesNotMatch(p.list().className, /(^|\s)p[ytb]?-/, 'space on the list itself is height it cannot give to the box on a short page');
+      p.type('How do I ask one');
+      assert.ok(said(p), 'editing the question keeps the error');
+      p.type('');
+      assert.equal(said(p), '', 'nothing left to send again');
+      assert.deepEqual(p.chips(), [WHO, MAKE, ONE]);
+    } finally {
+      p.close();
+    }
+  }
+});
+
+test('after Send again, focus is in the box on a computer and on the panel on a phone, never on the page', async () => {
+  for (const phone of [false, true])
+    for (const draft of ['', 'Can Pip read my']) {
+      const p = await panel([pips('Hi, I am Pip.')], { phone });
+      try {
+        p.tap(ONE);
+        if (draft) p.type(draft);
+        p.sends[0].refuse();
+        const again = await until('Send again', () => sendAgain(p));
+        again.focus();
+        m.flushSync(() => again.click());
+        assert.equal(p.sends[1].prompt, ONE);
+        const want = phone ? p.host.querySelector('[data-guide-panel]') : p.field();
+        assert.ok(document.activeElement === want, `${phone ? 'phone' : 'computer'}: ${document.activeElement.outerHTML.slice(0, 80)}`);
+      } finally {
+        p.close();
+      }
+    }
+});
+
+const [FIRST, SECOND, THIRD] = ['Can a routine post to two channels?', 'Can Pip read my files?', 'Where is my data?'];
+
+/** FIRST was sent, SECOND typed meanwhile, and FIRST failed. */
+async function firstFailed() {
+  const p = await panel([pips('Hi, I am Pip.')]);
+  p.type(FIRST);
+  p.submit();
+  p.type(SECOND);
+  p.sends[0].refuse();
+  await until('Send again', () => sendAgain(p));
+  return p;
+}
+
+test('a typed question that failed stays with Send again when you send something else', async () => {
+  const p = await firstFailed();
+  try {
+    p.submit();
+    assert.equal(p.sends[1].prompt, SECOND);
+    assert.equal(p.field().value, '');
+    // One line now: on a short page the full error leaves no room for the bubble and the answer.
+    const small = () => {
+      assert.equal(said(p), `Not sent: “${FIRST}”Send again`);
+      assert.equal(p.host.querySelector('[data-problem="pip-send"] details'), null, 'no Show details');
+    };
+    small();
+    assert.equal(sendAgain(p).disabled, true, 'one send at a time');
+    p.sends[1].accept();
+    await until('the second is saved', () => !p.host.querySelector('[data-guide-pending]') && !sendAgain(p).disabled);
+    small();
+    m.flushSync(() => sendAgain(p).click());
+    assert.equal(p.sends[2].prompt, FIRST);
+    assert.equal(said(p), '');
+  } finally {
+    p.close();
+  }
+});
+
+test('both fail: one is in the box and the other behind Send again, whatever the second error is', async () => {
+  for (const status of [500, 503, 404]) {
+    const p = await firstFailed();
+    try {
+      p.submit();
+      p.sends[1].refuse(status);
+      await until('the second is back in the box', () => p.field().value === SECOND);
+      assert.ok(said(p).includes(`Send again sends “${FIRST}”.`), `${status}: ${said(p)}`);
+      assert.match(said(p), /^Not sent to Pip/, `${status}: the whole error again`);
+      m.flushSync(() => sendAgain(p).click());
+      assert.equal(p.sends[2].prompt, FIRST);
+      assert.equal(p.field().value, SECOND);
+    } finally {
+      p.close();
+    }
+  }
+});
+
+test('two fail while you type a third: Send again sends them one after the other, and the third stays in the box', async () => {
+  for (const status of [500, 404]) {
+    const p = await firstFailed();
+    try {
+      p.submit();
+      p.type(THIRD);
+      p.sends[1].refuse(status);
+      await until('the second failed', () => !p.host.querySelector('[data-guide-pending]') && !sendAgain(p).disabled);
+      for (const [i, q] of [FIRST, SECOND].entries()) {
+        assert.ok(said(p).includes(i ? `Not sent: “${q}”` : `Send again sends “${q}”.`), said(p));
+        m.flushSync(() => sendAgain(p).click());
+        assert.equal(p.sends[2 + i].prompt, q);
+        p.sends[2 + i].accept();
+        await until('it is saved', () => !p.host.querySelector('[data-guide-pending]') && !sendAgain(p)?.disabled);
+      }
+      assert.equal(said(p), '');
+      assert.equal(p.field().value, THIRD);
+    } finally {
+      p.close();
+    }
   }
 });
