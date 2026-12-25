@@ -471,14 +471,14 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
         follow_up_at: (minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(minutes)),
     };
     // Waits for a sibling of the same lead and chat that is still open; anything else is ignored.
-    // One that ends from here on is noticed when this one starts (see [`Created::start`])
+    // One that ends from here on is noticed when this one starts (see [`Created::start`]). One that
+    // can't be read is an error, not "nothing to wait for": the task would run without its result
     let prereq = match &req.after {
         Some(id) => state
             .db
             .get_delegation(id)
             .await
-            .ok()
-            .flatten()
+            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".into()))?
             .filter(|p| p.lead_kwant_id == new.lead_kwant_id && p.origin_context() == new.origin_context() && p.is_open()),
         None => None,
     };

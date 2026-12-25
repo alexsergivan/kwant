@@ -209,6 +209,41 @@ async fn a_hand_off_that_cant_be_saved_leaves_nothing_behind() {
     assert_eq!(messages(&env, &env.a).await.len(), lines, "the chat doesn't say it was handed on");
 }
 
+/// late-hand-off-check-waits-for-the-database: an error while reading what it should wait for was
+/// taken for "nothing to wait for", so it ran at once without the result.
+#[tokio::test]
+async fn a_hand_off_whose_wait_cant_be_read_isnt_started() {
+    let env = setup().await;
+    let first = save(&env, saved(&env, "Unread numbers", "Get the numbers REPLYTAG:urnumbers")).await;
+    // Not text, so reading the row is an error
+    run_sql(&env, &format!("UPDATE delegations SET error = x'ff' WHERE id = '{}'", first.id)).await;
+    assert!(env.state.db.get_delegation(&first.id).await.is_err(), "what it waits for can't be read");
+    assert_eq!(env.state.db.count_open_delegations(&env.a).await.unwrap(), 1, "the check before it still works");
+    let threads = env.state.db.list_threads(&env.b, true, 50).await.unwrap().len();
+    let lines = messages(&env, &env.a).await.len();
+    let mut req = request(&env, "Unread report", "Write the report REPLYTAG:urreport").await;
+    req.after = Some(first.id.clone());
+
+    let err = delegation::start(&env.state, req).await.unwrap_err();
+    assert_eq!(err, (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string()));
+    assert_eq!(env.state.db.list_threads(&env.b, true, 50).await.unwrap().len(), threads, "no thread for it");
+    assert_eq!(messages(&env, &env.a).await.len(), lines, "the chat doesn't say it was handed on");
+    assert!(env.state.turns.active_turns().is_empty(), "bot B has no turn");
+    run_sql(&env, "UPDATE delegations SET error = NULL").await;
+    let left = env.state.db.list_delegations(None, None, 50).await.unwrap();
+    assert_eq!(left.iter().map(|d| &d.id).collect::<Vec<_>>(), [&first.id], "no half hand-off");
+
+    // The same request again, now that the row can be read: it waits, then runs once with the result
+    let mut req = request(&env, "Unread report", "Write the report REPLYTAG:urreport").await;
+    req.after = Some(first.id.clone());
+    let second = delegation::start(&env.state, req).await.unwrap();
+    assert_eq!((second.status.as_str(), &second.after_delegation_id), ("queued", &Some(first.id.clone())));
+    delegation::interrupt_open(&env.state).await;
+    completed(&env, &second).await;
+    let run = only_run("Unread report");
+    assert!(run.contains(WAITED) && run.contains("answer urnumbers"), "it starts with the result it waited for: {run}");
+}
+
 #[tokio::test]
 async fn a_hand_off_that_waits_for_nothing_restarts_once() {
     let env = setup().await;
