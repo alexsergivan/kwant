@@ -70,6 +70,8 @@ pub struct Session {
     pub task_id: Option<String>,
     /// The accepted brief, once `submit_brief` took one.
     pub brief: Option<Brief>,
+    /// kwant's sentence when no account could run the turn (`profile_turn::CantRun`).
+    pub cant_run: Option<String>,
 }
 
 impl Session {
@@ -121,6 +123,13 @@ fn sessions() -> std::sync::MutexGuard<'static, HashMap<String, Session>> {
 /// Opens the brief turn's ledger for its chat (replacing an older one).
 pub fn open(session: Session) {
     sessions().insert(session.thread_id.clone(), session);
+}
+
+/// Keeps why no account could run the brief turn of a chat, for the card.
+pub fn cant_run(thread_id: &str, why: String) {
+    if let Some(s) = sessions().get_mut(thread_id) {
+        s.cant_run = Some(why);
+    }
 }
 
 /// Closes it and hands back what it read and the accepted brief.

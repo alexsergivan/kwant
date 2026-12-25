@@ -702,6 +702,41 @@ impl CantRun {
     }
 }
 
+/// Why a turn that shows its failure outside a chat gave no reply.
+#[derive(Debug, Clone, Default)]
+pub struct TurnFailed {
+    /// The turn's error. It can carry an engine's own words, so it's never shown to the person.
+    pub error: String,
+    /// kwant's own sentence when no account could run the turn (see [`CantRun`]): safe to show.
+    pub cant_run: Option<String>,
+}
+
+impl From<String> for TurnFailed {
+    fn from(error: String) -> Self {
+        TurnFailed { error, cant_run: None }
+    }
+}
+
+/// One turn for a caller that shows a failure outside the chat, at most `limit` long (then its
+/// error is `timed_out`). The sentence slot is this turn's own, so an earlier try's never carries
+/// over, and it only counts when the turn itself ended.
+pub(super) async fn turn_or_why(
+    scope: &super::routes::TurnScope,
+    bot: &crate::db::models::Kwant,
+    prompt: String,
+    mut opts: super::routes::TurnOpts,
+    limit: std::time::Duration,
+    timed_out: &str,
+) -> Result<String, TurnFailed> {
+    let slot = CantRun::default();
+    opts.cant_run = Some(slot.clone());
+    match tokio::time::timeout(limit, super::routes::turn_once(scope, bot, prompt, opts)).await {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(error)) => Err(TurnFailed { error, cant_run: slot.take() }),
+        Err(_) => Err(timed_out.to_string().into()),
+    }
+}
+
 /// The chat message `bot` leaves when nothing can run its turn because the sign-in (or key,
 /// `keyed`) of account `p` was refused, and its `meta`: kind `setup_needed`, reason `signed_out`,
 /// with the card's own line and the account its button opens (as in [`gave_up_account`]).
