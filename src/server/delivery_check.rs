@@ -41,7 +41,7 @@
 //! the same plan the prompt's "[What to deliver]" hint renders, read through [`Expect::from_plan`].
 //! The continuation carries that plan; it never makes a new one from kwant's own prompt.
 
-use super::deploy_claims::claimed_deploy;
+use super::deploy_claims::{claimed_after_a_try, claimed_deploy};
 use super::home_claims::{claimed_change, claimed_home_change};
 use crate::mcp::prod_floor::{self, DevCtx, FloorKind};
 use super::picture_claims::claims_picture;
@@ -573,7 +573,11 @@ pub fn deploy_miss(reply: &str, seen: &Seen) -> Option<String> {
     if deploy_backed(deploy) || deploy.on_card || seen.declined {
         return None;
     }
-    claimed_deploy(reply)
+    if deploy.tried {
+        claimed_after_a_try(reply)
+    } else {
+        claimed_deploy(reply)
+    }
 }
 
 /// 27e: what a turn's Home Assistant steps left unbacked: the claimed change and the failed
@@ -2914,6 +2918,18 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
             let v = check(honest, None, false, &seen);
             assert!(v.missing.is_empty() && v.continue_with.is_none(), "{honest}: {v:?}");
         }
+    }
+
+    /// An episode or a post that is live is no deploy, unless a deploy ran in the turn and failed.
+    #[test]
+    fn a_post_that_is_live_continues_only_after_a_failed_deploy() {
+        for reply in ["The post is live.", "**Episode 3 is live:** the title", "**Live check (Task 7):** it saves."] {
+            let v = check(reply, None, false, &shipped(json!([]), &[]));
+            assert!(v.missing.is_empty() && v.continue_with.is_none(), "{reply}: {v:?}");
+        }
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]);
+        assert_eq!(check("The post is live.", None, false, &failed).missing, [Missing::DeployClaim]);
+        assert!(check("The post isn't live yet.", None, false, &failed).missing.is_empty());
     }
 
     #[test]

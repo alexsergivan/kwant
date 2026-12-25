@@ -771,6 +771,8 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     for k in &consult {
         let mut opts = TurnOpts::default();
         (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
+        // The model's error is no view: the bot decides without this teammate
+        opts.error_result_fails = true;
         if let Ok(view) = turn_once(scope, k, consult_prompt(&kwant.name, &held.text), opts).await {
             views.push((k.name.clone(), view));
         }
@@ -785,6 +787,8 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     let hook = HookSlot::default();
     let mut opts = TurnOpts::default();
     (opts.quiet_failure, opts.purpose, opts.hook) = (true, Some(PURPOSE.into()), Some(hook.clone()));
+    // The model's error is no decided reply: the held one is posted instead
+    opts.error_result_fails = true;
     // The decided reply is the one the person sees: it delivers what their message asked for
     opts.delivery = held.delivery.clone().map(Box::new);
     opts.delivery_next = held.delivery_next.clone();

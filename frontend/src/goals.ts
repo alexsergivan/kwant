@@ -30,6 +30,7 @@ export type GoalEventKind =
   | 'mission_opened'
   | 'investigated'
   | 'fix_approved'
+  | 'stopped'
   | 'replanned'
   | 'conflict'
   | 'waiting'
@@ -620,6 +621,7 @@ const NEEDS_YOU_REASONS: Record<string, string> = {
   max_attempts: 'the fixes so far didn’t bring it back',
   conflict: 'fixing another goal broke it, so nothing runs on its own',
   declined: 'you chose Not now',
+  stopped: 'you stopped it',
   fix_ready: 'a fix is ready for your OK',
   unknown_24h: 'it couldn’t be checked for a day',
   no_fix_check: 'no fix can be tested against its checks',
@@ -705,6 +707,8 @@ export function goalEventText(e: Pick<GoalEvent, 'kind' | 'actor' | 'detail'>, n
       return 'Fix verified: the checks pass again';
     case 'fix_failed':
       return 'The fix didn’t work';
+    case 'stopped':
+      return d.what === 'look' ? 'You stopped the look into it' : 'You stopped the fix';
     case 'replanned': {
       const n = typeof d.attempt === 'number' ? d.attempt : Number(txt(d.attempt));
       return Number.isFinite(n) && n > 1 ? `Trying another fix (attempt ${n})` : 'Trying another fix';
@@ -1104,8 +1108,11 @@ export type GoalDecision =
   | { kind: 'approve' }
   /** One decision per incident. `taskId` is the held Fix; without a report (`looking`) there are no buttons yet. */
   | { kind: 'run'; taskId: string | null; phase: DiagnosisPhase; diagnosis: Diagnosis }
-  /** The person chose Not now: not a request, so nothing asks for them (B.0 rule 1). */
-  | { kind: 'declined'; taskId: string | null; at: string | null }
+  /**
+   * The person chose Not now, or stopped the look or the fix (`stopped`): not a request, so nothing asks for
+   * them (B.0 rule 1). A stopped one is tried again on its own task (`retry`) while its mission is open.
+   */
+  | { kind: 'declined'; taskId: string | null; at: string | null; stopped?: 'retry' | 'over' }
   | { kind: 'needs_you'; text: string }
   | null;
 
@@ -1207,6 +1214,7 @@ export function goalDecision(g: Goal, events: GoalEvent[] = [], now: number = Da
   if (status === 'draft') return { kind: 'approve' };
   const task = heldFixTask(g);
   if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'declined') return { kind: 'declined', taskId: task, at: g.updated_at || null };
+  if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'stopped') return { kind: 'declined', taskId: null, at: null, stopped: g.open_mission && isOpenMission(g.open_mission) ? 'retry' : 'over' };
   // The server reports a held fix as needs_you / fix_ready (suggest mode, the look is done): that is the
   // same decision as a failing goal with a held fix, so it gets Fix it / Not now / Always fix.
   if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'fix_ready' && task) {
@@ -1231,7 +1239,7 @@ export function goalDecision(g: Goal, events: GoalEvent[] = [], now: number = Da
 
 /**
  * The status the strip draws (D3, D6): everything `shownStatus` does, plus
- * - `needs_you` for `declined` reads Failing: the person chose it, so it isn't a request;
+ * - `needs_you` for `declined` or `stopped` reads Failing: the person chose it, so it isn't a request;
  * - in suggest mode with the Fix held, Failing while the bot looks and Needs you once the decision is ready;
  *   Fixing only while a fix actually runs (fix mode, or after Fix it).
  */

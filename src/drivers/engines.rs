@@ -1337,6 +1337,53 @@ fn unavailable(target_model: &str, reports: &[EngineReport]) -> String {
     )
 }
 
+/// Where a server-side read (a letter, a loose end, a kwant Life read) goes: Life spec R3.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerReaderRoute {
+    /// kwant Cloud's AI gateway (`KWNT_HOSTED`): the "kwant AI" account's key and model.
+    Gateway { base: String, key: String, model: String },
+    /// Claude's API with the Settings key (or `ANTHROPIC_API_KEY`).
+    Api { key: String, model: String },
+    /// The signed-in `claude` CLI.
+    Cli { bin: String, model: String },
+    /// Only a local Ollama model is set up: callers that need Claude say so.
+    Ollama,
+}
+
+/// The gateway's model when the "kwant AI" account names none (Cloud spec §8: Haiku 5.5).
+pub const GATEWAY_EVERYDAY_MODEL: &str = "kwant-ai/everyday";
+
+/// The one way server-side reads reach a model. On kwant Cloud (`config.hosted`) every read goes
+/// to `config.ai_url` with the key of the "kwant AI" Custom API account (the
+/// `anthropic-messages` endpoint whose base URL is that gateway); nothing falls back to another
+/// account. Otherwise [`system_route`] for `model` with the Claude Settings key.
+pub async fn server_reader_route(state: &crate::server::AppState, model: &str) -> Result<ServerReaderRoute, String> {
+    if state.config.hosted {
+        const NOT_SET_UP: &str = "kwant AI isn't set up on this space yet";
+        let base = state.config.ai_url.as_deref().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).ok_or(NOT_SET_UP)?;
+        let same = |u: &str| {
+            let strip = |u: &str| u.trim().trim_end_matches('/').trim_end_matches("/v1").to_lowercase();
+            strip(u) == strip(&base)
+        };
+        let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
+        let mut found: Vec<_> = endpoints.into_values().filter(|e| e.protocol == "anthropic-messages" && same(&e.base_url)).collect();
+        found.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
+        for e in found {
+            if let Some(key) = state.db.get_profile_key(&e.profile_id).await.ok().flatten().map(|k| k.0).filter(|k| !k.trim().is_empty()) {
+                let model = e.model.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| GATEWAY_EVERYDAY_MODEL.into());
+                return Ok(ServerReaderRoute::Gateway { base, key, model });
+            }
+        }
+        return Err(NOT_SET_UP.into());
+    }
+    let key = state.db.get_setting(Engine::Claude.key_setting()).await.ok().flatten();
+    match system_route(&state.engines, model, key, crate::drivers::find_cli_binary)? {
+        SystemRoute::Api { key, .. } => Ok(ServerReaderRoute::Api { key, model: model.to_string() }),
+        SystemRoute::Cli { bin, .. } => Ok(ServerReaderRoute::Cli { bin, model: model.to_string() }),
+        SystemRoute::Ollama => Ok(ServerReaderRoute::Ollama),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1785,52 +1832,5 @@ mod tests {
         assert_eq!(EngineId::MistralApi.family(), Some(Engine::Mistral));
         assert_eq!(EngineId::of_family(Engine::Mistral), (EngineId::MistralApi, EngineId::MistralApi));
         assert!(EngineId::ALL.contains(&EngineId::MistralApi));
-    }
-}
-
-/// Where a server-side read (a letter, a loose end, a kwant Life read) goes: Life spec R3.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ServerReaderRoute {
-    /// kwant Cloud's AI gateway (`KWNT_HOSTED`): the "kwant AI" account's key and model.
-    Gateway { base: String, key: String, model: String },
-    /// Claude's API with the Settings key (or `ANTHROPIC_API_KEY`).
-    Api { key: String, model: String },
-    /// The signed-in `claude` CLI.
-    Cli { bin: String, model: String },
-    /// Only a local Ollama model is set up: callers that need Claude say so.
-    Ollama,
-}
-
-/// The gateway's model when the "kwant AI" account names none (Cloud spec §8: Haiku 5.5).
-pub const GATEWAY_EVERYDAY_MODEL: &str = "kwant-ai/everyday";
-
-/// The one way server-side reads reach a model. On kwant Cloud (`config.hosted`) every read goes
-/// to `config.ai_url` with the key of the "kwant AI" Custom API account (the
-/// `anthropic-messages` endpoint whose base URL is that gateway); nothing falls back to another
-/// account. Otherwise [`system_route`] for `model` with the Claude Settings key.
-pub async fn server_reader_route(state: &crate::server::AppState, model: &str) -> Result<ServerReaderRoute, String> {
-    if state.config.hosted {
-        const NOT_SET_UP: &str = "kwant AI isn't set up on this space yet";
-        let base = state.config.ai_url.as_deref().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).ok_or(NOT_SET_UP)?;
-        let same = |u: &str| {
-            let strip = |u: &str| u.trim().trim_end_matches('/').trim_end_matches("/v1").to_lowercase();
-            strip(u) == strip(&base)
-        };
-        let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
-        let mut found: Vec<_> = endpoints.into_values().filter(|e| e.protocol == "anthropic-messages" && same(&e.base_url)).collect();
-        found.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
-        for e in found {
-            if let Some(key) = state.db.get_profile_key(&e.profile_id).await.ok().flatten().map(|k| k.0).filter(|k| !k.trim().is_empty()) {
-                let model = e.model.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| GATEWAY_EVERYDAY_MODEL.into());
-                return Ok(ServerReaderRoute::Gateway { base, key, model });
-            }
-        }
-        return Err(NOT_SET_UP.into());
-    }
-    let key = state.db.get_setting(Engine::Claude.key_setting()).await.ok().flatten();
-    match system_route(&state.engines, model, key, crate::drivers::find_cli_binary)? {
-        SystemRoute::Api { key, .. } => Ok(ServerReaderRoute::Api { key, model: model.to_string() }),
-        SystemRoute::Cli { bin, .. } => Ok(ServerReaderRoute::Cli { bin, model: model.to_string() }),
-        SystemRoute::Ollama => Ok(ServerReaderRoute::Ollama),
     }
 }

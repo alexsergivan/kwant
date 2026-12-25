@@ -2,7 +2,7 @@
 // states, the once-per-version peek, Hide (phone) and Stop peeking, the rail "?" (Pip on a computer, #2282) and Pip's
 // menu, the panel, and Show me.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
 
@@ -26,14 +26,35 @@ const m = await loadBundled(`
 `);
 const h = m.React.createElement;
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-// Waits until fn() returns something (a slow CI runner can need more than one settle(5) for an effect chain).
-const until = async (fn, ms = 2000) => {
+// Waits until fn() returns something, and returns that (or the last falsy value after ms). A fixed settle() is only for
+// proving that something does not happen: on a slow CI machine 5 ms can pass before an answer is drawn.
+const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   for (;;) {
     const v = fn();
     if (v || Date.now() > end) return v;
     await settle(10);
   }
+};
+/** Waits for something on the page; `what` names it when it never comes. */
+const find = async (fn, what) => {
+  const el = await until(fn);
+  assert.ok(el, `${what} did not appear`);
+  return el;
+};
+// Checked before React runs: an error thrown inside flushSync has this whole test bundle (5 MB) in its stack trace,
+// and CI took 20 to 37 minutes to print that line.
+const click = (el, what = 'the button to press') => {
+  assert.ok(el, `${what} is not on the page`);
+  m.flushSync(() => el.click());
+};
+const nameOf = (el) => (el ? `<${el.tagName.toLowerCase()}> "${(el.getAttribute('aria-label') ?? el.textContent).slice(0, 60)}"` : 'nothing');
+// Never assert.equal on two elements: a failure prints both with their whole React tree.
+const sameElement = (a, b, what) => assert.ok(!!b && a === b, `${what}: expected ${nameOf(b)}, got ${nameOf(a)}`);
+const absent = (el, what = 'should not be on the page') => assert.ok(!el, `${what}: found ${nameOf(el)}`);
+const focusOn = async (get, what) => {
+  await until(() => get() && document.activeElement === get());
+  sameElement(document.activeElement, get(), what);
 };
 
 const store = () => {
@@ -118,16 +139,37 @@ test('showMe: at most 3 steps; an app-offered tour plays once per screen; a tap 
   assert.equal(m.showMe([]), false);
 });
 
+const mounted = new Set();
 const mount = () => {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const root = m.createRoot(host);
-  return { host, root, done: () => (root.unmount(), host.remove()) };
+  const done = () => {
+    if (mounted.delete(done)) root.unmount(), host.remove();
+  };
+  mounted.add(done);
+  return { host, root, done };
 };
+// A test that fails halfway leaves nothing behind. An open panel or a second "?" from it failed three later tests too.
+const plainFetch = async () => ({ ok: true, json: async () => [] });
+const phoneMedia = g.window.matchMedia;
+afterEach(async () => {
+  m.flushSync(() => m.closeGuidePanel());
+  m.flushSync(() => m.endShowMe());
+  for (const done of [...mounted]) done();
+  await settle(); // closing the panel hands focus back in a timer
+  document.body.replaceChildren();
+  m.setPipHidden(false);
+  g.window.matchMedia = phoneMedia;
+  g.fetch = g.window.fetch = plainFetch;
+});
 const guide = { id: 'pip1', name: 'Pip', removed: false };
 const homeProps = { guide, latest: '0.10.3', latestLine: null, busy: false, emptyScreen: null, onWhatsNew() {}, onOpenChat() {} };
 
-g.fetch = g.window.fetch = async () => ({ ok: true, json: async () => [] });
+g.fetch = g.window.fetch = plainFetch;
+
+/** Show me's card once it listens for Esc: focus gets there a moment earlier, and an Esc pressed in between is lost. */
+const cardReady = (r) => find(() => r.host.querySelector('[role="dialog"][data-escape-layer]'), 'the Show me card');
 
 // On a computer (every band query matches); the phone is the default here (none match).
 const desktopBand = () => {
@@ -143,38 +185,38 @@ test('rail "?" is Pip on a computer: named with its state, opens the right panel
   const r = mount();
   try {
     m.flushSync(() => r.root.render(desk()));
+    const q = await find(() => r.host.querySelector('[data-rail-help]'), 'the rail "?"');
     await settle();
-    const q = r.host.querySelector('[data-rail-help]');
     assert.ok(q.hasAttribute('data-guide-help'), 'still the [data-guide-help] for Show me and focus');
     assert.equal(q.getAttribute('aria-label'), 'Ask Pip about kwant.');
     assert.equal(q.getAttribute('title'), 'Ask Pip about kwant.');
-    assert.equal(r.host.querySelector('[data-rail-pip-mark]'), null, 'idle: no mark');
+    absent(r.host.querySelector('[data-rail-pip-mark]'), 'idle: no mark');
     // Pip's face, not a "?" glyph (Oleks: "more cute, not just "?""); hidden from the reader, the name says it.
     const face = q.querySelector('[data-rail-pip-face]');
     assert.ok(face, 'the tile draws Pip\'s face');
     assert.equal(face.getAttribute('aria-hidden'), 'true');
     assert.ok(face.firstElementChild, 'a ModernAvatar inside');
-    assert.equal(q.querySelector('svg.lucide-circle-help, svg.lucide-help-circle'), null, 'no "?" glyph');
-    m.flushSync(() => q.click());
-    await settle(5);
-    const panel = r.host.querySelector('[data-guide-panel]');
-    assert.equal(panel?.getAttribute('data-guide-panel'), 'right');
+    absent(q.querySelector('svg.lucide-circle-help, svg.lucide-help-circle'), 'no "?" glyph');
+    click(q);
+    const panel = await find(() => r.host.querySelector('[data-guide-panel]'), 'the panel');
+    assert.equal(panel.getAttribute('data-guide-panel'), 'right');
     assert.match(panel.textContent, /About: Ada/);
     assert.match(panel.textContent, /Pip sees which screen you're on, nothing else\./);
     assert.equal(q.getAttribute('aria-expanded'), 'true');
     assert.match(q.className, /kw-rail-on/);
     assert.equal(q.getAttribute('aria-label'), 'Ask Pip about kwant. Listening.');
+    await find(() => r.host.querySelector('[data-guide-chips] button'), 'the suggested questions');
     assert.equal(r.host.querySelectorAll('[data-guide-chips] button').length, 3);
     // The panel's menu: 3 items on a computer, no Hide (Pip is the rail "?", which always shows).
-    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+    click(r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]'), 'the Pip menu button');
     const items = [...r.host.querySelectorAll('[data-pip-menu] [role^="menuitem"]')].map((b) => b.textContent);
     assert.equal(items.length, 3);
     assert.match(items[0], /Open the full chat with Pip/);
     assert.match(items[1], /Stop peeking after updates.*What’s new still shows in Settings/);
     assert.match(items[2], /Remove Pip…/);
     assert.doesNotMatch(items.join(' '), /Hide Pip|Show Pip|sidebar/);
-    m.flushSync(() => q.click());
-    assert.equal(r.host.querySelector('[data-guide-panel]'), null, 'a second press closes it');
+    click(q);
+    assert.equal(r.host.querySelectorAll('[data-guide-panel]').length, 0, 'a second press closes it');
   } finally {
     m.flushSync(() => m.closeGuidePanel());
     r.done();
@@ -188,7 +230,7 @@ test('rail "?" carries Pip\'s state: a mark while it sets up or a plan is done, 
   const r = mount();
   try {
     m.flushSync(() => r.root.render(desk({ applying: true, progress: { done: 2, total: 5 } })));
-    await settle();
+    await until(() => r.host.querySelector('[data-rail-pip-mark="working"]'));
     const q = () => r.host.querySelector('[data-rail-help]');
     assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'working');
     assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-sky-400/);
@@ -196,12 +238,12 @@ test('rail "?" carries Pip\'s state: a mark while it sets up or a plan is done, 
     assert.equal(q().querySelector('[data-mood]')?.getAttribute('data-mood'), 'working', 'the face moves with Pip\'s mood');
     // Mira round 3: 24 px and bare, so the 10 px dot is the only state mark (no avatar ring on top of it).
     assert.equal(q().querySelector('[data-rail-pip-face] .kw-avatar')?.style.width, '24px', 'the face is 24 px in the 40 px tile');
-    assert.equal(q().querySelector('[data-rail-pip-face] [data-state]'), null, 'working: no avatar ring, only the dot');
+    absent(q().querySelector('[data-rail-pip-face] [data-state]'), 'working: no avatar ring, only the dot');
     m.flushSync(() => r.root.render(desk({ planDone: true, progress: { done: 5, total: 5 } })));
-    await settle();
+    await until(() => r.host.querySelector('[data-rail-pip-mark="done"]'));
     assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'done');
     assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-ok/);
-    assert.equal(q().querySelector('[data-rail-pip-face] [data-state]'), null, 'done: no holo ring, only the dot');
+    absent(q().querySelector('[data-rail-pip-face] [data-state]'), 'done: no holo ring, only the dot');
     assert.equal(q().getAttribute('aria-label'), 'Ask Pip about kwant. Done · 5 of 5 set up.');
     assert.equal(q().getAttribute('title'), q().getAttribute('aria-label'), 'the tooltip says it too, never the colour alone');
   } finally {
@@ -223,16 +265,17 @@ test('red proof (#2282 rail only): the sidebar has no Pip card, and the rail "?"
   try {
     // Docked: the sidebar is drawn and Pip is not hidden. The rail "?" is the one way in.
     m.flushSync(() => r.root.render(desk()));
+    await find(() => r.host.querySelector('[data-rail-help]'), 'the rail "?"');
     await settle();
     assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'docked: the rail "?"');
     assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 1, 'exactly one "?"');
-    assert.equal(r.host.querySelector('[data-pip-nook]'), null);
+    absent(r.host.querySelector('[data-pip-nook]'));
     // A stored Hide Pip (from the old sidebar menu) never hides it.
     m.flushSync(() => m.setPipHidden(true));
     await settle();
     assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'hidden=true: still the rail "?"');
-    m.flushSync(() => r.host.querySelector('[data-rail-help]').click());
-    await settle(5);
+    click(r.host.querySelector('[data-rail-help]'), 'the rail "?"');
+    await until(() => r.host.querySelector('[data-guide-panel]'));
     assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
   } finally {
     m.flushSync(() => m.closeGuidePanel());
@@ -250,22 +293,22 @@ test('the peek sits by the rail "?" on a computer, Pip\'s face in it; Ask Pip op
   const r = mount();
   try {
     m.flushSync(() => r.root.render(desk({ latestLine: 'Pip lives in the rail' })));
-    const peek = await until(() => r.host.querySelector('[data-pip-peek]'));
-    assert.equal(peek?.getAttribute('data-pip-peek'), 'update');
-    assert.equal(peek.parentElement, r.host.querySelector('[data-rail-help]').parentElement, 'anchored beside the rail "?"');
+    const peek = await find(() => r.host.querySelector('[data-pip-peek]'), 'the peek');
+    assert.equal(peek.getAttribute('data-pip-peek'), 'update');
+    sameElement(peek.parentElement, r.host.querySelector('[data-rail-help]')?.parentElement, 'anchored beside the rail "?"');
     assert.match(peek.className, /bottom-0 left-\[calc\(100%\+14px\)\]/);
     assert.doesNotMatch(peek.className, /left-3 right-3/);
     assert.match(peek.textContent, /kwant 0\.10\.3 is here\. Pip lives in the rail\./);
     assert.ok(peek.querySelector('[class*="rotate-45"]'), 'it points at the "?"');
     const ask = [...peek.querySelectorAll('button')].find((b) => b.textContent === 'Ask Pip');
+    assert.ok(ask, 'the peek has an Ask Pip button');
     ask.focus();
-    m.flushSync(() => ask.click());
-    await settle(5);
+    click(ask);
+    await until(() => r.host.querySelector('[data-guide-panel]') && !r.host.querySelector('[data-pip-peek]'));
     assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
-    assert.equal(r.host.querySelector('[data-pip-peek]'), null, 'the peek is done for this version');
-    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Close"]').click());
-    await settle(5);
-    assert.equal(document.activeElement, r.host.querySelector('[data-rail-help]'), 'the opener went with the peek: focus lands on the rail "?" (Mira)');
+    assert.equal(r.host.querySelectorAll('[data-pip-peek]').length, 0, 'the peek is done for this version');
+    click(r.host.querySelector('[data-guide-panel] [aria-label="Close"]'), 'Close');
+    await focusOn(() => r.host.querySelector('[data-rail-help]'), 'the opener went with the peek: focus lands on the rail "?" (Mira)');
   } finally {
     m.flushSync(() => m.closeGuidePanel());
     m.setPipHidden(false);
@@ -291,10 +334,12 @@ test('"?" opens the right-docked panel and is lit while it is open', async () =>
   m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), h(m.GuideLayer, { guide, phone: false, screen: { id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] }, version: '0.10.3', onOpenChat() {}, onRemove: async () => null }))));
   const q = r.host.querySelector('[data-guide-help]');
   assert.equal(q.getAttribute('aria-label'), 'Ask Pip about this screen');
-  m.flushSync(() => q.click());
-  await settle(5);
-  assert.equal(r.host.querySelector('[data-guide-panel]').getAttribute('data-guide-panel'), 'right');
+  click(q);
+  const panel = await find(() => r.host.querySelector('[data-guide-panel]'), 'the panel');
+  assert.equal(panel.getAttribute('data-guide-panel'), 'right');
   assert.equal(q.getAttribute('aria-expanded'), 'true');
+  // The questions come once Pip's messages have loaded.
+  await until(() => r.host.querySelector('[data-guide-chips]'));
   assert.match(r.host.textContent, /What does Pocket apps do\?/);
   assert.match(r.host.textContent, /Answers come from the kwant 0.10.3 manual on this computer\./);
   m.flushSync(() => m.closeGuidePanel());
@@ -306,13 +351,13 @@ test('Show me: a missing control gets the not-found tip and no ring; it navigate
   const r = mount();
   m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: false, navigate: (id) => went.push(id) })));
   m.flushSync(() => m.showMe([{ screen_id: 'settings/app/bots', control_id: 'renamed-away', tip: 'Turn this on.', path: ['Settings', 'All spaces', 'Bots'] }]));
-  await settle(1800);
+  await until(() => r.host.querySelector('[data-show-me="missing"]'));
   assert.deepEqual(went, ['settings/app/bots']);
   assert.equal(r.host.querySelector('[data-show-me]')?.getAttribute('data-show-me'), 'missing');
-  assert.equal(r.host.querySelector('[data-show-me-ring]'), null);
+  absent(r.host.querySelector('[data-show-me-ring]'));
   assert.match(r.host.textContent, /I couldn't find it on this screen\. It's in Settings › All spaces › Bots\./);
   assert.match(r.host.textContent, /Step 1 of 1/);
-  m.flushSync(() => [...r.host.querySelectorAll('button')].find((b) => b.textContent === 'Skip').click());
+  click([...r.host.querySelectorAll('button')].find((b) => b.textContent === 'Skip'), 'Skip');
   assert.equal(m.currentShowMe(), null);
   r.done();
 });
@@ -322,18 +367,18 @@ test('Take me there (screen only): opens the screen at once, no ring, no scrim, 
   const r = mount();
   m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: false, navigate: (id) => went.push(id) })));
   m.flushSync(() => m.showMe([{ screen_id: 'settings/routines', control_id: '', tip: 'ignored', path: ['Settings', 'All spaces', 'Routines'] }]));
-  await settle(30);
+  await until(() => r.host.querySelector('[data-show-me]'), 1400); // under the 1.5 s it looks for a control
   assert.deepEqual(went, ['settings/routines']);
   assert.equal(r.host.querySelector('[data-show-me]')?.getAttribute('data-show-me'), 'screen', 'shown without the 1.5 s wait');
-  assert.equal(r.host.querySelector('[data-show-me-ring]'), null);
-  assert.equal(r.host.querySelector('.bg-black\\/60'), null, 'no scrim');
+  absent(r.host.querySelector('[data-show-me-ring]'));
+  absent(r.host.querySelector('.bg-black\\/60'), 'no scrim');
   assert.match(r.host.textContent, /You're in Routines\./);
   assert.doesNotMatch(r.host.textContent, /couldn't find|Step 1 of 1|Skip/);
   const card = r.host.querySelector('[role="dialog"]');
-  assert.equal(card.style.bottom, '24px');
+  assert.equal(card?.style.bottom, '24px');
   await settle(1800);
   assert.doesNotMatch(r.host.textContent, /couldn't find/, 'still never says not-found');
-  m.flushSync(() => [...r.host.querySelectorAll('button')].find((b) => b.textContent === 'Got it').click());
+  click([...r.host.querySelectorAll('button')].find((b) => b.textContent === 'Got it'), 'Got it');
   assert.equal(m.currentShowMe(), null);
   r.done();
 });
@@ -345,13 +390,12 @@ test('Take me there on a phone: 16 px side margins above the safe area; a joined
   const r = mount();
   m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: true, navigate() {} })));
   m.flushSync(() => m.showMe([{ screen_id: 'inbox', control_id: '', tip: '', path: ['Inbox'] }]));
-  await settle(30);
-  const card = r.host.querySelector('[role="dialog"]');
+  const card = await cardReady(r);
   assert.equal(card.style.left, '16px');
   assert.equal(card.style.right, '16px');
   assert.match(r.host.textContent, /You're in Inbox\./);
   m.flushSync(() => card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  await settle(10);
+  await until(() => !m.currentShowMe());
   assert.equal(m.currentShowMe(), null, 'Esc closes it');
   r.done();
 });
@@ -389,12 +433,12 @@ test('Show me: no path means just "I couldn\'t find it on this screen."; a joine
   const r = mount();
   m.flushSync(() => r.root.render(h(m.ShowMeLayer, { phone: false, navigate() {} })));
   m.flushSync(() => m.showMe('settings/app/bots', 'nope'));
-  await settle(1800);
+  await until(() => r.host.querySelector('[data-show-me="missing"]'));
   assert.match(r.host.textContent, /I couldn't find it on this screen\.(?! It's in)/);
   assert.doesNotMatch(r.host.textContent, /It's in/);
   m.flushSync(() => m.endShowMe());
   m.flushSync(() => m.showMe([{ screen_id: 'settings/app/bots', control_id: 'nope', tip: '', path: 'Settings › Bots' }]));
-  await settle(1800);
+  await until(() => r.host.querySelector('[data-show-me="missing"]'));
   assert.match(r.host.textContent, /It's in Settings › Bots\./);
   m.flushSync(() => m.endShowMe());
   r.done();
@@ -408,21 +452,18 @@ test('menu: arrows reach every item, Stop peeking included; focus is visible', a
   const r = mount();
   try {
     m.flushSync(() => r.root.render(desk()));
-    await settle();
-    m.flushSync(() => r.host.querySelector('[data-rail-help]').click());
-    await settle(5);
-    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
-    await settle();
-    const menu = r.host.querySelector('[data-pip-menu]');
+    click(await find(() => r.host.querySelector('[data-rail-help]'), 'the rail "?"'));
+    click(await find(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]'), 'the Pip menu button'));
+    const menu = await find(() => r.host.querySelector('[data-pip-menu]'), 'the menu');
     const items = [...menu.querySelectorAll('[role^="menuitem"]')];
-    assert.equal(document.activeElement, items[0]);
+    await focusOn(() => items[0], 'focus starts on the first item');
     const down = () => m.flushSync(() => menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
     down();
     assert.equal(document.activeElement.getAttribute('role'), 'menuitemcheckbox', 'Stop peeking is not skipped');
     down();
     assert.match(document.activeElement.textContent, /Remove Pip/);
     down();
-    assert.equal(document.activeElement, items[0], 'wraps');
+    sameElement(document.activeElement, items[0], 'wraps');
     for (const b of items) assert.match(b.className, /focus-visible:outline-sky-300/);
   } finally {
     m.flushSync(() => m.closeGuidePanel());
@@ -435,23 +476,21 @@ test('phone: Hide Pip from here stays, and can be undone from the "?" panel\'s m
   localStorage.clear();
   const r = mount();
   m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: true }), layer(true))));
-  m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
-  await settle(5);
-  m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
-  let items = [...r.host.querySelectorAll('[data-pip-menu] [role^="menuitem"]')];
+  click(r.host.querySelector('[data-guide-help]'), 'the "?"');
+  click(await find(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]'), 'the Pip menu button'));
+  const items = [...r.host.querySelectorAll('[data-pip-menu] [role^="menuitem"]')];
   assert.equal(items.length, 4);
   assert.match(items[2].textContent, /Hide Pip from here.*Still behind every “\?”/);
-  m.flushSync(() => items[2].click());
+  click(items[2]);
   assert.equal(localStorage.getItem(m.HIDDEN_KEY), '1');
   if (!r.host.querySelector('[data-guide-panel]')) {
-    m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
-    await settle(5);
+    click(r.host.querySelector('[data-guide-help]'), 'the "?"');
   }
-  m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+  click(await find(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]'), 'the Pip menu button'));
   const show = [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Show Pip here/.test(b.textContent));
   assert.ok(show, 'Show Pip here is offered while hidden');
   assert.match(show.textContent, /Back on the tab bar/);
-  m.flushSync(() => show.click());
+  click(show);
   assert.equal(localStorage.getItem(m.HIDDEN_KEY), null);
   m.flushSync(() => m.closeGuidePanel());
   r.done();
@@ -463,22 +502,18 @@ test('Remove: says chats are deleted, a real danger button, and Keep Pip returns
   const r = mount();
   try {
     m.flushSync(() => r.root.render(desk()));
-    await settle();
-    const q = r.host.querySelector('[data-rail-help]');
+    const q = await find(() => r.host.querySelector('[data-rail-help]'), 'the rail "?"');
     q.focus();
-    m.flushSync(() => q.click());
-    await settle(5);
-    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
-    m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Remove Pip/.test(b.textContent)).click());
-    await settle(5);
-    const dlg = r.host.querySelector('[role="alertdialog"]');
+    click(q);
+    click(await find(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]'), 'the Pip menu button'));
+    click([...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Remove Pip/.test(b.textContent)), 'Remove Pip…');
+    const dlg = await find(() => r.host.querySelector('[role="alertdialog"]'), 'the question before removing');
     assert.match(dlg.textContent, /It won't come back, and your chats with Pip are deleted too\./);
     assert.doesNotMatch(dlg.textContent, /kept/);
     assert.match(dlg.querySelector('[data-pip-remove]').className, /bg-bad/);
-    assert.equal(document.activeElement, dlg.querySelector('[data-cancel]'));
-    m.flushSync(() => dlg.querySelector('[data-cancel]').click());
-    await settle(5);
-    assert.equal(document.activeElement, r.host.querySelector('[data-rail-help]'));
+    await focusOn(() => dlg.querySelector('[data-cancel]'), 'focus starts on Keep Pip');
+    click(dlg.querySelector('[data-cancel]'));
+    await focusOn(() => r.host.querySelector('[data-rail-help]'), 'focus goes back to the rail "?"');
   } finally {
     m.flushSync(() => m.closeGuidePanel());
     r.done();
@@ -492,12 +527,10 @@ test('closing a panel opened from "?" puts focus back on "?"', async () => {
   m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), layer())));
   const q = r.host.querySelector('[data-guide-help]');
   q.focus();
-  m.flushSync(() => q.click());
-  await settle(5);
-  assert.notEqual(document.activeElement, q, 'focus moved into the panel');
-  m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Close"]').click());
-  await settle(5);
-  assert.equal(document.activeElement, r.host.querySelector('[data-guide-help]'));
+  click(q);
+  await focusOn(() => r.host.querySelector('[data-guide-panel] input'), 'focus moved into the panel');
+  click(r.host.querySelector('[data-guide-panel] [aria-label="Close"]'), 'Close');
+  await focusOn(() => r.host.querySelector('[data-guide-help]'), 'focus goes back to the "?"');
   r.done();
 });
 
@@ -510,12 +543,12 @@ test('Take me there: when the opener went with the panel, Esc puts focus on "?" 
   opener.focus();
   m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), h(m.ShowMeLayer, { phone: false, navigate: () => opener.remove() }))));
   m.flushSync(() => m.showMe([{ screen_id: 'inbox', control_id: '', tip: '' }]));
-  await settle(30);
-  assert.ok(r.host.querySelector('[role="dialog"]')?.contains(document.activeElement), 'focus starts in the card');
+  const card = await cardReady(r);
+  assert.ok(card.contains(document.activeElement), 'focus starts in the card');
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await settle(20);
+  await until(() => !m.currentShowMe());
   assert.equal(m.currentShowMe(), null);
-  assert.equal(document.activeElement, r.host.querySelector('[data-guide-help]'));
+  await focusOn(() => r.host.querySelector('[data-guide-help]'), 'focus lands on the "?"');
   r.done();
 });
 
@@ -529,12 +562,12 @@ test('Take me there on a phone page with no perch, "?" or composer (Inbox, Missi
   const pane = () => h('main', { id: 'main-pane', tabIndex: -1, 'data-main-pane': '' }, h('h2', null, 'Inbox'));
   m.flushSync(() => r.root.render(h('div', null, pane(), h(m.ShowMeLayer, { phone: true, navigate: () => opener.remove() }))));
   m.flushSync(() => m.showMe([{ screen_id: 'inbox', control_id: '', tip: '' }]));
-  await settle(30);
-  assert.ok(r.host.querySelector('[role="dialog"]')?.contains(document.activeElement), 'focus starts in the card');
+  const card = await cardReady(r);
+  assert.ok(card.contains(document.activeElement), 'focus starts in the card');
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await settle(20);
+  await until(() => !m.currentShowMe());
   assert.equal(m.currentShowMe(), null);
-  assert.equal(document.activeElement, r.host.querySelector('#main-pane'));
+  await focusOn(() => r.host.querySelector('#main-pane'), 'focus lands on the main pane');
   r.done();
 });
 
@@ -549,12 +582,11 @@ test('pip-smarter P3: a chip and a typed question both tell Pip which screen the
   const screen = { id: 'chat/channel', path: ['#general'] };
   const r = mount();
   m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: false }), h(m.GuideLayer, { guide, phone: false, screen, version: '0.10.7', onOpenChat() {}, onRemove: async () => null }))));
-  m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
-  await settle(5);
-  assert.match(r.host.querySelector('[data-guide-panel]').textContent, /About: #general/);
-  const chip = [...r.host.querySelectorAll('[data-guide-chips] button')].find((b) => b.textContent === 'Who answers here?');
-  m.flushSync(() => chip.click());
-  await settle(5);
+  click(r.host.querySelector('[data-guide-help]'), 'the "?"');
+  const panel = await find(() => r.host.querySelector('[data-guide-panel]'), 'the panel');
+  assert.match(panel.textContent, /About: #general/);
+  click(await find(() => [...r.host.querySelectorAll('[data-guide-chips] button')].find((b) => b.textContent === 'Who answers here?'), 'the question "Who answers here?"'));
+  await until(() => sent.length);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].kwant_id, 'pip1');
   assert.equal(sent[0].prompt, 'Who answers here?');
@@ -566,8 +598,10 @@ test('pip-smarter P3: a chip and a typed question both tell Pip which screen the
     setValue.call(field, 'How do I clear it?');
     field.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
+  // Send is off until the first question is through.
+  await find(() => r.host.querySelector('[aria-label="Send"]:not(:disabled)'), 'a Send button that is on');
   m.flushSync(() => r.host.querySelector('[data-guide-panel] form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
-  await settle(5);
+  await until(() => sent.length > 1);
   assert.equal(sent.length, 2);
   assert.equal(sent[1].prompt, 'How do I clear it?');
   assert.deepEqual(sent[1].guide_screen, { id: 'chat/channel', path: ['#general'] });
