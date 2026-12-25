@@ -937,8 +937,11 @@ mod tests {
         // A page that couldn't be had at all: noted busy without having started
         step_ended(&db, &turn, "browser_act", &send, Ended::Busy).await;
         assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
-        // A later harmless step that ended busy is the last one now, as in memory
+        // A later harmless step that ended busy says nothing about it
         step_ended(&db, &turn, "browser_act", &scroll, Ended::Busy).await;
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert!(may_have_sent(&turn));
+        step_ended(&db, &turn, "browser_act", &scroll, Ended::Answered).await;
         assert_eq!(saved(&db, &turn).await, None);
         assert!(!may_have_sent(&turn));
 
@@ -989,6 +992,10 @@ mod tests {
         for e in [BrowserError::HumanControl, BrowserError::HeldByPerson, BrowserError::NotInControl] {
             assert_eq!(Ended::of(&e), Ended::NeverRan, "{e:?}");
         }
+        // kwnt's own refusal before anything was sent
+        for e in [BrowserError::NotWebAddress("a file path".into()), BrowserError::UnsupportedKey("Can't press \"Foo\"".into())] {
+            assert_eq!(Ended::of(&e), Ended::NeverRan, "{e:?}");
+        }
         // Chrome's or kwnt's own refusal, whatever it says
         for e in [
             BrowserError::Protocol("Connection closed before response".into()),
@@ -1008,8 +1015,11 @@ mod tests {
             assert_eq!(Ended::refused(tool, StatusCode::SERVICE_UNAVAILABLE, &busy), Ended::Busy);
             assert_eq!(Ended::refused(tool, StatusCode::SERVICE_UNAVAILABLE, &plain), Ended::NeverRan);
             assert_eq!(Ended::refused(tool, StatusCode::CONFLICT, &plain), Ended::NeverRan);
-            assert_eq!(Ended::refused(tool, StatusCode::BAD_REQUEST, &plain), Ended::Answered);
+            assert_eq!(Ended::refused(tool, StatusCode::FORBIDDEN, &plain), Ended::Answered);
+            assert_eq!(Ended::refused(tool, StatusCode::UNPROCESSABLE_ENTITY, &plain), Ended::Answered);
         }
+        assert_eq!(Ended::refused("browser_open", StatusCode::BAD_REQUEST, &plain), Ended::NeverRan, "not a web address");
+        assert_eq!(Ended::refused("browser_act", StatusCode::BAD_REQUEST, &plain), Ended::Answered);
         assert_eq!(Ended::refused("browser_open", StatusCode::BAD_GATEWAY, &plain), Ended::Gone, "it may have started");
         assert_eq!(Ended::refused("browser_act", StatusCode::BAD_GATEWAY, &plain), Ended::NeverRan);
     }
@@ -1036,11 +1046,58 @@ mod tests {
             step_ended(&db, &turn, "browser_act", &scroll, Ended::Answered).await;
             assert_eq!(saved(&db, &turn).await, None);
         }
-        // A harmless one is as before: not noted, so not retried by itself, and it settles the note
+        // A harmless one isn't noted (so not retried by itself), and it settles nothing
         step_ended(&db, &turn, "browser_act", &send, Ended::Lost).await;
         step_ended(&db, &turn, "browser_act", &scroll, Ended::Lost).await;
-        assert_eq!(saved(&db, &turn).await, None);
-        assert_eq!(take(&turn), None);
+        assert_eq!(saved(&db, &turn).await, Some(send.to_string()));
+        assert_eq!(take(&turn).map(|s| s.args), Some(send.to_string()));
+    }
+
+    /// What is noted and saved after `first` ended as `how` and then `then` ended as `ended`.
+    async fn left_after(first: &Value, how: Ended, then: &Value, ended: Ended) -> (Option<String>, Option<String>) {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, Some(true))]).await;
+        for (args, ended) in [(first, how), (then, ended)] {
+            step_starts(&db, &turn, "browser_act", args).await;
+            step_ended(&db, &turn, "browser_act", args, ended).await;
+        }
+        (take(&turn).map(|s| s.args), saved(&db, &turn).await)
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_without_an_answer_leaves_an_open_send_noted_and_saved() {
+        let (send, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "scroll"}));
+        let open = Some(send.to_string());
+        for how in [Ended::Busy, Ended::Lost, Ended::Gone] {
+            for ended in [Ended::Busy, Ended::Lost, Ended::Gone, Ended::NeverRan] {
+                assert_eq!(left_after(&send, how, &scroll, ended).await, (open.clone(), open.clone()), "{how:?}, then {ended:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_harmless_step_the_browser_answered_settles_an_open_send() {
+        let (send, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "scroll"}));
+        for how in [Ended::Busy, Ended::Lost, Ended::Gone] {
+            assert_eq!(left_after(&send, how, &scroll, Ended::Answered).await, (None, None), "{how:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_step_that_may_reach_outside_takes_the_place_of_an_open_send() {
+        let (send, post) = (json!({"action": "click", "text": "Send"}), json!({"action": "click", "text": "Post"}));
+        for ended in [Ended::Busy, Ended::Lost, Ended::Gone] {
+            assert_eq!(left_after(&send, Ended::Lost, &post, ended).await, (Some(post.to_string()), Some(post.to_string())), "{ended:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_an_open_send_only_a_busy_harmless_step_is_noted() {
+        let (scroll, page) = (json!({"action": "scroll"}), json!({"action": "scroll", "delta_y": 400}));
+        assert_eq!(left_after(&scroll, Ended::Busy, &page, Ended::Busy).await, (Some(page.to_string()), None));
+        for ended in [Ended::Answered, Ended::Lost, Ended::Gone, Ended::NeverRan] {
+            assert_eq!(left_after(&scroll, Ended::Busy, &page, ended).await, (None, None), "{ended:?}");
+        }
     }
 
     #[tokio::test]

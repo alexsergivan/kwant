@@ -42,6 +42,8 @@ pub(crate) enum Dropped {
     Send,
     SendWithClose,
     Scroll,
+    /// Reading the page's text.
+    Read,
 }
 
 fn is_send(cmd: &Value) -> bool {
@@ -91,6 +93,9 @@ impl FakeBrowser {
         let drops = (*self.drops.lock().unwrap())?;
         if drops == Dropped::Scroll {
             return (cmd["params"]["type"] == "mouseWheel").then_some(drops);
+        }
+        if drops == Dropped::Read {
+            return cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")).then_some(drops);
         }
         if !is_send(cmd) {
             return None;
@@ -196,7 +201,12 @@ pub(crate) async fn start(env: &Env, turn: &RunningTurn) -> String {
 
 /// The bot's `browser_act` call, as its engine makes it: the answer's text and whether it failed.
 pub(crate) async fn act(app: Router, token: String, args: Value) -> (String, bool) {
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_act", "arguments": args}});
+    browser_tool(app, token, "browser_act", args).await
+}
+
+/// [`act`] for any of the bot's browser tools.
+pub(crate) async fn browser_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let (status, v) = call_with(&app, "POST", "/api/mcp/self", Some(call), &[("authorization", &format!("Bearer {token}"))]).await;
     assert_eq!(status, 200, "{v}");
     (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == true)
