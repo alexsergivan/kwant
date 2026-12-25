@@ -470,6 +470,8 @@ pub(super) async fn ask_after_failure(scope: &super::routes::TurnScope, kwant: &
 const STAYED_BUSY: &str = "the browser stayed busy after ";
 const BUSY_OUTWARD: &str = "the browser was busy at `";
 const OUTWARD_TAIL: &str = "a step that may reach outside";
+/// How the outward one ends; the failed turn's own reason, if any, follows it ([`outward_reason`]).
+const OUTWARD_END: &str = "Check whether it went through before running it again";
 
 /// Why an unwatched run failed when kwnt didn't (or no longer) retry its busy step: the run's
 /// error, which goes where a failed run goes today (a routine's Inbox item, a hand-off's lead).
@@ -477,7 +479,7 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
     match exit {
         Exit::Outward => format!(
             "{BUSY_OUTWARD}{tool}`, {OUTWARD_TAIL} (a send, a post, a payment), so it wasn't run again \
-             by itself. Check whether it went through before running it again",
+             by itself. {OUTWARD_END}",
             tool = step.tool,
         ),
         _ => format!("{STAYED_BUSY}{MAX_RETRIES} automatic retries of `{tool}`", tool = step.tool),
@@ -497,6 +499,14 @@ pub fn gave_up(error: &str) -> Option<Exit> {
     } else {
         None
     }
+}
+
+/// Why the turn itself failed, in an [`Exit::Outward`] error ([`gave_up`]): what [`retry_loop`]
+/// put after [`unwatched_failure`]'s sentence. `None` when that sentence is all there is.
+pub fn outward_reason(error: &str) -> Option<&str> {
+    let (_, rest) = error.split_once(OUTWARD_END)?;
+    let why = rest.trim_start_matches(':').trim();
+    (!why.is_empty()).then_some(why)
 }
 
 /// Test-only: chats (by channel id) whose unwatched retries wait this long instead of
@@ -821,6 +831,63 @@ mod tests {
             assert_eq!(err, format!("{}: {why}", unwatched_failure(&send, &Exit::Outward)));
             assert!(err.contains("Check whether it went through"), "{err}");
             assert_eq!(gave_up(&err), Some(Exit::Outward), "AutoFix doesn't run it again: {err}");
+        }
+    }
+
+    /// The notice of a routine that stopped at a step which may have sent something, from the run's
+    /// real error: `why` the turn itself failed, or `None` when its reply just ended there.
+    async fn outward_notice(name: &str, why: Option<&str>, retries: i64) -> String {
+        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let outcome = match why {
+            Some(why) => drive_failing(send, why).await.0,
+            None => drive(send, &[true], None).await.0,
+        };
+        let recorded = super::super::routes::routine_turn_error(&outcome.unwrap_err());
+        super::super::scheduler::failed_body(name, Some(&recorded), retries)
+    }
+
+    const CHECK_FIRST: &str = "It stopped at a step that may have sent, posted or paid for something. \
+                               Check whether it went through before you run it again.";
+
+    #[tokio::test]
+    async fn a_routine_stopped_at_an_outward_step_says_check_first_then_why() {
+        for (why, said) in [
+            ("API Error: 500 Internal server error", "API Error: 500 Internal server error"),
+            ("The model sent nothing for 300 s, so this reply was stopped.", "The model sent nothing for 300 s, so this reply was stopped"),
+            ("⚠️ [Ben] It lost its connection.\nat line 12", "It lost its connection"),
+        ] {
+            assert_eq!(outward_notice("Daily post", Some(why), 0).await, format!("{CHECK_FIRST} Why it stopped: {said}."));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_routine_stopped_at_an_outward_step_without_a_reason_says_only_check_first() {
+        assert_eq!(outward_notice("Daily post", None, 0).await, CHECK_FIRST);
+        assert_eq!(outward_notice("Daily post", Some(" \n "), 0).await, CHECK_FIRST);
+    }
+
+    #[tokio::test]
+    async fn a_long_reason_is_cut_after_check_first_never_before() {
+        let body = outward_notice("Daily post", Some(&"x".repeat(500)), 0).await;
+        assert_eq!(body, format!("{CHECK_FIRST} Why it stopped: {}….", "x".repeat(160)));
+    }
+
+    #[tokio::test]
+    async fn a_retried_routine_stopped_at_an_outward_step_still_says_how_often() {
+        assert_eq!(outward_notice("Daily post", None, 1).await, format!("{CHECK_FIRST} It was retried once."));
+        assert_eq!(
+            outward_notice("Daily post", Some("it died"), 2).await,
+            format!("{CHECK_FIRST} Why it stopped: it died. It was retried twice.")
+        );
+    }
+
+    /// A phone shows 160 characters of a notice: what to check fits, whatever the name and reason.
+    #[tokio::test]
+    async fn a_phone_shows_check_first_whole_even_for_the_longest_name() {
+        for name in ["Daily post".to_string(), "é".repeat(100), "Post the weekly summary to every channel".into()] {
+            let body = outward_notice(&name, Some(&"x".repeat(500)), 1).await;
+            let shown = crate::server::push::Payload::new("routine_failed", "t", &body, None, None, "k".into()).body;
+            assert!(shown.contains("Check whether it went through before you run it again."), "{shown}");
         }
     }
 
