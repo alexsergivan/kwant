@@ -139,6 +139,9 @@ struct Starts {
     /// The step the lead's turn from [`start_next`] is handing on, while that turn runs: the lead
     /// wearing a later step doesn't skip it ([`before_turn`]).
     handing: Option<String>,
+    /// The moved step that waits for the person to check an earlier browser step ([`next_turn`]),
+    /// until a turn starts it. Their answer there isn't a talk the watchdog keeps out of.
+    checking: Option<String>,
 }
 
 static STARTS: std::sync::Mutex<BTreeMap<String, Starts>> = std::sync::Mutex::new(BTreeMap::new());
@@ -192,6 +195,9 @@ fn mark_started(change_id: &str, step_id: &str) {
         s.started.insert(step_id.to_string());
         if s.moved.as_ref().is_some_and(|(m, _)| m == step_id) {
             s.moved = None;
+        }
+        if s.checking.as_deref() == Some(step_id) {
+            s.checking = None;
         }
     });
 }
@@ -1939,7 +1945,8 @@ fn turn_began(scope: &TurnScope, kwant: &Kwant) -> chrono::DateTime<chrono::Utc>
 /// hand-offs, a lead's results turn, a lead's turn on an answer), the step a finished one moved to
 /// gets its first turn, so the change doesn't sit until the person nudges it. `ender` is the bot
 /// whose turn ended the chain. Each automatic turn's reply hands on and lists asks like any other,
-/// and its own `Done:` may move the next step, so it checks again until nothing moved.
+/// and its own `Done:` may move the next step, so it checks again until nothing moved. While the
+/// person has a browser step to check first, nothing starts, whichever turn asked them.
 ///
 /// Boxed: the person's turn, the lead's results turn and a turn on an answer await it, and those
 /// nest once per hand-off on one stack. Inlined, its future made each of their debug poll frames
@@ -1974,23 +1981,34 @@ async fn start_next_inner(scope: &TurnScope, ender: &Kwant) {
 
 /// The next step's turn, if one should start now: who runs it, its prompt, the change and the
 /// step. Takes the move, so it starts once; forgets it when it shouldn't start any more, and keeps
-/// it while a hand-off of the chat is still open (that hand-off's results turn checks again).
+/// it while a hand-off of the chat is still open (that hand-off's results turn checks again) or the
+/// person has a browser step to check first (their reply or the watchdog goes on after that).
 async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(Kwant, String, String, String)> {
     let state = &scope.state;
     let _one = LOCK.lock().await;
     let c = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id)?;
     let (step_id, since) = with_starts(&c.change_id, |s| s.moved.clone())?;
-    let forget = || with_starts(&c.change_id, |s| s.moved = None);
+    let forget = |talk: bool| {
+        with_starts(&c.change_id, |s| {
+            s.moved = None;
+            s.checking = s.checking.take().filter(|_| talk);
+        })
+    };
     // The person pressed Stop, the change moved on or back, a card waits, or the step began
     let now = c.now_index().filter(|&i| c.steps[i].id == step_id && pending(&c).is_none());
     let (started, auto) = with_starts(&c.change_id, |s| (s.started.contains(&step_id), s.auto));
     // framework-runs-itself: each review round may start the steps from the Build again
     let cap = c.steps.len() * (1 + MAX_REVIEW_ROUNDS as usize);
     let Some(now) = now.filter(|_| !scope.cancel_token.is_cancelled() && !started && auto < cap) else {
-        forget();
+        forget(false);
         return None;
     };
     let msgs = state.db.list_messages(&tt.context_id, 100).await.unwrap_or_default();
+    if state.turns.anyone_asked_to_check(&scope.job_id) || Box::pin(check_waits(state, &msgs)).await {
+        tracing::info!(change = %c.change_id, step = %step_id, "the person has a browser step to check: the next step waits");
+        with_starts(&c.change_id, |s| s.checking = Some(step_id));
+        return None;
+    }
     // The person wrote since (an answer to a card resumes its own turn, which comes back here)
     let wrote = msgs.iter().any(|m| {
         super::routes::is_persons(m)
@@ -2011,7 +2029,8 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
     let stopped = from_here.iter().any(|d| d.status == "cancelled" && last_person.is_none_or(|t| d.created_at >= t));
     if wrote || asked || stopped {
-        forget();
+        // An answer to the check alone leaves the step to that reply, then to the watchdog
+        forget(!asked && !stopped);
         return None;
     }
     // Still handed on: its results turn checks again
@@ -2024,7 +2043,7 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     let runner = if own { ender.clone() } else { state.db.get_kwant(&c.lead_bot_id).await.ok().flatten()? };
     // The bot's monthly budget or the space's spend stop: nothing runs until the person lifts it
     if super::bot_budget::held(state, &runner.id).await.is_some() || super::spend_stop::held(state, &runner.space_id).await.is_some() {
-        forget();
+        forget(false);
         return None;
     }
     let label = |id: &str| stage(method, id).map_or_else(|| id.to_string(), |s| s.label.clone());
@@ -2049,6 +2068,7 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
         s.started.insert(step_id.clone());
         s.auto += 1;
         s.moved = None;
+        s.checking = None;
         s.handing = (!yours).then(|| step_id.clone());
     });
     Some((runner, prompt, c.change_id.clone(), step_id))
@@ -2169,13 +2189,34 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
         return true;
     }
     // Outside `never`, a bot that spoke last without finishing a step waits on the person (it asked
-    // them, or posted something for their read); a failed turn or a finished step waits on nobody
-    !never && msgs.last().is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
+    // them, or posted something for their read); a failed turn or a finished step waits on nobody.
+    // Nor does the note of a browser step to check, once they dealt with it (its item, above, is
+    // closed), or a step that waited for that check only, unless they pressed Stop since they wrote
+    let stopped = msgs.iter().rev().take_while(|m| !super::routes::is_persons(m)).any(|m| has_kind(m, "stopped_by_person"));
+    let checked = !stopped && c.now_index().is_some_and(|i| with_starts(&c.change_id, |s| s.checking.as_deref() == Some(c.steps[i].id.as_str())));
+    let spoke_last = msgs.iter().rev().find(|m| !has_kind(m, super::busy_retry::STOPPED_NOTE));
+    !never && !checked && spoke_last.is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
+}
+
+/// Whether the person still has a browser step to check in the chat with these messages: a
+/// Needs-you item with a [`super::busy_retry::STOPPED_NOTE`] is open there, from any turn.
+async fn check_waits(state: &AppState, msgs: &[Message]) -> bool {
+    let notes: Vec<&str> = msgs.iter().filter(|m| has_kind(m, super::busy_retry::STOPPED_NOTE)).map(|m| m.id.as_str()).collect();
+    if notes.is_empty() {
+        return false;
+    }
+    let waiting = state.db.list_waiting(None).await.unwrap_or_default();
+    waiting.iter().any(|w| w.status != "closed" && w.message_id.as_deref().is_some_and(|id| notes.contains(&id)))
 }
 
 /// Whether a message is a failed turn's.
 fn turn_failed(m: &Message) -> bool {
-    m.meta.as_deref().and_then(|x| serde_json::from_str::<serde_json::Value>(x).ok()).is_some_and(|x| x["kind"] == "turn_failed")
+    has_kind(m, "turn_failed")
+}
+
+/// Whether a message's meta has this `kind`.
+fn has_kind(m: &Message, kind: &str) -> bool {
+    m.meta.as_deref().and_then(|x| serde_json::from_str::<serde_json::Value>(x).ok()).is_some_and(|x| x["kind"] == kind)
 }
 
 static LAST_DRIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -2266,7 +2307,12 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
                 let step = stage(method, &step_id).map_or_else(|| step_id.clone(), |s| s.label.clone());
                 let prompt = nudge_prompt(&step, &c.title, runs_it, &who, retry, c.stop_mode == "never");
                 // The lead hands it on: its own later step doesn't skip this one (as in next_turn)
-                with_starts(&c.change_id, |s| s.handing = (!runs_it).then(|| step_id.clone()));
+                // This turn is the step's start, also when it had waited for one: no second at its end
+                with_starts(&c.change_id, |s| {
+                    s.handing = (!runs_it).then(|| step_id.clone());
+                    s.moved = None;
+                    s.checking = None;
+                });
                 tracing::info!(change = %c.change_id, step = %step_id, bot = %runner.id, nudge = c.drive.nudges, retry, "a Framework step sat idle: carrying it on");
                 nudged_ids.push(c.change_id.clone());
                 let (state, ctx, change_id) = (state.clone(), c.context_id.clone(), c.change_id.clone());

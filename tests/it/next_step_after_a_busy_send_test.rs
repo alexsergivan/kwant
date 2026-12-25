@@ -1,0 +1,330 @@
+//! next-step-waits-for-the-check: a turn on a Framework team finishes a step, and its last browser
+//! step met a busy browser and may have reached outside. kwant asked the person to check it, so the
+//! next step doesn't start by itself, whichever turn it was: the answer to the person's message, the
+//! watchdog's, one kwant started for a step, or a teammate's. Once the person has dealt with it the
+//! work goes on, once.
+
+use crate::chat_busy_send_test::CHECK;
+use crate::common::*;
+use crate::unwatched_busy_send_test::busy_step;
+use axum::http::StatusCode;
+use kwnt::db::{framework_changes::DriveState, waiting::STOPPED};
+use kwnt::server::{keep_going, stage_engine};
+use serde_json::{json, Value};
+
+/// Words only the prompt of a turn kwant starts for a next step has, and the watchdog's.
+const NEXT: &str = "step is next";
+const CARRY_ON: &str = "Carry on with the";
+const BRIEF_DONE: &str = "Done: brief at `_bmad-output/brief-search/brief-search.md`.";
+const PRD_DONE: &str = "Done: requirements at `_bmad-output/prd-search/prd-search.md`.";
+const LEAD: (&str, &str) = ("Ann", "Tech Lead");
+const BUILDER: (&str, &str) = ("Bob", "Backend Engineer");
+
+/// A team on a Framework, its first bot the lead.
+struct Team {
+    env: Env,
+    bots: Vec<String>,
+    chat: String,
+    /// In every prompt of this test, and the name of its planned answers.
+    tag: &'static str,
+}
+
+fn send() -> Value {
+    json!({"action": "click", "name": "Send"})
+}
+
+/// A turn whose text has this takes a while, once.
+fn hang(tag: &str) -> String {
+    format!("HANGONCE:{tag}:2500")
+}
+
+async fn post(env: &Env, path: &str, body: Value) -> Value {
+    let (s, v) = call(&env.app, "POST", path, Some(body)).await;
+    assert!(s.is_success(), "{path}: {s} {v}");
+    v
+}
+
+/// The team's turns answer `plan` in turn, whichever bot's they are.
+async fn team(tag: &'static str, framework: &str, stops: Option<&str>, who: &[(&str, &str)], plan: &[&str]) -> Team {
+    let env = setup().await;
+    env.state.db.set_setting(keep_going::SETTING, "0").await.unwrap();
+    env.state.db.set_setting("mission_board", "false").await.unwrap();
+    plan_replies(tag, plan);
+    let mut bots = Vec::new();
+    for (name, title) in who {
+        let body = json!({"name": name, "title": title, "persona_prompt": "", "avatar_sprite": "s", "driver_type": "cli", "preferred_model": "claude"});
+        bots.push(post(&env, "/api/kwants", body).await["id"].as_str().unwrap().to_string());
+    }
+    let team = post(&env, "/api/teams", json!({"name": "search", "lead_kwant_id": bots[0], "member_kwants": bots})).await;
+    let team = team["id"].as_str().or(team["team"]["id"].as_str()).expect("the team's id").to_string();
+    env.state.db.set_team_framework(&team, Some(framework), stops).await.unwrap();
+    let (s, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    assert_eq!(s, StatusCode::OK, "{channels}");
+    let mut listed = channels.as_array().or_else(|| channels["channels"].as_array()).unwrap().iter();
+    let chat = listed.find(|c| c["name"] == "team-search").expect("the team's chat")["id"].as_str().unwrap().to_string();
+    Team { env, bots, chat, tag }
+}
+
+impl Team {
+    async fn say(&self, text: &str) {
+        let prompt = format!("{text} REPLYSEQ:{}", self.tag);
+        post(&self.env, "/api/chat/send", json!({"channel_id": self.chat, "sender_id": "user", "prompt": prompt})).await;
+    }
+
+    /// How many of the team's turns got a prompt with `words`.
+    fn turns(&self, words: &str) -> usize {
+        invocations_with(words).iter().filter(|p| p.contains(self.tag)).count()
+    }
+
+    /// How many turns got the block of the step named `label`.
+    fn turns_on(&self, label: &str) -> usize {
+        self.turns(&format!("step \"{label}\". You are wearing"))
+    }
+
+    /// Everything that follows in the chat is over.
+    async fn over(&self) {
+        let turns = &self.env.state.turns;
+        wait_for("the chain to end", || async { !turns.has_job(&self.chat) && turns.active_turns().is_empty() }).await;
+    }
+
+    async fn said(&self, text: &str) -> bool {
+        messages(&self.env, &self.chat).await.iter().any(|m| m.text.contains(text))
+    }
+
+    async fn drive_state(&self) -> DriveState {
+        self.env.state.db.open_framework_change(&self.chat).await.unwrap().expect("the change is open").drive
+    }
+
+    /// The watchdog looks `minutes` from now; whether it carried the change on.
+    async fn watchdog(&self, minutes: i64) -> bool {
+        let at = chrono::Utc::now() + chrono::Duration::minutes(minutes);
+        !stage_engine::drive(&self.env.state, at).await.is_empty()
+    }
+
+    /// The person was asked to check the browser step, once. Returns the item's id.
+    async fn asked_once(&self) -> String {
+        let waiting = self.env.state.db.list_waiting(None).await.unwrap();
+        let asks: Vec<_> = waiting.iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).collect();
+        assert!(asks.len() == 1 && asks[0].question.contains(CHECK), "{waiting:?}");
+        asks[0].id.clone()
+    }
+}
+
+/// The lead's answer to the person finished the Brief and ended on the Send.
+async fn brief_done_on_a_busy_send(tag: &'static str, stops: Option<&str>, next: &[&str]) -> Team {
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let plan: Vec<&str> = std::iter::once(brief.as_str()).chain(next.iter().copied()).collect();
+    let t = team(tag, "bmad", stops, &[LEAD, BUILDER], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang(tag))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    assert!(t.said("Brief drafted.").await, "the Brief is done");
+    t
+}
+
+#[tokio::test]
+async fn a_chat_reply_that_ends_on_a_busy_send_does_not_start_the_next_step() {
+    let t = brief_done_on_a_busy_send("nsschat", None, &["Requirements drafted for your read."]).await;
+    assert_eq!(t.turns(NEXT), 0, "the Requirements wait for the person's check");
+    t.asked_once().await;
+}
+
+/// The step sat idle, and the turn the watchdog gave it finished it.
+#[tokio::test]
+async fn a_watchdog_turn_that_ends_on_a_busy_send_does_not_start_the_next_step() {
+    let outline = format!("Here is a first outline. {}", hang("nssnudge"));
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let plan = [outline.as_str(), &brief, "Requirements drafted for your read."];
+    let t = team("nssnudge", "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    assert!(t.watchdog(11).await, "the Brief sat idle");
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    assert!(t.said("Brief drafted.").await, "the watchdog's turn finished the Brief");
+    assert_eq!(t.turns(NEXT), 0, "the Requirements wait for the person's check");
+    t.asked_once().await;
+}
+
+/// The Brief's turn was fine; the one kwant started for the Requirements ended on the Send.
+#[tokio::test]
+async fn a_next_steps_turn_that_ends_on_a_busy_send_does_not_start_the_step_after_it() {
+    let brief = format!("Brief drafted. {}\n{BRIEF_DONE}", hang("nssloop"));
+    let prd = format!("Requirements drafted.\n{PRD_DONE}");
+    let t = team("nssloop", "bmad", None, &[LEAD, BUILDER], &[&brief, &prd, "Screens drafted for your read."]).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the Requirements' turn", || async { t.turns(NEXT) == 1 }).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    assert!(t.said("Requirements drafted.").await, "the Requirements are done");
+    assert_eq!(t.turns(NEXT), 1, "the step after them waits for the person's check");
+    t.asked_once().await;
+}
+
+/// The Analyst named the lead in the reply that finished the Brief: the lead's turn runs in the same
+/// job, finishes the Requirements and ends on the Send.
+#[tokio::test]
+async fn a_teammate_named_in_the_reply_that_ends_on_a_busy_send_holds_the_next_step_too() {
+    let analyst = ("Rita", "Research Analyst");
+    let brief = format!("Brief drafted. @Ann please write the requirements. {}\n{BRIEF_DONE}", hang("nssnamed"));
+    let prd = format!("Requirements drafted.\n{PRD_DONE}");
+    let plan = [brief.as_str(), &prd, "Screens drafted for your read."];
+    let t = team("nssnamed", "bmad", None, &[LEAD, analyst, BUILDER], &plan).await;
+    t.say("@Rita add a search page").await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    assert!(t.said("Requirements drafted.").await, "the lead finished the Requirements");
+    assert_eq!(t.turns(NEXT), 0, "the step after them waits for the person's check");
+    t.asked_once().await;
+}
+
+/// While the lead's check is open, another bot of the team gets a hand-off's result in the chat.
+#[tokio::test]
+async fn another_bots_turn_in_the_chat_does_not_start_the_step_that_waits() {
+    let writer = ("Cid", "Technical Writer");
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let plan = [brief.as_str(), "Noted, the links are fine.", "Requirements drafted for your read."];
+    let t = team("nssother", "bmad", None, &[LEAD, BUILDER, writer], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang("nssother"))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    let body = json!({"lead_kwant_id": t.bots[1], "specialist_kwant_id": t.bots[2], "channel_id": t.chat,
+        "title": "Check the links", "task": "Check the links. REPLYTAG:nssotherlinks"});
+    post(&t.env, "/api/delegations", body).await;
+    wait_for("Bob's turn on the result", || async { t.turns("finished the task you delegated (“Check the links”)") == 1 }).await;
+    t.over().await;
+    assert_eq!(t.turns(NEXT), 0, "the Requirements still wait for the person's check");
+    t.asked_once().await;
+}
+
+/// Dismiss writes nothing in the chat: the watchdog goes on once the chat was quiet for a while.
+#[tokio::test]
+async fn after_dismiss_the_step_that_waited_starts_once() {
+    let t = brief_done_on_a_busy_send("nssdismiss", None, &["Requirements drafted for your read."]).await;
+    let item = t.asked_once().await;
+    for minutes in [11, 22, 33, 44, 55] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: it waits for the person");
+    }
+    let drive = t.drive_state().await;
+    assert!(drive.nudges == 0 && drive.stuck_at.is_none(), "waiting uses up no nudge and isn't Stuck: {drive:?}");
+
+    post(&t.env, &format!("/api/waiting/{item}/dismiss"), json!({})).await;
+    assert!(!t.watchdog(5).await, "not idle for 10 minutes yet");
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(CARRY_ON), t.turns(NEXT)), (1, 1, 0), "one turn, the watchdog's");
+    assert!(!t.watchdog(30).await, "the draft is for the person to read now");
+}
+
+/// The bot the person answers wears the next step: that very turn starts it.
+#[tokio::test]
+async fn after_the_persons_reply_the_step_that_waited_starts_once() {
+    let t = brief_done_on_a_busy_send("nssreply", None, &["Requirements drafted for your read."]).await;
+    t.asked_once().await;
+    t.say("@Ann it went out").await;
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(NEXT)), (1, 0), "one turn, the one on the person's reply");
+    assert!(!t.watchdog(30).await, "the draft is for the person to read now");
+    assert_eq!(t.turns(CARRY_ON), 0);
+}
+
+/// The next step is a teammate's, and the lead only thanks the person: the watchdog goes on.
+#[tokio::test]
+async fn after_a_reply_the_lead_only_thanks_for_a_teammates_step_starts_once() {
+    let product = ("Pam", "Product Manager");
+    let rules = "Constitution written.\nDone: the constitution is in `.specify/memory/constitution.md`.";
+    let plan = [rules, "Good, thanks for checking.", "Spec written for your read."];
+    let t = team("nssthanks", "spec-kit", None, &[LEAD, product, BUILDER], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang("nssthanks"))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    t.asked_once().await;
+    t.say("@Ann it went out").await;
+    wait_for("the lead's thanks", || async { t.said("thanks for checking").await }).await;
+    t.over().await;
+    assert_eq!(t.turns(NEXT), 0, "nothing started before the person checked, nor on their words");
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    wait_for("the spec's turn", || async { t.said("Spec written").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Specify"), t.turns(CARRY_ON)), (1, 1), "one turn, its own bot's");
+    assert!(!t.watchdog(30).await, "the spec is for the person to read now");
+}
+
+/// The person answers the check, then presses Stop on the lead's reply: the step stays put until
+/// they write again.
+#[tokio::test]
+async fn after_a_stop_on_that_reply_the_step_waits_until_the_person_writes_again() {
+    let product = ("Pam", "Product Manager");
+    let rules = "Constitution written.\nDone: the constitution is in `.specify/memory/constitution.md`.";
+    let plan = [rules, "Good, thanks for checking.", "Spec written for your read."];
+    let t = team("nssstop", "spec-kit", None, &[LEAD, product, BUILDER], &plan).await;
+    t.say(&format!("@Ann add a search page {}", hang("nssstop"))).await;
+    busy_step(&t.env, &t.bots[0], &send()).await;
+    t.over().await;
+    t.asked_once().await;
+    t.say("@Ann it went out HANGONCE:nssstopreply:20000").await;
+    wait_for("the lead's turn on the reply", || async { t.turns("it went out") > 0 }).await;
+    let turn = t.env.state.turns.active_turns().first().expect("the lead's turn runs").turn_id.clone();
+    post(&t.env, "/api/chat/cancel", json!({"turn_id": turn})).await;
+    t.over().await;
+    assert!(t.said("You stopped this reply.").await && !t.said("thanks for checking").await, "the reply was stopped");
+    let waiting = t.env.state.db.list_waiting(None).await.unwrap();
+    assert!(waiting.iter().all(|i| i.kind.as_deref() != Some(STOPPED)), "the check itself is answered: {waiting:?}");
+    for minutes in [11, 30] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: the person stopped it");
+    }
+    assert_eq!((t.turns_on("Specify"), t.turns(NEXT)), (0, 0));
+
+    t.say("@Ann you can go on").await;
+    wait_for("the lead's thanks", || async { t.said("thanks for checking").await }).await;
+    t.over().await;
+    assert!(t.watchdog(11).await, "they wrote again: the watchdog goes on");
+    wait_for("the spec's turn", || async { t.said("Spec written").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Specify"), t.turns(CARRY_ON)), (1, 1), "one turn, its own bot's");
+}
+
+// Guards, green before the change too
+
+/// The person's message and a next step's own turn each finish a step: the next one starts at once.
+#[tokio::test]
+async fn finished_steps_without_a_busy_step_start_the_next_one_at_once() {
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let prd = format!("Requirements drafted.\n{PRD_DONE}");
+    let t = team("nssplain", "bmad", None, &[LEAD, BUILDER], &[&brief, &prd, "Screens drafted for your read."]).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the step after the Requirements", || async { t.said("Screens drafted").await }).await;
+    t.over().await;
+    assert_eq!(t.turns(NEXT), 2, "the Requirements, then the step after them");
+}
+
+#[tokio::test]
+async fn a_watchdog_turn_without_a_busy_step_starts_the_next_step_at_once() {
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let plan = ["Here is a first outline.", &brief, "Requirements drafted for your read."];
+    let t = team("nssidle", "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    assert!(t.watchdog(11).await, "the Brief sat idle");
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns(CARRY_ON), t.turns(NEXT)), (1, 1));
+}
+
+/// kwant runs a harmless step again by itself, so there is nothing for the person to check.
+#[tokio::test]
+async fn a_harmless_busy_step_holds_no_next_step_back() {
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let t = team("nssscroll", "bmad", None, &[LEAD, BUILDER], &[&brief, "Requirements drafted for your read."]).await;
+    t.say(&format!("@Ann add a search page {}", hang("nssscroll"))).await;
+    busy_step(&t.env, &t.bots[0], &json!({"action": "scroll"})).await;
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!(t.turns(NEXT), 1, "the Requirements start at once");
+    let waiting = t.env.state.db.list_waiting(None).await.unwrap();
+    assert!(waiting.iter().all(|i| i.kind.as_deref() != Some(STOPPED)), "and nobody is asked: {waiting:?}");
+}
