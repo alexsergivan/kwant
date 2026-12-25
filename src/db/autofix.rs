@@ -409,7 +409,8 @@ impl Database {
         Ok(r.and_then(|r| r.0))
     }
 
-    /// The first action denied on `task_id` since `since`, as "tool: summary".
+    /// The first action denied on `task_id` since `since`, as "tool: summary". A call's summary
+    /// starts with the tool's name already, which is said once.
     pub async fn denied_since(&self, task_id: &str, since: DateTime<Utc>) -> Result<Option<String>, DbError> {
         let r: Option<(String, String)> = sqlx::query_as(
             "SELECT tool_name, summary FROM turn_tool_calls WHERE task_id = ? AND decision = 'denied' AND created_at >= ? ORDER BY id LIMIT 1",
@@ -418,7 +419,11 @@ impl Database {
         .bind(since)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(r.map(|(t, s)| format!("{t}: {s}")))
+        Ok(r.map(|(t, s)| match s.strip_prefix(&t).filter(|rest| rest.is_empty() || rest.starts_with(' ')).map(str::trim_start) {
+            Some("") => t,
+            Some(rest) => format!("{t}: {rest}"),
+            None => format!("{t}: {s}"),
+        }))
     }
 
     // Workflow changes
