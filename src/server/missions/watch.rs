@@ -1187,6 +1187,10 @@ async fn send_back(state: &AppState, m: &Mission, bot: &Kwant, check: &WatchChec
     if TERMINAL.contains(&t.state.as_str()) {
         return no(out, "it's finished");
     }
+    // The person stopped it: only they start it again
+    if t.state == "failed" && super::stopped_by_person(state, &t).await {
+        return no(out, "it's finished");
+    }
     // A retry got scheduled while the check ran: it restarts the task itself (D9)
     if super::runner::due_to_retry(state, m, &t).await {
         return no(out, "a retry is already coming");
