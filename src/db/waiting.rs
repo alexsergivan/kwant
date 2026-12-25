@@ -66,6 +66,12 @@ pub struct NewWaitingItem {
 const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALESCE(direct_kwant_id, '') = ? \
      AND COALESCE(thread_id, '') = ?";
 
+/// The item asks the person to check whether a step went out: its notice in the chat says so
+/// (`busy_retry::ask_person`, `routes::interrupt_running_turns`). Only the person closes it.
+const CHECK_FIRST: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = waiting_on_person.message_id AND CASE WHEN json_valid(m.meta) THEN \
+     (json_extract(m.meta, '$.kind') = 'browser_busy_stopped' AND json_extract(m.meta, '$.outward') = 1) \
+     OR (json_extract(m.meta, '$.kind') = 'turn_interrupted' AND json_extract(m.meta, '$.outward_step') IS NOT NULL) ELSE 0 END)";
+
 /// The words of a question without what changes from day to day: lower case, only letters (of any
 /// language), single spaces.
 fn asked_words(question: &str) -> String {
@@ -228,20 +234,35 @@ impl Database {
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
-        let (sql, id) = match (thread_id, channel_id, direct_kwant_id) {
-            (Some(t), _, _) => ("UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ? RETURNING *", t),
-            (None, Some(c), _) => (
-                "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND channel_id = ? AND thread_id IS NULL RETURNING *",
-                c,
-            ),
-            (None, None, Some(k)) => (
-                "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND channel_id IS NULL \
-                 AND thread_id IS NULL AND direct_kwant_id = ? RETURNING *",
-                k,
-            ),
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
+    }
+
+    /// [`Self::close_waiting_in_chat`] for a message a bot sent there: what asks the person to
+    /// check a step first stays.
+    pub async fn close_waiting_after_bot_message(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+    ) -> Result<Vec<WaitingItem>, DbError> {
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND NOT {CHECK_FIRST}")).await
+    }
+
+    async fn close_in_chat(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+        and: &str,
+    ) -> Result<Vec<WaitingItem>, DbError> {
+        let (chat, id) = match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => ("thread_id = ?", t),
+            (None, Some(c), _) => ("channel_id = ? AND thread_id IS NULL", c),
+            (None, None, Some(k)) => ("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k),
             (None, None, None) => return Ok(Vec::new()),
         };
-        Ok(sqlx::query_as::<_, WaitingItem>(sql).bind(id).fetch_all(&self.pool).await?)
+        let sql = format!("UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND {chat} {and} RETURNING *");
+        Ok(sqlx::query_as::<_, WaitingItem>(&sql).bind(id).fetch_all(&self.pool).await?)
     }
 
     /// A bot's plain "waiting on a reply" entries in one chat (no question card) end: the ask
@@ -334,7 +355,8 @@ impl Database {
     }
 
     /// Records that a bot's work stopped in one chat: its earlier stopped item and its "waiting
-    /// on a reply" item there close (this says more), and one new item opens. Never reminded.
+    /// on a reply" item there close (this says more), and one new item opens. Never reminded. An
+    /// item that asks to check a step first stays, unless the new one says the same.
     /// Returns the new item and the ones it replaced.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_stopped(
@@ -349,12 +371,14 @@ impl Database {
     ) -> Result<(WaitingItem, Vec<WaitingItem>), DbError> {
         let mut tx = self.begin_write().await?;
         let replaced = sqlx::query_as::<_, WaitingItem>(&format!(
-            "UPDATE waiting_on_person SET status = 'closed' WHERE question_id IS NULL AND status != 'closed' AND {SAME_CHAT} RETURNING *"
+            "UPDATE waiting_on_person SET status = 'closed' WHERE question_id IS NULL AND status != 'closed' AND {SAME_CHAT} \
+             AND (question = ? OR NOT {CHECK_FIRST}) RETURNING *"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
+        .bind(line)
         .fetch_all(&mut *tx)
         .await?;
         let row = sqlx::query_as::<_, WaitingItem>(
@@ -378,7 +402,7 @@ impl Database {
     }
 
     /// The bot's work in that chat went on (a later reply finished): its stopped items there close,
-    /// all but `keep` (the one that reply opened itself).
+    /// all but `keep` (the one that reply opened itself) and any that asks to check a step first.
     pub async fn close_stopped(
         &self,
         kwant_id: &str,
@@ -388,7 +412,8 @@ impl Database {
         keep: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>(&format!(
-            "UPDATE waiting_on_person SET status = 'closed' WHERE kind = 'stopped' AND status != 'closed' AND id != ? AND {SAME_CHAT} RETURNING *"
+            "UPDATE waiting_on_person SET status = 'closed' WHERE kind = 'stopped' AND status != 'closed' AND id != ? AND {SAME_CHAT} \
+             AND NOT {CHECK_FIRST} RETURNING *"
         ))
         .bind(keep.unwrap_or(""))
         .bind(kwant_id)

@@ -4,7 +4,8 @@
 //! `waiting_on_person` item of kind `stopped` whose line says what stopped, why, and the one action
 //! that resumes it. The item closes when the person writes in that chat (Retry resends their
 //! message), when a later reply of that bot there finishes, when its Continue or Retry runs, or
-//! when the stop resolves itself.
+//! when the stop resolves itself. One that asks whether a step went out closes only when the person
+//! writes there or dismisses it: a turn kwant starts by itself, or a later stop, leaves it open.
 //!
 //! Stops that already resume by themselves get no item: a turn parked behind a usage limit (it
 //! retries at the reset), a stall's one automatic retry, the delivery check's one continuation.
@@ -123,7 +124,8 @@ pub(super) fn may_ask(message_id: Option<&str>, resume: &Resume) -> bool {
 }
 
 /// Records the ask and says so live (`waiting_updated`), closing the chat's earlier stop or plain
-/// ask it replaces. `None`, with no item, when its notice wasn't saved ([`may_ask`]).
+/// ask it replaces (one about a step to check first only when it says the same). `None`, with no
+/// item, when its notice wasn't saved ([`may_ask`]).
 pub async fn ask(state: &AppState, place: &Place, message_id: Option<&str>, line: &str, resume: Resume) -> Option<WaitingItem> {
     if !may_ask(message_id, &resume) {
         tracing::warn!(kwant_id = %place.kwant_id, "a bot's work stopped but its notice wasn't saved: no Needs-you item, it would open a chat with nothing to do");
@@ -150,8 +152,9 @@ pub async fn ask(state: &AppState, place: &Place, message_id: Option<&str>, line
 }
 
 /// A reply of the bot in that chat finished: whatever stopped there before has moved on, and so
-/// has a failed hand-off or routine run of this bot there (22i). Each close is said live. `own` is
-/// the item this very reply opened, if it did: it stays.
+/// has a failed hand-off or routine run of this bot there (22i). A step to check first still waits
+/// on the person. Each close is said live. `own` is the item this very reply opened, if it did: it
+/// stays.
 pub async fn recovered(state: &AppState, place: &Place, own: Option<&str>) {
     let (channel, direct, thread) = (place.channel_id.as_deref(), place.direct_kwant_id.as_deref(), place.thread_id.as_deref());
     let rows = state.db.close_stopped(&place.kwant_id, channel, direct, thread, own).await.unwrap_or_default();
