@@ -56,7 +56,11 @@ async fn a_stream_that_lost_turn_ended_closes_so_the_app_reads_the_running_turns
 
     // The app sees the turn start: "Quant is getting started"
     let _ = state.event_sender.send(started("wa-1"));
-    let first = tokio::time::timeout(Duration::from_secs(5), body.next()).await.expect("turn_started reaches the app").unwrap().unwrap();
+    let mut first = axum::body::Bytes::from_static(b":");
+    // A comment (the stream's opening line) isn't an event
+    while first.starts_with(b":") {
+        first = tokio::time::timeout(Duration::from_secs(5), body.next()).await.expect("turn_started reaches the app").unwrap().unwrap();
+    }
     assert!(String::from_utf8_lossy(&first).contains("turn_started"), "{first:?}");
 
     // Then the app stops reading for a while (asleep, in the background, a slow link) while the turn
