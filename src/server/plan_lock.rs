@@ -727,7 +727,7 @@ mod tests {
             path: "all".into(),
             path_by: crate::db::framework_changes::PATH_BY_PERSON.into(),
             fallback_reason: None,
-            steps: steps.iter().map(|(id, s)| StepState { id: (*id).into(), status: (*s).into(), file_path: None }).collect(),
+            steps: steps.iter().map(|(id, s)| StepState { id: (*id).into(), status: (*s).into(), file_path: None, since: None }).collect(),
             branch: None,
             pr_number: None,
             tests_passed: None,

@@ -437,7 +437,19 @@ impl Database {
     /// stopped item of a channel's main chat. Only items whose message has this meta `kind`, and that
     /// were open by `asked_by`.
     pub async fn last_settled(&self, channel_id: &str, note_kind: &str, asked_by: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, DbError> {
-        let rows: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        let rows = self.settled(channel_id, note_kind).await?;
+        Ok(rows.into_iter().filter(|(asked, _)| *asked <= asked_by).map(|(_, settled)| settled).max())
+    }
+
+    /// nudge-says-check-an-earlier-step: whether the person settled one of those items that was asked
+    /// at `since` or later.
+    pub async fn settled_since(&self, channel_id: &str, note_kind: &str, since: DateTime<Utc>) -> Result<bool, DbError> {
+        Ok(self.settled(channel_id, note_kind).await?.iter().any(|(asked, _)| *asked >= since))
+    }
+
+    /// When each of those items was asked, and when the person settled it.
+    async fn settled(&self, channel_id: &str, note_kind: &str) -> Result<Vec<(DateTime<Utc>, DateTime<Utc>)>, DbError> {
+        Ok(sqlx::query_as(
             "SELECT w.created_at, x.closed_at FROM waiting_on_person w \
              JOIN attention_closed x ON x.kind = 'waiting' AND x.ref_id = w.id \
              JOIN messages m ON m.id = w.message_id \
@@ -449,8 +461,7 @@ impl Database {
         .bind(super::away::CLOSED_PERSON_WROTE)
         .bind(note_kind)
         .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().filter(|(asked, _)| *asked <= asked_by).map(|(_, settled)| settled).max())
+        .await?)
     }
 
     /// Stopped items still open whose notice is `message_id` (a chain notice's Continue).
@@ -737,13 +748,18 @@ mod tests {
             db.dismiss_attention(&item.id, None).await.unwrap();
         }
         assert_eq!(settled(Utc::now()).await.unwrap(), None);
+        let since = |at: DateTime<Utc>| db.settled_since("c1", "check", at);
+        assert!(!since(first.created_at).await.unwrap());
         db.close_attention("waiting", &first.id, None, CLOSED_PERSON_WROTE).await.unwrap();
+        assert!(since(first.created_at).await.unwrap(), "writing there counts");
+        assert!(!since(items[1].created_at).await.unwrap(), "asked before that");
         let wrote = settled(first.created_at).await.unwrap().expect("they wrote");
         assert!(wrote >= last.created_at);
         // Asked later: counts only for who looks from then on
         db.dismiss_attention(&last.id, None).await.unwrap();
         assert_eq!(settled(first.created_at).await.unwrap(), Some(wrote));
         assert!(settled(last.created_at).await.unwrap().is_some_and(|t| t > wrote));
+        assert!(since(last.created_at).await.unwrap(), "so does Dismiss");
     }
 
     async fn bot(db: &Database, id: &str) {
