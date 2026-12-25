@@ -1264,7 +1264,7 @@ async fn open_question(state: &AppState, d: &Delegation) -> Option<crate::db::qu
 /// specialist continues there, its new result is posted to the origin chat, and the lead gets
 /// a turn with it. `false` when the delegation can't continue (a bot is gone, or it is still
 /// running and the answer is just a new turn in its thread).
-pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &str, prompt: String) -> bool {
+pub async fn resume_after_answer(state: &AppState, mut d: Delegation, question_id: &str, prompt: String) -> bool {
     if d.is_open() {
         return false;
     }
@@ -1281,15 +1281,23 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Err(_) => return,
         };
         let mark = thread_mark(&state, &d.thread_id).await;
-        let mut opts = TurnOpts::default();
-        // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
-        // turn, so it's posted as "Couldn't finish … after your reply", never as the result
-        opts.error_result_fails = true;
-        // As in `run`: the options of the chat the task came from
+        // Nobody watches this turn either: a busy browser step it ends on is retried or fails it, as in `run`
+        // As in `run`: the options of the chat the task came from, a retry included
         let follow = super::outsider_turns::follow_hand_off(&state, &d).await;
-        follow.apply(&mut opts);
-        let outcome = try_kwant_turn(&scope, &specialist, prompt, opts).await;
-        let outcome = continue_once_if_capped_as(&scope, &specialist, outcome, None, &follow).await;
+        let outcome = super::busy_retry::unwatched(&scope, &specialist.name, &prompt, |p, slot| {
+            let mut opts = TurnOpts::default();
+            opts.busy_slot = Some(slot.clone());
+            // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
+            // turn, so it's posted as "Couldn't finish … after your reply", never as the result
+            opts.error_result_fails = true;
+            follow.apply(&mut opts);
+            let (scope, specialist, follow) = (&scope, &specialist, &follow);
+            async move {
+                let outcome = Box::pin(try_kwant_turn(scope, specialist, p, opts)).await;
+                Box::pin(continue_once_if_capped_as(scope, specialist, outcome, Some(&slot), follow)).await
+            }
+        })
+        .await;
         let stopped = job.token.is_cancelled();
         // Busy until the result is posted and the lead's own job took over, as in `run`
         let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&d.lead_kwant_id).to_string()]);
@@ -1302,7 +1310,13 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Ok(reply) => reply,
             // A failed turn already said why in the thread; a stopped one was the person's choice
             Err(e) if stopped => return tracing::info!(delegation = %d.id, error = %e, "late answer's turn stopped"),
-            Err(e) => format!("Couldn't finish “{}” after your reply: {}", d.title, clip(&e, 500)),
+            Err(e) => {
+                // The thread's last reply reads like a result: the lead hears why it isn't one
+                if super::busy_retry::gave_up(&e).is_some() {
+                    (d.status, d.error) = ("failed".into(), Some(e.clone()));
+                }
+                format!("Couldn't finish “{}” after your reply: {}", d.title, clip(&e, 500))
+            }
         };
         let text = result_text(&reply);
         let mut m = meta("delegation_result", &d, &specialist.name);
