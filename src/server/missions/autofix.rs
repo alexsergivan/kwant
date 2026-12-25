@@ -167,6 +167,9 @@ pub fn classify(source: &str, status: &str, text: &str) -> &'static str {
         // kwnt's own give-up on a busy browser step (0.9.7): a temporary error, but one whose
         // retries already ran, so [`strategy_of`] doesn't run it again
         (_, _) if busy_retry::gave_up(&t).is_some() => "transient",
+        // Claude, Codex or Grok couldn't be started, so nothing ran: often over in a minute (an
+        // update replacing the program, a full memory), so wait instead of trying again at once
+        (_, _) if crate::drivers::cli::ends_with_start_failure(&t) => "transient",
         // quota and auth before transient: "429 usage limit reached" won't pass in a minute, and
         // "401" next to "Reconnecting… timed out" is still a login problem
         (_, _) if is_quota(&t) => "quota",
@@ -1540,5 +1543,50 @@ mod tests {
         assert_eq!((strategy_of(&other), fix_of(&other)), ("wait_and_retry", None));
         let unknown = failure("unknown", "the claude driver failed: boom", None);
         assert_eq!((strategy_of(&unknown), fix_of(&unknown)), ("retry_same", None));
+    }
+
+    /// What a turn says when `name` couldn't be started, checked against the code that writes it: a
+    /// rewording there breaks the tests that use this.
+    fn couldnt_start(name: &str, place: &str) -> String {
+        let s = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.");
+        assert!(crate::drivers::cli::is_start_failure(&s), "{s}");
+        s
+    }
+
+    // failed-start-waits-before-retry: a program that couldn't be started is a temporary error
+    #[test]
+    fn a_failed_start_waits_before_the_retry() {
+        for name in ["Claude", "Codex", "Grok"] {
+            for place in [" on this computer", ""] {
+                let s = couldnt_start(name, place);
+                let texts = [s.clone(), s.to_lowercase(), format!("the bot's turn failed: {s}"), format!("Ann couldn't finish: {s}\n")];
+                for t in &texts {
+                    for source in ["turn", "routine", "handoff"] {
+                        assert_eq!(classify(source, "error", t), "transient", "{source}: {t}");
+                    }
+                    let f = failure(classify("turn", "error", t), t, Some(t));
+                    assert_eq!((strategy_of(&f), fix_of(&f)), ("wait_and_retry", None), "{t}");
+                }
+            }
+        }
+    }
+
+    // A guard, green before the change too
+    #[test]
+    fn only_kwants_whole_failed_start_sentence_counts() {
+        let s = couldnt_start("Claude", " on this computer");
+        for t in [
+            "I couldn't start the server, so the page wasn't tested.",
+            "kwant couldn't start Claude on this computer",
+            "The log says kwant couldn't start Claude. I couldn't start on the task.",
+            &s.replace("Claude", "the browser"),
+            &format!("{s} That is what I read in the log, and I stopped there."),
+        ] {
+            assert_eq!(classify("turn", "error", t), "unknown", "{t}");
+        }
+        // Text after it keeps its own class, and so does what a check printed
+        assert_eq!(classify("turn", "error", &format!("{s} Then: Not logged in")), "auth");
+        assert_eq!(classify("check", "failed", &s), "check_failed");
+        assert_eq!(classify("check", "error", &s), "bad_spec");
     }
 }

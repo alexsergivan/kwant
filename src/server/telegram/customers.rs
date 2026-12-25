@@ -494,7 +494,7 @@ async fn run_turn(state: &AppState, runner: &Arc<CustomerRunner>, chat_id: i64, 
         opts: customer_opts,
         extra_meta: json!({"customer_chat_id": chat_id, "customer_reply": true}),
     };
-    let Some(result) = crate::server::outsider_turns::run_outsider_turn(state, turn).await else { return };
+    let Some((_job, result)) = crate::server::outsider_turns::run_outsider_turn(state, turn).await else { return };
     // The customer may have sent /stop while the bot worked
     let Ok(Some(chat)) = state.db.customer_chat(space, chat_id).await else { return };
     if chat.stopped_at.is_some() {
@@ -513,8 +513,43 @@ async fn deliver(state: &AppState, runner: &CustomerRunner, chat: &CustomerChat,
                 None => hand_off(state, runner, chat, kwant, "The bot's reply had nothing it could send.").await,
             },
         },
-        Err(_) => hand_off(state, runner, chat, kwant, "The bot couldn't answer this message.").await,
+        Err(_) => hand_off(state, runner, chat, kwant, NOT_ANSWERED).await,
     }
+}
+
+/// The person's reason when the turn failed.
+const NOT_ANSWERED: &str = "The bot couldn't answer this message.";
+
+/// How long [`no_answer`]'s line to the customer waits for customer chats to run again: at
+/// startup the restart's leftovers are settled before any chat is connected.
+const LINK_WAIT: Duration = Duration::from_secs(120);
+
+/// A customer's message whose turn a restart cut off, and which isn't run again: the chat is
+/// handed to the person as after a failed turn ([`deliver`]). The person has it at once; the
+/// customer's line goes out as soon as customer chats run, unless the person answered first.
+pub(in crate::server) async fn no_answer(state: &AppState, kwant: &Kwant, thread_id: &str) {
+    let space = kwant.space_id.clone();
+    let chats = state.db.customer_chats(&space).await.unwrap_or_default();
+    let Some(chat) = chats.into_iter().find(|c| c.thread_id == thread_id && c.kwant_id == kwant.id && c.stopped_at.is_none()) else { return };
+    if let Some(runner) = runner(state, &space) {
+        return hand_off(state, &runner, &chat, kwant, NOT_ANSWERED).await;
+    }
+    let _ = state.db.customer_set_handoff(&space, chat.chat_id, Some(NOT_ANSWERED)).await;
+    notify_person(state, &chat, kwant).await;
+    let state = state.clone();
+    tokio::spawn(async move {
+        let until = tokio::time::Instant::now() + LINK_WAIT;
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let Some(runner) = runner(&state, &space) else { continue };
+            let now = state.db.customer_chat(&space, chat.chat_id).await.ok().flatten();
+            if now.is_some_and(|c| c.stopped_at.is_none() && c.handoff_at.is_some()) {
+                runner.enqueue(chat.chat_id, copy::HANDED_OFF);
+            }
+            return;
+        }
+        tracing::info!("a customer's cut-off message: customer chats aren't running, so only the person was told");
+    });
 }
 
 /// late-approval-reaches-outsider: a customer turn resumed after a late Allow or a Retry
@@ -532,6 +567,13 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, 
         return;
     }
     deliver(state, &runner, &chat, kwant, result).await;
+}
+
+/// Whether this customer's chat was handed to the person since `since`
+/// ([`crate::server::outsider_turns::card_closed`]).
+pub(in crate::server) async fn handed_over_since(state: &AppState, kwant: &Kwant, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    let chats = state.db.customer_chats(&kwant.space_id).await.unwrap_or_default();
+    chats.iter().any(|c| c.thread_id == thread_id && c.handoff_at.is_some_and(|at| at >= since))
 }
 
 /// late-approval-reaches-outsider: the note a resumed customer turn's prompt ends with, the one
@@ -566,6 +608,11 @@ async fn hand_off(state: &AppState, runner: &CustomerRunner, chat: &CustomerChat
     // Recorded before the customer is told, so the Needs-you item exists by the time they read it
     let _ = state.db.customer_set_handoff(&runner.space, chat.chat_id, Some(why)).await;
     runner.enqueue(chat.chat_id, copy::HANDED_OFF);
+    notify_person(state, chat, kwant).await;
+}
+
+/// The notification of [`hand_off`].
+async fn notify_person(state: &AppState, chat: &CustomerChat, kwant: &Kwant) {
     super::super::continuity::notify(
         state,
         super::super::continuity::Notification {

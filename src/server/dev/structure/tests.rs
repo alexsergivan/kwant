@@ -1,7 +1,7 @@
 //! Tests for the structure check (prepush-structure-check). The rules and the "only new" filter
 //! are pure; the fetch runs against a local server; the sandbox, the not_run paths and the fixture
 //! repo run real node 22+ (skipped on a computer without it, failed in CI where the rust job sets
-//! node 22 up). The fixture runs the pinned Archify, fetched once into a shared cache folder.
+//! node up). The fixture runs the pinned Archify, fetched once into a shared cache folder.
 
 use super::*;
 use std::io::{Read, Write};
