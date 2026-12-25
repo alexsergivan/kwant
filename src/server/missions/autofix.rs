@@ -409,7 +409,7 @@ pub fn redact_value(v: &Value) -> Value {
     }
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(super) fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
