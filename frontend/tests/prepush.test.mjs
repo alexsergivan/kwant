@@ -129,7 +129,7 @@ test('status chip: plain while checking, ok when clear, rose while the bot fixes
   assert.deepEqual(chip('PP_NEEDS_YOU'), { tone: 'warn', text: 'Needs you', led: null });
   assert.deepEqual(chip('PP_FAILED_NEEDS_YOU'), { tone: 'warn', text: 'Needs you', led: null });
   assert.equal(chip('PP_FAILED').tone, 'plain');
-  assert.equal(chip('PP_OVERRIDDEN').text, 'Pushed anyway');
+  assert.equal(chip('PP_OVERRIDDEN').text, 'Not pushed yet', 'chip-says-pushed-only-when-pushed: let go, but nothing has gone');
   assert.equal(chip('PP_OVERRIDDEN').tone, 'plain');
   for (const k of Object.keys(fx.PP_ALL)) {
     const c = chip(k);
@@ -277,9 +277,10 @@ test('P5 shows the server\'s refusal and keeps the reason', async () => {
   assert.equal(host.querySelector('textarea').value, '0123456789');
 });
 
-test('P6 pushed anyway: neutral chip, the time and the quoted reason; open findings stay rose; no actions', () => {
+test('P6 let go anyway: neutral chip that never says pushed, the time and the quoted reason; open findings stay rose; no actions', () => {
   const out = html(m.PrepushCard, { card: card(fx.PP_OVERRIDDEN), bot: 'Pixel', onOverride: async () => {} });
-  assert.match(out, /class="kw-chip shrink-0[^"]*"[^>]*>Pushed anyway/);
+  assert.match(out, /class="kw-chip shrink-0[^"]*"[^>]*>Not pushed yet</);
+  assert.doesNotMatch(out, /Pushed/);
   assert.match(out, /You let this push go at 2:09\u00a0PM with 1 finding open\./);
   assert.match(out, /<blockquote[^>]*>.*The key is a revoked test key/);
   assert.match(out, /data-check="secrets" data-state="hit"/);

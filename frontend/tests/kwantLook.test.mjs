@@ -14,6 +14,9 @@
 //       tailwind.config.js. It is #745bef now. The rgb(122 98 240 / a) tints are a different thing and stay.
 // emerald and violet (Mira's ruling, audit section C, roadmap 26g): emerald is teal / ok and violet is kwant's
 // sky (lavender), so their classes and stock hex fail too. scripts/retint-emerald-violet.mjs does the mapping.
+//   (i) a zinc-50 or zinc-100 label on a full sky-600 or sky-700 fill, in class strings and in CSS rules. Zinc turns
+//       over with the theme and this purple doesn't, so the label is near black in light (2.4 to 2.9:1). Use text-white
+//       or theme('colors.white'): 5.1:1 or more in both themes. Tints (bg-sky-600/35) are fine.
 // 26g-2 (Rigel's finding 5 on #767): rose and amber are Tailwind's stock families in kwant, so
 //   (f) text-white on an opaque bg-rose-50..500 or bg-amber-50..600 fails too (rose-500 3.67:1, amber-600 3.19:1),
 //       hover: included; /alpha tints are fine. Use bg-rose-600 hover:bg-rose-700, or dark ink on amber.
@@ -137,7 +140,8 @@ export function multiLineClassStrings(text) {
       const body = m[m.length - 1];
       if (!body.includes('\n')) continue;
       const line = text.slice(0, m.index).split('\n').length;
-      for (const msg of whiteOnLight(body.replace(/\s+/g, ' '))) out.push({ line, msg });
+      const list = body.replace(/\s+/g, ' ');
+      for (const msg of [...whiteOnLight(list), ...zincOnPurple(list)]) out.push({ line, msg });
     }
   return out;
 }
@@ -176,14 +180,60 @@ export function cssBrightHovers(text) {
 const RETIRED_STOP = /#7a62f0(?![0-9a-f])/gi;
 const retired = (at, line) => [...line.matchAll(RETIRED_STOP)].map((m) => `${at} ${m[0]} is the retired accent light stop (4.35:1 under white): use bg-accent-gradient / var(--accent-gradient), or #745bef`);
 
+// (i) A label that turns over with the theme on a purple that doesn't. Each quoted string is its own class list, so the
+// two branches of a ternary aren't mixed up; what stands around them (a template's fixed part) counts with each branch.
+const purpleRe = /(?<![\w-])((?:[\w-]+:)*)bg-sky-(600|700)(?![\w/-])/g;
+const zincLabelRe = /(?<![\w-])((?:[\w-]+:)*)text-zinc-(50|100)(?![\w/-])/g;
+const ON_PURPLE = "the label is near black in the light theme (under 3:1)";
+export function zincOnPurple(line) {
+  const quoted = [];
+  const around = line.replace(/'([^'`]*)'|"([^"`]*)"/g, (_, a, b) => (quoted.push(a ?? b), ' '));
+  const out = new Set();
+  for (const list of [around, ...quoted, ...quoted.map((q) => `${around} ${q}`)]) {
+    const words = new Set(list.split(/[\s`]+/));
+    for (const [fill, on] of list.matchAll(purpleRe))
+      for (const [label, at] of list.matchAll(zincLabelRe)) {
+        if (on && at && on !== at) continue; // two different states, never seen together
+        const state = on || at;
+        if (words.has(`${state}text-white`)) continue; // that state has its own white label
+        if (at && !on && [...words].some((w) => w.startsWith(`${at}bg-`))) continue; // or its own fill
+        out.add(`${label} on ${fill}: ${ON_PURPLE}. Use text-white`);
+      }
+  }
+  return [...out];
+}
+export const cssVars = (text) => [...text.matchAll(/(--[\w-]+)\s*:\s*([^;{}]+)/g)].map((m) => [m[1], m[2]]);
+const PURPLE_CSS = /rgb\(\s*var\(--kw-sky-(?:600|700)\)\s*\)|theme\(\s*['"]?colors\.sky\.(?:600|700)['"]?\s*\)/;
+const ZINC_CSS = /rgb\(\s*var\(--kw-zinc-(?:50|100)\)\s*\)|theme\(\s*['"]?colors\.zinc\.(?:50|100)['"]?\s*\)/;
+export function cssZincOnPurple(text, vars = cssVars(text)) {
+  // A value with its custom properties written out, every definition of each (a theme can have its own).
+  const full = (v, deep = 0) => (deep > 4 ? v : v.replace(/var\((--[\w-]+)\)/g, (m, name) => {
+    const defs = vars.filter(([n]) => n === name);
+    return defs.length ? defs.map(([, d]) => full(d, deep + 1)).join(' ') : m;
+  }));
+  const plain = text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+  const out = [];
+  for (const m of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const line = plain.slice(0, m.index + m[1].length).split('\n').length;
+    const value = (prop) => [...m[2].matchAll(new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`, 'g'))].map((d) => full(d[1]));
+    const purple = value('background(?:-color|-image)?').some((v) => PURPLE_CSS.test(v) && !v.includes('color-mix'));
+    if (purple && value('color').some((v) => ZINC_CSS.test(v)))
+      out.push({ line, msg: `${m[1].trim().split('\n').pop().trim()} has a zinc label on a sky-600 or sky-700 fill: ${ON_PURPLE}. Use theme('colors.white')` });
+    for (const a of m[2].matchAll(/@apply\b([^;]*)/g)) for (const msg of zincOnPurple(a[1])) out.push({ line, msg: `@apply ${msg}` });
+  }
+  return out;
+}
+
 export function scan() {
   const out = [];
+  const vars = [...walk(src)].filter((p) => p.endsWith('.css')).flatMap((p) => cssVars(readFileSync(p, 'utf8')));
   for (const p of walk(src)) {
     const file = relative(root, p).split('\\').join('/');
     const text = readFileSync(p, 'utf8');
     if (file.endsWith('.css')) {
       for (const h of cssBrightHovers(text)) out.push(`${file}:${h.line} ${h.msg}`);
       for (const h of cssApplyWhite(text)) if (!WHITE_EXEMPT.some((e) => e.at === `${file}:${h.line}`)) out.push(`${file}:${h.line} ${h.msg}`);
+      for (const h of cssZincOnPurple(text, vars)) out.push(`${file}:${h.line} ${h.msg}`);
     } else {
       for (const h of multiLineClassStrings(text)) if (!WHITE_EXEMPT.some((e) => e.at === `${file}:${h.line}`)) out.push(`${file}:${h.line} ${h.msg}`);
     }
@@ -207,6 +257,7 @@ export function scan() {
         const fam = m[1] ?? m[3];
         if (!exempt(file, m[0])) out.push(`${at} ${m[0]} is outside kwant's palette: use ${OFF[fam]}`);
       }
+      if (!file.endsWith('.css')) for (const msg of zincOnPurple(line)) out.push(`${at} ${msg}`);
       if (!file.endsWith('.css') && !WHITE_EXEMPT.some((e) => e.at === at)) for (const msg of whiteOnLight(line)) out.push(`${at} ${msg}`);
     });
   }
@@ -214,7 +265,7 @@ export function scan() {
   return out;
 }
 
-test('frontend/src stays in the kwant palette (no stock zinc/sky hex, no off-theme colour families, no white on light lavender)', () => {
+test('frontend/src stays in the kwant palette (no stock zinc/sky hex, no off-theme colour families, no white on light lavender, no zinc label on purple)', () => {
   const hits = scan();
   assert.deepEqual(hits, [], `${hits.length} place(s) bypass kwant's look:\n  ${hits.join('\n  ')}\n`);
 });
@@ -263,6 +314,17 @@ test('the guard itself catches what it should and lets kwant tokens through', ()
   assert.equal(HEX.get('#ea580c'), 'orange-600');
   assert.equal(RGB.get('220,38,38'), '#dc2626');
   assert.ok(!HEX.has('#be123c') && !HEX.has('#f59e0b'), 'rose and amber hex stay allowed');
+  // (i) a zinc label on a full purple fill
+  assert.equal(zincOnPurple('<b className="bg-sky-700 text-zinc-50 disabled:opacity-40">').length, 1);
+  assert.equal(zincOnPurple("`${btn} bg-sky-600 ${on ? 'text-zinc-100' : 'text-white'}`").length, 1, 'fill around, label in a branch');
+  assert.equal(zincOnPurple("'hover:bg-sky-600 text-zinc-100'").length, 1, 'purple on hover only');
+  assert.equal(zincOnPurple("'bg-sky-600 text-white hover:text-zinc-50'").length, 1, 'zinc on hover only');
+  assert.deepEqual(zincOnPurple("on ? 'bg-sky-600 text-white' : 'text-zinc-300 hover:text-zinc-100'"), [], 'two branches');
+  assert.deepEqual(zincOnPurple("'text-zinc-100 hover:bg-sky-600 hover:text-white'"), [], 'white where it is purple');
+  assert.deepEqual(zincOnPurple("'bg-sky-600/35 text-zinc-100' 'bg-sky-500/15 text-zinc-50' 'bg-sky-500 text-zinc-950'"), [], 'tints, and dark ink on sky-500');
+  assert.deepEqual(multiLineClassStrings('const B = `px-3 text-zinc-50\n bg-sky-700`;').map((h) => h.line), [1]);
+  const purpleCss = ".a { background: linear-gradient(135deg, rgb(var(--kw-sky-600)), rgb(var(--kw-sky-700))); color: rgb(var(--kw-zinc-50)); }\n.b { --on: theme('colors.sky.600'); --t: theme('colors.zinc.100'); }\n.c { background: var(--on); color: var(--t); }\n.d { @apply bg-sky-700 text-zinc-50; }\n.e { background: rgb(var(--kw-sky-600)); color: theme('colors.white'); }\n.f { background: rgb(var(--kw-sky-600) / 0.3); color: rgb(var(--kw-zinc-50)); }\n.g { border-color: rgb(var(--kw-sky-600)); color: rgb(var(--kw-zinc-50)); }";
+  assert.deepEqual(cssZincOnPurple(purpleCss).map((h) => h.line), [1, 3, 4], 'gradient, custom properties and @apply; not white, a tint or an edge');
   // (e) the retired stop, any case; the rgb tint is fine
   assert.equal(retired('x', 'from-[#7A62F0] #7a62f0 #745bef rgb(122 98 240 / 0.2)').length, 2);
 });

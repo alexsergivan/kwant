@@ -544,9 +544,7 @@ async fn serve(scheduler: Option<&str>) -> Server {
         thread_id: None,
         started_at: due,
         asks: Some(true),
-        prompt: None,
-        steps: None,
-        resumed: None,
+        ..Default::default()
     })
     .await
     .unwrap();

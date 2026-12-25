@@ -228,6 +228,20 @@ impl Database {
         Ok(rows.into_iter().map(Failure::read).collect())
     }
 
+    /// Whether the task went back to backlog or ready after its latest failure was recorded (the
+    /// person's Retry, an unblock): what happened since is another run's.
+    pub async fn put_back_since_failure(&self, task_id: &str) -> Result<bool, DbError> {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM task_events WHERE task_id = ? AND to_state IN ('backlog', 'ready') \
+             AND id > (SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'failure')",
+        )
+        .bind(task_id)
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
+    }
+
     pub async fn get_failure(&self, id: &str) -> Result<Option<Failure>, DbError> {
         Ok(sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE id = ?").bind(id).fetch_optional(&self.pool).await?.map(Failure::read))
     }
@@ -409,7 +423,8 @@ impl Database {
         Ok(r.and_then(|r| r.0))
     }
 
-    /// The first action denied on `task_id` since `since`, as "tool: summary".
+    /// The first action denied on `task_id` since `since`, as "tool: summary". A call's summary
+    /// starts with the tool's name already, which is said once.
     pub async fn denied_since(&self, task_id: &str, since: DateTime<Utc>) -> Result<Option<String>, DbError> {
         let r: Option<(String, String)> = sqlx::query_as(
             "SELECT tool_name, summary FROM turn_tool_calls WHERE task_id = ? AND decision = 'denied' AND created_at >= ? ORDER BY id LIMIT 1",
@@ -418,7 +433,11 @@ impl Database {
         .bind(since)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(r.map(|(t, s)| format!("{t}: {s}")))
+        Ok(r.map(|(t, s)| match s.strip_prefix(&t).filter(|rest| rest.is_empty() || rest.starts_with(' ')).map(str::trim_start) {
+            Some("") => t,
+            Some(rest) => format!("{t}: {rest}"),
+            None => format!("{t}: {s}"),
+        }))
     }
 
     // Workflow changes
