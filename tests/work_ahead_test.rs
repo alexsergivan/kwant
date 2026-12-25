@@ -19,6 +19,7 @@ use kwnt::{
     router::LayaRouter,
     server::{create_router, AppState},
     tools::ToolRunner,
+    RuntimeEvent,
 };
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
@@ -28,7 +29,10 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 /// - a work-ahead run in a chat that says QUIETNOTHING: `[NOTHING]`;
+/// - one that says QUIETFAILS: the model fails after a few steps, so the result is its error (three
+///   model calls: the turn's result, not a refusal);
 /// - one that says QUIETDECIDE: a report ending in a `[DECISIONS]` block on one line;
+/// - one in a chat that says QUIETLIMIT: Claude's usage-limit error, which resets in 2 s;
 /// - any other work-ahead run: a short report with a prediction;
 /// - anything else: "answer".
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -39,7 +43,13 @@ for a; do last="$a"; done
 case "$last" in
   *"[Work ahead]"*)
     case "$last" in
+      *QUIETFAILS*)
+        printf '%s\n' '{"type":"result","is_error":true,"num_turns":3,"result":"API Error: 500 Internal server error","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":90}}'
+        exit 0 ;;
       *QUIETNOTHING*) out='[NOTHING]' ;;
+      *QUIETLIMIT*)
+        printf '%s\n' "{\"type\":\"result\",\"is_error\":true,\"num_turns\":1,\"result\":\"Claude AI usage limit reached|$(($(date +%s) + 2))\"}"
+        exit 1 ;;
       *QUIETDECIDE*) out='I updated the daily overview with a leave-by line.\n\n[DECISIONS] question: Arrival buffer | options: 5 min; 10 min; 15 min | picked: 10 min | why: time to park question: Traffic on days off | options: Run Maps anyway; One-line note | picked: One-line note | why: noise [/DECISIONS]' ;;
       *) out='While you were away I ran the pricing page link check: all 14 links work.\nNext I expect you will want the press note draft.' ;;
     esac ;;
@@ -268,6 +278,68 @@ async fn nothing_worth_doing_posts_nothing_and_isnt_retried_today() {
     assert!(env.run_now().await.is_empty(), "one run per chat per day");
 }
 
+/// The kinds of the notifications sent since the last look.
+fn notified(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Vec<String> {
+    let mut kinds = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(e) => {
+                if let RuntimeEvent::Notify { kind, .. } = e.unscoped() {
+                    kinds.push(kind.clone());
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => panic!("missed {n} events"),
+            Err(_) => return kinds,
+        }
+    }
+}
+
+/// background-posts-skip-model-errors: the model's error is a failed run. Nothing is posted and
+/// nobody is notified; the run still counts, for its chat and toward the daily cap.
+#[tokio::test]
+async fn a_run_whose_model_failed_posts_nothing_and_counts_toward_the_cap() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    env.quiet_channel("Plan the launch week. QUIETFAILS").await;
+    assert_eq!(env.run_now().await.len(), 1);
+    assert_eq!(env.settle_run(&env.channel).await, "failed");
+    let all = env.state.db.list_messages(&env.channel, 100).await.unwrap();
+    assert_eq!(all.len(), 2, "only the seeded messages: {:?}", all.iter().map(|m| &m.text).collect::<Vec<_>>());
+    assert_eq!(notified(&mut rx), Vec::<String>::new());
+    assert!(env.run_now().await.is_empty(), "one run per chat per day, also after a failed one");
+
+    // A cap of 1 is used up by the failed run; one more run fits under a cap of 2
+    env.seed(&env.bob, true, &[("user", "user", "Check the links.", 8), ("kwant", "Bob", "Started.", 7)]).await;
+    ok(&env.app, "POST", "/api/settings", Some(json!({"work_ahead_daily_cap": 1}))).await;
+    assert!(env.run_now().await.is_empty(), "the failed run counts toward the cap");
+    ok(&env.app, "POST", "/api/settings", Some(json!({"work_ahead_daily_cap": 2}))).await;
+    let started = env.run_now().await;
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["context_id"], env.bob.as_str());
+    assert_eq!(env.settle_run(&env.bob).await, "posted");
+}
+
+/// ...and an ordinary answer is still posted, with its one notification.
+#[tokio::test]
+async fn a_run_that_answers_still_posts_and_notifies_once() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    env.quiet_channel("Plan the launch week.").await;
+    assert_eq!(env.run_now().await.len(), 1);
+    // The notification is sent after the run's row is finished: wait for it, not for the row
+    let kind = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let RuntimeEvent::Notify { kind, .. } = rx.recv().await.unwrap().unscoped() {
+                return kind.clone();
+            }
+        }
+    });
+    assert_eq!(kind.await.expect("a notification in 20 s"), "work_ahead");
+    assert_eq!(env.settle_run(&env.channel).await, "posted");
+    assert_eq!(env.work_ahead_in(&env.channel).await.len(), 1);
+    assert_eq!(notified(&mut rx), Vec::<String>::new(), "just the one");
+}
+
 #[tokio::test]
 async fn the_daily_cap_the_switch_and_a_chat_that_isnt_quiet_start_nothing() {
     let env = setup().await;
@@ -339,4 +411,19 @@ async fn a_failed_run_is_tried_again_the_next_day() {
     env.routine_ran(&env.channel, false).await;
     assert_eq!(env.run_now().await.len(), 1);
     assert_eq!(env.settle_run(&env.channel).await, "posted");
+}
+
+/// A run a usage limit stopped is over, as any failed run: it doesn't come back as an ordinary
+/// turn in the chat when the limit resets.
+#[tokio::test]
+async fn a_run_a_usage_limit_stopped_is_not_run_again_when_it_resets() {
+    let env = setup().await;
+    env.quiet_channel("Plan the launch week. QUIETLIMIT").await;
+    assert_eq!(env.run_now().await.len(), 1);
+    assert_eq!(env.settle_run(&env.channel).await, "failed");
+    let waiting: Vec<String> = env.state.db.list_parked().await.unwrap().into_iter().map(|p| p.reason).collect();
+    assert!(waiting.is_empty(), "nothing waits for the limit: {waiting:?}");
+    assert_eq!(kwnt::server::parked::run_due(&env.state, Utc::now() + Hours::minutes(10)).await, 0);
+    let all = env.state.db.list_messages(&env.channel, 100).await.unwrap();
+    assert_eq!(all.len(), 2, "only the seeded messages");
 }

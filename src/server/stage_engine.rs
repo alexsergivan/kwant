@@ -233,11 +233,83 @@ pub const FINISH_NEVER_MERGE: &str =
 /// What Finish step 5 says when the person has always allowed merging.
 pub const FINISH_MERGE_OK: &str = "5. The person has said to merge without asking: once the full test suite passes and the pull \
     request's checks are green (or the repo has no CI), squash-merge it yourself and say so. Never force-push or delete the branch.";
-/// Added when the team's own pinned instructions carry the pack's merge rule and the person has
-/// since always allowed merging: the step goes by the newer word.
-pub const MERGE_OK_OVER_TEAM: &str = "The person has since said to merge without asking: on this change, merge the pull request \
-    yourself once its checks pass, whatever the team's instructions say about merging. Force-pushing, deleting branches and \
-    tagging a release still need them.";
+/// The Coding pack's never-merge line in its bots' own instructions, as packs/coding/pack.json
+/// writes it: TechLead's, Frontend's and Backend's, QA's.
+const OWN_NEVER_MERGE: [&str; 3] = [
+    "Never merge, push to the main branch, force-push, delete branches or tag a release. The person merges.",
+    "Never merge, push to the main branch or force-push. The person merges.",
+    "Never merge, approve on the person's behalf, or push to the main branch.",
+];
+
+/// What the instructions a bot reads say about merging ([`merge_rule`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeRule {
+    /// Nothing.
+    Silent,
+    /// Only the Coding pack's ready-made never-merge line, in the place named here: the person's
+    /// later "Always allow" on merging is the newer word.
+    ReadyMade(&'static str),
+    /// A rule the person wrote, or a ready-made line they changed or added to. It wins over
+    /// "Always allow": the bot is told nothing about merging.
+    Theirs,
+}
+
+/// Whether `line` is about merging: it has a word with "merg" in it ("merge", "Mergen", "unmerged",
+/// "automerge"; not "emergency", "emerging" or "submerged"), or it names "Always allow", as a line
+/// under a ready-made one does ("This holds even with Always allow."). A word too many only leaves
+/// a pull request open.
+fn about_merging(line: &str) -> bool {
+    let low = line.to_lowercase();
+    let merging = |w: &str| w.contains("merg") && !w.starts_with("emerg") && !w.starts_with("submerg");
+    low.split(|c: char| !c.is_alphanumeric()).any(merging) || low.contains("always allow")
+}
+
+/// Reads the pinned instructions of a team and of the channel the work was asked for in, and a
+/// bot's own ([`own_words`]), line by line. Ready-made is the whole line exactly as the pack writes
+/// it; in the team's text also as teams made before 0.9.40 have it ("The person merges."), with or
+/// without its "- ". No channel comes with one, so every line about merging there is the person's.
+/// When in doubt it is the person's: then the pull request stays open.
+fn merge_rule(team: Option<&str>, channel: Option<&str>, own: &str) -> MergeRule {
+    let team_ready = |l: &str| {
+        let l = l.trim();
+        let l = l.strip_prefix("- ").unwrap_or(l);
+        l == NEVER_MERGE || l == OWN_NEVER_MERGE[0]
+    };
+    let own_ready = |l: &str| OWN_NEVER_MERGE.contains(&l.trim());
+    if channel.is_some_and(|c| c.lines().any(about_merging)) {
+        return MergeRule::Theirs;
+    }
+    let team = team.unwrap_or("");
+    if team.lines().any(|l| about_merging(l) && !team_ready(l)) || own.lines().any(|l| about_merging(l) && !own_ready(l)) {
+        return MergeRule::Theirs;
+    }
+    match (team.lines().any(team_ready), own.lines().any(own_ready)) {
+        (true, true) => MergeRule::ReadyMade("the team's and your own instructions"),
+        (true, false) => MergeRule::ReadyMade("the team's instructions"),
+        (false, true) => MergeRule::ReadyMade("your own instructions"),
+        (false, false) => MergeRule::Silent,
+    }
+}
+
+/// What the person wrote for `kwant` itself: its instructions and its personality.
+fn own_words(kwant: &Kwant) -> String {
+    format!("{}\n{}", kwant.persona_prompt, kwant.soul)
+}
+
+/// Said with the grant's words wherever they are said, for a rule [`merge_rule`] can't see (one in
+/// another language, or "leave my pull requests open").
+pub const OTHER_MERGE_RULE_WINS: &str = "If your own, the team's or the channel's instructions have any other rule about merging, \
+    or about leaving pull requests open, in any language, that rule wins: follow it.";
+
+/// Added when the instructions in `place` carry the pack's merge rule ([`MergeRule::ReadyMade`]) and
+/// the person has since always allowed merging: the step goes by the newer word.
+fn merge_ok_over(place: &str) -> String {
+    format!(
+        "The person has since said to merge without asking: on this change, merge the pull request yourself once its checks pass, \
+         whatever the ready-made \"Never merge\" line in {place} says. Force-pushing, deleting branches and tagging a release still \
+         need them."
+    )
+}
 
 /// `text` with its never-merge lines saying to merge, for a bot the person always allowed to.
 fn merge_swapped(text: &str) -> String {
@@ -260,6 +332,117 @@ pub async fn merge_ok(state: &AppState, bot: &str, spaces: &[&str]) -> bool {
         }
     }
     false
+}
+
+// ── …and in every other turn (always-merge-in-every-turn) ──────────────────────────────────
+
+/// An ordinary turn's block when the person has always allowed merging. It grants nothing: the
+/// floor check still decides every merge. Without it the grant only spoke in a step's block, so a
+/// bot asked for a fix in plain words opened its pull request and stopped.
+pub const MERGE_ANY_TURN: &str = "[Merging]\nThe person has said to merge without asking. When you open a pull request for work \
+    they asked for, merge it yourself once its checks pass (or the repo has no CI), and say so. If the checks can't finish in this \
+    turn, say that it isn't merged and why. Leave it open if they asked to review it first. Never force-push, delete branches or \
+    tag a release.";
+/// Added when the instructions in `place` carry the pack's merge rule, as [`merge_ok_over`] is for a
+/// step.
+fn merge_any_turn_over(place: &str) -> String {
+    format!("This holds whatever the ready-made \"Never merge\" line in {place} says.")
+}
+
+/// Who an ordinary turn works for, as far as its options say ([`merge_block`]).
+pub(super) enum Starter {
+    /// The person's message or one of their routines.
+    Person,
+    /// A teammate's hand-off, by its id: whoever wrote in the chat it came from.
+    HandOff(String),
+    /// The turn doesn't say (an @mention in a chat, a lead hearing its results, a retry): whoever
+    /// wrote last in its chat.
+    Chat,
+}
+
+/// The "[Merging]" block of an ordinary turn, or nothing. The caller has checked that the turn has
+/// tools, no step text and no plan lock, and works in a git repository. Nothing without the grant,
+/// with a merge rule of the person's own in the team's, the channel's or the bot's instructions,
+/// while a Framework change is open in the chat (its steps say when to merge), or when someone other
+/// than the person is behind the turn.
+pub(super) async fn merge_block(scope: &TurnScope, kwant: &Kwant, starter: Starter) -> String {
+    let state = &scope.state;
+    let team = match &scope.team_keys {
+        // A failed read says nothing: the team's text may have a rule of the person's
+        Some((id, _)) => match state.db.get_team(id).await {
+            Ok(t) => t,
+            Err(_) => return String::new(),
+        },
+        None => None,
+    };
+    let team_space = team.as_ref().map_or("", |t| t.space_id.as_str());
+    if !merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), team_space]).await {
+        return String::new();
+    }
+    let hand_off = match &starter {
+        Starter::HandOff(id) => Some(id.as_str()),
+        Starter::Person | Starter::Chat => None,
+    };
+    let Some((chat, before)) = root_chat(state, scope.context_id(kwant), hand_off).await else {
+        return String::new();
+    };
+    // The channel the work was asked for in, for a hand-off too; another chat has no instructions.
+    // A failed read says nothing, as for the team
+    let Ok(channel) = state.db.channel_instructions(&chat).await else {
+        return String::new();
+    };
+    let team_text = team.as_ref().and_then(|t| t.instructions.as_deref());
+    let over = match merge_rule(team_text, channel.as_deref(), &own_words(kwant)) {
+        MergeRule::Theirs => return String::new(),
+        MergeRule::ReadyMade(place) => format!(" {}", merge_any_turn_over(place)),
+        MergeRule::Silent => String::new(),
+    };
+    // A failed read counts as an open change: say nothing rather than speak over its steps
+    let Ok(open) = state.db.open_framework_change(&chat).await else {
+        return String::new();
+    };
+    if open.is_some_and(|c| pending(&c).is_some() || !replaceable(&c, chrono::Utc::now())) {
+        return String::new();
+    }
+    if !matches!(starter, Starter::Person) && !persons_chat(state, &chat, before).await {
+        return String::new();
+    }
+    format!("\n\n{MERGE_ANY_TURN}{over} {OTHER_MERGE_RULE_WINS}")
+}
+
+/// The chat the work in `chat` was asked for in: up through the hand-offs, starting with
+/// `hand_off` when the turn works on one. With it, when the first of them was made. `None` when it
+/// can't be read or the hand-offs go too deep.
+async fn root_chat(state: &AppState, mut chat: String, hand_off: Option<&str>) -> Option<(String, Option<chrono::DateTime<chrono::Utc>>)> {
+    let mut before = None;
+    if let Some(id) = hand_off {
+        let d = state.db.get_delegation(id).await.ok().flatten()?;
+        chat = d.origin_context()?.to_string();
+        before = Some(d.created_at);
+    }
+    for _ in 0..MAX_HOPS {
+        let Some(d) = state.db.delegation_for_thread(&chat).await.ok()? else {
+            return Some((chat, before));
+        };
+        chat = d.origin_context()?.to_string();
+        before = Some(d.created_at);
+    }
+    None
+}
+
+/// How many of a chat's newest messages [`persons_chat`] reads.
+const ASKER_MESSAGES: i64 = 100;
+
+/// Whether the person (or their routine) wrote last in `chat`, up to `before`, and no customer,
+/// guest or connected agent writes there: with one in the chat, who asked for the work isn't
+/// certain.
+async fn persons_chat(state: &AppState, chat: &str, before: Option<chrono::DateTime<chrono::Utc>>) -> bool {
+    let messages = state.db.list_messages(chat, ASKER_MESSAGES).await.unwrap_or_default();
+    if messages.iter().any(crate::drivers::from_outsider) {
+        return false;
+    }
+    let in_time = |m: &&Message| before.is_none_or(|b| m.created_at.is_none_or(|at| at <= b));
+    messages.iter().rev().filter(in_time).find(|m| m.sender_role == "user").is_some_and(crate::drivers::from_person)
 }
 
 /// kwant default's plan step 5 ends with this approval line (packs/methods/kwant/stages/plan.md).
@@ -510,15 +693,20 @@ fn role_label<'a>(method: &'a Method, role_id: &str) -> &'a str {
 /// The prompt block for step `step_id` of `method`, worn in the `hat_label` hat: the step's text
 /// ([`super::frameworks::stage_block`]), the pack's rules the team's pinned `instructions` lack,
 /// and on the last step the request for proof. Pure, so the pack-rules test can read every step.
+/// `channel`: the pinned instructions of the channel the change runs in, and `own`: what the person
+/// wrote for the bot itself ([`own_words`]), both read only for their merge rule.
 /// `stops`: the change stops for the person after this step ([`stops_after`]).
 /// `merge_ok`: the person has always allowed this bot to merge ([`merge_ok`]), so the never-merge
-/// lines say to merge once the checks pass instead (steps-honour-always-merge).
+/// lines say to merge once the checks pass instead (steps-honour-always-merge). A merge rule of the
+/// person's own ([`MergeRule::Theirs`]) counts as no grant: the step keeps its never-merge lines.
 #[allow(clippy::too_many_arguments)]
 pub fn step_block(
     method: &Method,
     step_id: &str,
     hat_label: &str,
     instructions: Option<&str>,
+    channel: Option<&str>,
+    own: &str,
     last: bool,
     fallback: Option<&str>,
     stops: bool,
@@ -527,6 +715,8 @@ pub fn step_block(
     // The plan's approval line says what really happens: a stop when the change's stop choice
     // has one here (df3b), else a hand-on line, so there is no stop the person didn't choose
     let text = super::frameworks::stage_block(&method.id, step_id, hat_label)?;
+    let rule = merge_rule(instructions, channel, own);
+    let merge_ok = merge_ok && rule != MergeRule::Theirs;
     let text = if merge_ok { merge_swapped(&text) } else { text };
     let mut block = match (stops, text.contains(WAIT_FOR_OK)) {
         (true, true) => text.replace(WAIT_FOR_OK, GATE_LINE),
@@ -542,8 +732,12 @@ pub fn step_block(
         let lines: Vec<String> = missing.iter().map(|r| if merge_ok { merge_swapped(r) } else { (*r).to_string() }).collect();
         block.push_str(&lines.join("\n"));
     }
-    if merge_ok && instructions.is_some_and(|i| i.contains(NEVER_MERGE)) {
-        block.push_str(&format!("\n\n{MERGE_OK_OVER_TEAM}"));
+    if merge_ok {
+        block.push_str("\n\n");
+        if let MergeRule::ReadyMade(place) = rule {
+            block.push_str(&format!("{} ", merge_ok_over(place)));
+        }
+        block.push_str(OTHER_MERGE_RULE_WINS);
     }
     if last {
         block.push_str(
@@ -1494,8 +1688,18 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let last = now + 1 == c.steps.len();
     let fallback = c.fallback_reason.as_deref().filter(|_| tt.framework_id != DEFAULT_ID);
     let stops = stops_after(method, &c.steps, &c.stop_mode, now);
-    let merge = merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), tt.team.space_id.as_str()]).await;
-    let mut block = step_block(method, step_id, hat, tt.team.instructions.as_deref(), last, fallback, stops, merge).unwrap_or_default();
+    let mut merge = merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), tt.team.space_id.as_str()]).await;
+    let mut channel = None;
+    if merge {
+        // A failed read counts as no grant: the channel's text may have a rule of the person's
+        match state.db.channel_instructions(&tt.context_id).await {
+            Ok(text) => channel = text,
+            Err(_) => merge = false,
+        }
+    }
+    let (team_text, own) = (tt.team.instructions.as_deref(), own_words(kwant));
+    let mut block =
+        step_block(method, step_id, hat, team_text, channel.as_deref(), &own, last, fallback, stops, merge).unwrap_or_default();
     // framework-runs-itself: in `never` nothing waits for a yes
     if c.stop_mode == "never" {
         block = never_block(&block);
@@ -2495,7 +2699,7 @@ mod tests {
         for m in methods::builtin().iter().filter(|m| m.available) {
             for (i, s) in m.stages.iter().enumerate() {
                 for p in pinned {
-                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, i + 1 == m.stages.len(), None, false, false).unwrap();
+                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, None, "", i + 1 == m.stages.len(), None, false, false).unwrap();
                     let prompt = format!("[Team instructions]\n{}\n{block}", p.unwrap_or(""));
                     for rule in pack_rules() {
                         assert!(prompt.contains(rule.as_str()), "{}/{} with {p:?} lost {rule}", m.id, s.id);
@@ -2504,7 +2708,7 @@ mod tests {
             }
         }
         // A pinned copy isn't repeated
-        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, false).unwrap();
+        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), None, "", false, None, false, false).unwrap();
         assert!(!block.contains("never without the person"), "{block}");
     }
 
@@ -2543,8 +2747,8 @@ mod tests {
 
     #[test]
     fn the_last_step_asks_for_proof_and_the_plan_doesnt() {
-        let plan = step_block(kwant(), "plan", "Lead", None, false, None, true, false).unwrap();
-        let build = step_block(kwant(), "build", "Developer", None, true, None, false, false).unwrap();
+        let plan = step_block(kwant(), "plan", "Lead", None, None, "", false, None, true, false).unwrap();
+        let build = step_block(kwant(), "build", "Developer", None, None, "", true, None, false, false).unwrap();
         assert!(plan.starts_with("\n\n[Framework step]\n") && plan.contains("You are wearing the Lead hat"));
         assert!(!plan.contains("last step"));
         assert!(build.contains("last step") && build.contains("test result: ok"));
@@ -2611,10 +2815,10 @@ mod tests {
     fn the_plan_prompt_waits_only_when_the_change_stops_there() {
         let coding = crate::teams::templates::get("coding").expect("the coding template");
         for instructions in [None, Some(coding.instructions.as_str())] {
-            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, false, false).unwrap();
+            let block = step_block(kwant(), "plan", "Lead", instructions, None, "", false, None, false, false).unwrap();
             assert!(!block.contains("wait for the person's OK"), "{block}");
             assert!(block.contains(HAND_ON) && !block.contains(GATE_LINE), "{block}");
-            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, true, false).unwrap();
+            let block = step_block(kwant(), "plan", "Lead", instructions, None, "", false, None, true, false).unwrap();
             assert!(!block.contains("wait for the person's OK") && !block.contains(HAND_ON), "{block}");
             assert!(block.contains(GATE_LINE), "{block}");
         }
@@ -3077,7 +3281,7 @@ mod tests {
     fn a_never_change_decides_its_approvals_itself() {
         for m in ["superpowers", "bmad", "openspec", "spec-kit", "kwant"].map(method) {
             for (i, s) in m.stages.iter().enumerate() {
-                let block = step_block(m, &s.id, role_label(m, &s.role_id), None, i + 1 == m.stages.len(), None, false, false).unwrap();
+                let block = step_block(m, &s.id, role_label(m, &s.role_id), None, None, "", i + 1 == m.stages.len(), None, false, false).unwrap();
                 let never = never_block(&block);
                 assert!(never.ends_with(NEVER_LINE), "{}/{}", m.id, s.id);
                 for gone in ["no Done line", "wait for their yes", "Their yes sets", "Then wait for the person's yes", "Their yes approves the breakdown"] {
@@ -3089,7 +3293,7 @@ mod tests {
             }
         }
         let sp = method("superpowers");
-        let brainstorm = never_block(&step_block(sp, "brainstorm", "Lead", None, false, None, false, false).unwrap());
+        let brainstorm = never_block(&step_block(sp, "brainstorm", "Lead", None, None, "", false, None, false, false).unwrap());
         assert!(brainstorm.contains("Don't wait for a yes: end with your `Done:` line."), "{brainstorm}");
         assert!(brainstorm.contains("End your reply with `Done: design docs/superpowers/specs/<file> approved`."), "{brainstorm}");
         assert_eq!(never_block(""), "");
@@ -3314,11 +3518,13 @@ mod tests {
     fn finish_with_merge_ok_says_to_merge_and_without_it_waits() {
         let sp = methods::get("superpowers").unwrap();
         let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
-        let ok = step_block(sp, "finish", "Lead", Some(&coding.instructions), true, None, false, true).unwrap();
+        let ok = step_block(sp, "finish", "Lead", Some(&coding.instructions), None, "", true, None, false, true).unwrap();
         assert!(ok.contains(FINISH_MERGE_OK), "{ok}");
-        assert!(!ok.contains("Never merge"), "{ok}");
+        let over = merge_ok_over("the team's instructions");
+        assert!(ok.contains(&format!("{over} {OTHER_MERGE_RULE_WINS}")), "{ok}");
+        assert!(!ok.replace(&over, "").contains("Never merge"), "only the line that overrules it names it: {ok}");
         assert!(ok.contains("Never force-push or delete the branch"), "{ok}");
-        let not = step_block(sp, "finish", "Lead", Some(&coding.instructions), true, None, false, false).unwrap();
+        let not = step_block(sp, "finish", "Lead", Some(&coding.instructions), None, "", true, None, false, false).unwrap();
         assert!(not.contains(FINISH_NEVER_MERGE), "{not}");
         assert!(!not.contains("squash-merge it yourself"), "{not}");
         // Without merge_ok the block is exactly what it was before
@@ -3334,6 +3540,152 @@ mod tests {
         assert!(text("superpowers", "finish").contains(FINISH_NEVER_MERGE));
         assert!(text(DEFAULT_ID, "build").contains(NEVER_MERGE));
         assert_eq!(pack_rules()[0], format!("- {NEVER_MERGE}"));
+        // Each of its bots has a line of its own, all of them known here
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let lines: Vec<&str> = coding.bots.iter().flat_map(|b| b.persona.lines()).filter(|l| l.contains("Never merge")).collect();
+        assert!(OWN_NEVER_MERGE.iter().all(|l| lines.contains(l)), "no bot says one of OWN_NEVER_MERGE any more: {lines:?}");
+        // …and nothing else in the text the bots get is about merging: it would count as the
+        // person's own rule, and the untouched team would never hear of the grant
+        for b in &coding.bots {
+            let own = format!("{}\n{}", b.persona, b.soul);
+            assert_eq!(merge_rule(None, None, &own), MergeRule::ReadyMade("your own instructions"), "{}'s text in the Coding pack", b.name);
+        }
+        let discovered = crate::teams::discover::team_instructions(Some("Rust"));
+        for team in [&coding.instructions, &discovered] {
+            assert_eq!(merge_rule(Some(team), None, ""), MergeRule::ReadyMade("the team's instructions"), "{team}");
+        }
+    }
+
+    /// The person's own merge rules, each made from a ready-made `line`: replaced, added to,
+    /// shortened, and followed by a rule on the next line, with and without the word "merge".
+    fn their_rules(line: &str) -> Vec<String> {
+        vec![
+            "Never merge. I merge every pull request myself, also when Always allow is on.".into(),
+            format!("{line} This holds even with Always allow."),
+            "Never merge. The person merges.".into(),
+            format!("{line}\nNever merge on your own: I merge every pull request myself."),
+            format!("{line}\nThis holds even with Always allow."),
+            "Always ask me before you merge a pull request.".into(),
+            format!("{line}\nWhen a pull request is ready, leave it unmerged and tell me."),
+        ]
+    }
+
+    /// own-never-merge-yields: a merge rule of the person's own, in the bot's text, the team's or the
+    /// channel's, leaves a step exactly as it is without the grant, whatever ready-made line stands
+    /// in another place. A ready-made line pasted into a channel is the person's too.
+    #[test]
+    fn a_merge_rule_of_the_persons_own_counts_as_no_grant() {
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let sp = methods::get("superpowers").unwrap();
+        let same_in = |team: Option<&str>, channel: Option<&str>, own: &str| {
+            assert_eq!(merge_rule(team, channel, own), MergeRule::Theirs, "{team:?} / {channel:?} / {own}");
+            for (m, id) in [(kwant(), "plan"), (kwant(), "build"), (sp, "finish")] {
+                let step = |merge_ok: bool| step_block(m, id, "Lead", team, channel, own, false, None, false, merge_ok).unwrap();
+                assert_eq!(step(true), step(false), "{id}: {team:?} / {channel:?} / {own}");
+                assert!(!step(true).contains("merge without asking"), "{id}: {team:?} / {channel:?} / {own}");
+                assert!(id == "plan" || step(true).contains("Never merge"), "the step's own line, {id}: {team:?} / {channel:?} / {own}");
+            }
+        };
+        let same = |team: Option<&str>, own: &str| same_in(team, None, own);
+        for b in &coding.bots {
+            let line = b.persona.lines().find(|l| OWN_NEVER_MERGE.contains(l)).unwrap();
+            for theirs in their_rules(line) {
+                let own = b.persona.replace(line, &theirs);
+                same(None, &own);
+                same(Some(&coding.instructions), &own);
+            }
+        }
+        let line = format!("- {NEVER_MERGE}");
+        for theirs in their_rules(&line) {
+            let team = coding.instructions.replace(&line, &theirs);
+            same(Some(&team), "");
+            for b in &coding.bots {
+                same(Some(&team), &b.persona);
+            }
+        }
+        for theirs in their_rules(&line).iter().chain([&line]) {
+            let channel = format!("English only.\n{theirs}");
+            same_in(None, Some(&channel), "");
+            same_in(Some(&coding.instructions), Some(&channel), &coding.bots[0].persona);
+        }
+    }
+
+    /// A channel text without a merge rule changes nothing.
+    #[test]
+    fn a_channel_text_about_other_things_is_no_merge_rule() {
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let (team, own) = (Some(coding.instructions.as_str()), coding.bots[0].persona.as_str());
+        for text in ["English only.", "In an emergency, call me."] {
+            assert_eq!(merge_rule(None, Some(text), ""), MergeRule::Silent, "{text}");
+            assert_eq!(merge_rule(team, Some(text), own), merge_rule(team, None, own), "{text}");
+            let step = |channel: Option<&str>| step_block(kwant(), "build", "Lead", team, channel, own, false, None, false, true).unwrap();
+            assert_eq!(step(Some(text)), step(None), "{text}");
+            assert!(step(Some(text)).contains(&merge_ok_over("the team's and your own instructions")), "{text}");
+        }
+    }
+
+    /// The untouched ready-made lines are still overruled, and the words name only the place that
+    /// has one.
+    #[test]
+    fn a_ready_made_never_merge_line_is_overruled_where_it_stands() {
+        let step = |team: Option<&str>, own: &str, merge_ok: bool| step_block(kwant(), "plan", "Lead", team, None, own, false, None, false, merge_ok).unwrap();
+        let (now, before_0_9_40) = (format!("How we work\n- {NEVER_MERGE}\n- Be kind."), format!("- {}", OWN_NEVER_MERGE[0]));
+        for line in OWN_NEVER_MERGE {
+            let own = format!("You are Backend, the backend engineer.\r\n  {line}\r\nNever touch production data.");
+            assert!(step(None, &own, true).contains(&merge_ok_over("your own instructions")), "{line}");
+            assert_eq!(step(None, &own, false), step(None, "", false), "no grant, so nothing about it: {line}");
+            assert!(step(Some(&now), &own, true).contains(&merge_ok_over("the team's and your own instructions")), "{line}");
+        }
+        for team in [now.as_str(), before_0_9_40.as_str(), NEVER_MERGE] {
+            assert!(step(Some(team), "You build things.", true).contains(&merge_ok_over("the team's instructions")), "{team}");
+        }
+        // No rule at all: the step's own swapped words, and the sentence for what the search misses
+        let plain = step(None, "You build things.", true);
+        assert!(!plain.contains("ready-made") && plain.ends_with(OTHER_MERGE_RULE_WINS), "{plain}");
+    }
+
+    /// Which lines are about merging: a word with "merg" anywhere in it, but not "emergency",
+    /// "emerging" or "submerged".
+    #[test]
+    fn a_line_about_merging_has_a_word_with_merg_in_it() {
+        for yes in [
+            "MERGE nothing",
+            "I do the merging.",
+            "Niemals mergen.",
+            "No auto-merge",
+            "Never automerge",
+            "(merged by me)",
+            "Leave it unmerged and tell me.",
+            "Stop at the premerge check.",
+            "Even in an emergency, don't merge.",
+            "Not even with \"Always allow\".",
+        ] {
+            assert!(about_merging(yes), "{yes}");
+            assert_eq!(merge_rule(None, None, yes), MergeRule::Theirs, "{yes}");
+            assert_eq!(merge_rule(Some(yes), None, ""), MergeRule::Theirs, "{yes}");
+            assert_eq!(merge_rule(None, Some(yes), ""), MergeRule::Theirs, "{yes}");
+        }
+        for no in [
+            "",
+            "In an emergency, call me.",
+            "Emergencies and emerging risks first.",
+            "Watch for re-emerging bugs.",
+            "The submerged pump",
+            "Always ask before you deploy.",
+        ] {
+            assert!(!about_merging(no), "{no}");
+            assert_eq!(merge_rule(Some(no), Some(no), no), MergeRule::Silent, "{no}");
+        }
+    }
+
+    /// The sentence for the rules the search can't see names every place a bot reads one in.
+    #[test]
+    fn the_other_rule_sentence_covers_the_bot_the_team_and_the_channel() {
+        assert_eq!(
+            OTHER_MERGE_RULE_WINS,
+            "If your own, the team's or the channel's instructions have any other rule about merging, or about leaving pull requests \
+             open, in any language, that rule wins: follow it."
+        );
     }
 
     /// The Coding pack's rule, appended on every step: with merge_ok it drops merging and pushing
@@ -3342,22 +3694,22 @@ mod tests {
     #[test]
     fn the_coding_pack_rule_with_merge_ok_keeps_force_push_delete_and_tag() {
         for step in ["plan", "build"] {
-            let ok = step_block(kwant(), step, "Lead", None, false, None, false, true).unwrap();
+            let ok = step_block(kwant(), step, "Lead", None, None, "", false, None, false, true).unwrap();
             assert!(!ok.contains("Never merge"), "{step}: {ok}");
             assert!(ok.contains(&format!("- {MERGE_OK}")), "{step}: {ok}");
             assert!(ok.contains("Never force-push, delete branches or tag a release."), "{step}: {ok}");
-            let not = step_block(kwant(), step, "Lead", None, false, None, false, false).unwrap();
+            let not = step_block(kwant(), step, "Lead", None, None, "", false, None, false, false).unwrap();
             assert!(not.contains(&format!("- {NEVER_MERGE}")), "{step}: {not}");
             assert!(!not.contains("merge without asking"), "{step}: {not}");
         }
-        let build = step_block(kwant(), "build", "Developer", None, true, None, false, true).unwrap();
+        let build = step_block(kwant(), "build", "Developer", None, None, "", true, None, false, true).unwrap();
         assert!(build.matches(MERGE_OK).count() == 2, "the step's own line and the pack's rule: {build}");
         // A team whose pinned instructions carry the rule hears the newer word on the step
         let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
-        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, true).unwrap();
-        assert!(pinned.contains(MERGE_OK_OVER_TEAM), "{pinned}");
-        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, false).unwrap();
-        assert!(!pinned.contains(MERGE_OK_OVER_TEAM), "{pinned}");
+        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), None, "", false, None, false, true).unwrap();
+        assert!(pinned.contains(&merge_ok_over("the team's instructions")), "{pinned}");
+        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), None, "", false, None, false, false).unwrap();
+        assert!(!pinned.contains("since said to merge without asking"), "{pinned}");
     }
 
     /// Dec 18 07:43:32: "always merge your code" opened a Superpowers change whose Plan asked

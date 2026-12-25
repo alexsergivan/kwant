@@ -1066,6 +1066,22 @@ pub fn is_small_talk(prompt: &str) -> bool {
         && words.iter().all(|w| SMALL_TALK.contains(&w.as_str()) || STOP_WORDS.contains(&w.as_str()))
 }
 
+/// The [`SMALL_TALK`] that answers someone: a yes, a no, thanks or a go-ahead ("yes", "ok, go ahead",
+/// "do it"), not a bare greeting ("hi", "good morning") and not a question ("is it ok?").
+pub fn is_go_ahead(prompt: &str) -> bool {
+    const ANSWERS: &[&str] = &[
+        "thanks", "thank", "thx", "ok", "okay", "yes", "yeah", "yep", "no", "nope", "sure", "great", "cool", "nice",
+        "perfect", "ahead", "fine", "agreed", "continue", "proceed",
+    ];
+    /// These answer only without a greeting beside them: "good", "do it", not "good morning"
+    const WITHOUT_GREETING: &[&str] = &["good", "go", "do", "please"];
+    const GREETINGS: &[&str] =
+        &["hi", "hello", "hey", "hiya", "yo", "morning", "evening", "afternoon", "night", "bye", "goodbye"];
+    let words = tokens(prompt);
+    let has = |set: &[&str]| words.iter().any(|w| set.contains(&w.as_str()));
+    is_small_talk(prompt) && !prompt.contains('?') && (has(ANSWERS) || (has(WITHOUT_GREETING) && !has(GREETINGS)))
+}
+
 /// A short reply or one that leans on what was just said ("make it shorter", "and Berlin?", "what
 /// about tomorrow"): it belongs to the bot that spoke last, even with nothing in it to match.
 pub fn reads_as_follow_up(prompt: &str) -> bool {
@@ -1698,6 +1714,16 @@ mod tests {
         assert_eq!((p.kwant.id.as_str(), p.fit), ("kwant-3", ROUTE_AT), "{p:?}");
         assert!(is_small_talk("Hi") && is_small_talk("thanks, ok!") && !is_small_talk("hi, deploy the app"));
         assert!(!is_small_talk(""));
+    }
+
+    #[test]
+    fn a_go_ahead_answers_and_a_greeting_doesnt() {
+        for msg in ["yes", "No.", "thanks!", "ok, go ahead", "do it", "go", "good", "yes please", "hi, thanks", "sure, continue"] {
+            assert!(is_go_ahead(msg), "{msg}");
+        }
+        for msg in ["hi", "good morning", "hey team!", "good night", "is it ok?", "make it shorter", "yes, but in blue", "why?", ""] {
+            assert!(!is_go_ahead(msg), "{msg}");
+        }
     }
 
     /// 0.9.54 greeting-one-reply (audit F6/B2): "hi team!" missed small talk because "team" was in

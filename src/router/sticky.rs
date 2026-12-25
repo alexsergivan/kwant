@@ -10,7 +10,7 @@
 
 use crate::db::models::{Kwant, Message};
 use crate::db::questions::Question;
-use crate::drivers::from_routine;
+use crate::drivers::{from_routine, ROUTINE_RUN_KEY};
 use chrono::{DateTime, Utc};
 
 /// The bot among `members` a saved message is from. Replies are saved under the bot's name and some
@@ -21,6 +21,64 @@ pub fn speaker<'a>(members: &'a [Kwant], sender_id: &str) -> Option<&'a Kwant> {
     }
     let mut named = members.iter().filter(|k| k.name == sender_id);
     named.next().filter(|_| named.next().is_none())
+}
+
+/// The newest bot message in `recent` (oldest first) that isn't part of a routine's run: who spoke
+/// last in #general, where a routine's post says nothing about whom the person writes to next. A
+/// message is a run's when it carries the run's id, or when a routine's text is the last "user"
+/// line before it (a teammate the routine's bot handed on to) and it isn't a routed reply to the
+/// person that only finished after that text.
+pub fn last_speaker_outside_routines(recent: &[Message]) -> Option<&Message> {
+    (0..recent.len()).rev().find(|&i| recent[i].sender_role == "kwant" && !of_a_run(recent, i)).map(|i| &recent[i])
+}
+
+/// Whether the bot message `recent[i]` is part of a routine's run (see [`last_speaker_outside_routines`]).
+fn of_a_run(recent: &[Message], i: usize) -> bool {
+    let meta = meta_of(&recent[i]);
+    meta[ROUTINE_RUN_KEY].is_string()
+        || (meta["routing"].is_null() && recent[..i].iter().rev().find(|m| m.sender_role == "user").is_some_and(from_routine))
+}
+
+/// The bot message a bare yes, no, thanks or go-ahead in #general is about
+/// ([`super::team::is_go_ahead`]): the newest one, a routine's post included, since that bot may be
+/// waiting for exactly this. A bot still waiting for the person's answer comes first: one with an open
+/// card or a gathered list since the person last wrote, else one whose question only routines' posts
+/// followed, else one whose offer ("Shall I continue?") only routines' posts without an offer followed.
+pub fn last_speaker_for_a_go_ahead<'a>(recent: &'a [Message], members: &[Kwant]) -> Option<&'a Message> {
+    let wrote = recent.iter().rposition(|m| m.sender_role == "user" && !from_routine(m)).map_or(0, |i| i + 1);
+    let said = || (0..recent.len()).rev().filter(|&i| recent[i].sender_role == "kwant");
+    let since = || said().take_while(|&i| i >= wrote);
+    let card = since().find(|&i| open_card(&recent[i]) || !meta_of(&recent[i])["consolidated_asks"].is_null());
+    // The newest one that `waits`, past routines' posts that don't
+    let past_runs = |waits: fn(&Message, &[Kwant]) -> bool| {
+        since().find(|&i| waits(&recent[i], members) || !of_a_run(recent, i)).filter(|&i| waits(&recent[i], members))
+    };
+    card.or_else(|| past_runs(asks)).or_else(|| past_runs(offers)).or_else(|| said().next()).map(|i| &recent[i])
+}
+
+fn meta_of(m: &Message) -> serde_json::Value {
+    m.meta.as_deref().and_then(|m| serde_json::from_str(m).ok()).unwrap_or_default()
+}
+
+/// Whether `m` is an `ask_user` card nobody answered yet.
+fn open_card(m: &Message) -> bool {
+    let meta = meta_of(m);
+    meta["kind"] == "ask_user" && meta["status"] == "open"
+}
+
+/// Whether `m` ends by asking the person something, and isn't handing on to a teammate with an @mention.
+fn asks(m: &Message, members: &[Kwant]) -> bool {
+    asks_the_person(&m.text) && !hands_on(m, members)
+}
+
+/// Whether `m` ends by offering the person to do something ([`OFFERS`]), and isn't handing on.
+fn offers(m: &Message, members: &[Kwant]) -> bool {
+    questions(last_line(&m.text)).iter().any(|q| has_phrase(q, OFFERS)) && !hands_on(m, members)
+}
+
+/// Whether the last line of `m` hands on to a teammate with an @mention.
+fn hands_on(m: &Message, members: &[Kwant]) -> bool {
+    members.iter().any(|k| crate::router::handoff_targets(last_line(&m.text), &[k.name.as_str()]).contains(&0))
 }
 
 /// The bot waiting for the person's answer, and the open `ask_user` question it waits on (if it
@@ -109,14 +167,8 @@ fn awaiting_since<'a>(
 
     let last_bot = tail.iter().rev().find(|m| m.sender_role == "kwant")?;
     let k = speaker(members, &last_bot.sender_id)?;
-    let card = last_bot
-        .meta
-        .as_deref()
-        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-        .is_some_and(|m| m["kind"] == "ask_user" && m["status"] == "open");
-    let hands_on = |text: &str| members.iter().any(|m| crate::router::handoff_targets(text, &[m.name.as_str()]).contains(&0));
-    (card || (asks_the_person(&last_bot.text) && !hands_on(last_line(&last_bot.text))))
-        .then_some((Awaiting { kwant: k, question_id: None, card, from }, last_bot.created_at))
+    let card = open_card(last_bot);
+    (card || asks(last_bot, members)).then_some((Awaiting { kwant: k, question_id: None, card, from }, last_bot.created_at))
 }
 
 /// Whether a plain-text ask should give way to the router's pick: the router named another bot
@@ -169,13 +221,30 @@ const CLOSERS: &[&str] = &[
     "else can i do",
 ];
 
+/// The [`CLOSERS`] that offer to do something, so a bare "yes" can be the answer to one: not
+/// "Anything else?" or "Let me know". Only [`last_speaker_for_a_go_ahead`] tells them apart.
+const OFFERS: &[&str] = &[
+    "want me to also",
+    "would you like me to also",
+    "shall i also",
+    "should i also",
+    "should i continue",
+    "shall i continue",
+    "should i keep going",
+];
+
 pub fn is_closer(question: &str) -> bool {
+    has_phrase(question, CLOSERS)
+}
+
+/// Whether `question` has one of `phrases` in it, whatever its case and punctuation.
+fn has_phrase(question: &str, phrases: &[&str]) -> bool {
     let q: String = question
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '\'' || c == '’' { c.to_ascii_lowercase() } else { ' ' })
         .collect();
     let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
-    CLOSERS.iter().any(|c| q.contains(c))
+    phrases.iter().any(|p| q.contains(p))
 }
 
 /// The question sentences on one line: each runs from the last sentence end to a "?" that ends a
@@ -488,6 +557,118 @@ mod tests {
         assert_eq!(after_a_routine(&[(30, "Printer", "Done."), (40, "Routine: Poster check", "Check again."), (50, "Painter", "Same.")]), None);
         // Printer's own question after the routine is the one waiting
         assert_eq!(after_a_routine(&[(30, "Printer", "Which paper should I use?")]), Some(("k-2".into(), None)));
+    }
+
+    #[test]
+    fn a_routines_run_doesnt_speak_last_outside_its_routine() {
+        let last = |chat: &[Message]| last_speaker_outside_routines(chat).map(|m| m.id.clone());
+        let with = |mut m: Message, meta: &str| {
+            m.meta = Some(meta.into());
+            m
+        };
+        let asked = msg(0, "user", "user", "make a poster");
+        let answer = msg(10, "kwant", "Painter", "Here it is.");
+        let routine = msg(20, "user", "Routine: Morning print", "Print the daily sheet.");
+        let run = with(msg(30, "kwant", "Printer", "Printed."), r#"{"routine_run":"r1"}"#);
+        assert_eq!(last(&[asked.clone(), answer.clone()]), Some("m10".into()));
+        assert_eq!(last(&[routine.clone(), run.clone()]), None);
+        assert_eq!(last(&[asked.clone(), answer.clone(), routine.clone(), run.clone()]), Some("m10".into()));
+        // A teammate the routine's bot handed on to is part of the run too
+        assert_eq!(last(&[asked.clone(), answer, routine.clone(), run.clone(), msg(40, "kwant", "Painter", "Checked.")]), Some("m10".into()));
+        // A reply to the person that finished after the routine's text is an ordinary one
+        let late = with(msg(40, "kwant", "Painter", "Here it is."), r#"{"routing":{"basis":"keywords"}}"#);
+        assert_eq!(last(&[asked.clone(), routine.clone(), run.clone(), late]), Some("m40".into()));
+        // The person wrote while the routine ran: its reply is still the run's
+        assert_eq!(last(&[routine, asked, run]), None);
+    }
+
+    #[test]
+    fn a_go_ahead_goes_to_the_newest_post_unless_a_bot_still_waits() {
+        let m = named();
+        let last = |chat: &[Message]| last_speaker_for_a_go_ahead(chat, &m).map(|m| m.id.clone());
+        let with = |mut m: Message, meta: &str| {
+            m.meta = Some(meta.into());
+            m
+        };
+        let run = |at: i64, who: &str, text: &str| with(msg(at, "kwant", who, text), r#"{"routine_run":"r1"}"#);
+        let you = msg(0, "user", "user", "make a poster");
+        let answer = msg(10, "kwant", "Painter", "Here it is.");
+        let asked = msg(10, "kwant", "Painter", "Which colour should it be?");
+        let routine = msg(20, "user", "Routine: Morning print", "Print the daily sheet.");
+        let post = run(30, "Printer", "I will print it once you agree.");
+        let offer = run(30, "Printer", "It is ready. Shall I continue?");
+        assert_eq!(last(&[you.clone(), answer.clone()]), Some("m10".into()));
+        assert_eq!(last(&[you.clone(), answer.clone(), routine.clone(), post.clone()]), Some("m30".into()));
+        assert_eq!(last(&[you.clone(), answer.clone(), routine.clone(), offer]), Some("m30".into()));
+        assert_eq!(last(&[routine.clone(), post.clone()]), Some("m30".into()));
+        // A bot that asked first still waits, also one another routine's bot posted after
+        assert_eq!(last(&[you.clone(), asked.clone(), routine.clone(), post.clone()]), Some("m10".into()));
+        let paper = run(30, "Printer", "Which paper should I use?");
+        let plan = msg(40, "user", "Routine: Plan", "Check the plan.");
+        assert_eq!(last(&[you.clone(), answer.clone(), routine.clone(), paper, plan, run(50, "Planner", "All set.")]), Some("m30".into()));
+        // ...unless the person wrote since, or a bot spoke after it outside a routine
+        let wrote = msg(15, "user", "user", "leave it for now");
+        assert_eq!(last(&[you.clone(), asked.clone(), wrote, routine.clone(), post.clone()]), Some("m30".into()));
+        let after = msg(15, "kwant", "Planner", "The plan is done.");
+        assert_eq!(last(&[you.clone(), asked, after.clone(), routine.clone(), post.clone()]), Some("m30".into()));
+        // An open card and a gathered list wait whatever was said after them
+        let card = |status: &str| with(msg(10, "kwant", "Painter", "Pick a colour"), &format!(r#"{{"kind":"ask_user","status":"{status}"}}"#));
+        assert_eq!(last(&[you.clone(), card("open"), after.clone(), routine.clone(), post.clone()]), Some("m10".into()));
+        assert_eq!(last(&[you.clone(), card("answered"), routine.clone(), post.clone()]), Some("m30".into()));
+        let list = with(msg(10, "kwant", "Planner", "Two things I need."), r#"{"consolidated_asks":{"kwant_id":"k-3"}}"#);
+        assert_eq!(last(&[you, list, routine, post]), Some("m10".into()));
+    }
+
+    /// general-lead-ins-and-offers: "Shall I continue?" doesn't count as a question, but a "yes"
+    /// after a routine's post that offered nothing is still the answer to it.
+    #[test]
+    fn a_go_ahead_goes_to_the_bot_that_offered_past_a_routines_post() {
+        let m = named();
+        let last = |chat: &[Message]| last_speaker_for_a_go_ahead(chat, &m).map(|m| m.id.clone());
+        let run = |at: i64, who: &str, text: &str| Message {
+            meta: Some(r#"{"routine_run":"r1"}"#.into()),
+            ..msg(at, "kwant", who, text)
+        };
+        let you = msg(0, "user", "user", "make a poster");
+        let painter = |text: &str| msg(10, "kwant", "Painter", text);
+        let routine = msg(20, "user", "Routine: Morning print", "Print the daily sheet.");
+        let done = run(30, "Printer", "The daily sheet is printed.");
+        for offer in [
+            "The first page is ready. Shall I continue?",
+            "Done.\n\n**Want me to also make a flyer?**",
+            "Should I keep going? Anything else?",
+        ] {
+            assert_eq!(last(&[you.clone(), painter(offer), routine.clone(), done.clone()]), Some("m10".into()), "{offer}");
+        }
+        // Not an offer, or not to the person
+        for text in ["Here it is. Anything else?", "Here it is. Let me know?", "Shall I continue?\nIt is ready.", "@Planner shall I continue?"] {
+            assert_eq!(last(&[you.clone(), painter(text), routine.clone(), done.clone()]), Some("m30".into()), "{text}");
+        }
+        let offer = painter("Shall I continue?");
+        // The routine's own offer or question is the newer one, also past another routine's post
+        let theirs = run(30, "Printer", "It is ready. Should I also bind it?");
+        assert_eq!(last(&[you.clone(), offer.clone(), routine.clone(), theirs.clone()]), Some("m30".into()));
+        let plan = [msg(40, "user", "Routine: Plan", "Check the plan."), run(50, "Planner", "All set.")];
+        assert_eq!(last(&[&[you.clone(), offer.clone(), routine.clone(), theirs][..], &plan].concat()), Some("m30".into()));
+        assert_eq!(last(&[&[you.clone(), offer.clone(), routine.clone(), done.clone()][..], &plan].concat()), Some("m10".into()));
+        let paper = run(30, "Printer", "Which paper should I use?");
+        assert_eq!(last(&[you.clone(), offer.clone(), routine.clone(), paper]), Some("m30".into()));
+        // A real question before it still comes first
+        let asked = painter("Which colour should it be?");
+        assert_eq!(last(&[you.clone(), asked, routine.clone(), run(30, "Printer", "Shall I continue?")]), Some("m10".into()));
+        // The person wrote since, or a bot spoke after it outside a routine
+        let wrote = msg(15, "user", "user", "leave it for now");
+        assert_eq!(last(&[you.clone(), offer.clone(), wrote, routine.clone(), done.clone()]), Some("m30".into()));
+        let after = msg(15, "kwant", "Planner", "The plan is done.");
+        assert_eq!(last(&[you, offer, after, routine, done]), Some("m30".into()));
+    }
+
+    /// Every offer is one of the closers, so it still doesn't hold on to the person's next message.
+    #[test]
+    fn an_offer_is_a_closer() {
+        for offer in OFFERS {
+            assert!(CLOSERS.contains(offer), "{offer}");
+        }
     }
 
     #[test]

@@ -213,16 +213,21 @@ test('watching ends honestly: an older server gives "unchecked", a 409 gives "mi
   assert.equal(r.seen.at(-1).phase, 'timed_out');
 });
 
-test('stopping (card gone, or pressed again) ends the watching', async () => {
+test('stopping (card gone, or pressed again) ends the watching', async (t) => {
+  // The test moves the clock itself, so a slow machine changes nothing. Each step is 1 ms, one check's wait.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const step = async () => {
+    t.mock.timers.tick(1);
+    await new Promise((r) => setImmediate(r));
+  };
   const api = fakeApi({ statuses: [false] });
   const seen = [];
   const stop = m.startConnect('google_search_console', (s) => seen.push(s), { win: fakeWin(), api, mac: false, everyMs: 1, forMs: 10_000 });
-  await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 50 && api.checks < 2; i++) await step();
+  assert.equal(api.checks, 2, 'it keeps checking until it is stopped');
   stop();
-  const checks = api.checks;
-  await new Promise((r) => setTimeout(r, 20));
-  assert.ok(checks > 0);
-  assert.ok(api.checks <= checks + 1, 'no more checks after stop');
+  for (let i = 0; i < 50; i++) await step();
+  assert.equal(api.checks, 2, 'no more checks after stop');
   assert.ok(!seen.some((s) => s.phase === 'connected' || s.phase === 'timed_out'));
 });
 
