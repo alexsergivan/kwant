@@ -8786,6 +8786,7 @@ async fn type_over(
     ctrl: &crate::sandbox::BrowserController,
     r: Option<&serde_json::Value>,
     text: Option<&str>,
+    end: &super::busy_retry::StepEnd,
 ) -> Result<(String, bool), String> {
     let Some(text) = text else {
         return Err("replace needs text: the new text, or \"\" to empty the field.".to_string());
@@ -8800,12 +8801,12 @@ async fn type_over(
     };
     let field = match r {
         Some(n) => {
-            ctrl.check_replace(n).await.map_err(|e| e.to_string())?;
-            Some(ctrl.click_ref(n).await.map_err(|e| e.to_string())?)
+            ctrl.check_replace(n).await.map_err(|e| end.failed(e))?;
+            Some(ctrl.click_ref(n).await.map_err(|e| end.failed(e))?)
         }
         None => None,
     };
-    let changed = ctrl.replace_text(r, text).await.map_err(|e| e.to_string())?;
+    let changed = ctrl.replace_text(r, text).await.map_err(|e| end.failed(e))?;
     let at = field.map_or_else(|| "the focused field".to_string(), |f| format!("\"{f}\""));
     let done = match text.chars().count() {
         0 => format!("emptied {at}"),
@@ -8851,7 +8852,7 @@ pub async fn act_sandbox_allowed(
     }
     let mut field_changed = false;
     let result: Result<String, String> = match (payload.action.as_str(), clicks) {
-        ("type", _) if replace => type_over(&ctrl, payload.ref_.as_ref(), payload.text.as_deref())
+        ("type", _) if replace => type_over(&ctrl, payload.ref_.as_ref(), payload.text.as_deref(), end)
             .await
             .map(|(done, changed)| {
                 field_changed = changed;

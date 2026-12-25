@@ -34,6 +34,8 @@ pub(crate) struct FakeBrowser {
     pub(crate) no_button: Arc<AtomicBool>,
     /// Refuses to open a page.
     pub(crate) no_page: Arc<AtomicBool>,
+    /// The page goes away as the next step reads it, before the step acts.
+    pub(crate) page_vanishes: Arc<AtomicBool>,
 }
 
 /// Which step's connection ends, and whether with a goodbye (a Close frame) or without one.
@@ -42,6 +44,8 @@ pub(crate) enum Dropped {
     Send,
     SendWithClose,
     Scroll,
+    /// The text going into a field.
+    Insert,
 }
 
 fn is_send(cmd: &Value) -> bool {
@@ -92,11 +96,24 @@ impl FakeBrowser {
         if drops == Dropped::Scroll {
             return (cmd["params"]["type"] == "mouseWheel").then_some(drops);
         }
+        if drops == Dropped::Insert {
+            return (cmd["method"] == "Input.insertText").then_some(drops);
+        }
         if !is_send(cmd) {
             return None;
         }
         self.clicked.store(true, Ordering::SeqCst);
         Some(drops)
+    }
+
+    /// Takes the page away when `cmd` is the read a step makes before it acts.
+    fn vanishes(&self, cmd: &Value) -> bool {
+        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("document.body.innerText"));
+        let gone = reads && self.page_vanishes.swap(false, Ordering::SeqCst);
+        if gone {
+            self.targets.lock().unwrap().clear();
+        }
+        gone
     }
 
     /// Serves it and returns its address.
@@ -135,6 +152,9 @@ async fn commands(State(browser): State<FakeBrowser>, Path(_id): Path<String>, w
                 if how == Dropped::SendWithClose {
                     let _ = socket.send(Frame::Close(None)).await;
                 }
+                break;
+            }
+            if browser.vanishes(&cmd) {
                 break;
             }
             if browser.no_page.load(Ordering::SeqCst) && cmd["method"] == "Target.createTarget" {
