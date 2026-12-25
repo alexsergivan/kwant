@@ -19,10 +19,10 @@ use std::time::Duration;
 
 /// A DevTools endpoint with one page that shows one button, "Send".
 #[derive(Clone, Default)]
-struct FakeBrowser {
+pub(crate) struct FakeBrowser {
     targets: Arc<Mutex<Vec<Value>>>,
     /// Overloaded: takes connections, answers nothing.
-    busy: Arc<AtomicBool>,
+    pub(crate) busy: Arc<AtomicBool>,
     /// Takes the click on "Send" and never answers it.
     holds_the_click: Arc<AtomicBool>,
     clicked: Arc<AtomicBool>,
@@ -120,7 +120,7 @@ fn running(env: &Env, turn_id: &str) -> RunningTurn {
 }
 
 /// kwnt with its bots' browser at `browser`.
-async fn env_with(browser: &FakeBrowser) -> Env {
+pub(crate) async fn env_with(browser: &FakeBrowser) -> Env {
     let url = browser.serve().await;
     let env = setup_with(|state| {
         state.browser_service = Arc::new(BrowserService::new(state.config.data_dir.clone(), Some(url)));
@@ -154,7 +154,7 @@ async fn act(app: Router, token: String, args: Value) -> (String, bool) {
     (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == true)
 }
 
-fn send() -> Value {
+pub(crate) fn send() -> Value {
     json!({"action": "click", "text": "Send"})
 }
 

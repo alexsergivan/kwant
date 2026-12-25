@@ -140,6 +140,11 @@ impl Database {
         if has.is_none() {
             sqlx::query("ALTER TABLE agent_claims ADD COLUMN autofix_id TEXT").execute(&self.pool).await?;
         }
+        // The browser step that run may have sent something with ([`Database::open_browser_step`])
+        let has: Option<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('agent_claims') WHERE name = 'browser_step'").fetch_optional(&self.pool).await?;
+        if has.is_none() {
+            sqlx::query("ALTER TABLE agent_claims ADD COLUMN browser_step TEXT").execute(&self.pool).await?;
+        }
         for stmt in [
             "CREATE TABLE IF NOT EXISTS task_failures (
                 id TEXT PRIMARY KEY,
