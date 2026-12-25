@@ -92,6 +92,12 @@ async fn running(env: &Env) -> String {
     turn().expect("a running turn").turn_id
 }
 
+/// The teammate's own runs of the task with `marker` in its brief. Not every call with the marker:
+/// once the task has a result, the lead's review and the Swarm Auditor's challenge quote its brief.
+fn runs_of(marker: &str) -> Vec<String> {
+    invocations_with(marker).into_iter().filter(|p| p.contains("delegated this task to you")).collect()
+}
+
 const NOT_STARTED: &str = "not started: it waited for";
 
 #[tokio::test]
@@ -102,7 +108,7 @@ async fn a_late_answer_that_ends_on_a_busy_send_starts_nobody() {
     answer(&env, &d, "eu HANGONCE:lafsend:2500 REPLYTAG:lafsend").await;
     busy_step(&env, &env.b, &json!({"action": "click", "name": "Send"})).await;
     let next = ended(&env, &next).await;
-    assert_eq!(invocations_with("LAFSENDNEXT").len(), 0, "the waiting task doesn't start");
+    assert_eq!(runs_of("LAFSENDNEXT").len(), 0, "the waiting task doesn't start");
     assert_eq!(next.status, "failed");
     assert!(next.error.as_deref().unwrap_or_default().starts_with(NOT_STARTED), "{:?}", next.error);
     let lead = lead_turns("Region send");
@@ -120,7 +126,7 @@ async fn a_late_answer_that_fails_ends_a_chain_of_two_in_one_lead_turn() {
     answer(&env, &d, "eu HANGONCE:lafchain:2500 REPLYTAG:lafchain").await;
     busy_step(&env, &env.b, &json!({"action": "click", "name": "Send"})).await;
     let third = ended(&env, &third).await;
-    assert_eq!(invocations_with("LAFCHAINNEXT").len(), 0, "neither starts");
+    assert_eq!(runs_of("LAFCHAINNEXT").len(), 0, "neither starts");
     assert_eq!((row(&env, &second).await.status.as_str(), third.status.as_str()), ("failed", "failed"));
     let lead = lead_turns("Region chain");
     assert_eq!(lead.len(), 1, "the lead hears it in one turn: {lead:#?}");
@@ -134,7 +140,7 @@ async fn a_late_answer_that_ends_in_a_provider_error_starts_nobody() {
     let next = waits_for(&env, &d.id, "Write it up LAFERRNEXT", "Error write-up").await;
     answer(&env, &d, "eu ERRRESULT:laferr").await;
     let next = ended(&env, &next).await;
-    assert_eq!(invocations_with("LAFERRNEXT").len(), 0, "the waiting task doesn't start");
+    assert_eq!(runs_of("LAFERRNEXT").len(), 0, "the waiting task doesn't start");
     assert_eq!(next.status, "failed");
     let lead = lead_turns("Region error");
     assert_eq!(lead.len(), 1, "the lead hears it in one turn: {lead:#?}");
@@ -182,7 +188,7 @@ async fn a_stopped_late_answer_ends_what_waited_without_a_lead_turn() {
     assert_eq!(next.status, "cancelled", "it doesn't wait for ever");
     assert!(next.error.as_deref().unwrap_or_default().contains("task was stopped"), "{:?}", next.error);
     assert_eq!(row(&env, &d.id).await.status, "cancelled");
-    assert_eq!(invocations_with("LAFSTOPNEXT").len(), 0, "nor does it start");
+    assert_eq!(runs_of("LAFSTOPNEXT").len(), 0, "nor does it start");
     assert_eq!(lead_turns("Region stop").len(), 0, "the lead isn't resumed");
 }
 
@@ -200,7 +206,7 @@ async fn a_late_answer_that_went_silent_is_a_failure_and_starts_nobody() {
     let next = row(&env, &next).await;
     assert_eq!(next.status, "failed", "it doesn't wait for ever");
     assert_eq!(row(&env, &d.id).await.status, "failed");
-    assert_eq!(invocations_with("LAFSILENTNEXT").len(), 0, "nor does it start");
+    assert_eq!(runs_of("LAFSILENTNEXT").len(), 0, "nor does it start");
     let lead = lead_turns("Region silent");
     assert_eq!(lead.len(), 1, "the lead hears it in one turn: {lead:#?}");
     assert!(lead[0].contains("it got stuck") && lead[0].contains(NOT_STARTED), "{}", lead[0]);
@@ -216,8 +222,8 @@ async fn a_late_answer_that_works_still_starts_what_waited_with_its_result() {
     answer(&env, &d, "eu REPLYTAG:lafgood").await;
     let next = ended(&env, &next).await;
     assert_eq!(next.status, "completed", "{:?}", next.error);
-    let runs = invocations_with("LAFGOODNEXT");
-    assert_eq!(runs.len(), 1, "it starts once");
+    let runs = runs_of("LAFGOODNEXT");
+    assert_eq!(runs.len(), 1, "it starts once: {runs:#?}");
     assert!(runs[0].contains("answer lafgood"), "with the result: {}", runs[0]);
     assert_eq!(row(&env, &d.id).await.status, "completed");
 }
@@ -231,7 +237,7 @@ async fn a_late_answer_that_asks_again_keeps_the_task_waiting() {
     wait_for("the lead's turn after it", || async { !lead_turns("Region again").is_empty() }).await;
     quiet(&env).await;
     assert_eq!(row(&env, &next).await.status, "queued", "it still waits");
-    assert_eq!(invocations_with("LAFAGAINNEXT").len(), 0);
+    assert_eq!(runs_of("LAFAGAINNEXT").len(), 0);
 }
 
 /// The first answer's turn asks once more and ends on a busy Send; the turn after the second answer
