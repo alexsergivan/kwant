@@ -60,7 +60,7 @@ pub struct GoalLink {
     /// `verified`, `failed`, `cancelled` (also when the person cancelled its look or fix without
     /// stopping it first), `stopped` (they stopped it, then cancelled it), `not_needed`, `unmet`
     /// (the fix passed its checks but the goal still wasn't met) or `joined_closed`; None while
-    /// open, also while its look or fix is stopped.
+    /// open, also while its look or fix is stopped or waits for the person to check its last step.
     pub outcome: Option<String>,
     /// When the person chose Not now for this incident; the held fix stays, nothing asks again.
     pub declined_at: Option<i64>,
@@ -199,11 +199,13 @@ impl Database {
         Ok(r.rows_affected() == 1)
     }
 
-    /// Missions whose every remediation closed `verified` or `not_needed`: off the board.
+    /// Missions whose every remediation closed `verified` or `not_needed`: off the board. One still
+    /// active stays on it: a task of it waits for the person.
     pub async fn archived_mission_ids(&self) -> Result<Vec<String>, DbError> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT DISTINCT mission_id FROM goal_mission_links WHERE outcome IN ('verified', 'not_needed')
-             AND mission_id NOT IN (SELECT mission_id FROM goal_mission_links WHERE closed_at IS NULL OR outcome NOT IN ('verified', 'not_needed'))",
+             AND mission_id NOT IN (SELECT mission_id FROM goal_mission_links WHERE closed_at IS NULL OR outcome NOT IN ('verified', 'not_needed'))
+             AND mission_id NOT IN (SELECT id FROM missions WHERE status = 'active')",
         )
         .fetch_all(&self.pool)
         .await?;

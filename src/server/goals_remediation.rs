@@ -23,7 +23,7 @@
 
 use crate::db::goal_missions::{GoalLink, NewLink};
 use crate::db::goals::{Goal, GoalCheck};
-use crate::db::missions::{now_ms, NewCheck, Task, TaskChange};
+use crate::db::missions::{now_ms, Mission, NewCheck, Task, TaskChange};
 use crate::server::missions::{self, Actor, EndedByPerson, PlanBy, PlanCheck, PlanPlace, PlanTask};
 use crate::db::spaces::SpaceId;
 use crate::db::DbError;
@@ -289,7 +289,7 @@ struct Stopped {
     at: i64,
 }
 
-/// What the person did to a remediation's look or fix.
+/// Why a remediation's look or fix is the person's now.
 enum Theirs {
     /// Stopped one, and it is still stopped: nothing of the remediation runs until they try that
     /// task again.
@@ -298,12 +298,17 @@ enum Theirs {
     StoppedThenCancelled(Stopped),
     /// Cancelled one without stopping it first.
     Cancelled,
+    /// They did nothing yet: one ended on a browser step that may have gone out, and only they can
+    /// tell. Nothing of the remediation runs until they try that task again or cancel it.
+    CheckFirst,
 }
 
-/// What the person did to the look or the fix of `link`, from those tasks' own history, so it is
-/// the same over a pause and for every goal that shares the mission. An error when it can't be read.
+/// Whether the look or the fix of `link` is the person's now, from those tasks' own history, so it
+/// is the same over a pause and for every goal that shares the mission. What they did themselves
+/// comes before a step to check. An error when it can't be read.
 async fn theirs_of(state: &AppState, link: &GoalLink) -> Result<Option<Theirs>, DbError> {
     let mut cancelled = None;
+    let mut check_first = false;
     for (id, what) in [(&link.investigate_task_id, "look"), (&link.fix_task_id, "fix")] {
         if id.is_empty() {
             continue;
@@ -313,15 +318,17 @@ async fn theirs_of(state: &AppState, link: &GoalLink) -> Result<Option<Theirs>, 
             Some(EndedByPerson::Stopped(at)) => return Ok(Some(Theirs::Stopped(Stopped { task_id: t.id, what, at }))),
             Some(EndedByPerson::StoppedThenCancelled(at)) => cancelled = Some(Theirs::StoppedThenCancelled(Stopped { task_id: t.id, what, at })),
             Some(EndedByPerson::Cancelled) if cancelled.is_none() => cancelled = Some(Theirs::Cancelled),
-            _ => {}
+            Some(EndedByPerson::Cancelled) => {}
+            None => check_first |= missions::check_first(state, &t).await?,
         }
     }
-    Ok(cancelled)
+    Ok(cancelled.or(check_first.then_some(Theirs::CheckFirst)))
 }
 
-/// Whether the look or the fix of `link` is stopped now.
-async fn is_stopped(state: &AppState, link: &GoalLink) -> Result<bool, DbError> {
-    Ok(matches!(theirs_of(state, link).await?, Some(Theirs::Stopped(_))))
+/// Whether `link` waits for the person: its look or fix is stopped, or its last step is theirs to
+/// check.
+async fn waits_for_person(state: &AppState, link: &GoalLink) -> Result<bool, DbError> {
+    Ok(matches!(theirs_of(state, link).await?, Some(Theirs::Stopped(_) | Theirs::CheckFirst)))
 }
 
 /// The goal says the person stopped its look or fix: once per stop, never sent.
@@ -335,25 +342,35 @@ async fn say_stopped(state: &AppState, goal: &Goal, link: &GoalLink, s: &Stopped
     }
 }
 
+/// Withdraws the link's mission. A task whose last step may have gone out is left as it is, and its
+/// mission with it: only the person can tell, and cancel it.
 async fn cancel_mission(state: &AppState, link: &GoalLink) {
+    withdraw(state, link, false).await;
+}
+
+/// [`cancel_mission`]; with `unchecked`, a task whose last step may have gone out is cancelled too.
+async fn withdraw(state: &AppState, link: &GoalLink, unchecked: bool) {
     // A mission shared by other goals' open links stays open
     let others = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.id != link.id && l.closed_at.is_none());
-    // Its stopped task too: those goals wait for the person to try it again
-    if others && matches!(is_stopped(state, link).await, Ok(true)) {
+    // Its tasks too while it waits for the person, or when that can't be read: those goals wait with it
+    if others && !matches!(waits_for_person(state, link).await, Ok(false)) {
         return;
     }
+    let mut kept = false;
     let tasks = [&link.investigate_task_id, &link.fix_task_id];
     for id in tasks {
         if id.is_empty() {
             continue;
         }
         if let Ok(Some(t)) = state.db.get_task(id).await {
-            if matches!(t.state.as_str(), "backlog" | "ready" | "working" | "needs_you" | "review" | "blocked" | "failed") {
+            if !unchecked && missions::check_first(state, &t).await.unwrap_or(true) {
+                kept = true;
+            } else if matches!(t.state.as_str(), "backlog" | "ready" | "working" | "needs_you" | "review" | "blocked" | "failed") {
                 let _ = missions::transition(state, &t.id, &t.state, "cancelled", Actor::Kwant, "kwant", TaskChange { reason: Some("the goal's remediation was withdrawn".into()), ..TaskChange::default() }).await;
             }
         }
     }
-    if !others {
+    if !others && !kept {
         let _ = state.db.set_mission_status(&link.mission_id, "active", "cancelled", Some("kwant")).await;
     }
     missions::emit_mission(state, &link.mission_id).await;
@@ -367,7 +384,7 @@ pub async fn withdraw_for_delete(state: &AppState, goal_id: &str) {
     for link in state.db.goal_links(goal_id, 50).await.unwrap_or_default().into_iter().filter(|l| l.closed_at.is_none()) {
         let shared = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.goal_id != goal_id && l.closed_at.is_none());
         if !shared {
-            cancel_mission(state, &link).await;
+            withdraw(state, &link, true).await;
         }
     }
 }
@@ -410,30 +427,49 @@ fn fix_running(t: &Task) -> bool {
     matches!(t.state.as_str(), "working" | "review" | "needs_you") || (t.state == "ready" && t.held_at.is_none())
 }
 
+/// An open link's goal, tasks and mission, and why they are the person's now, if they are.
+struct Open {
+    goal: Goal,
+    inv: Option<Task>,
+    fix: Task,
+    mission: Option<Mission>,
+    theirs: Option<Theirs>,
+}
+
+/// What `link` stands for; None once its goal or its fix is gone.
+async fn read_open(state: &AppState, link: &GoalLink) -> Result<Option<Open>, DbError> {
+    let Some(goal) = state.db.get_goal(&link.goal_id).await? else { return Ok(None) };
+    let inv = if link.investigate_task_id.is_empty() { None } else { state.db.get_task(&link.investigate_task_id).await? };
+    let Some(fix) = state.db.get_task(&link.fix_task_id).await? else { return Ok(None) };
+    let mission = state.db.get_mission(&link.mission_id).await?;
+    let theirs = theirs_of(state, link).await?;
+    Ok(Some(Open { goal, inv, fix, mission, theirs }))
+}
+
 async fn settle_links(state: &AppState, now: i64) {
     for (link, _space, _folder, _prio) in open_links_of_goal(state).await {
-        let Ok(Some(goal)) = state.db.get_goal(&link.goal_id).await else {
-            let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
-            continue;
-        };
-        let inv = if link.investigate_task_id.is_empty() { None } else { state.db.get_task(&link.investigate_task_id).await.ok().flatten() };
-        let fix = state.db.get_task(&link.fix_task_id).await.ok().flatten();
-        let Some(fix) = fix else {
-            let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
-            continue;
-        };
-        let mission = state.db.get_mission(&link.mission_id).await.ok().flatten();
-        // A history that can't be read decides nothing: the link stays open for the next tick
-        let theirs = match theirs_of(state, &link).await {
-            Ok(t) => t,
+        // What can't be read now decides nothing: the link stays open for the next tick
+        let Open { goal, inv, fix, mission, theirs } = match read_open(state, &link).await {
+            Ok(Some(o)) => o,
+            // The goal or its fix is gone
+            Ok(None) => {
+                let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+                continue;
+            }
             Err(e) => {
-                tracing::warn!(error = %e, goal = %goal.id, "goal remediation: its tasks' history can't be read now");
+                tracing::warn!(error = %e, goal = %link.goal_id, "goal remediation: its goal, mission or tasks can't be read now");
                 continue;
             }
         };
         let was_stopped = goal.status == "needs_you" && goal.status_reason == "stopped";
-        // A stopped one stays as it is over a pause: nothing of it runs, and it is still stopped after
-        if goal.paused_at.is_some() && !matches!(theirs, Some(Theirs::Stopped(_))) || mission.as_ref().is_none_or(|m| m.status == "cancelled") {
+        let withdrawn = mission.as_ref().is_none_or(|m| m.status == "cancelled");
+        let waits = matches!(theirs, Some(Theirs::Stopped(_) | Theirs::CheckFirst));
+        // They tried the task again or cancelled it: the goal no longer waits for their check
+        if goal.status == "needs_you" && goal.status_reason == "check_first" && (withdrawn || !matches!(theirs, Some(Theirs::CheckFirst))) {
+            let _ = state.db.set_goal_status(&goal.id, "not_met", "", &["needs_you"], None).await;
+        }
+        // One that waits for the person stays as it is over a pause: nothing of it runs, and it still waits after
+        if goal.paused_at.is_some() && !waits || withdrawn {
             let stop = match &theirs {
                 Some(Theirs::Stopped(s) | Theirs::StoppedThenCancelled(s)) => Some(s),
                 _ => None,
@@ -453,7 +489,10 @@ async fn settle_links(state: &AppState, now: i64) {
             } else if !fix_running(&fix) || fix.held_at.is_some() {
                 cancel_mission(state, &link).await;
                 let _ = state.db.close_goal_link(link.id, "not_needed", now).await;
-                let _ = state.db.add_goal_event(&goal.id, "withdrawn", "kwant", &json!({"mission_id": link.mission_id, "why": "the goal is met again"})).await;
+                // A fix that ended on a step to check did run, and stays on the board
+                if !(matches!(theirs, Some(Theirs::CheckFirst)) && matches!(fix.state.as_str(), "failed" | "blocked")) {
+                    let _ = state.db.add_goal_event(&goal.id, "withdrawn", "kwant", &json!({"mission_id": link.mission_id, "why": "the goal is met again"})).await;
+                }
             }
             continue;
         }
@@ -476,6 +515,14 @@ async fn settle_links(state: &AppState, now: i64) {
             Some(Theirs::Cancelled) => {
                 cancel_mission(state, &link).await;
                 let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+                continue;
+            }
+            // Its last step may have gone out: the attempt stays open until they tried the task
+            // again or cancelled it. The task itself already asks them, so no notice goes out
+            Some(Theirs::CheckFirst) => {
+                if !(goal.status == "needs_you" && goal.status_reason == "check_first") {
+                    let _ = state.db.set_goal_status(&goal.id, "needs_you", "check_first", &crate::server::goals::INCIDENT, None).await;
+                }
                 continue;
             }
             None => {}
@@ -671,13 +718,13 @@ async fn open_remediations(state: &AppState, now: i64) {
     let mut holders: std::collections::HashMap<(String, String), Holder> = std::collections::HashMap::new();
     let mut unread = std::collections::HashSet::new();
     for (link, _space, _folder, _) in &open {
-        let stopped = is_stopped(state, link).await;
-        // A stopped remediation runs nothing: other goals of the folder neither wait for it nor join it
-        if matches!(stopped, Ok(true)) {
+        let waits = waits_for_person(state, link).await;
+        // One that waits for the person runs nothing: other goals of the folder neither wait for it nor join it
+        if matches!(waits, Ok(true)) {
             continue;
         }
         let Ok(Some(holder)) = state.db.get_goal(&link.goal_id).await else { continue };
-        if stopped.is_err() {
+        if waits.is_err() {
             unread.insert(incident_key(state, &holder));
         }
         holders.entry(incident_key(state, &holder)).or_insert(holder_of(state, link).await);
@@ -697,7 +744,7 @@ async fn open_remediations(state: &AppState, now: i64) {
             Gate::Go => {}
         }
         let key = incident_key(state, &goal);
-        // Whether the folder's open remediation is stopped can't be read now: look on the next tick
+        // Whether the folder's open remediation waits for the person can't be read now: look on the next tick
         if unread.contains(&key) {
             continue;
         }
@@ -880,9 +927,9 @@ async fn join_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
 // -- what the API adds to a goal ---------------------------------------------------------------
 
 /// The held Fix the person can start (`POST /api/tasks/:id/run`): never Investigate, and None
-/// once it has started, when none is held, or while the look it needs is stopped.
+/// once it has started, when none is held, or while the look it needs waits for the person.
 async fn run_task_of(state: &AppState, link: &GoalLink) -> Option<String> {
-    if matches!(is_stopped(state, link).await, Ok(true)) {
+    if matches!(waits_for_person(state, link).await, Ok(true)) {
         return None;
     }
     let fix = state.db.get_task(&link.fix_task_id).await.ok().flatten()?;
@@ -955,7 +1002,7 @@ pub async fn missions_of(state: &AppState, goal: &Goal) -> Vec<serde_json::Value
             "fix_task_id": l.fix_task_id,
             "run_task_id": if open { json!(run_task_of(state, &l).await) } else { serde_json::Value::Null },
             "declined_at": l.declined_at,
-            "archived": !open && matches!(l.outcome.as_deref(), Some("verified" | "not_needed")),
+            "archived": !open && matches!(l.outcome.as_deref(), Some("verified" | "not_needed")) && mission.as_ref().is_none_or(|m| m.status != "active"),
         }));
     }
     out
