@@ -3478,6 +3478,22 @@ impl RanOn {
             "account": self.account,
         })
     }
+
+    /// [`Self::to_json`] for the saved reply, with the model the engine said wrote it:
+    /// `reported_model` (its id) and `reported_name` (its catalog name, when it has a row). `model`
+    /// stays the pick. An alias such as `opus` moves to newer models, so only these say what an old
+    /// reply ran on. Both are left out when the engine didn't say.
+    fn reply_json(&self, turn_model: Option<&str>, reported: Option<&str>, picked_by: &str, effort: &str) -> serde_json::Value {
+        let mut v = self.to_json(turn_model, picked_by, effort);
+        if let Some(id) = reported {
+            v["reported_model"] = id.into();
+            // By id only: a reported alias would be named by what it means today
+            if let Some(row) = crate::drivers::model_catalog::row(id) {
+                v["reported_name"] = row.name.into();
+            }
+        }
+        v
+    }
 }
 
 /// The fresh tokens a finished turn used: its engine's split, else its total (an estimate).
@@ -5034,7 +5050,7 @@ async fn run_kwant_turn_inner(
                 };
                 let mut meta = ran_on
                     .as_ref()
-                    .map(|r| serde_json::json!({ "ran_on": r.to_json(output.model.as_deref(), pick, &effort_level) }));
+                    .map(|r| serde_json::json!({ "ran_on": r.reply_json(output.model.as_deref(), output.reported_model.as_deref(), pick, &effort_level) }));
                 // The badge's resting value, kept for the bot list before the reply goes out
                 if let Some(r) = meta.as_ref().map(|m| &m["ran_on"]) {
                     let last = crate::db::last_ran_on::last_ran_on(r, left_first, chrono::Utc::now());
@@ -9094,6 +9110,30 @@ mod tests {
         assert_eq!(handoff_title("`@QA` please revise your part.", "QA").as_deref(), Some("Please revise your part."));
         assert_eq!(handoff_title("`@QA run the smoke tests`", "QA").as_deref(), Some("Run the smoke tests"));
         assert_eq!(handoff_title("@QA run `cargo test` on staging.", "QA").as_deref(), Some("Run `cargo test` on staging."));
+    }
+
+    /// The saved reply keeps the pick and the model that wrote it apart: `opus` moves on, the
+    /// reply doesn't.
+    #[test]
+    fn a_reply_keeps_the_model_the_engine_said_wrote_it() {
+        use super::RanOn;
+        use crate::drivers::engines::{EngineId, ModelChoice};
+        let ran = RanOn {
+            engine: EngineId::Claude,
+            profile_id: None,
+            account: None,
+            choice: Some(ModelChoice { id: "opus".into(), label: "Claude Opus (latest)".into(), tier: None }),
+        };
+        let reply = |reported: Option<&str>| ran.reply_json(None, reported, "pinned_model", "auto");
+        for id in ["claude-opus-5-5", "claude-opus-5-5-20260901"] {
+            let v = reply(Some(id));
+            assert_eq!((&v["model"], &v["model_label"]), (&json!("opus"), &json!("Claude Opus (latest)")), "the pick stays");
+            assert_eq!((&v["reported_model"], &v["reported_name"]), (&json!(id), &json!("Claude Opus 5.5")));
+        }
+        let newer = reply(Some("claude-opus-9"));
+        assert_eq!(newer["reported_model"], "claude-opus-9");
+        assert!(newer.get("reported_name").is_none(), "no row, no name: {newer}");
+        assert_eq!(reply(None), ran.to_json(None, "pinned_model", "auto"), "an engine that didn't say adds nothing");
     }
 
     #[test]

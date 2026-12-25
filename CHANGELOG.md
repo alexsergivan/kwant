@@ -8,6 +8,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.39] - 2026-12-24
+
+kwant 0.12.39: a Helm chart for Kubernetes and one yes for merging that counts in every chat.
+
+### Added
+- Helm chart: run kwant on your own Kubernetes cluster with `helm install kwant oci://ghcr.io/alexsergivan/charts/kwant --namespace kwant --create-namespace`. It is published with each release from now on; the install page has the settings for an Ingress, updates and Argo CD (#2767)
+- kwant.si has a FAQ page at /faq, with common questions about the open-source, self-hosted agent team, and /llms-full.txt for assistants (#2773)
+- Home page JSON-LD and llms.txt link the kwant Wikidata item, Q142910925 (#2773)
+
+### Changed
+- On kwant Cloud the bar under a chat, a reply's Details and the hover on a bot say "kwant AI" instead of an internal model name, and Mission board › Performance always shows by bot. Your own kwant is unchanged (#2761)
+- In Pip's help panel, the suggested questions sit in a strip above the box. Tapping one shows your question at the bottom at once, a question you already asked isn't offered again, and the suggestions hide while Pip answers (#2789)
+- On kwant Cloud a finished task's review card says it was checked on "kwant AI" instead of an internal model name. Your own kwant is unchanged (#2804)
+- When a board task fails because Claude, Codex or Grok couldn't be started, kwant now waits 1 minute, then 5, before it tries again, and the board shows when. Before, it tried again at once, and only once (#2811)
+- The Frameworks "Never" card, Dev mode's "Production floor" text and the Production tick on the Plugins page now say when kwant asks: before production steps such as deploys, unless you pressed Always allow for that kind of step. A team on Never now reads "Builds without stopping" (#2775)
+- Building kwant from source now asks for Node.js 22.22 or newer (before: 20). The apps and the finished binary don't need Node.js, so nothing changes there (#2822)
+
+### Fixed
+- Always allow on merging now counts in ordinary chats, hand-offs and routines too, not only during a Framework change, and also for the bots of the ready-made coding team: a bot is told it may merge the pull request it made for you once its checks pass. A merge rule you wrote yourself, in the bot's, its team's or the channel's instructions, still comes first. You can take Always allow back in the bot's settings, under Allowed without asking (#2762, #2752)
+- In #general, a question about kwant itself now goes to Pip, even when another bot has just asked you something. A new question there no longer goes to a bot only because its routine just posted. An open question card still keeps its answer (#2759)
+- In #general, your answer to a bot's question goes to the bot that asked, even when it mentions kwant. A "yes" or "go ahead" after a routine's post goes to that routine's bot (#2770)
+- After you let a bot's push go, its card no longer says "Pushes like this always ask, every time." when the approval it still needs offers Always allow. Payments keep that line (#2776)
+- After you let a held push go, its card no longer says the push still needs your OK when what is waiting is a deploy, a deletion or a payment by the same bot. The card links only to an approval for a push (#2777)
+- When a bot asks something new after a reminder you didn't answer, the new question gets its own reminder (#2768)
+- Connecting a coding agent with "Only the bots I pick": when a space's bots can't be loaded, the form says so and offers Retry, instead of saying the space has no bots yet (#2781)
+- A Claude reply's details now name the model that really wrote it, also after an upgrade, a model switch or a fallback. Older replies that didn't save it say only "Claude Opus" or "Claude Sonnet", with no version. With "Run Claude inside the VM" on, "Opus" and "Sonnet" are named after the Claude Code in the VM. Letters and documents read with a Claude API key and no model picked now use Sonnet 5.6 (#2745)
+- When the model fails while a bot works on a board task, drafts a goal or drafts a skill, you now see the model's error as the reason, and a board task waits before it tries again after a passing error (#2788)
+- When Claude, Codex or Grok can't be started, the bot's reply is now marked as failed, with Retry and a plain sentence that says to check it's installed. Before, the system's error was saved as the bot's answer, and a hand-off or routine went on as if the work was done (#2784)
+- Settings › Coding agents: while your spaces load, or when they can't be loaded, a connection says how many spaces it reaches instead of "a removed space" (#2793)
+- In Pip's help panel, a question that couldn't be sent keeps the box and Send again in view on a short screen, the cursor returns to the box after Send again on a computer, and a question still being typed isn't lost when an earlier one fails (#2797)
+- A bot whose sign-in card nobody answered can use its browser again: if the card is at least 30 minutes old when the bot next needs the browser, kwant closes it, says so in the chat and lets the bot carry on. If the site still needs you to sign in, the bot asks again with a new card, but sends no second notification about that site within 12 hours. Pressing Done or Skip on an old "needs you" card now makes the bot carry on with the newest job the card was blocking (#2782)
+- A Grok bot answers in a very long chat again. On Linux, a long enough chat stopped Grok from starting, so the bot couldn't reply. Grok also gets the whole chat now, where it could be given only parts of a long one (#2794)
+- An @ in a message stays plain text for Claude and Grok (#2796)
+- If the disk filled up while you saved your settings, kwant could say "saved" and keep the old value. Now it names the setting it couldn't save and tells you to check free disk space. A bot that could save only some of the settings it changed says which one it couldn't, and gives you Undo for the rest (#2791, #2809)
+- After a full disk, saving works again as soon as there is space, without a restart. New teams and bots could keep failing with "database error", and some changes that looked saved were gone after a restart. A save that failed while the disk was full has to be done again (#2824)
+- A reply that kwant runs again keeps the options it started with (#2800)
+- When a bot needs you to do a step in its browser, such as signing in, kwant and the bot now call the buttons on the card by their real names, Done and Skip. Some texts told you to press Decline, which the card doesn't have (#2803)
+- Settings › Coding agents: a connection that reaches an archived space now shows the space's name, for example "Home (archived)" (#2802)
+- More names after an @ stay plain text for Claude and Grok (#2805)
+- Settings › Coding agents says when a list doesn't load, and offers Retry, instead of loading forever (#2807)
+- The line above the message box and the Browser docs page now say Skip for a browser step, the button its card has. They still said "decline" (#2813)
+- Follow-up work keeps the options of the chat it came from (#2814)
+- A sign-in form's address is read from the form itself (#2854)
+
 ## [Mac 0.12.38] - 2026-12-24
 
 kwant 0.12.38: Claude Opus 5.6 and Sonnet 5.6, time limits that really stop the work and @names with accents that reach their team.
