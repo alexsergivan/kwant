@@ -5,14 +5,16 @@
 //! and says to check the step first, then why it stopped. After any other step it goes on as before.
 
 use crate::common::*;
+use crate::lost_browser_answer_test::{scroll_while_a_person_has_the_browser, token_of_running};
+use crate::restart_browser_step_test::{env_with, FakeBrowser};
 use axum::http::StatusCode;
 use kwnt::db::parked::ParkedTurn;
 use kwnt::server::{busy_retry, parked, routes};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const CHECK: &str = "Check whether it went through";
-const LIMIT: &str = "is out of usage";
+pub(crate) const CHECK: &str = "Check whether it went through";
+pub(crate) const LIMIT: &str = "is out of usage";
 
 fn send() -> Value {
     json!({"action": "click", "name": "Send"})
@@ -23,7 +25,7 @@ fn harmless() -> Value {
 }
 
 /// The provider's usage limit, back in an hour, on every call.
-fn limit() -> String {
+pub(crate) fn limit() -> String {
     late_error_marker(&format!("Claude AI usage limit reached|{}", chrono::Utc::now().timestamp() + 3600))
 }
 
@@ -42,7 +44,7 @@ async fn busy_step(env: &Env, bot: &str, step: &Value) -> String {
 }
 
 /// Bot A hands `task` to bot B and isn't resumed after it. Returns the hand-off's id.
-async fn hand_off(env: &Env, task: &str) -> String {
+pub(crate) async fn hand_off(env: &Env, task: &str) -> String {
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "kwant_id": env.a,
         "task": task, "title": "The post", "continue_lead": false});
     let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body)).await;
@@ -55,7 +57,7 @@ async fn parked_rows(env: &Env) -> Vec<ParkedTurn> {
 }
 
 /// The hand-off's status and error, once it has failed or waits for a reset, and no turn runs.
-async fn settled(env: &Env, id: &str) -> (String, String) {
+pub(crate) async fn settled(env: &Env, id: &str) -> (String, String) {
     wait_for("the hand-off to fail or wait", || async {
         let d = env.state.db.get_delegation(id).await.unwrap().unwrap();
         let settled = !d.is_open() || !parked_rows(env).await.is_empty();
@@ -67,7 +69,7 @@ async fn settled(env: &Env, id: &str) -> (String, String) {
 }
 
 /// Ran once, and nothing is kept to run it again later.
-async fn ran_once(env: &Env, tag: &str) {
+pub(crate) async fn ran_once(env: &Env, tag: &str) {
     let parked = parked_rows(env).await;
     assert!(parked.is_empty(), "nothing waits to run it again: {parked:?}");
     assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0);
@@ -75,7 +77,7 @@ async fn ran_once(env: &Env, tag: &str) {
 }
 
 /// What to check comes first, then why it stopped.
-fn says_to_check_first(error: &str, why: &str) {
+pub(crate) fn says_to_check_first(error: &str, why: &str) {
     let (check, reason) = (error.find(CHECK), error.find(why));
     assert!(check.is_some() && check < reason, "what to check, then the reason: {error}");
 }
@@ -157,6 +159,29 @@ async fn a_routine_at_its_limit_after_a_busy_send_fails_once_and_does_not_wait_f
     let runs = runs().await;
     assert_eq!(runs.len(), 1, "{runs:?}");
     says_to_check_first(runs[0].error.as_deref().unwrap_or_default(), LIMIT);
+}
+
+/// The busy step was harmless and the turn didn't end on it: its result is the hand-off's.
+#[tokio::test]
+async fn a_hand_off_whose_step_was_refused_after_a_harmless_busy_one_is_not_run_again() {
+    let env = env_with(&FakeBrowser::default()).await;
+    let id = hand_off(&env, "Read it UBSREFUSED HANGONCE:ubsrefused:12000 REPLYTAG:ubsrefused").await;
+    busy_step(&env, &env.b, &harmless()).await;
+    let token = token_of_running(&env, &env.b).await;
+    scroll_while_a_person_has_the_browser(&env, &env.b, token).await;
+    let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
+    let retries = || async {
+        let notes = messages(&env, &thread).await;
+        notes.iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("browser_busy_retry"))).count()
+    };
+    wait_for("the hand-off to end, or to say it runs again", || async {
+        !env.state.db.get_delegation(&id).await.unwrap().unwrap().is_open() || retries().await > 0
+    })
+    .await;
+    assert_eq!(retries().await, 0, "it isn't set to run again");
+    let (status, error) = settled(&env, &id).await;
+    ran_once(&env, "UBSREFUSED").await;
+    assert_eq!(status, "completed", "{error}");
 }
 
 // Guards, green before the change too

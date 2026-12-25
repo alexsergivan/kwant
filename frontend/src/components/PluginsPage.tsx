@@ -239,7 +239,7 @@ const PluginRow: React.FC<RowProps> = (p) => {
       </div>
       <div className="plg-acts">
         {p.onProduction && (
-          <label className="plg-check text-meta text-ink2" title="Steps that use a production connection always ask you while Dev mode is on." data-production-toggle>
+          <label className="plg-check text-meta text-ink2" title="With Dev mode on, steps that use a production connection ask first, unless you pressed Always allow for that kind of step." data-production-toggle>
             <input type="checkbox" className="sr-only" checked={item.production} disabled={p.marking} onChange={(e) => p.onProduction!(e.target.checked)} aria-label={`${item.name} is production`} />
             <span className="plg-box text-white" aria-hidden="true">
               <Check size={12} strokeWidth={3} />

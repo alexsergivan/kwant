@@ -52,6 +52,7 @@ mod limit_5_hour_wording_test;
 
 // Group 3: Settings
 mod settings_save_failure_test;
+mod team_repo_link_test;
 
 // Group 4: signing in
 mod cloud_signin_test;
@@ -63,3 +64,6 @@ mod restart_browser_step_test;
 // Group 6: work that runs by itself
 mod task_after_a_send_test;
 mod unwatched_busy_send_test;
+
+// Groups 5 and 6: a browser step whose answer never came
+mod lost_browser_answer_test;

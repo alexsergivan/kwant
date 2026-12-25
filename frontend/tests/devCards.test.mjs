@@ -364,6 +364,13 @@ test('22f round 2: a guessed migration deploy says "deploy to production"; a kno
   assert.match(out, /Might change it\. The app can(&#x27;|')t tell from the command\./);
 });
 
+test('floor card header: the dot between "Production floor" and the ask has a space on both sides', () => {
+  const out = html(m.ModernApprovalCard, { approval: fx.FLOOR_MIGRATION, onResolve() {} }).replaceAll('&#x27;', "'");
+  const cls = /<span class="([^"]*)" data-floor-who/.exec(out)?.[1] ?? '';
+  // Tailwind writes a space in content-[…] as an underscore
+  assert.equal(/before:content-\['([^']*)'\]/.exec(cls)?.[1].replaceAll('_', ' '), ' · ');
+});
+
 test('22f round 2: a backup taken in the last 5 s reads "just now"', () => {
   const f = floorOf(fx.FLOOR_DEPLOY_FRESH);
   const ui = m.initialFloorUi(f);

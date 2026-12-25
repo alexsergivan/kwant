@@ -247,6 +247,8 @@ fn take_opts() -> TurnOpts {
     // Never parked behind a usage limit: the retry would be an ordinary turn (tools on) in the
     // lead's chat, posting there. The take fails instead and the person can Look now later.
     opts.retried = true;
+    // The model's error is the reason the take failed, not a take that isn't JSON
+    opts.error_result_fails = true;
     opts
 }
 
