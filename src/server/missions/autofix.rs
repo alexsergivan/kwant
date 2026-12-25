@@ -12,6 +12,7 @@ use super::routes::{bad, conflict, internal, load_task, not_found};
 use super::{emit_task, transition, Actor};
 use crate::db::autofix::{Attempt, ChangeWrite, Failure, NewAttempt, NewFailure, WorkflowChange, TARGETS};
 use crate::db::missions::{Task, TaskChange};
+use crate::db::DbError;
 use crate::server::{busy_retry, AppState};
 use axum::{
     extract::{Path, RawQuery, State},
@@ -208,8 +209,21 @@ pub const BUSY_OUTWARD_FIX: &str = "A step that may reach outside met a busy bro
 /// have reached outside), so running the whole task again would only repeat that: AutoFix
 /// doesn't, whatever the class says (0.9.7, busy-retry-transient).
 fn busy_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
-    let exit = busy_retry::gave_up(summary).or_else(|| excerpt.and_then(busy_retry::gave_up))?;
-    Some(if exit == busy_retry::Exit::Outward { BUSY_OUTWARD_FIX } else { BUSY_FIX })
+    Some(if busy_exit(summary, excerpt)? == busy_retry::Exit::Outward { BUSY_OUTWARD_FIX } else { BUSY_FIX })
+}
+
+/// How a failure's run gave up on a busy browser step, if it did. The summary is cut short, so the
+/// excerpt is read too.
+fn busy_exit(summary: &str, excerpt: Option<&str>) -> Option<busy_retry::Exit> {
+    busy_retry::gave_up(summary).or_else(|| excerpt.and_then(busy_retry::gave_up))
+}
+
+/// Whether the task's latest run ended on a busy browser step that may have reached outside and
+/// nothing put the task back since: only the person can tell whether that step went through.
+pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<bool, DbError> {
+    let failures = state.db.failures_of(task_id).await?;
+    let outward = failures.last().is_some_and(|f| busy_exit(&f.summary, f.excerpt.as_deref()) == Some(busy_retry::Exit::Outward));
+    Ok(outward && !state.db.put_back_since_failure(task_id).await?)
 }
 
 /// AutoFix's strategy for `failure`: its class's ([`strategy_for`]), except `none` for kwnt's own
