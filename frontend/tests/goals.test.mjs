@@ -664,6 +664,30 @@ test('D1/D3: Not now calls the route once, silently; the goal then reads Failing
   assert.equal(b.declinedText(day.toISOString(), NOW), `You chose Not now ${want}. The fix waits; it’s dropped if this recovers.`);
 });
 
+test('A look or a fix you stopped is a quiet line, not a request: Failing, no Fix it, and how to start it again', () => {
+  const stopped = goal({ id: 'g1', status: 'needs_you', status_reason: 'stopped', checks: [failedCheck()], open_mission: { ...incident().open_mission, run_task_id: null } });
+  assert.equal(b.displayStatus(stopped, [], NOW), 'not_met');
+  assert.deepEqual(b.goalsNeedingYou([stopped], NOW), [], 'never in the Needs you list');
+  const said = 'You stopped this. Press Try again on its task to start it again.';
+  const row = b.rowHtml({ goal: { ...stopped, status: 'not_met', raw_status: 'needs_you' }, names, now: NOW, onAction() {}, decision: b.goalDecision(stopped, [], NOW) });
+  assert.match(row, /data-goal-line="stopped"/);
+  assert.ok(text(row).includes(said));
+  const page = (g) => b.detailHtml({ detail: b.parseGoalDetail({ goal: g, checks: g.checks, events: [], fix_tasks: [], missions: [] }), names, now: NOW });
+  assert.ok(text(page(stopped)).includes(said));
+  assert.doesNotMatch(row + page(stopped), /data-goal-fix|data-goal-not-now|data-goal-always|data-goal-needs-you|chose Not now/);
+  // Nothing runs, so its history doesn't say Fixing either.
+  const beats = [1, 2].map((n) => ({ tone: 'failing', label: 'failing', at: minsAgo(n * 10) }));
+  const withBeats = b.rowHtml({ goal: { ...stopped, status: 'not_met', raw_status: 'needs_you' }, names, now: NOW, onAction() {}, heartbeat: beats, decision: b.goalDecision(stopped, [], NOW) });
+  assert.match(withBeats, /heartbeat/);
+  assert.doesNotMatch(text(withBeats), /Fixing/);
+  // The stopped task was cancelled: there is nothing to try again, so the line doesn't offer it.
+  const over = text(page({ ...stopped, open_mission: null }));
+  assert.match(over, /You stopped this\./);
+  assert.doesNotMatch(over, /Try again/);
+  const line = (what) => b.goalEventText({ kind: 'stopped', actor: 'person', detail: { what } }, names);
+  assert.deepEqual([line('look'), line('fix')], ['You stopped the look into it', 'You stopped the fix']);
+});
+
 test('D1: on a server without the route, Not now only hides it here; any other error undoes the hide and says so', async () => {
   used();
   const g1 = incident();

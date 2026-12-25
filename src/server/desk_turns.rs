@@ -195,7 +195,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         extra_meta: json!({ "pocket_code": code, "guest_reply": true }),
     };
     let mark = state.db.thread_mark(&thread_id).await.ok();
-    let Some(result) = outsider::run_outsider_turn(state, turn).await else {
+    let Some((_job, result)) = outsider::run_outsider_turn(state, turn).await else {
         let _ = pocket::server_event(state, code, "idle", &json!({ "guest": guest })).await;
         return false;
     };

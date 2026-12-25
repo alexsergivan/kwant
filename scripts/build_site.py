@@ -560,7 +560,7 @@ TEAM_TILES = [
      "clip-handoff-poster-640.webp"),
     ("shield", "They ask before risky steps", "A git push or an unknown command shows the exact command first. Payments always ask.",
      "clip-approval-poster-640.webp"),
-    ("check", "“Done” means checked", "A card turns Verified only when kwant runs the check itself, and keeps the receipt.",
+    ("check", "“Done” means checked", "A card turns Verified only after a check by kwant, a teammate or you, and keeps the receipt.",
      "thumb-v090-review-inbox-640.webp"),
     ("cursor", "Point at what’s wrong", "Click the exact spot on a page and the bot gets it, with no long description.",
      "clip-v090-point-at-it-poster-640.webp"),
@@ -631,7 +631,7 @@ PERSONAS = {
         "crumb": "For developers", "role": "tech_lead", "demo": "d",
         "h1": "A self-hosted AI coding team. You merge.",
         "lede": "TechLead turns a request into a small plan, Frontend and Backend build it, and QA tests every change. "
-                "Dev mode watches one repo, and nothing reaches main unless you allow it.",
+                "Dev mode watches each team’s repo, and nothing reaches main unless you allow it.",
         "small": "Free and open source. Works with the Claude Code, Codex or Grok logins you have.",
         "also": ("self-hosted-ai-agents.html", "Self-hosted AI agents, compared"),
         "still": ("thumb-v074-coding-agents-640.webp", "The coding team at work: a request split into tasks for TechLead, Frontend, Backend and QA."),
@@ -640,11 +640,11 @@ PERSONAS = {
         "caption": "Your Claude Code and Codex logins, connected as coding agents.",
         "steps_h": "From request to merge in three steps.",
         "steps": [("thumb-v0102-frameworks-640.webp", "Pick a repo and a method",
-                   "Dev mode watches one repo. Use kwant’s own method, BMad Method, OpenSpec, Spec Kit or Superpowers."),
-                  ("thumb-v071-dev-on-640.webp", "Ask for a change",
+                   "Dev mode watches each team’s repo. Use kwant’s own method, BMad Method, OpenSpec, Spec Kit or Superpowers."),
+                  ("thumb-v01238-dev-desk-640.webp", "Ask for a change",
                    "The team plans it, splits the work and builds it on a branch. The Dev desk shows what landed, in plain words."),
                   ("thumb-v090-review-inbox-640.webp", "Check and merge",
-                   "A bot that didn’t write the pull request reviews it. A card turns Verified only when kwant runs the check. You merge.")],
+                   "A bot that didn’t write the pull request reviews it. A card turns Verified only after a check by kwant, a teammate or you. You merge.")],
         "packs": ["coding"], "packs_h": "The Coding pack.", "methods": True,
         "works_h": "Bring your own agents and keys.", "works": CODING_WORKS,
         "safe_line": "On Ask only when risky, a git push, a network call, an unknown command or a change outside the bot’s "
@@ -879,7 +879,8 @@ CLOSEUPS = {"v69-signin-card", "v69-working-card", "v611-reply-close", "v611-hum
             "v0913-browser-upload-card",
             "v01230-prepush-compared",
             "v01231-failure-last",
-            "v01232-search-skips-open-chat"}
+            "v01232-search-skips-open-chat",
+            "v01238-dev-mode-off-card"}
 
 
 def shot(root, name, alt, sizes):

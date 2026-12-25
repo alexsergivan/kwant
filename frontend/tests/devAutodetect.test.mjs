@@ -60,11 +60,10 @@ const m = await loadBundled(`
   export { DevDeskView, DevDeskRow, deskStore, DEV_FEATURES, rowBadge, firstPolling } from './src/components/DevDesk';
   export { DevStatusLine } from './src/components/DevStatusLine';
   export { DevOnToast } from './src/components/DevOnToast';
-  export { DevModeSwitch, DevOffNote } from './src/components/DevModeSwitch';
+  export { DevOffNote } from './src/components/DevModeSwitch';
   export { LooseSources, AddSourceForm } from './src/components/LooseEndsView';
   export { saveGate, SAVE_FIRST } from './src/passwordStore';
   export { nextTabStop } from './src/components/DevOnToast';
-  export { lastOn } from './src/components/DevModeSwitch';
   export { Rollup as IrisRollup } from './src/components/dev/Rollup';
   export * as fx from './src/dev/fixtures';
 `);
@@ -342,7 +341,7 @@ test('DOM: a failed link keeps the field open with the reason', async () => {
 });
 
 test('DOM: a typed repo the server can’t read (200, repo null, check) keeps the field open with why; Dev mode stays on', async () => {
-  for (const [why, re] of [['not_found', /Couldn’t find that repo\. Check the name, or connect GitHub first\./], ['not_connected', /Couldn’t find that repo\. Check the name, or connect GitHub first\./]]) {
+  for (const [why, re] of [['not_found', /Couldn’t read demo-org\/nope\. Check the name, or that your GitHub connection can see it\./], ['not_connected', /Connect GitHub so bots can read demo-org\/nope\./]]) {
     const { root } = await desk({ status: 'no_repo', sources: [] });
     server.unreadable = why;
     await click(document.querySelector('[data-dv-status-action="link"]'));
@@ -473,17 +472,6 @@ test('F8 DOM: the off note’s Turn back on turns Dev mode on in one press and c
   assert.deepEqual(puts(), [{ on: true }]);
   assert.equal(m.devStore.isOn('spc_demo'), true);
   assert.equal(dismissed, 1);
-  root.unmount();
-});
-
-test('F10 DOM: a space already on shows no toast: onTurnedOn only follows a press that turned it on', async () => {
-  reset({ status: 'watching', repo: 'demo-org/typed-by-hand', branch: 'main', sources: [SOURCES[0]] });
-  let turnedOn = 0;
-  const { root } = await mount(h(m.DevModeSwitch, { space: { id: 'spc_demo', name: 'Demo' }, onTurnedOn: () => turnedOn++ }));
-  await settle();
-  assert.equal(document.querySelector('[data-dev-switch]').getAttribute('aria-checked'), 'true');
-  assert.equal(turnedOn, 0);
-  assert.equal(puts().length, 0, 'nothing is saved, so the typed repo stays');
   root.unmount();
 });
 
@@ -841,54 +829,6 @@ test('minor: the Dev desk row reads "Dev desk, 0 landed…" (a separator for scr
   assert.doesNotMatch(row.textContent, /Dev desk\d/);
   assert.match(row.textContent, /^Dev desk, /);
   assert.ok(row.querySelector('.sr-only'), 'the comma is for screen readers only');
-  root.unmount();
-});
-
-test('minor: the switch starts from the last value seen here, so an on space never shows "off" while it loads', async () => {
-  reset({ status: 'watching', repo: 'demo-org/demo-web', branch: 'main', sources: [SOURCES[0]] });
-  m.lastOn.set('spc_demo', true);
-  let release;
-  assert.equal(m.lastOn.get('spc_never'), null, 'never seen here: no guess');
-  const realFetch = g.fetch;
-  g.fetch = g.window.fetch = (url, init) => (String(url).includes('/dev_mode') ? new Promise((r) => (release = () => r(realFetch(url, init)))) : realFetch(url, init));
-  const { root } = await mount(h(m.DevModeSwitch, { space: { id: 'spc_demo', name: 'Demo' } }));
-  assert.equal(document.querySelector('[data-dev-switch]').getAttribute('aria-checked'), 'true', 'on from the first frame');
-  release();
-  await settle(20);
-  assert.equal(document.querySelector('[data-dev-switch]').getAttribute('aria-checked'), 'true');
-  g.fetch = g.window.fetch = realFetch;
-  root.unmount();
-  reset({ on: false });
-  const off = await mount(h(m.DevModeSwitch, { space: { id: 'spc_demo', name: 'Demo' } }));
-  await settle(20);
-  assert.equal(m.lastOn.get('spc_demo'), false, 'turned off elsewhere: remembered as off');
-  off.root.unmount();
-});
-
-test('F8-R3-1: a space never seen in this browser shows the switch as loading (neither on nor off) until dev_mode answers', async () => {
-  reset({ status: 'watching', repo: 'demo-org/demo-web', branch: 'main', sources: [SOURCES[0]] });
-  localStorage.removeItem(m.lastOn.key('spc_demo'));
-  let release;
-  const realFetch = g.fetch;
-  g.fetch = g.window.fetch = (url, init) => (String(url).includes('/dev_mode') ? new Promise((r) => (release = () => r(realFetch(url, init)))) : realFetch(url, init));
-  const { root } = await mount(h(m.DevModeSwitch, { space: { id: 'spc_demo', name: 'Demo' } }));
-  const sw = () => document.querySelector('[role="switch"]');
-  assert.equal(sw().dataset.devSwitch, 'loading');
-  assert.equal(sw().getAttribute('aria-busy'), 'true');
-  assert.equal(sw().disabled, true, 'not pressable before its state is known');
-  assert.equal(sw().hasAttribute('data-on'), false);
-  assert.equal(sw().querySelector('[data-dv-knob]').style.visibility, 'hidden', 'no knob on either side');
-  assert.equal(sw().querySelector('[data-dv-word]').textContent, '', 'neither Off nor On');
-  release();
-  await settle(20);
-  assert.notEqual(sw().dataset.devSwitch, 'loading');
-  assert.equal(sw().getAttribute('aria-checked'), 'true');
-  assert.equal(sw().hasAttribute('aria-busy'), false);
-  assert.equal(sw().disabled, false);
-  assert.equal(sw().querySelector('[data-dv-knob]').style.visibility, '');
-  assert.equal(sw().querySelector('[data-dv-word]').textContent, 'On');
-  assert.equal(m.lastOn.get('spc_demo'), true, 'the next load starts on');
-  g.fetch = g.window.fetch = realFetch;
   root.unmount();
 });
 

@@ -864,8 +864,8 @@ pub async fn cancel_chat(
     };
     // Without an id, "stop all" stops only the request's space (Default when no ?space=)
     let cancelled = match &key {
-        Some(k) => state.turns.cancel(Some(k)),
-        None => super::spaces::stop_turns(&state, &space).await,
+        Some(k) => state.turns.stop(k),
+        None => super::spaces::turn_keys(&state, &space).await.iter().map(|k| state.turns.stop(k)).sum(),
     };
     // A listed turn no job holds has nothing to cancel, and kept its chat "getting started" after
     // Stop (stuck-getting-started, 0.9.51): it ends here, so every app clears it
@@ -1251,13 +1251,14 @@ pub(super) fn channel_member_ids(channel: &Channel, team: Option<&Team>, all_kwa
     }
 }
 
+/// What a turn is told about its team: the repo link as it's shown, not as stored.
 fn team_context(t: &Team) -> crate::drivers::TeamContext {
     crate::drivers::TeamContext {
         id: t.id.clone(),
         name: t.name.clone(),
         description: t.description.clone(),
         workspace_path: t.workspace_path.clone(),
-        repo_url: t.repo_url.clone(),
+        repo_url: t.repo_url.as_deref().map(super::dev::git::shown_link),
     }
 }
 
@@ -1394,7 +1395,7 @@ pub(super) async fn run_routine_turn(
         extra_meta: Some(serde_json::json!({ key: run_id })),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new()).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), Some(run_id)).await
 }
 
 /// pa14b: a wall's one best-30 pick (see [`crate::pocket::wall_pick`]). Nobody asked for the
@@ -1415,7 +1416,7 @@ pub(crate) async fn run_pocket_pick_turn(
         purpose: Some(label.to_string()),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new()).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), None).await
 }
 
 /// [`run_routine_turn`] with the routing card for the reply (`meta.routing`) and extra stop keys
@@ -1432,11 +1433,12 @@ pub(super) async fn run_routed_turn(
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
     let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys, None).await
 }
 
 /// [`run_routed_turn`] with any turn options (`opts` makes them; called again for each busy
-/// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]).
+/// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]). `run_id` is the routine run
+/// it works for: a Stop by the person is noted for it, so the run isn't started again by itself.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn_with(
     state: &AppState,
@@ -1447,6 +1449,7 @@ async fn run_turn_with(
     mut opts: impl FnMut() -> TurnOpts,
     unwatched: bool,
     stop_keys: Vec<String>,
+    run_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     let context_key = thread_id.clone().or_else(|| channel_id.clone()).unwrap_or_else(|| kwant.id.clone());
     let job = state.turns.start_job(std::iter::once(context_key.clone()).chain(stop_keys));
@@ -1469,6 +1472,9 @@ async fn run_turn_with(
         let reply = try_kwant_turn(&scope, kwant, prompt.clone(), opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
+    if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
+        state.turns.note_stopped_run(run);
+    }
     match reply {
         Ok(text) => {
             let reply_id = state
@@ -5798,13 +5804,7 @@ async fn send_chat_routed(
         Vec::new()
     };
 
-    let active_team_context = active_team.as_ref().map(|t| crate::drivers::TeamContext {
-        id: t.id.clone(),
-        name: t.name.clone(),
-        description: t.description.clone(),
-        workspace_path: t.workspace_path.clone(),
-        repo_url: t.repo_url.clone(),
-    });
+    let active_team_context = active_team.as_ref().map(team_context);
 
     let workspace_dir = if let Some(ref team) = active_team {
         Some(
@@ -5854,7 +5854,7 @@ async fn send_chat_routed(
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     // The person wrote here: the bots waiting on them in this chat don't need to remind them
-    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None).await;
+    super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
     if let Some(chat) = payload.channel_id.as_deref().or(payload.kwant_id.as_deref()) {
         super::delivery_plan::note_reaction(&state, &space, chat).await;
@@ -6350,7 +6350,7 @@ async fn send_to_thread(
     }
     let _ = state.db.touch_thread(&thread.id).await;
     name_new_thread(&state, &thread, &payload.prompt, from_person).await;
-    super::waiting::person_wrote(&state, None, None, Some(&thread.id)).await;
+    super::waiting::person_wrote(&state, None, None, Some(&thread.id), from_person).await;
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
     show_sent(&state, &saved).await;
