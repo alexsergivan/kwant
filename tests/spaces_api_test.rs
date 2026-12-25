@@ -147,8 +147,12 @@ where
     S: futures::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
     E: std::fmt::Debug,
 {
-    let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("an event").unwrap().unwrap();
-    let text = String::from_utf8_lossy(&chunk).to_string();
+    let mut text = String::from(":");
+    // A comment (the stream's opening line) isn't an event
+    while text.starts_with(':') {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("an event").unwrap().unwrap();
+        text = String::from_utf8_lossy(&chunk).to_string();
+    }
     let data = text.lines().find_map(|l| l.strip_prefix("data:")).expect("a data line").trim().to_string();
     serde_json::from_str(&data).unwrap()
 }
@@ -332,6 +336,77 @@ async fn two_spaces_end_to_end_through_the_api() {
     let ids: Vec<&str> = list.as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
     assert_eq!(ids, ["spc_default", b.as_str()]);
     assert_eq!(list[0]["is_default"], true);
+}
+
+// live-stream-speaks-first (0.12.41): a quiet `/api/events` sent nothing for 15 seconds, so behind a
+// proxy that waits for the first bytes a working connection looked like a hanging one
+
+async fn open_events(app: &Router, uri: &str) -> axum::response::Response {
+    app.clone().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap()
+}
+
+#[tokio::test]
+async fn the_live_stream_opens_with_a_comment_before_any_event() {
+    let env = setup().await;
+    let b = env.new_space("Quiet", true).await;
+    for uri in ["/api/events".to_string(), format!("/api/events?space={b}")] {
+        let resp = open_events(&env.app, &uri).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let mut stream = resp.into_body().into_data_stream();
+        // No event is sent. The first keep-alive, a comment too, comes only after 15 seconds
+        let first = tokio::time::timeout(Duration::from_secs(1), stream.next())
+            .await
+            .unwrap_or_else(|_| panic!("{uri}: nothing within a second of opening"))
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8_lossy(&first).to_string();
+        assert!(text.starts_with(':') && text.ends_with("\n\n"), "{uri}: a whole comment, not {text:?}");
+        assert!(!text.contains("data:"), "{uri}: the app would take it for an event: {text:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_live_stream_asks_a_proxy_not_to_buffer_it() {
+    let env = setup().await;
+    let b = env.new_space("Quiet", true).await;
+    for uri in ["/api/events".to_string(), format!("/api/events?space={b}")] {
+        let resp = open_events(&env.app, &uri).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let header = |name: &str| resp.headers().get(name).map(|v| v.to_str().unwrap().to_string());
+        assert_eq!(header("content-type").as_deref(), Some("text/event-stream"), "{uri}");
+        assert_eq!(header("cache-control").as_deref(), Some("no-cache"), "{uri}");
+        assert_eq!(header("x-accel-buffering").as_deref(), Some("no"), "{uri}");
+    }
+}
+
+/// Guard: the stream listens before its opening line goes out, so nothing in between is lost.
+#[tokio::test]
+async fn an_event_sent_before_the_live_stream_is_first_read_still_arrives() {
+    let env = setup().await;
+    let b = env.new_space("Busy", true).await;
+    for uri in ["/api/events".to_string(), format!("/api/events?space={b}")] {
+        let resp = open_events(&env.app, &uri).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let _ = env.state.event_sender.send(RuntimeEvent::TelegramStatus { space_id: b.clone() });
+        let event = next_event(&mut resp.into_body().into_data_stream()).await;
+        assert_eq!(event["space_id"], b.as_str(), "{uri}: {event}");
+    }
+}
+
+/// Guard: a refusal stays a plain error answer, without the opening line and the header.
+#[tokio::test]
+async fn a_refused_live_stream_is_a_plain_error() {
+    let env = setup().await;
+    let b = env.new_space("Archive me", true).await;
+    ok(&env.app, "PATCH", &format!("/api/spaces/{b}"), Some(json!({"archived": true}))).await;
+    for (space, status) in [("spc_nope", StatusCode::NOT_FOUND), (b.as_str(), StatusCode::CONFLICT)] {
+        let resp = open_events(&env.app, &format!("/api/events?space={space}")).await;
+        assert_eq!(resp.status(), status, "{space}");
+        assert!(resp.headers().get("x-accel-buffering").is_none(), "{space}: {:?}", resp.headers());
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let error: Value = serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{space}: {e}: {body:?}"));
+        assert!(error["error"].is_string(), "{space}: {error}");
+    }
 }
 
 #[tokio::test]

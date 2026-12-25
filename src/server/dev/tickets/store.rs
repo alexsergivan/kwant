@@ -76,7 +76,8 @@ pub async fn set_state(state: &AppState, space_id: &str, key: &str, to: &str, de
 
 /// Why a ticket failed (api-decisions 22). The row stores only the code; the wire shows
 /// `error: {code, message}` with kwant's own sentence for it. There is deliberately no variant that
-/// carries text: Jira's answers, URLs and tokens can't reach the row.
+/// carries text: Jira's answers, URLs and tokens can't reach the row. [`FailCode::CantRun`]'s
+/// sentence, which names an account, is kept in the brief row's `note`; only kwant writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailCode {
     /// Jira couldn't be reached for `pickup::UNREACHABLE_FAIL_HOURS` hours.
@@ -86,6 +87,8 @@ pub enum FailCode {
     /// The brief turn was refused before it ran: the lead isn't on Claude or Codex, or its turn has
     /// no tools to check (J7, D6). Nothing of the ticket was read.
     EngineRefused,
+    /// No account could run the brief turn: signed out, out of usage, or none added.
+    CantRun,
     /// The team's work stopped with an error.
     WorkFailed,
     /// A writer that didn't say why (`dev_jira::FAIL_DEFAULT_CODE`).
@@ -93,13 +96,14 @@ pub enum FailCode {
 }
 
 impl FailCode {
-    pub const ALL: &'static [FailCode] = &[FailCode::JiraUnreachable, FailCode::BriefFailed, FailCode::EngineRefused, FailCode::WorkFailed, FailCode::Failed];
+    pub const ALL: &'static [FailCode] = &[FailCode::JiraUnreachable, FailCode::BriefFailed, FailCode::EngineRefused, FailCode::CantRun, FailCode::WorkFailed, FailCode::Failed];
 
     pub fn code(self) -> &'static str {
         match self {
             FailCode::JiraUnreachable => "jira_unreachable",
             FailCode::BriefFailed => "brief_failed",
             FailCode::EngineRefused => "engine_refused",
+            FailCode::CantRun => "cant_run",
             FailCode::WorkFailed => "work_failed",
             FailCode::Failed => dev_jira::FAIL_DEFAULT_CODE,
         }
@@ -108,7 +112,8 @@ impl FailCode {
     pub fn message(self) -> String {
         match self {
             FailCode::JiraUnreachable => format!("Couldn't reach Jira for {} hours, so work on this ticket stopped.", super::pickup::UNREACHABLE_FAIL_HOURS),
-            FailCode::BriefFailed => "Couldn't turn this ticket into a brief.".into(),
+            // CantRun's own sentence is the brief row's note (`error_json`); this one is for a lost note
+            FailCode::BriefFailed | FailCode::CantRun => "Couldn't turn this ticket into a brief.".into(),
             FailCode::EngineRefused => format!("{} Put the team's lead on one of them, then press Start.", super::ENGINE_REFUSED),
             FailCode::WorkFailed => "The work on this ticket stopped with an error.".into(),
             FailCode::Failed => "Work on this ticket stopped.".into(),
@@ -121,13 +126,20 @@ impl FailCode {
     }
 }
 
-/// The row's `error`: `{code, message}` on a `failed` row, else `null`.
-pub fn error_json(row: &TicketRow) -> serde_json::Value {
+/// Whether the row's sentence is in its brief row's `note` ([`FailCode::CantRun`]).
+pub fn says_note(row: &TicketRow) -> bool {
+    row.state == dev_jira::FAILED && row.error_code.as_deref() == Some(FailCode::CantRun.code())
+}
+
+/// The row's `error`: `{code, message}` on a `failed` row, else `null`. `note` is the brief row's,
+/// used only when [`says_note`]: any other note can carry an engine's own words.
+pub fn error_json(row: &TicketRow, note: Option<&str>) -> serde_json::Value {
     if row.state != dev_jira::FAILED {
         return serde_json::Value::Null;
     }
     let c = FailCode::of(row.error_code.as_deref().unwrap_or_default());
-    serde_json::json!({"code": c.code(), "message": c.message()})
+    let said = note.map(str::trim).filter(|n| says_note(row) && !n.is_empty());
+    serde_json::json!({"code": c.code(), "message": said.map(str::to_string).unwrap_or_else(|| c.message())})
 }
 
 /// Fails a ticket with `code` and sends `dev_ticket`. Ok(false): it can't fail from where it is.

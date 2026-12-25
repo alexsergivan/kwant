@@ -46,6 +46,62 @@ test('once an account works, the card says to send again and drops the button', 
   assert.doesNotMatch(html, /<button/);
 });
 
+// What src/server/profile_turn.rs signed_out_notice saves on the message.
+const SIGNED_OUT = {
+  kind: 'setup_needed',
+  reason: 'signed_out',
+  line: 'The Claude sign-in on this computer no longer works.',
+  account: { profile_id: 'prf_system_claude', name: 'This machine', engine: 'Claude', fix: 'sign_in' },
+};
+
+/** Every element in a rendered tree with `prop` set. */
+const withProp = (node, prop) => {
+  if (Array.isArray(node)) return node.flatMap((n) => withProp(n, prop));
+  if (!node || typeof node !== 'object' || !node.props) return [];
+  return [...(prop in node.props ? [node] : []), ...withProp(node.props.children, prop)];
+};
+
+test('a lost sign-in names the account and its button opens it, never "add one"', () => {
+  const meta = m.parseSetupMeta(JSON.stringify(SIGNED_OUT));
+  const html = card({ meta });
+  assert.match(html, /data-setup-card="signed_out"/);
+  assert.match(html, /Architect can(’|&#x27;|')t answer right now/);
+  assert.match(html, /The Claude sign-in on this computer no longer works\. Sign in again and your bots carry on\./);
+  assert.match(html, /<button[^>]*>.*Sign in again<\/button>/s);
+  assert.doesNotMatch(html, /Add an account|No account can run bots/);
+
+  // The button opens that account
+  const opened = [];
+  let tree;
+  const Probe = () => (tree = m.SetupNeededCard({ meta, botName: 'Architect', spaceName: 'Default', canRun: false, onOpenAccounts: (...a) => opened.push(a) }));
+  m.renderToStaticMarkup(m.createElement(Probe));
+  const [button] = withProp(tree, 'data-setup-accounts');
+  button.props.onClick({ type: 'click' });
+  assert.deepEqual(opened, [['prf_system_claude']]);
+});
+
+test('a refused key asks for a new key, not a sign-in', () => {
+  const line = 'The key for the Claude account "Work" no longer works.';
+  const meta = m.parseSetupMeta({ ...SIGNED_OUT, line, account: { profile_id: 'prf_1', name: 'Work', engine: 'Claude', fix: 'update_key' } });
+  const html = card({ meta });
+  assert.match(html, /no longer works\. Update it and your bots carry on\./);
+  assert.match(html, /<button[^>]*>.*Update key<\/button>/s);
+});
+
+test('a lost sign-in that works again says so, like any other setup card', () => {
+  const html = card({ meta: m.parseSetupMeta(SIGNED_OUT), canRun: true });
+  assert.match(html, /data-setup-card="signed_out"/);
+  assert.match(html, /Architect can answer now/);
+  assert.match(html, /Send your message again/);
+  assert.doesNotMatch(html, /<button/);
+});
+
+test('a signed_out card without an account to open falls back to Add an account', () => {
+  for (const over of [{ account: null }, { account: { profile_id: '' } }, { account: { profile_id: 7 } }, { line: 3 }, { line: undefined }]) {
+    assert.deepEqual(m.parseSetupMeta({ ...SIGNED_OUT, ...over }), { reason: 'no_account' }, JSON.stringify(over));
+  }
+});
+
 test('canRunNow is unknown while loading or checking, never a false "nothing can run"', () => {
   const e = (id, status, over = {}) => ({ id, status, enabled: true, ...over });
   assert.equal(m.canRunNow(null), null);

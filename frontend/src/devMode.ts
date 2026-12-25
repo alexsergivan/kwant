@@ -275,6 +275,18 @@ export function putRefusal(c: RepoCheck | null, asked: string): string {
   return `Couldn’t read ${repo}. Check the name, or that your GitHub connection can see it. Dev mode is on, with the floor and guards.`;
 }
 
+/** A save's reply: the state, and why the repo asked for isn't watched when the server couldn't read it. */
+export type DevSaved = DevModeState & { check?: RepoCheck };
+
+/** A repo the server didn't take: the sentence, and whether connecting GitHub is the way on. */
+export interface LinkRefusal {
+  text: string;
+  connect: boolean;
+}
+
+export const refusalOf = (c: RepoCheck | null | undefined, asked: string): LinkRefusal | null =>
+  c && c.state !== 'found' ? { text: putRefusal(c, asked), connect: c.state === 'not_connected' } : null;
+
 export function parseCheck(raw: unknown): RepoCheck | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -486,8 +498,8 @@ export const removedText = (repo: string) => `Stopped watching ${repo}. Its card
 export const clearedText = (team: string) => `Cleared ${team}’s repo link.`;
 /** The Remove and Clear toasts stay this long unless the person is on them (Ada's addendum: 5 s). */
 export const UNDO_TOAST_MS = 5000;
-export const LINK_HELP = 'Saved as this team’s repo link. Bots only read it.';
-export const LINK_HELP_HAND = 'Added by you. Bots only read it.';
+export const LINK_HELP = 'Save makes it this team’s repo link. Bots only read it.';
+export const LINK_HELP_HAND = 'Save adds it to this space’s repos. Bots only read it.';
 export const LINK_ERROR = 'Couldn’t find that repo. Check the name, or connect GitHub first.';
 export const LINK_PLACEHOLDER = 'owner/name or its URL';
 /** Ada's answer 2 with Mira's copy (0.7.2): with Dev mode off a `watching` repo isn't watched yet: a neutral chip. */
@@ -935,11 +947,12 @@ export const devApi = {
     if (!s) throw new DevModeError('The server sent Dev mode in a shape this app doesn’t know.', 500);
     return s;
   },
-  async put(space: string, body: { on: boolean; repo?: string | null; branch?: string | null; backup_command?: string | null }): Promise<DevModeState> {
+  async put(space: string, body: { on: boolean; repo?: string | null; branch?: string | null; backup_command?: string | null }): Promise<DevSaved> {
     const r = await call<unknown>(`/api/spaces/${enc(space)}/dev_mode`, 'PUT', body);
     const s = parseDevMode(r.data);
     if (!s) throw new DevModeError('The server sent Dev mode in a shape this app doesn’t know.', 500);
-    return s;
+    const check = parseCheck((r.data as Record<string, unknown>).check);
+    return check ? { ...s, check } : s;
   },
   /**
    * 0.7.2 (T8): `PUT {repo, team}` sets that team's repo link; `PUT {repo}` with no team adds a repo by
@@ -947,13 +960,12 @@ export const devApi = {
    * Linking never changes Dev mode: it sends the space's current `on` (Ada, 0.7.2). The server defaults a
    * missing `on` to the current value, so with no known state it is left out.
    */
-  async linkRepo(space: string, body: { repo: string; team?: string | null; on?: boolean | null }): Promise<{ state: DevModeState; refused: string | null }> {
+  async linkRepo(space: string, body: { repo: string; team?: string | null; on?: boolean | null }): Promise<{ state: DevModeState; refused: LinkRefusal | null }> {
     const on = body.on ?? devStore.get(space)?.on;
     const r = await call<unknown>(`/api/spaces/${enc(space)}/dev_mode`, 'PUT', { ...(on != null ? { on } : {}), repo: body.repo, ...(body.team ? { team: body.team } : {}) });
     const s = parseDevMode(r.data);
     if (!s) throw new DevModeError('The server sent Dev mode in a shape this app doesn’t know.', 500);
-    const c = parseCheck((r.data as Record<string, unknown>).check);
-    return { state: s, refused: c && c.state !== 'found' ? putRefusal(c, body.repo) : null };
+    return { state: s, refused: refusalOf(parseCheck((r.data as Record<string, unknown>).check), body.repo) };
   },
   /** 0.7.2 (T8): removes a hand-added repo (409 for a team's repo: change the team instead). Returns the new state. */
   async removeRepo(space: string, key: string): Promise<DevModeState> {

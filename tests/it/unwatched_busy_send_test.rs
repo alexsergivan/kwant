@@ -31,7 +31,7 @@ pub(crate) fn limit() -> String {
 
 /// While `bot`'s turn runs, its last browser step meets a busy browser (noted as a browser tool
 /// call notes it). Returns the turn's id.
-async fn busy_step(env: &Env, bot: &str, step: &Value) -> String {
+pub(crate) async fn busy_step(env: &Env, bot: &str, step: &Value) -> String {
     for _ in 0..600 {
         let turns = env.state.turns.active_turns();
         if let Some(t) = turns.iter().find(|t| t.kwant_id == bot && t.state == "running") {
