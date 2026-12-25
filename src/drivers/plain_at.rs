@@ -4,7 +4,7 @@
 //! An `@` after an ASCII letter or digit (a mail address) is no shorthand and is never touched.
 
 use std::collections::HashMap;
-use std::path::{is_separator as is_folder_separator, Component, Path, PathBuf};
+use std::path::{is_separator as is_folder_separator, Component, Path, PathBuf, Prefix};
 
 /// What keeps an `@` plain text: a zero-width space.
 pub const PLAIN: char = '\u{200B}';
@@ -48,7 +48,10 @@ pub fn plain_at(text: &str, which: Which<'_>) -> String {
 fn plain_at_with(text: &str, which: Which<'_>, exists: impl FnMut(&Path) -> bool) -> String {
     let mut names = match which {
         Which::Every => None,
-        Which::Named { folder, home } => Some(Names { folder, home, exists, seen: HashMap::new(), read: 0 }),
+        Which::Named { folder, home } => {
+            let real = text.contains('@').then(|| real_folder(folder)).flatten();
+            Some(Names { folder, real, home, exists, seen: HashMap::new(), read: 0 })
+        }
     };
     let mut out = String::with_capacity(text.len());
     let mut before = None;
@@ -101,6 +104,8 @@ fn is_word(c: char) -> bool {
 
 struct Names<'a, F> {
     folder: &'a Path,
+    /// Where `folder` really is, when a link leads there.
+    real: Option<PathBuf>,
     home: Option<&'a Path>,
     exists: F,
     seen: HashMap<PathBuf, bool>,
@@ -190,7 +195,7 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
         }
         if word.split(is_separator).all(|part| part == "~" || is_folder(part)) {
             // Not the home folder, which is no file, but something with that name
-            return self.either(self.folder.join(word));
+            return self.in_folder(word);
         }
         self.path(word)
     }
@@ -209,7 +214,30 @@ impl<F: FnMut(&Path) -> bool> Names<'_, F> {
             }
         }
         // Also after a `~`, which not every program reads as the home folder
-        self.either(self.folder.join(name)) || (cfg!(windows) && drive_path(name).is_some_and(|p| self.look_up(p)))
+        self.in_folder(name) || self.on_drive(name) || (cfg!(windows) && drive_path(name).is_some_and(|p| self.look_up(p)))
+    }
+
+    /// Whether `name` exists from the bot's folder, as that is given or from where it really is:
+    /// `../note.txt` shortened is another file from each. A name that stays inside the folder is
+    /// the same file either way and costs no second look-up.
+    fn in_folder(&mut self, name: &str) -> bool {
+        let given = self.folder.join(name);
+        let from_real = self.real.as_ref().and_then(|real| {
+            let (given, path) = (shortened(&given), shortened(&real.join(name)));
+            let same = matches!((given.strip_prefix(self.folder), path.strip_prefix(real)), (Ok(a), Ok(b)) if a == b);
+            (!same).then_some(path)
+        });
+        self.either(given) || from_real.is_some_and(|p| self.look_up(p))
+    }
+
+    /// `C:note.txt` on Windows: `note.txt` in the folder a program is in on that drive, which is
+    /// the bot's folder when that is on it. Other systems have no drives, so nothing matches there.
+    fn on_drive(&mut self, name: &str) -> bool {
+        let mut chars = name.chars();
+        let (Some(drive), Some(':')) = (chars.next(), chars.next()) else { return false };
+        let rest = chars.as_str();
+        let here = [Some(self.folder), self.real.as_deref()].into_iter().flatten().any(|f| is_on_drive(f, drive));
+        here && !rest.starts_with(is_separator) && self.in_folder(rest)
     }
 
     /// Whether `path` exists, as written or shortened: `gone/../note.txt` is `note.txt` to a
@@ -289,6 +317,19 @@ fn is_own_folder(path: &Path) -> bool {
         || path.strip_prefix("/proc").ok().and_then(Path::to_str).is_some_and(|p| {
             matches!(p, "self" | "thread-self") || (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         })
+}
+
+/// Where `folder` really is, when that differs from how it is written.
+fn real_folder(folder: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(folder).ok()?;
+    // Windows answers `\\?\C:\notes`, which is `C:\notes`
+    let plain = real.to_str().and_then(|r| r.strip_prefix(r"\\?\")).filter(|r| r.as_bytes().get(1) == Some(&b':')).map(PathBuf::from);
+    Some(plain.unwrap_or(real)).filter(|r| r != folder)
+}
+
+fn is_on_drive(folder: &Path, drive: char) -> bool {
+    let Some(Component::Prefix(prefix)) = folder.components().next() else { return false };
+    matches!(prefix.kind(), Prefix::Disk(d) | Prefix::VerbatimDisk(d) if char::from(d).eq_ignore_ascii_case(&drive))
 }
 
 /// `path` with each `..` taking away the part before it, without asking the disk.
@@ -580,6 +621,117 @@ mod tests {
         });
         assert!(out == text);
         assert!(asked <= 152, "{asked}");
+    }
+
+    /// `C:note.txt` is `note.txt` in the bot's folder when that is on `C:`.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_a_drive_and_no_slash_gets_the_character() {
+        let place = Place::new();
+        let folder = place.folder();
+        let Some(Component::Prefix(prefix)) = folder.components().next() else { panic!("{folder:?}") };
+        let (std::path::Prefix::Disk(d) | std::path::Prefix::VerbatimDisk(d)) = prefix.kind() else { panic!("{folder:?}") };
+        let (upper, lower) = (char::from(d).to_ascii_uppercase(), char::from(d).to_ascii_lowercase());
+        for name in [
+            format!("{upper}:note.txt"), format!("{lower}:note.txt"), format!("{upper}:note.txt,"), format!("{upper}:note.txt#L1"), format!("{upper}:app\\..\\note.txt"),
+            format!("{upper}:gone/../note.txt"), format!("\"{upper}:my note.txt\""),
+        ] {
+            let out = place.named(&format!("@{name} ok"));
+            assert!(out.starts_with(AT), "{name:?}: {out:?}");
+            assert_eq!(without(&out), format!("@{name} ok"));
+        }
+        let other = if upper == 'Q' { 'R' } else { 'Q' };
+        let same = format!("@{upper}:gone.txt @{other}:note.txt @{upper}:/note.txt");
+        assert_eq!(place.named(&same), same);
+    }
+
+    /// Other systems have no drives: there it is one name like any other.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_drive_is_one_name_where_there_are_no_drives() {
+        let place = Place::new();
+        assert_eq!(place.named("@C:note.txt ok"), "@C:note.txt ok");
+        std::fs::write(place.folder().join("C:note.txt"), "x").unwrap();
+        assert_eq!(place.named("@C:note.txt ok"), format!("{AT}C:note.txt ok"));
+    }
+
+    /// `text` with the bot's folder given as `link`, which leads to `real/folder` next to `up.txt`.
+    #[cfg(unix)]
+    fn by_link(text: &str) -> String {
+        let place = Place::new();
+        let dir = place.dir.path();
+        std::fs::create_dir_all(dir.join("real/folder/app")).unwrap();
+        for f in ["real/up.txt", "real/folder/note.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        std::os::unix::fs::symlink("real/folder", dir.join("link")).unwrap();
+        plain_at(text, Which::Named { folder: &dir.join("link"), home: None })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_leads_out_of_a_linked_folder_gets_the_character() {
+        for name in ["+/../../up.txt", "gone/../../up.txt", "\"gone /../../up.txt\"", "\"gone/x /../../../up.txt\"", "+/../../up.txt, ok", "gone/../../folder/note.txt"] {
+            let out = by_link(&format!("@{name}"));
+            assert!(out.starts_with(AT), "{name:?}: {out:?}");
+            assert_eq!(without(&out), format!("@{name}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_names_in_a_linked_folder_stay_as_they_were() {
+        assert_eq!(by_link("@note.txt @app/../note.txt @../up.txt"), format!("{AT}note.txt {AT}app/.\u{200b}./note.txt {AT}../up.txt"));
+        for text in ["@gone.txt @+/../../gone.txt @up.txt", "@\"gone /../../gone.txt\"", "import x from \"@/up\"", "@Pip @media bob@note.txt"] {
+            assert_eq!(by_link(text), text);
+        }
+    }
+
+    /// From a folder that is no link, the same names lead nowhere.
+    #[test]
+    fn a_name_that_leads_out_of_a_plain_folder_stays_as_it_was() {
+        let place = Place::new();
+        for text in ["@+/../../up.txt", "@\"gone /../../up.txt\"", "@+/../../gone/note.txt"] {
+            assert_eq!(place.named(text), text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_link_that_leads_nowhere_changes_nothing() {
+        let place = Place::new();
+        let link = place.dir.path().join("link");
+        std::os::unix::fs::symlink("gone", &link).unwrap();
+        let text = "@note.txt @+/../../up.txt @../gone.txt";
+        assert_eq!(plain_at(text, Which::Named { folder: &link, home: None }), text);
+        // Read from the link itself, as before
+        assert_eq!(plain_at("@x/../../home", Which::Named { folder: &link, home: None }), format!("{AT}x/.\u{200b}./.\u{200b}./home"));
+    }
+
+    /// In a linked folder only a name that leads out of it costs one more look-up.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_leaves_ordinary_text_its_200_look_ups() {
+        let place = Place::new();
+        let link = place.dir.path().join("link");
+        std::os::unix::fs::symlink("folder", &link).unwrap();
+        for piece in ["@gone", "@app/gone", "@/gone/x"] {
+            let text: String = (0..1000).map(|i| format!("{piece}{i} ")).collect();
+            let mut asked = 0;
+            let out = plain_at_with(&text, Which::Named { folder: &link, home: None }, |_| {
+                asked += 1;
+                false
+            });
+            assert_eq!((asked, out.matches(AT).count()), (MAX_LOOKUPS, 1000 - MAX_LOOKUPS), "{piece}");
+        }
+        let text: String = (0..1000).map(|i| format!("@x/../../gone{i} ")).collect();
+        let mut asked = 0;
+        let out = plain_at_with(&text, Which::Named { folder: &link, home: None }, |_| {
+            asked += 1;
+            false
+        });
+        assert_eq!(asked, MAX_LOOKUPS);
+        assert!(out.starts_with("@x/../../gone0 ") && out.contains(&format!("{AT}x/.\u{200b}./.\u{200b}./gone999 ")));
     }
 
     #[test]

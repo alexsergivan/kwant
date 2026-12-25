@@ -70,7 +70,7 @@
 /* Settings → Perch */
 .kw-perch {
   --pp-card: theme('colors.zinc.950 / 60%'); --pp-border: theme('colors.zinc.800'); --pp-t1: theme('colors.zinc.100'); --pp-t2: theme('colors.zinc.400'); --pp-t3: theme('colors.zinc.500');
-  --pp-seg: theme('colors.zinc.950'); --pp-on: rgb(var(--kw-sky-600)); --pp-on-text: rgb(var(--kw-zinc-50)); --pp-mark: rgb(var(--kw-warn-rgb)); --pp-note: theme('colors.zinc.900 / 80%');
+  --pp-seg: theme('colors.zinc.950'); --pp-on: rgb(var(--kw-sky-600)); --pp-on-text: theme('colors.white'); --pp-mark: rgb(var(--kw-warn-rgb)); --pp-note: theme('colors.zinc.900 / 80%');
   --pp-icon: rgb(var(--kw-accent-ink-rgb)); --pp-focus: rgb(var(--kw-sky-500));
 }
 [data-theme="light"] .kw-perch {
