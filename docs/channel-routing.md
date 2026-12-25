@@ -18,7 +18,7 @@ message and not just the latest one.
 | 0.4–0.6, two candidates | The person is asked (basis `ask`), in any channel. Never for @mentions or DMs |
 | A question about kwant itself in #general | Pip, the guide, answers it (basis `guide`), before any scoring. While another bot's plain question is open, only a real question about the app; see below |
 | A short follow-up in #general ("why?", "make it shorter") | The bot that spoke last keeps it (basis `last`); a routine's post doesn't count |
-| A bare yes, no, thanks or go-ahead in #general ("yes", "ok, go ahead") | The bot that waits for an answer, else the one that posted last (basis `last`); a routine's post counts |
+| A bare yes, no, thanks or go-ahead in #general ("yes", "ok, go ahead") | The bot that waits for an answer or offered to go on, else the one that posted last (basis `last`); a routine's post counts |
 | Anything else in #general | The Concierge answers (basis `concierge`), made on first need |
 | Anything else elsewhere | The channel's own members, as before (lead or last speaker) |
 
@@ -35,8 +35,10 @@ Laya's titles-only guess is a tiebreaker only; it no longer picks a bot on its o
   is none to the Concierge ("Why is my wifi so slow?" doesn't go to the bot whose daily routine just
   posted). A bare yes, no, thanks or go-ahead ("yes", "ok, go ahead") doesn't skip it: the routine's
   bot may be waiting for exactly that, so it goes there, unless a bot that asked before the routine
-  still waits. A bare greeting ("hi") does skip it. In other channels a routine's post counts, since
-  a short comment under it is usually meant for that bot.
+  still waits. A bot that closed with an offer ("Shall I continue?", "Want me to also…?") keeps it too
+  when the routine's post offers and asks nothing; "Anything else?" isn't an offer. A bare greeting
+  ("hi") does skip it. In other channels a routine's post counts, since a short comment under it is
+  usually meant for that bot.
 - A follow-up is a message of up to three words, or one that starts with a word like "why", "and",
   "make" or "so". So a new question that starts like that and fits no one also stays with the bot
   that just answered.
@@ -147,7 +149,8 @@ Pip is kwant's own guide bot: it answers questions about kwant from the built-in
   card, a gathered list of questions, an @mention and a reply to a message come before Pip.
 - **While another bot's plain question is open**, Pip takes only a message that opens with a real
   question about the app (`asks_about_the_app`): "How do I connect my email to kwant?", "Where is the
-  inbox?", "How can I delete a bot?". A request ("Can you add the key dates too?"), a mention
+  inbox?", "How can I delete a bot?", also with a few ordinary words in front ("Actually, …", "One
+  more thing: …"; the list is `LEAD_INS`). A request ("Can you add the key dates too?"), a mention
   ("kwant.si"), a question about what the bot offered ("Is the kwant one ready?") and an answer with
   a question behind it ("Yes. Where is the inbox?") go to the bot that asked. In doubt that bot
   keeps it.

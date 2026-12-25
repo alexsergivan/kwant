@@ -184,6 +184,6 @@ async fn a_stuck_routine_the_person_stops_too_ends_as_stopped() {
     let turn = busy_step(&env, &env.a, &send()).await;
     at_work(&env, &turn, "SRSBOTH").await;
     // Nothing runs between the two, so the turn meets both
-    assert_eq!((env.state.turns.cancel_lost(&turn), env.state.turns.cancel(Some(&turn))), (1, 1));
+    assert_eq!((env.state.turns.cancel_lost(&turn), env.state.turns.stop(&turn)), (1, 1));
     ended_as_stopped(&env, &id).await;
 }

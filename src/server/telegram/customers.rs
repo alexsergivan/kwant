@@ -494,7 +494,7 @@ async fn run_turn(state: &AppState, runner: &Arc<CustomerRunner>, chat_id: i64, 
         opts: customer_opts,
         extra_meta: json!({"customer_chat_id": chat_id, "customer_reply": true}),
     };
-    let Some(result) = crate::server::outsider_turns::run_outsider_turn(state, turn).await else { return };
+    let Some((_job, result)) = crate::server::outsider_turns::run_outsider_turn(state, turn).await else { return };
     // The customer may have sent /stop while the bot worked
     let Ok(Some(chat)) = state.db.customer_chat(space, chat_id).await else { return };
     if chat.stopped_at.is_some() {

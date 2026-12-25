@@ -693,7 +693,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
             aria-label="Ask Pip"
             className={`min-w-0 flex-1 bg-transparent text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none ${phone ? 'h-11' : 'h-10'}`}
           />
-          <button type="submit" aria-label="Send" disabled={!text.trim() || sending} className="grid h-8 w-8 place-items-center rounded-lg bg-sky-700 text-zinc-50 disabled:opacity-40">
+          <button type="submit" aria-label="Send" disabled={!text.trim() || sending} className="grid h-8 w-8 place-items-center rounded-lg bg-sky-700 text-white disabled:opacity-40">
             <ArrowUp size={16} aria-hidden="true" />
           </button>
         </div>
