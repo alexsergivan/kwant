@@ -141,6 +141,25 @@ test('handed off: Needs you, one line per stuck finding with the answer and "Sti
   assert.match(text(after), /Cleared/);
 });
 
+test('the bot stopped without pushing a fix: Needs you, why, and both ways on, the same on card, strip and Inbox', async () => {
+  const c = card(fx.PP_STOPPED);
+  assert.equal(m.phaseOf(c), 'P4');
+  const host = await mount(c);
+  const box = host.querySelector('[data-needs-you]');
+  assert.ok(box, 'Needs you');
+  assert.match(text(box), /^StudioLead stopped without pushing a fix\. The push waits for you: push anyway, or ask StudioLead to fix it\. It’s also in your Inbox\./);
+  assert.equal(box.querySelectorAll('[data-open-finding]').length, 2, 'what is still open');
+  assert.equal(host.querySelector('[data-fixing-line]'), null, 'nobody is fixing it');
+  assert.doesNotMatch(text(host), /Nothing for you to do|is fixing it|bots stopped trying/);
+  assert.deepEqual(pressable(host), ['Push anyway…']);
+  assert.equal(m.holdChoices(c), 'stopped');
+  assert.equal(m.holdHint('stopped', 'StudioLead'), 'StudioLead stopped without pushing a fix. Its check card says what’s still open.');
+  assert.equal(m.inboxLine(c, 'StudioLead'), "StudioLead's push is waiting for you: 2 findings open");
+  // A server without the flag, and a card no longer held, keep the words they had
+  assert.match(m.footer(card({ ...fx.PP_STOPPED, stopped_without_push: undefined }), 'StudioLead'), /^The bots stopped trying/);
+  assert.equal(card({ ...fx.PP_STOPPED, status: 'superseded', needs_you: false }).stopped_without_push, undefined);
+});
+
 test('a check kwant re-runs by itself (P7): calm, "Checking again", nothing to press but the quiet override', async () => {
   for (const raw of [fx.PP_RECHECKING, fx.PP_REVIEW_RECHECKING]) {
     const c = card(raw);

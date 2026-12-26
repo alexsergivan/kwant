@@ -572,6 +572,44 @@ impl Database {
         self.prepush_card(id).await
     }
 
+    /// Whether anyone pushed `row`'s branch again since: a newer card on it in the space, from any
+    /// folder and whatever came of it.
+    pub async fn prepush_pushed_since(&self, row: &PrepushRow) -> Result<bool, DbError> {
+        let newer: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM dev_prepush_cards WHERE space_id = ? AND branch = ? AND id != ? AND created_at >= ? LIMIT 1")
+                .bind(&row.space_id)
+                .bind(&row.branch)
+                .bind(&row.id)
+                .bind(row.created_at)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(newer.is_some())
+    }
+
+    /// Marks a `blocked` or `failed` card as one whose bot stopped without pushing a fix
+    /// (`stopped_without_push` in its card JSON), so it waits for the person: the card, or `None`
+    /// when it was settled, or its branch pushed again, in the meantime (nothing changed).
+    pub async fn mark_prepush_stopped(&self, row: &PrepushRow) -> Result<Option<PrepushRow>, DbError> {
+        let r = sqlx::query(
+            "UPDATE dev_prepush_cards
+             SET card = json_set(CASE WHEN json_valid(card) THEN card ELSE '{}' END, '$.stopped_without_push', json('true')), updated_at = ?
+             WHERE id = ? AND status IN ('blocked', 'failed') AND overridden_by IS NULL
+               AND NOT EXISTS (SELECT 1 FROM dev_prepush_cards n WHERE n.space_id = ? AND n.branch = ? AND n.id != ? AND n.created_at >= ?)",
+        )
+        .bind(now_ms())
+        .bind(&row.id)
+        .bind(&row.space_id)
+        .bind(&row.branch)
+        .bind(&row.id)
+        .bind(row.created_at)
+        .execute(&self.pool)
+        .await?;
+        if r.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.prepush_card(&row.id).await
+    }
+
     /// The person lets a `blocked` or `failed` push go, saying why: the card, or `None` when it
     /// isn't there or wasn't blocked or failed (nothing changed).
     pub async fn override_prepush_card(&self, id: &str, by: &str, reason: &str) -> Result<Option<PrepushRow>, DbError> {
