@@ -5716,9 +5716,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       else if (route.via === 'task') await awayApi.retryTask(route.id);
       else {
         const asksFirst = action === 'retry' && item.check_question === true;
-        const target = resendTarget(messages, item.message_id, asksFirst);
+        let target = resendTarget(messages, item.message_id, asksFirst);
         if (!target) throw new Error('there’s no message of yours here to send again');
-        if (asksFirst && !(await awayApi.asksBeforeRetry())) throw new Error('this server would send it without asking first');
+        if (asksFirst) {
+          if (!(await awayApi.asksBeforeRetry())) throw new Error('this server would send it without asking first');
+          // Mark handled and the message box work during that wait. Once the item is closed, here or on another device,
+          // nothing would ask, so look again: the list first, then the chat, which has what they're sending right now.
+          const { waiting } = await awayApi.get();
+          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new Error('it isn’t waiting for you anymore');
+          target = resendTarget(messagesCacheRef.current[openCtx] ?? messages, item.message_id, asksFirst);
+          if (!target) throw new Error('you’ve written in this chat since it stopped');
+        }
         let notNow = false;
         const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });
         if (notNow) return 'skipped';

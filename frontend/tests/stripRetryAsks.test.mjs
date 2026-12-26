@@ -12,8 +12,10 @@ const g = globalThis;
 for (const k of ['window', 'document', 'Image', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'localStorage', 'sessionStorage']) {
   if (k in dom.window) Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
+const streams = [];
 class FakeEvents {
   constructor() {
+    streams.push(this);
     setTimeout(() => this.onopen?.(), 0);
   }
   addEventListener() {}
@@ -85,6 +87,7 @@ let chat = [];
 let waiting = [];
 let version = '0.12.43';
 let sends = [];
+let versionRead = null; // a promise holds back the version's answer
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 const routes = {
   '/api/kwants': [{ id: 'k1', name: 'Ann', title: 'Analyst', persona_prompt: '', avatar_sprite: 'mouse', driver_type: 'claude', preferred_model: '' }],
@@ -101,8 +104,16 @@ g.fetch = g.window.fetch = async (url, init) => {
     // 0.12.42 doesn't know `retry` and sends at once
     const asks = version !== '0.12.42' && waiting.some((w) => w.check_question);
     if (body.retry && asks) return json({ error: `Check this first: ${QUESTION}`, code: 'check_first', question: QUESTION }, 409);
+    // The person's message closes what waits in the chat, and is in it from then on
+    waiting = [];
+    chat = [...chat, row('m9', 'user', body.prompt)];
     return json({ status: 'ok', user_message_id: 'm9' });
   }
+  if (pathname.endsWith('/dismiss')) {
+    waiting = waiting.filter((w) => !pathname.includes(`/${w.id}/`));
+    return json({ ok: true });
+  }
+  if (pathname === '/api/health') await versionRead;
   if (pathname === '/api/health') return version ? json({ status: 'ok', app: 'kwnt', version }) : json({ error: 'down' }, 502);
   if (pathname === '/api/auth/status') return json({ auth_required: false, authenticated: true });
   if (pathname === '/api/channels/k1/messages') return json(chat);
@@ -135,6 +146,8 @@ const open = async (messages, over = {}, on = '0.12.43') => {
   chat = messages;
   version = on;
   sends = [];
+  versionRead = null;
+  streams.length = 0;
   waiting = [{ kind: 'stopped', id: 'w1', message_id: 'm3', kwant_id: 'k1', kwant_name: 'Ann', title: 'Ann stopped', summary: QUESTION, status: 'open', timestamp: at(3), retry: null, check_question: true, link: { thread_id: null, channel_id: null, direct_kwant_id: 'k1' }, ...over }];
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -217,4 +230,79 @@ test('guard: an ordinary stop’s Retry sends at once, on an older server too', 
     unmount();
     document.body.replaceChildren();
   }
+});
+
+// ---- the person deals with it while the version is still being read ----
+const holdVersion = () => {
+  let answerNow;
+  versionRead = new Promise((r) => (answerNow = r));
+  return async () => {
+    answerNow();
+    await settle(120);
+  };
+};
+const write = async (text) => {
+  const box = document.querySelector('textarea[data-composer]');
+  Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(box, text);
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  box.focus();
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  await settle();
+};
+const closedLive = async () => {
+  for (const s of streams) s.onmessage?.({ data: JSON.stringify({ type: 'waiting_updated', data: { item: { id: 'w1', status: 'closed' }, reason: 'person_wrote' } }), lastEventId: '' });
+  await until('the strip to leave', () => !retry());
+};
+
+test('Retry waits for the version and the person writes meanwhile: only their new message goes out', async () => {
+  await open(chatWith(NOTICES['a restart']));
+  const go = holdVersion();
+  await press(retry());
+  await write('It went out, thanks');
+  await go();
+  assert.deepEqual(sends.map((s) => [s.prompt, !!s.retry]), [['It went out, thanks', false]]);
+});
+
+test('the same when the strip has already left by then', async () => {
+  await open(chatWith(NOTICES['a busy browser']));
+  const go = holdVersion();
+  await press(retry());
+  await write('It did not go out, post them please');
+  await closedLive();
+  await go();
+  assert.deepEqual(sends.map((s) => [s.prompt, !!s.retry]), [['It did not go out, post them please', false]]);
+});
+
+test('Retry waits for the version and the person presses Mark handled meanwhile: nothing goes out', async () => {
+  await open(chatWith(NOTICES['a restart']));
+  const go = holdVersion();
+  await press(retry());
+  await press(document.querySelector('[data-strip-dismiss]'));
+  assert.equal(waiting.length, 0, 'it is handled');
+  await go();
+  assert.equal(sends.length, 0);
+});
+
+test('closed on another device while this page still shows it: Retry sends nothing', async () => {
+  await open(chatWith(NOTICES['a restart']));
+  waiting = [];
+  await press(retry());
+  await settle(80);
+  assert.equal(sends.length, 0);
+  assert.match(document.body.textContent, /Couldn’t retry/);
+});
+
+test('Mark handled during the wait, with another ask behind it: that one shows no “Couldn’t retry”', async () => {
+  await open(chatWith(NOTICES['a restart']));
+  waiting = [...waiting, { ...waiting[0], id: 'w2', message_id: 'm2', title: 'Ann stopped again', check_question: undefined }];
+  for (const s of streams) s.onmessage?.({ data: JSON.stringify({ type: 'waiting_updated', data: { item: { id: 'w2', status: 'open' } } }), lastEventId: '' });
+  await until('both asks', () => document.querySelector('[data-strip-count]')?.textContent.includes('1 of 2'));
+  const go = holdVersion();
+  await press(retry());
+  await press(document.querySelector('[data-strip-dismiss]'));
+  await until('the other ask', () => document.querySelector('[data-needs-you-strip]')?.textContent.includes('Ann stopped again'));
+  await go();
+  assert.equal(sends.length, 0);
+  assert.equal(failedNow() === null, true);
 });
