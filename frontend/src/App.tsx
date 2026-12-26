@@ -259,7 +259,7 @@ import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/Ti
 import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar, useKwantWorking } from './components/ModernAvatar';
-import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
+import { PREPUSH_EVENT, liveCard, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PIP_PHONE_LINE, PipPerch, PipRailHome, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
@@ -881,6 +881,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [suggestHiddenIn, setSuggestHiddenIn] = useState<string | null>(null);
   // 0.8.0 B3: the space's pre-push cards (Dev mode only): the bot's thread and the Inbox read them.
   const prepush = usePrepushCards(space.id, devOn);
+  const { reread: rereadPrepush } = prepush; // stable, so the event stream's effect can hold it
   const prepushWaiting = prepushNeedsYou(prepush.cards, prepush.acted).length;
   const kwantNames = useMemo(() => Object.fromEntries(kwants.map((k) => [k.id, k.name])), [kwants]);
   // proposed-fact-inbox-row: team and space facts a bot proposed wait on the person (Inbox row, badge, tab title).
@@ -1364,6 +1365,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const hydrateFromServer = async (fresh = false) => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
     refreshAwayCount();
+    // The pre-push cards too: a push checked while live updates were away would keep its old card.
+    rereadPrepush();
     awayApi.approvals('allowed_once').then((rows) => setSettledApprovals((prev) => addSettled(prev, settledFromRecords(rows))), () => undefined);
     // 22d: a customer's call nobody allowed, as a quiet line in that customer's chat.
     awayApi.approvals('refused').then((rows) => setSettledApprovals((prev) => addSettled(prev, refusedFromRecords(rows))), () => undefined);
@@ -3242,7 +3245,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setPage('chat');
   };
   /** 0.8.0 B3: a pre-push Inbox item opens the bot's chat at its card. */
-  const openPrepush = (c: PrepushCardData) => {
+  const openPrepush = (card: PrepushCardData) => {
+    const c = liveCard(card, prepush.cards); // a replaced card opens the push that counts
     if (!openTarget({ channel_id: null, kwant_id: c.kwant_id })) return pushToast('That bot no longer exists.');
     setPage('chat');
     window.setTimeout(() => {
@@ -3261,7 +3265,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const openPrepushFromTeam = (c: PrepushCardData) => {
     const from = isChannelRef.current ? selectedIdRef.current : null;
     openPrepush(c);
-    prepushReturnRef.current = from ? { channel: from, kwant: c.kwant_id } : null;
+    prepushReturnRef.current = from ? { channel: from, kwant: liveCard(c, prepush.cards).kwant_id } : null;
   };
   const phoneBackFromChat = () => {
     const r = prepushReturnRef.current;
@@ -6028,6 +6032,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 onSendAgain={(text) => handleSendMessage(text, [], { quiet: true }).then((r) => r === true, () => false)}
                 approvals={approvalsHere}
                 onOpenApproval={setHighlightMessageId}
+                onOpenCard={openPrepush}
               />
             ) : devOn && isChannel && !viewingHistory && pointerMemberIds.length > 0 ? (
               // 0.8.1 F3: team chats and channels get one pointer line per member bot; the card stays in the 1:1.
