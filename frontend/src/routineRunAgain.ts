@@ -35,9 +35,21 @@ export async function runAgain(
  */
 export const isWaitingTitle = (title: string | null | undefined): boolean => /^Routine "[\s\S]*" is waiting$/.test((title ?? '').trim());
 
+/**
+ * A notice's title without its space. With several active spaces the server puts `<space> · ` in front
+ * (`send_notification`, src/server/continuity.rs); with one it sends `space_name` but leaves the title alone. Only the
+ * notice's own space name comes off, once: names can contain " · ", so the title is never split there. The server
+ * flattens whitespace in the title, not in `space_name`.
+ */
+function titleInSpace(n: Pick<NotifyEvent, 'title' | 'space_name'>): string {
+  const title = (n.title ?? '').trim();
+  const lead = `${(n.space_name ?? '').trim().replace(/\s+/g, ' ')} · `;
+  return title.startsWith(lead) ? title.slice(lead.length) : title;
+}
+
 /** An in-app notice's tone: red only for a routine that failed. */
-export const noticeTone = (n: Pick<NotifyEvent, 'kind' | 'title'>): 'bad' | 'news' =>
-  n.kind === 'routine_failed' && !isWaitingTitle(n.title) ? 'bad' : 'news';
+export const noticeTone = (n: Pick<NotifyEvent, 'kind' | 'title' | 'space_name'>): 'bad' | 'news' =>
+  n.kind === 'routine_failed' && !isWaitingTitle(titleInSpace(n)) ? 'bad' : 'news';
 
 /**
  * The routine a `routine_failed` notice is about. The notice carries no routine id, so: its bot, and the name in
@@ -45,12 +57,13 @@ export const noticeTone = (n: Pick<NotifyEvent, 'kind' | 'title'>): 'bad' | 'new
  * the same name: the one whose last run failed (or, for a waiting title, waits), newest first. Null when none matches
  * (Routines then opens unfocused).
  */
-export function routineOfNotice(n: Pick<NotifyEvent, 'kwant_id' | 'title'>, routines: Routine[]): string | null {
-  const m = /^Routine "([\s\S]*)" (?:failed|is waiting)$/.exec((n.title ?? '').trim());
+export function routineOfNotice(n: Pick<NotifyEvent, 'kwant_id' | 'title' | 'space_name'>, routines: Routine[]): string | null {
+  const title = titleInSpace(n);
+  const m = /^Routine "([\s\S]*)" (?:failed|is waiting)$/.exec(title);
   if (!m) return null;
   const hits = namedOnBot(n.kwant_id, m[1], routines);
   if (hits.length < 2) return hits[0]?.id ?? null;
-  const waiting = isWaitingTitle(n.title);
+  const waiting = isWaitingTitle(title);
   const meant = (r: Routine) => Number(waiting ? isWaitingRun(r.last_status, r.last_error) : r.last_status === 'error' || r.last_status === 'incomplete');
   return [...hits].sort((a, b) => meant(b) - meant(a) || ran(b) - ran(a))[0].id;
 }
@@ -94,7 +107,7 @@ export interface OpenRoutineDeps {
   focusRoutine: (id: string, mode: 'run' | 'history') => void;
 }
 
-export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id' | 'title'>, deps: OpenRoutineDeps): Promise<string | null> {
+export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id' | 'title' | 'space_name'>, deps: OpenRoutineDeps): Promise<string | null> {
   deps.openRoutines();
   let id: string | null = null;
   try {
@@ -102,7 +115,7 @@ export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id' | 'title
   } catch {
     // The list didn't load: Routines stays open, unfocused.
   }
-  if (id) deps.focusRoutine(id, isWaitingTitle(n.title) ? 'history' : 'run');
+  if (id) deps.focusRoutine(id, isWaitingTitle(titleInSpace(n)) ? 'history' : 'run');
   return id;
 }
 
