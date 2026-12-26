@@ -572,6 +572,9 @@ fn mask_url_passwords(text: &str) -> String {
 /// hidden whole, and a password in a
 /// URL becomes `postgres://bob:[redacted]@db`. Only a key followed by `=` or `:` (or a `--flag`
 /// followed by a value) counts, so prose like "the password field is empty" is left alone.
+/// Where a backtick is open on the line, a value ends at the closing one: `` `token=[redacted]` ``.
+/// With nothing before the closing one it is hidden as well, because `scrub_text`, which runs next
+/// for stored text, skips a value that starts with a backtick.
 pub fn mask_credentials(text: &str) -> String {
     let text = &mask_url_passwords(text);
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
@@ -584,6 +587,26 @@ pub fn mask_credentials(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
+    // whether the backtick at `at` starts the value of a secret label (`api key: `, `token => `):
+    // `scrub_text` hides up to the closing one, which then has to stay where it was
+    let starts_value = |at: usize| {
+        let before = text[..at].trim_end_matches([' ', '\t', '=', '>', ':', '"', '\'']);
+        let name = &before[before.bytes().rposition(|b| !is_name(b)).map_or(0, |i| i + 1)..];
+        let name = name.to_ascii_lowercase();
+        text[before.len()..at].contains([':', '=']) && ["pass", "pwd", "secret", "token", "key"].iter().any(|w| name.contains(w))
+    };
+    // the backtick open on the line at `counted`, as the masked text will read, and whether a value
+    // ends at the closing one
+    let open_at = |open: Option<bool>, from: usize, to: usize| {
+        (from..to).fold(open, |open, i| match bytes[i] {
+            b'`' if open.is_some() => None,
+            b'`' => Some(!starts_value(i)),
+            b'\n' => None,
+            _ => open,
+        })
+    };
+    let mut open = None;
+    let mut counted = 0;
     let mut i = 0;
     while i < bytes.len() {
         if !is_name(bytes[i]) || (i > 0 && is_name(bytes[i - 1])) {
@@ -650,8 +673,12 @@ pub fn mask_credentials(text: &str) -> String {
                 }
             }
         }
+        open = open_at(open, counted, j);
+        counted = j;
+        // text glued to the value's closing backtick, hidden on its own
+        let mut glued = (j, j);
         // a quoted value up to its closing quote, otherwise up to whitespace or punctuation
-        let (from, to) = match bytes.get(j) {
+        let value = match bytes.get(j) {
             Some(&q) if q == b'"' || q == b'\'' => {
                 let end = text[j + 1..].find(q as char).map_or(bytes.len(), |e| j + 1 + e);
                 (j + 1, end)
@@ -668,14 +695,28 @@ pub fn mask_credentials(text: &str) -> String {
                 let end = text[j..]
                     .find(|c: char| c.is_whitespace() || ",;&)]}\"'".contains(c))
                     .map_or(bytes.len(), |e| j + e);
-                (j, end)
+                match text[j..end].find('`').filter(|&e| open == Some(true) && e > 0) {
+                    Some(e) => {
+                        let after = j + e + 1;
+                        let plain = text[after..end].chars().all(|c| "`.:!?*".contains(c));
+                        if !plain && !text[after..].starts_with("[redacted]") {
+                            glued = (after, end);
+                        }
+                        (j, j + e)
+                    }
+                    None => (j, end),
+                }
             }
         };
-        if to > from {
-            out.push_str(&text[copied..from]);
-            out.push_str("[redacted]");
-            copied = to;
-            i = to;
+        for (from, to) in [value, glued] {
+            if to > from {
+                open = open_at(open, counted, from);
+                counted = to;
+                out.push_str(&text[copied..from]);
+                out.push_str("[redacted]");
+                copied = to;
+                i = to;
+            }
         }
     }
     out.push_str(&text[copied..]);
@@ -1397,6 +1438,50 @@ mod tests {
         ] {
             assert_eq!(mask_credentials(text), text, "{text}");
             assert_eq!(redact_detail(text, 500), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_value_inside_backticks_keeps_the_closing_one() {
+        for (text, want) in [
+            ("set `token=tulip7` first", "set `token=[redacted]` first"),
+            ("set `--password tulip7` first", "set `--password [redacted]` first"),
+            ("sent `Authorization: Bearer tulip7` twice", "sent `Authorization: Bearer [redacted]` twice"),
+            ("sent `Bearer tulip7` twice", "sent `Bearer [redacted]` twice"),
+            ("`a` and `token=tulip7` and `secret=tulip8`", "`a` and `token=[redacted]` and `secret=[redacted]`"),
+            ("one\n`token=tulip7`\ntwo", "one\n`token=[redacted]`\ntwo"),
+            // text glued to the closing one stays hidden, punctuation doesn't
+            ("`token=tulip7`tulip8 b", "`token=[redacted]`[redacted] b"),
+            ("`token=tulip7`. b", "`token=[redacted]`. b"),
+            ("`пароль` `token=ключ` ок", "`пароль` `token=[redacted]` ок"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_backtick_and_none_open_before_it_is_hidden_whole() {
+        for (text, want) in [
+            ("token=tulip7`tulip8 b", "token=[redacted] b"),
+            ("token=tulip7` b", "token=[redacted] b"),
+            ("`a` token=tulip7`tulip8 b", "`a` token=[redacted] b"),
+            ("--password `tulip7` b", "--password [redacted] b"),
+            // one that is open on an earlier line doesn't count
+            ("a ` b\ntoken=tulip7`tulip8 c", "a ` b\ntoken=[redacted] c"),
+            ("a ` b\r\ntoken=tulip7` c", "a ` b\r\ntoken=[redacted] c"),
+            // nothing stands before it
+            ("`token=`tulip7 b", "`token=[redacted] b"),
+            ("set `token=` first", "set `token=[redacted] first"),
+            // it starts the value of a label
+            ("api key: `token=tulip7`tulip8 b", "api key: `token=[redacted] b"),
+            ("token:\t`secret=tulip7` b", "token:\t`secret=[redacted] b"),
+            // the value already ends before it
+            ("`token=\"tulip7\"` b", "`token=\"[redacted]\"` b"),
+            ("`token=tulip7;` b", "`token=[redacted];` b"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
         }
     }
 
