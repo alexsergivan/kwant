@@ -21,7 +21,6 @@ import {
 import { clearComposerDrafts } from '../composerDrafts';
 import { fillTimeZone } from '../continuity';
 import { copyText } from '../copyText';
-import { NoAnswerInTime } from '../readWithin';
 import { AuthContext, useAuth } from '../authContext';
 
 export { useAuth };
@@ -73,8 +72,10 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       );
     } catch (e) {
       const message = offlineMessage(e, navigator.onLine);
-      // The app is already open: a check that ran out of time doesn't close it.
-      setState((prev) => (prev.kind === 'ready' && e instanceof NoAnswerInTime ? prev : { kind: 'offline', message }));
+      // Once open, the app stays open when a check fails. Only a refusal (a 403) right after a "signed out" closes it:
+      // the live updates have stopped for good then, and nothing else asks again.
+      const refused = notice === SESSION_ENDED && e instanceof AuthStatusRefused;
+      setState((prev) => (prev.kind === 'ready' && !refused ? prev : { kind: 'offline', message }));
     } finally {
       checking.current = false;
     }
