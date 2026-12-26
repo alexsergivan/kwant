@@ -103,12 +103,15 @@ ENV PATH=/opt/clis/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 # Not root: CLI sign-ins (`docker compose exec kwnt claude auth login`) land in /home/kwnt.
 USER kwnt
 WORKDIR /home/kwnt
-# A CLI that doesn't start stops the build here, not a bot's first step. Run as that user, with a
-# throwaway HOME so nothing is left in /home/kwnt. With no CLIs there is nothing to start.
-RUN set -eu; tmp=$(mktemp -d); export HOME="$tmp" TMPDIR="$tmp"; \
+# A CLI that doesn't start, or hasn't answered in a minute, stops the build here, not a bot's first step.
+# Run as that user, with a throwaway HOME and TMPDIR so nothing is left in /home/kwnt. They sit side by
+# side outside /tmp: Codex warns about a home inside the temp folder. With no CLIs there is nothing to start.
+RUN set -eu; tmp=$(mktemp -d /var/tmp/clis.XXXXXX); mkdir "$tmp/home" "$tmp/tmp"; \
+    export HOME="$tmp/home" TMPDIR="$tmp/tmp"; \
     for cli in /opt/clis/bin/*; do \
       [ -e "$cli" ] || [ -L "$cli" ] || continue; \
-      echo "$cli --version"; "$cli" --version; \
+      echo "$cli --version"; \
+      timeout -k 10 60 "$cli" --version || { rc=$?; echo "$cli --version: exit $rc"; exit "$rc"; }; \
     done; \
     rm -rf "$tmp"
 VOLUME /data

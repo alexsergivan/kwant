@@ -1,6 +1,7 @@
 // A bot's row in the sidebar that waits for the person says what for on a line of its own: at the default width,
 // "Waiting for you · " left about four letters of it. Tests named "guard:" hold with and without the change.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
@@ -10,13 +11,16 @@ globalThis.window = dom.window;
 globalThis.document = dom.window.document;
 globalThis.localStorage = dom.window.localStorage;
 
-const m = await loadBundled(`
+const SOURCE = `
   export { default as React } from 'react';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
   export { Sidebar } from './src/components/Sidebar';
   export { StatusLine } from './src/components/StatusLine';
   export { attentionRows, needsYouRows } from './src/chatsTab';
-`);
+  export { createRoot } from 'react-dom/client';
+  export { flushSync } from 'react-dom';
+`;
+const m = await loadBundled(SOURCE);
 const h = m.React.createElement;
 const noop = () => {};
 const NOW = Date.parse('2026-12-20T12:00:00Z');
@@ -39,13 +43,14 @@ const botStatus = { cleo: 'working' };
 const attention = m.attentionRows({ kwants, needs, failed: [item('delegation', 'dov', 20, { status: 'failed', title: 'Draft the plan' })],
   finished: [item('delegation', 'fin', 10, { status: 'completed', title: 'Cover text' })], busy, status: botStatus, now: NOW });
 
-const render = (over = {}) => {
+const sidebar = (over = {}, lib = m) => lib.React.createElement(lib.Sidebar, {
+  space, spaces: [space], onSwitchSpace: noop, onCreateSpace: noop, onOpenSpaceSettings: noop, onOpenArchived: noop, onOpenSearch: noop,
+  kwants, channels: [], teams: [team], selectedId: null, isChannel: false, onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop,
+  onSummonKwant: noop, onCreateTeam: noop, onEditKwant: noop, onUpdateTeamMembers: noop, busyKwants: busy, botStatus, attention, ...over,
+});
+const render = (over = {}, lib = m) => {
   const host = document.createElement('div');
-  host.innerHTML = m.renderToStaticMarkup(h(m.Sidebar, {
-    space, spaces: [space], onSwitchSpace: noop, onCreateSpace: noop, onOpenSpaceSettings: noop, onOpenArchived: noop, onOpenSearch: noop,
-    kwants, channels: [], teams: [team], selectedId: null, isChannel: false, onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop,
-    onSummonKwant: noop, onCreateTeam: noop, onEditKwant: noop, onUpdateTeamMembers: noop, busyKwants: busy, botStatus, attention, ...over,
-  }));
+  host.innerHTML = lib.renderToStaticMarkup(sidebar(over, lib));
   return host;
 };
 const rowOf = (host, id) => host.querySelector(`[data-bot-row="${id}"]`);
@@ -143,4 +148,65 @@ test('guard: a status line anywhere else stays on one line, for every kind', () 
     host.innerHTML = m.renderToStaticMarkup(h(m.StatusLine, { kind, word: 'Word', detail: 'detail' }));
     oneLine(host.querySelector('.kw-sl'), 'Word · detail');
   }
+});
+
+// Reduce motion gives every property a 0.01 ms transition, so a text element kept with new classes starts from its old
+// width: an empty text column for one frame. A new element has nothing to start from.
+const quiet = { attention: [], busyKwants: {}, botStatus: {} };
+const attentionFor = (list) => m.attentionRows({ kwants, needs: m.needsYouRows(list, {}, new Set(kwants.map((k) => k.id))), failed: [], finished: [], busy: {}, status: {}, now: NOW });
+const waits = { ...quiet, attention: attentionFor(asks) };
+const textOf = (row) => lineOf(row).lastElementChild;
+
+/** Draws the same sidebar once per step and returns Ann's row, its line and its text element after each one. */
+function redraw(...steps) {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = m.createRoot(host);
+  try {
+    return steps.map((over) => {
+      m.flushSync(() => root.render(sidebar(over)));
+      const row = rowOf(host, 'ann');
+      return { row, line: lineOf(row), text: textOf(row), kind: lineOf(row).getAttribute('data-kind'), words: lineOf(row).textContent };
+    });
+  } finally {
+    m.flushSync(() => root.unmount());
+    host.remove();
+  }
+}
+
+test('a row that starts to wait gets a new text element, not the old one with new classes', () => {
+  const [before, after] = redraw(quiet, waits);
+  assert.deepEqual([before.kind, before.words], ['standing', 'Standing by · Role']);
+  assert.deepEqual([after.kind, after.words], ['waiting', `${WORD} · ${ANN}`]);
+  assert.ok(after.row === before.row && after.line === before.line, 'the same row, drawn again');
+  assert.ok(after.text !== before.text, 'a new text element');
+});
+
+test('a row that stops waiting gets a new text element too', () => {
+  const [before, after] = redraw(waits, quiet);
+  assert.deepEqual([before.kind, after.kind, after.words], ['waiting', 'standing', 'Standing by · Role']);
+  assert.ok(after.row === before.row && after.line === before.line, 'the same row, drawn again');
+  assert.ok(after.text !== before.text, 'a new text element');
+});
+
+test('guard: a waiting row that only gets a new detail keeps its text element', () => {
+  const other = 'Check whether the invoice went out';
+  const [before, after] = redraw(waits, { ...quiet, attention: attentionFor([item('stopped', 'ann', 30, { title: other })]) });
+  assert.deepEqual([before.words, after.words], [`${WORD} · ${ANN}`, `${WORD} · ${other}`]);
+  assert.ok(after.text === before.text, 'the same text element');
+});
+
+test('guard: a pinned row that waits, with a detail, does not stack', async () => {
+  // Nothing in the app pins a row today, so this build pins the rows without a team (Eli's).
+  const caller = '{g.bots.map((k) => botRow(k))}';
+  const pinned = await loadBundled(SOURCE, { plugins: [{ name: 'pin-a-row', setup(b) {
+    b.onLoad({ filter: /[\\/]components[\\/]Sidebar\.tsx$/ }, (a) => {
+      const src = readFileSync(a.path, 'utf8');
+      assert.equal(src.split(caller).length, 2, 'the rows without a team are drawn in one place');
+      return { contents: src.replace(caller, '{g.bots.map((k) => botRow(k, undefined, undefined, { att: attOf.get(k.id)! }))}'), loader: 'tsx' };
+    });
+  } }] });
+  const row = render({}, pinned).querySelector('[data-pin-row="eli"]');
+  assert.equal(lineOf(row).getAttribute('data-kind'), 'waiting');
+  oneLine(lineOf(row), `${WORD} · ${ELI}`);
+  assert.ok(has(row.querySelector('[data-bot-row-actions]'), 'bottom-2'), 'its buttons stay where they were');
 });

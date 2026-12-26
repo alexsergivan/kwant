@@ -16,9 +16,13 @@ use axum::http::StatusCode;
 use chrono::{Duration as Span, Utc};
 use common::*;
 use kwnt::{
-    db::{models::NewTeam, show_once::NewStep, spaces::SpaceId},
+    db::{
+        models::{NewLlmProfile, NewTeam, UpdateKwant},
+        show_once::NewStep,
+        spaces::SpaceId,
+    },
     drivers::engines::{EngineId, DISABLED_SETTING, NO_ENGINE_MESSAGE},
-    profiles::{FailClass, ProviderFailure},
+    profiles::{FailClass, ProfileStatus, ProviderFailure},
     server::{engine_routes, idea_jar},
 };
 use mock_atlassian::MockAtlassian;
@@ -37,8 +41,12 @@ static GATEWAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A kwant with only Claude turned on, saved as Settings does so a re-check keeps the rest off.
 async fn only_claude() -> Env {
+    only(&[EngineId::Claude]).await
+}
+
+async fn only(on: &[EngineId]) -> Env {
     let env = setup().await;
-    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| *e != EngineId::Claude).map(EngineId::as_str).collect();
+    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
     env.state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
     engine_routes::load_disabled(&env.state).await;
     env
@@ -54,6 +62,26 @@ async fn no_account() -> Env {
 /// As [`no_account`], after an account that did work.
 async fn lost_sign_in() -> Env {
     let env = no_account().await;
+    env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
+    env
+}
+
+/// As [`lost_sign_in`], with a signed-in Grok account next to it: Grok never reads a ticket.
+async fn lost_sign_in_beside_grok() -> Env {
+    let env = only(&[EngineId::Claude, EngineId::Grok]).await;
+    let spare = NewLlmProfile {
+        engine: "grok".into(),
+        name: "Spare".into(),
+        kind: "cli_home".into(),
+        home_dir: Some(env.tmp.path().join("spare-login").to_string_lossy().to_string()),
+        priority: 50,
+        enabled: true,
+        is_default: false,
+    };
+    let spare = env.state.db.create_profile(&SpaceId::default_space(), &spare).await.unwrap().id;
+    env.state.profiles.set_status(&spare, ProfileStatus { signed_in: Some(true), ..Default::default() });
+    env.state.engines.record_failure(EngineId::Claude, &ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() });
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
     env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
     env
 }
@@ -151,9 +179,6 @@ async fn a_skill_no_account_could_write_leaves_no_card() {
 async fn idea(env: &Env, id: &str) -> Value {
     let (s, v) = call(&env.app, "GET", &format!("/api/ideas/{id}"), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let (_, list) = call(&env.app, "GET", "/api/ideas", None).await;
-    let listed = list["ideas"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap();
-    assert_eq!(listed, &v["idea"], "the list and the idea say the same");
     v["idea"].clone()
 }
 
@@ -164,12 +189,17 @@ async fn drop_in(env: &Env, text: &str) -> String {
     v["idea"]["id"].as_str().unwrap().to_string()
 }
 
-/// Presses Look now for the idea `id`; answers it once the take ended.
+/// Presses Look now for the idea `id`; answers it once the take ended, as the list shows it too.
+/// The two are compared only then: a take that ends between two reads makes them differ.
 async fn look(env: &Env, id: &str) -> Value {
     let (s, v) = call(&env.app, "POST", &format!("/api/ideas/{id}/look"), None).await;
     assert_eq!((s, v["kwant_id"].as_str()), (StatusCode::ACCEPTED, Some(env.a.as_str())), "{v}");
     wait_for("the take to end", || async { idea(env, id).await["status"] != "peeking" }).await;
-    idea(env, id).await
+    let ended = idea(env, id).await;
+    let (_, list) = call(&env.app, "GET", "/api/ideas", None).await;
+    let listed = list["ideas"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap();
+    assert_eq!(listed, &ended, "the list and the idea say the same");
+    ended
 }
 
 /// The day's peeks, and whether the scan would peek at another idea now.
@@ -307,6 +337,37 @@ async fn a_ticket_names_the_lost_sign_in() {
     let m = MockAtlassian::cloud().await;
     let _g = gateway_to(&m);
     assert_eq!(start(&env, &m, "A dark mode toggle.").await.1, cant_run(SIGN_IN));
+}
+
+/// second-draw-names-the-right-account: with only Grok left the account is still the one named,
+/// not the engine the lead is already on.
+#[tokio::test]
+async fn a_ticket_names_the_lost_sign_in_with_another_engine_on() {
+    let env = lost_sign_in_beside_grok().await;
+    let m = MockAtlassian::cloud().await;
+    let _g = gateway_to(&m);
+    assert_eq!(start(&env, &m, "A dark mode toggle.").await.1, cant_run(SIGN_IN));
+    left_no_card(&env).await;
+}
+
+/// Guard: a lead on Grok is still told to change it, whatever happened to Claude.
+#[tokio::test]
+async fn a_ticket_whose_lead_is_on_another_engine_says_to_change_it() {
+    let env = lost_sign_in_beside_grok().await;
+    let k = env.state.db.get_kwant(&env.a).await.unwrap().unwrap();
+    let lead = UpdateKwant {
+        name: k.name,
+        title: k.title,
+        persona_prompt: k.persona_prompt,
+        soul: k.soul,
+        avatar_sprite: k.avatar_sprite,
+        preferred_model: "grok".into(),
+    };
+    env.state.db.update_kwant(&env.a, &lead).await.unwrap();
+    let m = MockAtlassian::cloud().await;
+    let _g = gateway_to(&m);
+    let (state, error) = start(&env, &m, "A dark mode toggle.").await.1;
+    assert_eq!((state.as_str(), error["code"].as_str()), ("failed", Some("engine_refused")), "{error}");
 }
 
 #[tokio::test]

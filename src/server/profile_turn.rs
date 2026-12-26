@@ -150,6 +150,60 @@ pub async fn unusable_engines(state: &AppState, space: &SpaceId) -> HashSet<Engi
         .collect()
 }
 
+/// Why a turn that only Claude or Codex may run (a project map drawing, a ticket's brief) was left
+/// with neither: the notice naming the account its bot would have used, out of usage until a known
+/// time or refused as signed out or with a bad key. The bot's own account comes first, then the
+/// Accounts list order. `pin`: the engine the turn is held to, if any; a bot kept on one account is
+/// told about no other. `None` when no account is the reason: the bot is on another engine, one of
+/// these accounts works, or none ever did.
+pub async fn brief_account_out(state: &AppState, bot: &crate::db::models::Kwant, pin: &str) -> Option<String> {
+    use crate::server::dev::tickets::brief_engine;
+    let pinned = match crate::router::parse_pin(pin).family {
+        Some(f) => Some(Engine::parse(&f).filter(|e| brief_engine(*e))?),
+        None => None,
+    };
+    let space = state.db.space_of_kwant(&bot.id).await.ok()??;
+    let (profiles, avail) = accounts(state, &space).await?;
+    let (bound, failover) = state.db.get_kwant_binding(&bot.id).await.ok()?.unwrap_or((None, true));
+    let with_key = super::profile_routes::keyed_ids(state, &profiles).await;
+    let ready = |e: EngineId| state.engines.status(e) == EngineStatus::Ready;
+    let now = chrono::Utc::now();
+    let limited = |p: &LlmProfile| avail.states.get(&p.id).and_then(|s| s.limited_until).filter(|t| *t > now);
+    let refused = |p: &LlmProfile| avail.states.get(&p.id).is_some_and(|s| s.last_error.as_deref() == Some("auth"));
+    // Each with whether it runs on a key, and whether it works now. An engine turned off or not
+    // installed is a setup matter, as in [`lost_sign_in`]
+    let mut mine: Vec<(&LlmProfile, bool, bool)> = Vec::new();
+    for p in profiles.iter().filter(|p| p.enabled) {
+        let Some(family) = Engine::parse(&p.engine).filter(|e| brief_engine(*e) && pinned.is_none_or(|f| f == *e)) else { continue };
+        let (cli, api) = EngineId::of_family(family);
+        let keyed = p.kind == "api_key" || with_key.contains(&p.id);
+        let gone = !keyed && state.engines.status(cli) == EngineStatus::NotInstalled;
+        if gone || !state.engines.is_enabled(if keyed { api } else { cli }) {
+            continue;
+        }
+        // This machine is judged by its engine check, a key by its last answer
+        let works = match p.kind.as_str() {
+            "system" => limited(p).is_none() && (ready(cli) || ready(api)),
+            kind => avail.usable(p, now) && !(kind == "api_key" && refused(p)),
+        };
+        mine.push((p, keyed, works));
+    }
+    let other = |p: &LlmProfile| bound.as_deref() != Some(p.id.as_str());
+    mine.sort_by(|(a, ..), (b, ..)| (other(a), a.priority, a.created_at, &a.id).cmp(&(other(b), b.priority, b.created_at, &b.id)));
+    if !failover {
+        mine.truncate(1);
+        mine.retain(|(p, ..)| bound.is_none() || !other(p));
+    }
+    if mine.iter().any(|(.., works)| *works) {
+        return None;
+    }
+    let lost = lost_sign_in(state, &space).await.map(|(p, _)| p.id);
+    let (p, keyed, _) = mine.into_iter().find(|(p, ..)| limited(p).is_some() || refused(p) || lost.as_ref() == Some(&p.id))?;
+    let Some(until) = limited(p) else { return Some(signed_out_notice(&bot.name, p, keyed).0) };
+    let failure = ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() };
+    Some(give_up_notice(&bot.name, p, &failure, 1, &crate::zombie::settings::local_tz(&state.db).await))
+}
+
 /// Engines whose This machine profile is off in `space`. A turn on one of them never falls back
 /// to the host's own login or Settings key there; it needs one of the space's own accounts.
 pub async fn host_off(state: &AppState, space: &SpaceId) -> HashSet<Engine> {
@@ -726,6 +780,31 @@ pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfi
         }
     }
     newest.map(|(_, account)| account).or(found)
+}
+
+/// Forgets, in every space, what This machine was refused on the old key of `engines`, whose key was
+/// just replaced. Call it after the check of the new key: one that is refused too keeps the refusal.
+///
+/// A refusal doesn't say whether it was the key or the computer's own sign-in. Where that sign-in
+/// worked before and isn't known to work now it can be either, so it stays until a turn is answered.
+pub async fn forget_replaced_keys(state: &AppState, engines: &[Engine]) {
+    let mut ids = Vec::new();
+    for engine in engines {
+        let (cli, api) = EngineId::of_family(*engine);
+        if state.engines.status(api) == EngineStatus::SignedOut {
+            continue;
+        }
+        let Ok(own) = state.db.system_profile_ids(engine.as_str()).await else { continue };
+        let sign_in_lost = cli != api
+            && !matches!(state.engines.status(cli), EngineStatus::Ready | EngineStatus::NotInstalled | EngineStatus::Disabled)
+            && (state.engines.was_ready(cli) || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(true));
+        if !sign_in_lost {
+            ids.extend(own);
+        }
+    }
+    if let Err(e) = state.db.forget_refusals(&ids).await {
+        tracing::warn!(error = %e, "could not forget what a replaced key was refused for");
+    }
 }
 
 /// Why nothing in a space can run a bot's turn, for the notice in its chat.
