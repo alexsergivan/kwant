@@ -1,0 +1,19 @@
+name: tmp-grok-start
+# One-off check, this branch is deleted afterwards: the image with Grok's CLI still builds with the start check.
+on:
+  push:
+    branches: [image-grok-start-once]
+permissions:
+  contents: read
+jobs:
+  grok:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --progress plain -f docker/kwnt.Dockerfile --target runtime --build-arg KWNT_CLIS=grok -t kwnt-ci:grok .
+      - run: docker run --rm --network none --entrypoint grok kwnt-ci:grok --version
