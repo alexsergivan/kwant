@@ -494,6 +494,43 @@ async fn a_teammates_result_still_does_not_hand_work_to_a_busy_teammate() {
     assert_eq!(prompts_of("Wr11").len(), 1, "Wr11 ran only its own task");
 }
 
+/// A teammate's result mentions one teammate the lead has working alongside it and a free one,
+/// while the lead's hand-offs can't be read: neither is handed the work, and one line names both.
+#[tokio::test]
+async fn a_teammates_result_hands_nothing_on_when_the_hand_offs_cant_be_read() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-unread-relay", &["Ld22", "Bo22", "An22", "Wr22"]).await;
+    let (lead, bo, an, wr) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let (bo_release, an_release) = (release_file("bo22-release"), release_file("an22-release"));
+    behave("Ld22", "On it. @Bo22 please draw the chart. @An22 please crunch the numbers.");
+    behave("Ld22.resume", "Both are in.");
+    behave("Bo22", &format!("WAIT:{}\nChart drawn.", bo_release.display()));
+    behave("An22", &format!("WAIT:{}\nNumbers done. @Bo22 please add a legend. @Wr22 please write the caption.", an_release.display()));
+    say_in(&env, &channel, "@Ld22 get me the numbers and a chart").await;
+    wait_for("both tasks to run", || async { !prompts_of("Bo22").is_empty() && !prompts_of("An22").is_empty() }).await;
+
+    on_db(&env, &format!("UPDATE delegations SET error = x'ff' WHERE specialist_kwant_id = '{bo}'")).await;
+    on_db(
+        &env,
+        "CREATE TRIGGER mend AFTER INSERT ON messages WHEN NEW.text LIKE 'Not sent to %' OR NEW.text LIKE '%asked Wr22 to work on%' \
+         BEGIN UPDATE delegations SET error = NULL WHERE error = x'ff'; END",
+    )
+    .await;
+    std::fs::write(&an_release, "").unwrap();
+    wait_for("the relay's notice", || async { lines_starting(&env, &channel, "Not sent to").await + lines_starting(&env, &channel, "Ld22 asked Wr22").await > 0 }).await;
+    let msgs = messages(&env, &channel).await;
+    let refused: Vec<&str> = texts(&msgs).into_iter().filter(|t| t.starts_with("Not sent to")).collect();
+    assert_eq!(refused.len(), 1, "{:?}", texts(&msgs));
+    assert!(refused[0].contains("Bo22") && refused[0].contains("Wr22") && refused[0].ends_with(": database error"), "{refused:?}");
+
+    std::fs::write(&bo_release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld22") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(lines_starting(&env, &channel, "Not sent to").await, 1, "named once");
+    assert_eq!((delegations_to(&env, lead, bo).await.len(), delegations_to(&env, lead, an).await.len()), (1, 1), "each ran only its own task");
+    assert!(delegation_to(&env, lead, wr).await.is_none(), "nothing went to Wr22");
+}
+
 // --- mentions-need-the-earlier-hand-offs: a list that can't be read isn't an empty one ---
 
 /// Runs `sql` on the test's database, beside the server.

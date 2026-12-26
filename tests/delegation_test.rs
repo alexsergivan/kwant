@@ -602,6 +602,42 @@ async fn delegated_tasks_are_framed_and_repeats_are_refused() {
     delegate(&env, "Another task REPLYTAG:other").await;
 }
 
+/// The same task again within the minute while the first one can't be read: it isn't sent a second
+/// time, and the answer says it wasn't sent, not that it was already given. Once the first can be
+/// read, the repeat is refused as one.
+#[tokio::test]
+async fn a_repeat_isnt_sent_when_the_first_cant_be_read() {
+    let env = setup().await;
+    let release = env.release_file("unread");
+    let task = format!("Slow LONGTASK:{} REPLYTAG:unread", release.display());
+    let id = delegate(&env, &task).await["id"].as_str().unwrap().to_string();
+    wait_for("the delegated turn to run", || async { delegation_status(&env, &id).await == "running" }).await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    sqlx::query("UPDATE delegations SET error = x'ff' WHERE id = ?").bind(&id).execute(&pool).await.unwrap();
+    let body = json!({
+        "lead_kwant_id": env.lead,
+        "specialist_kwant_id": env.specialist,
+        "task": task,
+        "kwant_id": env.lead,
+        "continue_lead": false,
+    });
+    let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body.clone())).await;
+    let (sent,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM delegations WHERE lead_kwant_id = ?").bind(&env.lead).fetch_one(&pool).await.unwrap();
+    assert_eq!(sent, 1, "the task was sent once: {s} {d}");
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{d}");
+    let why = d["error"].as_str().unwrap();
+    assert!(why.contains("wasn't sent this task") && why.contains("You can try again"), "{why}");
+    assert!(!why.contains("already given"), "{why}");
+
+    sqlx::query("UPDATE delegations SET error = NULL WHERE id = ?").bind(&id).execute(&pool).await.unwrap();
+    pool.close().await;
+    let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{d}");
+    assert!(d["error"].as_str().unwrap().contains("already given this exact task"), "{d}");
+    std::fs::write(&release, "go").unwrap();
+    wait_for("the first to finish", || async { delegation_status(&env, &id).await == "completed" }).await;
+}
+
 /// Dedupe only covers a repeat of a task that is still open or already answered: a task that was
 /// cancelled (or failed, or interrupted) can be sent again straight away.
 #[tokio::test]
