@@ -572,6 +572,7 @@ fn mask_url_passwords(text: &str) -> String {
 /// hidden whole, and a password in a
 /// URL becomes `postgres://bob:[redacted]@db`. Only a key followed by `=` or `:` (or a `--flag`
 /// followed by a value) counts, so prose like "the password field is empty" is left alone.
+/// Where a backtick is open on the line, a value ends at the closing one: `` `token=[redacted]` ``.
 pub fn mask_credentials(text: &str) -> String {
     let text = &mask_url_passwords(text);
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
@@ -584,6 +585,16 @@ pub fn mask_credentials(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
+    // whether a backtick is open on the line at `counted`, as the masked text will read
+    let still_open = |open: bool, seen: &[u8]| {
+        seen.iter().fold(open, |open, b| match b {
+            b'`' => !open,
+            b'\n' => false,
+            _ => open,
+        })
+    };
+    let mut in_backticks = false;
+    let mut counted = 0;
     let mut i = 0;
     while i < bytes.len() {
         if !is_name(bytes[i]) || (i > 0 && is_name(bytes[i - 1])) {
@@ -650,8 +661,12 @@ pub fn mask_credentials(text: &str) -> String {
                 }
             }
         }
+        in_backticks = still_open(in_backticks, &bytes[counted..j]);
+        counted = j;
+        // text glued to the value's closing backtick, hidden on its own
+        let mut glued = (j, j);
         // a quoted value up to its closing quote, otherwise up to whitespace or punctuation
-        let (from, to) = match bytes.get(j) {
+        let value = match bytes.get(j) {
             Some(&q) if q == b'"' || q == b'\'' => {
                 let end = text[j + 1..].find(q as char).map_or(bytes.len(), |e| j + 1 + e);
                 (j + 1, end)
@@ -668,14 +683,28 @@ pub fn mask_credentials(text: &str) -> String {
                 let end = text[j..]
                     .find(|c: char| c.is_whitespace() || ",;&)]}\"'".contains(c))
                     .map_or(bytes.len(), |e| j + e);
-                (j, end)
+                match text[j..end].find('`').filter(|_| in_backticks) {
+                    Some(e) => {
+                        let after = j + e + 1;
+                        let plain = text[after..end].chars().all(|c| "`.:!?*".contains(c));
+                        if !plain && !text[after..].starts_with("[redacted]") {
+                            glued = (after, end);
+                        }
+                        (j, j + e)
+                    }
+                    None => (j, end),
+                }
             }
         };
-        if to > from {
-            out.push_str(&text[copied..from]);
-            out.push_str("[redacted]");
-            copied = to;
-            i = to;
+        for (from, to) in [value, glued] {
+            if to > from {
+                in_backticks = still_open(in_backticks, &bytes[counted..from]);
+                counted = to;
+                out.push_str(&text[copied..from]);
+                out.push_str("[redacted]");
+                copied = to;
+                i = to;
+            }
         }
     }
     out.push_str(&text[copied..]);
