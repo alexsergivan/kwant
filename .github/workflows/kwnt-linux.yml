@@ -395,7 +395,8 @@ jobs:
     # The image job builds without KWNT_CLIS, so nothing noticed a node that couldn't load a library.
     # laya's rule: pull requests and manual runs only, never tags or release builds, since this installs
     # from npm and a hiccup there must never hold a release.
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof'))) }}
+    # red proof only: this branch's name would skip the job
+    if: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:

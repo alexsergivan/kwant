@@ -83,7 +83,7 @@ ARG KWNT_CLIS=""
 # libatomic1 comes with any CLI: only node's binary is copied from the Node image, and it needs that library.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git openssh-client tini python3 \
-      $(if [ -n "$KWNT_CLIS" ]; then echo curl procps ripgrep less libatomic1; fi) \
+      $(if [ -n "$KWNT_CLIS" ]; then echo curl procps ripgrep less; fi) \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/kwnt --shell /bin/bash kwnt \
  && mkdir -p /data && chown kwnt:kwnt /data
