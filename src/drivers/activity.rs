@@ -1477,6 +1477,55 @@ mod tests {
         assert!(!redact("send Authorization: Bearer abcdefghij now", &[]).contains("abcdefghij"));
     }
 
+    /// `text` as it streams when it arrives in `pieces`: held back, masked and sent as
+    /// `hold_thinking` does, with the rest sent at the end.
+    fn streamed(pieces: &[&str]) -> String {
+        let (mut held, mut live) = (String::new(), String::new());
+        for piece in pieces {
+            held.push_str(piece);
+            let ready: String = held.drain(..hold_from(&held)).collect();
+            live.push_str(&redact(&ready, &[]));
+        }
+        live + &redact(&held, &[])
+    }
+
+    /// `text` streamed whole, cut in two at every place, and one character at a time.
+    fn streamed_every_way(text: &str) -> Vec<String> {
+        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let mut out: Vec<String> = ends.iter().map(|&i| streamed(&[&text[..i], &text[i..]])).collect();
+        out.push(streamed(&ends.windows(2).map(|w| &text[w[0]..w[1]]).collect::<Vec<_>>()));
+        out
+    }
+
+    /// bearer-in-a-sentence: the same with a sentence's punctuation after the word.
+    #[test]
+    fn bare_bearer_before_punctuation_is_prose_live_and_saved() {
+        assert_eq!(value_pending("I send a Bearer", "header. Then more"), None);
+        for text in ["I send a Bearer header. Then more of it", "one (as a bearer scheme), then more of it"] {
+            assert_eq!(redact(text, &[]), text);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, text);
+            }
+        }
+    }
+
+    /// A word that goes on after its punctuation is a key, also when the rest arrives later.
+    #[test]
+    fn a_bearer_key_with_punctuation_in_it_is_hidden_live_and_saved() {
+        for (text, want) in [
+            ("I send Bearer abc.def now and more", "I send Bearer [redacted] now and more"),
+            ("I send Bearer abc.def. Then more", "I send Bearer [redacted] Then more"),
+            ("I send Bearer abc123. Then more", "I send Bearer [redacted] Then more"),
+            ("A Bearer token: Bearer tulip7 and more", "A Bearer [redacted] Bearer [redacted] and more"),
+            ("I send Authorization: Bearer abc. Then more", "I send Authorization: Bearer [redacted] Then more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
     /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
     /// step's title, and a tool step carries the engine's id for its call, so a saved reply's
     /// Details open the recorded call inside the step instead of listing it a second time.

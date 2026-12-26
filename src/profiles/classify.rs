@@ -1257,6 +1257,40 @@ mod tests {
         }
     }
 
+    /// bearer-in-a-sentence: the punctuation a sentence puts after the word doesn't make it a key.
+    #[test]
+    fn a_lowercase_word_after_bearer_with_punctuation_is_prose() {
+        for mark in [".", ",", ";", "!", "?", ")", ").", "..."] {
+            for text in [format!("missing Bearer header{mark}"), format!("a bearer scheme{mark} And more")] {
+                assert_eq!(mask_credentials(&text), text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_after_bearer_with_punctuation_stays_hidden() {
+        for (text, want) in [
+            ("Bearer abc.def", "Bearer [redacted]"),
+            ("Bearer abc.def. b", "Bearer [redacted] b"),
+            ("Bearer abc,def b", "Bearer [redacted],def b"),
+            ("Bearer abc-1. b", "Bearer [redacted] b"),
+            ("Bearer Abc. b", "Bearer [redacted] b"),
+            ("Bearer abc123. b", "Bearer [redacted] b"),
+            ("Bearer abc123, b", "Bearer [redacted], b"),
+            ("Bearer .abc b", "Bearer [redacted] b"),
+            ("Bearer ключ. b", "Bearer [redacted] b"),
+            ("Bearer ... b", "Bearer [redacted] b"),
+            // a colon is where a value starts, not the end of a sentence
+            ("Bearer header: b", "Bearer [redacted] b"),
+            ("Bearer token: Bearer tulip7 b", "Bearer [redacted] Bearer [redacted] b"),
+            ("Authorization: Bearer abc. b", "Authorization: Bearer [redacted] b"),
+            ("Authorization: Bearer header, b", "Authorization: Bearer [redacted], b"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
     #[test]
     fn passphrase_private_key_and_cookie_values_are_masked() {
         for (text, want) in [
