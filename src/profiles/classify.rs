@@ -1332,13 +1332,98 @@ mod tests {
             ("Bearer ключ. b", "Bearer [redacted] b"),
             ("Bearer ... b", "Bearer [redacted] b"),
             // a colon is where a value starts, not the end of a sentence
-            ("Bearer header: b", "Bearer [redacted] b"),
-            ("Bearer token: Bearer tulip7 b", "Bearer [redacted] Bearer [redacted] b"),
+            ("Bearer header: b", "Bearer [redacted] [redacted]"),
+            ("Bearer token: Bearer tulip7 b", "Bearer token: Bearer [redacted] b"),
             ("Authorization: Bearer abc. b", "Authorization: Bearer [redacted] b"),
             ("Authorization: Bearer header, b", "Authorization: Bearer [redacted], b"),
         ] {
             assert_eq!(mask_credentials(text), want, "{text}");
             assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    /// bearer-label-hides-its-value: a label after `Bearer` is not the value, what follows it is.
+    #[test]
+    fn a_label_after_bearer_hides_the_value_behind_it() {
+        for (text, want) in [
+            ("Bearer token: tulip7", "Bearer token: [redacted]"),
+            ("a Bearer token: tulip7, then b", "a Bearer token: [redacted], then b"),
+            ("Bearer token= tulip7 b", "Bearer token= [redacted] b"),
+            ("Bearer API_KEY: tulip7 b", "Bearer API_KEY: [redacted] b"),
+            ("Bearer token : tulip7 b", "Bearer token : [redacted] b"),
+            // a label that isn't a listed key name
+            ("Bearer value: tulip7 b", "Bearer [redacted] [redacted] b"),
+            ("Bearer value : tulip7 b", "Bearer value : [redacted] b"),
+            ("Bearer value = tulip7 b", "Bearer value = [redacted] b"),
+            ("Bearer value :tulip7 b", "Bearer value :[redacted] b"),
+            // another scheme or label before the value
+            ("Bearer token: Bearer tulip7", "Bearer token: Bearer [redacted]"),
+            ("Bearer token: Bearer tulip b", "Bearer token: Bearer [redacted] b"),
+            ("Bearer token: (Bearer tulip7) b", "Bearer token: [redacted] [redacted]) b"),
+            ("Bearer token: Bearer\"tulip7\" b", "Bearer token: Bearer\"[redacted]\" b"),
+            ("Bearer value : Bearer tulip7 b", "Bearer value : Bearer [redacted] b"),
+            ("Bearer token: password: tulip7 b", "Bearer token: password: [redacted] b"),
+            ("Bearer token: value: tulip7 b", "Bearer token: [redacted] [redacted] b"),
+            // quotes, backticks and bold
+            ("Bearer token: \"tulip7 x\" b", "Bearer token: \"[redacted]\" b"),
+            ("Bearer token:\"tulip7 x\" b", "Bearer token:\"[redacted]\" b"),
+            (r#"{"Bearer token": "tulip7 x"}"#, r#"{"Bearer token": "[redacted]"}"#),
+            ("Bearer 'token': 'tulip7' b", "Bearer 'token': '[redacted]' b"),
+            ("Bearer token: `tulip7` b", "Bearer token: [redacted] b"),
+            ("`Bearer token: tulip7` b", "`Bearer token: [redacted]` b"),
+            ("`Bearer token:` tulip7 b", "`Bearer token:` [redacted] b"),
+            ("**Bearer token:** tulip7 b", "**Bearer token:** [redacted] b"),
+            // the value on a later line
+            ("Bearer token:\ntulip7\nb", "Bearer token:\n[redacted]\nb"),
+            ("Bearer token:\n```text\ntulip7\n```", "Bearer token:\n```text\n[redacted]\n```"),
+            ("Bearer token: ```tulip7 b", "Bearer token: [redacted] b"),
+            ("Bearer token:\r\n\r\ntulip7 b", "Bearer token:\r\n\r\n[redacted] b"),
+            ("Bearer token:\n```\ntulip7\n```", "Bearer token:\n```\n[redacted]\n```"),
+            ("| Bearer token: | tulip7 |", "| Bearer token: | [redacted] |"),
+            ("Bearer token: cookie: a=tulip7; b=tulip8", "Bearer token: cookie: [redacted]"),
+            ("Bearer cookie: a=tulip7; b=tulip8\nc", "Bearer cookie: [redacted]\nc"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+        for text in ["Bearer token:", "Bearer token: ", "Bearer token: Bearer", "Bearer token = ", "Bearer \"token\":"] {
+            assert_eq!(mask_credentials(text), text, "nothing behind the label");
+        }
+    }
+
+    #[test]
+    fn a_label_after_bearer_hides_its_value_in_a_short_error() {
+        for (text, want) in [
+            ("401: Bearer token: tulip7 was refused", "401: Bearer token: [redacted] was refused"),
+            ("401: Bearer token: Bearertulip7)tulip8 b", "401: Bearer token: [redacted] b"),
+        ] {
+            assert_eq!(redact_detail(text, 200), want);
+        }
+    }
+
+    /// bearer-label-hides-its-value: what stands before the colon can be the key itself.
+    #[test]
+    fn a_key_after_bearer_that_looks_like_a_label_stays_hidden() {
+        for text in [
+            "Bearer tulip7: no access",
+            "Bearer tulip7 : no access",
+            "Bearer tulip7= b",
+            "Bearer dHVsaXA3== b",
+            "Bearer \"tulip7: x\" b",
+            "Bearer \"tulip7\": b",
+            "Bearer tuliptoken: b",
+            "Bearer token:tulip7 b",
+            "Bearer token=tulip7 b",
+            "Authorization: Bearer tulip7: b",
+            "Authorization: Bearer tulip7 : b",
+        ] {
+            let masked = mask_credentials(text);
+            assert!(!masked.contains("tulip") && !masked.contains("dHVs"), "{masked}");
+            assert_eq!(mask_credentials(&masked), masked, "twice: {text}");
+        }
+        assert_eq!(mask_credentials("Bearer dHVsaXA3== b"), "Bearer [redacted] b");
+        for text in ["missing Bearer token", "a Bearer header, then: b", "bearer: b", "the bearer of news: b"] {
+            assert_eq!(mask_credentials(text), text);
         }
     }
 

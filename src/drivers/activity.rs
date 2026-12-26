@@ -1516,8 +1516,33 @@ mod tests {
             ("I send Bearer abc.def now and more", "I send Bearer [redacted] now and more"),
             ("I send Bearer abc.def. Then more", "I send Bearer [redacted] Then more"),
             ("I send Bearer abc123. Then more", "I send Bearer [redacted] Then more"),
-            ("A Bearer token: Bearer tulip7 and more", "A Bearer [redacted] Bearer [redacted] and more"),
+            ("A Bearer token: Bearer tulip7 and more", "A Bearer token: Bearer [redacted] and more"),
             ("I send Authorization: Bearer abc. Then more", "I send Authorization: Bearer [redacted] Then more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// bearer-label-hides-its-value: wherever the text is cut, a label after `Bearer` goes out with
+    /// the value behind it hidden, as it is saved.
+    #[test]
+    fn a_label_after_bearer_hides_its_value_live_and_saved() {
+        assert_eq!(value_pending("A Bearer token:", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Bearer value :", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Bearer", "value : tulip7"), Some(2));
+        assert_eq!(value_pending("A Bearer token: tulip7", "now and"), None);
+        for (text, want) in [
+            ("A Bearer token: tulip7 now and more", "A Bearer token: [redacted] now and more"),
+            ("A Bearer value: tulip7 now and more", "A Bearer [redacted] [redacted] now and more"),
+            ("A Bearer value : tulip7 now and more", "A Bearer value : [redacted] now and more"),
+            ("A Bearer token = tulip7 now and more", "A Bearer token = [redacted] now and more"),
+            ("A Bearer value : Bearer tulip now and more", "A Bearer value : Bearer [redacted] now and more"),
+            ("A Bearer value: \"tulip7 x y z\" now and more", "A Bearer [redacted] \"[redacted]\" now and more"),
+            ("A Bearer token:\n\n```\ntulip7\n```\nnow and more", "A Bearer token:\n\n```\n[redacted]\n```\nnow and more"),
+            ("A Bearer tulip7: no access and more", "A Bearer [redacted] [redacted] access and more"),
         ] {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {
