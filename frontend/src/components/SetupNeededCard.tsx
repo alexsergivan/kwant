@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, KeyRound, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { parseMetaObject } from '../questions';
-import { GaveUpAccount, KeptMessage, RetryState, RetryTarget, fixAccountLabel, keptLine, keptMessage, namedAccount, runRetryOnce } from '../interruptions';
+import { GaveUpAccount, KeptMessage, RetryState, RetryTarget, WAITED, fixAccountLabel, keptMessage, namedAccount, pickedUp, runRetryOnce } from '../interruptions';
 
 /** A turn nothing could run (message meta kind `setup_needed`, from src/drivers/engines.rs).
  *  `ollama_down`: the bot is pinned to Ollama and Ollama isn't answering at `url`.
@@ -47,7 +47,7 @@ export const signedOutDetail = (line: string | undefined, account: GaveUpAccount
 
 /** The same card once an account works, for a message the bot answers by itself. */
 export const keptDetail = (kept: KeptMessage, botName: string, spaceName: string): string =>
-  kept === 'waiting' ? `An account works in ${spaceName} now. ${botName} answers your message in a moment.` : keptLine(kept, botName);
+  kept === 'waiting' ? `An account works in ${spaceName} now. ${botName} answers your message next.` : WAITED;
 
 interface Props {
   meta: SetupMeta;
@@ -123,7 +123,7 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
           fixed ? 'border-zinc-800 bg-zinc-900/60' : 'border-warn/30 bg-warn/5'
         }`}
       >
-        <p className="text-ui font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer ${signedOut ? 'right now' : 'yet'}`}</p>
+        <p className="text-ui font-medium text-zinc-100">{kept === 'ran' ? pickedUp(botName) : fixed ? `${botName} can answer now` : `${botName} can't answer ${signedOut ? 'right now' : 'yet'}`}</p>
         <p className="mt-1 text-meta text-zinc-400 leading-relaxed text-pretty">{detail}</p>
         {!fixed && recheck && (
           <button

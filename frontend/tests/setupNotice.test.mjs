@@ -173,14 +173,15 @@ test('a card whose message is kept says the bot answers it, and offers no Send a
   assert.doesNotMatch(out, /Send again|carry on/);
 
   const back = kept('waiting', true);
-  assert.match(back, /An account works in Default now\. Architect answers your message in a moment\./);
+  assert.match(back, /An account works in Default now\. Architect answers your message next\./);
   assert.doesNotMatch(back, /<button|[Ss]end your message again/);
 
   // Its turn has started: the card stays that way, also when the sign-in is lost once more
   for (const canRun of [true, false]) {
     const ran = kept('ran', canRun);
-    assert.match(ran, /Architect went on with your message\./);
-    assert.doesNotMatch(ran, /<button|[Ss]end your message again/);
+    assert.match(ran, /Architect picked up your message</);
+    assert.match(ran, />It waited until an account worked again\.</);
+    assert.doesNotMatch(ran, /<button|[Ss]end your message again|can answer now|can't answer/);
   }
 });
 

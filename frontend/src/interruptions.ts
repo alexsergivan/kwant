@@ -105,8 +105,9 @@ export function parseInterruption(msg: ChatMessage): Interruption | null {
 
 export function interruptionText(i: Interruption): string {
   if (i.kind === 'failed') {
+    if (i.kept === 'ran') return `${pickedUp(i.botName)}. ${WAITED}`;
     const what = i.detail || `${i.botName} couldn't finish this reply.`;
-    return i.kept ? `${what} ${keptLine(i.kept, i.botName)}` : what;
+    return i.kept ? `${what} Your message is kept. ${i.botName} answers it when an account works again.` : what;
   }
   if (i.outwardStep) return i.detail || `${i.botName}'s reply was cut off when the app restarted, in the middle of a step that may already have gone out. Tell ${i.botName} in the chat whether to do it again.`;
   return i.kind === 'restart'
@@ -116,9 +117,9 @@ export function interruptionText(i: Interruption): string {
       : `${i.botName} went quiet, so the reply was stopped.`;
 }
 
-/** Under a sign-in that was lost: the message isn't lost with it. */
-export const keptLine = (kept: KeptMessage, botName: string): string =>
-  kept === 'waiting' ? `Your message is kept: ${botName} answers it once an account works again.` : `An account worked again, and ${botName} went on with your message.`;
+/** A kept message whose own turn started (`ran`), on the sign-in card and on the failed reply. */
+export const pickedUp = (botName: string): string => `${botName} picked up your message`;
+export const WAITED = 'It waited until an account worked again.';
 
 export interface RetryTarget {
   text: string;
