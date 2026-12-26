@@ -18,6 +18,7 @@ import {
   startDeviceRequest,
   viaLabel,
 } from '../deviceSignIn';
+import { failureText } from '../auth';
 import { copyText } from '../copyText';
 
 // ---------------------------------------------------------------- the new browser: show a code, wait
@@ -160,7 +161,7 @@ export const DeviceWait: React.FC<{ onSignedIn: () => void }> = ({ onSignedIn })
       }
     } catch (e) {
       if (mine === run.current)
-        setState({ kind: 'error', message: e instanceof Error && e.message !== 'Failed to fetch' ? e.message : 'Could not reach the server.' });
+        setState({ kind: 'error', message: failureText(e) });
     }
   }, [onSignedIn]);
 
@@ -319,7 +320,7 @@ export const DeviceRequestPrompt: React.FC = () => {
       await decideDeviceRequest(current.user_code, approve);
       setRequests((list) => list.filter((r) => r.user_code !== current.user_code));
     } catch (e) {
-      setError(e instanceof Error && e.message !== 'Failed to fetch' ? e.message : 'Could not reach the server.');
+      setError(failureText(e));
     } finally {
       setBusy(null);
     }
@@ -572,7 +573,7 @@ export const AddDevice: React.FC<{ onSignedIn: () => void; variant?: AddDeviceVa
       setState({ kind: 'showing', link });
     } catch (e) {
       if (mine !== run.current) return;
-      setState({ kind: 'error', message: e instanceof Error && e.message !== 'Failed to fetch' ? e.message : 'Could not reach the server.' });
+      setState({ kind: 'error', message: failureText(e) });
     }
   };
   const hide = useCallback(() => {
@@ -653,7 +654,7 @@ export const SignedInDevices: React.FC = () => {
     try {
       setState({ kind: 'ready', sessions: await listSessions() });
     } catch (e) {
-      setState({ kind: 'error', message: e instanceof Error && e.message !== 'Failed to fetch' ? e.message : 'Could not reach the server.' });
+      setState({ kind: 'error', message: failureText(e) });
     }
   }, []);
   useEffect(() => {
@@ -681,7 +682,7 @@ export const SignedInDevices: React.FC = () => {
             await revokeSession(id);
             await load();
           } catch (e) {
-            setState({ kind: 'error', message: e instanceof Error ? e.message : 'Could not reach the server.' });
+            setState({ kind: 'error', message: failureText(e) });
           } finally {
             setRevoking(null);
           }
