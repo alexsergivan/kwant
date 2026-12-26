@@ -662,9 +662,11 @@ async fn a_continue_that_cant_read_the_earlier_hand_offs_names_only_who_was_wait
 // --- chain-of-four-says-who-waits: everybody starts after the one they wait for ---
 
 /// What a message says to four teammates at once: `waits[i]` is the one the i-th of `names` waits for.
+/// That one is named without an @: teammates are asked in the order of their first @, and an @ there
+/// would move it forward, into an order that never came out wrong.
 fn ask_four(names: &[String; 4], waits: [Option<usize>; 4]) -> String {
     let asks = names.iter().zip(waits).map(|(name, wait)| match wait {
-        Some(p) => format!("@{name}, once @{} has the data, do your part.", names[p]),
+        Some(p) => format!("@{name}, once {} has the data, do your part.", names[p]),
         None => format!("@{name}, pull the data."),
     });
     format!("On it. {}", asks.collect::<Vec<_>>().join(" "))
@@ -699,12 +701,12 @@ async fn a_leads_four(n: u32, waits: [Option<usize>; 4]) {
         assert_eq!(d.status, "completed", "{waits:?}: {name}");
         let prompts = prompts_of(name);
         assert_eq!(prompts.len(), 1, "{waits:?}: {name} ran once");
+        // Not `after_delegation_id`: a task that waited forgets whom for once it starts.
         let Some(p) = waits[i] else {
-            assert_eq!(d.after_delegation_id, None, "{waits:?}: {name} waits for nobody");
+            assert!(!prompts[0].contains("which this task waited for"), "{waits:?}: {name} waits for nobody: {}", prompts[0]);
             continue;
         };
-        let first = delegation_to(&env, &ids[0], &ids[p + 1]).await.unwrap();
-        assert_eq!(d.after_delegation_id, Some(first.id), "{waits:?}: {name} waits for {}", names[p]);
+        assert!(prompts[0].contains(&format!("{}'s result, which this task waited for", names[p])), "{waits:?}: {name} waits for {}: {}", names[p], prompts[0]);
         assert!(first_prompt_at(&names[p]) < first_prompt_at(name), "{waits:?}: {} runs before {name}", names[p]);
         assert!(prompts[0].contains(&format!("RESULTOF{}", names[p])), "{waits:?}: {name} gets its result: {}", prompts[0]);
     }
