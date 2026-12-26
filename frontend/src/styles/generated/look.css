@@ -133,6 +133,8 @@
   --kw-working-soft-rgb:23 36 71;
   --kw-warn:#f6c860;
   --kw-warn-rgb:246 200 96;
+  --kw-warn-text:#f6c860;
+  --kw-warn-text-rgb:246 200 96;
   --kw-warn-soft:#33260f;
   --kw-warn-soft-rgb:51 38 15;
   --kw-bad:#ff9fb0;
@@ -286,6 +288,8 @@
   --kw-working-soft-rgb:231 238 253;
   --kw-warn:#985000;
   --kw-warn-rgb:152 80 0;
+  --kw-warn-text:#703a00;
+  --kw-warn-text-rgb:112 58 0;
   --kw-warn-soft:#fcefd9;
   --kw-warn-soft-rgb:252 239 217;
   --kw-bad:#c22f4b;
