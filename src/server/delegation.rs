@@ -853,9 +853,13 @@ async fn let_waiting_go_on(state: &AppState, now: DateTime<Utc>) {
     };
     state.waiting_tries.lock().retain(|id, _| over.iter().any(|(after, _)| after == id));
     for (after, thread) in over {
-        // Its end is being reported, or the turn after the person's answer runs and brings a new
-        // result: that lets the tasks go on
-        let busy = Releasing::holds(&after) || state.turns.has_job(&after) || thread.is_some_and(|t| state.turns.has_job(&t));
+        // Its end is being reported, or the person's answer is on its way to its bot or that turn runs
+        // and brings a new result: that lets the tasks go on. The answer is asked about before the
+        // jobs: its hold ends only once the turn has its job, so one of the two is always seen
+        let busy = thread.as_deref().is_some_and(|t| state.questions.is_being_answered(t))
+            || Releasing::holds(&after)
+            || state.turns.has_job(&after)
+            || thread.is_some_and(|t| state.turns.has_job(&t));
         if !state.waiting_tries.take(&after, now, busy) {
             continue;
         }
@@ -982,7 +986,8 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 
 /// Test hook (33s): the next [`release_dependents`] for hand-off `id` (right after `id` ended,
 /// before the tasks parked behind it move on and before its report) notifies the first `Notify`
-/// and waits for the second, so a test can run another report in that moment.
+/// and waits for the second, so a test can run another report in that moment. With a question's id:
+/// the same once its answer is saved, before a push it lets go and before its bot hears it.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
@@ -990,7 +995,7 @@ pub fn pause_release(id: &str) -> Pause {
     pause
 }
 
-async fn pause_point(id: &str) {
+pub(super) async fn pause_point(id: &str) {
     let Some(pauses) = RELEASE_PAUSES.get() else { return };
     let pause = pauses.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     if let Some((reached, go)) = pause {

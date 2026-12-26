@@ -6,7 +6,7 @@ use crate::waiting_hand_off_keeps_its_place_test::*;
 use chrono::{DateTime, Duration, Utc};
 use kwnt::db::questions::QuestionPlace;
 use kwnt::db::threads::{Delegation, NewDelegation};
-use kwnt::server::{delegation, AppState};
+use kwnt::server::{delegation, questions, AppState};
 use kwnt::tools::ToolRunner;
 use serde_json::json;
 
@@ -218,6 +218,85 @@ async fn a_waiting_task_that_cant_be_read_doesnt_hold_the_others() {
     run_sql(&env, &format!("UPDATE delegations SET error = NULL WHERE id = '{}'", two.id)).await;
     passes(&env.state, now + Duration::minutes(3), 5).await;
     ran_with(&env, &two, "The plan is ready.").await;
+}
+
+// --- The person's answer is on its way: the pass keeps away until its turn has begun ---
+
+/// Bot `by` asked the person `first`'s question, and nobody has answered it yet.
+async fn asked_in(env: &Env, first: &Delegation, by: &str) -> String {
+    let place = QuestionPlace { kwant_id: by.into(), thread_id: Some(first.thread_id.clone()), ..Default::default() };
+    env.state.db.create_question(&place, "May I push it?", &[]).await.unwrap().id
+}
+
+/// Answers question `id` up to the moment its answer is saved: what comes next there, a push the yes
+/// lets go, can take minutes. Go on with the returned `Notify`.
+async fn answer_that_takes_long(env: &Env, id: &str, text: &str) -> (tokio::task::JoinHandle<bool>, std::sync::Arc<tokio::sync::Notify>) {
+    let (reached, go) = delegation::pause_release(id);
+    let (state, id, text) = (env.state.clone(), id.to_string(), text.to_string());
+    let answer = tokio::spawn(async move { questions::answer_with(&state, &id, &text).await.is_some() });
+    tokio::time::timeout(std::time::Duration::from_secs(30), reached.notified()).await.expect("the answer is saved");
+    (answer, go)
+}
+
+/// Nothing but the answer that is on its way keeps the pass from letting go on what waits for `first`.
+async fn only_the_answer_holds(env: &Env, first: &Delegation) {
+    assert!(env.state.db.list_questions(Some("open"), Some(&first.thread_id), None).await.unwrap().is_empty(), "the question is closed");
+    assert!(!env.state.turns.has_job(&first.id) && !env.state.turns.has_job(&first.thread_id), "its turn hasn't begun");
+    let over = env.state.db.list_ended_waits().await.unwrap();
+    assert!(over.iter().any(|(id, _)| id == &first.id), "the pass finds what waits for it: {over:?}");
+}
+
+/// The question is closed and the push its yes let go takes five minutes: the waiting task starts
+/// after the answer's turn, with the new result. It would start with the old one after a minute.
+#[tokio::test]
+async fn a_task_doesnt_start_with_the_old_result_while_the_answer_is_on_its_way() {
+    let env = setup().await;
+    let (first, second) = ended_with_one_waiting(&env, "Pmslow", Some("The push is held.")).await;
+    let question = asked_in(&env, &first, &env.b).await;
+    let (answer, go) = answer_that_takes_long(&env, &question, "Yes REPLYTAG:pmslowpushed").await;
+    only_the_answer_holds(&env, &first).await;
+    passes(&env.state, Utc::now(), 5).await;
+    assert!(waits(&env, &second).await, "the answer's turn hasn't begun yet");
+    never_ran("Pmslow second");
+    assert_eq!(lines(&env, "hasn't started “Pmslow second”").await, 0, "and nothing went wrong");
+
+    go.notify_one();
+    assert!(answer.await.unwrap());
+    ran_with(&env, &second, "answer pmslowpushed").await;
+    quiet(&env).await;
+    assert!(!only_run("Pmslow second").contains("The push is held."), "not with the old result");
+    assert_eq!(lines(&env, "starts on “Pmslow second” now").await, 1);
+}
+
+/// The step in between is cut off, or the answer's turn can't begin: the task isn't held for good.
+#[tokio::test]
+async fn a_task_isnt_held_for_good_when_the_answers_turn_never_begins() {
+    let env = setup().await;
+    let other = add_bot(&env, "Numbers").await;
+
+    let (first, second) = ended_with_one_waiting(&env, "Pmcut", Some("The plan is ready.")).await;
+    let question = asked_in(&env, &first, &env.b).await;
+    let (answer, _go) = answer_that_takes_long(&env, &question, "Yes").await;
+    only_the_answer_holds(&env, &first).await;
+    answer.abort();
+    assert!(answer.await.is_err(), "it never got to the turn");
+    assert!(!env.state.questions.is_being_answered(&first.thread_id));
+    let now = Utc::now();
+    passes(&env.state, now, 2).await;
+    ran_with(&env, &second, "The plan is ready.").await;
+
+    let first = save(&env, NewDelegation { specialist_kwant_id: other.clone(), ..saved(&env, "Pmnoturn first", "First") }).await;
+    let second = parked_behind(&env, &first, "Pmnoturn second").await;
+    end_with(&env, &first, "The draft is ready.").await;
+    let question = asked_in(&env, &first, &other).await;
+    let (answer, go) = answer_that_takes_long(&env, &question, "Yes").await;
+    only_the_answer_holds(&env, &first).await;
+    garble_bot(&env, &other).await;
+    go.notify_one();
+    assert!(answer.await.unwrap());
+    assert!(!env.state.questions.is_being_answered(&first.thread_id) && !env.state.turns.has_job(&first.thread_id));
+    passes(&env.state, now + Duration::minutes(10), 2).await;
+    ran_with(&env, &second, "The draft is ready.").await;
 }
 
 // --- What already held, and still does with the passes ---
