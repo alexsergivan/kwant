@@ -66,6 +66,7 @@ pub mod dev_line_notes;
 pub mod dev_worktrees;
 pub mod spend;
 pub mod bot_budget;
+pub mod sign_in_hold;
 pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
@@ -344,6 +345,8 @@ impl Database {
         db.migrate_spend().await?;
         // 0.9.0 G2: per-bot monthly budgets (add-only; after usage, parked and routines)
         db.migrate_bot_budget().await?;
+        // Routines that wait for a sign-in (add-only; after the budget's held routines)
+        db.migrate_sign_in_hold().await?;
         // 26b: routine runs can end `needs_you` or `incomplete` (rebuilds `routine_runs` once;
         // after the step that adds its `note` column)
         db.migrate_run_statuses().await?;
@@ -1185,6 +1188,10 @@ impl Database {
     /// A rename carries the team's chat along (`team-<old>` becomes `team-<new>`), in the same
     /// transaction as the team. Fails with [`DbError::Conflict`] when another channel already has
     /// the new name, rather than leaving the team's chat behind under its old one.
+    ///
+    /// A repo link that comes back the way the API shows the stored one keeps the stored one; any
+    /// other is stored as given. Read and written in one transaction, so it's always compared with
+    /// the link it would replace.
     pub async fn update_team(&self, id: &str, input: &NewTeam) -> Result<Option<Team>, DbError> {
         let icon = input.icon.as_deref().unwrap_or("users");
         let members_json = serde_json::to_string(&input.member_kwants)?;
@@ -1194,13 +1201,19 @@ impl Database {
         self.check_members(&space, &input.lead_kwant_id, &input.member_kwants).await?;
 
         let mut tx = self.begin_write().await?;
-        let Some((old_name,)): Option<(String,)> = sqlx::query_as("SELECT name FROM teams WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
+        let Some((old_name, old_link)): Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, repo_url FROM teams WHERE id = ?").bind(id).fetch_optional(&mut *tx).await?
         else {
             tx.rollback().await?;
             return Ok(None);
+        };
+        let repo_url = match (&input.repo_url, old_link) {
+            // A link a space move took the sign-in part out of has nothing left worth keeping
+            (Some(new), Some(old)) if !old.contains(crate::import::scrub::REDACTED) => {
+                let shown = crate::server::dev::git::shown_link(&old);
+                Some(if shown != old && shown == new.trim() { old } else { new.clone() })
+            }
+            (new, _) => new.clone(),
         };
         let new_channel = format!("team-{}", input.name);
         let chat = team_channel_id(&mut *tx, &space, &old_name).await?;
@@ -1232,7 +1245,7 @@ impl Database {
         .bind(&input.lead_kwant_id)
         .bind(&members_json)
         .bind(&input.workspace_path)
-        .bind(&input.repo_url)
+        .bind(&repo_url)
         .bind(id)
         .execute(&mut *tx)
         .await?;

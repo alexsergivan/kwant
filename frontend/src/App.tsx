@@ -121,6 +121,7 @@ import { showToast, type ToastTone } from './toastStore';
 import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
 import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
+import { readWithoutLive, type WithoutLive } from './withoutLive';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
 import { setBadgeBots, setBadgeEngines, setBadgeProfiles, setBadgeSpace } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
@@ -217,11 +218,13 @@ import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { MovedComposer, SpaceMoveHost, useMoveServers } from './components/SpaceMoveBits';
 import { canRunNow, isUsable } from './engines';
+import { lostAccount } from './lostAccount';
 import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
+import { useSignInEnds } from './useSignInEnds';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
-import { PersonCancelledError, UNAUTHORIZED_EVENT, personFetch } from './auth';
+import { PersonCancelledError, SIGNED_OUT_EVENT, personFetch } from './auth';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
@@ -230,6 +233,7 @@ import { PromptContext, suggestedPrompts } from './suggestedPrompts';
 import { isNotificationOpen, placeOfNotification, showDeviceNotification } from './push';
 import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
+import { SignInEndsNeedsYou } from './components/SignInEndsNeedsYou';
 import { BudgetNeedsYou } from './components/BotBudget';
 import { WatchdogNeedsYou, type WatchdogOpenTarget } from './components/WatchdogNeedsYou';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
@@ -889,7 +893,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [factRows, setFactRows] = useState(0);
   const [budgetRows, setBudgetRows] = useState(0);
   const [watchdogRows, setWatchdogRows] = useState(0);
-  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows;
+  const [endRows, setEndRows] = useState(0);
+  // sign-in-ends-soon: a Claude sign-in that will stop bots soon. One item however many end, counted on every page.
+  const signInEnds = useSignInEnds(profiles, engines.engines, kwants);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows + endRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   // Unseen counts from the Inbox's first load (older servers); the Needs you number no longer reads them.
@@ -904,7 +911,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // which also counts the review backlog. With no Inbox list at all, what /api/away says waits.
   // R1 + M1 (#1634): the page counts every strip's rows (stripsWaiting, 0 while the page is closed), so the one number takes
   // them while they are known and the facts and pushes it can always count otherwise.
-  const stripsNeeds = Math.max(factsWaiting + prepushWaiting, stripsWaiting);
+  const stripsNeeds = Math.max(factsWaiting + prepushWaiting + (signInEnds.item ? 1 : 0), stripsWaiting);
   const inboxCount = useMemo(() => needsYouTotal(inboxState.data, stripsNeeds, awayWaiting), [inboxState.data, stripsNeeds, awayWaiting]);
   // R2: the New tab counts unread rows only.
   const inboxUnread = useMemo(() => unreadRows(inboxState.data), [inboxState.data]);
@@ -986,6 +993,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     awayTimerRef.current = setTimeout(() => {
       void loadInbox();
       awayApi.get().then((r) => {
+        if (!r?.unseen) return; // no counts in it: what shows stays
         setAwayCount(r.unseen.total);
         setAwayWaiting(r.unseen.waiting);
         setAwayItems(r.waiting);
@@ -1352,7 +1360,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
 
   /** Running turns after a (re)connect; chats whose reply ended meanwhile stop spinning. */
-  const hydrateFromServer = async () => {
+  const hydrateFromServer = async (fresh = false) => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
     refreshAwayCount();
     awayApi.approvals('allowed_once').then((rows) => setSettledApprovals((prev) => addSettled(prev, settledFromRecords(rows))), () => undefined);
@@ -1376,9 +1384,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       });
     }, () => undefined);
     try {
-      await rereadTurns();
+      await rereadTurns(fresh);
     } catch {
-      clearAllTurns();
+      if (!fresh) clearAllTurns();
     }
     setTurnsHydrated((n) => n + 1);
   };
@@ -1802,6 +1810,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  const withoutLiveRef = useRef<WithoutLive | null>(null);
+  const sendingRef = useRef(0);
   // Connect to SSE stream
   useEffect(() => {
     let dropped = false;
@@ -2492,6 +2502,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     };
 
+    // send-works-without-live-updates: kwant answers but the stream isn't open, so the open chat is read instead.
+    const withoutLive = (withoutLiveRef.current = readWithoutLive({
+      busy: () => {
+        const ctx = openCtxRef.current;
+        return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
+      },
+      sending: () => sendingRef.current > 0,
+      readChat: () => refreshContext(openCtxRef.current),
+      readTurns: () => rereadTurnsRef.current(true),
+      readCards: () => hydrateFromServer(true),
+    }));
+
     // QA F1/F2 (#2321): a closed stream (a proxy's 502 while kwant restarts) is reopened, a blip in about 1 s; signed
     // out from another device, the sign-in screen takes over instead of a bar that never clears.
     const stream = keepStreamOpen({
@@ -2502,8 +2524,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       },
       onOpen: onStreamOpen,
       onError: onStreamError,
-      signedIn: () => streamSignInCheck(),
-      onSignedOut: () => window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)),
+      signedIn: (left) => streamSignInCheck(undefined, left),
+      onSignedOut: () => window.dispatchEvent(new Event(SIGNED_OUT_EVENT)),
+      onReach: (answered) => {
+        link.reach(answered);
+        if (!answered) return;
+        dropped = true; // when the stream opens, the chat is read once more
+        void withoutLive.read();
+      },
     });
 
     return () => {
@@ -2641,6 +2669,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
 
     const attachment_ids = attachments.map((a) => a.id);
+    // A read without live updates that began before this send doesn't take its message or its working line away.
+    if (withoutLiveRef.current?.reading()) chatLoadsRef.current.noteLive(targetId, userMsg);
+    turnEventsRef.current += 1;
+    sendingRef.current += 1;
     try {
       const res = await fetch('/api/chat/send', {
         method: 'POST',
@@ -2730,6 +2762,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         streamingContextIdRef.current = null;
       }
       return false;
+    } finally {
+      sendingRef.current -= 1;
     }
   };
 
@@ -5240,7 +5274,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
-  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+  // An account that worked until its sign-in or key was refused: the sidebar says that, so the bar never asks to start over.
+  const lost = useMemo(() => lostAccount(profiles, engines.engines), [profiles, engines.engines]);
+  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) && !lost ? (
     <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
   ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
@@ -5480,6 +5516,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       guideId={guide.id}
       pipPad={pipPad}
       onOpenAccounts={openSettings}
+      lostAccount={lost}
       onSignInClaude={openClaudeSignIn}
       enginesRefreshKey={settingsClosedCount}
       engines={engines}
@@ -5803,6 +5840,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         <>
           <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
           <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
+          <SignInEndsNeedsYou item={signInEnds.item} onSignIn={openSettings} onPutAway={signInEnds.putAway} onOpened={refreshProfiles} onWaiting={setEndRows} />
           {missionBoard && (
             <GoalsNeedYou
               key={space.id}
@@ -6776,7 +6814,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <p role="status" aria-live="polite" className="sr-only" data-jar-live>
         {jarAnnouncement}
       </p>
-      <ConnectionBar state={connection} />
+      <ConnectionBar state={connection} chat={page === 'chat'} />
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       {!isPhone && pipHome('rail')}

@@ -8,6 +8,76 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.41] - 2026-12-25
+
+kwant 0.12.41: bots that can change filled-in fields.
+
+### Added
+- Bots can replace the text in a filled field, not only add to it (#2870)
+
+### Fixed
+- In the bot list, a bot with more than one thing waiting for you shows the oldest one first (#2930)
+- When kwant doesn't answer at all, the start screen says so after 15 seconds and offers Try again (#2944)
+- After the connection drops, chats start updating again by themselves even when kwant doesn't answer the sign-in check, instead of staying at "Offline · reconnecting…" until you reload (#2947)
+- Behind a proxy that waits for the first bytes, live updates now connect right away instead of after 15 seconds. If two nginx proxies sit in a row, set `proxy_buffering off` in the outer one (#2958)
+- When the connection for live updates gets no answer while it opens, kwant says "Offline · reconnecting…" and tries again by itself, instead of showing no new messages until you reload (#2953)
+- Pasting a repo before GitHub is connected now says to connect GitHub, on the Dev mode card and on the desk's Link a repo, with a button that opens the form in place. The card used to say "Saved". Once you connect from the card, it watches the repo you pasted (#2942)
+- When a routine stops after a browser step, its line in the Inbox and in Needs you now says what to check before you run it again (#2951)
+- When a routine stops after a browser step, Needs you in the chat now also says what to check before you run it again, and the Inbox gives that sentence its own line (#2960)
+- After a browser step that got no answer, bots are more careful in a few more places about carrying on by themselves (#2898)
+- When a bot asks you to check something in a chat first, that question now stays in Needs you until you write there or dismiss it (#2902)
+- Replies kwant continues by itself are more careful after a browser step (#2906)
+- When a teammate can't finish after your late answer, the ones waiting for its result no longer start. They end as not started, and the lead hears both in one turn. (#2911)
+- When a teammate hits a usage limit right after your late answer, its task now waits for the reset and goes on with your answer. What waits for its result keeps waiting, and the lead hears once, when it is done. (#2925)
+- A task handed to another bot that waits for an earlier one still waits for it when kwant restarts right as it is handed over; before, it could start without the earlier result (#2964)
+- When a teammate's work gets stuck and kwant stops it, the hand-off now ends as failed instead of "stopped by the user". If its last browser step may have sent something, it names that step and says to check it first, also for a reply in your own chat. (#2938)
+- When a routine run gets stuck and kwant stops it, the run now says it got stuck instead of "stopped by the user". If its last browser step may have sent something, it names that step and says to check it first. (#2949)
+- When your Claude sign-in runs out, your next account answers. With no other account, the chat tells you and shows a **Sign in again** button (#2934)
+- When your project map can't be drawn, it can now tell you why: which account to sign in to again and where, that every model is out for now, or that This machine is off (#2956)
+- When no account can look at an idea, read a Jira ticket or write a skill from Show it once, kwant can now tell you why: for example, which account to sign in to again, and where (#2967)
+- Turns kwant starts by itself are more careful after a browser step (#2928)
+- On a Framework team, the next step waits until you have checked the browser step kwant asked you about (#2940)
+
+## [Mac 0.12.40] - 2026-12-25
+
+kwant 0.12.40: more web forms your bots can fill in and stopped work that stays stopped.
+
+### Changed
+- kwant's icons come from the latest Lucide set, so many are redrawn a little: the key, the megaphone, play, links and message bubbles among them. Icons that only decorate are now always hidden from screen readers (#2818)
+- A team's repo link is shown in its plain form (#2894)
+
+### Fixed
+- When a board task, a handed-over task or a routine fails after a browser step that may have sent something, kwant now asks you to check first in more cases and gives the reason too; and the reason a goal, skill or routine draft failed now reads like a failed chat reply (#2830)
+- When a reply in your chat fails after a browser step that may have sent something, the chat and Needs you now ask you to check first in more cases (#2844)
+- After a restart, kwant is more careful about continuing a reply that was in the middle of a browser step (#2862)
+- Work that runs by itself is more careful about starting again after a browser step (#2872)
+- Bots are more careful after a browser step that got no answer (#2879)
+- With ntfy, a notice's title shows names in Ukrainian or German, or with an emoji, instead of question marks. A receiver that doesn't decode RFC 2047, such as an ntfy server older than 2.4.0, shows such a title in its encoded form (#2888)
+- A stopped routine's notice says what to do first (#2881)
+- Board tasks are more careful about starting again after a browser step (#2884)
+- A mission's watching bot is more careful after a browser step (#2886)
+- A board task or a routine run you stop now stays stopped until you start it again: AutoFix and the mission no longer pick it up by themselves, and nothing asks or notifies you about it (#2849)
+- When a board task stops after its last attempt, the chat now says what went wrong, for example that Claude couldn't be started, instead of only "no review after its last attempt" (#2852)
+- When a board task stops after its last attempt, the reason in the chat is easier to read: it is one tidy line, names a denied tool once, and gives the cause of an error even when that is on the second line (#2868)
+- A goal's fix you stop stays stopped: the goal no longer opens another attempt by itself or asks you about it. Press Try again on its task to start it again (#2877)
+- After you cancel a goal's look into a problem, it no longer starts another one by itself (#2897)
+- Goals are more careful after a browser step (#2905)
+- Goals start nothing new while their history can't be read (#2910)
+- Bots can now fill in text editors, tag boxes and dropdowns that a website gave no name. Typing into a listed control now follows the same rules as clicking it (#2841, #2842)
+- A form's address is read from the form itself (#2847)
+- Archived spaces says when the list doesn't load, and offers Retry, instead of loading forever (#2819)
+- Long HTML mails are read faster (#2826)
+- Text after an @ stays plain text for Claude and Grok in two more cases (#2820)
+- "While you were away" runs only in your own chats: a Telegram customer's or a front desk guest's chat is skipped and doesn't use up the day's limit. When you stop everything a bot handed to teammates for a customer or a guest, they're told once that a person will reply (#2833)
+- After you let a bot's push go, its card says "Pushed" only once the push has gone. Until then it says "Needs you", "Not pushed yet" or "Not pushed", and "Maybe pushed" when GitHub didn't answer in time (#2836)
+- With Dev mode on, a bot that says an episode or a post is live is no longer sent back to prove a deploy (#2839)
+- On a phone, the menu behind + in the message box no longer runs off the right edge of the screen, so "New pocket app" is never cut off (#2856)
+- When a model fails while a bot works in the background, its error is no longer posted as the bot's answer (#2858)
+- In the light theme, some labels on solid purple were almost black and hard to read: Pip's send arrow, Got it in the guided tour, the count when you drop files, the Dev desk count and the chosen Perch setting. They are white now (#2860)
+- When you book a time from a bot's page in light Telegram, the day you chose was almost black on purple and hard to read. It is white now, and so is the Telegram icon in the share sheet (#2866)
+- In #general, a question about kwant that starts with a few extra words ("Actually, how do I delete a bot?") goes to Pip, and a "yes" goes to the bot that offered to go on, also when a routine posted in between (#2864)
+- When kwant stops answering while the app opens, the app says so after 15 seconds and opens by itself once kwant answers, instead of loading forever (#2832)
+
 ## [Mac 0.12.39] - 2026-12-24
 
 kwant 0.12.39: a Helm chart for Kubernetes and one yes for merging that counts in every chat.

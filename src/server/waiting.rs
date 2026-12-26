@@ -66,8 +66,12 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
     // this reply itself asks the person to check
     let own_ask = state.turns.take_ask(&scope.job_id, &kwant.id).filter(|_| !archived);
     super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id), own_ask.as_deref()).await;
-    // Nobody is asked anything in an archived channel
+    // Nobody is asked anything in an archived channel, nor to check a step the archive just missed
     if archived {
+        if super::channel_archive::read_archived(state, scope.channel_id.as_deref()).await == Some(true) {
+            let rows = state.db.close_waiting_in_chat(scope.channel_id.as_deref(), None, None).await.unwrap_or_default();
+            closed(state, &rows, REASON_CHANNEL_ARCHIVED);
+        }
         return;
     }
     let hours = follow_up_hours(state).await;
@@ -125,9 +129,27 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
     }
 }
 
-/// The person wrote in a chat: nothing there waits on them any more.
-pub async fn person_wrote(state: &AppState, channel_id: Option<&str>, direct_kwant_id: Option<&str>, thread_id: Option<&str>) {
-    let rows = state.db.close_waiting_in_chat(channel_id, direct_kwant_id, thread_id).await.unwrap_or_default();
+/// The person wrote in a chat: nothing there waits on them any more. A message a bot sent there
+/// (`from_person` false) leaves what asks the person to check a step first.
+pub async fn person_wrote(
+    state: &AppState,
+    channel_id: Option<&str>,
+    direct_kwant_id: Option<&str>,
+    thread_id: Option<&str>,
+    from_person: bool,
+) {
+    let rows = if from_person {
+        state.db.close_waiting_in_chat(channel_id, direct_kwant_id, thread_id).await
+    } else {
+        state.db.close_waiting_after_bot_message(channel_id, direct_kwant_id, thread_id).await
+    }
+    .unwrap_or_default();
+    // The item keeps no time of its own: the Framework watchdog reads when they dealt with a check
+    for w in rows.iter().filter(|w| from_person && w.kind.as_deref() == Some(crate::db::waiting::STOPPED)) {
+        if let Err(e) = state.db.close_attention("waiting", &w.id, Some(&w.kwant_id), crate::db::away::CLOSED_PERSON_WROTE).await {
+            tracing::warn!(waiting_id = %w.id, "couldn't keep when the person answered a stopped item: {e}");
+        }
+    }
     closed(state, &rows, REASON_PERSON_WROTE);
 }
 
@@ -577,6 +599,7 @@ mod tests {
             reminded_at: None,
             kind: kind.map(Into::into),
             retry: None,
+            check_question: false,
         };
         let card = crate::db::questions::Question {
             id: "q".into(),

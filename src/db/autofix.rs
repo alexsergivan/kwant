@@ -140,6 +140,11 @@ impl Database {
         if has.is_none() {
             sqlx::query("ALTER TABLE agent_claims ADD COLUMN autofix_id TEXT").execute(&self.pool).await?;
         }
+        // The browser step that run may have sent something with ([`Database::open_browser_step`])
+        let has: Option<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('agent_claims') WHERE name = 'browser_step'").fetch_optional(&self.pool).await?;
+        if has.is_none() {
+            sqlx::query("ALTER TABLE agent_claims ADD COLUMN browser_step TEXT").execute(&self.pool).await?;
+        }
         for stmt in [
             "CREATE TABLE IF NOT EXISTS task_failures (
                 id TEXT PRIMARY KEY,
@@ -226,6 +231,20 @@ impl Database {
     pub async fn failures_of(&self, task_id: &str) -> Result<Vec<Failure>, DbError> {
         let rows = sqlx::query_as::<_, Failure>("SELECT * FROM task_failures WHERE task_id = ? ORDER BY created_at, rowid").bind(task_id).fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(Failure::read).collect())
+    }
+
+    /// Whether the task went back to backlog or ready after its latest failure was recorded (the
+    /// person's Retry, an unblock): what happened since is another run's.
+    pub async fn put_back_since_failure(&self, task_id: &str) -> Result<bool, DbError> {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM task_events WHERE task_id = ? AND to_state IN ('backlog', 'ready') \
+             AND id > (SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'failure')",
+        )
+        .bind(task_id)
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
     }
 
     pub async fn get_failure(&self, id: &str) -> Result<Option<Failure>, DbError> {

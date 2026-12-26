@@ -4,6 +4,8 @@
 //! nothing runs the message again by itself. Any other failed reply reads as before.
 
 use crate::common::*;
+use crate::lost_browser_answer_test::{scroll_while_a_person_has_the_browser, token_of_running};
+use crate::restart_browser_step_test::{env_with, FakeBrowser};
 use kwnt::db::{
     models::Message,
     parked::{NewParkedTurn, ParkedTurn},
@@ -15,8 +17,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
-const CHECK: &str = "Check whether it went through";
-const RETRY: &str = "Retry in the chat sends your message again";
+pub(crate) const CHECK: &str = "Check whether it went through";
+pub(crate) const RETRY: &str = "Retry in the chat sends your message again";
 
 fn send() -> Value {
     json!({"action": "click", "name": "Send"})
@@ -48,15 +50,20 @@ async fn note_busy_step(env: &Env, step: Value) -> String {
 
 /// How a reply ended: the chat, what is parked, and the open Needs-you lines.
 pub(crate) struct End {
-    chat: Vec<Message>,
+    pub(crate) chat: Vec<Message>,
     /// Still waiting to run: a turn that ran keeps its row (`run_by_itself` leaves one).
-    parked: Vec<ParkedTurn>,
-    asks: Vec<String>,
+    pub(crate) parked: Vec<ParkedTurn>,
+    pub(crate) asks: Vec<String>,
     /// Needs-you items opened since `rx` was made, also ones closed again since.
     opened: usize,
 }
 
-pub(crate) async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
+pub(crate) async fn ended(env: &Env, rx: Receiver<RuntimeEvent>) -> End {
+    ended_in(env, rx, &env.a).await
+}
+
+/// [`ended`], for the reply in `chat`.
+pub(crate) async fn ended_in(env: &Env, mut rx: Receiver<RuntimeEvent>, chat: &str) -> End {
     wait_for("the reply to end", || async { env.state.turns.active_turns().is_empty() }).await;
     let items = env.state.db.list_waiting(None).await.unwrap();
     let mut opened = 0;
@@ -68,7 +75,7 @@ pub(crate) async fn ended(env: &Env, mut rx: Receiver<RuntimeEvent>) -> End {
         }
     }
     End {
-        chat: messages(env, &env.a).await,
+        chat: messages(env, chat).await,
         parked: env.state.db.list_parked().await.unwrap().into_iter().filter(|p| p.status == "pending").collect(),
         asks: items.into_iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).map(|i| i.question).collect(),
         opened,
@@ -190,7 +197,7 @@ async fn a_reply_that_goes_silent_after_a_busy_send_is_not_started_over() {
 
 impl End {
     /// One ask, opened once and still open; the chat says it too.
-    fn keeps_one_ask(&self, needle: &str) {
+    pub(crate) fn keeps_one_ask(&self, needle: &str) {
         assert!(self.asks.len() == 1 && self.asks[0].contains(needle), "{:?}", self.asks);
         assert_eq!(self.opened, 1, "and only ever one");
         let notes = self.with_meta("browser_busy_stopped");
@@ -199,13 +206,13 @@ impl End {
 }
 
 /// The marker that makes the fake CLI reply exactly `text`.
-fn replies(text: &str) -> String {
+pub(crate) fn replies(text: &str) -> String {
     use base64::Engine;
     format!("REPLYTEXT:{}", base64::engine::general_purpose::STANDARD.encode(text))
 }
 
 /// A turn of bot A's chat that no message of the person starts (their message closes what waits there).
-async fn run_by_itself(env: &Env, prompt: String, reason: &'static str) {
+pub(crate) async fn run_by_itself(env: &Env, prompt: String, reason: &'static str) {
     let now = chrono::Utc::now();
     let turn = NewParkedTurn {
         kwant_id: env.a.clone(),
@@ -269,7 +276,32 @@ async fn a_reply_still_busy_after_its_retries_keeps_its_one_ask() {
     not_run_again(&env, &end, "CBSSPENT").await;
 }
 
+/// The busy step was harmless and the reply didn't end on it: the person may have done the rest.
+#[tokio::test]
+async fn a_reply_whose_step_was_refused_after_a_harmless_busy_one_is_not_run_again() {
+    let env = env_with(&FakeBrowser::default()).await;
+    let rx = env.state.event_sender.subscribe();
+    let prompt = "Read it CBSREFUSED HANGONCE:cbsrefused:12000 REPLYTAG:cbsrefused";
+    send_with_busy_step(&env, prompt, harmless()).await;
+    let token = token_of_running(&env, &env.a).await;
+    scroll_while_a_person_has_the_browser(&env, &env.a, token).await;
+    let end = ended(&env, rx).await;
+    not_run_again(&env, &end, "CBSREFUSED").await;
+    assert!(end.asks.is_empty() && end.opened == 0, "{:?}", end.asks);
+    assert!(end.with_meta("browser_busy").is_empty(), "{:#?}", end.chat);
+}
+
 // Guards, green before the change too
+
+#[tokio::test]
+async fn a_reply_that_ends_on_a_harmless_busy_step_still_runs_again_by_itself() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    send_with_busy_step(&env, "Read it CBSAGAIN HANGONCE:cbsagain:2500 REPLYTAG:cbsagain", harmless()).await;
+    let end = ended(&env, rx).await;
+    assert_eq!(end.parked.iter().map(|p| p.reason.as_str()).collect::<Vec<_>>(), [busy_retry::REASON_1], "{:#?}", end.chat);
+    assert!(end.asks.is_empty(), "nothing to do: {:?}", end.asks);
+}
 
 #[tokio::test]
 async fn a_reply_that_fails_after_a_harmless_busy_step_reads_as_before() {

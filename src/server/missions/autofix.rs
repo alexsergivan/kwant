@@ -11,7 +11,9 @@
 use super::routes::{bad, conflict, internal, load_task, not_found};
 use super::{emit_task, transition, Actor};
 use crate::db::autofix::{Attempt, ChangeWrite, Failure, NewAttempt, NewFailure, WorkflowChange, TARGETS};
+use crate::db::checkpoints::ToolCall;
 use crate::db::missions::{Task, TaskChange};
+use crate::db::DbError;
 use crate::server::{busy_retry, AppState};
 use axum::{
     extract::{Path, RawQuery, State},
@@ -59,7 +61,7 @@ pub fn settings_error(mode: Option<&str>, pct: Option<i64>) -> Option<String> {
 
 // Classification
 
-const AUTH: [&str; 16] = [
+const AUTH: [&str; 18] = [
     "not logged in",
     "not signed in",
     "/login",
@@ -75,6 +77,8 @@ const AUTH: [&str; 16] = [
     "signed out",
     "key was rejected",
     "no account can run bots",
+    "no longer works. sign in again",
+    "no longer works. update it",
     "no other account is on",
     "no custom api account is on",
 ];
@@ -208,8 +212,46 @@ pub const BUSY_OUTWARD_FIX: &str = "A step that may reach outside met a busy bro
 /// have reached outside), so running the whole task again would only repeat that: AutoFix
 /// doesn't, whatever the class says (0.9.7, busy-retry-transient).
 fn busy_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
-    let exit = busy_retry::gave_up(summary).or_else(|| excerpt.and_then(busy_retry::gave_up))?;
-    Some(if exit == busy_retry::Exit::Outward { BUSY_OUTWARD_FIX } else { BUSY_FIX })
+    Some(if busy_exit(summary, excerpt)? == busy_retry::Exit::Outward { BUSY_OUTWARD_FIX } else { BUSY_FIX })
+}
+
+/// How a failure's run gave up on a busy browser step, if it did. The summary is cut short, so the
+/// excerpt is read too.
+fn busy_exit(summary: &str, excerpt: Option<&str>) -> Option<busy_retry::Exit> {
+    busy_retry::gave_up(summary).or_else(|| excerpt.and_then(busy_retry::gave_up))
+}
+
+/// What the task's latest run left open, in kwnt's own give-up words: a browser step that may have
+/// reached outside and that the browser never answered. It is kept with the run's claim, so it
+/// doesn't matter how the run ended. `None` once the task was put back.
+pub(super) async fn open_step(state: &AppState, task_id: &str) -> Result<Option<String>, DbError> {
+    Ok(state.db.open_browser_step(task_id).await?.map(|s| busy_retry::saved_failure(&s)))
+}
+
+/// Whether the task's latest run left a browser step open that may have reached outside
+/// ([`open_step`]), or failed on one, and nothing put the task back since: only the person can tell
+/// whether that step went through.
+pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<bool, DbError> {
+    if state.db.open_browser_step(task_id).await?.is_some() {
+        return Ok(true);
+    }
+    let failures = state.db.failures_of(task_id).await?;
+    let outward = failures.last().is_some_and(|f| busy_exit(&f.summary, f.excerpt.as_deref()) == Some(busy_retry::Exit::Outward));
+    Ok(outward && !state.db.put_back_since_failure(task_id).await?)
+}
+
+/// Whether the runner let go of `task` (`runner::after_turn`), now failed or blocked, and the
+/// failure that says why is still to be recorded: it follows the move, after the task's snapshot.
+/// Only for [`PLAN_GRACE_MINUTES`], in case it never comes.
+pub(super) async fn failure_due(state: &AppState, task: &Task) -> Result<bool, DbError> {
+    let events = state.db.task_events(&task.id, 50).await?;
+    let mut newest = events.iter().rev().take_while(|e| e.kind != "failure").filter(|e| e.to_state.is_some());
+    let mut let_go = newest.next();
+    // Its last attempt: released to ready, then blocked
+    if let_go.is_some_and(|e| e.to_state.as_deref() == Some("blocked") && e.from_state.as_deref() == Some("ready")) {
+        let_go = newest.next();
+    }
+    Ok(let_go.is_some_and(|e| e.kind == "released" && e.detail_value()["stopped"] != true && Utc::now() - e.created_at < Duration::minutes(PLAN_GRACE_MINUTES)))
 }
 
 /// AutoFix's strategy for `failure`: its class's ([`strategy_for`]), except `none` for kwnt's own
@@ -925,7 +967,9 @@ async fn retry_routine(state: &AppState, a: &Attempt, failed: &Task) {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine's channel is archived")).await;
         return;
     }
-    let Some(run) = crate::server::scheduler::start_run(state, routine, crate::server::scheduler::RETRY).await else {
+    // Built from the failed run's task before the new run starts: the new one is linked to it only after
+    let note = routine_retry_note(state, a, failed).await;
+    let Some(run) = crate::server::scheduler::start_retry(state, routine, note).await else {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine run couldn't start")).await;
         return;
     };
@@ -973,12 +1017,38 @@ pub async fn spend_on_claim(state: &AppState, task_id: &str, claim_id: Option<&s
 pub async fn retry_note(state: &AppState, task: &Task) -> Option<String> {
     let a = state.db.current_attempt(&task.id).await.ok().flatten().filter(|a| a.status == "running")?;
     let failure = state.db.get_failure(&a.failure_id).await.ok().flatten()?;
+    let mut out = why_again(state, task, &a, &failure, task.attempts + 1).await;
+    out.push_str(&format!("KWANT_IDEMPOTENCY_KEY={}\n", a.idempotency_key));
+    let calls = external_lines(state.db.tool_calls_of(&task.id).await.unwrap_or_default());
+    out.push_str(&already_happened(&calls, ", and pass the key where the service accepts one"));
+    Some(out)
+}
+
+/// The most runs a routine retry's note looks back over: far more than a routine is ever retried.
+const EARLIER_RUNS: usize = 20;
+
+/// What the turn of a routine's retry is told: [`retry_note`]'s words, for the new run AutoFix
+/// starts after `failed`, with the external calls of every earlier run it is a retry of, oldest
+/// first. Without the idempotency key: the new run's claim gets this attempt only once it has started.
+async fn routine_retry_note(state: &AppState, a: &Attempt, failed: &Task) -> Option<String> {
+    let failure = state.db.get_failure(&a.failure_id).await.ok().flatten()?;
+    let mut out = why_again(state, failed, a, &failure, used(failed) + 1).await;
+    let mut runs = vec![state.db.tool_calls_of(&failed.id).await.unwrap_or_default()];
+    let mut before = failed.forked_from.clone();
+    while let Some(id) = before.filter(|_| runs.len() < EARLIER_RUNS) {
+        runs.push(state.db.tool_calls_of(&id).await.unwrap_or_default());
+        before = state.db.get_task(&id).await.ok().flatten().and_then(|t| t.forked_from);
+    }
+    let calls = external_lines(runs.into_iter().rev().flatten());
+    out.push_str(&already_happened(&calls, ""));
+    Some(out)
+}
+
+/// The start of a retry's note: which attempt of `task` it is, and why `failure` ended the last one.
+async fn why_again(state: &AppState, task: &Task, a: &Attempt, failure: &Failure, attempt: i64) -> String {
     let mut out = format!(
-        "\n\n[AutoFix] This is attempt {} of {} (strategy {}). The last attempt failed: {}.\n",
-        task.attempts + 1,
-        task.max_attempts,
-        a.strategy,
-        failure.summary
+        "\n\n[AutoFix] This is attempt {attempt} of {} (strategy {}). The last attempt failed: {}.\n",
+        task.max_attempts, a.strategy, failure.summary
     );
     match a.strategy.as_str() {
         "retry_with_diagnostics" => {
@@ -997,25 +1067,28 @@ pub async fn retry_note(state: &AppState, task: &Task) -> Option<String> {
             }
         }
     }
-    out.push_str(&format!("KWANT_IDEMPOTENCY_KEY={}\n", a.idempotency_key));
-    let external: Vec<String> = state
-        .db
-        .tool_calls_of(&task.id)
-        .await
-        .unwrap_or_default()
+    out
+}
+
+/// The external calls among `calls` that weren't denied, a line each, secrets masked.
+fn external_lines(calls: impl IntoIterator<Item = ToolCall>) -> Vec<String> {
+    calls
         .into_iter()
         .filter(|c| c.effect == "external" && c.decision != "denied")
         .map(|c| format!("- {}: {}", c.tool_name, cut(&redact(&c.summary), 160)))
-        .collect();
-    if external.is_empty() {
-        out.push_str("No external calls are recorded for this task yet.");
-    } else {
-        out.push_str(&format!(
-            "These external calls already happened in earlier attempts; check before repeating them, and pass the key where the service accepts one:\n{}",
-            external.iter().rev().take(20).rev().cloned().collect::<Vec<_>>().join("\n")
-        ));
+        .collect()
+}
+
+/// The end of a retry's note: the last 20 external calls, to check before repeating them (`also`
+/// adds to that), or that none are recorded.
+fn already_happened(calls: &[String], also: &str) -> String {
+    if calls.is_empty() {
+        return "No external calls are recorded for this task yet.".into();
     }
-    Some(out)
+    format!(
+        "These external calls already happened in earlier attempts; check before repeating them{also}:\n{}",
+        calls[calls.len().saturating_sub(20)..].join("\n")
+    )
 }
 
 // Board JSON
@@ -1067,7 +1140,11 @@ pub async fn needs_you(state: &AppState, task: &Task) -> Vec<Value> {
             };
             items.push(json!({"kind": "autofix_suggested", "id": a.id, "text": cut(&text, 200)}));
         }
-        if let Some(f) = last {
+        // A step its run left open comes first: the bot may have blocked the task with no failure
+        let open = state.db.open_browser_step(&task.id).await.ok().flatten().is_some();
+        if open {
+            items.push(json!({"kind": "fix_needed", "id": last.map_or(&task.id, |f| &f.id), "text": BUSY_OUTWARD_FIX}));
+        } else if let Some(f) = last {
             let over_budget = || async {
                 let attempts = state.db.attempts_of(&task.id).await.unwrap_or_default();
                 attempts.iter().rev().find(|a| a.failure_id == f.id).is_some_and(|a| a.status == "skipped" && a.reason.starts_with("over_recovery_budget"))
@@ -1444,7 +1521,7 @@ mod tests {
     fn kwants_own_no_account_messages_are_auth() {
         use crate::db::models::LlmProfile;
         use crate::profiles::classify::{FailClass, ProviderFailure};
-        use crate::server::profile_turn::{give_up_notice, switch_notice};
+        use crate::server::profile_turn::{give_up_notice, signed_out_notice, switch_notice};
         let p = |name: &str| LlmProfile {
             id: name.into(),
             engine: "claude".into(),
@@ -1465,6 +1542,8 @@ mod tests {
             switch_notice(&p("Work"), &p("Personal"), &auth, "UTC"),
             crate::drivers::engines::no_engine_notice("Ann", false).0,
             crate::drivers::engines::no_engine_notice("Ann", true).0,
+            signed_out_notice("Ann", &p("Work"), false).0,
+            signed_out_notice("Ann", &p("Work"), true).0,
             crate::drivers::engines::NO_CUSTOM_ACCOUNT.to_string(),
         ];
         for t in &texts {

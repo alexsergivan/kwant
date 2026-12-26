@@ -1,9 +1,12 @@
 // API token handling: the `#kwnt_token=` link, the session cookie and 401s from any `/api` call.
 
+import { READ_LIMIT_MS, readWithin } from './readWithin';
 import { getCurrentSpace, withSpace } from './spaces';
 
 /** Fired on `window` when an `/api` call answers 401 (the token is missing or no longer valid). */
 export const UNAUTHORIZED_EVENT = 'kwnt:unauthorized';
+/** Fired on `window` when the sign-in check itself said this browser is signed out, so nobody has to ask again. */
+export const SIGNED_OUT_EVENT = 'kwnt:signed-out';
 /** Fired when a person-only route (saved passwords, answering approvals, the approvals switch)
  * answers 401 `{person_only:true}`: the rest of the app works, only this action needs the token. */
 export const PERSON_TOKEN_EVENT = 'kwnt:person-token';
@@ -127,11 +130,18 @@ export function installUnauthorizedListener(): void {
   };
 }
 
-export async function fetchAuthStatus(): Promise<AuthStatus> {
-  const res = await fetch('/api/auth/status', { cache: 'no-store' });
-  if (res.status === 403) throw new Error("This page's address isn't allowed to use the API (403). Open kwant at its own address.");
-  if (!res.ok) throw new Error(`The server answered ${res.status}.`);
-  return res.json();
+/** The sign-in check was refused, with a sentence for the person. Every other failure means kwant isn't answering. */
+export class AuthStatusRefused extends Error {}
+
+/** Whether this browser is signed in. Ends after 15 seconds, the answer's text included; `left` aborts when the page goes. */
+export function fetchAuthStatus(left: AbortSignal): Promise<AuthStatus> {
+  return readWithin((...a) => fetch(...a), READ_LIMIT_MS, left, async (send) => {
+    const res = await send('/api/auth/status', { cache: 'no-store' });
+    if (res.status === 403) throw new AuthStatusRefused("This page's address isn't allowed to use the API (403). Open kwant at its own address.");
+    if (res.status >= 400 && res.status < 500) throw new AuthStatusRefused(`The server answered ${res.status}.`);
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    return res.json();
+  });
 }
 
 /** What the server said to a token or one-time link code. */

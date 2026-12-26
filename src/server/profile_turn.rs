@@ -8,6 +8,7 @@ use crate::drivers::engines::{EngineAccount, EngineId, EngineReport, EngineStatu
 use crate::drivers::{find_cli_binary, ApiDriver, CliDriver, Driver};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use crate::profiles::{
     failover_order, global_order, preference_order, Availability, Engine, FailClass, GlobalPlan,
     OrderRules, ProfileStatus, ProviderFailure, SignInBar,
@@ -587,7 +588,7 @@ pub async fn record_failure(state: &AppState, profile: &LlmProfile, failure: &Pr
             &profile.id,
             ProfileStatus {
                 signed_in: Some(false),
-                account_label: None,
+                ..Default::default()
             },
         );
     }
@@ -663,6 +664,189 @@ pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool
         "gave_up": true,
         "account": { "profile_id": last.id, "name": last.name, "engine": engine_label(last), "fix": fix },
     }))
+}
+
+/// The account to name when nothing in `space` can run a turn because a sign-in was lost: an
+/// enabled account whose last turn was refused as signed out or with a bad key, the newest first.
+/// With it, whether it runs on a key. `None` when no account was: the space never had one that
+/// worked, or its engine was turned off or uninstalled since, which signing in wouldn't fix.
+pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfile, bool)> {
+    let ids = state.db.lost_sign_in_ids(space).await.ok().filter(|ids| !ids.is_empty())?;
+    let profiles = state.db.list_profiles(space).await.ok()?;
+    let keyed = super::profile_routes::keyed_ids(state, &profiles).await;
+    ids.iter().filter_map(|id| profiles.iter().find(|p| &p.id == id)).find_map(|p| {
+        let keyed = matches!(p.kind.as_str(), "api_key" | "custom_api") || keyed.contains(&p.id);
+        let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
+        let engine = if keyed { api } else { cli };
+        let gone = !keyed && state.engines.status(engine) == EngineStatus::NotInstalled;
+        (state.engines.is_enabled(engine) && !gone).then(|| (p.clone(), keyed))
+    })
+}
+
+/// Why nothing in a space can run a bot's turn, for the notice in its chat.
+pub enum Stuck {
+    /// The bot is pinned to Ollama, which isn't answering at this address.
+    OllamaDown(String),
+    /// This account worked until its sign-in (or, `true`, its key) was lost.
+    SignedOut(Box<LlmProfile>, bool),
+    /// No account here ever worked, or its engine is off or gone.
+    NoAccount,
+    /// The space's own switch keeps its turns off this computer's accounts.
+    HostOff,
+}
+
+impl Stuck {
+    /// The chat message `bot` leaves, and its `meta`.
+    pub fn notice(&self, bot: &str) -> (String, serde_json::Value) {
+        use crate::drivers::engines::{no_engine_notice, ollama_down_notice};
+        match self {
+            Stuck::OllamaDown(root) => ollama_down_notice(bot, root),
+            Stuck::SignedOut(account, keyed) => signed_out_notice(bot, account, *keyed),
+            Stuck::NoAccount => no_engine_notice(bot, false),
+            Stuck::HostOff => no_engine_notice(bot, true),
+        }
+    }
+}
+
+/// The models a turn of a bot pinned to `pin` can run on in `space` now, or why there are none: the
+/// one check a turn and a routine that is about to start share. Empty only for a bot pinned to Custom
+/// API, which runs on its account even when that account's last check failed.
+pub async fn can_run(state: &AppState, space: &SpaceId, pin: &str) -> Result<Vec<crate::drivers::ModelDescriptor>, Stuck> {
+    use crate::drivers::engines::SECOND_LOOK;
+    // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
+    if state.config.hosted {
+        super::hosted_ai::seed_space(state, space).await;
+    }
+    let profile_engines = profile_engines(state, space).await;
+    let host_off = host_off(state, space).await;
+    let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
+    let pinned = crate::router::parse_pin(super::hosted_ai::turn_pin(state, pin)).family;
+    if !models.is_empty() || pinned.as_deref() == Some(Engine::Custom.as_str()) {
+        return Ok(models);
+    }
+    // Ollama may have come up after its last check (a restart): look once more, joining a check
+    // already running, before saying nothing can run (26c)
+    let pinned_ollama = pinned.as_deref() == Some("local_ollama");
+    let env = super::engine_routes::probe_env(state).await;
+    if (pinned_ollama || env.ollama_configured)
+        && !matches!(state.engines.status(EngineId::Ollama), EngineStatus::Ready | EngineStatus::Disabled)
+        && state.engines.recheck_joined(EngineId::Ollama, &env, SECOND_LOOK).await == EngineStatus::Ready
+    {
+        let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
+        if !models.is_empty() {
+            return Ok(models);
+        }
+    }
+    // Say why when it's this space's own switch, so nobody hunts for a broken engine; a bot pinned
+    // to Ollama says Ollama isn't answering, never "add an account"
+    if pinned_ollama && state.engines.is_enabled(EngineId::Ollama) {
+        return Err(Stuck::OllamaDown(env.ollama_root));
+    }
+    if !host_off.is_empty() {
+        return Err(Stuck::HostOff);
+    }
+    // An account that worked until its sign-in was lost is named, never "add one"
+    Err(match lost_sign_in(state, space).await {
+        Some((account, keyed)) => Stuck::SignedOut(Box::new(account), keyed),
+        None => Stuck::NoAccount,
+    })
+}
+
+/// Runs the sign-in checks a restart forgot. Until its first check an account counts as one that
+/// works, so a turn right after the start isn't refused; a routine can wait for the answer instead.
+pub async fn finish_first_checks(state: &AppState, space: &SpaceId) {
+    super::engine_routes::load_disabled(state).await;
+    if EngineId::ALL.into_iter().any(|id| state.engines.status(id) == EngineStatus::Checking) {
+        let env = super::engine_routes::probe_env(state).await;
+        state.engines.recheck(&env).await;
+    }
+    let Some((mut profiles, avail)) = accounts(state, space).await else { return };
+    profiles.retain(|p| {
+        let known = avail.signed_in.contains(&p.id) || avail.signed_out.contains(&p.id);
+        p.enabled && !known && !matches!(p.kind.as_str(), "system" | "api_key")
+    });
+    state.profiles.statuses(&profiles, &avail.with_key).await;
+    for p in &profiles {
+        refresh_custom(state, p, false).await;
+    }
+}
+
+/// Where a turn that no account could run leaves why, for a caller that shows it somewhere else
+/// than the chat (the project map). Only sentences kwant wrote are ever left here, by the code that
+/// wrote them: a turn's `Err` can also carry an engine's own text, and no reading of that text
+/// could tell the two apart for sure.
+#[derive(Debug, Clone, Default)]
+pub struct CantRun(Arc<Mutex<Option<String>>>);
+
+impl CantRun {
+    /// Keeps `notice` (a chat notice of `bot`) without its "⚠️ [bot] " front.
+    pub fn leave(&self, bot: &str, notice: &str) {
+        let line = notice.strip_prefix(&format!("⚠️ [{bot}] ")).unwrap_or(notice);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(super::routes::scrub_urls(line.trim()));
+    }
+
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// Why a turn that shows its failure outside a chat gave no reply.
+#[derive(Debug, Clone, Default)]
+pub struct TurnFailed {
+    /// The turn's error. It can carry an engine's own words, so it's never shown to the person.
+    pub error: String,
+    /// kwant's own sentence when no account could run the turn (see [`CantRun`]): safe to show.
+    pub cant_run: Option<String>,
+}
+
+impl From<String> for TurnFailed {
+    fn from(error: String) -> Self {
+        TurnFailed { error, cant_run: None }
+    }
+}
+
+/// One turn for a caller that shows a failure outside the chat, at most `limit` long (then its
+/// error is `timed_out`). The sentence slot is this turn's own, so an earlier try's never carries
+/// over, and it only counts when the turn itself ended.
+pub(super) async fn turn_or_why(
+    scope: &super::routes::TurnScope,
+    bot: &crate::db::models::Kwant,
+    prompt: String,
+    mut opts: super::routes::TurnOpts,
+    limit: std::time::Duration,
+    timed_out: &str,
+) -> Result<String, TurnFailed> {
+    let slot = CantRun::default();
+    opts.cant_run = Some(slot.clone());
+    match tokio::time::timeout(limit, super::routes::turn_once(scope, bot, prompt, opts)).await {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(error)) => Err(TurnFailed { error, cant_run: slot.take() }),
+        Err(_) => Err(timed_out.to_string().into()),
+    }
+}
+
+/// The chat message `bot` leaves when nothing can run its turn because the sign-in (or key,
+/// `keyed`) of account `p` was refused, and its `meta`: kind `setup_needed`, reason `signed_out`,
+/// with the card's own line and the account its button opens (as in [`gave_up_account`]).
+pub fn signed_out_notice(bot: &str, p: &LlmProfile, keyed: bool) -> (String, serde_json::Value) {
+    let what = if keyed { "key" } else { "sign-in" };
+    let label = engine_label(p);
+    let which = match p.kind.as_str() {
+        "system" => format!("The {label} {what} on this computer"),
+        "custom_api" => format!("The {what} for the Custom API account \"{}\"", p.name),
+        _ => format!("The {what} for the {label} account \"{}\"", p.name),
+    };
+    let line = format!("{which} no longer works.");
+    let (fix, act) = if keyed { ("update_key", "Update it") } else { ("sign_in", "Sign in again") };
+    (
+        format!("⚠️ [{bot}] {line} {act} in {ACCOUNTS_PAGE}."),
+        serde_json::json!({
+            "kind": "setup_needed",
+            "reason": "signed_out",
+            "line": line,
+            "account": { "profile_id": p.id, "name": p.name, "engine": label, "fix": fix },
+        }),
+    )
 }
 
 /// How a person names an account's engine: "Claude", "Codex", "Grok", "Mistral", or a Custom API
@@ -825,6 +1009,47 @@ mod tests {
         assert_eq!(gave_up_account(&host, &auth, true).unwrap()["account"]["fix"], "update_key");
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         assert_eq!(gave_up_account(&work, &quota, false), None);
+    }
+
+    #[test]
+    fn signed_out_notice_names_the_account_and_what_fixes_it() {
+        let host = profile("h", "This machine", "system", 0, false);
+        let work = profile("p1", "Work", "subscription", 0, true);
+        let page = "Settings › This space › Apps & accounts";
+        for (p, keyed, line, act) in [
+            (&host, false, "The Claude sign-in on this computer no longer works.", "Sign in again"),
+            (&host, true, "The Claude key on this computer no longer works.", "Update it"),
+            (&work, false, "The sign-in for the Claude account \"Work\" no longer works.", "Sign in again"),
+            (&profile("p2", "Work", "api_key", 0, true), true, "The key for the Claude account \"Work\" no longer works.", "Update it"),
+            (&profile("p3", "Maestro", "custom_api", 0, true), true, "The key for the Custom API account \"Maestro\" no longer works.", "Update it"),
+        ] {
+            let (text, meta) = signed_out_notice("Ann", p, keyed);
+            assert_eq!(text, format!("⚠️ [Ann] {line} {act} in {page}."));
+            assert_eq!(meta["kind"], "setup_needed");
+            assert_eq!(meta["reason"], "signed_out");
+            assert_eq!(meta["line"], line);
+            assert_eq!(meta["account"]["profile_id"], p.id.as_str());
+            assert_eq!(meta["account"]["fix"], if keyed { "update_key" } else { "sign_in" });
+        }
+        assert_eq!(signed_out_notice("Ann", &host, false).1["account"]["engine"], "Claude");
+    }
+
+    #[test]
+    fn cant_run_keeps_the_sentence_without_the_bot() {
+        let why = CantRun::default();
+        assert_eq!(why.take(), None);
+        why.clone().leave("Ann", &signed_out_notice("Ann", &profile("p1", "Work", "subscription", 0, true), false).0);
+        let line = "The sign-in for the Claude account \"Work\" no longer works. Sign in again in Settings › This space › Apps & accounts.";
+        assert_eq!(why.take().as_deref(), Some(line));
+        assert_eq!(why.take(), None, "taken once");
+        // A bot's name with brackets of its own, and a sentence that never had the front
+        why.leave("Ann] [x", "⚠️ [Ann] [x] This machine is off.");
+        assert_eq!(why.take().as_deref(), Some("This machine is off."));
+        why.leave("Ann", "Every model is out until 09:00 CET.");
+        assert_eq!(why.take().as_deref(), Some("Every model is out until 09:00 CET."));
+        // An address keeps no path, as in the error the turn returns
+        why.leave("Ann", "⚠️ [Ann] Ollama isn't answering at http://me:pw@127.0.0.1:1/x?k=1 now.");
+        assert_eq!(why.take().as_deref(), Some("Ollama isn't answering at http://127.0.0.1:1/… now."));
     }
 
     #[test]

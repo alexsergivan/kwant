@@ -181,6 +181,8 @@ pub const CLOSED_DISMISSED: &str = "dismissed";
 pub const CLOSED_STOPPED: &str = "stopped";
 /// The chat it belonged to was archived (archived-channel-quiet).
 pub const CLOSED_CHANNEL_ARCHIVED: &str = "channel_archived";
+/// The person wrote in its chat (a stopped waiting item; dismissed-check-after-a-day).
+pub const CLOSED_PERSON_WROTE: &str = "person_wrote";
 
 impl Database {
     /// Additive: partial indexes so the away queries never scan delegations or routine runs.
@@ -195,7 +197,8 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS messages_chain_done ON messages (created_at) WHERE instr(meta, '\"chain_done\"') > 0",
             // 22i: failed or stuck items that left Needs attention without their row changing (a
             // later reply of the bot in that chat, or the person's Dismiss); also the Dismiss audit
-            // trail for waiting items (`kind` 'waiting'). Additive: an old binary ignores it.
+            // trail for waiting items (`kind` 'waiting'), and when the person's message closed a
+            // stopped one. Additive: an old binary ignores it.
             "CREATE TABLE IF NOT EXISTS attention_closed (
                 kind TEXT NOT NULL,
                 ref_id TEXT NOT NULL,

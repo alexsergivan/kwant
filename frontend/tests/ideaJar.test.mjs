@@ -237,6 +237,31 @@ test('failed shows its chip and line, and the raw error is never rendered anywhe
   assert.ok(!s.includes('boom') && !s.includes('stack trace'));
 });
 
+const slipOf = (over) => {
+  const idea = m.parseIdea({ ...clone(FIX.ideas.find((i) => i.status === 'failed')), error: 'engine words', ...over });
+  return m.renderToStaticMarkup(h(m.IdeaSlip, { idea, botName: 'Rigel', botNames: [], now: NOW }));
+};
+const GARBLED = 'Rigel’s take came back garbled twice. Nothing was changed.';
+
+test('a failed slip shows kwant’s own reason when the server sends one', () => {
+  const why = 'The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts.';
+  const s = slipOf({ failed_why: ` ${why} ` });
+  assert.ok(s.includes(why.replace('&', '&amp;')) && !s.includes('garbled'));
+  assert.ok(!s.includes('engine words'));
+  const markup = slipOf({ failed_why: '<img src=x>' });
+  assert.ok(markup.includes('&lt;img src=x&gt;'), 'shown as text');
+  assert.equal(m.parseIdea({ ...FIX.ideas[0], failed_why: 'x'.repeat(900) }).failed_why.length, 300, 'bounded');
+});
+
+test('a failed slip keeps its line without a reason, and with an older server', () => {
+  // undefined: an older server doesn’t send the field at all
+  for (const failed_why of [undefined, null, '', '  ', 7, { a: 1 }]) {
+    const s = slipOf({ failed_why });
+    assert.ok(s.includes(GARBLED), JSON.stringify(failed_why));
+    assert.ok(!s.includes('engine words'));
+  }
+});
+
 test('idea text is plain text: markup in data is shown as text, never as HTML', () => {
   const idea = { ...m.parseIdea(FIX.ideas[0]), text: '<img src=x onerror=alert(1)> ask @Pixel' };
   const s = m.renderToStaticMarkup(h(m.IdeaSlip, { idea, botName: null, botNames: ['Pixel'], now: NOW }));

@@ -426,7 +426,9 @@ fn last_attempt_reason(err: Option<&str>, denied: Option<&str>) -> String {
 /// After a runner turn of `task_id`: still `working` means the bot didn't finish or let go, so the
 /// lease is released (one attempt used). With AutoFix on, a task with attempts left parks in
 /// `failed` for it (§13), and the failure is recorded: the turn's error, a denied action since
-/// `started`, or a stall; a task left waiting on the person records `needs_input`.
+/// `started`, or a stall; a task left waiting on the person records `needs_input`. A turn that
+/// ended on a busy browser step that may have reached outside parks its task too, whatever
+/// AutoFix is set to: the person looks first, then retries it.
 pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, started: chrono::DateTime<chrono::Utc>) {
     super::lessons::note_self_check(state, task_id, started).await;
     // Waiting on nothing (its cards were answered or withdrawn) is still working: release it
@@ -454,13 +456,23 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
         }
         return;
     }
-    let park = super::autofix::parks(state, &t, true).await;
-    let change = TaskChange {
-        kind: "released".into(),
-        reason: Some("the runner turn ended without a review".into()),
-        attempt: true,
-        ..Default::default()
+    // A step its run left open counts as the way it ended, whatever the turn itself said. While
+    // that can't be read the task isn't let go: its lease runs out, and the sweep asks again
+    let open = match super::autofix::open_step(state, &t.id).await {
+        Ok(open) => open.filter(|_| err.and_then(busy_retry::gave_up) != Some(busy_retry::Exit::Outward)),
+        Err(e) => {
+            tracing::warn!(task_id = %t.id, error = %e, "couldn't read how a runner turn ended");
+            return;
+        }
     };
+    let open = open.map(|step| format!("{step}: {}", err.unwrap_or("the runner turn ended without a review")));
+    let err = open.as_deref().or(err);
+    let parks = super::autofix::parks(state, &t, true).await;
+    // AutoFix wouldn't park it, but only the person can tell whether its last step went through
+    let check_first = !parks && t.attempts + 1 < t.max_attempts && err.and_then(busy_retry::gave_up) == Some(busy_retry::Exit::Outward);
+    let park = parks || check_first;
+    let reason = if check_first { super::autofix::BUSY_OUTWARD_FIX } else { "the runner turn ended without a review" };
+    let change = TaskChange { kind: "released".into(), reason: Some(reason.into()), attempt: true, ..Default::default() };
     let to = if park { "failed" } else { "ready" };
     if transition(state, &t.id, "working", to, Actor::Kwant, "kwant", change).await.is_err() {
         return;

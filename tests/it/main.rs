@@ -54,6 +54,10 @@ mod limit_5_hour_wording_test;
 
 // Group 3: Settings
 mod settings_save_failure_test;
+mod team_repo_link_test;
+
+// Group 7: hand-offs between bots
+mod waiting_hand_off_keeps_its_place_test;
 
 // Group 4: signing in
 mod cloud_signin_test;
@@ -61,10 +65,36 @@ mod cloud_signin_test;
 // Group 5: a failed reply in the person's own chat
 mod chat_busy_send_test;
 mod restart_browser_step_test;
+mod unread_page_test;
 
 // Group 6: work that runs by itself
+mod task_after_a_send_test;
 mod unwatched_busy_send_test;
+
+// Groups 5 and 6: what kwant starts by itself after a lead's turn that ended on a busy browser step
+mod keep_going_after_a_busy_send_test;
+mod next_step_after_a_busy_send_test;
+
+// Groups 5 and 6: a busy browser step in the turns that aren't a plain reply or hand-off
+mod busy_send_other_turns_test;
+mod check_question_stays_test;
+mod dropped_retry_says_so_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;
 mod lost_browser_answer_test;
+
+// Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
+mod late_answer_fails_test;
+
+// Groups 5 and 6: a hand-off whose turn after a late answer waits for a limit
+mod late_answer_waits_test;
+
+// Groups 5 and 6: work kwant stopped because it went silent, right after a send it may have made
+mod stuck_work_says_check_first_test;
+
+// Groups 5 and 6: a routine run kwant stopped because it went silent
+mod stuck_routine_says_went_silent_test;
+
+// Groups 5 and 6: a routine run AutoFix starts again, told what the earlier runs did
+mod routine_retry_says_what_was_done_test;
