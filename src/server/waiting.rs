@@ -599,6 +599,7 @@ mod tests {
             reminded_at: None,
             kind: kind.map(Into::into),
             retry: None,
+            check_question: false,
         };
         let card = crate::db::questions::Question {
             id: "q".into(),
