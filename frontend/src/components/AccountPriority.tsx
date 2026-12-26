@@ -276,7 +276,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
     );
   };
 
-  /** A Not used or Not set up row, with its one button: Turn on, Sign in or Set up. */
+  /** A Not used or Not set up row, with its one button: Turn on, Sign in, Replace key (Add key) or Set up. */
   const restRow = ({ p, reason, engineOff }: (typeof groups.notUsed)[number]) => (
     <li
       key={p.id}
@@ -290,7 +290,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         </p>
         <p className="mt-0.5 text-meta text-zinc-500 break-words">
           {p.kind === 'system' ? 'On this computer' : p.name} ·{' '}
-          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : 'Not installed'}
+          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : reason === 'key_refused' ? priorityStatus(p, engineOf(p), now).label : 'Not installed'}
           {usedLine(p, 'off') && <span> · {usedLine(p, 'off')}</span>}
         </p>
       </div>
@@ -305,7 +305,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         >
           Turn on<span className="sr-only"> {nameOf(p)}</span>
         </button>
-      ) : reason === 'signed_out' ? (
+      ) : reason === 'signed_out' || reason === 'key_refused' ? (
         <button
           type="button"
           className={usedLine(p, 'off') ? `${smallBtn} border-warn/40 bg-warn/10 text-warn hover:bg-warn/20` : linkBtn}
@@ -314,7 +314,8 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
           onClick={() => onSignIn?.(p)}
           disabled={!onSignIn}
         >
-          Sign in<span className="sr-only"> to {nameOf(p)}</span>
+          {reason === 'signed_out' ? 'Sign in' : p.has_key ? 'Replace key' : 'Add key'}
+          <span className="sr-only"> {reason === 'signed_out' ? 'to' : 'for'} {nameOf(p)}</span>
         </button>
       ) : (
         <button type="button" className={plainBtn} data-set-up onClick={() => onSetUp?.(p)} disabled={!onSetUp}>
