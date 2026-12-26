@@ -1178,7 +1178,6 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
     }
 }
 
-/// `row` with its id, space and references moved to the plan's ids.
 /// The error a step that was mid-run on the other kwant arrives with.
 pub const STEP_STOPPED_BY_MOVE: &str = "Stopped when this space moved. Run it again here if it's still needed.";
 
@@ -1188,6 +1187,20 @@ const YES_BY: &str = "person";
 /// SQLite's extended code for a trigger's `RAISE(ABORT, …)`.
 const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
 
+/// Takes the id of the account a saved reply ran on out of its `meta.ran_on`. It names an account of
+/// the old kwant, and This machine has the same id on every computer, so here it would read as proof
+/// that this computer's sign-in worked (`Database::sign_in_worked`). The rest stays: the chat shows
+/// it, the account's name included. A meta that can't be read moves as it is.
+fn forget_account(message: &mut RowMap) {
+    let Some(Value::String(text)) = message.get_mut("meta") else { return };
+    let Ok(mut meta) = serde_json::from_str::<Value>(text) else { return };
+    let ran_on = meta.get_mut("ran_on").and_then(Value::as_object_mut);
+    if ran_on.is_some_and(|r| r.remove("profile_id").is_some()) {
+        *text = meta.to_string();
+    }
+}
+
+/// `row` with its id, space and references moved to the plan's ids.
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
     let mut out = row.clone();
     if table != "kwant_scope" {
@@ -1216,6 +1229,7 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
         out.insert((*col).to_string(), mapped);
     }
     match table {
+        "messages" => forget_account(&mut out),
         // Its secret stayed in the vault of the kwant it came from: off until the person reconnects it
         "life_sources" => {
             out.insert("enabled".into(), Value::from(0));
