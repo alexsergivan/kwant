@@ -5723,9 +5723,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           // Mark handled and the message box work during that wait. Once the item is closed, here or on another device,
           // nothing would ask, so look again: the list first, then the chat, which has what they're sending right now.
           const { waiting } = await awayApi.get();
-          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new Error('it isn’t waiting for you anymore');
           target = resendTarget(messagesCacheRef.current[openCtx] ?? messages, item.message_id, asksFirst);
-          if (!target) throw new Error('you’ve written in this chat since it stopped');
+          // Their message closes the item too, so this reason goes first.
+          if (!target) throw new Error('You’ve written in this chat since, so your earlier message wasn’t sent again.');
+          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new Error('This is already handled, so your message wasn’t sent again.');
         }
         let notNow = false;
         const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });

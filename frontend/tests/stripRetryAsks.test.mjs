@@ -306,3 +306,29 @@ test('Mark handled during the wait, with another ask behind it: that one shows n
   assert.equal(sends.length, 0);
   assert.equal(failedNow() === null, true);
 });
+
+// ---- the reason is on the strip itself, not behind Show details ----
+const reasonShows = async (reason) => {
+  const strip = await until('that it couldn’t', failedNow);
+  assert.equal(strip.querySelector('.kw-msg-head').textContent, 'Couldn’t retry.');
+  assert.equal(strip.querySelector('.kw-msg-why').textContent, `${reason} If it keeps failing, write to Ann.`);
+  assert.equal(strip.querySelector('details') === null, true, 'nothing is behind Show details');
+  assert.equal(sends.some((s) => s.retry), false, 'and nothing went out again');
+};
+
+test('closed meanwhile: the strip says it is already handled', async () => {
+  await open(chatWith(NOTICES['a restart']));
+  waiting = [];
+  await press(retry());
+  await reasonShows('This is already handled, so your message wasn’t sent again.');
+});
+
+test('the person wrote meanwhile: the strip says so, though that closed the item too', async () => {
+  await open(chatWith(NOTICES['a restart']));
+  const go = holdVersion();
+  await press(retry());
+  await write('It went out, thanks');
+  assert.equal(waiting.length, 0, 'their message closed it');
+  await go();
+  await reasonShows('You’ve written in this chat since, so your earlier message wasn’t sent again.');
+});
