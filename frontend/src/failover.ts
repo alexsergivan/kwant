@@ -60,11 +60,15 @@ export function priorityStatus(p: Profile, engine: EngineInfo | undefined, now =
   return { tone: s.tone, label: s.label === 'Needs sign-in' ? 'Signed out' : s.label };
 }
 
-/** Not-installed and signed-out accounts can't take a turn, so they sit outside the ranked order. A saved
- * limit ("Out until 03:00") or "Off" is the person's or the provider's state, so those stay ranked. */
+/** It can't run until its key is added or replaced: it has none ("No key", which `accountState` never says of a server not
+ * known to need one, unless it refused a turn), or its last turn was refused for the key it has. */
+const needsKey = (p: Profile, label: string): boolean => label === 'No key' || (label === 'Key rejected' && p.last_error === 'auth');
+
+/** Not-installed and signed-out accounts, and ones whose key is missing or was refused, can't take a turn, so they sit
+ * outside the ranked order. A saved limit ("Out until 03:00") or "Off" is the person's or the provider's state, so those stay ranked. */
 export function isRanked(p: Profile, engine: EngineInfo | undefined, now = Date.now()): boolean {
   const { label } = priorityStatus(p, engine, now);
-  return label !== 'Not installed' && label !== 'Signed out';
+  return label !== 'Not installed' && label !== 'Signed out' && !needsKey(p, label);
 }
 
 /** The order split for display: the ranked list (reorderable) and the rest, each in failover order.
@@ -80,13 +84,13 @@ export function splitRanked(
   return { ranked, unranked };
 }
 
-/** Why an account sits under "Not used", and so its one button: Turn on, Sign in or Set up. */
-export type NotUsedReason = 'off' | 'signed_out' | 'not_installed';
+/** Why an account sits under "Not used", and so its one button: Turn on, Sign in, Add or Replace key, or Set up. */
+export type NotUsedReason = 'off' | 'signed_out' | 'needs_key' | 'not_installed';
 
 export interface AccountGroups {
   /** On and able to take a turn, in failover order: [0] is "Used first", the rest "If it runs out". */
   used: Profile[];
-  /** Off, signed out or not installed: never in the order, each with its reason. */
+  /** Off, signed out, its key missing or refused, or not installed: never in the order, each with its reason. */
   notUsed: Array<{ p: Profile; reason: NotUsedReason; engineOff: boolean }>;
 }
 
@@ -105,6 +109,7 @@ export function accountGroups(order: Profile[], engineOf: (p: Profile) => Engine
     const { label } = priorityStatus(p, e, now);
     if (label === 'Not installed') notUsed.push({ p, reason: 'not_installed', engineOff });
     else if (label === 'Signed out') notUsed.push({ p, reason: 'signed_out', engineOff });
+    else if (needsKey(p, label)) notUsed.push({ p, reason: 'needs_key', engineOff });
     else used.push(p);
   }
   return { used, notUsed };
