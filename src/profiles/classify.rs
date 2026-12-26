@@ -537,6 +537,16 @@ pub(crate) fn is_credential_key(name: &str) -> bool {
             .any(|k| after_separator(k, false))
 }
 
+/// Whether `word`, what stands between a bare `Bearer` and the next space, is prose rather than a
+/// key: all lowercase ("Bearer token", "bearer of"), also with a sentence's punctuation after it
+/// ("a Bearer header."). Punctuation inside it (`abc.def`) or on its own (`...`) is no prose, nor
+/// is a word before a colon: a value may follow (`Bearer value: …`). The live text asks this too,
+/// so what is shown live is what is saved.
+pub(crate) fn is_prose_after_bearer(word: &str) -> bool {
+    let bare = word.trim_end_matches(['.', ',', ';', '!', '?', ')']);
+    word.is_empty() || (!bare.is_empty() && bare.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
 /// Masks the password in URL userinfo, keeping the user and host:
 /// `postgres://bob:hunter2@db/x` → `postgres://bob:[redacted]@db/x`.
 fn mask_url_passwords(text: &str) -> String {
@@ -630,11 +640,11 @@ pub fn mask_credentials(text: &str) -> String {
         }
         let mut j;
         if name == "bearer" {
-            // a bare `Bearer <token>`; an all-lowercase word is prose ("Bearer token", "bearer of")
+            // a bare `Bearer <token>`, unless the word after it is prose
             j = skip_spaces(i);
             let word = &text[j..];
             let word = &word[..word.find(char::is_whitespace).unwrap_or(word.len())];
-            if j == i || word.is_empty() || word.bytes().all(|b| b.is_ascii_lowercase()) {
+            if j == i || is_prose_after_bearer(word) {
                 continue;
             }
         } else {
@@ -1295,6 +1305,40 @@ mod tests {
             "Authorization: Bearer",
         ] {
             assert_eq!(redact_detail(text, 500), text, "{text}");
+        }
+    }
+
+    /// bearer-in-a-sentence: the punctuation a sentence puts after the word doesn't make it a key.
+    #[test]
+    fn a_lowercase_word_after_bearer_with_punctuation_is_prose() {
+        for mark in [".", ",", ";", "!", "?", ")", ").", "..."] {
+            for text in [format!("missing Bearer header{mark}"), format!("a bearer scheme{mark} And more")] {
+                assert_eq!(mask_credentials(&text), text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_after_bearer_with_punctuation_stays_hidden() {
+        for (text, want) in [
+            ("Bearer abc.def", "Bearer [redacted]"),
+            ("Bearer abc.def. b", "Bearer [redacted] b"),
+            ("Bearer abc,def b", "Bearer [redacted],def b"),
+            ("Bearer abc-1. b", "Bearer [redacted] b"),
+            ("Bearer Abc. b", "Bearer [redacted] b"),
+            ("Bearer abc123. b", "Bearer [redacted] b"),
+            ("Bearer abc123, b", "Bearer [redacted], b"),
+            ("Bearer .abc b", "Bearer [redacted] b"),
+            ("Bearer ключ. b", "Bearer [redacted] b"),
+            ("Bearer ... b", "Bearer [redacted] b"),
+            // a colon is where a value starts, not the end of a sentence
+            ("Bearer header: b", "Bearer [redacted] b"),
+            ("Bearer token: Bearer tulip7 b", "Bearer [redacted] Bearer [redacted] b"),
+            ("Authorization: Bearer abc. b", "Authorization: Bearer [redacted] b"),
+            ("Authorization: Bearer header, b", "Authorization: Bearer [redacted], b"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
         }
     }
 
