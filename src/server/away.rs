@@ -441,6 +441,10 @@ pub(super) async fn stopped_items(state: &AppState, space: &SpaceId, by_request:
         if request.is_some() {
             card["title_is_request"] = json!(true);
         }
+        // check-question-comes-first: the bot's row shows this one before its other open items
+        if w.check_question {
+            card["check_question"] = json!(true);
+        }
         out.push(card);
     }
     // A sign-in, code or CAPTCHA step the person hasn't done: the bot's work waits on it (0.9.5,

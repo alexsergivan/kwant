@@ -1377,13 +1377,16 @@ fn execute_single_turn(
 /// chat's stop button cancels it. The prompt message must already be saved. Returns the id of
 /// the kwant's reply, or `Err` with why there is none. Every reply of the turn (its busy retries
 /// and automatic continuation too) has `run_id` in its meta under
-/// [`super::scheduler::ROUTINE_RUN_KEY`], so the run reads only its own steps (26b D1).
+/// [`super::scheduler::ROUTINE_RUN_KEY`], so the run reads only its own steps (26b D1). `told` is
+/// what only this bot reads, after `prompt` (see [`super::scheduler::start_retry`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_routine_turn(
     state: &AppState,
     kwant: &Kwant,
     channel_id: Option<String>,
     thread_id: Option<String>,
     prompt: String,
+    told: Option<&str>,
     routine_name: &str,
     run_id: &str,
 ) -> Result<Option<String>, String> {
@@ -1395,7 +1398,7 @@ pub(super) async fn run_routine_turn(
         extra_meta: Some(serde_json::json!({ key: run_id })),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), Some(run_id)).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, told, opts, true, Vec::new(), Some(run_id)).await
 }
 
 /// pa14b: a wall's one best-30 pick (see [`crate::pocket::wall_pick`]). Nobody asked for the
@@ -1416,7 +1419,7 @@ pub(crate) async fn run_pocket_pick_turn(
         purpose: Some(label.to_string()),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), None).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, None, opts, true, Vec::new(), None).await
 }
 
 /// [`run_routine_turn`] with the routing card for the reply (`meta.routing`) and extra stop keys
@@ -1433,12 +1436,14 @@ pub(super) async fn run_routed_turn(
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
     let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys, None).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, None, opts, false, stop_keys, None).await
 }
 
 /// [`run_routed_turn`] with any turn options (`opts` makes them; called again for each busy
 /// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]). `run_id` is the routine run
 /// it works for: a Stop by the person is noted for it, so the run isn't started again by itself.
+/// `told` follows `prompt` in this bot's own turn and its busy retries. A teammate it hands on to
+/// gets `prompt` alone: a hand-off's text shows in the chat.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn_with(
     state: &AppState,
@@ -1446,6 +1451,7 @@ async fn run_turn_with(
     channel_id: Option<String>,
     thread_id: Option<String>,
     prompt: String,
+    told: Option<&str>,
     mut opts: impl FnMut() -> TurnOpts,
     unwatched: bool,
     stop_keys: Vec<String>,
@@ -1454,9 +1460,10 @@ async fn run_turn_with(
     let context_key = thread_id.clone().or_else(|| channel_id.clone()).unwrap_or_else(|| kwant.id.clone());
     let job = state.turns.start_job(std::iter::once(context_key.clone()).chain(stop_keys));
     let scope = scope_for(state, kwant, channel_id, thread_id, &job, 0).await?;
+    let asked = format!("{prompt}{}", told.unwrap_or_default());
     let reply = if unwatched {
         let scope = &scope;
-        super::busy_retry::unwatched(scope, &kwant.name, &prompt, |p, slot| {
+        super::busy_retry::unwatched(scope, &kwant.name, &asked, |p, slot| {
             let mut o = opts();
             o.busy_slot = Some(slot.clone());
             // The continuation's reply is the same turn's, so it keeps the turn's extra meta
@@ -1469,7 +1476,7 @@ async fn run_turn_with(
         })
         .await
     } else {
-        let reply = try_kwant_turn(&scope, kwant, prompt.clone(), opts()).await;
+        let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
     if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
@@ -3689,50 +3696,14 @@ async fn run_kwant_turn_inner(
 
     {
         let space = SpaceId::new(&target_kwant.space_id);
-        // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
-        if state.config.hosted {
-            super::hosted_ai::seed_space(state, &space).await;
-        }
-        let profile_engines = super::profile_turn::profile_engines(state, &space).await;
-        let host_off = super::profile_turn::host_off(state, &space).await;
-        let mut available_models =
-            crate::drivers::detect_available_models(&db, &state.engines, &profile_engines, &host_off).await;
         // A bot pinned to Custom API runs on its account even when that account's last check
         // failed, so the reply says what is wrong with it (no account, server down, key refused)
-        let pin = super::hosted_ai::turn_pin(state, opts.pin.as_deref().unwrap_or(&target_kwant.preferred_model));
-        let pinned_family = crate::router::parse_pin(pin).family;
-        let pinned_custom = pinned_family.as_deref() == Some(crate::profiles::Engine::Custom.as_str());
-        let pinned_ollama = pinned_family.as_deref() == Some("local_ollama");
-        let mut ollama_root = None;
-        if available_models.is_empty() && !pinned_custom {
-            // Ollama may have come up after its last check (a restart): look once more, joining a
-            // check already running, before saying nothing can run (26c)
-            use crate::drivers::engines::{EngineId, EngineStatus, SECOND_LOOK};
-            let env = super::engine_routes::probe_env(state).await;
-            if (pinned_ollama || env.ollama_configured)
-                && !matches!(state.engines.status(EngineId::Ollama), EngineStatus::Ready | EngineStatus::Disabled)
-                && state.engines.recheck_joined(EngineId::Ollama, &env, SECOND_LOOK).await == EngineStatus::Ready
-            {
-                available_models =
-                    crate::drivers::detect_available_models(&db, &state.engines, &profile_engines, &host_off).await;
-            }
-            ollama_root = Some(env.ollama_root);
-        }
-        if available_models.is_empty() && !pinned_custom {
-            // Say why when it's this space's own switch, so nobody hunts for a broken engine; a
-            // bot pinned to Ollama says Ollama isn't answering, never "add an account"
-            let ollama_on = state.engines.is_enabled(crate::drivers::engines::EngineId::Ollama);
-            let (text, meta) = match ollama_root.as_deref() {
-                Some(root) if pinned_ollama && ollama_on => {
-                    crate::drivers::engines::ollama_down_notice(&target_kwant.name, root)
-                }
-                // An account that worked until its sign-in was lost is named, never "add one"
-                _ if host_off.is_empty() => match Box::pin(super::profile_turn::lost_sign_in(state, &space)).await {
-                    Some((account, keyed)) => super::profile_turn::signed_out_notice(&target_kwant.name, &account, keyed),
-                    None => crate::drivers::engines::no_engine_notice(&target_kwant.name, false),
-                },
-                _ => crate::drivers::engines::no_engine_notice(&target_kwant.name, true),
-            };
+        let pin = opts.pin.as_deref().unwrap_or(&target_kwant.preferred_model);
+        let can_run = Box::pin(super::profile_turn::can_run(state, &space, pin)).await;
+        let pin = super::hosted_ai::turn_pin(state, pin);
+        let stuck = can_run.as_ref().err().map(|stuck| stuck.notice(&target_kwant.name));
+        let available_models = can_run.unwrap_or_default();
+        if let Some((text, meta)) = stuck {
             opts.leave_why(&target_kwant.name, &text);
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
@@ -5023,9 +4994,12 @@ async fn run_kwant_turn_inner(
             return Err(returned_failure(text, &opts, &event_broadcast.activity));
         } else if let Some(Ok(Ok(output))) = driver_result {
             // This chat got through: a turn parked behind a usage limit would only repeat it
-            let _ = db
+            let dropped = db
                 .drop_parked_for_chat(&target_kwant.id, scope.channel_id.as_deref(), scope.kwant_id.as_deref(), scope.thread_id.as_deref())
-                .await;
+                .await
+                .unwrap_or_default();
+            // Boxed: this turn's future is large already (#1262). Before the reply, which stays last
+            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped)).await;
             // A bot reply never moves the browser: the first domain-like word in it (e.g. Docker's
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 

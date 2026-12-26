@@ -5,6 +5,8 @@ import { getCurrentSpace, withSpace } from './spaces';
 
 /** Fired on `window` when an `/api` call answers 401 (the token is missing or no longer valid). */
 export const UNAUTHORIZED_EVENT = 'kwnt:unauthorized';
+/** Fired on `window` when the sign-in check itself said this browser is signed out, so nobody has to ask again. */
+export const SIGNED_OUT_EVENT = 'kwnt:signed-out';
 /** Fired when a person-only route (saved passwords, answering approvals, the approvals switch)
  * answers 401 `{person_only:true}`: the rest of the app works, only this action needs the token. */
 export const PERSON_TOKEN_EVENT = 'kwnt:person-token';

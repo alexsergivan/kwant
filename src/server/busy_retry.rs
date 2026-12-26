@@ -183,10 +183,11 @@ impl Step {
         super::restart_resume::outward(&self.tool, &self.args)
     }
 
-    /// As it is saved with the running reply: a step the restart record says was cut off.
-    fn record(&self) -> String {
+    /// As it is saved with the running reply `turn_id` and its board task: a step the restart
+    /// record says was cut off.
+    fn record(&self, turn_id: &str) -> String {
         let step = super::restart_resume::Step {
-            id: String::new(),
+            id: turn_id.to_string(),
             name: self.tool.clone(),
             args: self.args.clone(),
             read_only: false,
@@ -266,16 +267,27 @@ fn settle(turn_id: &str, step: Step, ended: Ended) -> (Option<Step>, Vec<Step>) 
     }
 }
 
+/// Saves `step` with the running reply, and with the run of the board task the turn works on, if
+/// any, whoever watches: however that run ends, the task then waits for the person
+/// (`missions::autofix::may_have_sent`).
 async fn save(db: &crate::db::Database, turn_id: &str, step: &Step) {
-    if let Err(e) = db.set_running_browser_step(turn_id, &step.record()).await {
+    let record = step.record(turn_id);
+    if let Err(e) = db.set_running_browser_step(turn_id, &record).await {
         tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't save a browser step with its running reply: {e}");
+    }
+    if let Err(e) = db.set_claim_browser_step(turn_id, &record).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't save a browser step with its board task: {e}");
     }
 }
 
 /// A step that can't be forgotten stays saved: a restart then asks once too often, never too little.
 async fn forget(db: &crate::db::Database, turn_id: &str, step: &Step) {
-    if let Err(e) = db.clear_running_browser_step(turn_id, &step.record()).await {
+    let record = step.record(turn_id);
+    if let Err(e) = db.clear_running_browser_step(turn_id, &record).await {
         tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't clear a browser step from its running reply: {e}");
+    }
+    if let Err(e) = db.clear_claim_browser_step(&record).await {
+        tracing::warn!(turn = turn_id, tool = %step.tool, "couldn't clear a browser step from its board task: {e}");
     }
 }
 
@@ -365,6 +377,11 @@ pub fn retry_note(name: &str, step: &Step, attempt: u8, at: chrono::DateTime<chr
     )
 }
 
+/// The chat line when a newer turn dropped the retry [`retry_note`] promised.
+pub fn dropped_note(name: &str) -> String {
+    format!("{name} went on with something newer here, so the busy browser step isn't tried again by itself. Ask {name} if you still need it.")
+}
+
 /// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself.
 pub fn ask_line(name: &str, step: &Step, exit: &Exit) -> String {
     match exit {
@@ -436,6 +453,18 @@ pub(super) async fn after_turn(
     if let Some(item) = ask_person(scope, kwant, step, &exit).await {
         state.turns.keep_ask(&scope.job_id, &kwant.id, &item.id);
     }
+}
+
+/// A turn of `kwant` got through and dropped what waited in its chat (`reasons`). For a busy retry,
+/// which the chat was promised, it says so once, and the job's reply may be continued again.
+pub(super) async fn after_drop(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, reasons: &[String]) {
+    if !reasons.iter().any(|r| retries_of(r).is_some()) {
+        return;
+    }
+    scope.state.turns.retry_dropped(&scope.job_id, &kwant.id);
+    let note = scope.message("system", "kwnt", dropped_note(&kwant.name));
+    scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_dropped"}))).await;
+    tracing::info!(kwant = %kwant.id, "a newer turn dropped the busy browser step's retry");
 }
 
 /// The `kind` in the meta of the note that asks the person to check a step.
@@ -545,6 +574,13 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
         ),
         _ => format!("{STAYED_BUSY}{MAX_RETRIES} automatic retries of `{tool}`", tool = step.tool),
     }
+}
+
+/// [`unwatched_failure`] for a step a board task's run left open, as [`save`] kept it.
+pub(super) fn saved_failure(record: &str) -> String {
+    let saved = serde_json::from_str::<super::restart_resume::Step>(record);
+    let (tool, args) = saved.map_or_else(|_| ("browser_act".into(), String::new()), |s| (s.name, s.args));
+    unwatched_failure(&Step { tool, args }, &Exit::Outward)
 }
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
@@ -768,6 +804,10 @@ mod tests {
         assert_eq!(
             retry_note("Ben", &step, 1, at),
             "The browser was busy when Ben ran `browser_act` (it is overloaded, not gone), so Ben tries that same step again at 22:30 UTC (retry 1 of 2)."
+        );
+        assert_eq!(
+            dropped_note("Ben"),
+            "Ben went on with something newer here, so the busy browser step isn't tried again by itself. Ask Ben if you still need it."
         );
     }
 

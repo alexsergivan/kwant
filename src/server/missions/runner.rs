@@ -456,6 +456,17 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
         }
         return;
     }
+    // A step its run left open counts as the way it ended, whatever the turn itself said. While
+    // that can't be read the task isn't let go: its lease runs out, and the sweep asks again
+    let open = match super::autofix::open_step(state, &t.id).await {
+        Ok(open) => open.filter(|_| err.and_then(busy_retry::gave_up) != Some(busy_retry::Exit::Outward)),
+        Err(e) => {
+            tracing::warn!(task_id = %t.id, error = %e, "couldn't read how a runner turn ended");
+            return;
+        }
+    };
+    let open = open.map(|step| format!("{step}: {}", err.unwrap_or("the runner turn ended without a review")));
+    let err = open.as_deref().or(err);
     let parks = super::autofix::parks(state, &t, true).await;
     // AutoFix wouldn't park it, but only the person can tell whether its last step went through
     let check_first = !parks && t.attempts + 1 < t.max_attempts && err.and_then(busy_retry::gave_up) == Some(busy_retry::Exit::Outward);

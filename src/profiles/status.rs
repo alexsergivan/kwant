@@ -22,6 +22,9 @@ pub struct ProfileStatus {
     pub signed_in: Option<bool>,
     /// The account the CLI reports (email or sign-in method), or "API key".
     pub account_label: Option<String>,
+    /// When a claude.ai sign-in ends, as Claude Code gives it: a UTC time, or a plain
+    /// `YYYY-MM-DD`. `None` when it gives none or it can't be read.
+    pub sign_in_ends: Option<String>,
 }
 
 /// Profile homes, sign-in checks and logins.
@@ -83,6 +86,14 @@ impl ProfileManager {
         self.custom.lock().unwrap().remove(id);
     }
 
+    /// Forgets the check of the engine's own sign-in in every space, once it was signed in or out
+    /// from Settings: the old answer (and its end date) is about a login that is gone.
+    pub fn invalidate_system(&self, engine: &str) {
+        let own = crate::db::profiles::system_profile_id(engine);
+        let in_a_space = format!("{own}_");
+        self.cache.lock().unwrap().retain(|id, _| *id != own && !id.starts_with(&in_a_space));
+    }
+
     /// Records a Custom API account's check; "ready" counts as signed in.
     pub fn set_custom(&self, id: &str, check: crate::drivers::custom::CustomCheck) {
         self.set_status(
@@ -90,6 +101,7 @@ impl ProfileManager {
             ProfileStatus {
                 signed_in: Some(check.ready()),
                 account_label: Some(check.detail.clone()),
+                sign_in_ends: None,
             },
         );
         self.custom
@@ -155,6 +167,7 @@ impl ProfileManager {
                         ProfileStatus {
                             signed_in: Some(has),
                             account_label: has.then(|| "API key".to_string()),
+                            sign_in_ends: None,
                         },
                     );
                     continue;
@@ -208,12 +221,14 @@ pub async fn probe(engine: Engine, home: Option<&Path>) -> ProfileStatus {
         return ProfileStatus {
             signed_in: Some(signed_in),
             account_label: signed_in.then(|| "grok login".into()),
+            sign_in_ends: None,
         };
     }
     let Some(bin) = crate::drivers::find_cli_binary(engine.as_str()) else {
         return ProfileStatus {
             signed_in: None,
             account_label: Some(format!("{} CLI not installed", engine.as_str())),
+            sign_in_ends: None,
         };
     };
     let mut cmd = match home {
@@ -254,7 +269,23 @@ pub(crate) fn claude_status(stdout: &str) -> ProfileStatus {
     ProfileStatus {
         signed_in,
         account_label: if signed_in == Some(true) { label } else { None },
+        // Only a claude.ai sign-in can be made again from Settings; a token or another provider can't
+        sign_in_ends: (signed_in == Some(true) && v["authMethod"] == "claude.ai")
+            .then(|| v["loginExpiresAt"].as_str().and_then(end_date))
+            .flatten(),
     }
+}
+
+/// The end of a sign-in in the two forms kwnt passes on: a UTC time to the second, or a plain
+/// date. The CLI's text itself never goes further, and anything else counts as no date.
+fn end_date(text: &str) -> Option<String> {
+    use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+    if text.len() == 10 {
+        return NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().map(|d| d.format("%Y-%m-%d").to_string());
+    }
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| t.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
 /// What Claude Code runs on when it's set up for another provider instead of a Claude login.
@@ -281,6 +312,7 @@ pub(crate) fn codex_status(success: bool, stdout: &str, stderr: &str) -> Profile
         account_label: signed_in
             .then(|| super::classify::redact_detail(&line, 60))
             .filter(|s| !s.is_empty()),
+        sign_in_ends: None,
     }
 }
 
@@ -296,7 +328,8 @@ mod tests {
             s,
             ProfileStatus {
                 signed_in: Some(true),
-                account_label: Some("me@example.com".into())
+                account_label: Some("me@example.com".into()),
+                ..Default::default()
             }
         );
         let s = claude_status(r#"{"loggedIn":false,"authMethod":"none"}"#);
@@ -304,7 +337,8 @@ mod tests {
             s,
             ProfileStatus {
                 signed_in: Some(false),
-                account_label: None
+                account_label: None,
+                ..Default::default()
             }
         );
         assert_eq!(claude_status("garbage"), ProfileStatus::default());
@@ -344,6 +378,7 @@ mod tests {
             ProfileStatus {
                 signed_in: Some(false),
                 account_label: None,
+                ..Default::default()
             },
         );
         m.set_status(
@@ -351,6 +386,7 @@ mod tests {
             ProfileStatus {
                 signed_in: Some(true),
                 account_label: None,
+                ..Default::default()
             },
         );
         m.set_status("c", ProfileStatus::default());

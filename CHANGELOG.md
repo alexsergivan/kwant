@@ -8,6 +8,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.41] - 2026-12-25
+
+kwant 0.12.41: bots that can change filled-in fields.
+
+### Added
+- Bots can replace the text in a filled field, not only add to it (#2870)
+
+### Fixed
+- In the bot list, a bot with more than one thing waiting for you shows the oldest one first (#2930)
+- When kwant doesn't answer at all, the start screen says so after 15 seconds and offers Try again (#2944)
+- After the connection drops, chats start updating again by themselves even when kwant doesn't answer the sign-in check, instead of staying at "Offline · reconnecting…" until you reload (#2947)
+- Behind a proxy that waits for the first bytes, live updates now connect right away instead of after 15 seconds. If two nginx proxies sit in a row, set `proxy_buffering off` in the outer one (#2958)
+- When the connection for live updates gets no answer while it opens, kwant says "Offline · reconnecting…" and tries again by itself, instead of showing no new messages until you reload (#2953)
+- Pasting a repo before GitHub is connected now says to connect GitHub, on the Dev mode card and on the desk's Link a repo, with a button that opens the form in place. The card used to say "Saved". Once you connect from the card, it watches the repo you pasted (#2942)
+- When a routine stops after a browser step, its line in the Inbox and in Needs you now says what to check before you run it again (#2951)
+- When a routine stops after a browser step, Needs you in the chat now also says what to check before you run it again, and the Inbox gives that sentence its own line (#2960)
+- After a browser step that got no answer, bots are more careful in a few more places about carrying on by themselves (#2898)
+- When a bot asks you to check something in a chat first, that question now stays in Needs you until you write there or dismiss it (#2902)
+- Replies kwant continues by itself are more careful after a browser step (#2906)
+- When a teammate can't finish after your late answer, the ones waiting for its result no longer start. They end as not started, and the lead hears both in one turn. (#2911)
+- When a teammate hits a usage limit right after your late answer, its task now waits for the reset and goes on with your answer. What waits for its result keeps waiting, and the lead hears once, when it is done. (#2925)
+- A task handed to another bot that waits for an earlier one still waits for it when kwant restarts right as it is handed over; before, it could start without the earlier result (#2964)
+- When a teammate's work gets stuck and kwant stops it, the hand-off now ends as failed instead of "stopped by the user". If its last browser step may have sent something, it names that step and says to check it first, also for a reply in your own chat. (#2938)
+- When a routine run gets stuck and kwant stops it, the run now says it got stuck instead of "stopped by the user". If its last browser step may have sent something, it names that step and says to check it first. (#2949)
+- When your Claude sign-in runs out, your next account answers. With no other account, the chat tells you and shows a **Sign in again** button (#2934)
+- When your project map can't be drawn, it can now tell you why: which account to sign in to again and where, that every model is out for now, or that This machine is off (#2956)
+- When no account can look at an idea, read a Jira ticket or write a skill from Show it once, kwant can now tell you why: for example, which account to sign in to again, and where (#2967)
+- Turns kwant starts by itself are more careful after a browser step (#2928)
+- On a Framework team, the next step waits until you have checked the browser step kwant asked you about (#2940)
+
 ## [Mac 0.12.40] - 2026-12-25
 
 kwant 0.12.40: more web forms your bots can fill in and stopped work that stays stopped.

@@ -60,6 +60,9 @@ export interface AwayItem {
   /** 33m, stopped items in the Inbox only: `title` is the person's request the job was working on,
    * and `summary` the reason it stopped. Absent when the title is the reason (no request found). */
   title_is_request?: boolean;
+  /** Stopped items only, set when the item asks the person to check whether a step went through; its bot's row shows
+   * it before every other item but an approval. Left out otherwise and by older servers. */
+  check_question?: boolean;
   /**
    * errors-said-once B3, set by the app (never by the server): the pre-push card in this chat that already
    * shows the hold this ask is about. The Needs-you strip then points at that card instead of repeating it.

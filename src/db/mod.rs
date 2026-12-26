@@ -66,6 +66,7 @@ pub mod dev_line_notes;
 pub mod dev_worktrees;
 pub mod spend;
 pub mod bot_budget;
+pub mod sign_in_hold;
 pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
@@ -344,6 +345,8 @@ impl Database {
         db.migrate_spend().await?;
         // 0.9.0 G2: per-bot monthly budgets (add-only; after usage, parked and routines)
         db.migrate_bot_budget().await?;
+        // Routines that wait for a sign-in (add-only; after the budget's held routines)
+        db.migrate_sign_in_hold().await?;
         // 26b: routine runs can end `needs_you` or `incomplete` (rebuilds `routine_runs` once;
         // after the step that adds its `note` column)
         db.migrate_run_statuses().await?;

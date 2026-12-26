@@ -6,12 +6,15 @@ import { READ_LIMIT_MS, readWithin } from './readWithin';
  * - `online`: nothing shows.
  * - `offline`: the stream has failed for `graceMs` (about 3 s) without coming back: one quiet "Offline ·
  *   reconnecting…" bar. `keepStreamOpen` keeps reconnecting by itself, so there is nothing for the person to do.
+ * - `waiting`: the same, but kwant answers the sign-in check, so only the stream is held back (a proxy that collects
+ *   it). Send works, and one quiet line says that live updates are waiting. It goes away when the stream opens.
  * - `back`: the stream opened again after the bar showed: "Back online" for `backMs`, then `online`.
  *
  * A blip shorter than the grace never shows anything, and repeated errors while offline never start the clock
- * again, so the bar shows once per outage.
+ * again, so the bar shows once per outage. `offline` and `waiting` change into each other only after the same grace, so
+ * one failed check, or the moment between an answer and the stream opening, never flickers.
  */
-export type ConnectionState = 'online' | 'offline' | 'back';
+export type ConnectionState = 'online' | 'offline' | 'waiting' | 'back';
 
 export const OFFLINE_GRACE_MS = 3000;
 export const BACK_ONLINE_MS = 2500;
@@ -21,6 +24,8 @@ export interface ConnectionWatch {
   error(): void;
   /** The stream is open (EventSource onopen). */
   open(): void;
+  /** While the stream isn't open: whether kwant answered just now. It counts until the next answer or an open stream. */
+  reach(answered: boolean): void;
   /** Stops the timers; nothing is reported after this. */
   dispose(): void;
 }
@@ -43,6 +48,7 @@ export function watchConnection(
   let grace: unknown = null;
   let back: unknown = null;
   let done = false;
+  let reachable = false;
   const go = (next: ConnectionState) => {
     if (done || next === state) return;
     state = next;
@@ -52,20 +58,34 @@ export function watchConnection(
     if (id !== null) timers.clear(id);
     return null;
   };
+  const down = () => state === 'offline' || state === 'waiting';
+  const startGrace = () => {
+    if (grace !== null) return;
+    grace = timers.set(() => {
+      grace = null;
+      go(reachable ? 'waiting' : 'offline');
+    }, graceMs);
+  };
   return {
     error() {
       if (done) return;
       back = stop(back);
       if (state === 'back') go('online');
-      if (state === 'offline' || grace !== null) return;
-      grace = timers.set(() => {
-        grace = null;
-        go('offline');
-      }, graceMs);
+      if (!down()) startGrace();
+    },
+    reach(answered) {
+      if (done) return;
+      reachable = answered;
+      if (!down()) return;
+      if (answered === (state === 'waiting')) grace = stop(grace);
+      else startGrace();
     },
     open() {
       if (done) return;
       grace = stop(grace);
+      reachable = false;
+      // Send worked all along, so there is nothing to be "back" from.
+      if (state === 'waiting') go('online');
       if (state !== 'offline') return;
       go('back');
       back = timers.set(() => {
@@ -93,6 +113,9 @@ export function watchConnection(
  *
  * A stream that has neither opened nor failed after `OPEN_LIMIT_MS` counts as an error too: a browser fires no event
  * while it waits for the answer. Once a stream is open it may be silent for as long as it likes.
+ *
+ * With `onReach`, a stream that takes long to open is not the only sign of life: while it opens, the sign-in check is
+ * asked every `CHECK_MS`, sooner after no answer, and `onReach` hears each answer. Never while a stream is open.
  */
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
 
@@ -101,6 +124,9 @@ export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
  * and some proxies (Vite's in `npm run dev`) pass nothing on before that, so a healthy stream can take that long.
  */
 export const OPEN_LIMIT_MS = 30_000;
+
+/** How often the sign-in check is asked while a stream is still opening. */
+export const CHECK_MS = 5000;
 
 export interface StreamLike {
   onopen: ((ev: Event) => unknown) | null;
@@ -122,6 +148,7 @@ export function keepStreamOpen({
   onError,
   signedIn = async () => 'unknown',
   onSignedOut = () => undefined,
+  onReach,
   delays = RECONNECT_DELAYS_MS,
   timers = browserTimers,
 }: {
@@ -131,6 +158,8 @@ export function keepStreamOpen({
   /** Must always settle: the stream is only reopened after it. `left` aborts on dispose. */
   signedIn?: (left: AbortSignal) => Promise<SignInCheck>;
   onSignedOut?: () => void;
+  /** Whether kwant answered the sign-in check just now ('in'), while the stream isn't open. */
+  onReach?: (answered: boolean) => void;
   delays?: readonly number[];
   timers?: Timers;
 }): KeptStream {
@@ -138,19 +167,52 @@ export function keepStreamOpen({
   let done = false;
   let retry: unknown = null;
   let opening: unknown = null;
+  let beat: unknown = null;
+  let asked = 0;
+  let heard = 0;
   let stream: StreamLike | null = null;
   const left = new AbortController();
   const stopOpening = () => {
     if (opening !== null) timers.clear(opening);
     opening = null;
+    if (beat !== null) timers.clear(beat);
+    beat = null;
   };
-  const start = () => {
+  /** Asks the sign-in check. Signed out ends it all; else `then` runs, and `onReach` unless a newer answer came first. */
+  const ask = (then: (state: SignInCheck) => void) => {
+    const n = ++asked;
+    signedIn(left.signal)
+      .catch((): SignInCheck => 'unknown')
+      .then((state) => {
+        if (done) return;
+        if (n > heard) {
+          heard = n;
+          if (state === 'out') {
+            done = true;
+            stopOpening();
+            if (retry !== null) timers.clear(retry);
+            retry = null;
+            stream?.close();
+            stream = null;
+            onSignedOut();
+            return;
+          }
+          onReach?.(state === 'in');
+        }
+        then(state);
+      });
+  };
+  /** `last`: what the check said just before. No answer is asked again soon, so one failed check shows nothing. */
+  const start = (last: SignInCheck = 'in') => {
     if (done) return;
     const s = open();
     stream = s;
+    let opened = false;
     s.onopen = () => {
       if (done || stream !== s) return;
       stopOpening();
+      opened = true;
+      heard = asked; // a check still on its way says nothing about an open stream
       failures = 0;
       onOpen();
     };
@@ -164,21 +226,27 @@ export function keepStreamOpen({
       failures += 1;
       retry = timers.set(() => {
         retry = null;
-        signedIn(left.signal)
-          .catch((): SignInCheck => 'unknown')
-          .then((state) => {
-            if (done) return;
-            if (state === 'out') {
-              done = true;
-              onSignedOut();
-              return;
-            }
-            start();
-          });
+        ask(start);
       }, wait);
     };
-    s.onerror = fail;
+    s.onerror = () => {
+      const held = onReach && !opened && !done && stream === s;
+      fail();
+      // The network may just have gone: ask now, not after the wait, so Send stops as fast as after any drop.
+      if (held) ask(() => undefined);
+    };
     opening = timers.set(fail, OPEN_LIMIT_MS);
+    /** `silent`: how many checks in a row got no answer. */
+    const listen = (silent: number) => {
+      const wait = silent ? delays[Math.min(silent, delays.length) - 1] : CHECK_MS;
+      beat = timers.set(() => {
+        beat = null;
+        ask((state) => {
+          if (stream === s && !opened) listen(state === 'in' ? 0 : silent + 1);
+        });
+      }, wait);
+    };
+    if (onReach) listen(last === 'in' ? 0 : 1);
   };
   start();
   return {
