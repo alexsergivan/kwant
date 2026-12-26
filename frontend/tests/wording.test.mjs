@@ -112,6 +112,8 @@ const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
 const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 // The start screen when no answer comes (app-first-load-stops-waiting): kwant is the thing that isn't answering.
 const RULED_START = /^kwant isn’t answering\./g;
+// 15 seconds without an answer to a sign-in (Mira's autonomy/sign-in-link-says-no-answer/design-check.md, A, B and C): the same.
+const RULED_UNANSWERED = /^kwant hasn’t answered (?:this sign-in link yet\. (?:It may be used up|Open it again),|yet\. Press Continue to send the access token again\.$)/g;
 
 export function findBareWording() {
   const hits = [];
@@ -123,7 +125,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
