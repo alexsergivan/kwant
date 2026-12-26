@@ -160,6 +160,17 @@ test('nothing pinned: the settings name the first account without a key that lis
   assert.deepEqual([shown.model, shown.words], ['spare-large · Home server', '']);
 });
 
+test('the Model box turns amber with either warning, and stays grey without one', async () => {
+  const border = async (value, profiles, profileId) => {
+    const { host } = await mount(small(value, profiles, [claude, customEngine(profiles[0])], profileId));
+    return [...host.querySelectorAll('select')[1].classList].filter((c) => /^border-(warn|zinc)/.test(c));
+  };
+  // One colour only: with both, the grey one wins in the stylesheet.
+  assert.deepEqual(await border('custom:spare-large', [router(), home], 'router'), ['border-warn/60']);
+  assert.deepEqual(await border('custom:gone', [home], 'my-server'), ['border-warn/60']);
+  assert.deepEqual(await border('custom:home-7b', [home], 'my-server'), ['border-zinc-800']);
+});
+
 test('the chat’s picker offers none of its models, only the bot’s own pick as one that can’t run now', async () => {
   const engines = [claude, customEngine(router())];
   for (const listed of [true, false]) {

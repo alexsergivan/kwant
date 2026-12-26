@@ -96,7 +96,8 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
     ? (pinned ? [pinned] : profilesForEngine(profiles ?? [], 'custom').filter((p) => customModels(p).some((m) => m.id === pick.model))).find(noKeyHere)
     : undefined;
   const health: Hint = keyless && pick.model ? { kind: 'no_key', account: keyless.name, model: pick.model } : checkedHealth;
-  const modelBorder = health.kind === 'model_missing' || health.kind === 'no_key' ? 'border-warn/60' : '';
+  // Swapped, not added: next to border-zinc-800 the amber one loses, as it comes first in the stylesheet.
+  const modelSelect = health.kind === 'model_missing' || health.kind === 'no_key' ? SELECT.replace('border-zinc-800', 'border-warn/60') : SELECT;
   const pickCustom = (v: string) => {
     if (!v) return onChange('custom');
     const [pid, ...rest] = v.split(SEP);
@@ -143,7 +144,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
               value={owner && pick.model ? `${owner.id}${SEP}${pick.model}` : pick.model ?? ''}
               onChange={(e) => pickCustom(e.target.value)}
               aria-describedby={describedBy}
-              className={`${SELECT} ${modelBorder}`}
+              className={modelSelect}
             >
               <option value="">Each account’s own model</option>
               {customAccounts.map((p) => (
@@ -164,7 +165,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
             onChange={(e) => pickModel(e.target.value)}
             disabled={family === 'auto' || family === null}
             aria-describedby={describedBy}
-            className={`${SELECT} ${modelBorder}`}
+            className={modelSelect}
           >
             <option value="">{family === 'auto' ? 'kwant picks per task' : 'Auto (kwant picks)'}</option>
             {groupByTier(models).map((g) => (
