@@ -1116,7 +1116,7 @@ fn spec_kit(done: usize, now: &str) -> Vec<(String, String)> {
 /// A Spec Kit change of `team_id` made straight in the store: its first `done` steps done and the
 /// next one now (the earlier steps' turns aren't what these tests are about).
 async fn spec_kit_change_at(env: &Env, team_id: &str, channel: &str, lead: &str, stop_mode: &str, done: usize) {
-    let steps = spec_kit(done, "now").into_iter().map(|(id, status)| StepState { id, status, file_path: None }).collect();
+    let steps = spec_kit(done, "now").into_iter().map(|(id, status)| StepState { id, status, file_path: None, since: None }).collect();
     env.state
         .db
         .create_framework_change(&NewChange {

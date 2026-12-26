@@ -94,6 +94,8 @@ pub const MAX_REVIEW_ROUNDS: u32 = 3;
 const FINDINGS_CHARS: usize = 1500;
 /// The watchdog's turn says this (with the step and the change's title).
 pub const CARRY_ON: &str = "Carry on with the";
+/// It adds this when the person was asked to check a browser step since the step became "now".
+const EARLIER_STEP: &str = "An earlier browser step of this work may already have gone through";
 /// A lead's `Done:` with these words ends a change whose steps the request doesn't need.
 pub const NO_STEPS_LEFT: &str = "no steps left";
 /// The watchdog runs at most this often (seconds).
@@ -501,7 +503,7 @@ fn first_steps(method: &Method, path: &str) -> Vec<StepState> {
         .enumerate()
         .filter_map(|(i, id)| {
             let s = stage(method, id)?;
-            Some(StepState { id: s.id.clone(), status: if i == 0 { "now" } else { "upcoming" }.into(), file_path: s.artifact_path.clone() })
+            Some(StepState { id: s.id.clone(), status: if i == 0 { "now" } else { "upcoming" }.into(), file_path: s.artifact_path.clone(), since: None })
         })
         .collect()
 }
@@ -836,6 +838,7 @@ fn complete(c: &mut Change, idx: usize) {
     c.steps[idx].status = "done".into();
     if let Some(next) = c.steps.get_mut(idx + 1).filter(|s| s.status == "upcoming") {
         next.status = "now".into();
+        next.since = Some(chrono::Utc::now());
     }
 }
 
@@ -1011,6 +1014,7 @@ fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &
     }
     c.drive.review_rounds += 1;
     c.steps[build].status = "now".into();
+    c.steps[build].since = Some(chrono::Utc::now());
     for s in &mut c.steps[build + 1..=now] {
         s.status = "upcoming".into();
     }
@@ -2147,8 +2151,9 @@ fn mark_stuck(c: &mut Change, method: &Method, at: chrono::DateTime<chrono::Utc>
 }
 
 /// The watchdog's turn for step `step` of change `title`. `yours`: the runner wears it; else it is
-/// the lead, which hands it on to `who`. `never`: the change doesn't stop for the person.
-fn nudge_prompt(step: &str, title: &str, yours: bool, who: &str, retry: bool, never: bool) -> String {
+/// the lead, which hands it on to `who`. `never`: the change doesn't stop for the person. `check`:
+/// see [`earlier_browser_step`].
+fn nudge_prompt(step: &str, title: &str, yours: bool, who: &str, retry: bool, never: bool, check: bool) -> String {
     let again = if retry { "Your last turn on it failed, so this is a fresh try. " } else { "" };
     let what = if yours && never {
         "Nobody needs to ask you: decide what is still open yourself and keep going.".to_string()
@@ -2157,10 +2162,23 @@ fn nudge_prompt(step: &str, title: &str, yours: bool, who: &str, retry: bool, ne
     } else {
         format!("It's @{who}'s: hand it on to @{who} now with what they need to carry on.")
     };
+    let check = match (check, yours) {
+        (false, _) => String::new(),
+        (true, true) => format!("{EARLIER_STEP}: check before you do it again. "),
+        (true, false) => format!("{EARLIER_STEP}: ask @{who} to check before they do it again. "),
+    };
     format!(
-        "[kwnt: {again}{CARRY_ON} {step} for “{title}”; end your reply with `Done:` when the step is done. {what} \
+        "[kwnt: {again}{CARRY_ON} {step} for “{title}”; end your reply with `Done:` when the step is done. {what} {check}\
          If the request needs none of the steps left, end your reply with `Done: {NO_STEPS_LEFT}`.]"
     )
+}
+
+/// Whether the person was asked to check a browser step since step `i` of `c` became "now", and
+/// dealt with it. `updated_at` can't tell since when: a save inside the step moves it too. A step
+/// that doesn't say counts from the change's start. When in doubt, yes: a needless check costs little.
+async fn earlier_browser_step(state: &AppState, c: &Change, i: usize) -> bool {
+    let since = c.steps[i].since.unwrap_or(c.created_at);
+    state.db.settled_since(&c.context_id, super::busy_retry::STOPPED_NOTE, since).await.unwrap_or(true)
 }
 
 /// Whether the change's chat is busy for the watchdog (see [`drive_call`]).
@@ -2329,7 +2347,8 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
                 let runs_it = runner.id != lead.id || yours || doer.is_none();
                 let who = doer.as_ref().map_or_else(|| lead.name.clone(), |d| d.name.clone());
                 let step = stage(method, &step_id).map_or_else(|| step_id.clone(), |s| s.label.clone());
-                let prompt = nudge_prompt(&step, &c.title, runs_it, &who, retry, c.stop_mode == "never");
+                let check = earlier_browser_step(state, &c, i).await;
+                let prompt = nudge_prompt(&step, &c.title, runs_it, &who, retry, c.stop_mode == "never", check);
                 // The lead hands it on: its own later step doesn't skip this one (as in next_turn)
                 // This turn is the step's start, also when it had waited for one: no second at its end
                 with_starts(&c.change_id, |s| {
@@ -2910,7 +2929,7 @@ mod tests {
             path: "all".into(),
             path_by: PATH_BY_PERSON.into(),
             fallback_reason: None,
-            steps: statuses.iter().enumerate().map(|(i, s)| StepState { id: format!("s{i}"), status: (*s).into(), file_path: None }).collect(),
+            steps: statuses.iter().enumerate().map(|(i, s)| StepState { id: format!("s{i}"), status: (*s).into(), file_path: None, since: None }).collect(),
             branch: None,
             pr_number: None,
             tests_passed: None,
@@ -3454,13 +3473,43 @@ mod tests {
 
     #[test]
     fn the_watchdogs_turn_says_carry_on_and_how_to_end() {
-        let own = nudge_prompt("Build", "Add search", true, "Dev", false, true);
+        let own = nudge_prompt("Build", "Add search", true, "Dev", false, true, false);
         assert!(own.contains("Carry on with the Build for “Add search”; end your reply with `Done:` when the step is done."), "{own}");
         assert!(own.contains(CARRY_ON) && own.contains("Nobody needs to ask you") && own.contains(NO_STEPS_LEFT), "{own}");
-        let handed = nudge_prompt("Build", "Add search", false, "Dev", true, true);
+        let handed = nudge_prompt("Build", "Add search", false, "Dev", true, true, false);
         assert!(handed.contains("It's @Dev's: hand it on to @Dev now") && handed.contains("Your last turn on it failed"), "{handed}");
-        let asks = nudge_prompt("Plan", "Add search", true, "Lead", false, false);
+        let asks = nudge_prompt("Plan", "Add search", true, "Lead", false, false, false);
         assert!(!asks.contains("Nobody needs to ask you"), "outside `never` the step's own rules hold: {asks}");
+    }
+
+    #[test]
+    fn the_watchdogs_turn_says_to_check_an_earlier_browser_step_first() {
+        for (yours, words) in [(true, "check before you do it again."), (false, "ask @Dev to check before they do it again.")] {
+            let prompt = |check: bool| nudge_prompt("Build", "Add search", yours, "Dev", false, true, check);
+            let line = format!("{EARLIER_STEP}: {words} ");
+            assert!(prompt(true).contains(&line), "{}", prompt(true));
+            assert!(!prompt(false).contains(EARLIER_STEP));
+            assert_eq!(prompt(true).replace(&line, ""), prompt(false), "nothing else changes");
+        }
+    }
+
+    /// A step says since when it is "now"; the person's changes to it don't start it over.
+    #[test]
+    fn a_step_keeps_when_it_became_now() {
+        let mut c = change(&["now", "upcoming", "upcoming"]);
+        assert_eq!(c.steps[0].since, None, "the first counts from the change's start");
+        complete(&mut c, 0);
+        let since = c.steps[1].since;
+        assert!(since.is_some_and(|t| t >= c.created_at) && c.steps[2].since.is_none(), "{:?}", c.steps);
+        c.steps[1].status = "waiting".into();
+        c.gate = Some(Gate { step_id: "s1".into(), question_id: None, asked_at: chrono::Utc::now() });
+        assert!(ask_changes(&mut c, None));
+        assert_eq!((c.steps[1].status.as_str(), c.steps[1].since), ("now", since));
+        // Kept in the steps' own JSON; one stored without it still reads
+        let kept: StepState = serde_json::from_str(&serde_json::to_string(&c.steps[1]).unwrap()).unwrap();
+        assert_eq!(kept, c.steps[1]);
+        let old: StepState = serde_json::from_str(r#"{"id":"s1","status":"now","file_path":null}"#).unwrap();
+        assert_eq!(old.since, None);
     }
 
     /// What a review found that must be fixed, in each Framework's own `Done:` shape.
@@ -3491,9 +3540,11 @@ mod tests {
         assert_eq!(c.now_index(), Some(3), "{:?}", ids_of(&c));
         let reply = "1 important: the retry isn't covered by a test.\nDone: reviewed lin-x, 0 critical, 1 important, 2 minor";
         let found = review_findings(&step_done_line(reply).unwrap(), reply);
+        c.steps[2].since = None;
         assert_eq!(review_loop(&mut c, m, 3, found, reply), Some(ReviewMove::Back));
         assert_eq!(ids_of(&c), [("brainstorm", "done"), ("plan", "done"), ("build", "now"), ("review", "upcoming"), ("finish", "upcoming")]);
         assert_eq!(c.drive.review_rounds, 1);
+        assert!(c.steps[2].since >= c.steps[3].since, "the Build is now again since the review ended");
         let note = fix_note(&c).unwrap();
         assert!(note.contains("round 1 of 3") && note.contains("the retry isn't covered by a test"), "{note}");
         // The fix, then a clean review, then Finish
