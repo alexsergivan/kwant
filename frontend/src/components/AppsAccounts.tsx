@@ -34,6 +34,8 @@ import type { Kwant } from './Sidebar';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
 import { useAfterRender } from '../focusAfterRender';
+import type { SignInAgain } from '../signInEnds';
+import { useSignInEnds } from '../useSignInEnds';
 import { BotChips } from './ServerBotsSheet';
 
 /** The tile mark: plain initials on the overlay colour, never a brand logo. */
@@ -507,7 +509,7 @@ export interface AppsAccountsProps {
   focusClaudeSignIn?: number;
   /** Sign-ins and settings: each AI's sign-in, install and API keys (the old Accounts tab, without its order).
    * Gets the page's own engines and accounts, so both stay in step. */
-  manageAccounts: (shared: { engines: EnginesApi; accounts: ProfilesState }) => React.ReactNode;
+  manageAccounts: (shared: { engines: EnginesApi; accounts: ProfilesState; signInEnds: SignInAgain }) => React.ReactNode;
   /** Every fresh accounts list, so bot pickers stay current. */
   onProfilesChanged?: (profiles: Profile[]) => void;
   /** The line that opens Plugins & MCPs. */
@@ -566,8 +568,21 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
     };
   }, [reload]);
 
+  // sign-in-ends-soon: the same rule as the Needs you item. An item put away still shows on its row here.
+  const { hints } = useSignInEnds(profiles, engines, p.kwants);
+  // Opened from that item: "Sign-ins and settings" at the account, its own "Sign in again" focused. Once a visit:
+  // the dates load after the page does, and the sign-in itself makes the hint go away again.
+  const endsHere = p.section === 'accounts' && !!p.focusAccount && !!hints[p.focusAccount];
+  const landedAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!endsHere || load.state === 'loading' || landedAt.current === (p.sectionSeq ?? 0)) return;
+    landedAt.current = p.sectionSeq ?? 0;
+    openManageAt(p.focusAccount!);
+  }, [endsHere, p.sectionSeq, load.state]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Opened at a section: scroll there once it's drawn.
   useEffect(() => {
+    if (endsHere) return;
     // An account whose key needs replacing (a gave-up notice's Update key): its key is only in
     // "Sign-ins and settings", so open that and land on the account's Replace key (#1798, QA 1).
     const target = p.section === 'accounts' && p.focusAccount ? profiles?.find((a) => a.id === p.focusAccount) : undefined;
@@ -615,16 +630,25 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       card?.querySelector<HTMLElement>('button:not([disabled]), a[href]')?.focus({ preventScroll: true });
     });
   };
-  /** Opens "Sign-ins and settings" at one account's card and focuses its key button (Replace key). */
+  /** Opens "Sign-ins and settings" at one account's card and focuses its "Sign in again" while its sign-in ends soon,
+   * else its key button (Replace key). */
   const openManageAt = (profileId: string) => {
     setManageOpen(true);
     afterRender(() => {
       const card = manageRef.current?.querySelector<HTMLElement>(`[data-profile-id="${CSS.escape(profileId)}"]`);
       if (!card) return manageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       scrollInScroller(card, 'center');
-      (card.querySelector<HTMLElement>('[data-key-button]:not([disabled])') ?? card.querySelector<HTMLElement>('button:not([disabled])'))?.focus({ preventScroll: true });
+      (card.querySelector<HTMLElement>('[data-sign-in-again]:not([disabled])') ?? card.querySelector<HTMLElement>('[data-key-button]:not([disabled])') ?? card.querySelector<HTMLElement>('button:not([disabled])'))?.focus({ preventScroll: true });
     });
   };
+  /** Signed in again: focus goes back to the account's row, which stays when its button goes. */
+  const signedInAgain = (profileId: string) =>
+    afterRender(() => {
+      const row = accountsRef.current?.querySelector<HTMLElement>(`[data-account-order] [data-account="${CSS.escape(profileId)}"]`);
+      if (!row) return;
+      scrollInScroller(row, 'center');
+      row.querySelector<HTMLElement>('[data-row-menu]')?.focus({ preventScroll: true });
+    });
   const reloadAccounts = async () => {
     await Promise.all([accountsState.reload(), enginesState.reload(), reload()]);
   };
@@ -691,6 +715,9 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
               onAddAccount={() => openManage()}
               onEngineOn={(id) => enginesState.setEnabled(id, true)}
               onEngineOff={(id) => enginesState.setEnabled(id, false)}
+              endHints={hints}
+              // Its card below has the same button: one of them at a time.
+              onSignInAgain={manageOpen ? undefined : (a) => openManageAt(a.id)}
             />
           </div>
         )}
@@ -706,7 +733,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
             Sign-ins and settings
             <span className="font-normal text-zinc-500">· add an account or an API key</span>
           </summary>
-          {manageOpen && <div className="px-3 pb-3 space-y-3">{p.manageAccounts({ engines: enginesState, accounts: accountsState })}</div>}
+          {manageOpen && <div className="px-3 pb-3 space-y-3">{p.manageAccounts({ engines: enginesState, accounts: accountsState, signInEnds: { hints, onDone: signedInAgain } })}</div>}
         </details>
       </section>
       )}

@@ -111,7 +111,7 @@ async fn a_lost_sign_in_of_an_added_account_is_named_on_the_map() {
         is_default: false,
     };
     let work = env.state.db.create_profile(&SpaceId::default_space(), &work).await.unwrap().id;
-    env.state.profiles.set_status(&work, ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.profiles.set_status(&work, ProfileStatus { signed_in: Some(false), ..Default::default() });
     env.state.db.record_profile_failure(&work, "auth", None).await.unwrap();
     assert_eq!(
         draw(&env, "you/app").await,

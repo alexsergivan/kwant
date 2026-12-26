@@ -28,6 +28,7 @@ import {
   safeExternalUrl,
 } from '../profiles';
 import { copyText } from '../copyText';
+import type { SignInAgain } from '../signInEnds';
 
 const input =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
@@ -277,7 +278,8 @@ export const AccountList: React.FC<{
   accounts: Profile[];
   onChanged: () => Promise<void>;
   hostAction?: React.ReactNode;
-}> = ({ engine, accounts, onChanged, hostAction }) => {
+  signInEnds?: SignInAgain;
+}> = ({ engine, accounts, onChanged, hostAction, signInEnds }) => {
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const spec = newAccountFor(engine.id);
@@ -293,6 +295,7 @@ export const AccountList: React.FC<{
               inUse={engine.uses?.profile_id === p.id}
               onChanged={onChanged}
               hostAction={p.kind === 'system' ? hostAction : undefined}
+              onSignedInAgain={signInEnds?.hints[p.id] ? () => signInEnds.onDone(p.id) : undefined}
             />
           ))}
         </ul>
@@ -690,7 +693,9 @@ const AccountRow: React.FC<{
   inUse: boolean;
   onChanged: () => Promise<void>;
   hostAction?: React.ReactNode;
-}> = ({ profile: p, engine, inUse, onChanged, hostAction }) => {
+  /** Only while its sign-in ends soon: "Sign in again" is then the main button. */
+  onSignedInAgain?: () => void;
+}> = ({ profile: p, engine, inUse, onChanged, hostAction, onSignedInAgain }) => {
   const [editingName, setEditingName] = useState(false);
   const [name, setName] = useState(p.name);
   const [priority, setPriority] = useState(String(p.priority));
@@ -864,7 +869,8 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => run(async () => setLogin(await profilesApi.startLogin(p.id)))}
-            className={p.signed_in ? quietBtn : primaryBtn}
+            className={`${p.signed_in && !onSignedInAgain ? quietBtn : primaryBtn} max-sm:min-h-11`}
+            data-sign-in-again={onSignedInAgain ? '' : undefined}
             aria-describedby={needsSignIn ? `signin-hint-${p.id}` : undefined}
           >
             <LogIn size={11} aria-hidden="true" /> {p.signed_in ? 'Sign in again' : 'Sign in'}
@@ -1047,6 +1053,7 @@ const AccountRow: React.FC<{
             setLogin(null);
             if (succeeded) playSfx('coin');
             await onChanged();
+            if (succeeded) onSignedInAgain?.();
           }}
         />
       )}
@@ -1201,7 +1208,7 @@ const LoginPanel: React.FC<{
                 placeholder="Paste the code"
                 className={`${input} py-1 font-mono`}
               />
-              <button type="submit" disabled={busy || !code.trim()} className={`${primaryBtn} shrink-0`}>
+              <button type="submit" disabled={busy || !code.trim()} className={`${primaryBtn} shrink-0 max-sm:min-h-11`}>
                 {busy && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />} Finish sign-in
               </button>
             </form>
@@ -1227,7 +1234,7 @@ const LoginPanel: React.FC<{
         </p>
       )}
       <div className="flex justify-end">
-        <button type="button" disabled={busy} onClick={cancel} className={quietBtn}>
+        <button type="button" disabled={busy} onClick={cancel} className={`${quietBtn} max-sm:min-h-11`}>
           {done ? 'Close' : 'Cancel sign-in'}
         </button>
       </div>

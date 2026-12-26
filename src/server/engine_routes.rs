@@ -37,6 +37,8 @@ pub async fn recheck_all(state: &AppState, space: &SpaceId) -> Vec<EngineReport>
     load_disabled(state).await;
     let env = probe_env(state).await;
     let (engines, ()) = tokio::join!(state.engines.recheck(&env), profile_turn::refresh_sign_ins(state));
+    // An account may work again: routines that wait for one start now
+    state.scheduler_wake.notify_one();
     with_accounts(state, space, engines).await
 }
 
@@ -100,6 +102,7 @@ pub async fn set_enabled(
     if body.enabled {
         let env = probe_env(&state).await;
         state.engines.recheck_one(id, &env).await;
+        state.scheduler_wake.notify_one();
     }
     Ok(Json(EnginesResponse { engines: with_accounts(&state, &space, state.engines.snapshot()).await }))
 }
