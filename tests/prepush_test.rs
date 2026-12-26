@@ -557,6 +557,176 @@ async fn a_blocked_push_leaves_a_still_running_turn_alone() {
     assert!(invocations_with("already ended").is_empty(), "still just the one resumed turn from the first test");
 }
 
+/// A push of `branch` by a turn of env.a that ends right after it, blocked on one review finding
+/// titled `title` (a fake-engine marker in it runs in the turns kwant starts for the card, as they
+/// carry the finding's words; the reviewer only sees it encoded). Returns the blocked card.
+async fn blocked_push_of_a_turn_that_ended(env: &Env, space: &str, folder: &Path, branch: &str, title: &str) -> kwnt::db::dev_prepush::PrepushRow {
+    git(folder, &["checkout", "-q", "-b", branch]);
+    commit_with_finding(folder, title);
+    env.state.db.put_dev_mode(space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let turn = format!("turn-{branch}");
+    env.state.turns.set_turn(a_turn(env, &turn));
+    assert!(prepush::gate(&env.state, &env.a, &format!("git push -u origin {branch}"), folder).await.is_some());
+    env.state.turns.end_turn(&turn);
+    let row = settled(env, space, branch).await;
+    assert_eq!((row.status.as_str(), row.tries), (BLOCKED, 1), "{row:?}");
+    row
+}
+
+fn commit_with_finding(folder: &Path, title: &str) -> String {
+    let reply = json!({"intent": {"asked": "Count widgets", "rows": [{"state": "ok", "text": "Counts the widgets"}]},
+        "findings": [{"severity": "high", "title": title, "file": "src/widgets.rs", "line": 2,
+                      "detail": "It always returns 4, whatever the list holds.", "fix": "Count the list."}]});
+    let marker = base64::engine::general_purpose::STANDARD.encode(reply.to_string());
+    commit(folder, "src/widgets.rs", &format!("// REPLYTEXT:{marker}\npub fn count() -> u32 {{ 4 }}\n"), "Count widgets")
+}
+
+fn a_turn(env: &Env, id: &str) -> kwnt::server::turns::ActiveTurn {
+    kwnt::server::turns::ActiveTurn {
+        turn_id: id.into(),
+        kwant_id: env.a.clone(),
+        context_id: env.a.clone(),
+        thread_id: None,
+        state: "running".into(),
+        since: chrono::Utc::now(),
+        purpose: None,
+        audit: None,
+    }
+}
+
+async fn card_of(env: &Env, id: &str) -> Value {
+    call(&env.app, "GET", &format!("/api/dev/prepush/{id}"), None).await.1
+}
+
+/// The turns kwant started for a card of `branch`: the first says the pushing turn had already
+/// ended, any other that the bot ended its turn without a new push.
+fn resumes_of(branch: &str) -> (usize, usize) {
+    (
+        invocations_with(&format!("finished checking your push of {branch} ")).len(),
+        invocations_with(&format!("You ended your turn without a new push of {branch},")).len(),
+    )
+}
+
+async fn waits_for_the_person(env: &Env, id: &str) -> Value {
+    wait_for("the card to wait for the person", || async { card_of(env, id).await["needs_you"] == true }).await;
+    card_of(env, id).await
+}
+
+/// held-push-card-stays-current: the turn kwant resumed for a blocked push ends without a new
+/// push. The card said "is fixing it · Nothing for you to do" for good, with nobody on it. kwant
+/// now resumes the bot once more, and after that the card waits for the person and says why.
+#[tokio::test]
+async fn a_bot_that_stops_without_pushing_a_fix_is_resumed_once_more_then_its_card_waits_for_the_person() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "gave-up");
+    let row = blocked_push_of_a_turn_that_ended(&env, &space, &folder, "juno-gave-up", "count() ignores the widgets").await;
+
+    wait_for("the second resumed turn", || async { resumes_of("juno-gave-up").1 > 0 }).await;
+    let second = invocations_with("You ended your turn without a new push of juno-gave-up,");
+    assert!(second[0].contains("count() ignores the widgets"), "with what's still open: {}", second[0]);
+    assert!(second[0].contains("It is the last one kwant starts for this card"), "{}", second[0]);
+
+    let v = waits_for_the_person(&env, &row.id).await;
+    assert_eq!((v["status"].as_str(), v["fixing"].as_bool(), v["stopped_without_push"].as_bool()), (Some(BLOCKED), Some(false), Some(true)), "{v}");
+    assert_eq!(v["blockers"].as_array().map(Vec::len), Some(1), "the finding stays on the card: {v}");
+    // Never a third turn, and the bot's same push hears whose it is now
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(resumes_of("juno-gave-up"), (1, 1));
+    let again = prepush::gate(&env.state, &env.a, "git push -u origin juno-gave-up", &folder).await.expect("still held");
+    assert!(again.contains("You stopped without pushing a fix for it, so kwant has handed the push to the person."), "{again}");
+}
+
+/// The same when the pushing turn was still running as its card was blocked: it is left alone, and
+/// kwant looks again once it has ended without a new push.
+#[tokio::test]
+async fn a_turn_still_running_when_its_push_is_blocked_is_resumed_only_once_it_ended_without_a_new_push() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "ran-on");
+    git(&folder, &["checkout", "-q", "-b", "juno-ran-on"]);
+    commit_with_finding(&folder, "count() ignores the widgets");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    env.state.turns.set_turn(a_turn(&env, "turn-ran-on"));
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-ran-on", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-ran-on").await;
+    assert_eq!(row.status, BLOCKED, "{row:?}");
+
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(resumes_of("juno-ran-on"), (0, 0), "a running turn is left alone");
+    assert_eq!(card_of(&env, &row.id).await["needs_you"], false);
+
+    env.state.turns.end_turn("turn-ran-on");
+    let v = waits_for_the_person(&env, &row.id).await;
+    assert_eq!(v["stopped_without_push"], true, "{v}");
+    assert_eq!(resumes_of("juno-ran-on"), (0, 2), "two turns at most for one card");
+}
+
+/// The person's Stop on the resumed turn is their decision: kwant starts no other turn, and the
+/// card waits for them.
+#[tokio::test]
+async fn a_resumed_turn_the_person_stops_isnt_started_again() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "stopped");
+    let row = blocked_push_of_a_turn_that_ended(&env, &space, &folder, "juno-stopped", "count() ignores widgets SLEEPONCE:heldstop:25000").await;
+    wait_for("the resumed turn", || async { resumes_of("juno-stopped").0 > 0 }).await;
+    assert!(env.state.turns.stop(&row.id) > 0, "the resumed turn is running");
+
+    let v = waits_for_the_person(&env, &row.id).await;
+    assert_eq!(v["stopped_without_push"], true, "{v}");
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(resumes_of("juno-stopped"), (1, 0));
+}
+
+/// A new push of the branch, or the person's own choice on the card, while the resumed turn runs:
+/// nothing more is started or marked for the old card.
+#[tokio::test]
+async fn a_new_push_or_the_persons_choice_ends_the_resumes_of_a_blocked_push() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "fixed");
+    let fixed = blocked_push_of_a_turn_that_ended(&env, &space, &folder, "juno-fixed", "count() ignores widgets SLEEPONCE:heldfixed:8000").await;
+    wait_for("the resumed turn", || async { resumes_of("juno-fixed").0 > 0 }).await;
+    let sha = commit(&folder, "src/widgets.rs", &format!("{}pub fn count(w: &[u8]) -> usize {{ w.len() }}\n", clean_review("HELDFIXEDMARK")), "Count the list");
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-fixed", &folder).await.is_some());
+    let newer = settled_sha(&env, &space, &sha).await;
+    assert_eq!(newer.status, CLEAR, "{newer:?}");
+    wait_for("the resumed turn's end", || async { !env.state.turns.has_job(&fixed.id) }).await;
+
+    let folder = repo(&env, "let-go");
+    let let_go = blocked_push_of_a_turn_that_ended(&env, &space, &folder, "juno-let-go", "count() ignores widgets SLEEPONCE:heldletgo:4000").await;
+    wait_for("the resumed turn", || async { resumes_of("juno-let-go").0 > 0 }).await;
+    env.state.db.override_prepush_card(&let_go.id, "Sam", "A demo branch").await.unwrap().expect("overridden");
+    wait_for("the resumed turn's end", || async { !env.state.turns.has_job(&let_go.id) }).await;
+
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!((resumes_of("juno-fixed"), resumes_of("juno-let-go")), ((1, 0), (1, 0)));
+    for id in [&fixed.id, &let_go.id, &newer.id] {
+        let v = card_of(&env, id).await;
+        assert_ne!(v["stopped_without_push"], true, "{v}");
+        assert_ne!(v["needs_you"], true, "{v}");
+    }
+}
+
+/// A push with no bot's turn behind it (the person's own): kwant starts nothing for it and never
+/// says a bot stopped.
+#[tokio::test]
+async fn a_persons_own_blocked_push_starts_no_turn_and_is_never_marked_as_stopped() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "own-push");
+    git(&folder, &["checkout", "-q", "-b", "juno-own-push"]);
+    commit_with_finding(&folder, "count() ignores the widgets");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-own-push", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-own-push").await;
+    assert_eq!(row.status, BLOCKED, "{row:?}");
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(resumes_of("juno-own-push"), (0, 0));
+    assert_ne!(card_of(&env, &row.id).await["stopped_without_push"], true);
+}
+
 /// review-runs-elsewhere A3 (Oleks, Dec 7): a review kwant couldn't run (no reviewer here can
 /// run a turn with no tools) is kwant's problem. Its card doesn't use up one of the bot's tries,
 /// and the next real try counts on from the last real one.
