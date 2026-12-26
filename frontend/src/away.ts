@@ -1,6 +1,7 @@
 // "While you were away" (batch 3): what agents need from you, finished and failed since you last
 // looked. Pure helpers, so the page and the node tests share them; the API calls are at the bottom.
 
+import { checkQuestion, rerunTask } from './checkFirst';
 import { BROWSER_DOWN_CAUSE, withoutBrowserWaits } from './browserOutage';
 import { compareVersions } from './whatsNewSheet';
 export type AwayKind = 'question' | 'approval' | 'delegation' | 'routine_run' | 'watch' | 'stopped' | 'connection';
@@ -389,8 +390,11 @@ export const awayApi = {
   approvals: (status: string) => call<unknown>('GET', `/api/approvals?status=${enc(status)}`),
   /** 0.9.5: ask again for an approval that expired unanswered (starts a new turn; grants nothing). */
   retryApproval: (approvalId: string) => call<unknown>('POST', `/api/approvals/${enc(approvalId)}/retry`),
-  /** 22i: Retry on a failed task or routine run that names its task (`missions` retry_task). */
-  retryTask: (taskId: string) => call<unknown>('POST', `/api/tasks/${enc(taskId)}/retry`),
+  /**
+   * 22i: Retry on a failed task or routine run that names its task (`missions` retry_task). When its last step may
+   * have gone through, the person is asked first; `NOT_NOW` when they leave it.
+   */
+  retryTask: (taskId: string) => rerunTask((askFirst) => call<unknown>('POST', `/api/tasks/${enc(taskId)}/retry${askFirst ? '?ask_first=1' : ''}`)),
   /** 22i: "Done, clear it" (the person only, Lin #700): closes one item kwant can't close by itself. */
   dismiss: (id: string, kind: string) => call<unknown>('POST', `/api/waiting/${enc(id)}/dismiss`, { kind }),
   /**
@@ -415,6 +419,7 @@ export function handOffRetryTask(item: Pick<AwayItem, 'kind' | 'status' | 'task_
  */
 export function handOffRetryError(err: unknown): string {
   const status = err instanceof AwayError ? err.status : 0;
+  if (checkQuestion(err)) return (err as Error).message;
   if (status === 409) return 'Already running again or finished, so there’s nothing to retry.';
   if (status === 404) return 'Its task is gone, so there’s nothing to run again.';
   const why = err instanceof Error && err.message ? err.message : 'something went wrong';
@@ -422,11 +427,11 @@ export function handOffRetryError(err: unknown): string {
 }
 /**
  * A 409 (the task is running, done or cancelled) or a 404 (the task is gone) can only answer the same way again, so
- * the row drops its Retry and keeps the line. Network and server errors may pass on a second tap: Retry stays.
+ * the row drops its Retry and keeps the line. One that asks to check first can still go through. Network and server errors may pass on a second tap: Retry stays.
  */
 export function handOffRetryFinal(err: unknown): boolean {
   const status = err instanceof AwayError ? err.status : 0;
-  return status === 409 || status === 404;
+  return (status === 409 && !checkQuestion(err)) || status === 404;
 }
 /** What a hand-off Retry promises. The row names the helper, not the lead, so it says where instead of who. */
 export const HAND_OFF_RETRY_HINT = 'The result goes back to the chat that asked.';

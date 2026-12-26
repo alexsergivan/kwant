@@ -7,6 +7,7 @@
 import { spendStopEventText } from './spendStop';
 import { PersonCancelledError, personFetch } from './auth';
 import { relativeTime } from './away';
+import { NOT_NOW, checkQuestion, rerunTask } from './checkFirst';
 import { Capabilities, CapabilityChange, CapabilityChangedEvent, ENGINE_CANT_SANDBOX, ProposalDecision, ProposalStatus, Scorecard, TaskTier, Tier, TierProposal, isTier, tierLabel } from './flightSchool';
 import type { Risk, RiskResolution, TaskRisks } from './auditor';
 import { AuditTurn, auditShortLine, auditTurnLine, auditWhyLine, routineSkipText } from './auditor';
@@ -1874,6 +1875,8 @@ export class MissionError extends Error {
     public status: number,
     /** The server's `code` on a refusal (e.g. `stale_preview`, `no_attempts_left`), when it sends one. */
     public code: string | null = null,
+    /** The server's whole answer, for what else a refusal carries (`check_first` has its question). */
+    public body: unknown = null,
   ) {
     super(message);
   }
@@ -1893,7 +1896,7 @@ export function errorFrom(status: number, answer: unknown): MissionError {
   const code = typeof a.code === 'string' && a.code ? a.code : status === 409 && typeof a.status === 'string' && a.status ? a.status : null;
   if (status === 403) return new MissionError('Only you can change tasks on the board.', 403);
   if (status === 404 && !err) return new MissionError('This server doesn’t have the Mission board yet. Update the app and try again.', 404);
-  return new MissionError(err ?? `Something went wrong (HTTP ${status}).`, status, code);
+  return new MissionError(err ?? `Something went wrong (HTTP ${status}).`, status, code, answer);
 }
 
 async function call<T>(url: string, method = 'GET', body?: unknown, extra?: Record<string, string>, keepalive = false): Promise<T> {
@@ -1931,9 +1934,9 @@ export const missionsApi = {
   /** A task's token limit; 0 removes it. */
   setTaskBudget: (id: string, budget_tokens: number) => call<Task>(`/api/tasks/${enc(id)}`, 'PATCH', { budget_tokens }),
   /** A task blocked by its limit: set the new one (0 = none), then unblock it, so it goes back to Ready. */
-  continueWithLimit: async (id: string, budget_tokens: number): Promise<Task> => {
+  continueWithLimit: async (id: string, budget_tokens: number): Promise<Task | typeof NOT_NOW> => {
     await call<Task>(`/api/tasks/${enc(id)}`, 'PATCH', { budget_tokens });
-    return call<Task>(`/api/tasks/${enc(id)}/unblock`, 'POST', {});
+    return rerunTask((askFirst) => missionsApi.act(id, 'unblock', undefined, false, askFirst));
   },
   /**
    * What a bot is shown from its last 30 days. Resolves to the lines, or null when there is nothing to
@@ -1995,9 +1998,10 @@ export const missionsApi = {
   decideChange: (id: string, approve: boolean) => call<WorkflowChange>(`/api/workflow-changes/${enc(id)}/${approve ? 'approve' : 'reject'}`, 'POST', {}),
   /**
    * One person action on a task. `run_checks` answers `{checks, task}`, the others the Task.
-   * `keepalive` lets the request finish after the page closes.
+   * `keepalive` lets the request finish after the page closes. `askFirst` (Retry and Unblock): refused with
+   * `check_first` when the person should look at the last step first; see `rerunTask`.
    */
-  act: async (id: string, action: TaskAction, reason?: string, keepalive = false): Promise<Task> => {
+  act: async (id: string, action: TaskAction, reason?: string, keepalive = false, askFirst = false): Promise<Task> => {
     const base = `/api/tasks/${enc(id)}`;
     switch (action) {
       case 'verify':
@@ -2009,7 +2013,7 @@ export const missionsApi = {
       case 'run_checks':
         return call<{ task: Task }>(`${base}/checks/run`, 'POST', {}, undefined, keepalive).then((r) => r.task);
       default:
-        return call<Task>(`${base}/${action}`, 'POST', {}, undefined, keepalive);
+        return call<Task>(`${base}/${action}${askFirst ? '?ask_first=1' : ''}`, 'POST', {}, undefined, keepalive);
     }
   },
 };
@@ -2386,8 +2390,57 @@ export function quickActionsFor(t: Pick<Task, 'state'>): QuickAction[] {
 
 export const QUICK_LABELS: Record<QuickAction, string> = { verify: 'Mark verified', reject: 'Send back', cancel: 'Dismiss', retry: 'Try again' };
 
+/** Tasks that "Try again" left as they were, because the person should look at their last step first. */
+export const leftToCheckText = (left: number, of: number, title?: string): string =>
+  of === 1
+    ? `${title ? `“${title}”` : 'The task'} wasn’t started: check its last step first, then try it again.`
+    : `${left} of ${of} ${left === 1 ? 'wasn’t' : 'weren’t'} started: check ${left === 1 ? 'its' : 'their'} last step first, then try ${left === 1 ? 'it' : 'them one at a time'} again.`;
+
 /** Sending back needs a reason on the server; an empty note sends this one. */
 export const DEFAULT_SEND_BACK = 'Take another look: it isn’t done yet.';
+
+/** What came of a card action: `left` counts tasks that weren't started because their last step has to be checked first. */
+export interface CardActionsSent {
+  errors: unknown[];
+  left: number;
+}
+
+/**
+ * Sends one card action for each task. "Try again" on one card asks in the dialog when its last step has to be checked
+ * first, also when the person has gone to another page of the app by then. Several cards, and a page that closes, can't
+ * ask: those tasks stay failed.
+ */
+export async function sendCardActions(
+  list: Task[],
+  a: QuickAction,
+  note: string | undefined,
+  { leaving, onTask }: { leaving: boolean; onTask: (t: Task) => void },
+): Promise<CardActionsSent> {
+  const sent: CardActionsSent = { errors: [], left: 0 };
+  const asks = !leaving && list.length === 1;
+  const one = async (t: Task) => {
+    const send = (askFirst: boolean) => missionsApi.act(t.id, a, a === 'reject' ? note?.trim() || DEFAULT_SEND_BACK : undefined, leaving, askFirst);
+    try {
+      const next = a !== 'retry' ? await send(false) : asks ? await rerunTask(send) : await send(true);
+      if (next !== NOT_NOW) onTask(next);
+    } catch (e) {
+      if (checkQuestion(e)) sent.left++;
+      else sent.errors.push(e);
+    }
+  };
+  // A closing page won't wait for one request to finish before the next starts, so all go at once.
+  if (leaving) await Promise.all(list.map(one));
+  else for (const t of list) await one(t);
+  return sent;
+}
+
+/** The board's line after a card action, or null when there is nothing to say. */
+export function cardActionsText({ errors, left }: CardActionsSent, list: Pick<Task, 'title'>[]): string | null {
+  const last = errors[errors.length - 1];
+  const why = last instanceof Error ? last.message : 'Something went wrong.';
+  const failed = !errors.length ? null : list.length === 1 ? `Couldn’t do that: ${why}` : `${errors.length} of ${list.length} didn’t go through: ${why}`;
+  return [failed, left ? leftToCheckText(left, list.length, list[0]?.title) : null].filter(Boolean).join(' ') || null;
+}
 
 /** The undo toast's line for an action on `n` cards. */
 export function quickDoneText(a: QuickAction, n: number, title?: string): string {
