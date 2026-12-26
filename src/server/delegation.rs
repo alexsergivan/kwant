@@ -902,15 +902,14 @@ async fn say_still_waiting(state: &AppState, after: &str) -> bool {
                 continue;
             }
         }
-        let bot = |name: &Option<String>| name.clone().unwrap_or_else(|| "A bot".into());
-        let teammate = bot(&line.teammate);
-        let mut m = meta("delegation_waiting", d, &teammate);
+        let teammate = line.teammate.as_deref().unwrap_or("A bot");
+        let mut m = meta("delegation_waiting", d, teammate);
         m["after_delegation_id"] = json!(after);
         m["still_waiting"] = json!(d.id);
         let text = format!(
-            "{teammate} hasn't started “{}” yet: it waits for {}'s result, and kwnt couldn't read everything it needs to start it. kwnt keeps trying by itself.",
+            "{teammate} hasn't started “{}” yet: it waits for {}'s result, and kwant couldn't read everything it needs to start it. kwant keeps trying by itself.",
             d.title,
-            bot(&line.awaited)
+            line.awaited.as_deref().unwrap_or("another bot")
         );
         all &= post_to_origin(state, d, "system", "kwnt", text, m).await.is_some();
     }
@@ -1961,8 +1960,8 @@ async fn continue_lead(
             // Only a question that is really open makes it wait for the person
             let when = match &asked {
                 Ok(Some(_)) => format!("It starts by itself once {who} has the person's answer"),
-                Ok(None) => "kwnt couldn't read everything it needs to start it and keeps trying by itself; it isn't waiting for the person".into(),
-                Err(_) => "kwnt couldn't read everything it needs to start it and keeps trying by itself".into(),
+                Ok(None) => "kwant couldn't read everything it needs to start it and keeps trying by itself; it isn't waiting for the person".into(),
+                Err(_) => "kwant couldn't read everything it needs to start it and keeps trying by itself".into(),
             };
             results.push_str(&format!(
                 "(Not started yet: {} waits for {who}'s result on “{}”. {when}; don't hand it on again.)\n",
