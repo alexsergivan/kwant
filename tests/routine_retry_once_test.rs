@@ -554,8 +554,7 @@ async fn a_routine_a_bot_stops_in_its_thread_after_a_busy_send_is_not_run_again(
     isnt_run_again_after_a_bots_stop(&mut env, &id, Some(&thread)).await;
 }
 
-/// A guard, green before the change too: after a step that sends nothing, a bot's Stop is still
-/// tried again.
+/// The other side of it: after a step that sends nothing, a run a bot stops is still tried again.
 #[tokio::test]
 async fn a_routine_a_bot_stops_after_a_harmless_busy_step_is_still_retried() {
     let mut env = setup().await;

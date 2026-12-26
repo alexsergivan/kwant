@@ -1494,10 +1494,15 @@ async fn run_turn_with(
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
     let mut stopped = "stopped by the user".to_string();
-    if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
-        state.turns.note_stopped_run(run);
-        // Its last step may have gone out: the run says to check that first
-        if let Some(check_first) = reply.as_ref().err().and_then(|e| super::busy_retry::stopped_failure(e)) {
+    if let Some(run) = run_id.filter(|_| job.token.is_cancelled()) {
+        if state.turns.stopped_by_person(&job.id) {
+            state.turns.note_stopped_run(run);
+        } else {
+            stopped = RUN_STOPPED.to_string();
+        }
+        // Its last step may have gone out: the run says to check that first, whoever stopped it, and
+        // AutoFix goes by that sentence (chat-stop-by-a-bot-isnt-yours)
+        if let Some(check_first) = reply.as_ref().err().and_then(|e| super::busy_retry::stopped_failure(e, &stopped)) {
             stopped = check_first;
         }
     }
@@ -1523,6 +1528,9 @@ async fn run_turn_with(
         Err(why) => Err(routine_turn_error(&why)),
     }
 }
+
+/// The error of a routine run that was stopped, but not by the person: by a bot, or with its space.
+const RUN_STOPPED: &str = "the run was stopped";
 
 /// The error a routine run (or routed turn) records when its bot's turn failed with `why`.
 pub(super) fn routine_turn_error(why: &str) -> String {
@@ -3333,8 +3341,8 @@ pub(super) async fn turn_once(
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
     if let (true, Some(slot)) = (failed, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
-    } else if let (true, true, Some(slot)) = (routine_run, reply.is_err() && scope.state.turns.stopped_by_person(&scope.job_id), &busy_slot) {
-        // ...and for a routine's run the person stopped: its error says to check the send
+    } else if let (true, "cancelled", Some(slot)) = (routine_run, ended.outcome, &busy_slot) {
+        // ...and for a routine's run that was stopped, by whomever: its error says to check the send
         super::busy_retry::leave_stopped(&tag.turn_id, slot);
     } else if failed && says_to_check {
         // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
