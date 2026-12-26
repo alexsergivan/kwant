@@ -54,7 +54,7 @@
 
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::framework_changes::{Change, DriveState, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
+use crate::db::framework_changes::{Change, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
 use crate::db::models::{Kwant, Message, Team};
 use crate::db::questions::{QuestionPlace, QuestionReason};
 use crate::db::waiting::NewWaitingItem;
@@ -115,6 +115,10 @@ pub const GATE_REFUSAL: &str = "only the person approves a step";
 /// The gate card's two choices; an answer other than these is a note asking for changes.
 pub const APPROVE: &str = "Approve";
 pub const ASK_CHANGES: &str = "Ask for changes";
+/// The card's two choices when a review used up its rounds and still found things; an answer that
+/// doesn't clearly pick the second sends the Build back.
+pub const FIX_IT: &str = "Fix it";
+pub const LEAVE_OPEN: &str = "Finish as it is";
 /// Characters of a note asking for changes kept at most.
 pub const NOTE_CHARS: usize = 2000;
 /// Characters of the change's title the card's line keeps (design.md §4).
@@ -833,15 +837,22 @@ fn named_image(reply: &str, dir: &FsPath) -> bool {
 
 // ── Moving steps ────────────────────────────────────────────────────────────────────────────
 
-/// Step `idx` is done; the next upcoming one is now.
+/// Step `idx` is done; the next upcoming one is now. After a last fix that one comes after the
+/// review, which stays done ([`review_loop`]).
 fn complete(c: &mut Change, idx: usize) {
     c.steps[idx].status = "done".into();
-    if let Some(next) = c.steps.get_mut(idx + 1).filter(|s| s.status == "upcoming") {
+    if let Some(next) = c.steps[idx + 1..].iter_mut().find(|s| s.status == "upcoming") {
         next.status = "now".into();
         next.since = Some(chrono::Utc::now());
     }
 }
 
+
+/// Whether no step comes after `idx`: it is the last, or the ones after it are over (a last fix
+/// with the review as the last step).
+fn is_last(c: &Change, idx: usize) -> bool {
+    !c.steps[idx + 1..].iter().any(|s| s.status == "upcoming")
+}
 
 /// The chain ended: the current step is done when `ok` (its check passed) and else waiting; the
 /// steps after it are skipped.
@@ -939,6 +950,9 @@ fn ask_changes(c: &mut Change, note: Option<&str>) -> bool {
 /// The current step `now` is finished: it waits for the person when the change stops after it
 /// (df3b), else it is done and the next step is now. Never more than this one step.
 fn finish(c: &mut Change, method: &Method, now: usize) {
+    if review_step(method, &c.steps, now) {
+        c.drive.findings = None; // over without new findings: nothing is left open
+    }
     if stops_after(method, &c.steps, &c.stop_mode, now) {
         hold(c, now);
     } else {
@@ -957,17 +971,24 @@ fn review_step(method: &Method, steps: &[StepState], idx: usize) -> bool {
 /// "important" or "high" ("0 critical, 1 important, 3 minor"; BMad's "4 findings (1 high)"),
 /// Spec Kit's "<n> tasks appended", and, with no count at all, a verdict "ready after the fixes".
 pub fn review_findings(done: &str, reply: &str) -> u32 {
+    let (critical, important) = findings_by_level(done, reply);
+    critical.saturating_add(important)
+}
+
+/// [`review_findings`], the critical ones apart from the rest: only a count before "critical" says so.
+fn findings_by_level(done: &str, reply: &str) -> (u32, u32) {
     let low = done.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let mut counted = false;
-    let mut n = 0u32;
+    let (mut critical, mut important) = (0u32, 0u32);
     for (i, w) in words.windows(2).enumerate() {
         // "3 high-level notes" names no findings to fix
         let level = words.get(i + 2).is_some_and(|x| *x == "level");
         if let Ok(k) = w[0].parse::<u32>() {
             if ["critical", "important", "high"].contains(&w[1]) && !level {
                 counted = true;
-                n = n.saturating_add(k);
+                let n = if w[1] == "critical" { &mut critical } else { &mut important };
+                *n = n.saturating_add(k);
             }
         }
     }
@@ -975,15 +996,15 @@ pub fn review_findings(done: &str, reply: &str) -> u32 {
         if let Ok(k) = w[0].parse::<u32>() {
             if w[1].starts_with("task") && w[2] == "appended" {
                 counted = true;
-                n = n.saturating_add(k);
+                important = important.saturating_add(k);
             }
         }
     }
     let said = reply.to_lowercase();
     if !counted && said.contains("ready after the fixes") && !said.contains("ready to finish") {
-        n = 1;
+        important = 1;
     }
-    n
+    (critical, important)
 }
 
 /// What a review's findings did to a change.
@@ -991,13 +1012,17 @@ pub fn review_findings(done: &str, reply: &str) -> u32 {
 enum ReviewMove {
     /// The Build is "now" again, with the findings in its block.
     Back,
+    /// The rounds are used up and nothing critical is open, in `never`: the Build is "now" one last
+    /// time, and no review follows it.
+    LastFix,
     /// The rounds are used up: the review waits for the person with its open findings.
     Held,
 }
 
 /// Review step `now` ended with `found` findings to fix: the Build is "now" again and the steps
-/// from it to the review are "upcoming", until [`MAX_REVIEW_ROUNDS`]; then the review waits for
-/// the person. `None` when there is nothing to fix or no build before it.
+/// from it to the review are "upcoming", until [`MAX_REVIEW_ROUNDS`]. Then a change that never stops
+/// gets one last fix when nothing critical is open, once; any other waits for the person
+/// ([`review_gate`]). `None` when there is nothing to fix or no build before it.
 fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &str) -> Option<ReviewMove> {
     if found == 0 || !review_step(method, &c.steps, now) {
         return None;
@@ -1008,35 +1033,143 @@ fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &
     }
     let findings: String = reply.trim().chars().take(FINDINGS_CHARS).collect();
     c.drive.findings = Some(findings);
+    let (critical, important) = findings_by_level(&step_done_line(reply).unwrap_or_default(), reply);
+    (c.drive.critical, c.drive.important) = (critical, important);
+    c.drive.fix_asked = None;
     if c.drive.review_rounds >= MAX_REVIEW_ROUNDS {
-        hold(c, now);
-        return Some(ReviewMove::Held);
+        if c.stop_mode != "never" || critical > 0 || c.drive.last_fix {
+            hold(c, now);
+            return Some(ReviewMove::Held);
+        }
+        c.drive.last_fix = true;
+        send_back(c, build, now, false);
+        return Some(ReviewMove::LastFix);
     }
     c.drive.review_rounds += 1;
+    send_back(c, build, now, true);
+    Some(ReviewMove::Back)
+}
+
+/// The Build (`build`) is "now" again after review step `review`. `again`: the steps from it to the
+/// review run again too; else they stay done and the step after the review follows the Build.
+fn send_back(c: &mut Change, build: usize, review: usize, again: bool) {
     c.steps[build].status = "now".into();
     c.steps[build].since = Some(chrono::Utc::now());
-    for s in &mut c.steps[build + 1..=now] {
-        s.status = "upcoming".into();
+    for s in &mut c.steps[build + 1..=review] {
+        s.status = if again { "upcoming" } else { "done" }.into();
     }
     // Each of those steps gets a turn again
-    let again: Vec<String> = c.steps[build..=now].iter().map(|s| s.id.clone()).collect();
+    let ids: Vec<String> = c.steps[build..=review].iter().map(|s| s.id.clone()).collect();
     with_starts(&c.change_id, |s| {
-        for id in &again {
+        for id in &ids {
             s.started.remove(id);
         }
     });
-    Some(ReviewMove::Back)
+}
+
+/// The review that waits for the person because its rounds are used up and it still found things,
+/// if one does. A change saved by an older kwnt says so too: a clean review clears its findings.
+fn review_gate(c: &Change, method: &Method) -> Option<usize> {
+    pending(c).filter(|&i| review_step(method, &c.steps, i) && c.drive.review_rounds >= MAX_REVIEW_ROUNDS && c.drive.findings.is_some())
+}
+
+/// Words around a choice that change nothing about it ("ok, finish as it is please").
+const CHOICE_FILLER: [&str; 12] = ["ok", "okay", "yes", "no", "just", "please", "thanks", "thank", "you", "lets", "let's", "then"];
+
+/// Whether the answer on a [`review_gate`]'s card clearly goes on with the findings open: that
+/// choice in its own words, or "Approve", which an older card offers. A plain yes doesn't say which
+/// of the two it means, so it doesn't.
+fn leaves_open(answer: &str) -> bool {
+    let a = without_mentions(answer).to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> =
+        a.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty() && !CHOICE_FILLER.contains(w)).collect();
+    let said = words.join(" ");
+    ["finish as it is", "finish it as it is", "finish as is", "leave it as it is", "go on as it is"].contains(&said.as_str())
+        || (words.first().is_some_and(|w| w.starts_with("approve")) && approves(answer))
+}
+
+/// What the person's answer asks the Build for beyond the findings; `None` when it only says to fix
+/// them ("Fix it", an older card's "Ask for changes", a plain yes).
+fn fix_request(answer: &str) -> Option<String> {
+    let a = without_mentions(answer);
+    let a = a.trim();
+    let bare = a.trim_end_matches(['.', '!', ' ']);
+    if !bare.contains(char::is_alphanumeric) || approves(a) || [FIX_IT, ASK_CHANGES].iter().any(|w| bare.eq_ignore_ascii_case(w)) {
+        return None;
+    }
+    Some(a.chars().take(NOTE_CHARS).collect())
+}
+
+/// The person's answer to the step that waits: at a [`review_gate`] the Build goes again with the
+/// findings, or the change goes on with them open; at any other gate the step is approved or goes
+/// again. `false` when none waits.
+fn answer_gate(c: &mut Change, method: &Method, answer: &str) -> bool {
+    if review_gate(c, method).is_none() {
+        return if approves(answer) { approve(c) } else { ask_changes(c, Some(answer)) };
+    }
+    if leaves_open(answer) { go_on_open(c) } else { fix_open(c, method, fix_request(answer).as_deref()) }
+}
+
+/// "Finish as it is" at a [`review_gate`]: the next step is now, the findings stay open. kwnt starts
+/// that step itself, since the lead who hears the answer may not wear it.
+fn go_on_open(c: &mut Change) -> bool {
+    c.drive.left_open = true;
+    let moved = approve(c);
+    note_move(c, chrono::Utc::now());
+    moved
+}
+
+/// "Fix it" at a [`review_gate`]: the Build goes again with the findings and the person's `note`,
+/// then the review once more. kwnt starts it itself, as in [`go_on_open`].
+fn fix_open(c: &mut Change, method: &Method, note: Option<&str>) -> bool {
+    let Some(review) = review_gate(c, method) else { return false };
+    c.drive.fix_asked = Some(note.map(|n| n.trim().chars().take(NOTE_CHARS).collect()).unwrap_or_default());
+    c.gate = None;
+    c.gate_note = None;
+    send_back(c, build_index(method, &c.steps), review, true);
+    // The person asked for these turns, so they don't count against the change's own
+    with_starts(&c.change_id, |s| s.auto = 0);
+    note_move(c, chrono::Utc::now());
+    true
 }
 
 /// What the Build's block says on a round the review sent back.
 fn fix_note(c: &Change) -> Option<String> {
     let findings = c.drive.findings.as_deref().filter(|_| c.drive.review_rounds > 0)?;
+    let (why, after) = if let Some(note) = c.drive.fix_asked.as_deref() {
+        let note = if note.is_empty() { String::new() } else { format!(", and said: “{note}”") };
+        (format!("The review used up its {MAX_REVIEW_ROUNDS} rounds and still found things. The person asked you to fix them{note}."), "")
+    } else if c.drive.last_fix {
+        (
+            format!("The review used up its {MAX_REVIEW_ROUNDS} rounds and still found things. This is the last fix: no review follows it."),
+            " Say in your reply that this fix wasn't reviewed again, and what is still open.",
+        )
+    } else {
+        (format!("The review sent this back (round {} of {MAX_REVIEW_ROUNDS}).", c.drive.review_rounds), "")
+    };
     Some(format!(
-        "\n\nThe review sent this back (round {} of {MAX_REVIEW_ROUNDS}). Fix every critical and important finding below, \
+        "\n\n{why} Fix every critical and important finding below, \
          tests first, run the full test suite, commit, and end your reply with `Done:`. Where you think the reviewer is wrong, \
-         say why instead of changing the code.\n\nThe review said:\n{findings}",
-        c.drive.review_rounds
+         say why instead of changing the code.{after}\n\nThe review said:\n{findings}"
     ))
+}
+
+/// What the block of step `now`, after the review, says when the rounds were used up: the last fix
+/// wasn't reviewed again, or the person went on with the findings open.
+fn open_note(c: &Change, method: &Method, now: usize) -> Option<String> {
+    let findings = c.drive.findings.as_deref()?;
+    if now <= build_index(method, &c.steps) || review_step(method, &c.steps, now) {
+        return None;
+    }
+    let why = if c.drive.left_open {
+        "The review used up its rounds and still found things. The person chose to go on with them open: don't fix them in this step. \
+         Say in your reply what is still open."
+    } else if c.drive.last_fix {
+        "The review used up its rounds, and the last fix after it wasn't reviewed again. Say so in your reply, with what is still open."
+    } else {
+        return None;
+    };
+    Some(format!("\n\n{why}\n\nThe last review said:\n{findings}"))
 }
 
 /// The steps of `c` a request doesn't need: what is still "now" or "upcoming" is skipped and the
@@ -1079,7 +1212,7 @@ fn approves(answer: &str) -> bool {
 
 /// The gate's card was answered somewhere other than [`gate`] (on the card, or typed in the chat):
 /// its answer approves or asks for changes. Whether anything moved.
-async fn settle(state: &AppState, c: &mut Change) -> bool {
+async fn settle(state: &AppState, c: &mut Change, method: &Method) -> bool {
     let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) else {
         return false;
     };
@@ -1092,12 +1225,7 @@ async fn settle(state: &AppState, c: &mut Change) -> bool {
     if q.status != "answered" {
         return false;
     }
-    let answer = q.answer.unwrap_or_default();
-    if approves(&answer) {
-        approve(c)
-    } else {
-        ask_changes(c, Some(&answer))
-    }
+    answer_gate(c, method, &q.answer.unwrap_or_default())
 }
 
 async fn bot_name(state: &AppState, id: &str) -> String {
@@ -1116,12 +1244,17 @@ pub struct CardText {
     pub hint: String,
 }
 
+/// The change's title as its card shows it.
+fn card_title(title: &str) -> String {
+    let short: String = title.chars().take(CARD_TITLE_CHARS).collect();
+    if title.chars().count() > CARD_TITLE_CHARS { format!("{}…", short.trim_end()) } else { short }
+}
+
 /// The card for step `step` waiting in a change titled `title`; `doer` rewrites it, `next` and
 /// `builder` come after it. `before_build`'s single gate reads "Approve the plan" and names the builder.
 #[allow(clippy::too_many_arguments)]
 pub fn card_text(mode: &str, step_id: &str, step: &str, next: &str, title: &str, lead: &str, doer: &str, builder: &str, at: &str) -> CardText {
-    let short: String = title.chars().take(CARD_TITLE_CHARS).collect();
-    let short = if title.chars().count() > CARD_TITLE_CHARS { format!("{}…", short.trim_end()) } else { short };
+    let short = card_title(title);
     let every = mode == "every";
     let what = if !every && step_id == "plan" { "plan".to_string() } else { step.to_string() };
     CardText {
@@ -1133,6 +1266,34 @@ pub fn card_text(mode: &str, step_id: &str, step: &str, next: &str, title: &str,
         } else {
             format!("Approve and {builder} starts building. Ask for changes and {doer} rewrites it.")
         },
+    }
+}
+
+/// "1 critical and 2 important things", "1 important thing"; "things to fix" when the numbers aren't known.
+fn found_words(critical: u32, important: u32) -> String {
+    let thing = |n: u32| if n == 1 { "thing" } else { "things" };
+    match (critical, important) {
+        (0, 0) => "things to fix".into(),
+        (0, n) => format!("{n} important {}", thing(n)),
+        (n, 0) => format!("{n} critical {}", thing(n)),
+        (k, n) => format!("{k} critical and {n} important {}", thing(n)),
+    }
+}
+
+/// The card for a review whose rounds are used up ([`review_gate`]): what is still open, and what each
+/// choice does. `next` is `None` when the review is the last step. Its words hold no approval phrase
+/// ([`asks_approval`]): no answer to it is a yes to anything.
+#[allow(clippy::too_many_arguments)]
+pub fn review_card_text(step: &str, next: Option<&str>, title: &str, found: (u32, u32), lead: &str, builder: &str, reviewer: &str, at: &str) -> CardText {
+    let on = match next {
+        Some(next) => format!("{lead} goes on to the {next} with them open"),
+        None => "the change ends with them open".into(),
+    };
+    CardText {
+        heading: format!("✋ {lead} needs you"),
+        kind_line: format!("Open findings · {step} · {at}"),
+        line: format!("The {step} still found {} in “{}”", found_words(found.0, found.1), card_title(title)),
+        hint: format!("All {MAX_REVIEW_ROUNDS} review rounds are used. {FIX_IT} and {builder} works on them, then {reviewer} reviews again. {LEAVE_OPEN} and {on}."),
     }
 }
 
@@ -1166,11 +1327,22 @@ async fn gate_card(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) 
         None => lead.clone(),
     };
     let at = card_time(g.asked_at);
+    if review_gate(c, method).is_some() {
+        let step = label(idx).unwrap_or_default();
+        let found = (c.drive.critical, c.drive.important);
+        let next = (idx + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming").and_then(label);
+        return Some(review_card_text(&step, next.as_deref(), &c.title, found, &lead, &builder, &doer, &at));
+    }
     Some(card_text(&c.stop_mode, step_id, &label(idx).unwrap_or_default(), &next, &c.title, &lead, &doer, &builder, &at))
 }
 
+/// The two choices on the card of `c`'s waiting step: the first goes on, or fixes what a review left open.
+fn gate_choices(c: &Change, method: &Method) -> [&'static str; 2] {
+    if review_gate(c, method).is_some() { [FIX_IT, LEAVE_OPEN] } else { [APPROVE, ASK_CHANGES] }
+}
+
 /// Asks the person on a Needs-you card for the step that waits, once: an open question from the
-/// lead in the team chat with "Approve" and "Ask for changes", its chat message marked
+/// lead in the team chat with its two choices ([`gate_choices`]), its chat message marked
 /// [`GATE_KEY`], and a "waiting on you" entry in place of the lead's plain one (the existing
 /// Needs-you path, as the keep-going card does). Whether it asked.
 async fn ask_gate(state: &AppState, c: &mut Change, method: &Method, hats: &[Hat]) -> bool {
@@ -1183,7 +1355,7 @@ async fn ask_gate(state: &AppState, c: &mut Change, method: &Method, hats: &[Hat
     let lead = bot_name(state, &c.lead_bot_id).await;
     let place = QuestionPlace { kwant_id: c.lead_bot_id.clone(), channel_id: Some(c.context_id.clone()), direct_kwant_id: None, thread_id: None, turn_id: None };
     let question = format!("{}\n{}", card.line, card.hint);
-    let choices = [APPROVE.to_string(), ASK_CHANGES.to_string()];
+    let choices = gate_choices(c, method).map(str::to_string);
     let Some(q) = super::questions::ask_without_waiter(state, &place, &lead, &question, &choices, QuestionReason::default()).await else {
         return false;
     };
@@ -1561,7 +1733,8 @@ async fn save(state: &AppState, c: &mut Change) {
     if c.path_by == PATH_BY_LEAD && !untouched(c) {
         c.path_by = PATH_BY_LEAD_PICKED.into();
     }
-    if c.closed_at.is_none() && c.finished() {
+    // A last step that waits on its card (a review with its rounds used up) isn't over
+    if c.closed_at.is_none() && c.finished() && pending(c).is_none() {
         c.closed_at = Some(c.updated_at);
     }
     if c.closed_at.is_some() {
@@ -1596,7 +1769,7 @@ async fn close_waits(state: &AppState, c: &Change, closed_at: chrono::DateTime<c
 fn settle_drive(c: &mut Change) {
     let current = current_step(c);
     if c.drive.step_id.is_some() && c.drive.step_id != current {
-        c.drive = DriveState { review_rounds: c.drive.review_rounds, findings: c.drive.findings.take(), ..DriveState::default() };
+        c.drive = c.drive.for_next_step();
     }
 }
 
@@ -1647,14 +1820,25 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     };
     let (method, _) = resolve(&c.framework_id);
     let hats = hats_of(method, &c, &tt.members);
-    let mut moved = settle(state, &mut c).await;
+    let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
     let settled = moved && person.is_none();
     // The person asks a bot of a step after the waiting one to go on: that is their approval
     if let (Some(_), Some(g)) = (person, pending(&c)) {
         let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
-        if later && !wears(method, &hats, &kwant.id, &c.steps[g].id) {
+        let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
+        if review_gate(&c, method).is_some() {
+            // Findings are open: what they wrote to the builder or a later step's bot decides, and
+            // it asks for the fix unless it clearly goes on without
+            let builds = wears(method, &hats, &kwant.id, &c.steps[build_index(method, &c.steps)].id);
+            if let Some(msg) = person.filter(|_| (later || builds) && !theirs) {
+                if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
+                    super::questions::close_answered(state, &qid, &msg.text).await;
+                }
+                moved |= answer_gate(&mut c, method, &msg.text);
+            }
+        } else if later && !theirs {
             if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
                 super::questions::close_answered(state, &qid, APPROVE).await;
             }
@@ -1698,7 +1882,7 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         return pick.map(|p| format!("\n\n[Framework step]\n{p}")).unwrap_or_default();
     }
     let hat = stage(method, step_id).map_or("", |s| role_label(method, &s.role_id));
-    let last = now + 1 == c.steps.len();
+    let last = is_last(&c, now);
     let fallback = c.fallback_reason.as_deref().filter(|_| tt.framework_id != DEFAULT_ID);
     let stops = stops_after(method, &c.steps, &c.stop_mode, now);
     let mut merge = merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), tt.team.space_id.as_str()]).await;
@@ -1722,6 +1906,9 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
             block.push_str(&note);
         }
     }
+    if let Some(note) = open_note(&c, method, now).filter(|_| !block.is_empty()) {
+        block.push_str(&note);
+    }
     if let Some(note) = c.gate_note.as_deref().filter(|_| !block.is_empty()) {
         block.push_str(&format!(
             "\n\nThe person asked for changes to this step: “{note}”. Rewrite it with that, post it again and end your reply with `Done:`."
@@ -1739,6 +1926,13 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
 /// The block a turn gets while step `g` waits for the person.
 fn hold_block(method: &Method, c: &Change, g: usize) -> String {
     let label = |i: usize| c.steps.get(i).map_or_else(String::new, |s| stage(method, &s.id).map_or_else(|| s.id.clone(), |st| st.label.clone()));
+    if review_gate(c, method).is_some() {
+        return format!(
+            "\n\n[Framework step]\nThe {} of this change used up its rounds and still found things. The person decides on its card: \
+             fix them, or go on with them open. Don't start or hand on anything until they answer; then the right step starts by itself.",
+            label(g)
+        );
+    }
     format!(
         "\n\n[Framework step]\nThe {} of this change waits for the person's approval on its card. Don't start the {} or hand it on \
          until they approve; if they ask for changes, their note comes back to the {}'s bot.",
@@ -1767,7 +1961,7 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     let before = current_step(&c);
     // df6c: the lead's reply settles the path it was left to pick, before its `Done:` is read
     let mut moved = kwant.id == c.lead_bot_id && lead_pick(&mut c, method, path_line(reply));
-    moved |= settle(state, &mut c).await;
+    moved |= settle(state, &mut c, method).await;
     moved |= refresh(&mut c, method, folder).await;
     // framework-runs-itself: a step's own `Done:` may stand near the top; ending the request
     // (below) still reads the last line only
@@ -1801,16 +1995,17 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     }
     if let Some(now) = c.now_index().filter(|_| !recap && !used) {
         let step_id = c.steps[now].id.clone();
-        let last = now + 1 == c.steps.len();
+        let last = is_last(&c, now);
         let found = step_done.as_deref().map_or(0, |d| review_findings(d, reply));
         if wears(method, &hats, &kwant.id, &step_id) && review_loop(&mut c, method, now, found, reply).is_some() {
-            // framework-runs-itself: the review found things to fix: the Build goes again (or the
-            // review waits for the person once the rounds are used up)
+            // framework-runs-itself: the review found things to fix: the Build goes again, or the
+            // review waits for the person once the rounds are used up (`review_loop`)
             moved = true;
             used = true;
         } else if wears(method, &hats, &kwant.id, &step_id) {
             if review_step(method, &c.steps, now) && done {
                 c.drive.findings = None;
+                c.drive.fix_asked = None;
             }
             if last {
                 if shown.tests_passed.is_some() {
@@ -1850,7 +2045,7 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     if ends.is_some() && !used && scope.delegation_depth == 0 && kwant.id == c.lead_bot_id && !c.finished() && pending(&c).is_none() {
         let ok_now = match c.now_index() {
             Some(now) => {
-                let last = now + 1 == c.steps.len();
+                let last = is_last(&c, now);
                 match stage(method, &c.steps[now].id).and_then(|s| s.artifact_path.clone()) {
                     Some(path) => artifact_ok(folder, c.branch.as_deref(), &path).await,
                     None if last => shown.found && shown.tests_passed != Some(false),
@@ -2005,7 +2200,8 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     let now = c.now_index().filter(|&i| c.steps[i].id == step_id && pending(&c).is_none());
     let (started, auto) = with_starts(&c.change_id, |s| (s.started.contains(&step_id), s.auto));
     // framework-runs-itself: each review round may start the steps from the Build again
-    let cap = c.steps.len() * (1 + MAX_REVIEW_ROUNDS as usize);
+    // (and so may its last fix, or the fix the person asked for, with the review after it)
+    let cap = c.steps.len() * (2 + MAX_REVIEW_ROUNDS as usize);
     let Some(now) = now.filter(|_| !scope.cancel_token.is_cancelled() && !started && auto < cap) else {
         forget(false);
         return None;
@@ -2058,7 +2254,10 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
     let prev = c.steps[..now].iter().rev().find(|s| s.status == "done").map_or_else(|| "last step".to_string(), |s| label(&s.id));
     // A review sent the Build back: say so, not "the Plan is done"
     let back = c.drive.review_rounds > 0 && c.drive.findings.is_some() && now == build_index(method, &c.steps);
-    let why = if back {
+    let unreviewed = c.drive.last_fix && !c.drive.left_open && now > 0 && review_step(method, &c.steps, now - 1);
+    let why = if unreviewed {
+        format!("The last fix is done and wasn't reviewed again (the {prev} used up its rounds)")
+    } else if back {
         let review = (now + 1..c.steps.len()).find(|&i| review_step(method, &c.steps, i)).map_or_else(|| "review".to_string(), |i| label(&c.steps[i].id));
         format!("The {review} found things to fix")
     } else {
@@ -2130,7 +2329,7 @@ fn nudged(c: &mut Change, at: chrono::DateTime<chrono::Utc>, retry: bool) {
     };
     let step = c.steps[i].id.clone();
     if c.drive.step_id.as_deref() != Some(step.as_str()) {
-        c.drive = DriveState { review_rounds: c.drive.review_rounds, findings: c.drive.findings.take(), ..DriveState::default() };
+        c.drive = c.drive.for_next_step();
         c.drive.step_id = Some(step);
     }
     c.drive.nudges += 1;
@@ -2315,7 +2514,7 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
         let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
         let drive_at = c.drive.stuck_at.max(c.drive.last_nudge_at);
         if c.drive.step_id.as_deref() == Some(step_id.as_str()) && last_person.zip(drive_at).is_some_and(|(p, d)| p > d) {
-            c.drive = DriveState { review_rounds: c.drive.review_rounds, findings: c.drive.findings.take(), ..DriveState::default() };
+            c.drive = c.drive.for_next_step();
             let _ = state.db.set_framework_change_drive(&c.change_id, &c.drive).await;
         }
         let busy = chat_busy(state, &c, &runner, &msgs).await;
@@ -2414,13 +2613,13 @@ pub(super) async fn hold_handoff(state: &AppState, team_id: &str, channel_id: Op
     let (method, _) = resolve(&c.framework_id);
     let hats = hats_of(method, &c, &tt.members);
     let wears_at = |c: &Change, i: usize| wears(method, &hats, &specialist.id, &c.steps[i].id);
-    let mut moved = settle(state, &mut c).await;
+    let mut moved = settle(state, &mut c, method).await;
     let mut first = None;
     if let Some(now) = c.now_index().filter(|&n| !wears_at(&c, n)) {
         match first_later(&c, method, &hats, &specialist.id, now) {
             Some(next) if next == now + 1 => {
                 if stops_after(method, &c.steps, &c.stop_mode, now) {
-                    hold(&mut c, now);
+                    finish(&mut c, method, now); // it stops here, so this holds it
                     moved = true;
                 }
             }
@@ -2435,6 +2634,7 @@ pub(super) async fn hold_handoff(state: &AppState, team_id: &str, channel_id: Op
     }
     let label = |i: usize| stage(method, &c.steps[i].id).map_or_else(|| c.steps[i].id.clone(), |s| s.label.clone());
     match (held, first) {
+        (Some(g), _) if review_gate(&c, method).is_some() => Err(format!("the {}'s open findings wait for the person first", label(g))),
         (Some(g), _) => Err(format!("the {} waits for approval first", label(g))),
         (None, Some(now)) => {
             let doer = bot_name(state, &wearer(method, &hats, &c.lead_bot_id, &c.steps[now].id)).await;
@@ -2521,6 +2721,10 @@ pub struct GateView {
     pub asked_at: chrono::DateTime<chrono::Utc>,
     /// `["approve", "ask_changes"]`, the actions `POST …/gate` takes.
     pub actions: [&'static str; 2],
+    /// The card's two choices, as it words them.
+    pub choices: [&'static str; 2],
+    /// What the Building tab says for a review that waits with findings open; `null` at any other gate.
+    pub tab_line: Option<String>,
     #[serde(flatten)]
     pub card: CardText,
 }
@@ -2591,6 +2795,16 @@ async fn view(state: &AppState, c: Change, team: &Team) -> ChangeView {
             next_step_label: c.steps.get(i + 1).map(|s| label(&s.id)).unwrap_or_default(),
             asked_at: g.asked_at,
             actions: ["approve", "ask_changes"],
+            choices: gate_choices(&c, method),
+            tab_line: review_gate(&c, method).map(|i| {
+                let n = c.drive.critical.saturating_add(c.drive.important);
+                let found = match n {
+                    0 => "things to fix".to_string(),
+                    1 => "1 thing".into(),
+                    n => format!("{n} things"),
+                };
+                format!("The {} still found {found}", label(&c.steps[i].id))
+            }),
             card,
         }),
         _ => None,
@@ -2646,7 +2860,7 @@ async fn catch_up(state: &AppState, c: &mut Change, team: &Team, folder: Option<
     let ids = member_ids(team);
     let members = state.db.bot_titles(&ids).await.unwrap_or_default();
     let hats = hats_of(method, c, &members);
-    let mut moved = settle(state, c).await;
+    let mut moved = settle(state, c, method).await;
     moved |= refresh(c, method, folder).await;
     moved |= ask_gate(state, c, method, &hats).await;
     if moved {
@@ -2714,11 +2928,12 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, c
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let note = p.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    let answer = match (p.action.as_str(), note) {
+    let mut answer = match (p.action.as_str(), note) {
         ("approve", _) => APPROVE.to_string(),
         ("ask_changes", Some(n)) if n.chars().count() <= NOTE_CHARS => n.to_string(),
         ("ask_changes", Some(_)) => return error(StatusCode::BAD_REQUEST, &format!("the note is longer than {NOTE_CHARS} characters")),
-        ("ask_changes", None) => return error(StatusCode::BAD_REQUEST, "say what should change in note"),
+        // Only a review that says itself what to fix needs no note (checked below)
+        ("ask_changes", None) => ASK_CHANGES.to_string(),
         _ => return error(StatusCode::BAD_REQUEST, "action is approve or ask_changes"),
     };
     let question_id = {
@@ -2732,17 +2947,29 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, c
             return error(StatusCode::CONFLICT, "this change has ended");
         }
         // A card answered elsewhere since counts first: then nothing waits any more
-        if settle(&state, &mut c).await {
+        let (method, _) = resolve(&c.framework_id);
+        if settle(&state, &mut c, method).await {
             save(&state, &mut c).await;
         }
+        let approved = p.action == "approve";
         let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
-        let moved = if answer == APPROVE { approve(&mut c) } else { ask_changes(&mut c, Some(&answer)) };
+        let moved = if review_gate(&c, method).is_some() {
+            // The card's own words, so the lead hears which of the two it was
+            answer = if approved { LEAVE_OPEN.into() } else { note.unwrap_or(FIX_IT).to_string() };
+            if approved { go_on_open(&mut c) } else { fix_open(&mut c, method, note) }
+        } else if approved {
+            approve(&mut c)
+        } else if note.is_none() && pending(&c).is_some() {
+            return error(StatusCode::BAD_REQUEST, "say what should change in note");
+        } else {
+            ask_changes(&mut c, Some(&answer))
+        };
         if !moved {
             return error(StatusCode::CONFLICT, "no step of this change waits for your approval");
         }
         save(&state, &mut c).await;
         // #1784: the approved step's next one starts once the lead's turn on the answer is over
-        if answer == APPROVE {
+        if approved {
             note_move(&c, chrono::Utc::now());
         }
         qid
@@ -3447,7 +3674,7 @@ mod tests {
         // The step moves on: the count starts again
         complete(&mut c, 1);
         settle_drive(&mut c);
-        assert_eq!(c.drive, DriveState::default());
+        assert_eq!(c.drive, crate::db::framework_changes::DriveState::default());
         assert_eq!(drive_call(&c, at, at + min(10), false, false), DriveCall::Nudge { retry: false });
         // A card waiting on the person holds it
         hold(&mut c, 2);
@@ -3526,6 +3753,11 @@ mod tests {
         assert_eq!(review_findings("reviewed it", "Verdict: ready to finish."), 0);
         assert_eq!(review_findings("reviewed lin-x, 3 high-level notes, 0 critical", ""), 0, "high-level is no severity");
         assert_eq!(review_findings("2 high level notes, 1 high", ""), 1);
+        // Only a count before "critical" is critical
+        assert_eq!(findings_by_level("reviewed lin-x, 1 critical, 2 important", ""), (1, 2));
+        assert_eq!(findings_by_level("4 findings (1 high)", ""), (0, 1));
+        assert_eq!(findings_by_level("3 tasks appended to tasks.md", ""), (0, 3));
+        assert_eq!(findings_by_level("reviewed it", "Verdict: ready after the fixes."), (0, 1));
     }
 
     /// Superpowers: a review with 1 important sends the Build back with the findings; a clean second
@@ -3554,17 +3786,113 @@ mod tests {
         assert_eq!(c.now_index(), Some(4));
         finish(&mut c, m, 4);
         assert!(c.steps.iter().all(|s| s.status == "done"), "{:?}", ids_of(&c));
-        // Out of rounds: the review waits for the person
-        let mut out = walk("superpowers", "never", "review-loop-held");
-        for i in 0..3 {
-            finish(&mut out, m, i);
-        }
-        out.drive.review_rounds = MAX_REVIEW_ROUNDS;
-        assert_eq!(review_loop(&mut out, m, 3, 1, reply), Some(ReviewMove::Held));
-        assert_eq!(pending(&out), Some(3));
         // A step that isn't a review isn't looped
         let mut early = walk("superpowers", "never", "review-loop-early");
         assert_eq!(review_loop(&mut early, m, 0, 1, reply), None);
+    }
+
+    /// Superpowers on its code review with the three rounds used up.
+    fn out_of_rounds(mode: &str, id: &str) -> Change {
+        let mut c = walk("superpowers", mode, id);
+        for i in 0..3 {
+            finish(&mut c, method("superpowers"), i);
+        }
+        c.drive.review_rounds = MAX_REVIEW_ROUNDS;
+        c
+    }
+
+    const IMPORTANT: &str = "The retry has no test.\nDone: reviewed lin-x, 0 critical, 1 important, 9 minor";
+    const CRITICAL: &str = "Anyone can read it.\nDone: reviewed lin-x, 1 critical, 2 important";
+
+    /// Out of rounds, nothing critical, `never`: the Build goes one last time and Finish follows it.
+    #[test]
+    fn out_of_rounds_never_gives_the_build_one_last_fix() {
+        let m = method("superpowers");
+        let mut c = out_of_rounds("never", "last-fix");
+        assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::LastFix));
+        assert_eq!(ids_of(&c), [("brainstorm", "done"), ("plan", "done"), ("build", "now"), ("review", "done"), ("finish", "upcoming")]);
+        assert_eq!((c.gate.is_none(), c.drive.review_rounds, c.drive.last_fix), (true, MAX_REVIEW_ROUNDS, true));
+        let note = fix_note(&c).unwrap();
+        assert!(note.contains("no review follows it") && note.contains("The retry has no test"), "{note}");
+        assert_eq!(open_note(&c, m, 2), None, "the Build has the fix's own note");
+        // Kept over a restart, and over the watchdog's count for the step
+        c.drive = serde_json::from_str(&serde_json::to_string(&c.drive).unwrap()).unwrap();
+        nudged(&mut c, chrono::Utc::now(), false);
+        assert!(c.drive.last_fix && c.drive.nudges == 1 && fix_note(&c).unwrap() == note);
+        finish(&mut c, m, 2);
+        assert_eq!(c.now_index(), Some(4), "{:?}", ids_of(&c));
+        let said = open_note(&c, m, 4).unwrap();
+        assert!(said.contains("wasn't reviewed again") && said.contains("The retry has no test"), "{said}");
+        // Never a second time in one change
+        c.steps[3].status = "now".into();
+        c.steps[4].status = "upcoming".into();
+        assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::Held));
+    }
+
+    /// Out of rounds with something critical, or in a mode that stops for the person: the review waits.
+    #[test]
+    fn out_of_rounds_the_review_waits_and_each_answer_does_what_it_says() {
+        let m = method("superpowers");
+        for (mode, reply, open) in [("never", CRITICAL, (1, 2)), ("before_build", IMPORTANT, (0, 1)), ("every", IMPORTANT, (0, 1))] {
+            let held = |id: &str| {
+                let mut c = out_of_rounds(mode, id);
+                assert_eq!(review_loop(&mut c, m, 3, 1, reply), Some(ReviewMove::Held), "{mode}");
+                assert_eq!((review_gate(&c, m), c.drive.critical, c.drive.important), (Some(3), open.0, open.1), "{mode}");
+                assert_eq!(gate_choices(&c, m), [FIX_IT, LEAVE_OPEN]);
+                c
+            };
+            let mut fix = held(&format!("held-fix-{mode}"));
+            assert!(answer_gate(&mut fix, m, FIX_IT));
+            assert_eq!(ids_of(&fix)[2..], [("build", "now"), ("review", "upcoming"), ("finish", "upcoming")], "{mode}");
+            assert!(fix_note(&fix).unwrap().contains("The person asked you to fix them. Fix every"), "{mode}");
+            assert!(fix.gate_note.is_none() && review_gate(&fix, m).is_none());
+            let mut go = held(&format!("held-go-{mode}"));
+            assert!(answer_gate(&mut go, m, LEAVE_OPEN));
+            assert_eq!(ids_of(&go)[2..], [("build", "done"), ("review", "done"), ("finish", "now")], "{mode}");
+            assert!(open_note(&go, m, 4).unwrap().contains("chose to go on with them open"), "{mode}");
+        }
+        // The plan's gate is another one: its choices stay
+        let mut plan = walk("superpowers", "before_build", "held-plan");
+        finish(&mut plan, m, 0);
+        finish(&mut plan, m, 1);
+        assert_eq!((pending(&plan), review_gate(&plan, m)), (Some(1), None));
+        assert_eq!(gate_choices(&plan, m), [APPROVE, ASK_CHANGES]);
+    }
+
+    /// Only that choice in its own words, or an older card's Approve, leaves the findings open.
+    #[test]
+    fn what_an_answer_to_open_findings_means() {
+        for go in ["Finish as it is", "ok, finish as it is please", "@TL1 Finish as it is.", "leave it as it is", "Approve", "approved, thanks"] {
+            assert!(leaves_open(go), "{go}");
+        }
+        for fix in ["Fix it", "Ask for changes", "yes", "ok", "go ahead", "lgtm", "✓", ""] {
+            assert!(!leaves_open(fix), "{fix}");
+            assert_eq!(fix_request(fix), None, "{fix}: nothing beyond the findings");
+        }
+        for note in ["finish as it is but fix the retry", "approve only if you add tests", "don't finish as it is", "cover the retry"] {
+            assert!(!leaves_open(note), "{note}");
+            assert_eq!(fix_request(note).as_deref(), Some(note));
+        }
+    }
+
+    #[test]
+    fn the_open_findings_card_reads_as_designed() {
+        let card = review_card_text("Code review", Some("Finish"), "fix the login button", (1, 2), "TL1", "Be1", "Rv1", "09:41");
+        assert_eq!(card.heading, "✋ TL1 needs you");
+        assert_eq!(card.kind_line, "Open findings · Code review · 09:41");
+        assert_eq!(card.line, "The Code review still found 1 critical and 2 important things in “fix the login button”");
+        assert_eq!(
+            card.hint,
+            "All 3 review rounds are used. Fix it and Be1 works on them, then Rv1 reviews again. Finish as it is and TL1 goes on to the Finish with them open."
+        );
+        let last = review_card_text("Converge", None, "x", (0, 0), "TL1", "Be1", "Rv1", "09:41");
+        assert_eq!(last.line, "The Converge still found things to fix in “x”");
+        assert!(last.hint.ends_with("Finish as it is and the change ends with them open."), "{}", last.hint);
+        assert_eq!((found_words(0, 1), found_words(1, 0)), ("1 important thing".into(), "1 critical thing".into()));
+        // No answer to it is a yes to a step's work (`card_yes`)
+        for c in [&card, &last] {
+            assert!(!asks_approval(&format!("{}\n{}", c.line, c.hint)), "{c:?}");
+        }
     }
 
     #[test]

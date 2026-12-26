@@ -187,6 +187,14 @@ test('a gate with no question id offers the team chat instead', async () => {
   assert.match(text(host.querySelector('[data-building-footer]')), /Check the PRD/);
 });
 
+test('a review that still found things says so instead of asking for an approval', async () => {
+  const raw = { ...fx.WAITING, gate: { ...fx.WAITING.gate, tab_line: 'The Code review still found 3 things' } };
+  const footer = (await panel(parsed([raw]), { onOpenApproval() {} })).querySelector('[data-building-footer]');
+  assert.match(text(footer), /Waiting for you · The Code review still found 3 things/);
+  assert.doesNotMatch(text(footer), /approv/i);
+  assert.equal(text(footer.querySelector('[data-building-open-approval]')), 'Open the card');
+});
+
 test('a fallback reason shows as one quiet line under the title', async () => {
   const host = await panel(parsed([{ ...fx.BUILDING, fallback_reason: 'BMad Method isn’t installed here, so this one runs on kwant default.' }]));
   assert.equal(text(host.querySelector('[data-building-fallback]')), 'BMad Method isn’t installed here, so this one runs on kwant default.');

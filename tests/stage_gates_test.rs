@@ -18,7 +18,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
-        framework_changes::{NewChange, StepState},
+        framework_changes::{DriveState, NewChange, StepState},
         models::Message,
         Database,
     },
@@ -727,4 +727,44 @@ async fn after_approve_the_build_is_handed_on_even_when_the_answer_turn_forgets(
     let c = the_change(&env, &team_id).await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
     assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+/// last-review-gets-its-fix, with three bots: the reviewer's third round still found something, in
+/// `never`. The lead hands the last fix to the builder, no review follows, and Finish says so.
+#[tokio::test]
+async fn the_last_fix_is_handed_to_the_builder_and_finish_follows() {
+    let env = setup().await;
+    let (team_id, channel, ids) = team(&env, "sg-lastfix", &[("TLz", "Tech Lead"), ("Bez", "Backend Engineer"), ("Rvz", "QA Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let steps = [("brainstorm", "done"), ("plan", "done"), ("build", "done"), ("review", "now"), ("finish", "upcoming")];
+    let new = NewChange {
+        team_id: team_id.clone(),
+        lead_bot_id: ids[0].clone(),
+        context_id: channel.clone(),
+        message_id: None,
+        title: "fix the login button".into(),
+        framework_id: "superpowers".into(),
+        stop_mode: "never".into(),
+        path: "all".into(),
+        path_by: "person".into(),
+        fallback_reason: None,
+        steps: steps.iter().map(|(id, status)| StepState { id: id.to_string(), status: status.to_string(), file_path: None, since: None }).collect(),
+    };
+    let c = env.state.db.create_framework_change(&new).await.unwrap();
+    let drive = DriveState { review_rounds: 3, findings: Some("1 important".into()), ..Default::default() };
+    env.state.db.set_framework_change_drive(&c.change_id, &drive).await.unwrap();
+    behave("Rvz", "The retry has no test.\nDone: reviewed lin-x, 0 critical, 1 important, 9 minor");
+    behave("TLz.next", "@Bez over to you.");
+    behave("TLz.resume", "Thanks, noted.");
+    behave("Bez", "It works. test result: ok. 3 passed; 0 failed\nDone: on lin-x.");
+    say_in(&env, &channel, "@Rvz go on with the review").await;
+    wait_for("the change to end", || async { !the_change(&env, &team_id).await["closed_at"].is_null() }).await;
+    settle(&env, &channel).await;
+    assert!(statuses(&the_change(&env, &team_id).await).iter().all(|(_, s)| s == "done"));
+    assert!(env.state.db.list_questions(None, Some(&channel), None).await.unwrap().is_empty(), "nothing was asked");
+    let built = step_prompts("Bez");
+    assert_eq!(built.len(), 2, "the last fix, then Finish: {built:?}");
+    assert!(built[0].contains("step \"Build\"") && built[0].contains("This is the last fix") && built[0].contains("The retry has no test"), "{}", built[0]);
+    assert!(built[1].contains("step \"Finish\"") && built[1].contains("wasn't reviewed again. Say so in your reply"), "{}", built[1]);
+    assert_eq!(step_prompts("Rvz").len(), 1, "no further review");
 }
