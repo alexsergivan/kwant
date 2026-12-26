@@ -218,6 +218,7 @@ import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { MovedComposer, SpaceMoveHost, useMoveServers } from './components/SpaceMoveBits';
 import { canRunNow, isUsable } from './engines';
+import { lostAccount } from './lostAccount';
 import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { useSignInEnds } from './useSignInEnds';
@@ -5273,7 +5274,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
-  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+  // An account that worked until its sign-in or key was refused: the sidebar says that, so the bar never asks to start over.
+  const lost = useMemo(() => lostAccount(profiles, engines.engines), [profiles, engines.engines]);
+  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) && !lost ? (
     <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
   ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
@@ -5513,6 +5516,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       guideId={guide.id}
       pipPad={pipPad}
       onOpenAccounts={openSettings}
+      lostAccount={lost}
       onSignInClaude={openClaudeSignIn}
       enginesRefreshKey={settingsClosedCount}
       engines={engines}

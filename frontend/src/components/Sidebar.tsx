@@ -8,6 +8,8 @@ import { ModernAvatar, modelBadgeNames, modelBadgeSnapshot, useModelBadge } from
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
+import { fixAccountLabel } from '../interruptions';
+import { lostAccountWhat, type LostAccount } from '../lostAccount';
 import { statusOf, type BotStatus } from '../botStatus';
 import { attentionRowInput, listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
@@ -297,8 +299,10 @@ export interface SidebarProps {
   onOpenPlugins?: () => void;
   pluginsActive?: boolean;
   pluginCounts?: PluginCounts | null;
-  /** Opens Space settings → Accounts from the footer. */
-  onOpenAccounts?: () => void;
+  /** Opens Space settings → Accounts from the footer, at `profileId` when the line names an account. */
+  onOpenAccounts?: (profileId?: string) => void;
+  /** The account whose sign-in or key was refused, when that is why nothing can run (lostAccount.ts). */
+  lostAccount?: LostAccount | null;
   /** Opens Accounts at "Sign in with Claude", when Claude being signed out is why nothing runs. */
   onSignInClaude?: () => void;
   /** Changes when Space settings closes, so the footer reads account status again. */
@@ -464,6 +468,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pluginsActive = false,
   pluginCounts = null,
   onOpenAccounts,
+  lostAccount = null,
   onSignInClaude,
   enginesRefreshKey = 0,
   engines: sharedEngines,
@@ -480,6 +485,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Nothing can run and Claude only needs signing in: the footer goes straight to that.
   const offerClaude = readyCount === 0 && !!onSignInClaude && claudeNeedsSignIn(engines.engines);
   const canRun = canRunNow(engines.engines);
+  // One worked until its sign-in or key was refused: the footer names it and opens it, as the chat's card does.
+  const lost = canRun === false ? lostAccount : null;
   // H2: on kwant Cloud there are no AI accounts, so no "signed in" footer.
   const { hosted } = useHosted();
   const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(new Set());
@@ -1709,8 +1716,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {accountsLine && (
             <button
               type="button"
-              onClick={offerClaude ? onSignInClaude : onOpenAccounts}
-              disabled={!onOpenAccounts && !offerClaude}
+              onClick={lost ? () => onOpenAccounts?.(lost.profileId) : offerClaude ? onSignInClaude : () => onOpenAccounts?.()}
+              disabled={!onOpenAccounts && (!!lost || !offerClaude)}
               className="plg-acct min-w-0 text-meta text-zinc-400 transition-colors hover:text-zinc-300 disabled:hover:text-zinc-400 motion-reduce:transition-none kw-focus"
               title={runsOn.length > 1 ? `Runs on ${runsOn.join(', ')}` : undefined}
               data-accounts-line
@@ -1729,7 +1736,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {readyCount === null
                   ? 'Checking accounts…'
                   : readyCount === 0
-                    ? 'No account yet · Getting started'
+                    ? lost
+                      ? <>{lostAccountWhat(lost)} · <span className="whitespace-nowrap">{fixAccountLabel(lost)}</span></>
+                      : 'No account yet · Getting started'
                     : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
               </span>
             </button>
