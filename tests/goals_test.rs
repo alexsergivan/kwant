@@ -89,9 +89,13 @@ async fn server(codes: Vec<u16>) -> String {
     format!("http://{addr}/")
 }
 
-fn closed_port() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port())
+/// An address nothing listens on, held for as long as the socket lives so nothing else gets it.
+fn closed_port() -> (tokio::net::TcpSocket, String) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(false).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/", socket.local_addr().unwrap());
+    (socket, url)
 }
 
 fn new_goal(e: &Env, url: &str, confirm: i64) -> NewGoal {
@@ -184,7 +188,7 @@ async fn an_error_between_failures_is_unknown_and_never_confirms() {
     assert_eq!(run_now(&e, &g.id).await.status, "met");
     assert_eq!(run_now(&e, &g.id).await.fail_streak, 1);
     // The same goal now points at a closed port for one run
-    let down = closed_port();
+    let (_held, down) = closed_port();
     let swap = |url: String| {
         move |g: &mut Goal| {
             let _ = g;
@@ -275,7 +279,8 @@ async fn the_tick_expires_drafts_and_out_of_date_evidence_quietly() {
 #[tokio::test]
 async fn unknown_tells_once_after_a_day() {
     let e = setup().await;
-    let g = create(&e, &new_goal(&e, &closed_port(), 2)).await;
+    let (_held, down) = closed_port();
+    let g = create(&e, &new_goal(&e, &down, 2)).await;
     assert_eq!(run_now(&e, &g.id).await.status, "unknown");
     runner::tick(&e.state).await;
     assert!(notices(&e, &g.id).await.is_empty());
@@ -482,9 +487,10 @@ async fn a_fresh_install_runs_nothing() {
 async fn one_dropped_connection_keeps_a_met_goal_met_and_two_in_a_row_do_not() {
     let e = setup().await;
     let up = server(vec![200]).await;
+    let (_held, down) = closed_port();
     let g = create(&e, &new_goal(&e, &up, 2)).await;
     assert_eq!(run_now(&e, &g.id).await.status, "met");
-    point(&e, &g.id, &closed_port()).await;
+    point(&e, &g.id, &down).await;
     let blip = run_now(&e, &g.id).await;
     assert_eq!((blip.status.as_str(), blip.status_reason.as_str(), blip.error_runs), ("met", "", 1));
     assert!(!kinds(&e, &g.id).await.contains(&"unknown".to_string()), "no timeline entry for a blip");
@@ -494,7 +500,7 @@ async fn one_dropped_connection_keeps_a_met_goal_met_and_two_in_a_row_do_not() {
     point(&e, &g.id, &up).await;
     let back = run_now(&e, &g.id).await;
     assert_eq!((back.status.as_str(), back.error_runs), ("met", 0));
-    point(&e, &g.id, &closed_port()).await;
+    point(&e, &g.id, &down).await;
     assert_eq!(run_now(&e, &g.id).await.status, "met", "a second blip, but not in a row");
     // Two in a row: now it can't say
     let two = run_now(&e, &g.id).await;
@@ -597,7 +603,8 @@ async fn a_notice_the_person_turned_off_is_not_recorded_or_counted() {
 async fn cant_check_with_alerts_off_sends_nothing_and_the_status_still_moves() {
     let e = setup().await;
     let up = server(vec![200]).await;
-    let g = create(&e, &new_goal(&e, &closed_port(), 2)).await;
+    let (_held, down) = closed_port();
+    let g = create(&e, &new_goal(&e, &down, 2)).await;
     assert_eq!(run_now(&e, &g.id).await.status, "unknown");
     e.state.db.set_setting("notify_on", r#"["turn_finished"]"#).await.unwrap();
     e.state.db.set_setting("notify_known", r#"["turn_finished","goal_alert"]"#).await.unwrap();

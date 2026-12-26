@@ -151,9 +151,6 @@ async fn a_skill_no_account_could_write_leaves_no_card() {
 async fn idea(env: &Env, id: &str) -> Value {
     let (s, v) = call(&env.app, "GET", &format!("/api/ideas/{id}"), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let (_, list) = call(&env.app, "GET", "/api/ideas", None).await;
-    let listed = list["ideas"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap();
-    assert_eq!(listed, &v["idea"], "the list and the idea say the same");
     v["idea"].clone()
 }
 
@@ -164,12 +161,17 @@ async fn drop_in(env: &Env, text: &str) -> String {
     v["idea"]["id"].as_str().unwrap().to_string()
 }
 
-/// Presses Look now for the idea `id`; answers it once the take ended.
+/// Presses Look now for the idea `id`; answers it once the take ended, as the list shows it too.
+/// The two are compared only then: a take that ends between two reads makes them differ.
 async fn look(env: &Env, id: &str) -> Value {
     let (s, v) = call(&env.app, "POST", &format!("/api/ideas/{id}/look"), None).await;
     assert_eq!((s, v["kwant_id"].as_str()), (StatusCode::ACCEPTED, Some(env.a.as_str())), "{v}");
     wait_for("the take to end", || async { idea(env, id).await["status"] != "peeking" }).await;
-    idea(env, id).await
+    let ended = idea(env, id).await;
+    let (_, list) = call(&env.app, "GET", "/api/ideas", None).await;
+    let listed = list["ideas"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap();
+    assert_eq!(listed, &ended, "the list and the idea say the same");
+    ended
 }
 
 /// The day's peeks, and whether the scan would peek at another idea now.
