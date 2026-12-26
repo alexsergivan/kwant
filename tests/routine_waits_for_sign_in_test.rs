@@ -185,6 +185,31 @@ fn once(at: DateTime<Utc>) -> Value {
     json!({"type": "once", "at": at.to_rfc3339()})
 }
 
+/// PROOF ONLY: `PASS_RULE=new` is the fixed comparison, anything else the one on main.
+fn whole(started: DateTime<chrono::FixedOffset>, ended: DateTime<chrono::FixedOffset>) -> bool {
+    if std::env::var("PASS_RULE").as_deref() == Ok("new") {
+        ended > started
+    } else {
+        ended >= started
+    }
+}
+
+/// PROOF ONLY: a pass that began in the millisecond the one before it ended, and still runs.
+#[test]
+fn proof_of_the_condition() {
+    let hb = kwnt::server::scheduler_heartbeat::Heartbeat::default();
+    let t = Utc::now().timestamp_millis();
+    let time = |t: Option<String>| DateTime::parse_from_rfc3339(&t.unwrap()).unwrap();
+    hb.set_for_tests(t - 1000, t, t);
+    let s = hb.status_at(t);
+    let (started, ended) = (time(s.pass_started_at), time(s.last_tick_at));
+    assert!(ended >= started, "main's comparison takes it for finished");
+    assert!(ended <= started, "the fixed one doesn't");
+    hb.set_for_tests(t - 1000, t, t + 1);
+    let s = hb.status_at(t + 1);
+    assert!(time(s.last_tick_at) > time(s.pass_started_at), "once it ended, the fixed one takes it");
+}
+
 impl Env {
     async fn routine(&self, name: &str, schedule: Value, channel: Option<&str>) -> String {
         let body = json!({"kwant_id": self.ann, "name": name, "instructions": "Write the report.", "schedule": schedule,
@@ -199,7 +224,14 @@ impl Env {
         wait_for("a scheduler pass", || async {
             let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
             match (time(s.pass_started_at), time(s.last_tick_at)) {
-                (Some(started), Some(ended)) if started > asked && ended >= started => true,
+                (Some(started), Some(ended)) if started > asked && whole(started, ended) => {
+                    println!(
+                        "ACCEPTED same_ms={} step={} asked={asked} started={started} ended={ended}",
+                        started == ended,
+                        s.step.unwrap_or("none")
+                    );
+                    true
+                }
                 _ => {
                     self.state.scheduler_wake.notify_one();
                     false
