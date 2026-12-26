@@ -2,6 +2,7 @@
 // Needs you and in its Inbox row, and the routine_failed toast opens the routine. Pure, so node tests cover it.
 import type { AwayItem } from './away';
 import { continuityApi, type NotifyEvent, type Routine, type RoutineRun } from './continuity';
+import { isWaitingRun } from './spendStop';
 
 /** The run statuses that leave a routine run in Needs you (`FAILED_RUNS`, src/db/away.rs). */
 const FAILED: ReadonlySet<string> = new Set(['error', 'incomplete', 'needs_you']);
@@ -28,19 +29,30 @@ export async function runAgain(
   return r && r.status === 'skipped' ? 'skipped' : 'started';
 }
 
+/**
+ * waiting-routine-looks-waiting: a `routine_failed` notice about a routine that waits for a sign-in or a key
+ * (`Routine "<name>" is waiting`, src/server/sign_in_hold.rs). Nothing failed, and Run now can't work yet.
+ */
+export const isWaitingTitle = (title: string | null | undefined): boolean => /^Routine "[\s\S]*" is waiting$/.test((title ?? '').trim());
+
+/** An in-app notice's tone: red only for a routine that failed. */
+export const noticeTone = (n: Pick<NotifyEvent, 'kind' | 'title'>): 'bad' | 'news' =>
+  n.kind === 'routine_failed' && !isWaitingTitle(n.title) ? 'bad' : 'news';
 
 /**
  * The routine a `routine_failed` notice is about. The notice carries no routine id, so: its bot, and the name in
- * its title (`Routine "<name>" failed`, src/server/scheduler.rs). Two of that bot's routines with the same name:
- * the one whose last run failed, newest first. Null when none matches (Routines then opens unfocused).
+ * its title (`Routine "<name>" failed`, src/server/scheduler.rs, or `… is waiting`). Two of that bot's routines with
+ * the same name: the one whose last run failed (or, for a waiting title, waits), newest first. Null when none matches
+ * (Routines then opens unfocused).
  */
 export function routineOfNotice(n: Pick<NotifyEvent, 'kwant_id' | 'title'>, routines: Routine[]): string | null {
-  const m = /^Routine "([\s\S]*)" failed$/.exec((n.title ?? '').trim());
+  const m = /^Routine "([\s\S]*)" (?:failed|is waiting)$/.exec((n.title ?? '').trim());
   if (!m) return null;
   const hits = namedOnBot(n.kwant_id, m[1], routines);
   if (hits.length < 2) return hits[0]?.id ?? null;
-  const failed = (r: Routine) => (r.last_status === 'error' || r.last_status === 'incomplete' ? 1 : 0);
-  return [...hits].sort((a, b) => failed(b) - failed(a) || ran(b) - ran(a))[0].id;
+  const waiting = isWaitingTitle(n.title);
+  const meant = (r: Routine) => Number(waiting ? isWaitingRun(r.last_status, r.last_error) : r.last_status === 'error' || r.last_status === 'incomplete');
+  return [...hits].sort((a, b) => meant(b) - meant(a) || ran(b) - ran(a))[0].id;
 }
 
 const ran = (r: Routine) => (r.last_run_at ? Date.parse(r.last_run_at) || 0 : 0);
@@ -78,8 +90,8 @@ export interface OpenRoutineDeps {
   routines: () => Promise<Routine[]>;
   /** Space settings › Routines, unfocused. */
   openRoutines: () => void;
-  /** Focus that routine's row (scroll, highlight, History open). */
-  focusRoutine: (id: string) => void;
+  /** Focus that routine's row (scroll, highlight, History open): on Run now (`run`) or on History (`history`). */
+  focusRoutine: (id: string, mode: 'run' | 'history') => void;
 }
 
 export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id' | 'title'>, deps: OpenRoutineDeps): Promise<string | null> {
@@ -90,7 +102,7 @@ export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id' | 'title
   } catch {
     // The list didn't load: Routines stays open, unfocused.
   }
-  if (id) deps.focusRoutine(id);
+  if (id) deps.focusRoutine(id, isWaitingTitle(n.title) ? 'history' : 'run');
   return id;
 }
 
@@ -103,7 +115,7 @@ export async function openRoutineHistory(place: RoutinePlace, name: string, deps
   } catch {
     // The list didn't load: Routines stays open, unfocused.
   }
-  if (id) deps.focusRoutine(id);
+  if (id) deps.focusRoutine(id, 'history');
   return id;
 }
 
