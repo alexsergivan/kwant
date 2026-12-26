@@ -2,6 +2,7 @@
 // looked. Pure helpers, so the page and the node tests share them; the API calls are at the bottom.
 
 import { BROWSER_DOWN_CAUSE, withoutBrowserWaits } from './browserOutage';
+import { compareVersions } from './whatsNewSheet';
 export type AwayKind = 'question' | 'approval' | 'delegation' | 'routine_run' | 'watch' | 'stopped' | 'connection';
 export type AwaySection = 'waiting' | 'finished' | 'failed';
 export type ApprovalDecision = 'allow_once' | 'always_allow' | 'deny';
@@ -375,6 +376,9 @@ export function resolveBody(
   return reason ? { decision, reason } : { decision };
 }
 
+/** The first server that asks "Check this first" before a Retry sends anything (#3022). */
+const ASKS_BEFORE_RETRY = '0.12.43';
+
 export const awayApi = {
   get: (since?: string) => call<AwayResponse>('GET', `/api/away${since ? `?since=${enc(since)}` : ''}`).then(normalizeAway),
   seen: () => call<{ last_seen: string }>('POST', '/api/away/seen'),
@@ -389,6 +393,11 @@ export const awayApi = {
   retryTask: (taskId: string) => call<unknown>('POST', `/api/tasks/${enc(taskId)}/retry`),
   /** 22i: "Done, clear it" (the person only, Lin #700): closes one item kwant can't close by itself. */
   dismiss: (id: string, kind: string) => call<unknown>('POST', `/api/waiting/${enc(id)}/dismiss`, { kind }),
+  /**
+   * Whether this server asks before a Retry it should check first. A page can outlive its server (a step back to an
+   * older version, the copy a phone keeps), and an older one would send at once. No version said counts as older.
+   */
+  asksBeforeRetry: () => call<{ version?: string }>('GET', '/api/health').then((h) => compareVersions(h.version, ASKS_BEFORE_RETRY) >= 0),
 };
 
 /**

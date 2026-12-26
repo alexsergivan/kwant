@@ -5715,7 +5715,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       if (route.via === 'approval') await awayApi.retryApproval(route.id);
       else if (route.via === 'task') await awayApi.retryTask(route.id);
       else {
-        const target = resendTarget(messages, item.message_id);
+        const asksFirst = action === 'retry' && item.check_question === true;
+        if (asksFirst && !(await awayApi.asksBeforeRetry())) throw new Error('this server would send it without asking first');
+        const target = resendTarget(messages, item.message_id, asksFirst);
         if (!target) throw new Error('there’s no message of yours here to send again');
         let notNow = false;
         const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });
