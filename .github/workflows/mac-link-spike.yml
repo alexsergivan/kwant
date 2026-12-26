@@ -1,0 +1,90 @@
+# S0 spike (mac-link). Throwaway: this branch is never merged.
+name: mac-link-spike
+on:
+  push:
+    branches: [kit-mac-link-spike]
+permissions:
+  contents: read
+jobs:
+  link:
+    name: link
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the web UI
+        working-directory: frontend
+        run: npm ci && npm run build
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/mac
+          save-if: false
+      - name: Stand-in ffmpeg (tauri-build only checks it exists)
+        run: |
+          mkdir -p apps/mac/binaries
+          for n in ffmpeg ffprobe; do
+            echo 'int main(void){return 0;}' | cc -x c - -o "apps/mac/binaries/$n-aarch64-apple-darwin"
+          done
+          echo stub > apps/mac/binaries/LICENSE-ffmpeg.txt
+      - name: Build the app (debug, ad-hoc signed)
+        working-directory: apps/mac
+        run: npx --yes @tauri-apps/cli@2.12.4 build --debug --bundles app
+      - name: How it is signed
+        run: |
+          APP=apps/mac/target/debug/bundle/macos/kwant.app
+          codesign -dvvv --entitlements - "$APP" 2>&1 || true
+          echo "--- designated requirement"
+          codesign -d -r- "$APP" 2>&1 || true
+          echo "--- Gatekeeper"
+          spctl --status 2>&1 || true
+          spctl -a -vv "$APP" 2>&1 || true
+      - name: Link, spawn, die, reconnect
+        timeout-minutes: 20
+        run: python3 apps/mac/spike/drive.py apps/mac/target/debug/bundle/macos/kwant.app
+      - name: Same with hardened runtime forced
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          cp -R apps/mac/target/debug/bundle/macos/kwant.app "$RUNNER_TEMP/kwant-hardened.app"
+          EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" apps/mac/target/debug/bundle/macos/kwant.app/Contents/Info.plist)
+          codesign --force --deep --options runtime --sign - "$RUNNER_TEMP/kwant-hardened.app"
+          codesign -dv "$RUNNER_TEMP/kwant-hardened.app" 2>&1
+          SPIKE_MODE=core SPIKE_SERVER_BIN="$PWD/apps/mac/target/debug/bundle/macos/kwant.app/Contents/MacOS/$EXE" python3 apps/mac/spike/drive.py "$RUNNER_TEMP/kwant-hardened.app"
+      - name: Same inside the App Sandbox
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/sandbox.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.app-sandbox</key><true/>
+            <key>com.apple.security.network.client</key><true/>
+          </dict></plist>
+          PLIST
+          cp -R apps/mac/target/debug/bundle/macos/kwant.app "$RUNNER_TEMP/kwant-sandboxed.app"
+          EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" apps/mac/target/debug/bundle/macos/kwant.app/Contents/Info.plist)
+          codesign --force --deep --options runtime --entitlements "$RUNNER_TEMP/sandbox.plist" --sign - "$RUNNER_TEMP/kwant-sandboxed.app"
+          SPIKE_MODE=sandbox SPIKE_SERVER_BIN="$PWD/apps/mac/target/debug/bundle/macos/kwant.app/Contents/MacOS/$EXE" python3 apps/mac/spike/drive.py "$RUNNER_TEMP/kwant-sandboxed.app"
+          echo "--- sandbox denials"
+          log show --last 10m --style compact --predicate 'eventMessage CONTAINS "deny" AND (eventMessage CONTAINS "kwant" OR eventMessage CONTAINS "node")' 2>/dev/null | tail -40 || true
+  studio-helper:
+    name: studio-helper
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Roblox Studio's MCP helper
+        run: python3 -I apps/mac/spike/studio.py

@@ -25,6 +25,7 @@ mod picker;
 mod places;
 mod redact;
 mod remote;
+mod spike_link;
 mod startup;
 mod switcher;
 mod target;
@@ -350,6 +351,15 @@ fn demo_reduce_motion() -> bool {
 }
 
 fn main() {
+    // S0 spike (mac-link), throwaway. `skip_path_fix` shows what a Finder launch sees without it.
+    let args: Vec<String> = std::env::args().collect();
+    let spike = args.iter().position(|a| a == "--spike-device-link").and_then(|i| args.get(i + 1));
+    if let Some(config) = spike {
+        if !config.contains("\"skip_path_fix\":true") {
+            fix_path();
+        }
+        std::process::exit(spike_link::run(config));
+    }
     fix_path();
     #[cfg(target_os = "linux")]
     fix_nvidia_wayland();

@@ -1,0 +1,6 @@
+{
+  "name": "spike-fake-mcp",
+  "version": "0.0.1",
+  "private": true,
+  "bin": { "spike-fake-mcp": "server.js" }
+}

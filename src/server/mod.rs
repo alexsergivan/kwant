@@ -4,6 +4,7 @@ pub mod frameworks;
 pub mod error_shape;
 pub mod delivery_plan;
 pub mod sse;
+mod spike_link;
 pub mod browser_input;
 pub mod browser_stream;
 pub mod mcp_oauth;
@@ -346,6 +347,9 @@ pub fn create_router(state: AppState) -> Router {
     cloud_signin::warn_if_unusable(&state);
     Router::new()
         .route("/api/health", get(routes::health))
+        .route("/api/spike/link", get(spike_link::upgrade))
+        .route("/api/spike/call", post(spike_link::call))
+        .route("/api/spike/state", get(spike_link::state))
         .route("/api/ready", get(ready::ready))
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))

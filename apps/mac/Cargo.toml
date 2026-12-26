@@ -28,6 +28,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 reqwest = "0.12"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
+# S0 spike (mac-link), throwaway
+tokio-tungstenite = { version = "0.24", features = ["connect"] }
+futures-util = "0.3"
 
 # A second launch focuses the running app (macOS does this itself)
 [target.'cfg(not(target_os = "macos"))'.dependencies]
