@@ -994,6 +994,57 @@ async fn a_task_a_bot_stops_in_its_thread_is_still_run_again() {
     assert_ne!(f[0]["class"], "stopped", "{f:?}");
 }
 
+/// chat-stop-by-a-bot-isnt-yours: a bot reaches the main chat's Stop with its turn token (Stop's
+/// `body`, from the turn's id). The step's turn ends, but that isn't the person's Stop, so AutoFix
+/// still runs the task again.
+async fn a_task_a_bot_stops_is_still_run_again(body: fn(&str) -> Value) {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY", failing_check()).await;
+    let token = turn(&e, &e.bot, "t-other").await;
+    let step = running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    let (status, v) = send(&e.app, "POST", "/api/chat/cancel", Some(&token), Some(body(&step))).await;
+    assert_eq!((status, v["cancelled"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+    prompted(&tid, 2).await;
+    let f = failures(&e, &tid).await;
+    assert_ne!(f[0]["class"], "stopped", "{f:?}");
+}
+
+#[tokio::test]
+async fn a_task_a_bot_stops_in_the_main_chat_is_still_run_again() {
+    a_task_a_bot_stops_is_still_run_again(|turn| json!({"turn_id": turn})).await;
+}
+
+#[tokio::test]
+async fn a_task_a_bot_stops_with_stop_all_is_still_run_again() {
+    a_task_a_bot_stops_is_still_run_again(|_| json!({})).await;
+}
+
+// A guard, green before the change too: with the API token it's the person's Stop, here for the
+// channel the step runs in
+#[tokio::test]
+async fn a_task_you_stop_with_your_api_token_stays_stopped() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY", failing_check()).await;
+    let token = e.state.api_token.reveal().to_string();
+    running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    let (status, v) = send(&e.app, "POST", "/api/chat/cancel", Some(&token), Some(json!({"channel_id": e.general}))).await;
+    assert_eq!((status, v["cancelled"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+    runner_idle(&e.state, &mid).await;
+    for _ in 0..12 {
+        runner::tick(&e.state).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(prompts(&tid).len(), 1, "it isn't run again: {:?}", attempts(&e, &tid).await);
+    let f = failures(&e, &tid).await;
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0]["class"], "stopped", "{f:?}");
+    assert!(attempts(&e, &tid).await.is_empty(), "AutoFix plans nothing: {:?}", attempts(&e, &tid).await);
+}
+
 // A guard, green before the change too: a step in a thread that ends without handing in is run again
 #[tokio::test]
 async fn a_stalled_task_in_a_thread_is_still_continued() {
