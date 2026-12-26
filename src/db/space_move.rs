@@ -1269,6 +1269,7 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import::scrub::scrub_text;
 
     #[test]
     fn secret_strings_go_and_counters_stay() {
@@ -1281,6 +1282,67 @@ mod tests {
         assert_eq!(v["note"], "hi");
         let plain = "nothing secret here";
         assert_eq!(scrub_value(plain), (plain.to_string(), 0));
+    }
+
+    fn json_of(meta: &Value) -> (Value, usize) {
+        let (out, n) = scrub_value(&meta.to_string());
+        (serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e} in {out}")), n)
+    }
+
+    #[test]
+    fn counts_named_like_a_token_stay_and_json_stays_json() {
+        for meta in [
+            serde_json::json!({"kind": "bot_budget_stopped", "budget_tokens": 5000, "used_tokens": 5120, "used_usd": 0.42, "kwant_name": "Ana"}),
+            serde_json::json!({"kind": "spend_stopped", "stop_tokens": 10000, "used_tokens": 17400, "over": "tokens"}),
+            serde_json::json!({"inputs": [{"name": "Key", "required": true, "secret": true, "template": null}], "title": "Acme"}),
+            serde_json::json!([{"arguments": {"max_tokens": 4096, "path": "notes.md"}, "result": "{\"used_tokens\":12,\"left\":\"7 of 9\"}"}]),
+        ] {
+            assert_eq!(json_of(&meta), (meta.clone(), 0));
+        }
+    }
+
+    #[test]
+    fn what_is_removed_never_takes_the_next_field() {
+        let meta = serde_json::json!({"budget_tokens": 5000, "note": "password: hunter2abc", "steps": ["ran with api_key=[redacted]", "done"], "used_tokens": 12});
+        let want = serde_json::json!({"budget_tokens": 5000, "note": "password: [removed key]", "steps": ["ran with api_key=[removed key]", "done"], "used_tokens": 12});
+        assert_eq!(json_of(&meta), (want.clone(), 2));
+        assert_eq!(json_of(&want), (want, 0), "a second move finds nothing more");
+    }
+
+    #[test]
+    fn everything_secret_in_json_is_still_hidden() {
+        let aws = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12";
+        for (meta, secret, removed) in [
+            (serde_json::json!({"used_tokens": 1, "api_key": "abcd1234efgh"}), "abcd1234efgh", 1),
+            (serde_json::json!({"used_tokens": 1, "pwd": "hunter2abc"}), "hunter2abc", 1),
+            (serde_json::json!({"used_tokens": 1, "accessToken": "abcd1234efgh"}), "abcd1234efgh", 1),
+            (serde_json::json!({"used_tokens": 1, "tokens": ["abcd1234efgh", "ijkl5678mnop"]}), "ijkl5678mnop", 2),
+            (serde_json::json!({"used_tokens": 1, "password": 1234567890}), "1234567890", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "use sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA now"}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "it is:\nsk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "{\"note\":\"password: hunter2abc\",\"n\":1}"}), "hunter2abc", 1),
+            (serde_json::json!({"used_tokens": 1, "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA": 1}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "a_from": "aws", "b_value": aws}), aws, 1),
+            (serde_json::json!({"used_tokens": 1, "a_from": "aws", "b_note": format!("pwd: {}", "a1".repeat(50)), "c_value": aws}), aws, 2),
+            (serde_json::json!({"lines": ["-----BEGIN PRIVATE KEY-----", "MIIabc", "-----END PRIVATE KEY-----", "after"]}), "MIIabc", 3),
+        ] {
+            let (got, n) = json_of(&meta);
+            assert!(!got.to_string().contains(secret), "{got}");
+            assert_eq!(n, removed, "{got}");
+            assert_eq!(got.get("used_tokens"), meta.get("used_tokens"), "{got}");
+        }
+        // Written twice: reading keeps the last one, so the first may not slip through as text
+        let (out, _) = scrub_value(r#"{"a":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA","a":"x"}"#);
+        assert_eq!(out, r#"{"a":"x"}"#);
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_scrubbed_as_before() {
+        for text in ["password: hunter2abc and more", "{not json} token=abcd1234efgh", "[link](https://a.example) secret: abcd1234", ""] {
+            assert_eq!(scrub_value(text), scrub_text(text));
+        }
+        let spaced = "{ \"b\": 1.50, \"a\": \"plain\" }";
+        assert_eq!(scrub_value(spaced), (spaced.to_string(), 0), "nothing to hide: byte for byte");
     }
 
     #[test]
