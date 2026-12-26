@@ -326,12 +326,27 @@ export interface AccountState {
   detail: string | null;
 }
 
+/** An account with a key of its own to replace, not a sign-in. */
+export const runsOnOwnKey = (p: Pick<Profile, 'kind'>): boolean => p.kind === 'api_key' || p.kind === 'custom_api';
+
+/** Its last turn was refused and it runs on a key. Removing the key leaves the refusal on the server, so it can have none. */
+function refusedKeyState(p: Profile): AccountState {
+  // The server's own words when its check says the same: they tell a refused key from a missing one.
+  const said = p.custom?.status === 'key_rejected' ? p.custom.detail : null;
+  if (p.has_key) return { label: 'Key rejected', tone: 'error', detail: said ?? 'The key no longer works. Replace it.' };
+  // Many custom servers need no key, so only ask for one when this server is known to want it.
+  const wantsKey = !p.custom || p.custom.status === 'key_rejected' || customKeyRequired(p.custom.base_url);
+  return { label: 'No key', tone: 'warn', detail: said ?? (wantsKey ? 'Add a key to use it' : 'The server refused the last request. Add a key if it needs one.') };
+}
+
 /** The state of an added account (This machine's comes from its engine's check; see accountStatus). */
 export function accountState(p: Profile, now = Date.now()): AccountState {
   if (!p.enabled) return { label: 'Off', tone: 'muted', detail: 'Bots skip this account' };
   const limit = activeLimit(p.limited_until, now);
   if (limit) return { label: 'Out of usage', tone: 'warn', detail: `Back ${formatUntil(limit, now)}` };
-  if (p.last_error === 'auth') return { label: 'Needs sign-in', tone: 'error', detail: 'Its login stopped working. Sign in again.' };
+  if (p.last_error === 'auth') {
+    return runsOnOwnKey(p) ? refusedKeyState(p) : { label: 'Needs sign-in', tone: 'error', detail: 'Its login stopped working. Sign in again.' };
+  }
   if (p.kind === 'custom_api') return customState(p.custom ?? null);
   if (p.kind === 'api_key') {
     if (!p.has_key) return { label: 'No key', tone: 'warn', detail: 'Add a key to use it' };
@@ -353,10 +368,10 @@ export function accountState(p: Profile, now = Date.now()): AccountState {
 }
 
 /** The format and key note under a Custom API account's name; "key refused" once the server turned the key down. */
-export function customKindText(p: Pick<Profile, 'has_key' | 'custom'>): string {
+export function customKindText(p: Pick<Profile, 'has_key' | 'custom' | 'last_error'>): string {
   const format = protocolLabel(p.custom?.protocol ?? '');
   if (!p.has_key) return format;
-  return `${format} · ${p.custom?.status === 'key_rejected' ? 'key refused' : 'key saved'}`;
+  return `${format} · ${p.custom?.status === 'key_rejected' || p.last_error === 'auth' ? 'key refused' : 'key saved'}`;
 }
 
 /** The "Model:" line for a Custom API account, or null when it would say nothing true (the server isn't answering). */
@@ -385,7 +400,7 @@ function customState(c: CustomServer | null): AccountState {
 /** Short status for a profile, e.g. "Ready · me@x.io" or "Out of usage · Back in 45 min", for pickers. */
 export function profileStatus(p: Profile, now = Date.now()): { tone: AccountTone; text: string } {
   const s = accountState(p, now);
-  // The email tells two ready accounts apart; Off and Needs sign-in say enough on their own.
+  // The email tells two ready accounts apart; Off, Needs sign-in and Key rejected say enough on their own.
   const withDetail = s.label === 'Out of usage' || s.label === 'Other provider' || (s.label === 'Ready' && p.kind !== 'api_key' && p.kind !== 'custom_api');
   return { tone: s.tone, text: withDetail && s.detail ? `${s.label} · ${s.detail}` : s.label };
 }
