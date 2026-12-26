@@ -360,7 +360,7 @@ async fn with_no_other_account_the_chat_says_to_sign_in_again_until_someone_does
         "⚠️ [Ann] The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."
     );
     assert_eq!(
-        meta,
+        card(meta),
         json!({
             "kind": "setup_needed", "reason": "signed_out", "line": "The Claude sign-in on this computer no longer works.",
             "account": {"profile_id": "prf_system_claude", "name": "This machine", "engine": "Claude", "fix": "sign_in"},
@@ -437,6 +437,16 @@ async fn an_overnight_run_with_no_account_posts_and_sends_nothing() {
 
 const NO_ACCOUNT: &str = "no_account";
 
+/// A sign-in card's meta without what it says about its waiting message (its own test:
+/// message_answered_after_sign_in_test).
+fn card(mut meta: Value) -> Value {
+    assert_eq!(meta["parked"], "waiting", "{meta}");
+    let keys = meta.as_object_mut().unwrap();
+    keys.remove("parked");
+    keys.remove("parked_id");
+    meta
+}
+
 /// The card's meta for Claude's sign-in on this computer, in the space whose account is `id`.
 fn claude_here(id: &str) -> Value {
     json!({
@@ -457,7 +467,7 @@ async fn a_sign_in_the_check_finds_gone_is_named_with_no_turn_refused() {
         reply,
         "⚠️ [Ann] The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."
     );
-    assert_eq!(meta, claude_here("prf_system_claude"));
+    assert_eq!(card(meta), claude_here("prf_system_claude"));
 }
 
 /// ...also when kwnt was restarted in between, which forgets every check.
@@ -467,7 +477,7 @@ async fn a_sign_in_found_gone_is_still_named_after_a_restart() {
     assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
     env.check_finds("out").await;
     env.restart().await;
-    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
 }
 
 /// Signed in on one check and out on a later one is enough, with no turn ever run on it.
@@ -475,7 +485,7 @@ async fn a_sign_in_found_gone_is_still_named_after_a_restart() {
 async fn a_sign_in_seen_working_by_the_check_alone_is_named() {
     let env = setup("good", &[EngineId::Claude]).await;
     env.check_finds("out").await;
-    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
 }
 
 /// Guard: an account that was never signed in is still "add an account", after a restart too.
@@ -523,8 +533,8 @@ async fn a_sign_in_found_gone_is_named_in_every_space_that_uses_it() {
     assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
     env.check_finds("out").await;
     env.restart().await;
-    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
-    assert_eq!(env.turn_of(&ben).await.1, claude_here(&format!("prf_system_claude_{side}")));
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
+    assert_eq!(card(env.turn_of(&ben).await.1), claude_here(&format!("prf_system_claude_{side}")));
 }
 
 /// ...and so does a turn refused in one of them.
@@ -533,7 +543,7 @@ async fn a_sign_in_refused_in_one_space_is_named_in_the_other() {
     let env = setup("expired", &[EngineId::Claude]).await;
     let (side, ben) = env.other_space(true).await;
     assert_eq!(env.turn().await.1["gave_up"], true);
-    assert_eq!(env.turn_of(&ben).await.1, claude_here(&format!("prf_system_claude_{side}")));
+    assert_eq!(card(env.turn_of(&ben).await.1), claude_here(&format!("prf_system_claude_{side}")));
 }
 
 /// Guard: a space that keeps its turns off this computer's sign-in doesn't hear that it is gone.
