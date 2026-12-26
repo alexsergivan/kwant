@@ -130,7 +130,9 @@ fn tokens(text: &str) -> Vec<Token> {
             '&' => out.push(Token::Word("and".into())),
             '"' | '“' | '`' if a_name_follows(&out) => {
                 let close = if c == '“' { '”' } else { c };
-                if let Some(end) = rest.as_str().find(close) {
+                // "down to `1 critical`" is a count, "reviewed `3 critical alerts`" isn't
+                let count = |q: &str| matches!(tokens(q)[..], [Token::Num(_) | Token::No, ref l] if l.is_level());
+                if let Some(end) = rest.as_str().find(close).filter(|&end| !count(&rest.as_str()[..end])) {
                     rest = rest.as_str()[end + close.len_utf8()..].chars();
                     out.push(Token::Name);
                 }
@@ -174,8 +176,12 @@ fn add_chunk(out: &mut Vec<Token>, chunk: &str) {
         let counts = read.iter().zip(&parts).all(|(t, p)| !matches!(t, Token::Word(_)) || WITH_A_COUNT.contains(p));
         // "2026-12-26", "1.2"
         let numbers = read.iter().all(|t| matches!(t, Token::Num(_))) && (read.len() > 2 || word.contains('.'));
+        // "1 critical/blocking", "1 critical-security issue", "critical/blocking: 1"
+        let critical = read.first() == Some(&Token::Critical) && (word.contains('/') || matches!(out.last(), Some(Token::Num(_) | Token::No)));
         if counts && !numbers && !a_name_follows(out) {
             out.extend(read);
+        } else if critical && !a_name_follows(out) {
+            out.extend([Token::Critical, Token::Open, Token::Word(parts[1..].join(" ")), Token::Close]);
         } else {
             out.push(Token::Name);
         }
@@ -286,7 +292,10 @@ fn number_then_level(t: &[Token]) -> Option<(u32, &Token, usize)> {
 /// "critical: 1", "critical 1", "critical (1)", "critical findings: none", and a heading "Critical"
 /// with "None" under it.
 fn level_then_number(t: &[Token]) -> Option<(u32, &Token, usize)> {
-    const NOUNS: [&str; 12] = ["finding", "findings", "issue", "issues", "problem", "problems", "severity", "priority", "found", "left", "open", "remaining"];
+    const NOUNS: [&str; 20] = [
+        "finding", "findings", "issue", "issues", "problem", "problems", "severity", "priority", "found", "left", "open", "remaining", "bug", "bugs", "item",
+        "items", "defect", "defects", "count", "total",
+    ];
     let noun = |at: usize| matches!(t.get(at), Some(Token::Word(w)) if NOUNS.contains(&w.as_str()));
     let value = |at: usize| match t.get(at) {
         Some(Token::Num(n)) => Some(*n),
@@ -374,6 +383,15 @@ mod tests {
             ("reviewed b, no critical, 0 important", found(0, 0, 0)),
             ("reviewed b, critical: 0, important: 0, minor: 3", found(0, 0, 0)),
             ("reviewed b, 1 critical-finding, 2 high-priority issues", found(1, 2, 0)),
+            ("reviewed b, 1 critical/blocking, 0 important, 2 minor", found(1, 0, 0)),
+            ("reviewed b, 1 critical-security issue, 2 important", found(1, 2, 0)),
+            ("reviewed b, 1 critical_bug, 0 important", found(1, 0, 0)),
+            ("reviewed b, critical/blocking: 1, important: 0", found(1, 0, 0)),
+            ("reviewed b, 0 critical/blocking, 2 important", found(0, 2, 0)),
+            ("reviewed b, critical bugs: 1, important bugs: 0", found(1, 0, 0)),
+            ("reviewed b, critical count: 1, important count: 2", found(1, 2, 0)),
+            ("reviewed b, down to `1 critical`, 0 important", found(1, 0, 0)),
+            ("reviewed b, critical/blocking: 0, important: 2", found(0, 2, 0)),
             // Not how much there is to fix: the verdict says
             ("reviewed b, no new critical or important findings", None),
             ("reviewed b, critical: 0", None),
