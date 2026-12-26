@@ -2595,8 +2595,7 @@ pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>
         Ok(None) => return error(StatusCode::NOT_FOUND, "thread not found"),
         Err(_) => return internal(),
     }
-    let by_person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
-    let cancelled = if by_person { state.turns.stop(&id) } else { state.turns.cancel(Some(&id)) };
+    let cancelled = super::routes::stop_turns(&state, &headers, std::slice::from_ref(&id)).await;
     // stuck-getting-started (0.9.51): a listed turn nothing runs ends too, so Stop clears the thread
     let ended = super::lost_turns::end_orphans(&state, |t| t.thread_id.as_deref() == Some(id.as_str())).await;
     cancel_thread_delegation(&state, &id).await;

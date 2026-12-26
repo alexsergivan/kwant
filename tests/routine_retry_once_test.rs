@@ -19,7 +19,7 @@ use kwnt::{
     db::{spaces::SpaceId, Database},
     drivers::events::RuntimeEvent,
     router::LayaRouter,
-    server::{create_router, missions, scheduler, AppState},
+    server::{continuity::SelfScope, create_router, missions, scheduler, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -54,7 +54,15 @@ fn fake_cli() {
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+    call_as(app, None, method, uri, body).await
+}
+
+/// [`call`] with `token` as its bearer.
+async fn call_as(app: &Router, token: Option<&str>, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+    if let Some(token) = token {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
     let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
     let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
     let s = resp.status();
@@ -293,14 +301,15 @@ async fn running_turn(env: &Env, id: &str) -> String {
     panic!("the routine's turn never started");
 }
 
-/// stopped-task-stays-stopped: with AutoFix on or off, a routine run the person stopped isn't run
-/// again by itself, and nothing tells or asks them about it. The routine stays on.
-async fn a_routine_you_stop_stays_stopped(mode: &str) {
+/// stopped-task-stays-stopped: with AutoFix on or off, a routine run the person stopped (Stop's
+/// `body`, from the bot's and the turn's ids) isn't run again by itself, and nothing tells or asks
+/// them about it. The routine stays on.
+async fn a_routine_you_stop_stays_stopped(mode: &str, body: fn(&str, &str) -> Value) {
     let mut env = setup().await;
     env.state.db.set_setting(missions::autofix::SETTING, mode).await.unwrap();
     let id = env.routine("DIES summarise yesterday.").await;
     let turn = running_turn(&env, &id).await;
-    let stopped = ok(&env.app, "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    let stopped = ok(&env.app, "POST", "/api/chat/cancel", Some(body(&env.kwant_id, &turn))).await;
     assert_eq!(stopped["cancelled"], 1, "{stopped}");
     let told = env.told_until_runs_end(&id, 1).await;
 
@@ -316,12 +325,38 @@ async fn a_routine_you_stop_stays_stopped(mode: &str) {
 
 #[tokio::test]
 async fn a_routine_you_stop_stays_stopped_with_autofix_on() {
-    a_routine_you_stop_stays_stopped("on").await;
+    a_routine_you_stop_stays_stopped("on", |_, turn| json!({"turn_id": turn})).await;
+}
+
+#[tokio::test]
+async fn a_routine_you_stop_by_its_bot_stays_stopped() {
+    a_routine_you_stop_stays_stopped("on", |bot, _| json!({"kwant_id": bot})).await;
+}
+
+#[tokio::test]
+async fn a_routine_you_stop_with_stop_all_stays_stopped() {
+    a_routine_you_stop_stays_stopped("on", |_, _| json!({})).await;
+}
+
+/// chat-stop-by-a-bot-isnt-yours: a bot reaches the main chat's Stop with its turn token. The run
+/// ends, but that isn't the person's Stop, so the routine is still retried.
+#[tokio::test]
+async fn a_routine_a_bot_stops_in_the_main_chat_is_still_retried() {
+    let mut env = setup().await;
+    let id = env.routine("DIES summarise yesterday.").await;
+    let bot = SelfScope { kwant_id: env.kwant_id.clone(), kwant_name: "Researcher".into(), ..Default::default() };
+    env.state.self_tools.lock().await.insert("a-bots-turn".into(), bot);
+    let turn = running_turn(&env, &id).await;
+    let (s, v) = call_as(&env.app, Some("a-bots-turn"), "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    assert_eq!((s, v["cancelled"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+    env.told_until_runs_end(&id, 2).await;
+    let runs = env.runs(&id).await;
+    assert!(runs.len() >= 2 && runs[1].trigger == "retry", "{runs:?}");
 }
 
 #[tokio::test]
 async fn a_routine_you_stop_stays_stopped_with_autofix_off() {
-    a_routine_you_stop_stays_stopped("off").await;
+    a_routine_you_stop_stays_stopped("off", |_, turn| json!({"turn_id": turn})).await;
 }
 
 /// A guard, green before the change too: a run kwnt's own sweep ends is retried as ever.
