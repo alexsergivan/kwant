@@ -353,7 +353,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         }
       }
     } catch (e) {
-      setError({ plain: failPlain(action, e, bot), problem: 'strip-action-failed' });
+      // Marked handled meanwhile: the strip shows the next ask, and this one's trouble isn't its own.
+      if (shownId.current === item.id) setError({ plain: failPlain(action, e, bot), problem: 'strip-action-failed' });
     } finally {
       if (!waiting) {
         actLock.current = false;
