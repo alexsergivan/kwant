@@ -29,7 +29,7 @@ import { EnginesApi, useEngines } from '../useEngines';
 import { parsePick, type EngineInfo } from '../engines';
 import { accountGroups, failoverOrder } from '../failover';
 import { AccountPriority } from './AccountPriority';
-import { Profile, cardOf } from '../profiles';
+import { Profile, cardOf, runsOnOwnKey } from '../profiles';
 import type { Kwant } from './Sidebar';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
@@ -710,7 +710,8 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
               spaceName={p.spaceName}
               usedBy={usedByOf}
               onChanged={reloadAccounts}
-              onSignIn={(a) => openManage(cardOf(a))}
+              // A refused key is replaced in its own card, so land on its key button.
+              onSignIn={(a) => (runsOnOwnKey(a) ? openManageAt(a.id) : openManage(cardOf(a)))}
               onSetUp={(a) => openManage(cardOf(a))}
               onAddAccount={() => openManage()}
               onEngineOn={(id) => enginesState.setEnabled(id, true)}

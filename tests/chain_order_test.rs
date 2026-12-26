@@ -357,12 +357,13 @@ async fn a_leads_delegation_waiting_for_a_failed_or_asking_one_does_not_start() 
 
 /// late-hand-off-check-waits-for-the-database: An12's task can't be read while the lead's round is
 /// created, so Wr12, who is to wait for it, isn't sent (it used to start at once, without the
-/// numbers). The chat says so, and the other two go out.
+/// numbers). Ed12, who is to wait for Wr12, isn't sent either. The chat says why for both, and the
+/// other two go out.
 #[tokio::test]
 async fn a_leads_delegation_whose_wait_cant_be_read_is_named_as_not_sent() {
     let env = setup().await;
-    let (channel, ids) = team(&env, "f4-lead-unread", &["Ld12", "Wr12", "An12", "Sc12"]).await;
-    let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let (channel, ids) = team(&env, "f4-lead-unread", &["Ld12", "Wr12", "An12", "Sc12", "Ed12"]).await;
+    let (lead, wr, an, sc, ed) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
     // An12's row holds something that isn't text, so reading it is an error, until Sc12's is saved
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
     for sql in [
@@ -372,7 +373,7 @@ async fn a_leads_delegation_whose_wait_cant_be_read_is_named_as_not_sent() {
         sqlx::query(&sql).execute(&pool).await.unwrap();
     }
     pool.close().await;
-    behave("Ld12", "On it. @Wr12, once @An12 has the numbers, write the summary. @An12 please crunch the numbers. @Sc12 please scan the market.");
+    behave("Ld12", "On it. @Ed12, once @Wr12 has the draft, polish it. @Wr12, once @An12 has the numbers, write the summary. @An12 please crunch the numbers. @Sc12 please scan the market.");
     behave("Ld12.resume", "The numbers and the market are in.");
     behave("An12", "Revenue is 42k.");
     behave("Sc12", "Market scanned.");
@@ -386,10 +387,13 @@ async fn a_leads_delegation_whose_wait_cant_be_read_is_named_as_not_sent() {
         assert_eq!(delegation_to(&env, lead, other).await.unwrap().status, "completed");
     }
     let msgs = messages(&env, &channel).await;
-    assert!(msgs.iter().any(|m| m.text == "Not sent to Wr12: database error"), "the chat names Wr12: {:?}", texts(&msgs));
-    assert!(!msgs.iter().any(|m| m.text.starts_with("Ld12 asked Wr12")), "and doesn't say it was asked: {:?}", texts(&msgs));
-    assert!(delegation_to(&env, lead, wr).await.is_none(), "no half hand-off");
-    assert!(prompts_of("Wr12").is_empty(), "Wr12 never ran");
+    let refused = "Not sent to Wr12: database error; Ed12: it was to wait for Wr12's result, and Wr12 wasn't sent the task";
+    assert!(msgs.iter().any(|m| m.text == refused), "the chat names Wr12 and Ed12: {:?}", texts(&msgs));
+    for (name, id) in [("Wr12", wr), ("Ed12", ed)] {
+        assert!(!msgs.iter().any(|m| m.text.starts_with(&format!("Ld12 asked {name}"))), "and doesn't say {name} was asked: {:?}", texts(&msgs));
+        assert!(delegation_to(&env, lead, id).await.is_none(), "no half hand-off to {name}");
+        assert!(prompts_of(name).is_empty(), "{name} never ran");
+    }
 }
 
 // --- 32i: something the person adds while a teammate works waits for that teammate's task ---
@@ -653,6 +657,168 @@ async fn a_continue_that_cant_read_the_earlier_hand_offs_names_only_who_was_wait
     for other in [wr, sc] {
         assert!(delegation_to(&env, lead, other).await.is_none(), "nothing is handed on: {:?}", texts(&msgs));
     }
+}
+
+// --- chain-of-four-says-who-waits: everybody starts after the one they wait for ---
+
+/// What a message says to four teammates at once: `waits[i]` is the one the i-th of `names` waits for.
+/// That one is named without an @: teammates are asked in the order of their first @, and an @ there
+/// would move it forward, into an order that never came out wrong.
+fn ask_four(names: &[String; 4], waits: [Option<usize>; 4]) -> String {
+    let asks = names.iter().zip(waits).map(|(name, wait)| match wait {
+        Some(p) => format!("@{name}, once {} has the data, do your part.", names[p]),
+        None => format!("@{name}, pull the data."),
+    });
+    format!("On it. {}", asks.collect::<Vec<_>>().join(" "))
+}
+
+/// Four names no other test uses; each replies with its own result.
+fn four(n: u32) -> [String; 4] {
+    ["Aa", "Bb", "Cc", "Dd"].map(|who| {
+        let name = format!("{who}{n}");
+        behave(&name, &format!("Part done RESULTOF{name}."));
+        name
+    })
+}
+
+/// A lead's message hands work to four teammates who wait for each other as in `waits`: all four are
+/// asked, each runs once, after the one it waits for and with its result.
+async fn a_leads_four(n: u32, waits: [Option<usize>; 4]) {
+    let env = setup().await;
+    let (lead, names) = (format!("Ld{n}"), four(n));
+    let all: Vec<&str> = std::iter::once(&lead).chain(&names).map(String::as_str).collect();
+    let (channel, ids) = team(&env, &format!("f4-four-{n}"), &all).await;
+    behave(&lead, &ask_four(&names, waits));
+    behave(&format!("{lead}.resume"), "The report is ready.");
+    say_in(&env, &channel, &format!("@{lead} get me the report")).await;
+    wait_for("the lead's resume", || async { lead_resumed(&lead) }).await;
+    settle(&env, &channel).await;
+
+    let msgs = messages(&env, &channel).await;
+    assert!(!msgs.iter().any(|m| m.text.starts_with("Not sent to")), "{waits:?}: all four are asked: {:?}", texts(&msgs));
+    for (i, name) in names.iter().enumerate() {
+        let d = delegation_to(&env, &ids[0], &ids[i + 1]).await.unwrap_or_else(|| panic!("{waits:?}: {name} has a task"));
+        assert_eq!(d.status, "completed", "{waits:?}: {name}");
+        let prompts = prompts_of(name);
+        assert_eq!(prompts.len(), 1, "{waits:?}: {name} ran once");
+        // Not `after_delegation_id`: a task that waited forgets whom for once it starts.
+        let Some(p) = waits[i] else {
+            assert!(!prompts[0].contains("which this task waited for"), "{waits:?}: {name} waits for nobody: {}", prompts[0]);
+            continue;
+        };
+        assert!(prompts[0].contains(&format!("{}'s result, which this task waited for", names[p])), "{waits:?}: {name} waits for {}: {}", names[p], prompts[0]);
+        assert!(first_prompt_at(&names[p]) < first_prompt_at(name), "{waits:?}: {} runs before {name}", names[p]);
+        assert!(prompts[0].contains(&format!("RESULTOF{}", names[p])), "{waits:?}: {name} gets its result: {}", prompts[0]);
+    }
+}
+
+/// Each waits for the next one mentioned. The second and the first weren't sent, "it was to wait for
+/// Cc16's result, and Cc16 wasn't sent the task", though it was.
+#[tokio::test]
+async fn a_leads_chain_of_four_runs_from_the_last_one_back() {
+    a_leads_four(16, [Some(1), Some(2), Some(3), None]).await;
+}
+
+/// The other two ways four teammates can wait for each other that came out wrong.
+#[tokio::test]
+async fn a_leads_four_who_wait_in_another_order_are_all_asked() {
+    a_leads_four(17, [Some(2), Some(0), Some(3), None]).await;
+    a_leads_four(18, [Some(2), Some(2), Some(3), None]).await;
+}
+
+/// The same chain from a teammate who isn't the lead: they take turns in the chat. The second one
+/// used to go first, without the result it was to wait for.
+#[tokio::test]
+async fn a_teammates_chain_of_four_runs_from_the_last_one_back() {
+    let env = setup().await;
+    let names = four(19);
+    let all: Vec<&str> = ["Ld19", "Hub19"].into_iter().chain(names.iter().map(String::as_str)).collect();
+    let (channel, _) = team(&env, "f4-four-turns", &all).await;
+    behave("Hub19", &ask_four(&names, [Some(1), Some(2), Some(3), None]));
+    say_in(&env, &channel, "@Hub19 plan the report").await;
+    wait_for("all four turns", || async { names.iter().all(|n| !prompts_of(n).is_empty()) }).await;
+    settle(&env, &channel).await;
+
+    for pair in names.windows(2) {
+        let (name, waits_for) = (&pair[0], &pair[1]);
+        let prompts = prompts_of(name);
+        assert_eq!(prompts.len(), 1, "{name} ran once");
+        assert!(prompts[0].contains(&format!("asked you to wait for {waits_for}'s result")), "{name} gets {waits_for}'s result: {}", prompts[0]);
+        assert!(first_prompt_at(waits_for) < first_prompt_at(name), "{waits_for} runs before {name}");
+    }
+}
+
+/// An20 is still on an older task when the lead's message asks it for the numbers, and that can't be
+/// saved. Wr20, who is to wait for those numbers, isn't sent (it used to wait for the older task and
+/// get that result instead).
+#[tokio::test]
+async fn nobody_waits_for_an_older_task_when_the_new_one_wasnt_sent() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-older-task", &["Ld20", "Wr20", "An20", "Sc20"]).await;
+    let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let release = release_file("an20-release");
+    behave("An20", &format!("WAIT:{}\nThe office plants are watered.", release.display()));
+    let task = json!({"lead_kwant_id": lead, "specialist_kwant_id": an, "task": "Water the office plants.", "channel_id": channel, "continue_lead": false});
+    let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("An20's older task to run", || async { !prompts_of("An20").is_empty() }).await;
+    on_db(&env, &format!("CREATE TRIGGER refuse BEFORE INSERT ON delegations WHEN NEW.specialist_kwant_id = '{an}' BEGIN SELECT RAISE(ABORT, 'not now'); END")).await;
+
+    behave("Ld20", "On it. @Wr20, once @An20 has the numbers, write the summary. @An20 please crunch the numbers. @Sc20 please scan the market.");
+    behave("Ld20.resume", "The market is in.");
+    behave("Sc20", "Market scanned.");
+    say_in(&env, &channel, "@Ld20 get me the report").await;
+    let refused = |msgs: &[Message]| msgs.iter().find(|m| m.text.starts_with("Not sent to")).map(|m| m.text.clone());
+    wait_for("the chat to say who wasn't sent", || async { refused(&messages(&env, &channel).await).is_some() }).await;
+    let msgs = messages(&env, &channel).await;
+    assert_eq!(
+        refused(&msgs).as_deref(),
+        Some("Not sent to An20: database error; Wr20: it was to wait for An20's result, and An20 wasn't sent the task"),
+        "{:?}",
+        texts(&msgs)
+    );
+    assert!(delegation_to(&env, lead, wr).await.is_none(), "Wr20 has no task");
+
+    std::fs::write(&release, "").unwrap();
+    wait_for("An20's older task to end", || async { delegation_to(&env, lead, an).await.is_some_and(|d| d.status == "completed") }).await;
+    wait_for("the lead's resume", || async { lead_resumed("Ld20") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(delegation_to(&env, lead, sc).await.unwrap().status, "completed", "Sc20 goes out");
+    assert!(prompts_of("Wr20").is_empty(), "Wr20 never ran");
+}
+
+/// The lead says the same line to An21 again while it is still on it: not sent, and that task is the
+/// one Wr21 is to wait for.
+#[tokio::test]
+async fn a_teammate_still_on_the_same_task_is_waited_for() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-same-task", &["Ld21", "Wr21", "An21"]).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    let release = release_file("an21-release");
+    behave("Ld21", "On it.\n@An21 please crunch the numbers.");
+    behave("Ld21.resume", "The report is ready.");
+    behave("An21", &format!("WAIT:{}\nRevenue is 42k ANRESULT21.", release.display()));
+    behave("Wr21", "Summary written.");
+    say_in(&env, &channel, "@Ld21 get me the numbers").await;
+    wait_for("An21's task to run", || async { !prompts_of("An21").is_empty() }).await;
+    let first = delegation_to(&env, lead, an).await.unwrap();
+
+    behave("Ld21", "On it.\n@An21 please crunch the numbers.\n@Wr21, once An21 has the numbers, write the summary.");
+    say_in(&env, &channel, "@Ld21 I also need a summary of them").await;
+    wait_for("the chat to say An21 wasn't sent it again", || async { messages(&env, &channel).await.iter().any(|m| m.text.starts_with("Not sent to")) }).await;
+    let msgs = messages(&env, &channel).await;
+    let refused: Vec<&str> = texts(&msgs).into_iter().filter(|t| t.starts_with("Not sent to")).collect();
+    assert_eq!(refused, ["Not sent to An21: still working on an earlier task from this chat"], "{:?}", texts(&msgs));
+    let second = delegation_to(&env, lead, wr).await.expect("Wr21 has a task");
+    assert_eq!((second.status.as_str(), second.after_delegation_id.as_deref()), ("queued", Some(first.id.as_str())), "it waits for An21");
+
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld21") }).await;
+    settle(&env, &channel).await;
+    let prompts = prompts_of("Wr21");
+    assert_eq!(prompts.len(), 1, "Wr21 ran once");
+    assert!(prompts[0].contains("ANRESULT21"), "with An21's result: {}", prompts[0]);
+    assert_eq!(delegations_to(&env, lead, an).await.len(), 1, "An21 has the one task");
 }
 
 // --- F5: one list of what the team needs from the person ---

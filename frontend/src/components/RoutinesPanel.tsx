@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { routineRunNote } from '../spendStop';
+import { checkFirstNote, routineRunNote } from '../spendStop';
+import { CHECK_LINE } from '../askHere';
 import { MoveTip } from './SpaceMoveBits';
 import { useHosted } from '../hosted';
 import { dismissTip, moveDialog, shouldShowTip, tipRunId } from '../spaceMove';
@@ -689,6 +690,7 @@ export const RoutineRow: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const historyId = useId();
+  const checkLineId = useId();
   const removal = useUndoableDelete(onChanged, initialPending);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -726,6 +728,10 @@ export const RoutineRow: React.FC<{
   const pausedPill = !routine.enabled && !!lastState && lastState.tone !== 'running' && lastState.tone !== 'waiting';
   const lastWord = pausedPill && browserStopped ? 'stopped' : pausedPill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
   const lastResult = lastWord ? `, ${lastWord}` : '';
+  // run-now-says-check-first: the last run stopped at a step to check first. The row says so with History closed too,
+  // paused or not, and Run now is described by it.
+  const lastFailed = routine.last_status === 'error' || routine.last_status === 'incomplete';
+  const checkId = lastFailed && checkFirstNote(routine.last_error ?? '') ? checkLineId : undefined;
 
   if (removal.pending) return <UndoNotice as="li" text={`Deleted “${routine.name}”. It won’t run again.`} onUndo={removal.undo} />;
 
@@ -795,11 +801,16 @@ export const RoutineRow: React.FC<{
             {kwantName ? ` · ${kwantName}` : ''} · {placeLabel}
             {lastRan && <span className="sm:hidden"> · last ran {lastRan}{lastResult}</span>}
           </p>
+          {checkId && (
+            <p id={checkId} className="mt-1 text-meta text-warn break-words" data-routine-check>
+              {CHECK_LINE}
+            </p>
+          )}
         </div>
       </div>
       {/* Phone: four 44 px buttons in one row, no indent, so Delete never wraps. Desktop is as before. */}
       <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-9">
-        <button ref={runRef} type="button" onClick={runNow} disabled={busy} data-routine-run={routine.id} className={`${rowSmallBtn} ${rowBtn} border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20`}>
+        <button ref={runRef} type="button" onClick={runNow} disabled={busy} data-routine-run={routine.id} aria-describedby={checkId} className={`${rowSmallBtn} ${rowBtn} border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20`}>
           <Play size={11} aria-hidden="true" /> Run now
         </button>
         <button ref={historyRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={historyId} className={`${rowQuietBtn} ${rowBtn}`}>

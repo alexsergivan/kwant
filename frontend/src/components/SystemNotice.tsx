@@ -4,6 +4,7 @@ import { BudgetPausedMeta, HandoffCappedMeta, handoffCappedText, isAlreadyContin
 import { compactTokens } from '../modelUsage';
 import { ExpiredApproval, Interruption, RetryState, RetryTarget, fixAccountLabel, interruptionText, runRetryOnce } from '../interruptions';
 import { HAND_OFF_RETRY_HINT } from '../away';
+import { useRetryFocus } from '../focusAfterRender';
 
 /** A note kwnt itself wrote (e.g. "Growth wasn't asked: …"): a quiet line, not a bot's reply. */
 export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: boolean }> = ({ messageId, text, flash }) => (
@@ -48,12 +49,13 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
   const [state, setState] = useState<RetryState>('idle');
   // Set synchronously, so a second click before the re-render can't send twice.
   const lock = useRef<RetryState>('idle');
+  const [button, focusBack] = useRetryFocus();
   const headingId = `intr-${messageId}`;
   const canRetry = !!retry && !!onRetry;
   const account = onFixAccount ? interruption.account : undefined;
 
   const run = () => {
-    if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState);
+    if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState).then(focusBack);
   };
 
   return (
@@ -79,6 +81,7 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
         )}
         {canRetry && (
           <button
+            ref={button}
             type="button"
             onClick={run}
             disabled={state !== 'idle'}
