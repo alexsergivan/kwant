@@ -32,7 +32,7 @@ card_art: avatar:devops
 </ul>
 <p>On the Dev desk, one line says how many repos are watched and how many need you. With more than three repos, <strong>Show repos</strong> opens the list: each team's repo with its branch, where kwant found it, and its state. A repo that needs you has one button for its fix, and the others keep going.</p>
 <figure>
-  <div class="frame">{{shot:v072-dev-repos-card|The repo list on the Dev desk, under the line Watching 3 of 4 repos, 1 needs you. The Shop, Storefront and Payments teams' repos each read Watching, checked 19:00. The Ops team's demo-org/warehouse-ops says Needs your GitHub connection in amber.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v072-dev-repos-card|The repo list on the Dev desk, under the line Watching 3 of 4 repos, 1 needs you. The Shop, Storefront and Payments teams' repos each read Watching, with the time of the last check. The Ops team's demo-org/warehouse-ops says Needs your GitHub connection in amber.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Every team's repo, each checked on its own.</figcaption>
 </figure>
 <h3 id="any-git">Any git repo</h3>
@@ -63,7 +63,7 @@ card_art: avatar:devops
 <h2 id="landed">What landed</h2>
 <p>The <strong>Dev desk</strong> is under <strong>Pinned</strong>. Its first tab, <strong>What landed</strong>, has one card per commit that reaches the watched branch: what changed in plain words, how risky it is, the commit, the pull request it came from (or "Direct push"), a diffstat for each file, and whether tests passed.</p>
 <figure>
-  <div class="frame">{{shot:v07-dev-landed|The Dev desk watching 3 repos: demo-org/demo-app on GitHub, and trail-shop and trail-blog, which have no remote and show landed changes only. Below, the What landed (6), Reviews (8) and Worktrees (6) tabs, a chip for each repo, and today's landed cards, each with its commit, Direct push, a Low risk badge, What changes for you and Under the hood.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v07-dev-landed|The Dev desk watching demo-org/demo-app on main, with the tabs What landed (3), Reviews (2), Building, Map and Worktrees. A summary says 3 changes landed on main, 2 need you, and main is green, with a card each for Account, Checkout and Cart and the buttons Draft release notes and Mark all seen. Below are the landed changes, each with its commit, a risk badge, a Tested sticker, What changes for you and Under the hood.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Every change that lands on main as a card, for each watched repo.</figcaption>
 </figure>
 <ul>
@@ -77,7 +77,7 @@ card_art: avatar:devops
 <p>The <strong>Reviews</strong> tab has one card per open pull request, written by a bot that didn't write the code, on a different engine when the space has one. A new push to the pull request gets a new review.</p>
 <p>Since 0.7.7, Dev mode reviews only fresh work: a branch or pull request gets a review card only if it moved in the last 7 days, so old branches don't fill the desk or spend model calls. Cards on branches that went quiet go stale, and a new push brings a branch back. The newest are reviewed first, and Dev mode's status says how many old ones it skipped.</p>
 <figure>
-  <div class="frame">{{shot:v07-dev-review|Review card #31, Switch checkout to the 2027 tax table, from ben/tax-table into main, written by Ben on Claude Sonnet and reviewed by Cody on Codex, a different engine for fresh eyes, with an LGTM stamp: Medium risk because it touches a payments path, Does what the title says, Tests changed with the code and nothing loosened, and a light for each security check.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v07-dev-review|Review card #24, Speed up cart totals, from ben-cart-speed into main, written by Ben on Claude Sonnet and reviewed by Cody on Codex, a different engine with fresh eyes. Medium risk because a test was loosened: the card says it speeds up the cart total, then shows two warnings that a test was made easier to pass, one ignored and one checking less, and the security checks.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>A second bot's review. Nothing goes to GitHub until you press it.</figcaption>
 </figure>
 <ul>
@@ -89,7 +89,7 @@ card_art: avatar:devops
 </ul>
 <p>When the reviewer found nothing to fix, the card gets an <strong>LGTM</strong> stamp.</p>
 <figure>
-  <div class="frame">{{shot:v071-lgtm|A review card with no findings: the two security checks that run, Secrets and New packages, are green, two more are marked for later, and an LGTM stamp sits in its top right corner: Looks good to me, the reviewer found nothing to fix.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v071-lgtm|A review card with no findings: the two security checks that run, Secrets and New packages, are green, Dependencies reads Not checked in this version, Code patterns says it runs before a push, not on pull requests, and an LGTM stamp sits in its top right corner: Looks good to me, the reviewer found nothing to fix.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Nothing to fix: the card says so with a stamp.</figcaption>
 </figure>
 
@@ -99,7 +99,7 @@ card_art: avatar:devops
 <h2 id="pre-push">The pre-push card</h2>
 <p>Before a bot's <code>git push</code>, or a GitHub tool that writes files to a branch, kwant shows a pre-push card and runs the checks: a found secret, a new package the project doesn't list, and a weakened test. The push goes ahead only when they're clear. With a GitHub account connected in Apps &amp; accounts, the bot's <code>git push</code> then goes with that account, the whole commit at once, so nobody adds a token to git on the server.</p>
 <figure>
-  <div class="frame">{{shot:v080-prepush-card|In Ann's chat, a Before Ann pushes card for branch fix/fitting-button (2 files, +9 −6) with every check green: secrets, new packages, tests, risk rules, a fresh-eyes review by Cody on Codex and code patterns. All clear, Ann can push now.|(max-width: 640px) 100vw, 720px}}</div>
+  <div class="frame">{{shot:v080-prepush-card|In Ann's chat, under a line saying You allowed once, a Before Ann pushes card for branch fix/fitting-button (2 files, +9 −4) is marked Clear: secrets, new packages, tests, risk rules and a fresh-eyes review by Cody on Codex pass. The optional checks for code patterns, screen design and code structure did not run, and none of them blocks a push. All clear, Ann can push now.|(max-width: 640px) 100vw, 720px}}</div>
   <figcaption>The pre-push card waits in the chat and in Needs you.</figcaption>
 </figure>
 <ul>
@@ -111,7 +111,7 @@ card_art: avatar:devops
 <h2 id="post">Post to GitHub</h2>
 <p><strong>Post to GitHub</strong> puts a review card on its pull request as one GitHub review comment, posted as you and pinned to the commit that was reviewed. Findings you didn't dismiss go on their lines when the lines are in the diff; the rest go in the review's text.</p>
 <figure>
-  <div class="frame">{{shot:v071-post-github-card|The findings on review card #24 after posting, ending in a green line: Posted 13:42 as @demo-bot, 2 inline comments, with View on GitHub.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v071-post-github-card|The findings on review card #24 after posting, ending in a green line: Posted, with the time, as @demo-bot, 2 inline comments, with View on GitHub.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Posted once, as you, with a link to the review.</figcaption>
 </figure>
 <ul>
@@ -192,7 +192,7 @@ card_art: avatar:devops
 <h2 id="phone">On your phone</h2>
 <p>The Dev desk works on a phone too. Open it from the <strong>Pinned</strong> tab.</p>
 <figure>
-  <div class="phone">{{shot:phone-v071-dev-desk|The Dev desk on a phone: the watched repos, the What landed, Reviews and Worktrees tabs, and the summary 6 changes landed on main, 2 need you, with main is green.|300px}}</div>
+  <div class="phone">{{shot:phone-v071-dev-desk|The Dev desk on a phone, watching demo-org/demo-app: the tabs What landed, Reviews, Building, Map and Worktrees, and the summary 3 changes landed on main, 2 need you, with main is green.|300px}}</div>
   <figcaption>The desk on a phone.</figcaption>
 </figure>
 <div class="note"><strong>Only you can see it.</strong> Bots can't read the Dev desk, its settings or its cards, because the settings hold the backup command and the cards hold the repo's diffs. None of it is in a space or bot export.</div>

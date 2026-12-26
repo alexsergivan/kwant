@@ -880,7 +880,9 @@ CLOSEUPS = {"v69-signin-card", "v69-working-card", "v611-reply-close", "v611-hum
             "v01230-prepush-compared",
             "v01231-failure-last",
             "v01232-search-skips-open-chat",
-            "v01238-dev-mode-off-card"}
+            "v01238-dev-mode-off-card",
+            # The changelog's own copies of pictures the docs have since re-shot.
+            "v071-post-github-card-then", "v072-dev-repos-card-then", "v077-isolation-notice-card-then"}
 
 
 def shot(root, name, alt, sizes):
