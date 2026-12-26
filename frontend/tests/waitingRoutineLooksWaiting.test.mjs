@@ -85,6 +85,56 @@ test('Open routine on a failed notice focuses Run now, also when the name says �
   assert.deepEqual(did, [['rt-1', 'run'], ['rt-2', 'run']]);
 });
 
+// With several active spaces the server puts `<space> · ` in front of the title (src/server/continuity.rs).
+const inSpace = (space, name, end, inTitle = space) => ({ ...notice(name, end), title: `${inTitle} · Routine "${name}" ${end}`, space_name: space });
+/** What a notice does: its tone, and where Open routine lands. */
+const does = async (n, list) => {
+  let at = null;
+  await m.rra.openFailedRoutine(n, { routines: async () => list, openRoutines: () => {}, focusRoutine: (id, mode) => { at = [id, mode]; } });
+  return { tone: m.rra.noticeTone(n), at };
+};
+
+test('a waiting notice with its space in front: not red, and History of the routine that waits', async () => {
+  const list = [routine('rt-failed', 'Report', { ...fails, last_run_at: LATE }), routine('rt-1', 'Report', { ...waits, last_run_at: EARLY })];
+  assert.deepEqual(await does(inSpace('Home', 'Report', 'is waiting'), list), { tone: 'news', at: ['rt-1', 'history'] });
+});
+
+test('a failed notice with its space in front: red, and Run now of the routine that failed', async () => {
+  const list = [routine('rt-waiting', 'Report', { ...waits, last_run_at: LATE }), routine('rt-1', 'Report', { ...fails, last_run_at: EARLY })];
+  assert.deepEqual(await does(inSpace('Home', 'Report', 'failed'), list), { tone: 'bad', at: ['rt-1', 'run'] });
+});
+
+test('space and routine names with “ · ” in them', async () => {
+  const list = [routine('rt-1', 'Sales · Report', waits), routine('rt-2', 'Report', waits)];
+  assert.deepEqual(await does(inSpace('Home · Work', 'Sales · Report', 'is waiting'), list), { tone: 'news', at: ['rt-1', 'history'] });
+  assert.deepEqual(await does(inSpace('Home · Work', 'Sales · Report', 'failed'), list), { tone: 'bad', at: ['rt-1', 'run'] });
+});
+
+test('a space name with double spaces: the title has them flattened, space_name does not', async () => {
+  const list = [routine('rt-1', 'Report', waits)];
+  assert.deepEqual(await does(inSpace(' My  home \n office ', 'Report', 'is waiting', 'My home office'), list), { tone: 'news', at: ['rt-1', 'history'] });
+  assert.deepEqual(await does(inSpace(' My  home \n office ', 'Report', 'failed', 'My home office'), list), { tone: 'bad', at: ['rt-1', 'run'] });
+});
+
+test('one space (space_name, but not in the title) or no space_name: as without spaces', async () => {
+  const list = [routine('rt-1', 'Report', waits), routine('rt-2', 'Home · Report', waits)];
+  for (const space of [{ space_name: 'Home' }, { space_name: '' }, { space_name: undefined }, {}]) {
+    assert.deepEqual(await does({ ...notice('Report', 'is waiting'), ...space }, list), { tone: 'news', at: ['rt-1', 'history'] });
+    assert.deepEqual(await does({ ...notice('Report', 'failed'), ...space }, list), { tone: 'bad', at: ['rt-1', 'run'] });
+    assert.deepEqual(await does({ ...notice('Home · Report', 'is waiting'), ...space }, list), { tone: 'news', at: ['rt-2', 'history'] });
+  }
+});
+
+test('only the notice’s own space name comes off, and only once', () => {
+  const list = [routine('rt-1', 'Report', waits)];
+  const find = (title, space_name) => m.rra.routineOfNotice({ kwant_id: 'k-1', title, space_name }, list);
+  for (const end of ['is waiting', 'failed']) {
+    assert.equal(find(`Office · Routine "Report" ${end}`, 'Home'), null);
+    assert.equal(find(`Office · Routine "Report" ${end}`, undefined), null);
+    assert.equal(find(`Home · Home · Routine "Report" ${end}`, 'Home'), null);
+  }
+});
+
 test('App hands the focus mode on to Routines', () => {
   const call = /openFailedRoutine\(n, \{[\s\S]*?\}\);/.exec(app)?.[0] ?? '';
   assert.ok(call.includes('focusRoutine: (id, mode) => setRoutineFocus({ id, mode, nonce: Date.now() })'), call);
