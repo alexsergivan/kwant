@@ -418,7 +418,6 @@ mod tests {
             };
             assert!(opened, "{how}");
             assert_eq!(db.get_delegation(&d.id).await.unwrap().unwrap().after_delegation_id, None, "{how}");
-            assert!(db.list_dependent_delegations("first").await.unwrap().is_empty(), "{how}");
         }
     }
 

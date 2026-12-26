@@ -165,6 +165,16 @@ pub struct DelegationReview {
 const WITH_RETRY: &str = "SELECT d.*, (SELECT p.retry_at FROM parked_turns p WHERE p.delegation_id = d.id \
      AND p.status = 'pending' AND p.reason = 'usage_limit' ORDER BY p.retry_at LIMIT 1) AS retry_at FROM delegations d";
 
+/// A parked delegation, for a line about it in the chat it came from (see [`Database::waiting_line`]).
+#[derive(Debug, FromRow)]
+pub struct WaitingLine {
+    #[sqlx(flatten)]
+    pub delegation: Delegation,
+    /// The name of the bot it is for, and of the one whose result it waits for.
+    pub teammate: Option<String>,
+    pub awaited: Option<String>,
+}
+
 impl Delegation {
     pub fn is_open(&self) -> bool {
         OPEN_STATUSES.contains(&self.status.as_str())
@@ -858,16 +868,6 @@ impl Database {
             .await?)
     }
 
-    /// Delegations parked until `after` ends.
-    pub async fn list_dependent_delegations(&self, after: &str) -> Result<Vec<Delegation>, DbError> {
-        Ok(sqlx::query_as::<_, Delegation>(
-            "SELECT * FROM delegations WHERE after_delegation_id = ? AND status = 'queued' ORDER BY created_at",
-        )
-        .bind(after)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
     /// Every parked delegation, whatever it waits for.
     pub async fn list_parked_delegations(&self) -> Result<Vec<Delegation>, DbError> {
         Ok(sqlx::query_as::<_, Delegation>(
@@ -875,6 +875,72 @@ impl Database {
         )
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// The ids of the delegations parked until `after` ends, oldest first. Ids only: a row that can't be
+    /// read doesn't hide the others.
+    pub async fn list_dependent_ids(&self, after: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar("SELECT id FROM delegations WHERE after_delegation_id = ? AND status = 'queued' ORDER BY created_at, rowid")
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// What parked delegations still wait for although it has ended or is gone: its id, and its thread
+    /// unless it is gone. Without a completed one whose teammate has a question open there: that waits
+    /// for the person. Reads no more than it needs, so a row that can't be read is listed too.
+    pub async fn list_ended_waits(&self) -> Result<Vec<(String, Option<String>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT DISTINCT d.after_delegation_id, p.thread_id FROM delegations d LEFT JOIN delegations p ON p.id = d.after_delegation_id \
+             WHERE d.status = 'queued' AND d.after_delegation_id IS NOT NULL AND (p.id IS NULL OR (p.status NOT IN ('queued', 'running') \
+               AND NOT (p.status = 'completed' AND EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' \
+                 AND q.kwant_id = p.specialist_kwant_id AND q.thread_id = p.thread_id))))",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The parked delegation `id` and the names a line about it needs. Only what such a line is made
+    /// of is read (the rest of the row is left empty), so it can be written about a task whose row, or
+    /// whose bots or awaited hand-off, can't be read whole. `None` when it isn't parked any more.
+    pub async fn waiting_line(&self, id: &str) -> Result<Option<WaitingLine>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT d.id, d.thread_id, d.lead_kwant_id, d.specialist_kwant_id, d.origin_channel_id, d.origin_kwant_id, d.origin_thread_id, \
+               '' AS task, d.title, d.status, 0 AS continue_lead, 0 AS depth, NULL AS result_message_id, NULL AS error, NULL AS follow_up_at, \
+               1 AS followed_up, d.created_at, NULL AS started_at, NULL AS ended_at, d.after_delegation_id, s.name AS teammate, w.name AS awaited \
+             FROM delegations d LEFT JOIN kwants s ON s.id = d.specialist_kwant_id \
+             LEFT JOIN delegations p ON p.id = d.after_delegation_id LEFT JOIN kwants w ON w.id = p.specialist_kwant_id \
+             WHERE d.id = ? AND d.status = 'queued' AND d.after_delegation_id IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Whether the chat `d` came from has a message whose meta contains `mark`.
+    pub async fn origin_has_mark(&self, d: &Delegation, mark: &str) -> Result<bool, DbError> {
+        let (sql, chat) = match (&d.origin_channel_id, &d.origin_thread_id) {
+            (Some(c), _) => ("SELECT EXISTS (SELECT 1 FROM messages WHERE channel_id = ? AND instr(meta, ?) > 0)", Some(c)),
+            (None, Some(t)) => ("SELECT EXISTS (SELECT 1 FROM messages WHERE thread_id = ? AND instr(meta, ?) > 0)", Some(t)),
+            (None, None) => ("SELECT EXISTS (SELECT 1 FROM messages WHERE direct_kwant_id = ? AND instr(meta, ?) > 0)", d.origin_kwant_id.as_ref()),
+        };
+        Ok(sqlx::query_scalar(sql).bind(chat).bind(mark).fetch_one(&self.pool).await?)
+    }
+
+    /// Ends a delegation that is still parked behind `after`; `false` when it isn't any more (it
+    /// started, it ended, or it was opened again).
+    pub async fn end_parked_delegation(&self, id: &str, after: &str, status: &str, error: &str) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE delegations SET status = ?, error = ?, ended_at = ? WHERE id = ? AND status = 'queued' AND after_delegation_id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(Utc::now())
+        .bind(id)
+        .bind(after)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// Unparks a delegation with its final `task` (the prerequisite's result added); `false`
