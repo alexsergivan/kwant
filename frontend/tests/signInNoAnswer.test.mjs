@@ -456,7 +456,8 @@ test('Continue refused within 15 seconds: red under the box, focused and selecte
   sent[0].answer(WRONG());
   await until('the refusal', () => /That token isn't right/.test(under()?.textContent ?? ''));
   assert.ok(red(under()));
-  assert.ok(document.activeElement === box(), 'the box has the focus');
+  // React moves the focus a moment after the sentence shows.
+  await until('the focus in the box', () => document.activeElement === box());
   assert.equal(box().selectionEnd - box().selectionStart, 'the-token'.length);
   assert.equal(limits.size, 0);
 });
