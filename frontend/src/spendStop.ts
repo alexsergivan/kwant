@@ -260,11 +260,17 @@ export function checkFirstNote(error: string): string | null {
   return why ? `${CHECK_FIRST_BODY} Why it stopped: ${why}.` : CHECK_FIRST_BODY;
 }
 
+/** A run held until its account is signed in again or its key is updated (`waiting_text`, src/server/sign_in_hold.rs). */
+export const isWaitingRun = (status: string | null | undefined, reason: string | null | undefined): boolean =>
+  status === 'skipped' && !!reason && reason.includes('so this routine is waiting');
+
 function routineErrorNote(r: { status: string; error: string | null }): { text: string; quiet: boolean } | null {
   if (!r.error) return null;
   // 26d: the run row's badge already says a needs_you run waited on your approval and nothing ran.
   if (r.status === 'needs_you') return null;
   if (r.status === 'skipped' && isSpendStopReason(r.error)) return { text: ROUTINE_SKIPPED_TEXT, quiet: true };
+  // waiting-routine-looks-waiting: nothing failed, it runs after the sign-in.
+  if (isWaitingRun(r.status, r.error)) return { text: r.error, quiet: true };
   // 28f: the person's own no is grey, like its badge; only a real failure's reason is rose.
   if (r.status === 'incomplete' && saidNoRun(r.error)) return { text: r.error, quiet: true };
   // What to check comes first, before the reason: Run now is in the same panel.
