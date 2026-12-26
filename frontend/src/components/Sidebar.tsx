@@ -780,6 +780,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // BR-03: an idle bot whose run stopped on the browser outage says so in a calm word, not Stuck or Waiting for you.
     // Anything live (an ask, a turn running, a browser step) keeps its own line.
     const sl = browserWaitsNow.bots.has(k.id) && !asked && !warn && !busyKwants[k.id] && (rowSl.kind === 'standing' || rowSl.kind === 'done') ? { kind: 'resting' as const } : rowSl;
+    // waiting-row-says-what: a list row that waits for the person says what for on a line of its own; at the default
+    // 256 px, "Waiting for you · " left it about four letters. Pinned and phone Chats rows wrap instead.
+    const stacked = !pin && !chat && sl.kind === 'waiting' && !!sl.detail;
     // Rigel S2: the avatar's tooltip says the same five words as the row's StatusLine, never the old dot labels.
     const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : `${k.name} · ${statusLineText(sl)}`;
     const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
@@ -861,9 +864,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {onWatchBrowser && <GlobeSlot browsing={botBrowsing} name={k.name} phone={phone} className="ml-auto mt-1" onWatch={onWatchBrowser} />}
             {/* Edit and Remove sit at the right end of the one-line status below the name, which makes room
                 for them on hover: the name keeps its width and the row its height. a11y-pass (#1817): each is
-                24×24 (WCAG 2.5.8) around the same 11px icon. Touch tablets have no hover, so they get the ⋯ below. */}
+                24×24 (WCAG 2.5.8) around the same 11px icon. Touch tablets have no hover, so they get the ⋯ below.
+                In a stacked row they sit lower, on the detail's line, so they never cover "Waiting for you". */}
             {!phone && (
-              <span data-bot-row-actions className="absolute right-1.5 bottom-2 flex items-center gap-0.5 rounded-md bg-zinc-800/95 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 empty:hidden [@media(min-width:768px)_and_(pointer:coarse)]:hidden">
+              <span data-bot-row-actions className={`absolute right-1.5 ${stacked ? 'bottom-0.5' : 'bottom-2'} flex items-center gap-0.5 rounded-md bg-zinc-800/95 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 empty:hidden [@media(min-width:768px)_and_(pointer:coarse)]:hidden`}>
                 {onEditKwant && (
                   <button
                     type="button"
@@ -921,7 +925,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <StatusLine
             {...sl}
             wrap={!!((chat || pin) && (asked || attLine))}
-            className={`${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
+            stacked={stacked}
+            className={`${stacked ? '' : actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
+            detailClassName={stacked ? actionRoom : undefined}
             title={busyLine ? busyTitle ?? null : doneLine ?? k.title ?? null}
             data={busyLine ? { 'data-bot-busy': '' } : doneLine ? { 'data-bot-done': '' } : undefined}
           />
