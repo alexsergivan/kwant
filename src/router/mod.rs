@@ -9,7 +9,7 @@ pub mod sticky;
 pub mod tags;
 pub mod team;
 
-pub use depends::handoff_dependencies;
+pub use depends::{handoff_dependencies, waited_for_first};
 pub use fallback::heuristic_fallback;
 pub use laya::LayaRouter;
 pub use tags::{handoff_mentions, handoff_targets, links_handle, only_credited, HandoffMentions, parse_mentions, parse_mentions_with_lookup, unknown_names, TagMention};

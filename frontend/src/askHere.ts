@@ -113,7 +113,8 @@ export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'a
 
 const failed = (item: Pick<AwayItem, 'status'>) => item.status === 'failed' || item.status === 'interrupted' || item.status === 'error';
 
-const CHECK_LINE = 'Check whether it went through before you run it again.';
+/** The short line, also under a routine's row in Routines (RoutinesPanel's `RoutineRow`). */
+export const CHECK_LINE = 'Check whether it went through before you run it again.';
 const CHECK_WHY = 'It may have sent, posted or paid for something.';
 /** The server's sentence for a routine run to check before running it again (`CHECK_FIRST`, src/server/away.rs). */
 export const CHECK_FIRST = `${CHECK_LINE} ${CHECK_WHY}`;

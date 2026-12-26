@@ -6,6 +6,8 @@
 //!
 //! signed-out-found-by-the-check: the same when kwnt's own check finds the sign-in gone before any
 //! turn was refused, for an account that worked before.
+//!
+//! removed-key-forgets-its-refusal: a refusal goes with the key it was about.
 
 #[path = "common/exe.rs"]
 mod exe;
@@ -25,10 +27,13 @@ use kwnt::{
         Database,
     },
     drivers::{
-        engines::{EngineId, DISABLED_SETTING},
+        engines::{api_refusal, EngineId, DISABLED_SETTING},
         RuntimeEvent,
     },
-    profiles::classify::{FailClass, ProviderFailure},
+    profiles::{
+        classify::{FailClass, ProviderFailure},
+        Engine,
+    },
     router::LayaRouter,
     server::{create_router, engine_routes, profile_turn, AppState},
     tools::ToolRunner,
@@ -121,6 +126,13 @@ async fn setup(login: &str, on: &[EngineId]) -> Env {
             std::env::remove_var(var);
         }
         std::env::set_var("OLLAMA_URL", "http://127.0.0.1:9");
+        // The check of a made-up key never reaches its provider
+        for var in ["HTTPS_PROXY", "https_proxy"] {
+            std::env::set_var(var, "http://127.0.0.1:9");
+        }
+        for var in ["NO_PROXY", "no_proxy"] {
+            std::env::remove_var(var);
+        }
         dir
     });
     let file = dir.join("login");
@@ -270,10 +282,44 @@ impl Env {
 
     /// An account of the Default space with its own sign-in folder, signed in.
     async fn own_folder_account(&self, engine: &str) -> String {
-        let account = json!({"engine": engine, "name": "Work", "kind": "cli_home", "priority": 1});
+        self.own_folder_account_named(engine, "Work").await
+    }
+
+    async fn own_folder_account_named(&self, engine: &str, name: &str) -> String {
+        let account = json!({"engine": engine, "name": name, "kind": "cli_home", "priority": 1});
         let id = ok(&self.app, "POST", "/api/profiles", Some(account)).await["id"].as_str().unwrap().to_string();
         self.check_finds_in(&id, "good").await;
         id
+    }
+
+    /// A Claude account of the Default space whose API key was refused `hours` ago.
+    async fn refused_key_account(&self, name: &str, hours: i64) -> String {
+        let account = json!({"engine": "claude", "name": name, "kind": "api_key", "api_key": "made-up-key-1", "priority": 1});
+        let id = ok(&self.app, "POST", "/api/profiles", Some(account)).await["id"].as_str().unwrap().to_string();
+        self.refused(&id, hours).await;
+        id
+    }
+
+    /// A turn on this account was refused `hours` ago.
+    async fn refused(&self, id: &str, hours: i64) {
+        self.state.db.record_profile_failure(id, "auth", None).await.unwrap();
+        self.set_time("UPDATE llm_profile_state SET updated_at = datetime(?) WHERE profile_id = ?", hours, id).await;
+    }
+
+    /// The failure stored for an account of any space.
+    async fn stored(&self, id: &str) -> Option<String> {
+        self.state.db.list_profile_states().await.unwrap().remove(id).and_then(|s| s.last_error)
+    }
+
+    /// Waits until no failure is stored for `id`: a new key for this computer is checked first.
+    async fn is_forgotten(&self, id: &str) -> bool {
+        for _ in 0..200 {
+            if self.stored(id).await.is_none() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
     }
 
     /// The account the chat would name in the Default space.
@@ -360,7 +406,7 @@ async fn with_no_other_account_the_chat_says_to_sign_in_again_until_someone_does
         "⚠️ [Ann] The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."
     );
     assert_eq!(
-        meta,
+        card(meta),
         json!({
             "kind": "setup_needed", "reason": "signed_out", "line": "The Claude sign-in on this computer no longer works.",
             "account": {"profile_id": "prf_system_claude", "name": "This machine", "engine": "Claude", "fix": "sign_in"},
@@ -437,6 +483,16 @@ async fn an_overnight_run_with_no_account_posts_and_sends_nothing() {
 
 const NO_ACCOUNT: &str = "no_account";
 
+/// A sign-in card's meta without what it says about its waiting message (its own test:
+/// message_answered_after_sign_in_test).
+fn card(mut meta: Value) -> Value {
+    assert_eq!(meta["parked"], "waiting", "{meta}");
+    let keys = meta.as_object_mut().unwrap();
+    keys.remove("parked");
+    keys.remove("parked_id");
+    meta
+}
+
 /// The card's meta for Claude's sign-in on this computer, in the space whose account is `id`.
 fn claude_here(id: &str) -> Value {
     json!({
@@ -457,7 +513,7 @@ async fn a_sign_in_the_check_finds_gone_is_named_with_no_turn_refused() {
         reply,
         "⚠️ [Ann] The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."
     );
-    assert_eq!(meta, claude_here("prf_system_claude"));
+    assert_eq!(card(meta), claude_here("prf_system_claude"));
 }
 
 /// ...also when kwnt was restarted in between, which forgets every check.
@@ -467,7 +523,7 @@ async fn a_sign_in_found_gone_is_still_named_after_a_restart() {
     assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
     env.check_finds("out").await;
     env.restart().await;
-    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
 }
 
 /// Signed in on one check and out on a later one is enough, with no turn ever run on it.
@@ -475,7 +531,7 @@ async fn a_sign_in_found_gone_is_still_named_after_a_restart() {
 async fn a_sign_in_seen_working_by_the_check_alone_is_named() {
     let env = setup("good", &[EngineId::Claude]).await;
     env.check_finds("out").await;
-    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
 }
 
 /// Guard: an account that was never signed in is still "add an account", after a restart too.
@@ -523,8 +579,8 @@ async fn a_sign_in_found_gone_is_named_in_every_space_that_uses_it() {
     assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
     env.check_finds("out").await;
     env.restart().await;
-    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
-    assert_eq!(env.turn_of(&ben).await.1, claude_here(&format!("prf_system_claude_{side}")));
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
+    assert_eq!(card(env.turn_of(&ben).await.1), claude_here(&format!("prf_system_claude_{side}")));
 }
 
 /// ...and so does a turn refused in one of them.
@@ -533,7 +589,7 @@ async fn a_sign_in_refused_in_one_space_is_named_in_the_other() {
     let env = setup("expired", &[EngineId::Claude]).await;
     let (side, ben) = env.other_space(true).await;
     assert_eq!(env.turn().await.1["gave_up"], true);
-    assert_eq!(env.turn_of(&ben).await.1, claude_here(&format!("prf_system_claude_{side}")));
+    assert_eq!(card(env.turn_of(&ben).await.1), claude_here(&format!("prf_system_claude_{side}")));
 }
 
 /// Guard: a space that keeps its turns off this computer's sign-in doesn't hear that it is gone.
@@ -594,4 +650,125 @@ async fn a_sign_in_found_gone_leaves_the_turn_to_another_account() {
     env.check_finds("out").await;
     let (reply, meta) = env.turn().await;
     assert_eq!(reply.trim(), "hello from fake codex", "{meta}");
+}
+
+/// The key is gone, so is what was said about it: the chat asks for an account.
+#[tokio::test]
+async fn a_removed_key_takes_its_refusal_with_it() {
+    let env = setup("out", &[EngineId::AnthropicApi]).await;
+    let work = env.refused_key_account("Work", 1).await;
+    assert_eq!(env.named().await.as_ref(), Some(&work));
+    ok(&env.app, "DELETE", &format!("/api/profiles/{work}/key"), None).await;
+    assert_eq!(env.turn().await.1, json!({"kind": "setup_needed", "reason": NO_ACCOUNT}));
+    assert_eq!(env.stored(&work).await, None);
+}
+
+/// Guard: another account's refused key is still named.
+#[tokio::test]
+async fn a_removed_key_leaves_another_accounts_refusal() {
+    let env = setup("out", &[EngineId::AnthropicApi]).await;
+    let (removed, other) = (env.refused_key_account("Work", 3).await, env.refused_key_account("Extra", 2).await);
+    ok(&env.app, "DELETE", &format!("/api/profiles/{removed}/key"), None).await;
+    assert_eq!(env.stored(&other).await.as_deref(), Some("auth"));
+    assert_eq!(env.named().await, Some(other));
+}
+
+/// Guard: an account with a sign-in has no key to remove, so its refusal stays.
+#[tokio::test]
+async fn removing_a_key_that_is_not_there_leaves_a_lost_sign_in() {
+    let env = setup("out", &[EngineId::Claude]).await;
+    let work = env.own_folder_account("claude").await;
+    env.check_finds_in(&work, "out").await;
+    env.refused(&work, 1).await;
+    ok(&env.app, "DELETE", &format!("/api/profiles/{work}/key"), None).await;
+    assert_eq!(env.stored(&work).await.as_deref(), Some("auth"));
+    assert_eq!(env.named().await, Some(work));
+}
+
+/// This computer's key is one for every space: a new one ends the old one's refusal in each.
+#[tokio::test]
+async fn a_new_key_for_this_computer_ends_the_old_refusal_in_every_space() {
+    let env = setup("out", &[EngineId::AnthropicApi]).await;
+    let (side, _) = env.other_space(true).await;
+    let there = format!("prf_system_claude_{side}");
+    env.state.db.set_setting("anthropic_api_key", "made-up-old-key").await.unwrap();
+    for id in ["prf_system_claude", &there] {
+        env.refused(id, 1).await;
+    }
+    assert_eq!(env.named().await.as_deref(), Some("prf_system_claude"));
+    ok(&env.app, "POST", "/api/settings", Some(json!({"anthropic_api_key": "made-up-new-key"}))).await;
+    for id in ["prf_system_claude", &there] {
+        assert!(env.is_forgotten(id).await, "{id} still has the old key's refusal");
+    }
+    assert_eq!(env.named().await, None);
+    assert!(profile_turn::lost_sign_in(&env.state, &side).await.is_none());
+}
+
+/// Only what the replaced key can have caused is forgotten. Codex is the one that is: its key was
+/// replaced and its sign-in works.
+#[tokio::test]
+async fn a_new_key_leaves_what_can_be_a_lost_sign_in() {
+    let env = setup("good", &[EngineId::Claude, EngineId::Codex]).await;
+    env.check_finds("out").await;
+    // Claude had a key too, but its sign-in worked and is gone: either can be what was refused
+    for key in ["anthropic_api_key", "openai_api_key"] {
+        env.state.db.set_setting(key, "made-up-old-key").await.unwrap();
+    }
+    // Grok gets no new key
+    env.state.db.set_setting("xai_api_key", "made-up-old-key").await.unwrap();
+    for id in ["prf_system_claude", "prf_system_codex", "prf_system_grok"] {
+        env.refused(id, 1).await;
+    }
+    let keys = json!({"anthropic_api_key": "made-up-new-key", "openai_api_key": "made-up-new-key"});
+    ok(&env.app, "POST", "/api/settings", Some(keys)).await;
+    assert!(env.is_forgotten("prf_system_codex").await, "Codex still has the old key's refusal");
+    for id in ["prf_system_claude", "prf_system_grok"] {
+        assert_eq!(env.stored(id).await.as_deref(), Some("auth"), "{id}");
+    }
+}
+
+/// ...and a first key replaces none: what was refused before it was the sign-in.
+#[tokio::test]
+async fn a_first_key_leaves_the_refused_sign_in() {
+    let env = setup("out", &[EngineId::Codex]).await;
+    env.state.db.set_setting("openai_api_key", "made-up-old-key").await.unwrap();
+    for id in ["prf_system_claude", "prf_system_codex"] {
+        env.refused(id, 1).await;
+    }
+    let keys = json!({"anthropic_api_key": "made-up-new-key", "openai_api_key": "made-up-new-key"});
+    ok(&env.app, "POST", "/api/settings", Some(keys)).await;
+    assert!(env.is_forgotten("prf_system_codex").await, "Codex still has the old key's refusal");
+    assert_eq!(env.stored("prf_system_claude").await.as_deref(), Some("auth"));
+}
+
+/// Two accounts of one kind are signed out: the newest is named, then the other once that one works.
+#[tokio::test]
+async fn of_two_signed_out_accounts_the_other_is_named_once_the_newest_works() {
+    let env = setup("out", &[EngineId::Claude]).await;
+    let (work, extra) = (env.own_folder_account_named("claude", "Work").await, env.own_folder_account_named("claude", "Extra").await);
+    for (newest, other) in [(&work, &extra), (&extra, &work)] {
+        for (id, hours) in [(newest, 2), (other, 3)] {
+            env.check_finds_in(id, "out").await;
+            env.refused(id, hours).await;
+        }
+        assert_eq!(env.named().await.as_ref(), Some(newest));
+        env.check_finds_in(newest, "good").await;
+        assert_eq!(env.named().await.as_ref(), Some(other));
+    }
+}
+
+/// A new key that is refused too: the refusal is still true, so the chat keeps asking for a key.
+#[tokio::test]
+async fn a_new_key_that_is_refused_too_keeps_the_refusal() {
+    let env = setup("out", &[EngineId::AnthropicApi]).await;
+    env.state.db.set_setting("anthropic_api_key", "made-up-new-key").await.unwrap();
+    env.refused("prf_system_claude", 1).await;
+    let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() };
+    env.state.engines.record_failure(EngineId::AnthropicApi, &auth);
+    profile_turn::forget_replaced_keys(&env.state, &[Engine::Claude]).await;
+    assert_eq!(env.named().await.as_deref(), Some("prf_system_claude"));
+    // A key nothing says is bad
+    env.state.engines.store(vec![(EngineId::AnthropicApi, api_refusal(500, ""))]);
+    profile_turn::forget_replaced_keys(&env.state, &[Engine::Claude]).await;
+    assert_eq!(env.named().await, None);
 }

@@ -23,7 +23,17 @@ export interface Interruption {
   /** #1798: every account kwant tried gave up, and the last one needs a new key or a sign-in. The notice's
    * main action fixes that account (Apps & accounts, at it); Retry comes second. */
   account?: GaveUpAccount;
+  /** The turn lost its sign-in before it did anything, and kwnt keeps the person's message (see {@link keptMessage}). */
+  kept?: KeptMessage;
 }
+
+/** What became of a message that met a signed-out account (`parked` in its card's meta, from
+ * src/server/kept_messages.rs): `waiting` for a sign-in, or `ran` once its own turn started. */
+export type KeptMessage = 'waiting' | 'ran';
+
+/** `undefined`: nothing answers the message by itself, so the person can send it again. */
+export const keptMessage = (m: Record<string, unknown> | null | undefined): KeptMessage | undefined =>
+  m?.parked === 'waiting' || m?.parked === 'ran' ? m.parked : undefined;
 
 export interface GaveUpAccount {
   profileId: string;
@@ -84,7 +94,8 @@ export function parseInterruption(msg: ChatMessage): Interruption | null {
       const name = typeof m.kwant_name === 'string' && m.kwant_name.trim() ? m.kwant_name : msg.sender_id || 'The bot';
       const detail = failedDetail(msg.text, name);
       const account = gaveUpAccount(m);
-      return { kind: 'failed', botName: name, detail: detail || undefined, ...(account ? { account } : {}) };
+      const kept = keptMessage(m);
+      return { kind: 'failed', botName: name, detail: detail || undefined, ...(account ? { account } : {}), ...(kept ? { kept } : {}) };
     }
     const s = STALL_RE.exec(msg.text.trim());
     if (s) return { kind: 'stall', botName: s[1], secs: Number(s[2]) };
@@ -93,7 +104,11 @@ export function parseInterruption(msg: ChatMessage): Interruption | null {
 }
 
 export function interruptionText(i: Interruption): string {
-  if (i.kind === 'failed') return i.detail || `${i.botName} couldn't finish this reply.`;
+  if (i.kind === 'failed') {
+    if (i.kept === 'ran') return `${pickedUp(i.botName)}. ${WAITED}`;
+    const what = i.detail || `${i.botName} couldn't finish this reply.`;
+    return i.kept ? `${what} Your message is kept. ${i.botName} answers it when an account works again.` : what;
+  }
   if (i.outwardStep) return i.detail || `${i.botName}'s reply was cut off when the app restarted, in the middle of a step that may already have gone out. Tell ${i.botName} in the chat whether to do it again.`;
   return i.kind === 'restart'
     ? `${i.botName}'s reply was cut off when the app restarted.`
@@ -102,6 +117,10 @@ export function interruptionText(i: Interruption): string {
       : `${i.botName} went quiet, so the reply was stopped.`;
 }
 
+/** A kept message whose own turn started (`ran`), on the sign-in card and on the failed reply. */
+export const pickedUp = (botName: string): string => `${botName} picked up your message`;
+export const WAITED = 'It waited until an account worked again.';
+
 export interface RetryTarget {
   text: string;
   attachments: AttachmentRef[];
@@ -109,18 +128,25 @@ export interface RetryTarget {
 
 /**
  * The message Retry would resend, keyed by notice id. Only the newest notice gets one, and only
- * while the person hasn't written since: after that it was already retried or moved past.
+ * while the person hasn't written since: after that it was already retried or moved past. None for a
+ * message kwnt keeps or already answered ({@link keptMessage}), or one the bot replied to since.
  */
 export function retryTargets(messages: ChatMessage[]): Map<string, RetryTarget> {
   const out = new Map<string, RetryTarget>();
+  const replied = new Set<string>();
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (msg.sender_role === 'user') return out;
     // Isolation refusals and the request limit end a reply too (agents-in-vm notices 1–7).
     const parsed = parseInterruption(msg);
     // #1798: a "can't answer yet" setup card sends the message again too, once an account works.
-    const setup = msg.sender_role === 'kwant' && parseMetaObject(msg.meta)?.kind === 'setup_needed';
-    if (!parsed && !setup && !isIsolationNotice(msg)) continue;
+    const meta = msg.sender_role === 'kwant' ? parseMetaObject(msg.meta) : null;
+    const setup = meta?.kind === 'setup_needed';
+    if (!parsed && !setup && !isIsolationNotice(msg)) {
+      if (msg.sender_role === 'kwant') replied.add(msg.sender_id);
+      continue;
+    }
+    if (keptMessage(meta) || (setup && replied.has(msg.sender_id))) return out;
     // A step that may already have gone out is never resent blindly: no Retry (0.9.5)
     if (parsed?.outwardStep) return out;
     for (let j = i - 1; j >= 0; j--) {

@@ -50,6 +50,8 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   // A person-only action (passwords, approvals) answered 401: ask for the token over the app.
   const [personPrompt, setPersonPrompt] = useState(false);
   const checking = useRef(false);
+  // A sign-in on this page went through and no check asked after it has answered yet.
+  const signedIn = useRef(false);
   const left = useRef(new AbortController());
 
   useEffect(() => {
@@ -61,12 +63,16 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const check = useCallback(async (notice: string | null = null) => {
     if (checking.current) return;
     checking.current = true;
+    const askedAfterSignIn = signedIn.current;
     try {
       const s = await fetchAuthStatus(left.current.signal);
+      const locked = s.auth_required && !s.authenticated;
+      // A "not signed in" to a check from before the sign-in says nothing about it.
+      if (!locked || askedAfterSignIn) signedIn.current = false;
       const deviceLogin = s.device_login === true;
       const signinHint = signinHintOf(s);
       setState(
-        s.auth_required && !s.authenticated
+        locked
           ? { kind: 'locked', notice, deviceLogin, signinHint }
           : { kind: 'ready', authRequired: s.auth_required, deviceLogin, signinHint },
       );
@@ -75,11 +81,19 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       // Once open, the app stays open when a check fails. Only a refusal (a 403) right after a "signed out" closes it:
       // the live updates have stopped for good then, and nothing else asks again.
       const refused = notice === SESSION_ENDED && e instanceof AuthStatusRefused;
-      setState((prev) => (prev.kind === 'ready' && !refused ? prev : { kind: 'offline', message }));
+      // The sign-in form stays too, with what was typed and a waiting device code. After a sign-in it would be an
+      // emptied form that says nothing, so there the start screen comes, with "Try again".
+      const keepForm = !signedIn.current;
+      setState((prev) => ((prev.kind === 'ready' && !refused) || (prev.kind === 'locked' && keepForm) ? prev : { kind: 'offline', message }));
     } finally {
       checking.current = false;
     }
   }, []);
+
+  const onSignedIn = useCallback(() => {
+    signedIn.current = true;
+    void check();
+  }, [check]);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,7 +105,13 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     const onUnauthorized = () => check(SESSION_ENDED);
     // A token link opened in a tab that already shows kwnt only changes the hash.
     const onHash = () => {
-      if (window.location.hash.includes('kwnt_token=')) consumeTokenLink().then((linkError) => check(linkError));
+      if (!window.location.hash.includes('kwnt_token=')) return;
+      consumeTokenLink().then((linkError) => {
+        if (linkError === null) return onSignedIn();
+        // On the form at once: the check after it may fail, or not start because one is running.
+        setState((prev) => (prev.kind === 'locked' ? { ...prev, notice: linkError } : prev));
+        void check(linkError);
+      });
     };
     // Back on the network (the installed app opened offline): try again without a tap.
     const onOnline = () => check();
@@ -106,12 +126,14 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('online', onOnline);
     };
-  }, [check]);
+  }, [check, onSignedIn]);
 
   // The live connection's own check said so: no second one, which could hang and leave the app open without live updates.
   useEffect(() => {
-    const onSignedOut = () =>
+    const onSignedOut = () => {
+      signedIn.current = false;
       setState((prev) => (prev.kind === 'ready' ? { kind: 'locked', notice: SESSION_ENDED, deviceLogin: prev.deviceLogin, signinHint: prev.signinHint } : prev));
+    };
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
     return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
   }, []);
@@ -129,6 +151,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       await endSession();
     } finally {
       clearComposerDrafts();
+      signedIn.current = false;
       setState((prev) => ({
         kind: 'locked',
         notice: 'Signed out.',
@@ -192,7 +215,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           </div>
         )}
-        {state.kind === 'locked' && <TokenForm notice={state.notice} deviceLogin={state.deviceLogin} signinHint={state.signinHint} onSignedIn={() => check()} />}
+        {state.kind === 'locked' && <TokenForm notice={state.notice} deviceLogin={state.deviceLogin} signinHint={state.signinHint} onSignedIn={onSignedIn} />}
       </div>
     </div>
   );
