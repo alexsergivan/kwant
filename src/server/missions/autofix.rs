@@ -1703,6 +1703,17 @@ mod tests {
     }
 
     #[test]
+    fn a_separator_inside_backticks_does_not_end_the_command() {
+        for (text, want) in [
+            ("mysql -u `cat a | grep token=tulip7` -ptulip8", "mysql -u `cat a | grep token=[redacted]` -p[redacted]"),
+            ("mysql -u `cat a | grep token=tulip7` -p tulip8 db", "mysql -u `cat a | grep token=[redacted]` -p [redacted] db"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+    }
+
+    #[test]
     fn masking_twice_changes_nothing() {
         // eval 10: a stored (masked) excerpt was masked again and showed `[redacted]]`
         for text in [
