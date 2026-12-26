@@ -357,7 +357,7 @@ for (const theme of ['dark', 'light']) {
     // new-look-layers 1a: shellSide is the floating sidebar's fill, so it carries every text pair. shellCanvas
     // never carries text (direction.md rule 1), so it isn't in this list.
     for (const s of ['canvas', 'panel', 'raised', 'sunken', 'overlay', 'shellSide']) {
-      for (const t of ['ink', 'ink2', 'muted', 'accentInk', 'ok', 'working', 'warn', 'bad']) need(c[t], c[s], 4.5, `${t} on ${s}`);
+      for (const t of ['ink', 'ink2', 'muted', 'accentInk', 'ok', 'working', 'warn', 'warnText', 'bad']) need(c[t], c[s], 4.5, `${t} on ${s}`);
       for (const t of ['borderControl', 'focus']) need(c[t], c[s], 3, `${t} on ${s}`);
     }
     need(c.onAccent, c.accent, 4.5, 'onAccent on accent');
@@ -381,7 +381,7 @@ for (const theme of ['dark', 'light']) {
       assert.equal(c.railDotEdge, c.railDot, 'dark dot edge = the dot (light-only rule in layers.css)');
     }
     need(c.onAccent, c.accentHover, 4.5, 'onAccent on accentHover');
-    for (const [t, s] of [['ok', 'okSoft'], ['working', 'workingSoft'], ['warn', 'warnSoft'], ['bad', 'badSoft'], ['accentInk', 'accentSoft']]) need(c[t], c[s], 4.5, `${t} on ${s}`);
+    for (const [t, s] of [['ok', 'okSoft'], ['working', 'workingSoft'], ['warn', 'warnSoft'], ['warnText', 'warnSoft'], ['bad', 'badSoft'], ['accentInk', 'accentSoft']]) need(c[t], c[s], 4.5, `${t} on ${s}`);
     // The ramp shades most text sits in today (A2 moves the rest onto ink/ink2/muted).
     for (const sh of ['50', '100', '200', '300', '400']) need(r.zinc[sh], c.panel, 4.5, `zinc-${sh} on panel`);
     for (const fam of ['sky', 'rose', 'amber', 'teal']) need(r[fam]['300'], c.panel, 4.5, `${fam}-300 on panel`);
