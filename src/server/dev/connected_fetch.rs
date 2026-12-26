@@ -77,7 +77,8 @@ fn branch_name(w: &str) -> Option<String> {
 /// `command` when it starts with one fetch kwant may run for the bot, in `folder` (the bot's
 /// folder for the turn, set by the host): `[cd <dir> && ...] [git -C <dir>] git fetch [-q|--quiet]
 /// [-p|--prune] [<remote> [<branch>...]] [2>&1]` or `git pull --ff-only [-q|--quiet] [<remote>
-/// [<branch>]] [2>&1]`, plain words only, each `cd` inside the folder (`sleep <n>`, `true` and `:`
+/// [<branch>]] [2>&1]`, plain words only (a `cd` may quote its path, so it can have a space:
+/// [`super::prepush::quoted_cd`]), each `cd` inside the folder (`sleep <n>`, `true` and `:`
 /// before it are dropped). The fetch may start with `timeout <n>[s]` and end in `| tail -<n>` or
 /// `| head -<n>` (`-n <n>` too), which kwant drops (Ada's addendum: 7 of the 9 live failed steps,
 /// Dec 14-18, had these shapes). Whatever follows the fetch's `&&` or `;` is kept as written in
@@ -90,15 +91,17 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
     let root = folder.canonicalize().ok()?;
     let mut here = PathBuf::new();
     let mut cd = false;
-    let step = |d: &str, here: &mut PathBuf| -> Option<()> {
-        if !plain(d) || d.contains(':') || super::prepush::has_parent(d) {
+    let enter = |d: &str, here: &mut PathBuf| -> Option<()> {
+        if super::prepush::has_parent(d) {
             return None;
         }
         *here = super::prepush::moved(Some(root.as_path()), here.as_path(), d)?;
         Some(())
     };
-    // The segments before the fetch are plain words, so the first `&&` or `;` after each is
-    // the shell's own (never inside quotes)
+    let step = |d: &str, here: &mut PathBuf| if plain(d) && !d.contains(':') { enter(d, here) } else { None };
+    // The segments before the fetch are plain words or a quoted `cd` with neither in its path
+    // ([`super::prepush::quoted_cd`]), so the first `&&` or `;` after each is the shell's own
+    // (never inside quotes)
     let mut pos = 0;
     let (mut w, rest) = loop {
         let tail = &command[pos..];
@@ -117,7 +120,12 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
         if timeout {
             w.drain(..2);
         }
+        let quoted = super::prepush::quoted_cd(seg);
         match w.as_slice() {
+            _ if quoted.is_some() => {
+                enter(quoted?, &mut here)?;
+                cd = true;
+            }
             ["sleep", n] if n.chars().all(|c| c.is_ascii_digit()) => {}
             ["true" | ":"] => {}
             ["cd", d] => {
@@ -445,6 +453,28 @@ mod tests {
         assert_eq!(p("timeout 30s git fetch origin main"), f("", "origin", &["main"], false, false, false));
         assert_eq!(p("cd app && timeout 30 git fetch origin main | head -n 5"), f("app", "origin", &["main"], false, false, false));
         assert_eq!(p("git fetch origin main 2>&1 | tail -n 2"), f("", "origin", &["main"], false, false, false));
+    }
+
+    /// push-to-main-uses-the-connection: a folder with a space, quoted.
+    #[test]
+    fn a_quoted_cd_is_followed() {
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my app")).unwrap();
+        for c in ["cd \"my app\" && git fetch origin main", "cd 'my app'; git fetch origin main"] {
+            let got = parse(c, t.path()).unwrap_or_else(|| panic!("{c}"));
+            assert_eq!(got.cd, Some(PathBuf::from("my app")), "{c}");
+            assert_eq!(bare(Some(got)), f("my app", "origin", &["main"], false, false, false), "{c}");
+        }
+        for c in [
+            "cd \"my $APP\" && git fetch origin main",
+            "cd \"my `pwd`\" && git fetch origin main",
+            "cd 'my \"app' && git fetch origin main",
+            "cd \"my app && git fetch origin main",
+            "cd \"../my app\" && git fetch origin main",
+            "cd \"/tmp\" && git fetch origin main",
+        ] {
+            assert_eq!(parse(c, t.path()), None, "{c}");
+        }
     }
 
     #[test]
