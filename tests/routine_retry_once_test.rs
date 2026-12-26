@@ -338,17 +338,22 @@ async fn a_routine_you_stop_with_stop_all_stays_stopped() {
     a_routine_you_stop_stays_stopped("on", |_, _| json!({})).await;
 }
 
+/// A bot presses the Stop at `uri` with its turn token; it ends one turn.
+async fn a_bot_stops(env: &Env, uri: &str, body: Option<Value>) {
+    let bot = SelfScope { kwant_id: env.kwant_id.clone(), kwant_name: "Researcher".into(), ..Default::default() };
+    env.state.self_tools.lock().await.insert("a-bots-turn".into(), bot);
+    let (s, v) = call_as(&env.app, Some("a-bots-turn"), "POST", uri, body).await;
+    assert_eq!((s, v["cancelled"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+}
+
 /// chat-stop-by-a-bot-isnt-yours: a bot reaches the main chat's Stop with its turn token. The run
 /// ends, but that isn't the person's Stop, so the routine is still retried.
 #[tokio::test]
 async fn a_routine_a_bot_stops_in_the_main_chat_is_still_retried() {
     let mut env = setup().await;
     let id = env.routine("DIES summarise yesterday.").await;
-    let bot = SelfScope { kwant_id: env.kwant_id.clone(), kwant_name: "Researcher".into(), ..Default::default() };
-    env.state.self_tools.lock().await.insert("a-bots-turn".into(), bot);
     let turn = running_turn(&env, &id).await;
-    let (s, v) = call_as(&env.app, Some("a-bots-turn"), "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
-    assert_eq!((s, v["cancelled"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+    a_bot_stops(&env, "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
     env.told_until_runs_end(&id, 2).await;
     let runs = env.runs(&id).await;
     assert!(runs.len() >= 2 && runs[1].trigger == "retry", "{runs:?}");
@@ -504,4 +509,78 @@ async fn a_routine_you_stop_after_an_answered_send_says_only_that() {
     let id = env.routine("DIES post the digest.").await;
     let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), true, stop_the_turn).await;
     assert_eq!(error, "stopped by the user");
+}
+
+/// chat-stop-by-a-bot-isnt-yours: a bot stops the run right after a step that may have sent
+/// something. That isn't the person's Stop, but the step is for them to check: one run, and one
+/// notice that says to check first and doesn't say the person stopped it.
+async fn isnt_run_again_after_a_bots_stop(env: &mut Env, id: &str, thread: Option<&str>) {
+    let turn = running_turn(env, id).await;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+    match thread {
+        Some(t) => a_bot_stops(env, &format!("/api/threads/{t}/cancel"), None).await,
+        None => a_bot_stops(env, "/api/chat/cancel", Some(json!({"turn_id": turn}))).await,
+    }
+    let told = env.told_until_runs_end(id, 1).await;
+
+    let runs = env.runs(id).await;
+    assert_eq!(runs.len(), 1, "it isn't run again by itself: {runs:?}");
+    assert_eq!(runs[0].status, "error", "{runs:?}");
+    let error = runs[0].error.clone().unwrap_or_default();
+    assert_eq!(kwnt::server::busy_retry::gave_up(&error), Some(kwnt::server::busy_retry::Exit::Outward), "{error}");
+    assert!(error.contains("Check whether it went through before running it again"), "{error}");
+    assert_eq!(kwnt::server::busy_retry::outward_reason(&error), Some("the run was stopped"), "{error}");
+    let failed: Vec<_> = told.notices.iter().filter(|(k, ..)| k == "routine_failed").collect();
+    assert_eq!(failed.len(), 1, "one notice: {told:?}");
+    let body = &failed[0].2;
+    assert!(body.contains("Check whether it went through before you run it again."), "{body}");
+    assert!(!body.contains("retried") && !body.contains("by the user"), "{body}");
+    assert_eq!(kwnt::server::busy_retry::take(&turn), None, "no step stays noted for the ended turn");
+}
+
+#[tokio::test]
+async fn a_routine_a_bot_stops_after_a_busy_send_is_not_run_again() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    isnt_run_again_after_a_bots_stop(&mut env, &id, None).await;
+}
+
+/// The same with the Stop of the thread the routine posts in.
+#[tokio::test]
+async fn a_routine_a_bot_stops_in_its_thread_after_a_busy_send_is_not_run_again() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    let thread = in_a_thread(&env, &id).await;
+    isnt_run_again_after_a_bots_stop(&mut env, &id, Some(&thread)).await;
+}
+
+/// The other side of it: after a step that sends nothing, a run a bot stops is still tried again.
+#[tokio::test]
+async fn a_routine_a_bot_stops_after_a_harmless_busy_step_is_still_retried() {
+    let mut env = setup().await;
+    let id = env.routine("DIES read the digest.").await;
+    let turn = running_turn(&env, &id).await;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+    a_bot_stops(&env, "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    env.told_until_runs_end(&id, 2).await;
+    let runs = env.runs(&id).await;
+    assert!(runs.len() >= 2 && runs[1].trigger == "retry", "{runs:?}");
+    assert!(runs.iter().all(|r| !r.error.clone().unwrap_or_default().contains("busy")), "{runs:?}");
+}
+
+/// With AutoFix off a bot's Stop is told at once, and the notice doesn't say the person did it.
+#[tokio::test]
+async fn a_bots_stop_isnt_told_as_yours() {
+    let mut env = setup().await;
+    env.state.db.set_setting(missions::autofix::SETTING, "off").await.unwrap();
+    let id = env.routine("DIES summarise yesterday.").await;
+    let turn = running_turn(&env, &id).await;
+    a_bot_stops(&env, "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    let told = env.told_until_runs_end(&id, 1).await;
+    let runs = env.runs(&id).await;
+    assert_eq!(runs.len(), 1, "AutoFix is off: {runs:?}");
+    assert_eq!(runs[0].error.as_deref(), Some("the run was stopped"), "{runs:?}");
+    let failed: Vec<_> = told.notices.iter().filter(|(k, ..)| k == "routine_failed").collect();
+    assert_eq!(failed.len(), 1, "{told:?}");
+    assert!(failed[0].2.contains("did not finish: the run was stopped."), "{}", failed[0].2);
 }
