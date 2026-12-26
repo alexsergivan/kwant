@@ -479,15 +479,17 @@ async fn lines_starting(env: &Env, channel: &str, start: &str) -> i64 {
     n
 }
 
-/// From `lead`'s second reply on, reading `table`'s rows that match `rows` is an error (their
-/// `column` holds something that isn't text), until the chat says whether `to` got the work. So only
-/// what kwnt reads to hand that reply's mentions on fails, not the turn itself.
-async fn unreadable_after_second_reply(env: &Env, lead: &str, to: &str, (table, column, rows): (&str, &str, &str)) {
+/// Once `lead` first says `reply` in the chat, reading `table`'s rows that match `rows` is an error
+/// (their `column` holds something that isn't text), until the chat says whether `to` got the work.
+/// So only what kwnt reads to hand that reply's mentions on fails, not the turn itself. Matched on
+/// the chat and the whole reply: a hand-off's task is also saved under the lead's name, in the
+/// teammate's thread.
+async fn unreadable_after(env: &Env, channel: &str, (lead, reply): (&str, &str), to: &str, (table, column, rows): (&str, &str, &str)) {
     on_db(
         env,
         &format!(
-            "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.sender_id = '{lead}' \
-             AND (SELECT COUNT(*) FROM messages WHERE sender_id = '{lead}') = 2 \
+            "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.channel_id = '{channel}' AND NEW.sender_id = '{lead}' AND NEW.text = '{reply}' \
+             AND (SELECT COUNT(*) FROM messages WHERE channel_id = '{channel}' AND sender_id = '{lead}' AND text = '{reply}') = 1 \
              BEGIN UPDATE {table} SET {column} = x'ff' WHERE {rows}; END"
         ),
     )
@@ -515,12 +517,13 @@ async fn a_mention_isnt_handed_on_when_the_earlier_hand_offs_cant_be_read() {
     behave("Ld13.resume", "The report is ready.");
     behave("An13", &format!("WAIT:{}\nRevenue is 42k ANRESULT13.", release.display()));
     behave("Wr13", "Summary written.");
-    unreadable_after_second_reply(&env, "Ld13", "Wr13", ("delegations", "error", &format!("specialist_kwant_id = '{an}'"))).await;
+    let add_on = "On it. @Wr13, once An13 has the numbers, write the summary.";
+    unreadable_after(&env, &channel, ("Ld13", add_on), "Wr13", ("delegations", "error", &format!("specialist_kwant_id = '{an}'"))).await;
     say_in(&env, &channel, "@Ld13 get me the numbers").await;
     wait_for("An13's task to run", || async { !prompts_of("An13").is_empty() }).await;
     let first = delegation_to(&env, lead, an).await.unwrap();
 
-    behave("Ld13", "On it. @Wr13, once An13 has the numbers, write the summary.");
+    behave("Ld13", add_on);
     say_in(&env, &channel, "@Ld13 I also need a summary of them").await;
     let asked = || lines_starting(&env, &channel, "Ld13 asked Wr13 to work on");
     wait_for("Wr13 to be handed the work or refused", || async { asked().await + lines_starting(&env, &channel, "Not sent to Wr13").await > 0 }).await;
@@ -560,17 +563,18 @@ async fn a_task_isnt_sent_twice_when_the_chats_messages_cant_be_read() {
     behave("Ld14", "On it. @Wr14 please draft the launch email.");
     // The same line but for its capitals: the same request to `repeat_key`, while the check for the
     // very same task within a minute (delegation.rs `DEDUPE_SECS`) doesn't stop it
-    behave("Ld14.resume", "On it. @Wr14 please draft the launch EMAIL.");
+    let again = "On it. @Wr14 please draft the launch EMAIL.";
+    behave("Ld14.resume", again);
     behave("Wr14", "Draft written.");
-    unreadable_after_second_reply(&env, "Ld14", "Wr14", ("messages", "reasoning_content", "sender_role = 'user'")).await;
+    unreadable_after(&env, &channel, ("Ld14", again), "Wr14", ("messages", "reasoning_content", "sender_role = 'user'")).await;
     say_in(&env, &channel, "@Ld14 write the launch email").await;
 
     // Counted without reading the rows: `messages` would fail too until the chat has said it
     let asked = || lines_starting(&env, &channel, "Ld14 asked Wr14 to work on");
     wait_for("the repeat to be handed on or refused", || async { asked().await > 1 || lines_starting(&env, &channel, "Not sent to Wr14").await > 0 }).await;
-    settle(&env, &channel).await;
     let msgs = messages(&env, &channel).await;
     assert!(msgs.iter().any(|m| m.text == "Not sent to Wr14: database error"), "the chat names Wr14: {:?}", texts(&msgs));
+    settle(&env, &channel).await;
     assert_eq!(asked().await, 1, "it was asked once: {:?}", texts(&msgs));
     let ds = delegations_to(&env, lead, wr).await;
     assert_eq!(ds.iter().map(|d| d.status.as_str()).collect::<Vec<_>>(), ["completed"], "its first task is untouched");
