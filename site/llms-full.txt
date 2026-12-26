@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 745 on GitHub
+- ★ 746 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -203,14 +203,16 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.41
+## Added in 0.12.42
 [All changes in 0.12.42 →](https://kwant.si/changelog#new-01242)
 
-- [Bots can change filled-in fields They replace the old text, not only add to it.](https://kwant.si/changelog#change-filled-fields)
+- [Know before a sign-in ends kwant tells you some days before.](https://kwant.si/changelog#know-before-sign-in-ends)
 
-- [What you stop stays stopped Since 0.12.40: board tasks and routine runs wait until you start them again.](https://kwant.si/changelog#change-filled-fields)
+- [See what a bot waits for The sidebar says it on a line of its own.](https://kwant.si/changelog#what-a-bot-waits-for)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01241). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+- [Keep what you typed The app stays open when the connection drops for a moment.](https://kwant.si/changelog#keep-what-you-typed)
+
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01242). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.42 came out on Dec 26, one of [155 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
