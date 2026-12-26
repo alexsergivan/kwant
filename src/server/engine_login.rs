@@ -297,6 +297,7 @@ pub async fn start(State(state): State<AppState>, Path(engine): Path<String>) ->
         let state = done_state.clone();
         tokio::spawn(async move {
             recheck(&state, engine).await;
+            state.scheduler_wake.notify_one();
             let login = login_for(&state, engine.as_str()).expect("engine has a sign-in");
             let why = if login.device() { not_ready_reason(&state, engine) } else { None };
             let ready = why.is_none();

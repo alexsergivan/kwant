@@ -627,13 +627,23 @@ async fn start(
     // the first held time goes in the history, so missed runs collapse into one late run
     if let Some(why) = super::bot_budget::held(state, &routine.kwant_id).await {
         // A scheduled time while it's already held adds nothing; Run now still gets its answer
-        let first = state.db.hold_budget_routine(&routine.id, &routine.kwant_id).await.unwrap_or(false);
+        let once = super::sign_in_hold::one_time(&routine).filter(|_| trigger == "schedule");
+        let first = state.db.hold_budget_routine(&routine.id, &routine.kwant_id, once).await.unwrap_or(false);
         if !first && trigger != "manual" {
             return None;
         }
         let run = state.db.start_routine_run(&routine.id, trigger, "skipped", Some(&why)).await.ok()?;
         send_run_event(state, &run);
         return Some(run);
+    }
+    // Nothing can run it because a sign-in was lost: it waits, and runs once an account works again
+    if trigger == "schedule" {
+        if let Some(held) = Box::pin(super::sign_in_hold::hold(state, &routine)).await {
+            if let Some(run) = &held {
+                send_run_event(state, run);
+            }
+            return held;
+        }
     }
     let claimed = state
         .running_routines
@@ -668,6 +678,10 @@ async fn start(
     };
     if let Some(note) = note {
         let _ = state.db.set_routine_run_note(&run.id, note).await;
+    }
+    // A scheduled run stands in for the ones that waited for a sign-in, so two never follow each other
+    if trigger == "schedule" {
+        let _ = state.db.take_sign_in_routine(&routine.id).await;
     }
     // 26b: "Run now" counts as the routine's last run too. Only `last_run_at`: the next scheduled
     // run stays where the schedule put it
@@ -1653,6 +1667,9 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
             // G2: bots whose budget pause ended on its own (a new month) start what they held
             hb.step(Step::BudgetRelease);
             super::bot_budget::release_due(&state).await;
+            // Routines that came due while the sign-in was lost run once an account works again
+            hb.step(Step::SignInRelease);
+            super::sign_in_hold::release_due(&state).await;
             hb.step(Step::Parked);
             super::parked::run_due(&state, Utc::now()).await;
             // 0.9.5: an approval card nobody answered in time tells its chat, with Retry

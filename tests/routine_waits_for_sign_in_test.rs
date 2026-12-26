@@ -1,0 +1,409 @@
+//! missed-routine-runs-after-sign-in: a routine that comes due while the only sign-in is lost waits
+//! and says so once, then runs once when an account works again. The real scheduler loop, a fake
+//! claude and codex on PATH, no real login. Its own test binary: it changes PATH, HOME and the
+//! process env.
+
+#[path = "common/exe.rs"]
+mod exe;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::Request,
+    Router,
+};
+use chrono::{DateTime, Duration as Span, Utc};
+use kwnt::{
+    broker::PermissionBroker,
+    config::Config,
+    db::Database,
+    drivers::{
+        engines::{EngineId, DISABLED_SETTING},
+        RuntimeEvent,
+    },
+    router::LayaRouter,
+    server::{create_router, engine_routes, scheduler, AppState},
+    tools::ToolRunner,
+};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::sync::{broadcast, Mutex, MutexGuard};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+/// `$FAKE_DIR/login` says whether someone is signed in: `good` or `out`. A turn that ran adds a line
+/// to `$FAKE_DIR/turns`.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+login=$(cat "$FAKE_DIR/login")
+case "$1" in
+  --version) echo "2.1.358 (Claude Code)"; exit 0 ;;
+  auth)
+    if [ "$login" = out ]; then echo '{"loggedIn":false}'; exit 1; fi
+    echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
+esac
+if [ "$login" = out ]; then
+  echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Not logged in · Please run /login","usage":{"input_tokens":0,"output_tokens":0}}'
+  exit 1
+fi
+echo claude >> "$FAKE_DIR/turns"
+echo '{"type":"result","is_error":false,"num_turns":1,"result":"the report","usage":{"input_tokens":3,"output_tokens":4}}'
+"#;
+
+const FAKE_CODEX: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "--version "*) echo "codex-cli 0.162.1"; exit 0 ;;
+  "login status") echo "Logged in using ChatGPT"; exit 0 ;;
+  "debug models") echo '{"models":[{"slug":"gpt-6.1-sol","display_name":"GPT-6.1 Sol","description":"Latest workhorse model","visibility":"list","priority":1}]}'; exit 0 ;;
+  "mcp list") echo '[]'; exit 0 ;;
+esac
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+[ -n "$out" ] && echo "the report from codex" > "$out"
+echo codex >> "$FAKE_DIR/turns"
+exit 0
+"#;
+
+const WAITS: &str = "Claude is signed out, so this routine is waiting. It runs once you sign in again.";
+const LATE: &str = "Ran late: it was waiting for an account that works.";
+
+struct Env {
+    app: Router,
+    state: AppState,
+    ann: String,
+    fake: PathBuf,
+    /// The running scheduler loop.
+    scheduler: (CancellationToken, JoinHandle<()>),
+    notices: broadcast::Receiver<RuntimeEvent>,
+    tmp: tempfile::TempDir,
+    _one_at_a_time: MutexGuard<'static, ()>,
+}
+
+/// kwant on `dir`, as a start of the app opens it, with its scheduler running.
+async fn kwant_on(dir: &Path) -> (AppState, Router, (CancellationToken, JoinHandle<()>)) {
+    let db = Database::init(dir).await.unwrap();
+    let config = Config {
+        data_dir: dir.to_path_buf(),
+        laya_url: "http://127.0.0.1:9".into(),
+        browser_cdp_url: Some("http://127.0.0.1:9".into()),
+        ..Config::default()
+    };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(dir.join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    let app = create_router(state.clone());
+    let stop = CancellationToken::new();
+    let running = scheduler::spawn(state.clone(), stop.clone());
+    (state, app, (stop, running))
+}
+
+/// Ann on Claude, signed out, with only the engines `on` turned on. `lost`: Claude worked before.
+async fn setup(on: &[EngineId], lost: bool) -> Env {
+    static ONE: Mutex<()> = Mutex::const_new(());
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    let one_at_a_time = ONE.lock().await;
+    let fake = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, script) in [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)] {
+            exe::write_executable(bin.join(name), script);
+        }
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        std::env::set_var("HOME", &dir);
+        std::env::set_var("FAKE_DIR", &dir);
+        for var in [
+            "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY", "OLLAMA_MODEL", "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ] {
+            std::env::remove_var(var);
+        }
+        std::env::set_var("OLLAMA_URL", "http://127.0.0.1:9");
+        dir
+    });
+    std::fs::write(fake.join("login"), "out").unwrap();
+    std::fs::write(fake.join("turns"), "").unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, app, scheduler) = kwant_on(tmp.path()).await;
+    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
+    state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
+    engine_routes::load_disabled(&state).await;
+    ok(&app, "POST", "/api/engines/recheck", None).await;
+    for (id, priority) in [("prf_system_claude", 10), ("prf_system_codex", 20)] {
+        ok(&app, "PATCH", &format!("/api/profiles/{id}"), Some(json!({"priority": priority}))).await;
+    }
+    if lost {
+        state.db.record_profile_failure("prf_system_claude", "auth", None).await.unwrap();
+    }
+    let bot = json!({"name": "Ann", "title": "Ann the tester", "persona_prompt": "Test persona", "avatar_sprite": "s",
+        "driver_type": "cli", "preferred_model": "claude"});
+    let ann = id(&ok(&app, "POST", "/api/kwants", Some(bot)).await);
+    let notices = state.event_sender.subscribe();
+    Env { app, state, ann, fake: fake.clone(), scheduler, notices, tmp, _one_at_a_time: one_at_a_time }
+}
+
+async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value {
+    let req = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+    let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let s = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let v = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+    assert!(s.is_success(), "{method} {uri}: {s} {v}");
+    v
+}
+
+fn id(v: &Value) -> String {
+    v["id"].as_str().expect("an id").to_string()
+}
+
+async fn wait_for<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -> F) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !done().await {
+        assert!(tokio::time::Instant::now() < end, "waited 60 s for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Every day, twelve hours from now, so no real slot comes up during a test.
+fn daily() -> Value {
+    json!({"type": "daily", "time": (Utc::now() + Span::hours(12)).format("%H:%M").to_string(), "tz": "UTC"})
+}
+
+fn once(at: DateTime<Utc>) -> Value {
+    json!({"type": "once", "at": at.to_rfc3339()})
+}
+
+impl Env {
+    async fn routine(&self, name: &str, schedule: Value, channel: Option<&str>) -> String {
+        let body = json!({"kwant_id": self.ann, "name": name, "instructions": "Write the report.", "schedule": schedule,
+            "channel_id": channel});
+        id(&ok(&self.app, "POST", "/api/routines", Some(body)).await)
+    }
+
+    /// One whole scheduler pass that started after this call.
+    async fn pass(&self) {
+        let asked = Utc::now();
+        let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
+        wait_for("a scheduler pass", || async {
+            let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
+            match (time(s.pass_started_at), time(s.last_tick_at)) {
+                (Some(started), Some(ended)) if started > asked && ended >= started => true,
+                _ => {
+                    self.state.scheduler_wake.notify_one();
+                    false
+                }
+            }
+        })
+        .await;
+    }
+
+    /// The routine's time comes, and the scheduler deals with it.
+    async fn comes_due(&self, routine: &str) {
+        self.state.db.set_routine_schedule_state(routine, Some(Utc::now() - Span::seconds(5)), true, None).await.unwrap();
+        self.pass().await;
+    }
+
+    async fn sign_in(&self) {
+        std::fs::write(self.fake.join("login"), "good").unwrap();
+        ok(&self.app, "POST", "/api/engines/recheck", None).await;
+        self.pass().await;
+    }
+
+    /// The routine's History, newest first, once nothing in it is running.
+    async fn runs(&self, routine: &str) -> Vec<Value> {
+        let uri = format!("/api/routines/{routine}/runs");
+        let read = || async { ok(&self.app, "GET", &uri, None).await.as_array().unwrap().clone() };
+        wait_for("the run to end", || async { read().await.iter().all(|r| r["status"] != "running") }).await;
+        read().await
+    }
+
+    /// Asserts that `routine` waits: one skipped row that says why, and no turn.
+    async fn assert_waits(&self, routine: &str) {
+        let runs = self.runs(routine).await;
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!((&runs[0]["status"], &runs[0]["error"]), (&json!("skipped"), &json!(WAITS)), "{runs:?}");
+        assert_eq!(self.turns(), 0);
+    }
+
+    /// Asserts that `routine` ran exactly once after it waited, and that more passes start nothing.
+    async fn assert_ran_late_once(&self, routine: &str) {
+        for _ in 0..2 {
+            let runs = self.runs(routine).await;
+            assert_eq!(runs.len(), 2, "{runs:?}");
+            assert_eq!((&runs[0]["status"], &runs[0]["note"], &runs[0]["trigger"]), (&json!("ok"), &json!(LATE), &json!("schedule")), "{runs:?}");
+            assert_eq!(runs[1]["status"], "skipped", "{runs:?}");
+            assert_eq!(self.turns(), 1);
+            self.pass().await;
+        }
+    }
+
+    /// Turns that ran on an engine.
+    fn turns(&self) -> usize {
+        std::fs::read_to_string(self.fake.join("turns")).unwrap().lines().count()
+    }
+
+    /// Notifications since the last call: kind, title and body.
+    fn notices(&mut self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        loop {
+            match self.notices.try_recv() {
+                Ok(e) => {
+                    if let RuntimeEvent::Notify { kind, title, body, .. } = e.unscoped() {
+                        out.push((kind.clone(), title.clone(), body.clone()));
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(n)) => panic!("missed {n} events"),
+                Err(_) => return out,
+            }
+        }
+    }
+
+    /// kwant stops and starts again on the same data.
+    async fn restart(self) -> Env {
+        self.scheduler.0.cancel();
+        self.scheduler.1.await.unwrap();
+        let (state, app, scheduler) = kwant_on(self.tmp.path()).await;
+        let notices = state.event_sender.subscribe();
+        Env { app, state, scheduler, notices, ann: self.ann, fake: self.fake, tmp: self.tmp, _one_at_a_time: self._one_at_a_time }
+    }
+}
+
+/// Two missed times while signed out: one History row, one notice and no failure. After the sign-in
+/// it runs once.
+#[tokio::test]
+async fn a_routine_missed_while_signed_out_runs_once_after_the_sign_in() {
+    let mut env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    env.assert_waits(&report).await;
+    env.comes_due(&report).await;
+    env.assert_waits(&report).await;
+    assert_eq!(
+        env.notices(),
+        [("routine_failed".to_string(), "Routine \"Report\" is waiting".to_string(), WAITS.to_string())],
+        "told once"
+    );
+    env.sign_in().await;
+    env.assert_ran_late_once(&report).await;
+}
+
+/// The scheduler turns a one-time routine off when its time comes, so waiting must not depend on that.
+#[tokio::test]
+async fn a_one_time_routine_missed_while_signed_out_runs_once_after_the_sign_in() {
+    let env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", once(Utc::now() + Span::hours(1)), None).await;
+    env.comes_due(&report).await;
+    env.assert_waits(&report).await;
+    env.sign_in().await;
+    env.assert_ran_late_once(&report).await;
+}
+
+/// What the person did while a routine waited wins: turned off, deleted, given another time, or its
+/// channel archived, it never runs for the missed time.
+#[tokio::test]
+async fn a_waiting_routine_the_person_no_longer_wants_never_runs() {
+    let env = setup(&[EngineId::Claude], true).await;
+    let app = &env.app;
+    let team = json!({"name": "sales", "description": "x", "lead_kwant_id": env.ann, "member_kwants": [env.ann]});
+    let team = id(&ok(app, "POST", "/api/teams", Some(team)).await);
+    let chats = ok(app, "GET", "/api/channels", None).await;
+    let chat = id(chats.as_array().unwrap().iter().find(|c| c["name"] == "team-sales").expect("the team's chat"));
+
+    let soon = Utc::now() + Span::hours(1);
+    let off = env.routine("Off", daily(), None).await;
+    let deleted = env.routine("Deleted", daily(), None).await;
+    let moved = env.routine("Moved", once(soon), None).await;
+    let archived = env.routine("Archived", once(soon), Some(&chat)).await;
+    let all = [&off, &deleted, &moved, &archived];
+    for r in all {
+        env.comes_due(r).await;
+        env.assert_waits(r).await;
+    }
+    ok(app, "PATCH", &format!("/api/routines/{off}"), Some(json!({"enabled": false}))).await;
+    ok(app, "DELETE", &format!("/api/routines/{deleted}"), None).await;
+    let later = json!({"enabled": true, "schedule": once(Utc::now() + Span::hours(5))});
+    ok(app, "PATCH", &format!("/api/routines/{moved}"), Some(later)).await;
+    ok(app, "DELETE", &format!("/api/teams/{team}"), None).await;
+
+    env.sign_in().await;
+    // Turned on again: it waits for its next time, not for the missed one
+    ok(app, "PATCH", &format!("/api/routines/{off}"), Some(json!({"enabled": true}))).await;
+    env.pass().await;
+    for r in [&off, &moved, &archived] {
+        assert_eq!(env.runs(r).await.len(), 1, "nothing new in its History");
+    }
+    assert!(env.state.db.list_routine_runs(&deleted, 10).await.unwrap().is_empty());
+    assert_eq!(env.turns(), 0);
+    let moved = env.state.db.get_routine(&moved).await.unwrap().unwrap();
+    assert!(moved.enabled && moved.next_run_at.is_some_and(|t| t > Utc::now()), "it still runs at its new time");
+}
+
+/// Right after a start kwant has not checked any sign-in yet: that is no reason to start a routine
+/// that waits, or to fail one that comes due then.
+#[tokio::test]
+async fn a_waiting_routine_still_waits_after_a_restart_and_runs_once() {
+    let env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    let other = env.routine("Other", daily(), None).await;
+    env.comes_due(&report).await;
+    env.assert_waits(&report).await;
+
+    let env = env.restart().await;
+    env.pass().await;
+    env.assert_waits(&report).await;
+    let env = env.restart().await;
+    env.comes_due(&other).await;
+    env.assert_waits(&other).await;
+    ok(&env.app, "DELETE", &format!("/api/routines/{other}"), None).await;
+
+    env.sign_in().await;
+    env.assert_ran_late_once(&report).await;
+}
+
+/// Guard: with another account that works, the routine runs there at its time.
+#[tokio::test]
+async fn with_a_second_working_account_nothing_waits() {
+    let env = setup(&[EngineId::Claude, EngineId::Codex], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    let runs = env.runs(&report).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!((&runs[0]["status"], &runs[0]["note"]), (&json!("ok"), &Value::Null), "{runs:?}");
+    assert_eq!(env.turns(), 1);
+}
+
+/// Guard: a space where no account ever worked isn't told to sign in again; its run fails as before.
+#[tokio::test]
+async fn with_no_account_ever_the_run_fails_as_before() {
+    let env = setup(&[EngineId::Claude], false).await;
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    let runs = env.runs(&report).await;
+    assert_eq!((runs.len(), &runs[0]["status"]), (1, &json!("error")), "{runs:?}");
+    env.sign_in().await;
+    assert_eq!(env.runs(&report).await.len(), 1, "nothing waited");
+}
+
+/// Guard: Run now is answered at once, as before; it never waits.
+#[tokio::test]
+async fn run_now_while_signed_out_does_not_wait() {
+    let env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    ok(&env.app, "POST", &format!("/api/routines/{report}/run"), None).await;
+    let runs = env.runs(&report).await;
+    assert_eq!((runs.len(), &runs[0]["status"]), (1, &json!("error")), "{runs:?}");
+    env.sign_in().await;
+    assert_eq!(env.runs(&report).await.len(), 1, "nothing waited");
+}
