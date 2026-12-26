@@ -13,10 +13,10 @@ use kwnt::db::threads::{Delegation, NewDelegation};
 use kwnt::server::delegation::{self, Origin, StartRequest};
 
 /// What a task that waited reads before the result it waited for.
-const WAITED: &str = "which this task waited for";
+pub(crate) const WAITED: &str = "which this task waited for";
 
 /// Runs one statement on the test's database, past kwnt.
-async fn run_sql(env: &Env, sql: &str) {
+pub(crate) async fn run_sql(env: &Env, sql: &str) {
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data/kwnt.db").display())).await.unwrap();
     sqlx::query(sql).execute(&pool).await.unwrap();
     pool.close().await;
@@ -32,12 +32,12 @@ async fn refuse_later_link(env: &Env, column: &str) {
     run_sql(env, &sql).await;
 }
 
-async fn bot(env: &Env, id: &str) -> Kwant {
+pub(crate) async fn bot(env: &Env, id: &str) -> Kwant {
     env.state.db.get_kwant(id).await.unwrap().unwrap()
 }
 
 /// A hand-off from bot A to bot B in A's own chat, saved and not started, as a stop leaves it.
-fn saved(env: &Env, title: &str, task: &str) -> NewDelegation {
+pub(crate) fn saved(env: &Env, title: &str, task: &str) -> NewDelegation {
     NewDelegation {
         lead_kwant_id: env.a.clone(),
         specialist_kwant_id: env.b.clone(),
@@ -53,12 +53,12 @@ fn saved(env: &Env, title: &str, task: &str) -> NewDelegation {
     }
 }
 
-async fn save(env: &Env, new: NewDelegation) -> Delegation {
+pub(crate) async fn save(env: &Env, new: NewDelegation) -> Delegation {
     env.state.db.create_delegation(&new).await.unwrap().1
 }
 
 /// The same hand-off as kwnt starts it, linked to nothing.
-async fn request(env: &Env, title: &str, task: &str) -> StartRequest {
+pub(crate) async fn request(env: &Env, title: &str, task: &str) -> StartRequest {
     StartRequest {
         lead: bot(env, &env.a).await,
         specialist: bot(env, &env.b).await,
@@ -74,23 +74,23 @@ async fn request(env: &Env, title: &str, task: &str) -> StartRequest {
     }
 }
 
-async fn stored(env: &Env, id: &str) -> Delegation {
+pub(crate) async fn stored(env: &Env, id: &str) -> Delegation {
     env.state.db.get_delegation(id).await.unwrap().unwrap()
 }
 
-async fn completed(env: &Env, d: &Delegation) {
+pub(crate) async fn completed(env: &Env, d: &Delegation) {
     wait_for(&format!("“{}” to complete", d.title), || async { stored(env, &d.id).await.status == "completed" }).await;
 }
 
 /// The one prompt the hand-off `title` ran with.
-fn only_run(title: &str) -> String {
+pub(crate) fn only_run(title: &str) -> String {
     let mut runs = invocations_with(&format!("Task: {title}\n"));
     assert_eq!(runs.len(), 1, "“{title}” runs once: {runs:?}");
     runs.remove(0)
 }
 
 /// `d` ended with bot B's answer `text`, before anything else starts. Its lead hasn't heard it yet.
-async fn end_with(env: &Env, d: &Delegation, text: &str) {
+pub(crate) async fn end_with(env: &Env, d: &Delegation, text: &str) {
     let reply = NewMessage {
         channel_id: None,
         direct_kwant_id: None,
@@ -106,7 +106,7 @@ async fn end_with(env: &Env, d: &Delegation, text: &str) {
 }
 
 /// The lead's one turn on the results of the hand-offs whose titles hold `marker`.
-async fn lead_heard_once(env: &Env, marker: &str) -> String {
+pub(crate) async fn lead_heard_once(env: &Env, marker: &str) -> String {
     let heard = || {
         let mut turns = invocations_with(marker);
         turns.retain(|p| p.contains("finished the task you delegated") || p.contains("tasks you delegated have ended"));
@@ -342,7 +342,7 @@ async fn one_whose_wait_ends_as_it_is_saved_still_runs() {
 
 /// The hand-off `<tag> first`, completed with bot B's answer `reply` (or without a word), and
 /// `<tag> second`, still parked behind it: nothing has let it go on yet.
-async fn ended_with_one_waiting(env: &Env, tag: &str, reply: Option<&str>) -> (Delegation, Delegation) {
+pub(crate) async fn ended_with_one_waiting(env: &Env, tag: &str, reply: Option<&str>) -> (Delegation, Delegation) {
     let first = save(env, saved(env, &format!("{tag} first"), "First")).await;
     let second = parked_behind(env, &first, &format!("{tag} second")).await;
     match reply {
@@ -353,7 +353,7 @@ async fn ended_with_one_waiting(env: &Env, tag: &str, reply: Option<&str>) -> (D
 }
 
 /// The hand-off `title`, parked behind `after`, which is still open.
-async fn parked_behind(env: &Env, after: &Delegation, title: &str) -> Delegation {
+pub(crate) async fn parked_behind(env: &Env, after: &Delegation, title: &str) -> Delegation {
     let mut req = request(env, title, &format!("Go on with {title} REPLYTAG:ewgoeson")).await;
     req.after = Some(after.id.clone());
     let d = delegation::start(&env.state, req).await.unwrap();
@@ -362,7 +362,7 @@ async fn parked_behind(env: &Env, after: &Delegation, title: &str) -> Delegation
 }
 
 /// Lets what is parked behind an ended hand-off go on, as a restart does.
-async fn go_on(env: &Env) {
+pub(crate) async fn go_on(env: &Env) {
     delegation::interrupt_open(&env.state).await;
 }
 
@@ -382,7 +382,7 @@ async fn stay_parked(env: &Env, parked: &[&Delegation]) {
 }
 
 /// `d` ran once, with `result` as what it waited for.
-async fn ran_with(env: &Env, d: &Delegation, result: &str) {
+pub(crate) async fn ran_with(env: &Env, d: &Delegation, result: &str) {
     completed(env, d).await;
     let run = only_run(&d.title);
     assert!(run.contains(WAITED) && run.contains(result), "it starts with the result it waited for: {run}");
