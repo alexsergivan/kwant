@@ -11,6 +11,9 @@
 //!
 //! `?space=` (or the body's `space_id`) picks the space; none is the default space. A locked
 //! vault answers 423 `vault_locked`.
+//!
+//! An error is `{error, code, message}`: `code` and `error` both hold the code (older readers use
+//! `error`), `message` is the line for the person.
 
 use super::AppState;
 use crate::db::spaces::SpaceId;
@@ -32,7 +35,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    (status, Json(json!({"error": code, "message": message.into()}))).into_response()
+    (status, Json(json!({"error": code, "code": code, "message": message.into()}))).into_response()
 }
 
 fn source_err(e: SourceError) -> Response {
