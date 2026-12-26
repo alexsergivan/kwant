@@ -335,3 +335,52 @@ async fn a_lost_routine_run_is_still_retried() {
     let runs = env.runs(&id).await;
     assert!(runs.len() >= 2 && runs[1].trigger == "retry", "{runs:?}");
 }
+
+/// The routine posts in a thread of its bot from now on; returns the thread's id.
+async fn in_a_thread(env: &Env, routine: &str) -> String {
+    let thread = ok(&env.app, "POST", &format!("/api/kwants/{}/threads", env.kwant_id), Some(json!({"title": "Digests"}))).await;
+    let thread = thread["id"].as_str().unwrap().to_string();
+    let r = ok(&env.app, "PATCH", &format!("/api/routines/{routine}"), Some(json!({"thread_id": thread}))).await;
+    assert_eq!(r["thread_id"], thread.as_str(), "{r}");
+    thread
+}
+
+/// stop-in-a-thread-is-yours: Stop in the thread a routine posts in is the person's, as in the main
+/// chat. One run, ended as stopped, not run again by itself, no notice, and one line in the thread.
+#[tokio::test]
+async fn a_routine_you_stop_in_its_thread_stays_stopped() {
+    let mut env = setup().await;
+    let id = env.routine("DIES summarise yesterday.").await;
+    let thread = in_a_thread(&env, &id).await;
+    running_turn(&env, &id).await;
+    let stopped = ok(&env.app, "POST", &format!("/api/threads/{thread}/cancel"), None).await;
+    assert_eq!(stopped["cancelled"], 1, "the run's turn is the thread's: {stopped}");
+    let told = env.told_until_runs_end(&id, 1).await;
+
+    let runs = env.runs(&id).await;
+    assert_eq!(runs.len(), 1, "it isn't run again by itself: {runs:?}");
+    assert_eq!(runs[0].error.as_deref(), Some("stopped by the user"), "History says why: {runs:?}");
+    assert!(told.notices.iter().all(|(k, ..)| k != "routine_failed"), "no notice: {told:?}");
+    let away = ok(&env.app, "GET", "/api/away", None).await;
+    assert_eq!(away["failed"], json!([]), "nothing needs them: {away}");
+    let lines = env.state.db.list_messages(&thread, 50).await.unwrap();
+    let said = lines.iter().filter(|m| m.text == "Stopped. You stopped this reply.").count();
+    assert_eq!(said, 1, "one line in the thread, as after Stop in the main chat: {lines:?}");
+    let routine = env.state.db.get_routine(&id).await.unwrap().unwrap();
+    assert!(routine.enabled, "its next scheduled run still comes");
+}
+
+/// A guard, green before the change too: a run in a thread that fails by itself is retried as ever.
+#[tokio::test]
+async fn a_routine_that_fails_in_its_thread_is_still_retried() {
+    let mut env = setup().await;
+    let id = env.routine("DIES summarise yesterday.").await;
+    in_a_thread(&env, &id).await;
+    running_turn(&env, &id).await;
+    let told = env.told_until_runs_end(&id, 3).await;
+    let runs = env.runs(&id).await;
+    let triggers: Vec<&str> = runs.iter().map(|r| r.trigger.as_str()).collect();
+    assert_eq!(triggers, ["manual", "retry", "retry"], "{runs:?}");
+    let failed = told.notices.iter().filter(|(k, ..)| k == "routine_failed").count();
+    assert_eq!(failed, 1, "told once, at the end: {told:?}");
+}
