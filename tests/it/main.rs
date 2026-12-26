@@ -91,3 +91,6 @@ mod stuck_work_says_check_first_test;
 
 // Groups 5 and 6: a routine run kwant stopped because it went silent
 mod stuck_routine_says_went_silent_test;
+
+// Groups 5 and 6: a routine run AutoFix starts again, told what the earlier runs did
+mod routine_retry_says_what_was_done_test;

@@ -581,6 +581,25 @@ pub async fn start_run_with_event(
     note: Option<&str>,
     event: Option<String>,
 ) -> Option<RoutineRun> {
+    start(state, routine, trigger, note, event, None).await
+}
+
+/// AutoFix's run of a failed routine (trigger [`RETRY`]). `told` is what only its bot reads, after
+/// the routine's instructions: why it runs again and what the earlier runs already did. It goes in
+/// the turn's message, never in the chat, the run's history or what the bot hands to a teammate.
+pub async fn start_retry(state: &AppState, routine: RoutineRow, told: Option<String>) -> Option<RoutineRun> {
+    start(state, routine, RETRY, None, None, told).await
+}
+
+/// The one way a run starts: [`start_run_with_event`], and [`start_retry`]'s `told`.
+async fn start(
+    state: &AppState,
+    routine: RoutineRow,
+    trigger: &str,
+    note: Option<&str>,
+    event: Option<String>,
+    told: Option<String>,
+) -> Option<RoutineRun> {
     // Nothing runs in an archived channel. An outside call or mail still gets its answer in the
     // history; a slot or a retry leaves no trace, as for any paused routine
     if super::channel_archive::is_archived(state, routine.channel_id.as_deref()).await {
@@ -665,7 +684,7 @@ pub async fn start_run_with_event(
     tokio::spawn(async move {
         // keep-working-while-away P0: the Mac stays awake for the whole run, checks included
         let _awake = state.turns.awake.hold();
-        let result = execute(&state, &routine, &run_id, block.as_deref()).await;
+        let result = execute(&state, &routine, &run_id, block.as_deref(), told.as_deref()).await;
         let (status, err, message_id) = match result {
             // A reply alone isn't "ok": what its steps did decides (26b)
             Ok(ran) => {
@@ -1148,8 +1167,9 @@ pub(super) use crate::drivers::{from_routine, ROUTINE_RUN_KEY};
 use crate::drivers::ROUTINE_SENDER;
 
 /// Posts the routine's instructions as a message from "Routine: <name>" and runs the kwant's turn.
-/// `event` is the outside event's fenced block, already built ([`event_block`], [`mail_block`]).
-async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Option<&str>) -> Result<Ran, String> {
+/// `event` is the outside event's fenced block, already built ([`event_block`], [`mail_block`]);
+/// `told` is [`start_retry`]'s.
+async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Option<&str>, told: Option<&str>) -> Result<Ran, String> {
     let kwant = state
         .db
         .get_kwant(&routine.kwant_id)
@@ -1229,6 +1249,7 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
         routine.channel_id.clone(),
         routine.thread_id.clone(),
         prompt,
+        told,
         &routine.name,
         run_id,
     )

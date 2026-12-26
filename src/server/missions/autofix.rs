@@ -11,6 +11,7 @@
 use super::routes::{bad, conflict, internal, load_task, not_found};
 use super::{emit_task, transition, Actor};
 use crate::db::autofix::{Attempt, ChangeWrite, Failure, NewAttempt, NewFailure, WorkflowChange, TARGETS};
+use crate::db::checkpoints::ToolCall;
 use crate::db::missions::{Task, TaskChange};
 use crate::db::DbError;
 use crate::server::{busy_retry, AppState};
@@ -966,7 +967,9 @@ async fn retry_routine(state: &AppState, a: &Attempt, failed: &Task) {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine's channel is archived")).await;
         return;
     }
-    let Some(run) = crate::server::scheduler::start_run(state, routine, crate::server::scheduler::RETRY).await else {
+    // Built from the failed run's task before the new run starts: the new one is linked to it only after
+    let note = routine_retry_note(state, a, failed).await;
+    let Some(run) = crate::server::scheduler::start_retry(state, routine, note).await else {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine run couldn't start")).await;
         return;
     };
@@ -1014,12 +1017,38 @@ pub async fn spend_on_claim(state: &AppState, task_id: &str, claim_id: Option<&s
 pub async fn retry_note(state: &AppState, task: &Task) -> Option<String> {
     let a = state.db.current_attempt(&task.id).await.ok().flatten().filter(|a| a.status == "running")?;
     let failure = state.db.get_failure(&a.failure_id).await.ok().flatten()?;
+    let mut out = why_again(state, task, &a, &failure, task.attempts + 1).await;
+    out.push_str(&format!("KWANT_IDEMPOTENCY_KEY={}\n", a.idempotency_key));
+    let calls = external_lines(state.db.tool_calls_of(&task.id).await.unwrap_or_default());
+    out.push_str(&already_happened(&calls, ", and pass the key where the service accepts one"));
+    Some(out)
+}
+
+/// The most runs a routine retry's note looks back over: far more than a routine is ever retried.
+const EARLIER_RUNS: usize = 20;
+
+/// What the turn of a routine's retry is told: [`retry_note`]'s words, for the new run AutoFix
+/// starts after `failed`, with the external calls of every earlier run it is a retry of, oldest
+/// first. Without the idempotency key: the new run's claim gets this attempt only once it has started.
+async fn routine_retry_note(state: &AppState, a: &Attempt, failed: &Task) -> Option<String> {
+    let failure = state.db.get_failure(&a.failure_id).await.ok().flatten()?;
+    let mut out = why_again(state, failed, a, &failure, used(failed) + 1).await;
+    let mut runs = vec![state.db.tool_calls_of(&failed.id).await.unwrap_or_default()];
+    let mut before = failed.forked_from.clone();
+    while let Some(id) = before.filter(|_| runs.len() < EARLIER_RUNS) {
+        runs.push(state.db.tool_calls_of(&id).await.unwrap_or_default());
+        before = state.db.get_task(&id).await.ok().flatten().and_then(|t| t.forked_from);
+    }
+    let calls = external_lines(runs.into_iter().rev().flatten());
+    out.push_str(&already_happened(&calls, ""));
+    Some(out)
+}
+
+/// The start of a retry's note: which attempt of `task` it is, and why `failure` ended the last one.
+async fn why_again(state: &AppState, task: &Task, a: &Attempt, failure: &Failure, attempt: i64) -> String {
     let mut out = format!(
-        "\n\n[AutoFix] This is attempt {} of {} (strategy {}). The last attempt failed: {}.\n",
-        task.attempts + 1,
-        task.max_attempts,
-        a.strategy,
-        failure.summary
+        "\n\n[AutoFix] This is attempt {attempt} of {} (strategy {}). The last attempt failed: {}.\n",
+        task.max_attempts, a.strategy, failure.summary
     );
     match a.strategy.as_str() {
         "retry_with_diagnostics" => {
@@ -1038,25 +1067,28 @@ pub async fn retry_note(state: &AppState, task: &Task) -> Option<String> {
             }
         }
     }
-    out.push_str(&format!("KWANT_IDEMPOTENCY_KEY={}\n", a.idempotency_key));
-    let external: Vec<String> = state
-        .db
-        .tool_calls_of(&task.id)
-        .await
-        .unwrap_or_default()
+    out
+}
+
+/// The external calls among `calls` that weren't denied, a line each, secrets masked.
+fn external_lines(calls: impl IntoIterator<Item = ToolCall>) -> Vec<String> {
+    calls
         .into_iter()
         .filter(|c| c.effect == "external" && c.decision != "denied")
         .map(|c| format!("- {}: {}", c.tool_name, cut(&redact(&c.summary), 160)))
-        .collect();
-    if external.is_empty() {
-        out.push_str("No external calls are recorded for this task yet.");
-    } else {
-        out.push_str(&format!(
-            "These external calls already happened in earlier attempts; check before repeating them, and pass the key where the service accepts one:\n{}",
-            external.iter().rev().take(20).rev().cloned().collect::<Vec<_>>().join("\n")
-        ));
+        .collect()
+}
+
+/// The end of a retry's note: the last 20 external calls, to check before repeating them (`also`
+/// adds to that), or that none are recorded.
+fn already_happened(calls: &[String], also: &str) -> String {
+    if calls.is_empty() {
+        return "No external calls are recorded for this task yet.".into();
     }
-    Some(out)
+    format!(
+        "These external calls already happened in earlier attempts; check before repeating them{also}:\n{}",
+        calls[calls.len().saturating_sub(20)..].join("\n")
+    )
 }
 
 // Board JSON

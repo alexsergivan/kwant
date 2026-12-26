@@ -1377,13 +1377,16 @@ fn execute_single_turn(
 /// chat's stop button cancels it. The prompt message must already be saved. Returns the id of
 /// the kwant's reply, or `Err` with why there is none. Every reply of the turn (its busy retries
 /// and automatic continuation too) has `run_id` in its meta under
-/// [`super::scheduler::ROUTINE_RUN_KEY`], so the run reads only its own steps (26b D1).
+/// [`super::scheduler::ROUTINE_RUN_KEY`], so the run reads only its own steps (26b D1). `told` is
+/// what only this bot reads, after `prompt` (see [`super::scheduler::start_retry`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_routine_turn(
     state: &AppState,
     kwant: &Kwant,
     channel_id: Option<String>,
     thread_id: Option<String>,
     prompt: String,
+    told: Option<&str>,
     routine_name: &str,
     run_id: &str,
 ) -> Result<Option<String>, String> {
@@ -1395,7 +1398,7 @@ pub(super) async fn run_routine_turn(
         extra_meta: Some(serde_json::json!({ key: run_id })),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), Some(run_id)).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, told, opts, true, Vec::new(), Some(run_id)).await
 }
 
 /// pa14b: a wall's one best-30 pick (see [`crate::pocket::wall_pick`]). Nobody asked for the
@@ -1416,7 +1419,7 @@ pub(crate) async fn run_pocket_pick_turn(
         purpose: Some(label.to_string()),
         ..TurnOpts::default()
     };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, true, Vec::new(), None).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, None, opts, true, Vec::new(), None).await
 }
 
 /// [`run_routine_turn`] with the routing card for the reply (`meta.routing`) and extra stop keys
@@ -1433,12 +1436,14 @@ pub(super) async fn run_routed_turn(
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
     let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
-    run_turn_with(state, kwant, channel_id, thread_id, prompt, opts, false, stop_keys, None).await
+    run_turn_with(state, kwant, channel_id, thread_id, prompt, None, opts, false, stop_keys, None).await
 }
 
 /// [`run_routed_turn`] with any turn options (`opts` makes them; called again for each busy
 /// retry of an `unwatched` turn, see [`super::busy_retry::unwatched`]). `run_id` is the routine run
 /// it works for: a Stop by the person is noted for it, so the run isn't started again by itself.
+/// `told` follows `prompt` in this bot's own turn and its busy retries. A teammate it hands on to
+/// gets `prompt` alone: a hand-off's text shows in the chat.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn_with(
     state: &AppState,
@@ -1446,6 +1451,7 @@ async fn run_turn_with(
     channel_id: Option<String>,
     thread_id: Option<String>,
     prompt: String,
+    told: Option<&str>,
     mut opts: impl FnMut() -> TurnOpts,
     unwatched: bool,
     stop_keys: Vec<String>,
@@ -1454,9 +1460,10 @@ async fn run_turn_with(
     let context_key = thread_id.clone().or_else(|| channel_id.clone()).unwrap_or_else(|| kwant.id.clone());
     let job = state.turns.start_job(std::iter::once(context_key.clone()).chain(stop_keys));
     let scope = scope_for(state, kwant, channel_id, thread_id, &job, 0).await?;
+    let asked = format!("{prompt}{}", told.unwrap_or_default());
     let reply = if unwatched {
         let scope = &scope;
-        super::busy_retry::unwatched(scope, &kwant.name, &prompt, |p, slot| {
+        super::busy_retry::unwatched(scope, &kwant.name, &asked, |p, slot| {
             let mut o = opts();
             o.busy_slot = Some(slot.clone());
             // The continuation's reply is the same turn's, so it keeps the turn's extra meta
@@ -1469,7 +1476,7 @@ async fn run_turn_with(
         })
         .await
     } else {
-        let reply = try_kwant_turn(&scope, kwant, prompt.clone(), opts()).await;
+        let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
     if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
