@@ -748,6 +748,9 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     };
     // the last words of `head` with their byte offsets; a held key is held from its word start
     let trimmed = head.trim_end();
+    if let Some(at) = bearer_pending(head, next) {
+        return Some(at);
+    }
     let mut words = trimmed.split_whitespace().rev().map(|w| (w.as_ptr() as usize - head.as_ptr() as usize, w));
     let next_word = next.split_whitespace().next().unwrap_or("");
     if let Some((at, last)) = words.next() {
@@ -794,6 +797,29 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Where a bare `Bearer` in `head` starts whose value, also one behind a label (`Bearer token: …`),
+/// reaches into `next`. Only the part of `head` that can still be held is read.
+fn bearer_pending(head: &str, next: &str) -> Option<usize> {
+    use crate::profiles::classify::words_after_bearer;
+    let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
+    // `next` starts a word of its own
+    let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
+    let text = format!("{}{gap}{}", &head[from..], next.trim_start());
+    let next_at = head.len() - from + gap.len();
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let lower = text[..next_at].to_ascii_lowercase();
+    lower.match_indices("bearer").find_map(|(at, word)| {
+        let end = at + word.len();
+        if (at > 0 && is_name(lower.as_bytes()[at - 1])) || is_name(lower.as_bytes()[end]) {
+            return None;
+        }
+        let value_end = words_after_bearer(&text, end)?.last()?.1;
+        // held from the start of its word, so `secret=(Bearer` is not cut in two
+        let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+        (value_end >= next_at).then_some(from + start)
+    })
 }
 
 enum Field {
