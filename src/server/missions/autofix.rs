@@ -1805,8 +1805,8 @@ mod tests {
     #[test]
     fn busy_give_up_is_never_run_again() {
         use crate::server::busy_retry::{unwatched_failure, Exit, Step};
-        let step = Step { tool: "browser_act".into(), args: json!({"action": "scroll"}).to_string() };
-        let send = Step { tool: "browser_act".into(), args: json!({"action": "click", "name": "Send"}).to_string() };
+        let step = Step { tool: "browser_act".into(), args: json!({"action": "scroll"}).to_string(), sends: false };
+        let send = Step { tool: "browser_act".into(), args: json!({"action": "click", "text": "Send"}).to_string(), sends: false };
         for (exit, step, fix) in [(Exit::Exhausted, &step, BUSY_FIX), (Exit::Outward, &send, BUSY_OUTWARD_FIX)] {
             let err = unwatched_failure(step, &exit);
             // Classed as what it is (a temporary error, never the bot's own doing, so no lesson)…

@@ -2314,12 +2314,12 @@ async fn g_s_17_after_a_cancelled_look_the_next_incident_starts_fresh() {
 
 /// How a run ends on a busy browser step that may reach outside.
 fn may_have_sent() -> String {
-    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into() }, &Exit::Outward)
+    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into(), sends: false }, &Exit::Outward)
 }
 
 /// How a run ends when a step that only reads stayed busy.
 fn only_read() -> String {
-    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into() }, &Exit::Exhausted)
+    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into(), sends: false }, &Exit::Exhausted)
 }
 
 /// The bot's run of the task ends with `error`, as the runner leaves it.

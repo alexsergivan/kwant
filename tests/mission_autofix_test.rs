@@ -7,6 +7,8 @@
 
 #[path = "common/exe.rs"]
 mod exe;
+#[path = "support/number_browser.rs"]
+mod number_browser;
 
 use axum::{
     body::{to_bytes, Body},
@@ -28,6 +30,7 @@ use kwnt::{
     },
     tools::ToolRunner,
 };
+use number_browser::{Click, NumberBrowser, Reads};
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -140,13 +143,24 @@ struct Env {
 
 /// kwant on a real port (the stand-in CLI calls back), with the mission board on.
 async fn setup() -> Env {
+    setup_on(None).await
+}
+
+/// [`setup`], with the bots' browser served at `browser`.
+async fn setup_on(browser: Option<String>) -> Env {
     // The CLI lookup is cached per process: put the stand-in first before any test can resolve `claude`
     fake_cli();
     let tmp = tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let db = Database::init(tmp.path()).await.unwrap();
-    let state = state_on(&tmp, port, db);
+    let mut state = state_on(&tmp, port, db);
+    if let Some(url) = browser {
+        state.browser_service = std::sync::Arc::new(kwnt::sandbox::service::BrowserService::new(state.config.data_dir.clone(), Some(url)));
+        state.job_pages.set_retry_window(Duration::from_millis(1));
+        // The isolated browser on every platform, never this computer's own
+        state.browser_service.set_mode(kwnt::sandbox::computer::ComputerMode::Vm).await;
+    }
     let app = create_router(state.clone());
     let served = app.clone();
     tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
@@ -576,12 +590,16 @@ async fn a_busy_send_is_not_forgotten(title: &str, says: &str) {
     autofix(&e, "on", 25).await;
     let (ann, mid, tid) = run_titled(&e, title, failing_check()).await;
     let (f, a) = fails_after_a_busy_step(&e, &ann, &mid, &tid, json!({"action": "click", "name": "Send"})).await;
+    waits_for_a_look(&e, &tid, &f, &a, title, says).await;
+}
 
+/// The task's one failure says to check the send first, and nothing runs it again.
+async fn waits_for_a_look(e: &Env, tid: &str, f: &Value, a: &kwnt::db::autofix::Attempt, title: &str, says: &str) {
     let (summary, excerpt) = (f["summary"].as_str().unwrap(), f["excerpt"].as_str().unwrap());
     assert!(summary.contains("Check whether it went through"), "{title}: {f}");
     let (check, reason) = (excerpt.find("Check whether it went through"), excerpt.find(says));
     assert!(check.is_some() && check < reason, "{title}: what to check first, then the model's reason: {f}");
-    let t = task(&e, &tid).await;
+    let t = task(e, tid).await;
     assert_eq!(t["state"], "failed", "{title}: {t}");
     let fix: Vec<&Value> = t["needs_you"].as_array().unwrap().iter().filter(|i| i["kind"] == "fix_needed").collect();
     assert_eq!(fix.len(), 1, "{title}: {t}");
@@ -591,8 +609,64 @@ async fn a_busy_send_is_not_forgotten(title: &str, says: &str) {
     assert!(a.reason.starts_with("not_retryable: "), "{title}: {a:?}");
     kwnt::server::missions::autofix::run_due(&e.state).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(prompts(&tid).len(), 1, "{title}: it isn't run again by itself");
-    assert_eq!(failures(&e, &tid).await.len(), 1, "{title}: one failure");
+    assert_eq!(prompts(tid).len(), 1, "{title}: it isn't run again by itself");
+    assert_eq!(failures(e, tid).await.len(), 1, "{title}: one failure");
+}
+
+/// Runs `mid` once; in Ann's turn she clicks control 3 by its number, which gets no answer, and
+/// the turn then fails. Waits for `tid`'s first failure and AutoFix's answer to it.
+async fn fails_after_a_click_by_number(e: &Env, ann: &str, mid: &str, tid: &str) -> (Value, kwnt::db::autofix::Attempt) {
+    let click = async {
+        for _ in 0..600 {
+            let Some(t) = e.state.turns.active_turns().into_iter().find(|t| t.kwant_id == ann && t.state == "running") else {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            };
+            let kwant = e.state.db.get_kwant(ann).await.unwrap().unwrap();
+            let scope = SelfScope {
+                kwant_id: ann.into(),
+                kwant_name: kwant.name.clone(),
+                turn_id: Some(t.turn_id.clone()),
+                sandbox_target: Some(ann.into()),
+                ..Default::default()
+            };
+            let token = mcp_runtime::prepare_turn_with_self(&e.state, &kwant, Some(t.turn_id), None, Some(scope)).await.unwrap().1;
+            let args = json!({"name": "browser_act", "arguments": {"action": "click", "ref": 3}});
+            let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args});
+            let (status, v) = send(&e.app, "POST", "/api/mcp/self", Some(&token), Some(rpc)).await;
+            assert!(status == StatusCode::OK && v["result"]["isError"] == true, "the answer never came: {v}");
+            return;
+        }
+        panic!("Ann's runner turn never started");
+    };
+    let (failed, ()) = tokio::join!(first_failure(e, mid, tid), click);
+    runner_idle(&e.state, mid).await;
+    failed
+}
+
+// send-clicked-by-number: the click says only a number; what it sends is on the page
+
+#[tokio::test]
+async fn a_task_whose_model_fails_after_a_lost_click_by_number_on_send_says_to_check_it_and_is_not_run_again() {
+    let browser = NumberBrowser::new(Reads::Label("Send"), Click::Lost);
+    let e = setup_on(Some(browser.serve().await)).await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY MODELFAILS", failing_check()).await;
+    let (f, a) = fails_after_a_click_by_number(&e, &ann, &mid, &tid).await;
+    waits_for_a_look(&e, &tid, &f, &a, "by number", "API Error: 500 Internal server error").await;
+    assert_eq!(browser.clicks(), 1, "Send was clicked once");
+}
+
+// A guard, green before the change too
+#[tokio::test]
+async fn a_task_whose_model_fails_after_a_lost_click_by_number_on_next_page_is_retried_as_before() {
+    let browser = NumberBrowser::new(Reads::Label("Next page"), Click::Lost);
+    let e = setup_on(Some(browser.serve().await)).await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid) = run_titled(&e, "SLOWBUSY MODELFAILS", failing_check()).await;
+    let (f, a) = fails_after_a_click_by_number(&e, &ann, &mid, &tid).await;
+    assert!(f["summary"].as_str().unwrap().starts_with("API Error: 500"), "{f}");
+    assert_eq!((a.strategy.as_str(), a.status.as_str()), ("wait_and_retry", "scheduled"), "{a:?}");
 }
 
 #[tokio::test]

@@ -502,7 +502,7 @@ mod tests {
     use std::time::Duration;
 
     fn act(args: serde_json::Value) -> Step {
-        Step { tool: "browser_act".into(), args: args.to_string() }
+        Step { tool: "browser_act".into(), args: args.to_string(), sends: false }
     }
 
     /// What a fake runner task did: the outcome, the prompts its turns got and the waits
@@ -593,7 +593,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_task_step_that_may_reach_outside_is_never_run_again() {
-        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let send = act(json!({"action": "click", "text": "Send"}));
         let ran = run_task(&send, &[true, true, true], &[]).await;
         assert_eq!((ran.prompts.len(), ran.waits.len()), (1, 0), "straight to the one failure");
         let err = ran.outcome.unwrap_err();

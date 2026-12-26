@@ -58,7 +58,7 @@ pub(crate) struct End {
     opened: usize,
 }
 
-async fn ended(env: &Env, rx: Receiver<RuntimeEvent>) -> End {
+pub(crate) async fn ended(env: &Env, rx: Receiver<RuntimeEvent>) -> End {
     ended_in(env, rx, &env.a).await
 }
 
@@ -88,7 +88,7 @@ impl End {
     }
 
     /// One ask, to check the step first; `reason` is still in the chat on the line Retry is offered on.
-    fn asks_to_check(&self, kind: &str, reason: &str) {
+    pub(crate) fn asks_to_check(&self, kind: &str, reason: &str) {
         assert_eq!(self.asks.len(), 1, "one item: {:?}", self.asks);
         assert!(self.asks[0].contains(CHECK) && !self.asks[0].contains(RETRY), "{}", self.asks[0]);
         assert_eq!(self.opened, 1, "and only ever one");
@@ -101,7 +101,7 @@ impl End {
     }
 
     /// One ask, the failure's own, with nothing about a step to check.
-    fn asks_as_before(&self) {
+    pub(crate) fn asks_as_before(&self) {
         assert_eq!(self.asks.len(), 1, "one item: {:?}", self.asks);
         assert!(self.asks[0].contains(RETRY) && !self.asks[0].contains(CHECK), "{}", self.asks[0]);
         assert!(self.with_meta("browser_busy").is_empty(), "{:#?}", self.chat);
