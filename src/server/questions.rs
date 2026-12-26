@@ -569,6 +569,7 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         let mut opts = TurnOpts::default();
         opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
         follow.apply(&mut opts);
+        opts.persons_answer = follow.is_own();
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
         if follow.is_theirs() {

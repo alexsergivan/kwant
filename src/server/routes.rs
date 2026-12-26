@@ -2639,6 +2639,12 @@ pub(super) struct TurnOpts {
     /// carries it. Empty for every turn that wasn't held. One pointer wide (see
     /// [`super::bot_status::HeldPlace`]).
     pub(super) held_place: super::bot_status::HeldPlace,
+    /// The turn carries the person's answer to a question or a step this bot asked for: like their
+    /// own message, it is kept when nothing can run it because of a lost sign-in.
+    pub(super) persons_answer: bool,
+    /// Awaited once the turn has its place in its chat and passed every gate, before anything of it
+    /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
+    pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
 }
 
 /// See [`TurnOpts::chat_handover`].
@@ -2771,6 +2777,14 @@ impl TurnOpts {
             || (self.asks_its_own_way() && self.delegation_id.is_none())
             || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
             || super::dev::reading_purpose(self.purpose.as_deref())
+    }
+
+    /// The turn carries the person's own message or answer and shows its failure in their chat: when
+    /// nothing can run it because of a lost sign-in, it is kept and answered after the next one (see
+    /// [`super::kept_messages`]). Hand-offs, routines and kwant's own turns aren't.
+    fn kept_for_sign_in(&self) -> bool {
+        let persons = self.persons_answer || (self.nav_prompt.is_some() && self.source.as_ref().is_some_and(|s| s.kind == "person"));
+        persons && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -3228,6 +3242,11 @@ pub(super) async fn turn_once(
     channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
+    if let Some(goes_ahead) = opts.goes_ahead.take() {
+        if !goes_ahead.await {
+            return Err("the chat moved on before this turn started".into());
+        }
+    }
     turns.set_turn(super::turns::ActiveTurn {
         turn_id: tag.turn_id.clone(),
         kwant_id: tag.kwant_id.clone(),
@@ -3335,6 +3354,33 @@ pub(super) async fn turn_once(
         }
     }
     reply.map_err(|why| truncate_chars(&scrub_urls(why.trim()), MAX_FAILURE_CHARS).to_string())
+}
+
+/// Saves the card of a turn nothing could run. `keep`: the prompt to keep until an account works
+/// again, which the card then says.
+async fn save_stuck(scope: &TurnScope, kwant: &Kwant, keep: Option<&str>, msg: NewMessage, meta: serde_json::Value) {
+    let row = match keep {
+        Some(prompt) => super::kept_messages::keep(scope, kwant, prompt, false).await,
+        None => None,
+    };
+    let meta = match &row {
+        Some(id) => super::kept_messages::on_card(meta, id),
+        None => meta,
+    };
+    scope.save(&msg, Some(meta)).await;
+    if let Some(id) = &row {
+        super::kept_messages::card_saved(&scope.state, id).await;
+    }
+}
+
+/// Keeps the prompt of a turn whose sign-in was refused before it did anything, when that leaves the
+/// bot with no account that works. Returns the row its card names.
+async fn keep_refused(scope: &TurnScope, kwant: &Kwant, pin: &str, prompt: &str) -> Option<String> {
+    let space = SpaceId::new(&kwant.space_id);
+    match super::profile_turn::can_run(&scope.state, &space, pin).await {
+        Err(super::profile_turn::Stuck::SignedOut(..)) => super::kept_messages::keep(scope, kwant, prompt, false).await,
+        _ => None,
+    }
 }
 
 /// Says in each chat which reply a previous run of kwnt cut off by stopping mid-turn. Runs once at
@@ -3713,6 +3759,7 @@ async fn run_kwant_turn_inner(
         let can_run = Box::pin(super::profile_turn::can_run(state, &space, pin)).await;
         let pin = super::hosted_ai::turn_pin(state, pin);
         let stuck = can_run.as_ref().err().map(|stuck| stuck.notice(&target_kwant.name));
+        let keeps = matches!(can_run, Err(super::profile_turn::Stuck::SignedOut(..))) && opts.kept_for_sign_in();
         let available_models = can_run.unwrap_or_default();
         if let Some((text, meta)) = stuck {
             opts.leave_why(&target_kwant.name, &text);
@@ -3729,7 +3776,7 @@ async fn run_kwant_turn_inner(
                     reasoning_content: opts.label.clone(),
                     ..scope.message("kwant", &target_kwant.name, text.clone())
                 };
-                scope.save(&msg, Some(meta)).await;
+                Box::pin(save_stuck(scope, target_kwant, keeps.then_some(prompt.as_str()), msg, meta)).await;
             }
             return Err(text);
         }
@@ -4278,6 +4325,9 @@ async fn run_kwant_turn_inner(
         // Set when the turn was parked behind a usage limit: it retries by itself at the reset, so
         // its note asks nothing of the person (0.9.5, see `super::stopped`)
         let mut resumes_itself = false;
+        // The row of a message kept for the next sign-in ([`super::kept_messages`])
+        let mut kept_row: Option<String> = None;
+        let keeps_refused = opts.kept_for_sign_in() && opts.rehearse.is_none();
         let mut ran_on: Option<RanOn> = None;
         // Only Claude's permission hook holds every call of a replay to the scratch folder. A
         // Dev mode brief (J7) runs on Claude, whose hook holds every call to reading, or on Codex,
@@ -4882,6 +4932,14 @@ async fn run_kwant_turn_inner(
                         text = format!("{text}\n\n{line}");
                     }
                 }
+                // The sign-in turned out to be gone and no other account works: the message waits
+                if failure.class == crate::profiles::classify::FailClass::Auth && profile.is_some() && keeps_refused && !side_effects && !rehearse_blocked {
+                    kept_row = Box::pin(keep_refused(scope, target_kwant, pin, &park_prompt)).await;
+                    if let Some(id) = &kept_row {
+                        resumes_itself = true;
+                        gave_up_meta = Some(super::kept_messages::on_card(gave_up_meta.take().unwrap_or_else(|| json!({})), id));
+                    }
+                }
                 event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
                 event_broadcast.send(RuntimeEvent::TurnComplete {
                     tokens: 0,
@@ -4996,6 +5054,9 @@ async fn run_kwant_turn_inner(
                 };
                 let meta = with_failure_meta(super::stopped::gave_up_meta(gave_up_meta, resumes_itself), &opts.failure_meta);
                 let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
+                if let Some(id) = &kept_row {
+                    Box::pin(super::kept_messages::card_saved(state, id)).await;
+                }
                 if !resumes_itself && failure_asks(scope, &opts, &tag.turn_id) {
                     let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
                     let line = super::stopped::reply_line(&text);
@@ -9432,6 +9493,28 @@ mod tests {
         // As kwnt's own checks set them (work_ahead, missions, decide-first)
         assert!(!stop_leaves_a_line(&TurnOpts { unsaved: true, quiet_failure: true, purpose: Some("check".into()), ..Default::default() }));
         assert_eq!(STOPPED_BY_PERSON, "Stopped. You stopped this reply.");
+    }
+
+    /// message-answered-after-sign-in: only the person's own message or answer waits for a sign-in,
+    /// and only when a turn with default options can answer it.
+    #[test]
+    fn only_the_persons_own_message_waits_for_a_sign_in() {
+        let theirs = || TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..person_turn() };
+        assert!(theirs().kept_for_sign_in());
+        assert!(TurnOpts { persons_answer: true, ..Default::default() }.kept_for_sign_in());
+        for (what, opts) in [
+            ("a turn nobody typed", TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..Default::default() }),
+            ("another source", person_turn()),
+            ("a hand-off", TurnOpts { delegation_id: Some("d1".into()), ..theirs() }),
+            ("a kept message's own turn", TurnOpts { retried: true, ..theirs() }),
+            ("a no-tools turn", TurnOpts { no_tools: true, ..theirs() }),
+            ("fresh eyes", TurnOpts { fresh_eyes: true, ..theirs() }),
+            ("kwnt's own check", TurnOpts { purpose: Some("check".into()), ..theirs() }),
+            ("an unsaved turn", TurnOpts { unsaved: true, ..theirs() }),
+            ("a quiet turn", TurnOpts { quiet_failure: true, ..theirs() }),
+        ] {
+            assert!(!opts.kept_for_sign_in(), "{what}");
+        }
     }
 
     fn plan_of(opts: &TurnOpts, m: &Message, git_repo: bool) -> Option<DeliveryPlan> {
