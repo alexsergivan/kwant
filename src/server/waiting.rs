@@ -146,6 +146,24 @@ pub async fn person_wrote(
     closed(state, &rows.unwrap_or_default(), REASON_PERSON_WROTE);
 }
 
+/// Said instead of the question when kwant can't read whether one is open.
+const CHECK_UNKNOWN: &str = "kwant couldn't tell whether an earlier step in this chat already went out.";
+
+/// What the person's Retry gets while a question in that chat asks them to check a step first: 409
+/// `check_first` with the newest such question. The app asks, and sends again without `retry`.
+pub(super) async fn check_before_retry(state: &AppState, payload: &super::routes::SendChatPayload) -> Option<Response> {
+    let (channel, bot, thread) = (payload.channel_id.as_deref(), payload.kwant_id.as_deref(), payload.thread_id.as_deref());
+    let question = match state.db.check_question_in_chat(channel, bot, thread).await {
+        Ok(question) => question?,
+        Err(e) => {
+            tracing::warn!("a retry asks first: can't read the open questions: {e}");
+            CHECK_UNKNOWN.to_string()
+        }
+    };
+    let body = json!({ "error": format!("Check this first: {question}"), "code": "check_first", "question": question });
+    Some((StatusCode::CONFLICT, Json(body)).into_response())
+}
+
 // ---- prepush-wait-closes-with-card (Dec 18 live watch) ----
 
 /// A pre-push card of bot `kwant_id` on `branch` was settled: the person pressed Push anyway or

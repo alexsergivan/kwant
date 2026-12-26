@@ -934,6 +934,10 @@ pub struct SendChatPayload {
     /// else is dropped.
     #[serde(default)]
     pub guide_screen: Option<serde_json::Value>,
+    /// The person pressed Retry, so this is their last message again: refused while the chat asks
+    /// them to check a step first ([`super::waiting::check_before_retry`]).
+    #[serde(default)]
+    pub retry: bool,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -5465,6 +5469,12 @@ pub async fn send_chat(
     // G3: a 6th picked part of a page gets a code the composer can name
     if let Some(r) = super::attachments::too_many_points(&state, &payload.attachment_ids).await {
         return r;
+    }
+    // Before the message is saved and before its `client_message_id` counts as used
+    if payload.retry && from_person {
+        if let Some(r) = super::waiting::check_before_retry(&state, &payload).await {
+            return r;
+        }
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());

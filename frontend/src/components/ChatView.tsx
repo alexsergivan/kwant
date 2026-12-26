@@ -224,6 +224,10 @@ export interface SendOptions {
   replyTo?: ChatMessage;
   /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
   stepsPath?: 'all' | 'fewer';
+  /** Retry: the person's last message again. The server refuses it while the chat asks to check a step first, and the app asks. */
+  retry?: boolean;
+  /** The person answered that question with Not now: nothing was sent, and that is no failure. */
+  onNotNow?: () => void;
 }
 
 /** The open chat's turn is waiting for a free slot. */
@@ -2590,7 +2594,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const retries = useMemo(() => (archived ? new Map<string, never>() : retryTargets(messages)), [messages, archived]);
   const retrySend = async (target: { text: string; attachments: AttachmentRef[] }) => {
     stickRef.current = true;
-    if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
+    if ((await onSendMessage(target.text, target.attachments, { retry: true })) === false) throw new Error('not sent');
   };
   // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
   const handOffThread = threadKind === 'delegation';
