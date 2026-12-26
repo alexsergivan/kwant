@@ -494,6 +494,167 @@ async fn a_teammates_result_still_does_not_hand_work_to_a_busy_teammate() {
     assert_eq!(prompts_of("Wr11").len(), 1, "Wr11 ran only its own task");
 }
 
+// --- mentions-need-the-earlier-hand-offs: a list that can't be read isn't an empty one ---
+
+/// Runs `sql` on the test's database, beside the server.
+async fn on_db(env: &Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// How many of the chat's lines start with `start`, without reading the rest of the rows.
+async fn lines_starting(env: &Env, channel: &str, start: &str) -> i64 {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM messages WHERE channel_id = ? AND text LIKE ? || '%'")
+        .bind(channel)
+        .bind(start)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    n
+}
+
+/// Once `lead` first says `reply` in the chat, reading `table`'s rows that match `rows` is an error
+/// (their `column` holds something that isn't text), until the chat says whether `to` got the work.
+/// So only what kwnt reads to hand that reply's mentions on fails, not the turn itself. Matched on
+/// the chat and the whole reply: a hand-off's task is also saved under the lead's name, in the
+/// teammate's thread.
+async fn unreadable_after(env: &Env, channel: &str, (lead, reply): (&str, &str), to: &str, (table, column, rows): (&str, &str, &str)) {
+    on_db(
+        env,
+        &format!(
+            "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.channel_id = '{channel}' AND NEW.sender_id = '{lead}' AND NEW.text = '{reply}' \
+             AND (SELECT COUNT(*) FROM messages WHERE channel_id = '{channel}' AND sender_id = '{lead}' AND text = '{reply}') = 1 \
+             BEGIN UPDATE {table} SET {column} = x'ff' WHERE {rows}; END"
+        ),
+    )
+    .await;
+    on_db(
+        env,
+        &format!(
+            "CREATE TRIGGER mend AFTER INSERT ON messages WHEN NEW.text LIKE 'Not sent to {to}%' OR NEW.text LIKE '{lead} asked {to} to work on%' \
+             BEGIN UPDATE {table} SET {column} = NULL WHERE {column} = x'ff'; END"
+        ),
+    )
+    .await;
+}
+
+/// The lead's earlier hand-offs can't be read while An13 is still on one of them: Wr13, who is to
+/// wait for An13, isn't sent (it used to start at once, without the numbers). Asked again once they
+/// can be read, it waits for An13 and runs once with the result.
+#[tokio::test]
+async fn a_mention_isnt_handed_on_when_the_earlier_hand_offs_cant_be_read() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-unread-list", &["Ld13", "Wr13", "An13"]).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    let release = release_file("an13-release");
+    behave("Ld13", "On it. @An13 please crunch the numbers.");
+    behave("Ld13.resume", "The report is ready.");
+    behave("An13", &format!("WAIT:{}\nRevenue is 42k ANRESULT13.", release.display()));
+    behave("Wr13", "Summary written.");
+    let add_on = "On it. @Wr13, once An13 has the numbers, write the summary.";
+    unreadable_after(&env, &channel, ("Ld13", add_on), "Wr13", ("delegations", "error", &format!("specialist_kwant_id = '{an}'"))).await;
+    say_in(&env, &channel, "@Ld13 get me the numbers").await;
+    wait_for("An13's task to run", || async { !prompts_of("An13").is_empty() }).await;
+    let first = delegation_to(&env, lead, an).await.unwrap();
+
+    behave("Ld13", add_on);
+    say_in(&env, &channel, "@Ld13 I also need a summary of them").await;
+    let asked = || lines_starting(&env, &channel, "Ld13 asked Wr13 to work on");
+    wait_for("Wr13 to be handed the work or refused", || async { asked().await + lines_starting(&env, &channel, "Not sent to Wr13").await > 0 }).await;
+    let msgs = messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.text == "Not sent to Wr13: database error"), "the chat names Wr13: {:?}", texts(&msgs));
+    assert_eq!(asked().await, 0, "and doesn't say it was asked: {:?}", texts(&msgs));
+    assert!(delegation_to(&env, lead, wr).await.is_none(), "no half hand-off");
+    assert!(prompts_of("Wr13").is_empty(), "Wr13 hasn't started");
+    assert!(delegation_to(&env, lead, an).await.unwrap().is_open(), "An13 goes on");
+
+    // The same request again, now that the list can be read
+    say_in(&env, &channel, "@Ld13 please try the summary again").await;
+    wait_for("Wr13 to be asked", || async { asked().await == 1 }).await;
+    let second = delegation_to(&env, lead, wr).await.unwrap();
+    assert_eq!((second.status.as_str(), second.after_delegation_id.as_deref()), ("queued", Some(first.id.as_str())), "it waits for An13");
+    assert!(prompts_of("Wr13").is_empty(), "Wr13 hasn't started");
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld13") }).await;
+    settle(&env, &channel).await;
+    for to in [an, wr] {
+        let ds = delegations_to(&env, lead, to).await;
+        assert_eq!(ds.iter().map(|d| d.status.as_str()).collect::<Vec<_>>(), ["completed"]);
+    }
+    let prompts = prompts_of("Wr13");
+    assert_eq!(prompts.len(), 1, "Wr13 ran once");
+    assert!(prompts[0].contains("ANRESULT13"), "with An13's result: {}", prompts[0]);
+}
+
+/// The chat's messages can't be read while the lead, resumed with Wr14's result, asks it for
+/// the same again. kwnt can't tell that this request already asked that, so it hands nothing on (it
+/// used to count from zero and send the task a second time).
+#[tokio::test]
+async fn a_task_isnt_sent_twice_when_the_chats_messages_cant_be_read() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-unread-chat", &["Ld14", "Wr14"]).await;
+    let (lead, wr) = (&ids[0], &ids[1]);
+    behave("Ld14", "On it. @Wr14 please draft the launch email.");
+    // The same line but for its capitals: the same request to `repeat_key`, while the check for the
+    // very same task within a minute (delegation.rs `DEDUPE_SECS`) doesn't stop it
+    let again = "On it. @Wr14 please draft the launch EMAIL.";
+    behave("Ld14.resume", again);
+    behave("Wr14", "Draft written.");
+    unreadable_after(&env, &channel, ("Ld14", again), "Wr14", ("messages", "reasoning_content", "sender_role = 'user'")).await;
+    say_in(&env, &channel, "@Ld14 write the launch email").await;
+
+    // Counted without reading the rows: `messages` would fail too until the chat has said it
+    let asked = || lines_starting(&env, &channel, "Ld14 asked Wr14 to work on");
+    wait_for("the repeat to be handed on or refused", || async { asked().await > 1 || lines_starting(&env, &channel, "Not sent to Wr14").await > 0 }).await;
+    let msgs = messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.text == "Not sent to Wr14: database error"), "the chat names Wr14: {:?}", texts(&msgs));
+    settle(&env, &channel).await;
+    assert_eq!(asked().await, 1, "it was asked once: {:?}", texts(&msgs));
+    let ds = delegations_to(&env, lead, wr).await;
+    assert_eq!(ds.iter().map(|d| d.status.as_str()).collect::<Vec<_>>(), ["completed"], "its first task is untouched");
+    assert_eq!(prompts_of("Wr14").len(), 1, "Wr14 ran once");
+}
+
+/// Continue on a "Paused after … hand-offs" notice while the lead's earlier hand-offs can't be read:
+/// only the teammate it was to send is named, not the others the lead's message mentions.
+#[tokio::test]
+async fn a_continue_that_cant_read_the_earlier_hand_offs_names_only_who_was_waiting() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-unread-continue", &["Ld15", "Wr15", "An15", "Sc15"]).await;
+    let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    let release = release_file("an15-release");
+    behave("An15", &format!("WAIT:{}\nRevenue is 42k.", release.display()));
+    let task = json!({"lead_kwant_id": lead, "specialist_kwant_id": an, "task": "Crunch the numbers.", "channel_id": channel, "continue_lead": false});
+    let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("An15's task to run", || async { !prompts_of("An15").is_empty() }).await;
+    let notice = json!({
+        "kind": kwnt::server::budget::CAPPED_KIND, "lead": lead, "waiting": ["Wr15"], "waiting_ids": [wr], "sent": 64,
+        "text": "On it. @Sc15 please scan the market. @Wr15, once An15 has the numbers, write the summary.",
+        "user_prompt": "get me the report", "resumed": false,
+    });
+    on_db(&env, &format!("INSERT INTO messages (id, channel_id, sender_role, sender_id, text, tokens_used, meta) VALUES ('notice15', '{channel}', 'system', 'kwnt', 'Paused', 0, '{notice}')")).await;
+    on_db(&env, &format!("UPDATE delegations SET error = x'ff' WHERE specialist_kwant_id = '{an}'")).await;
+
+    let (s, v) = call(&env.app, "POST", "/api/chains/notice15/continue", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let said = |start: &'static str| lines_starting(&env, &channel, start);
+    wait_for("Wr15 to be handed the work or refused", || async { said("Not sent to").await + said("Ld15 asked Wr15 to work on").await > 0 }).await;
+    on_db(&env, "UPDATE delegations SET error = NULL").await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("An15's result", || async { delegation_to(&env, lead, an).await.is_some_and(|d| d.status == "completed") }).await;
+    settle(&env, &channel).await;
+    let msgs = messages(&env, &channel).await;
+    let refused: Vec<&str> = texts(&msgs).into_iter().filter(|t| t.starts_with("Not sent to")).collect();
+    assert_eq!(refused, ["Not sent to Wr15: database error"], "{:?}", texts(&msgs));
+    for other in [wr, sc] {
+        assert!(delegation_to(&env, lead, other).await.is_none(), "nothing is handed on: {:?}", texts(&msgs));
+    }
+}
+
 // --- F5: one list of what the team needs from the person ---
 
 #[tokio::test]
