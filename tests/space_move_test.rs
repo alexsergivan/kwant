@@ -702,7 +702,7 @@ fn on_this_machine() -> Value {
             "tier": "deep", "picked_by": "laya", "effort": "high", "profile_id": system_profile_id("claude"), "account": "This machine",
             "reported_model": "claude-opus-5-5",
         },
-        "usage": { "input_tokens": 12, "output_tokens": 34 },
+        "usage": { "fresh_input": 1200, "cache_read": 34000, "cache_write": 560, "output": 789, "cost_usd": 0.12 },
     })
 }
 
@@ -740,6 +740,24 @@ async fn a_moved_reply_is_no_proof_that_this_computers_sign_in_worked() {
     let here = server.state.db.system_profile_ids("claude").await.unwrap();
     assert!(here.contains(&own[0]), "{here:?}");
     assert!(!server.state.db.sign_in_worked(&here, "claude").await.unwrap(), "nobody ever signed in on this one");
+}
+
+/// The monthly budget and daily spending notices carry counts named `…_tokens`, and a suggested
+/// connection says `"secret": true`: hiding keys must not break them.
+#[tokio::test]
+async fn a_moved_notice_keeps_its_numbers() {
+    let budget = json!({ "kind": "bot_budget_stopped", "kwant_name": "Ana", "month": "2026-12", "over": "tokens", "percent": 102, "used_tokens": 5120, "budget_tokens": 5000, "used_usd": 0.42, "budget_usd": 0.0 });
+    let spend = json!({ "kind": "spend_stopped", "day": "2026-12-26", "over": "tokens", "used_tokens": 17400, "stop_tokens": 10000, "used_usd": 0.84, "stop_usd": 0.0 });
+    let card = json!({ "kind": "mcp_suggestion", "title": "Acme", "inputs": [{ "name": "Key", "required": true, "secret": true, "template": null }], "status": "pending" });
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    for (text, meta) in [("budget", &budget), ("spend", &spend), ("card", &card)] {
+        save_reply(&mac, &s.bots[0], text, &meta.to_string()).await;
+    }
+    move_in(&mac, &server, &s).await;
+    for (text, meta) in [("budget", budget), ("spend", spend), ("card", card)] {
+        assert_eq!(saved_meta(&server, text).await, meta.to_string(), "{text}");
+    }
 }
 
 /// Guard: a meta kwnt can't read, or with nothing to take out, moves byte for byte and stops nothing.

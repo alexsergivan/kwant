@@ -18,6 +18,7 @@
 
 use super::spaces::SpaceId;
 use super::{Database, DbError};
+use crate::import::scrub::{scrub_text, REDACTED};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -396,21 +397,116 @@ fn drop_secret_strings(v: &mut Value) -> bool {
     }
 }
 
-/// `text` with secret JSON fields dropped and key-shaped words replaced. How many were removed.
-pub fn scrub_value(text: &str) -> (String, usize) {
-    let mut removed = 0;
-    let mut text = text.to_string();
-    let t = text.trim_start();
-    if t.starts_with('{') || t.starts_with('[') {
-        if let Ok(mut v) = serde_json::from_str::<Value>(&text) {
-            if drop_secret_strings(&mut v) {
-                removed += 1;
-                text = v.to_string();
+/// Stands in for a removed key while a text is looked at twice, so the second look doesn't take
+/// `password: [removed key]` for another secret.
+const HELD: &str = "<\u{E000}>";
+
+/// A name whose value is a password even as a bare number. Never a count: those end in `tokens`.
+fn numeric_password(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    ["password", "passwd", "pwd", "passphrase", "secret"].iter().any(|w| k.ends_with(w))
+}
+
+/// Whether a private key starts in `line` and goes on in the next one.
+fn key_block_opens(line: &str) -> bool {
+    line.rfind("-----BEGIN ").is_some_and(|i| line[i..].contains("PRIVATE KEY-----") && !line[i..].contains("-----END "))
+}
+
+/// Scrubs parsed JSON one string at a time, so what is removed never takes a number, a quote or the
+/// next field with it.
+#[derive(Default)]
+struct JsonScrub {
+    /// The end of what came before the current string: a bare AWS key only shows by its neighbour.
+    before: String,
+    removed: usize,
+}
+
+impl JsonScrub {
+    /// `name` is the key `v` sits under; a list's items sit under the list's key.
+    fn value(&mut self, name: Option<&str>, v: &mut Value) {
+        match v {
+            Value::String(s) => *s = self.text(name, s),
+            Value::Array(items) => {
+                // A private key kept as a list of lines goes up to its END line
+                let mut in_key = false;
+                for x in items {
+                    let line = x.as_str().unwrap_or_default().to_string();
+                    if in_key && x.is_string() {
+                        *x = Value::String(REDACTED.into());
+                        self.removed += 1;
+                        in_key = !line.contains("-----END ");
+                    } else {
+                        self.value(name, x);
+                        in_key |= key_block_opens(&line);
+                    }
+                }
             }
+            Value::Object(m) => {
+                for (k, mut val) in std::mem::take(m) {
+                    let k = self.text(None, &k);
+                    self.value(Some(&k), &mut val);
+                    m.insert(k, val);
+                }
+            }
+            Value::Number(n) if name.is_some_and(numeric_password) && n.to_string().len() >= 8 => {
+                *v = Value::String(REDACTED.into());
+                self.removed += 1;
+            }
+            _ => {}
         }
     }
-    let (clean, n) = crate::import::scrub::scrub_text(&text);
-    (clean, removed + n)
+
+    /// One string, looked at twice: as it is written in the JSON, after its own key (`"pwd":"…"`),
+    /// and then as what it says, which may be JSON itself.
+    fn text(&mut self, name: Option<&str>, s: &str) -> String {
+        let quoted = |s: &str| Value::from(s).to_string();
+        let written = quoted(&s.replace(REDACTED, HELD));
+        let near = self.before.to_ascii_lowercase();
+        let near = if near.contains("aws") || near.contains("secret") { "aws " } else { "" };
+
+        let head = format!("{near}{}\"", name.map(|n| quoted(n) + ":").unwrap_or_default());
+        // The space ends a value that has no quotes of its own; it may still take the closing quote
+        let (seen, n) = scrub_text(&format!("{head}{} ", &written[1..]));
+        let mut said = s.replace(REDACTED, HELD);
+        if n > 0 {
+            let body = seen.strip_prefix(&head).map(|b| b.strip_suffix("\" ").unwrap_or(b.trim_end()));
+            said = body
+                .and_then(|b| serde_json::from_str::<String>(&format!("\"{b}\"")).ok())
+                .map_or(HELD.to_string(), |b| b.replace(REDACTED, HELD));
+        }
+        let (said, more) = scrub_value(&said);
+        self.removed += n + more;
+        let clean = if n + more == 0 { s.to_string() } else { said.replace(HELD, REDACTED) };
+        self.before.push_str(&clean);
+        let mut cut = self.before.len().saturating_sub(80);
+        while !self.before.is_char_boundary(cut) {
+            cut += 1;
+        }
+        self.before.drain(..cut);
+        clean
+    }
+}
+
+/// `text` with secret JSON fields dropped and key-shaped words replaced. How many were removed.
+/// JSON stays JSON: only its strings are looked at, so a count such as `"budget_tokens":5000` stays.
+pub fn scrub_value(text: &str) -> (String, usize) {
+    let (raw, found) = scrub_text(text);
+    let t = text.trim_start();
+    if !(t.starts_with('{') || t.starts_with('[')) {
+        return (raw, found);
+    }
+    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
+        return (raw, found);
+    };
+    let dropped = usize::from(drop_secret_strings(&mut v));
+    let mut scrub = JsonScrub::default();
+    scrub.value(None, &mut v);
+    let removed = dropped + scrub.removed;
+    // `found` alone is a count, or a key in a field written twice: parsing kept only the last one
+    if removed == 0 && found == 0 {
+        return (text.to_string(), 0);
+    }
+    (v.to_string(), removed)
 }
 
 fn scrub_row(row: &mut RowMap) -> usize {
@@ -1295,6 +1391,67 @@ mod tests {
         assert_eq!(v["note"], "hi");
         let plain = "nothing secret here";
         assert_eq!(scrub_value(plain), (plain.to_string(), 0));
+    }
+
+    fn json_of(meta: &Value) -> (Value, usize) {
+        let (out, n) = scrub_value(&meta.to_string());
+        (serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e} in {out}")), n)
+    }
+
+    #[test]
+    fn counts_named_like_a_token_stay_and_json_stays_json() {
+        for meta in [
+            serde_json::json!({"kind": "bot_budget_stopped", "budget_tokens": 5000, "used_tokens": 5120, "used_usd": 0.42, "kwant_name": "Ana"}),
+            serde_json::json!({"kind": "spend_stopped", "stop_tokens": 10000, "used_tokens": 17400, "over": "tokens"}),
+            serde_json::json!({"inputs": [{"name": "Key", "required": true, "secret": true, "template": null}], "title": "Acme"}),
+            serde_json::json!([{"arguments": {"max_tokens": 4096, "path": "notes.md"}, "result": "{\"used_tokens\":12,\"left\":\"7 of 9\"}"}]),
+        ] {
+            assert_eq!(json_of(&meta), (meta.clone(), 0));
+        }
+    }
+
+    #[test]
+    fn what_is_removed_never_takes_the_next_field() {
+        let meta = serde_json::json!({"budget_tokens": 5000, "note": "password: hunter2abc", "steps": ["ran with api_key=[redacted]", "done"], "used_tokens": 12});
+        let want = serde_json::json!({"budget_tokens": 5000, "note": "password: [removed key]", "steps": ["ran with api_key=[removed key]", "done"], "used_tokens": 12});
+        assert_eq!(json_of(&meta), (want.clone(), 2));
+        assert_eq!(json_of(&want), (want, 0), "a second move finds nothing more");
+    }
+
+    #[test]
+    fn everything_secret_in_json_is_still_hidden() {
+        let aws = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12";
+        for (meta, secret, removed) in [
+            (serde_json::json!({"used_tokens": 1, "api_key": "abcd1234efgh"}), "abcd1234efgh", 1),
+            (serde_json::json!({"used_tokens": 1, "pwd": "hunter2abc"}), "hunter2abc", 1),
+            (serde_json::json!({"used_tokens": 1, "accessToken": "abcd1234efgh"}), "abcd1234efgh", 1),
+            (serde_json::json!({"used_tokens": 1, "tokens": ["abcd1234efgh", "ijkl5678mnop"]}), "ijkl5678mnop", 2),
+            (serde_json::json!({"used_tokens": 1, "password": 1234567890}), "1234567890", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "use sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA now"}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "it is:\nsk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "{\"note\":\"password: hunter2abc\",\"n\":1}"}), "hunter2abc", 1),
+            (serde_json::json!({"used_tokens": 1, "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA": 1}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "a_from": "aws", "b_value": aws}), aws, 1),
+            (serde_json::json!({"used_tokens": 1, "a_from": "aws", "b_note": format!("pwd: {}", "a1".repeat(50)), "c_value": aws}), aws, 2),
+            (serde_json::json!({"lines": ["-----BEGIN PRIVATE KEY-----", "MIIabc", "-----END PRIVATE KEY-----", "after"]}), "MIIabc", 3),
+        ] {
+            let (got, n) = json_of(&meta);
+            assert!(!got.to_string().contains(secret), "{got}");
+            assert_eq!(n, removed, "{got}");
+            assert_eq!(got.get("used_tokens"), meta.get("used_tokens"), "{got}");
+        }
+        // Written twice: reading keeps the last one, so the first may not slip through as text
+        let (out, _) = scrub_value(r#"{"a":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA","a":"x"}"#);
+        assert_eq!(out, r#"{"a":"x"}"#);
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_scrubbed_as_before() {
+        for text in ["password: hunter2abc and more", "{not json} token=abcd1234efgh", "[link](https://a.example) secret: abcd1234", ""] {
+            assert_eq!(scrub_value(text), scrub_text(text));
+        }
+        let spaced = "{ \"b\": 1.50, \"a\": \"plain\" }";
+        assert_eq!(scrub_value(spaced), (spaced.to_string(), 0), "nothing to hide: byte for byte");
     }
 
     #[test]
