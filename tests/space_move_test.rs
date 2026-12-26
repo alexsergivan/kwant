@@ -15,6 +15,7 @@ use kwnt::{
     db::{
         continuity::NewRoutine,
         models::{McpServer, MessageExtra, NewKwant, NewMessage, NewTeam},
+        profiles::system_profile_id,
         skills::SkillText,
         spaces::{space_data_dir, NewSpace, SpaceId},
         Database,
@@ -660,4 +661,146 @@ async fn a_move_note_shows_the_plain_repo_link() {
     assert!(!h.to_string().contains("not-a-real-one"), "{h}");
     let rows = String::from_utf8(entries(&bytes)["rows/teams.jsonl"].clone()).unwrap();
     assert!(rows.contains(typed), "the row still has the link the clone there uses");
+}
+
+// --- moved-in-space-forgets-old-accounts ------------------------------------------------------
+
+/// A reply `bot` saved, with `meta` stored exactly as written.
+async fn save_reply(e: &Env, bot: &str, text: &str, meta: &str) {
+    let m = NewMessage {
+        channel_id: None,
+        direct_kwant_id: Some(bot.into()),
+        sender_role: "kwant".into(),
+        sender_id: "Ana".into(),
+        text: text.into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let id = e.state.db.insert_message_with(&m, &MessageExtra::default()).await.unwrap().id;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", e.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    let done = sqlx::query("UPDATE messages SET meta = ? WHERE id = ?").bind(meta).bind(&id).execute(&pool).await.unwrap();
+    assert_eq!(done.rows_affected(), 1);
+    pool.close().await;
+}
+
+/// The stored meta of the one message that says `text`.
+async fn saved_meta(e: &Env, text: &str) -> String {
+    let url = format!("sqlite://{}?mode=ro", e.state.config.data_dir.join("kwnt.db").display());
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let found: Vec<(String,)> = sqlx::query_as("SELECT meta FROM messages WHERE text = ?").bind(text).fetch_all(&pool).await.unwrap();
+    pool.close().await;
+    assert_eq!(found.len(), 1, "one message says {text:?}");
+    found.into_iter().next().unwrap().0
+}
+
+/// What a reply on this computer's own Claude sign-in saves, in the first space.
+fn on_this_machine() -> Value {
+    json!({
+        "ran_on": {
+            "engine": "claude", "engine_name": "Claude Code CLI", "family": "claude", "model": "opus", "model_label": "Opus",
+            "tier": "deep", "picked_by": "laya", "effort": "high", "profile_id": system_profile_id("claude"), "account": "This machine",
+            "reported_model": "claude-opus-5-5",
+        },
+        "usage": { "fresh_input": 1200, "cache_read": 34000, "cache_write": 560, "output": 789, "cost_usd": 0.12 },
+    })
+}
+
+async fn move_in(mac: &Env, server: &Env, s: &Seeded) {
+    let bytes = archive(mac, &s.space).await;
+    let (st, got) = import(server, &bytes, "").await;
+    assert_eq!(st, StatusCode::CREATED, "import: {got}");
+}
+
+#[tokio::test]
+async fn a_moved_reply_keeps_what_it_ran_on_but_not_the_account_id() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    save_reply(&mac, &s.bots[0], "Here is the plan.", &on_this_machine().to_string()).await;
+    move_in(&mac, &server, &s).await;
+
+    let mut want = on_this_machine();
+    want["ran_on"].as_object_mut().unwrap().remove("profile_id");
+    let got: Value = serde_json::from_str(&saved_meta(&server, "Here is the plan.").await).unwrap();
+    assert_eq!(got, want, "only the old computer's account id is gone");
+    let kept: Value = serde_json::from_str(&saved_meta(&mac, "Here is the plan.").await).unwrap();
+    assert_eq!(kept, on_this_machine(), "the copy on the old computer stays as it was");
+}
+
+#[tokio::test]
+async fn a_moved_reply_is_no_proof_that_this_computers_sign_in_worked() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    save_reply(&mac, &s.bots[0], "Here is the plan.", &on_this_machine().to_string()).await;
+    let own = [system_profile_id("claude")];
+    assert!(mac.state.db.sign_in_worked(&own, "claude").await.unwrap(), "it did work on the old computer");
+    move_in(&mac, &server, &s).await;
+
+    // Every space's This machine account here, as the chat asks it
+    let here = server.state.db.system_profile_ids("claude").await.unwrap();
+    assert!(here.contains(&own[0]), "{here:?}");
+    assert!(!server.state.db.sign_in_worked(&here, "claude").await.unwrap(), "nobody ever signed in on this one");
+}
+
+/// The monthly budget and daily spending notices carry counts named `…_tokens`, and a suggested
+/// connection says `"secret": true`: hiding keys must not break them.
+#[tokio::test]
+async fn a_moved_notice_keeps_its_numbers() {
+    let budget = json!({ "kind": "bot_budget_stopped", "kwant_name": "Ana", "month": "2026-12", "over": "tokens", "percent": 102, "used_tokens": 5120, "budget_tokens": 5000, "used_usd": 0.42, "budget_usd": 0.0 });
+    let spend = json!({ "kind": "spend_stopped", "day": "2026-12-26", "over": "tokens", "used_tokens": 17400, "stop_tokens": 10000, "used_usd": 0.84, "stop_usd": 0.0 });
+    let card = json!({ "kind": "mcp_suggestion", "title": "Acme", "inputs": [{ "name": "Key", "required": true, "secret": true, "template": null }], "status": "pending" });
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    for (text, meta) in [("budget", &budget), ("spend", &spend), ("card", &card)] {
+        save_reply(&mac, &s.bots[0], text, &meta.to_string()).await;
+    }
+    move_in(&mac, &server, &s).await;
+    for (text, meta) in [("budget", budget), ("spend", spend), ("card", card)] {
+        assert_eq!(saved_meta(&server, text).await, meta.to_string(), "{text}");
+    }
+}
+
+/// Guard: a meta kwnt can't read, or with nothing to take out, moves byte for byte and stops nothing.
+#[tokio::test]
+async fn a_reply_with_an_odd_meta_moves_in_unchanged() {
+    let odd = [
+        "",
+        "not json",
+        r#"{"ran_on": {"engine": "claude", "profile_id": "prf_system_claude""#,
+        r#"{"ran_on": "vm"}"#,
+        r#"{"ran_on": null}"#,
+        r#"{"ran_on": ["profile_id"]}"#,
+        r#"{"ran_on": {"model": "opus", "engine": "claude"}}"#,
+        r#"["ran_on", "profile_id"]"#,
+        r#""ran_on""#,
+        "7",
+    ];
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    for (i, meta) in odd.iter().enumerate() {
+        save_reply(&mac, &s.bots[0], &format!("odd {i}"), meta).await;
+    }
+    move_in(&mac, &server, &s).await;
+    for (i, meta) in odd.iter().enumerate() {
+        assert_eq!(saved_meta(&server, &format!("odd {i}")).await, *meta, "odd {i}");
+    }
+}
+
+/// Guard: the account a sign-in card's button opens and the names of a switch stay. They only say
+/// where to look and what happened, and without the id the card would lose its button.
+#[tokio::test]
+async fn a_moved_sign_in_card_keeps_its_button() {
+    let account = json!({ "profile_id": system_profile_id("claude"), "name": "This machine", "engine": "Claude", "fix": "sign_in" });
+    let card = json!({ "kind": "setup_needed", "reason": "signed_out", "line": "The Claude sign-in on this computer no longer works.", "account": account });
+    let switched = json!({ "failover": [{ "from_profile_id": system_profile_id("claude"), "from_name": "This machine", "to_profile_id": "prf_work", "to_name": "Work", "class": "quota" }] });
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    save_reply(&mac, &s.bots[0], "card", &card.to_string()).await;
+    save_reply(&mac, &s.bots[0], "switched", &switched.to_string()).await;
+    move_in(&mac, &server, &s).await;
+    for (text, meta) in [("card", card), ("switched", switched)] {
+        assert_eq!(serde_json::from_str::<Value>(&saved_meta(&server, text).await).unwrap(), meta);
+    }
+    let here = server.state.db.system_profile_ids("claude").await.unwrap();
+    assert!(!server.state.db.sign_in_worked(&here, "claude").await.unwrap(), "neither is proof of a sign-in");
 }
