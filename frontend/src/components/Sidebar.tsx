@@ -29,7 +29,7 @@ import { isArchivedChannel, layaRoutes, liveChannels } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
 import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
-import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel, waitingMembers } from '../chatsTab';
+import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, checkLine, workingIds, directIds, rollupLabel, waitingMembers } from '../chatsTab';
 import { askAction, askKind, askLine, isAsk } from '../askHere';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
@@ -792,7 +792,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const stacked = !pin && !chat && sl.kind === 'waiting' && !!sl.detail;
     // Rigel S2: the avatar's tooltip says the same five words as the row's StatusLine, never the old dot labels.
     const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : `${k.name} · ${statusLineText(sl)}`;
-    const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
+    // A phone Chats row has no tooltip of its own, so its title has the whole sentence of an item to check first.
+    const busyTitle = busyLine ? (fullLine ? undefined : asked?.item && checkLine(asked.item) ? askLine(asked.item) : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
     const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
     const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
     const approvalsLabel = approvalsDiffers(k, space.approvals) ? (approvalsOff(k) ? 'Approvals off' : 'Asks before acting') : undefined;

@@ -9,7 +9,7 @@ import { parseInterruption, retryTargets, type RetryTarget } from './interruptio
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
 import { plainError, plainLine, type PlainError } from './plainWords';
-import { needsYouRows } from './chatsTab';
+import { checkLine, needsYouRows } from './chatsTab';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
 export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
@@ -238,7 +238,7 @@ export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string)
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
-export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>): string {
+export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question'>): string {
   // errors-said-once B3: the card says what holds the push; this only points there (no card id, no engine text).
   if (item.prepush_hold) return holdLine(item.kwant_name, item.prepush_hold.branch);
   const t = (s?: string | null) => (s ?? '').trim();
@@ -251,6 +251,8 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
     return rest === x || !rest ? x : rest.charAt(0).toUpperCase() + rest.slice(1);
   };
   if (!title) return bare(summary);
+  // Something to check first: the title is cut in its middle, and the row says only the question, so this says it all.
+  if (checkLine(item)) return summary;
   // A title cut for one row ("The model sent nothing for 120 s, so…") gives way to the whole sentence.
   const cut = /(…|\.\.\.)$/.test(title);
   if (cut && summary && summary.length > title.length) return bare(summary);
@@ -264,7 +266,7 @@ const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
  * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).
  * A run to check first says so after the routine's name; `askLine` keeps the short name for the sidebar's tooltip.
  */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>, action: AskAction | null): string {
+export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question'>, action: AskAction | null): string {
   if (checkFirst(item)) {
     const name = (item.title ?? '').trim();
     return name ? `${name}: ${CHECK_LINE.charAt(0).toLowerCase()}${CHECK_LINE.slice(1)}` : CHECK_LINE;
