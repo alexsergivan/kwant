@@ -572,12 +572,18 @@ pub(crate) fn words_after_bearer(text: &str, end: usize) -> Option<Vec<(usize, u
     (words.len() > 1 || !is_prose_after_bearer(word)).then_some(words)
 }
 
-/// The value that starts at `at`: inside its quotes, otherwise up to whitespace or punctuation.
+/// The value that starts at `at`: inside its quotes, otherwise up to whitespace or a quote.
 fn word_range(text: &str, at: usize) -> (usize, usize) {
     match text[at..].chars().next() {
         Some(q @ ('"' | '\'')) => (at + 1, text[at + 1..].find(q).map_or(text.len(), |e| at + 1 + e)),
         _ if text[at..].starts_with("[redacted]") => (at, at),
-        _ => (at, value_end(text, at)),
+        _ => {
+            // what is glued to the value (`token=…&sig=…`) goes with it, a sentence's punctuation does not
+            let word = &text[at..];
+            let word = &word[..word.find(|c: char| c.is_whitespace() || "\"'".contains(c)).unwrap_or(word.len())];
+            let end = at + word.trim_end_matches([',', ';', '&', ')', ']', '}']).len();
+            (at, end.max(value_end(text, at)))
+        }
     }
 }
 
