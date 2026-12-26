@@ -395,6 +395,31 @@ mod tests {
         assert!(appended(&p.prompt, &more).starts_with(LATE_ANSWER), "the mark stays when the oldest part goes");
     }
 
+    /// parked-task-moves-on-by-itself: a task that ended without starting keeps its link to what it
+    /// waited for. Opened again it runs, so that one's end must not find it any more.
+    #[tokio::test]
+    async fn a_hand_off_opened_again_waits_for_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (d, parked, _) = late(&db).await;
+        for how in ["late", "failed", "completed"] {
+            if how == "failed" {
+                assert!(db.finish_delegation(&d.id, "failed", Some("not started: no luck"), None).await.unwrap());
+            } else if how == "completed" {
+                assert!(db.finish_delegation(&d.id, "completed", None, None).await.unwrap());
+            }
+            sqlx::query("UPDATE delegations SET after_delegation_id = 'first' WHERE id = ?").bind(&d.id).execute(&db.pool).await.unwrap();
+            let ended_at = db.get_delegation(&d.id).await.unwrap().unwrap().ended_at;
+            let opened = match how {
+                "late" => db.reopen_delegation_late(&d.id, ended_at, &parked.id).await.unwrap(),
+                "failed" => db.reopen_delegation(&d.id).await.unwrap(),
+                _ => db.reopen_reviewed_delegation(&d.id).await.unwrap(),
+            };
+            assert!(opened, "{how}");
+            assert_eq!(db.get_delegation(&d.id).await.unwrap().unwrap().after_delegation_id, None, "{how}");
+        }
+    }
+
     #[tokio::test]
     async fn a_hand_off_that_went_on_isnt_opened_for_a_late_answer() {
         let tmp = tempfile::tempdir().unwrap();
