@@ -933,6 +933,79 @@ async fn a_task_you_stop_stays_stopped(mode: &str, body: fn(&str) -> Value) {
     prompted(&tid, 2).await;
 }
 
+/// As [`run_titled`], but the mission lives in a thread of its lead, not in #general; returns the
+/// bot's, the mission's, the task's and the thread's ids.
+async fn titled_in_a_thread(e: &Env, title: &str) -> (String, String, String, String) {
+    let ann = cli_bot(e).await;
+    let thread = id(&person(e, "POST", &format!("/api/kwants/{ann}/threads"), Some(json!({"title": "The release"}))).await);
+    let body = json!({"title": "Ship it", "goal": "a release", "lead_kwant_id": ann, "budget_tokens": 900_000,
+                      "thread_id": thread, "tasks": [{"title": title, "owner": ann, "budget_tokens": 50_000, "checks": failing_check()}]});
+    let mid = id(&person(e, "POST", "/api/missions", Some(body)).await);
+    let tid = id(&person(e, "GET", &format!("/api/missions/{mid}"), None).await["tasks"][0]);
+    let row = e.state.db.get_mission(&mid).await.unwrap().unwrap();
+    std::fs::create_dir_all(&row.workspace_path).unwrap();
+    (ann, mid, tid, thread)
+}
+
+/// stop-in-a-thread-is-yours: Stop in the thread a goal's step runs in is the person's, as in the
+/// main chat. The task ends as stopped, isn't run again, and nothing asks or tells them.
+#[tokio::test]
+async fn a_task_you_stop_in_its_thread_stays_stopped() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid, thread) = titled_in_a_thread(&e, "SLOWBUSY").await;
+    let (watch, notes) = finished_notes(&e.state, &ann);
+    running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    let stopped = person(&e, "POST", &format!("/api/threads/{thread}/cancel"), None).await;
+    assert_eq!(stopped["cancelled"], 1, "the step's turn is the thread's: {stopped}");
+    runner_idle(&e.state, &mid).await;
+    for _ in 0..12 {
+        runner::tick(&e.state).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(prompts(&tid).len(), 1, "it isn't run again: {:?}", attempts(&e, &tid).await);
+    let t = task(&e, &tid).await;
+    assert_eq!(t["state"], "failed", "{t}");
+    let f = failures(&e, &tid).await;
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!((f[0]["class"].as_str(), f[0]["summary"].as_str()), (Some("stopped"), Some("stopped by the user")), "{f:?}");
+    assert!(attempts(&e, &tid).await.is_empty(), "AutoFix plans nothing: {:?}", attempts(&e, &tid).await);
+    let waiting = person(&e, "GET", "/api/waiting", None).await;
+    assert!(!waiting.to_string().contains(&tid), "nothing waits for them: {waiting}");
+    assert!(notes.lock().unwrap().is_empty(), "no notification: {:?}", notes.lock().unwrap());
+    watch.abort();
+}
+
+// A guard, green before the change too: a bot can reach the thread's Stop with its turn token. That
+// isn't the person's Stop, so AutoFix still runs the task again
+#[tokio::test]
+async fn a_task_a_bot_stops_in_its_thread_is_still_run_again() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (ann, mid, tid, thread) = titled_in_a_thread(&e, "SLOWBUSY").await;
+    let token = turn(&e, &e.bot, "t-other").await;
+    running_turn(&e, &ann, &mid).await;
+    prompted(&tid, 1).await;
+    let (status, v) = send(&e.app, "POST", &format!("/api/threads/{thread}/cancel"), Some(&token), None).await;
+    assert_eq!((status, v["cancelled"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+    prompted(&tid, 2).await;
+    let f = failures(&e, &tid).await;
+    assert_ne!(f[0]["class"], "stopped", "{f:?}");
+}
+
+// A guard, green before the change too: a step in a thread that ends without handing in is run again
+#[tokio::test]
+async fn a_stalled_task_in_a_thread_is_still_continued() {
+    let e = setup().await;
+    autofix(&e, "on", 25).await;
+    let (_, mid, tid, _) = titled_in_a_thread(&e, "SLOWBUSY").await;
+    let (f, a) = first_failure(&e, &mid, &tid).await;
+    assert_eq!(f["class"], "stalled", "{f}");
+    assert!(a.strategy.starts_with("retry_"), "{a:?}");
+    prompted(&tid, 2).await;
+}
+
 #[tokio::test]
 async fn a_task_you_stop_stays_stopped_with_autofix_on() {
     a_task_you_stop_stays_stopped("on", |turn| json!({"turn_id": turn})).await;

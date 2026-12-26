@@ -10,7 +10,7 @@ use crate::db::threads::{Delegation, DelegationLinks, NewDelegation, Thread, MAX
 use crate::drivers::RuntimeEvent;
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -2587,13 +2587,16 @@ pub async fn thread_messages(
 
 /// `POST /api/threads/:id/cancel`: stops what runs in the conversation: its turns, listed turns nothing
 /// runs any more, and its hand-off. `{status: "cancelled", cancelled}` with how many turns ended.
-pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+/// The person's Stop is remembered as theirs, as in the main chat, so a routine or a goal's step that
+/// ran here isn't started again by itself (stop-in-a-thread-is-yours). A bot's call isn't their Stop.
+pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(_)) => {}
         Ok(None) => return error(StatusCode::NOT_FOUND, "thread not found"),
         Err(_) => return internal(),
     }
-    let cancelled = state.turns.cancel(Some(&id));
+    let by_person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
+    let cancelled = if by_person { state.turns.stop(&id) } else { state.turns.cancel(Some(&id)) };
     // stuck-getting-started (0.9.51): a listed turn nothing runs ends too, so Stop clears the thread
     let ended = super::lost_turns::end_orphans(&state, |t| t.thread_id.as_deref() == Some(id.as_str())).await;
     cancel_thread_delegation(&state, &id).await;
