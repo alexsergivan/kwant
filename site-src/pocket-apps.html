@@ -113,7 +113,7 @@ card_art: team
     <div class="row">
       <div class="row-copy">
         <h2 id="off-title">Turn it off in one tap</h2>
-        <p>From 0.10.0, Pocket apps are on unless you turned them off before. To turn them off, open <b>Settings › All spaces › Bots</b> and switch <b>Pocket apps</b> off. Guests can't join and bots can't make pocket apps until you turn it back on.</p>
+        <p>From 0.10.0, Pocket apps are on unless you turned them off before. To turn them off, open <b>Settings › All spaces › Bots on their own</b> and switch <b>Pocket apps</b> off. Guests can't join and bots can't make pocket apps until you turn it back on.</p>
         <p>Or from a script, signed in as you:</p>
         <pre><code>POST /api/settings
 {"pocket_apps": "off"}</code></pre>
@@ -150,7 +150,7 @@ card_art: team
 <h3>Why not self-host an open-source quiz app?</h3>
 <p>You can. You would still write every question yourself and run the quiz server yourself. With kwant, the bot writes and checks the questions, and the quiz runs on the kwant you already have.</p>
 <h3>How do I turn Pocket apps off?</h3>
-<p>Open Settings › All spaces › Bots and switch Pocket apps off, or send <code>POST /api/settings</code> with <code>{"pocket_apps": "off"}</code>. Guests can't join and bots can't make pocket apps until you turn it back on.</p>
+<p>Open Settings › All spaces › Bots on their own and switch Pocket apps off, or send <code>POST /api/settings</code> with <code>{"pocket_apps": "off"}</code>. Guests can't join and bots can't make pocket apps until you turn it back on.</p>
 </section>
     </article>
 </div>

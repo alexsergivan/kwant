@@ -954,7 +954,7 @@ Railway bills you directly: see [Railway's pricing](https://railway.com/pricing?
 
 - a Claude, ChatGPT or Grok account. You don't need to install or sign in to anything first: the Get started card installs the AI when it's missing, and you sign in from the app;
 
-- an Anthropic, OpenAI or xAI API key, which you add in the card or under Settings → This space → Accounts.
+- an Anthropic, OpenAI or xAI API key, which you add in the card or under Settings → This space → Apps & accounts.
 
 - Optional: Docker for VM mode and the bots' shared browser, and [uv](https://docs.astral.sh/uv/) or python3 for the Laya router.
 
@@ -984,7 +984,7 @@ Open [http://127.0.0.1:8799](http://127.0.0.1:8799) in your browser. On your own
 
 cargo run -- serve on its own works only once frontend/dist exists, because the binary embeds the web app. After the first make run (or make frontend) you can use either.
 
-## 2. Get started: choose your AI, sign in, pick a team
+## 2. Get started: choose your AI, sign in, meet your team
 
 New in 0.7.6. A new person's #general starts with one Get started card, in three steps. It replaces the old welcome.
 
@@ -1002,7 +1002,7 @@ The Get started card in #general. Screens on this site come from a sample space.
 
 - API key: paste an Anthropic, OpenAI or xAI key. Keys are write-only: the app never shows them again.
 
-- Pick a team: each ready-made team has a lead, helpers and skills for one job. Or choose Start with @helpers: Assistant, Researcher and Writer, for everyday asks. Or choose Bring your bots (new in 0.7.7): it opens the importer, so you can bring bots from Grok Bot, ChatGPT, Claude or a file and check a preview first. A finished import completes this step. You can add more teams later.
+- Your team: your space comes with @helpers: Assistant, Researcher and Writer, for everyday asks. Press Start to begin with them. Or add a ready-made team, with a lead, helpers and skills for one job. Or choose Bring your bots (new in 0.7.7): it opens the importer, so you can bring bots from Grok Bot, ChatGPT, Claude or a file and check a preview first. A finished import completes this step. You can add more teams later.
 
 [The Get started card on a phone, under Welcome to kwant, with its three steps one under the other: Choose your AI with tiles for Claude, ChatGPT, Grok and an API key, then Sign in and Your team.](https://kwant.si/assets/media/phone-v076-get-started-780.webp?v=6447d4a4c0)
 
@@ -1022,7 +1022,7 @@ The importer's Upload a file takes several files in one pick or drop, for exampl
 
 Three files, one preview. Nothing is created until you press Import.
 
-The short-code sign-in for ChatGPT and Grok is in the Get started card. Settings → This space → Accounts still asks you to sign the codex or grok CLI in on this machine (codex login, grok login), and that's also where you add API keys. You can add several accounts per engine, such as a work and a personal one. See [Accounts & profiles](https://kwant.si/docs/accounts).
+The short-code sign-in for ChatGPT and Grok is in the Get started card. Settings → This space → Apps & accounts still asks you to sign the codex or grok CLI in on this machine (codex login, grok login), and that's also where you add API keys. You can add several accounts per engine, such as a work and a personal one. See [Accounts & profiles](https://kwant.si/docs/accounts).
 
 ## 3. Ask your first question
 

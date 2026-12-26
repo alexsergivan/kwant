@@ -15,7 +15,7 @@ card_art: avatar:brand
   <li><strong>At least one AI account</strong> for your bots. Any one of these is enough:
     <ul>
       <li>a Claude, ChatGPT or Grok account. You don't need to install or sign in to anything first: the Get started card installs the AI when it's missing, and you sign in from the app;</li>
-      <li>an Anthropic, OpenAI or xAI API key, which you add in the card or under <strong>Settings → This space → Accounts</strong>.</li>
+      <li>an Anthropic, OpenAI or xAI API key, which you add in the card or under <strong>Settings → This space → Apps &amp; accounts</strong>.</li>
     </ul>
   </li>
   <li>Optional: <strong>Docker</strong> for VM mode and the bots' shared browser, and <a href="https://docs.astral.sh/uv/" rel="noopener"><code>uv</code></a> or <code>python3</code> for the Laya router.</li>
@@ -39,7 +39,7 @@ make run   <span class="c"># builds the web app, then runs `cargo run -- serve`<
 <p>Open <strong><a href="http://127.0.0.1:8799">http://127.0.0.1:8799</a></strong> in your browser. On your own computer there's nothing to sign in to. Page won't load? See <a href="install.html#wont-open">kwant won't open</a>. To skip the Laya router, run <code>cargo run -- serve --no-laya</code>.</p>
 <p><code>cargo run -- serve</code> on its own works only once <code>frontend/dist</code> exists, because the binary embeds the web app. After the first <code>make run</code> (or <code>make frontend</code>) you can use either.</p>
 
-<h2 id="get-started">2. Get started: choose your AI, sign in, pick a team</h2>
+<h2 id="get-started">2. Get started: choose your AI, sign in, meet your team</h2>
 <p>New in 0.7.6. A new person's #general starts with one <strong>Get started</strong> card, in three steps. It replaces the old welcome.</p>
 <figure>
   <div class="frame">{{shot:v076-get-started|kwant's #general channel for a new person, with the Get started card: step 1, Choose your AI, with tiles for Claude, ChatGPT, Grok and an API key, then step 2, Sign in, and step 3, Your team.|(max-width: 860px) 100vw, 760px}}</div>
@@ -54,7 +54,7 @@ make run   <span class="c"># builds the web app, then runs `cargo run -- serve`<
       <li><strong>API key:</strong> paste an Anthropic, OpenAI or xAI key. Keys are write-only: the app never shows them again.</li>
     </ul>
   </li>
-  <li><strong>Pick a team:</strong> each ready-made team has a lead, helpers and skills for one job. Or choose <strong>Start with @helpers</strong>: Assistant, Researcher and Writer, for everyday asks. Or choose <strong>Bring your bots</strong> (new in 0.7.7): it opens the importer, so you can bring bots from Grok Bot, ChatGPT, Claude or a file and check a preview first. A finished import completes this step. You can add more teams later.</li>
+  <li><strong>Your team:</strong> your space comes with <code>@helpers</code>: Assistant, Researcher and Writer, for everyday asks. Press <strong>Start</strong> to begin with them. Or add a ready-made team, with a lead, helpers and skills for one job. Or choose <strong>Bring your bots</strong> (new in 0.7.7): it opens the importer, so you can bring bots from Grok Bot, ChatGPT, Claude or a file and check a preview first. A finished import completes this step. You can add more teams later.</li>
 </ol>
 <figure>
   <div class="phone">{{shot:phone-v076-get-started|The Get started card on a phone, under Welcome to kwant, with its three steps one under the other: Choose your AI with tiles for Claude, ChatGPT, Grok and an API key, then Sign in and Your team.|300px}}</div>
@@ -73,7 +73,7 @@ make run   <span class="c"># builds the web app, then runs `cargo run -- serve`<
   <div class="frame">{{shot:v077-import-several-card|The Check before importing preview: 3 bots will be created from 3 files, with Gear-Scout and Trail-Guide ticked.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Three files, one preview. Nothing is created until you press Import.</figcaption>
 </figure>
-<p>The short-code sign-in for ChatGPT and Grok is in the Get started card. <strong>Settings → This space → Accounts</strong> still asks you to sign the <code>codex</code> or <code>grok</code> CLI in on this machine (<code>codex login</code>, <code>grok login</code>), and that's also where you add API keys. You can add several accounts per engine, such as a work and a personal one. See <a href="accounts.html">Accounts &amp; profiles</a>.</p>
+<p>The short-code sign-in for ChatGPT and Grok is in the Get started card. <strong>Settings → This space → Apps &amp; accounts</strong> still asks you to sign the <code>codex</code> or <code>grok</code> CLI in on this machine (<code>codex login</code>, <code>grok login</code>), and that's also where you add API keys. You can add several accounts per engine, such as a work and a personal one. See <a href="accounts.html">Accounts &amp; profiles</a>.</p>
 
 <h2 id="first-question">3. Ask your first question</h2>
 <p>A fresh install's Default space starts with three bots in <strong>#general</strong>, on the <code>@helpers</code> team, led by Assistant:</p>
