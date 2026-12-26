@@ -220,6 +220,7 @@ import { MovedComposer, SpaceMoveHost, useMoveServers } from './components/Space
 import { canRunNow, isUsable } from './engines';
 import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
+import { useSignInEnds } from './useSignInEnds';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
 import { PersonCancelledError, SIGNED_OUT_EVENT, personFetch } from './auth';
@@ -231,6 +232,7 @@ import { PromptContext, suggestedPrompts } from './suggestedPrompts';
 import { isNotificationOpen, placeOfNotification, showDeviceNotification } from './push';
 import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
+import { SignInEndsNeedsYou } from './components/SignInEndsNeedsYou';
 import { BudgetNeedsYou } from './components/BotBudget';
 import { WatchdogNeedsYou, type WatchdogOpenTarget } from './components/WatchdogNeedsYou';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
@@ -890,7 +892,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [factRows, setFactRows] = useState(0);
   const [budgetRows, setBudgetRows] = useState(0);
   const [watchdogRows, setWatchdogRows] = useState(0);
-  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows;
+  const [endRows, setEndRows] = useState(0);
+  // sign-in-ends-soon: a Claude sign-in that will stop bots soon. One item however many end, counted on every page.
+  const signInEnds = useSignInEnds(profiles, engines.engines, kwants);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows + endRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   // Unseen counts from the Inbox's first load (older servers); the Needs you number no longer reads them.
@@ -905,7 +910,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // which also counts the review backlog. With no Inbox list at all, what /api/away says waits.
   // R1 + M1 (#1634): the page counts every strip's rows (stripsWaiting, 0 while the page is closed), so the one number takes
   // them while they are known and the facts and pushes it can always count otherwise.
-  const stripsNeeds = Math.max(factsWaiting + prepushWaiting, stripsWaiting);
+  const stripsNeeds = Math.max(factsWaiting + prepushWaiting + (signInEnds.item ? 1 : 0), stripsWaiting);
   const inboxCount = useMemo(() => needsYouTotal(inboxState.data, stripsNeeds, awayWaiting), [inboxState.data, stripsNeeds, awayWaiting]);
   // R2: the New tab counts unread rows only.
   const inboxUnread = useMemo(() => unreadRows(inboxState.data), [inboxState.data]);
@@ -5831,6 +5836,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         <>
           <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
           <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
+          <SignInEndsNeedsYou item={signInEnds.item} onSignIn={openSettings} onPutAway={signInEnds.putAway} onOpened={refreshProfiles} onWaiting={setEndRows} />
           {missionBoard && (
             <GoalsNeedYou
               key={space.id}

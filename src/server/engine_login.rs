@@ -251,7 +251,10 @@ fn err(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "error": msg.into() }))).into_response()
 }
 
+/// After a sign-in or sign-out: checks the engine again, and forgets what the account list last
+/// heard about the same login, so it doesn't show the old one for another minute.
 async fn recheck(state: &AppState, engine: Engine) {
+    state.profiles.invalidate_system(engine.as_str());
     let env = super::engine_routes::probe_env(state).await;
     state.engines.recheck_one(engine_id(engine), &env).await;
 }

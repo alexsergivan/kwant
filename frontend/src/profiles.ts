@@ -36,6 +36,8 @@ export interface Profile {
   has_key: boolean;
   /** null: couldn't tell (CLI missing). */
   signed_in: boolean | null;
+  /** When a Claude sign-in stops working: a UTC time or a plain date. Absent or null when it isn't known. */
+  sign_in_ends?: string | null;
   account_label: string | null;
   limited_until: string | null;
   /** 'unchecked': an API key saved while its provider couldn't be reached; kwant checks it again by itself. */

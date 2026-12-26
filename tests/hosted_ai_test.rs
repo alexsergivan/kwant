@@ -771,7 +771,7 @@ impl Kwant {
     /// An account with its own key whose last check passed, as one that works.
     async fn works(&self, id: &str) {
         self.state.db.set_profile_key(id, &ProfileKey("own-key".into())).await.unwrap();
-        self.state.profiles.set_status(id, ProfileStatus { signed_in: Some(true), account_label: None });
+        self.state.profiles.set_status(id, ProfileStatus { signed_in: Some(true), ..Default::default() });
     }
 
     /// Makes two bots in `space`, sends its #general [`OFF_TOPIC`] and returns why that went
