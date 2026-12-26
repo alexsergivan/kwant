@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Check, FolderOpen, KeyRound, Loader2, Monitor, PauseCircle, Pencil, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { RetryState, RetryTarget, runRetryOnce } from '../interruptions';
+import { useRetryFocus } from '../focusAfterRender';
 import {
   CONTINUE_TEXT,
   IsolationFailedMeta,
@@ -61,6 +62,7 @@ export const IsolationNotice: React.FC<IsolationNoticeProps> = ({
   const card = isolationCard(meta, text);
   const [state, setState] = useState<RetryState>('idle');
   const lock = useRef<RetryState>('idle');
+  const [retryButton, focusBack] = useRetryFocus();
   const headingId = `iso-${messageId}`;
   const reasonId = `iso-r-${messageId}`;
 
@@ -72,9 +74,10 @@ export const IsolationNotice: React.FC<IsolationNoticeProps> = ({
         return (
           <button
             key={a}
+            ref={retryButton}
             type="button"
             data-isolation-action="retry"
-            onClick={() => void runRetryOnce(lock, retry, onRetry, setState)}
+            onClick={() => void runRetryOnce(lock, retry, onRetry, setState).then(focusBack)}
             disabled={state !== 'idle'}
             aria-describedby={headingId}
             className={cls}

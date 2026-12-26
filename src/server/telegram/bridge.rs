@@ -266,6 +266,7 @@ async fn person_message(state: &AppState, runner: &Runner, link: &TelegramLink, 
         message_id: None,
         steps_path: None,
         guide_screen: None,
+        retry: false,
     };
     match crate::server::routes::send_chat_inner(state.clone(), payload, true).await {
         Ok(axum::Json(v)) => {

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useReducer, useRef } from 'react';
+import { useCallback, useLayoutEffect, useReducer, useRef, type RefObject } from 'react';
 
 /**
  * Runs work after the next render of the calling component is on screen, never on a timer.
@@ -35,4 +35,14 @@ export function useAfterRender(): (work: () => void) => void {
 export function useFocusAfterRender(): (target: () => HTMLElement | null | undefined, opts?: FocusOptions) => void {
   const after = useAfterRender();
   return useCallback((target: () => HTMLElement | null | undefined, opts?: FocusOptions) => after(() => target()?.focus(opts)), [after]);
+}
+
+/**
+ * For a Retry button that is disabled while it sends: when nothing went out and focus was lost meanwhile (the app
+ * asked something in between), the button gets it back once it can be pressed again.
+ */
+export function useRetryFocus(): [RefObject<HTMLButtonElement | null>, (sent: boolean) => void] {
+  const button = useRef<HTMLButtonElement>(null);
+  const focus = useFocusAfterRender();
+  return [button, (sent) => void (!sent && focus(() => (document.activeElement === document.body ? button.current : null)))];
 }

@@ -269,6 +269,7 @@ import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
 import type { FrameworkTeam } from './components/FrameworkSettings';
 import { stepsBody } from './stepsPath';
+import { CheckFirstDialog } from './components/CheckFirstDialog';
 import { fetchListRetrying } from './firstLoad';
 import { lazyPreload, preloadPanelsWhenIdle } from './lazyPreload';
 
@@ -2587,6 +2588,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       });
   };
 
+  /** retry-asks-while-a-question-is-open: the question a Retry met, until the person answers. */
+  const [checkFirst, setCheckFirst] = useState<{ question: string; answer: (again: boolean) => void } | null>(null);
   const handleSendMessage = async (text: string, attachments: AttachmentRef[] = [], opts: SendOptions = {}): Promise<boolean | string> => {
     haptic('tap');
     setHistoryWindow(null);
@@ -2669,6 +2672,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
 
     const attachment_ids = attachments.map((a) => a.id);
+    const retry = opts.retry ? { retry: true } : {};
+    // Retry while this chat asks the person to check a step first: that question. Nothing was saved or started.
+    let question: string | null = null;
+    const given = opts;
     // A read without live updates that began before this send doesn't take its message or its working line away.
     if (withoutLiveRef.current?.reading()) chatLoadsRef.current.noteLive(targetId, userMsg);
     turnEventsRef.current += 1;
@@ -2679,7 +2686,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           threadId
-            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath) }
+            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath), ...retry }
             : {
                 channel_id: isTargetChannel ? targetId : null,
                 kwant_id: !isTargetChannel ? targetId : null,
@@ -2690,6 +2697,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 ...(reply_to_message_id ? { reply_to_message_id } : {}),
                 // steps-path-chip: "all" | "fewer" only when the person picked one; Lead picks sends nothing.
                 ...stepsBody(opts.stepsPath),
+                ...retry,
               },
         ),
       });
@@ -2700,6 +2708,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           const data = await res.json();
           if (typeof data?.error === 'string') message = data.error;
           if (typeof data?.code === 'string') code = data.code;
+          if (opts.retry && code === 'check_first') {
+            question = String(data.question ?? message);
+            opts = { ...opts, quiet: true }; // it asks, so no "Not sent" line or toast
+          }
         } catch {
           // no JSON body
         }
@@ -2731,8 +2743,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
       return true;
     } catch (err) {
-      console.error('Failed sending chat:', err);
-      haptic('warning');
+      if (question === null) {
+        console.error('Failed sending chat:', err);
+        haptic('warning');
+      }
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
@@ -2761,10 +2775,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         setRoutingState(null);
         streamingContextIdRef.current = null;
       }
-      return false;
+      chatLoadsRef.current.forgetLive(targetId, tempId); // or a read still on its way would bring it back
+      if (question === null) return false;
     } finally {
       sendingRef.current -= 1;
     }
+    // Asked only now: that send is over, so the chat is still read while the question is open.
+    const ask = question;
+    const again = await new Promise<boolean>((answer) => setCheckFirst({ question: ask, answer }));
+    setCheckFirst(null);
+    if (again) return handleSendMessage(text, attachments, { ...given, retry: false });
+    given.onNotNow?.();
+    return false;
   };
 
   /** Change on a decision chip: record the new pick, show it, then ask the bot to redo it in this chat. */
@@ -5695,7 +5717,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       else {
         const target = resendTarget(messages, item.message_id);
         if (!target) throw new Error('there’s no message of yours here to send again');
-        const sent = await handleSendMessage(target.text, target.attachments);
+        let notNow = false;
+        const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });
+        if (notNow) return 'skipped';
         if (sent === false) throw new Error('your message wasn’t sent');
         if (typeof sent === 'string') throw new Error(sent);
       }
@@ -6597,6 +6621,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           />
         )}
       </Suspense>
+
+      {checkFirst && <CheckFirstDialog question={checkFirst.question} onAnswer={checkFirst.answer} />}
 
       <NewChannelModal
         isOpen={isNewChannelOpen || !!editingChannel}
