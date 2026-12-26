@@ -79,9 +79,9 @@ async fn lost_sign_in_beside_grok() -> Env {
         is_default: false,
     };
     let spare = env.state.db.create_profile(&SpaceId::default_space(), &spare).await.unwrap().id;
-    env.state.profiles.set_status(&spare, ProfileStatus { signed_in: Some(true), account_label: None });
+    env.state.profiles.set_status(&spare, ProfileStatus { signed_in: Some(true), ..Default::default() });
     env.state.engines.record_failure(EngineId::Claude, &ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() });
-    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
     env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
     env
 }

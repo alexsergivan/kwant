@@ -62,14 +62,14 @@ async fn add_account(env: &Env, engine: &str, name: &str, priority: i64, signed_
         is_default: false,
     };
     let id = env.state.db.create_profile(&SpaceId::default_space(), &account).await.unwrap().id;
-    env.state.profiles.set_status(&id, ProfileStatus { signed_in: Some(signed_in), account_label: None });
+    env.state.profiles.set_status(&id, ProfileStatus { signed_in: Some(signed_in), ..Default::default() });
     id
 }
 
 /// Claude's own login on this computer was refused in an earlier turn.
 async fn claude_was_refused(env: &Env) {
     host_signed_out(env);
-    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
     env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
 }
 
@@ -295,7 +295,7 @@ async fn with_claude_and_codex_out_the_leads_own_is_named() {
     let codex = add_account(&env, "codex", "Second", 1, false).await;
     claude_was_refused(&env).await;
     // Codex's own login here is out too, its refusal is the newer one, and it is higher in the list
-    env.state.profiles.set_status("prf_system_codex", ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.profiles.set_status("prf_system_codex", ProfileStatus { signed_in: Some(false), ..Default::default() });
     env.state.db.record_profile_failure(&codex, "auth", None).await.unwrap();
     assert_eq!(draw(&env, "you/app").await, SIGN_IN_AGAIN);
     put_lead_on(&env, "codex").await;
@@ -327,6 +327,6 @@ async fn a_lead_kept_on_one_account_is_not_told_about_another() {
 async fn an_account_that_never_worked_is_not_named() {
     let env = claude_and_grok().await;
     host_signed_out(&env);
-    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
     assert_eq!(draw(&env, "you/app").await, OTHER_ENGINE);
 }
