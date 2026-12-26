@@ -52,6 +52,7 @@
 //! `GET /api/teams/:id/changes` ([`list`]) lists a team's changes for the person;
 //! `POST /api/teams/:id/changes/:change_id/gate` ([`gate`]) approves a waiting step or asks for changes.
 
+use super::review_counts::{counted_findings, may_be_critical, Found};
 use super::routes::TurnScope;
 use super::AppState;
 use crate::db::framework_changes::{Change, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
@@ -967,9 +968,10 @@ fn review_step(method: &Method, steps: &[StepState], idx: usize) -> bool {
     idx > build_index(method, steps) && steps.get(idx).and_then(|s| stage(method, &s.id)).is_some_and(|st| st.role_id == "reviewer" || st.role_id == "qa")
 }
 
-/// What a review's `Done:` (and reply) found that must be fixed: the counts before "critical",
+/// What a review's `Done:` (and reply) found that must be fixed: its counts of "critical",
 /// "important" or "high" ("0 critical, 1 important, 3 minor"; BMad's "4 findings (1 high)"),
-/// Spec Kit's "<n> tasks appended", and, with no count at all, a verdict "ready after the fixes".
+/// Spec Kit's "<n> tasks appended" ([`counted_findings`]), and, with no count at all, a verdict
+/// "ready after the fixes".
 pub fn review_findings(done: &str, reply: &str) -> u32 {
     match counted_findings(done) {
         Some(f) => f.total(),
@@ -980,19 +982,7 @@ pub fn review_findings(done: &str, reply: &str) -> u32 {
     }
 }
 
-/// The findings to fix a review counted, by level; `other` has none (Spec Kit's tasks).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Found {
-    critical: u32,
-    important: u32,
-    other: u32,
-}
-
 impl Found {
-    fn total(self) -> u32 {
-        self.critical.saturating_add(self.important).saturating_add(self.other)
-    }
-
     /// The last review's, as the change keeps them.
     fn kept(c: &Change) -> Found {
         Found { critical: c.drive.critical, important: c.drive.important, other: c.drive.other }
@@ -1021,34 +1011,6 @@ impl Found {
     }
 }
 
-/// The counts in a review's `Done:` line; `None` when it has none. Only a count before "critical"
-/// is critical.
-fn counted_findings(done: &str) -> Option<Found> {
-    let low = done.to_lowercase();
-    let words: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let mut found: Option<Found> = None;
-    for (i, w) in words.windows(2).enumerate() {
-        // "3 high-level notes" names no findings to fix
-        let level = words.get(i + 2).is_some_and(|x| *x == "level");
-        if let Ok(k) = w[0].parse::<u32>() {
-            if ["critical", "important", "high"].contains(&w[1]) && !level {
-                let f = found.get_or_insert_default();
-                let n = if w[1] == "critical" { &mut f.critical } else { &mut f.important };
-                *n = n.saturating_add(k);
-            }
-        }
-    }
-    for w in words.windows(3) {
-        if let Ok(k) = w[0].parse::<u32>() {
-            if w[1].starts_with("task") && w[2] == "appended" {
-                let f = found.get_or_insert_default();
-                f.other = f.other.saturating_add(k);
-            }
-        }
-    }
-    found
-}
-
 /// What a review's findings did to a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReviewMove {
@@ -1064,10 +1026,23 @@ enum ReviewMove {
 /// Review step `now` ended with `found` findings to fix: the Build is "now" again and the steps
 /// from it to the review are "upcoming", until [`MAX_REVIEW_ROUNDS`]. Then a change that never stops
 /// gets one last fix when nothing critical is open, once; any other waits for the person
-/// ([`review_gate`]). `None` when there is nothing to fix or no build before it.
+/// ([`review_gate`]). There it also waits when the review may have left something critical open and
+/// doesn't count it ([`may_be_critical`]). `None` when there is nothing to fix or no build before it.
 fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &str) -> Option<ReviewMove> {
-    if found == 0 || !review_step(method, &c.steps, now) {
+    if !review_step(method, &c.steps, now) {
         return None;
+    }
+    let done = step_done_line(reply);
+    let mut counts = done.as_deref().and_then(counted_findings).unwrap_or_default();
+    let unsure = c.stop_mode == "never"
+        && c.drive.review_rounds >= MAX_REVIEW_ROUNDS
+        && counts.critical == 0
+        && done.as_deref().is_some_and(|d| may_be_critical(d, reply));
+    if found == 0 && !unsure {
+        return None;
+    }
+    if unsure {
+        counts = Found::default(); // its card says "things to fix", not a number that may be wrong
     }
     let build = build_index(method, &c.steps);
     if build >= now {
@@ -1075,11 +1050,11 @@ fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &
     }
     let findings: String = reply.trim().chars().take(FINDINGS_CHARS).collect();
     c.drive.findings = Some(findings);
-    let Found { critical, important, other } = step_done_line(reply).and_then(|d| counted_findings(&d)).unwrap_or_default();
+    let Found { critical, important, other } = counts;
     (c.drive.critical, c.drive.important, c.drive.other) = (critical, important, other);
     c.drive.fix_asked = None;
     if c.drive.review_rounds >= MAX_REVIEW_ROUNDS {
-        if c.stop_mode != "never" || critical > 0 || c.drive.last_fix {
+        if c.stop_mode != "never" || critical > 0 || unsure || c.drive.last_fix {
             hold(c, now);
             return Some(ReviewMove::Held);
         }
@@ -2003,7 +1978,9 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     let before = current_step(&c);
     // df6c: the lead's reply settles the path it was left to pick, before its `Done:` is read
     let mut moved = kwant.id == c.lead_bot_id && lead_pick(&mut c, method, path_line(reply));
-    moved |= settle(state, &mut c, method).await;
+    let card = c.gate.as_ref().and_then(|g| g.question_id.clone());
+    let settled = settle(state, &mut c, method).await;
+    moved |= settled;
     moved |= refresh(&mut c, method, folder).await;
     // framework-runs-itself: a step's own `Done:` may stand near the top; ending the request
     // (below) still reads the last line only
@@ -2027,8 +2004,9 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
     let recap = resume && kwant.id == c.lead_bot_id && c.now_index().is_some_and(|n| n < build_index(method, &c.steps));
     // This reply's `Done:` finished (or held) a step its own bot wears, so it doesn't also end the change
     let mut used = false;
-    // framework-runs-itself: in `never`, the person's yes on the bot's own card finishes the step
-    if c.stop_mode == "never" && card_yes(state, &c, method, &hats).await {
+    // framework-runs-itself: in `never`, the person's yes on the bot's own card finishes the step;
+    // the answer this turn just took in for the step before it doesn't
+    if c.stop_mode == "never" && card_yes(state, &c, method, &hats, card.as_deref().filter(|_| settled)).await {
         if let Some(now) = c.now_index() {
             finish(&mut c, method, now);
             moved = true;
@@ -2114,15 +2092,17 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
 
 /// framework-runs-itself: whether the person said yes, since `c` last moved, on a card the lead or
 /// the current step's bot asked in the change's chat. In `never` that is the step's approval:
-/// the bot asked although nothing waits for it, and the person agreed.
-async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) -> bool {
+/// the bot asked although nothing waits for it, and the person agreed. `taken` is a card whose
+/// answer already did something.
+async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat], taken: Option<&str>) -> bool {
     let Some(now) = c.now_index() else {
         return false;
     };
     let doer = wearer(method, hats, &c.lead_bot_id, &c.steps[now].id);
     let answered = state.db.list_questions(Some("answered"), Some(&c.context_id), None).await.unwrap_or_default();
     answered.iter().any(|q| {
-        (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
+        Some(q.id.as_str()) != taken
+            && (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
             && q.answered_at.is_some_and(|t| t > c.updated_at)
             && asks_approval(&q.question)
             && q.answer.as_deref().is_some_and(says_yes)
