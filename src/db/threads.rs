@@ -105,7 +105,8 @@ pub struct Delegation {
     #[sqlx(default)]
     pub retries: i64,
     /// A delegation whose result this one waits for before it starts ("@Writer, once @Analyst
-    /// has the numbers, …"). Set while it is parked as `queued`; cleared when it starts.
+    /// has the numbers, …"). Set while it is parked as `queued`; cleared when it starts,
+    /// or when it is opened again after it ended without starting.
     #[sqlx(default)]
     pub after_delegation_id: Option<String>,
     /// The delegation whose result @mentioned this teammate, so this task was started from it.
@@ -800,9 +801,13 @@ impl Database {
     /// thread: back to `queued`, with its restart count and end cleared (and no "still working"
     /// note for its old follow-up time). `false` if it was open or completed, or someone else
     /// reopened it first.
+    ///
+    /// It waits for nothing from here on: one that ended as "not started" still has its link to the
+    /// hand-off it waited for, and with it that one's end would start it again or end it.
     pub async fn reopen_delegation(&self, id: &str) -> Result<bool, DbError> {
         let res = sqlx::query(
-            "UPDATE delegations SET status = 'queued', error = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1 \
+            "UPDATE delegations SET status = 'queued', error = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1, \
+             after_delegation_id = NULL \
              WHERE id = ? AND status IN ('failed', 'cancelled', 'interrupted')",
         )
         .bind(id)
@@ -812,9 +817,11 @@ impl Database {
     }
 
     /// Opens a completed delegation again because its lead's review sent it back.
+    /// It waits for nothing, as in [`Self::reopen_delegation`].
     pub async fn reopen_reviewed_delegation(&self, id: &str) -> Result<bool, DbError> {
         let res = sqlx::query(
-            "UPDATE delegations SET status = 'queued', error = NULL, result_message_id = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1 \
+            "UPDATE delegations SET status = 'queued', error = NULL, result_message_id = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1, \
+             after_delegation_id = NULL \
              WHERE id = ? AND status = 'completed'",
         )
         .bind(id)

@@ -247,9 +247,9 @@ impl Database {
 
     /// Opens a delegation that had ended (at `ended_at`) again, because the turn after a late
     /// answer waits as `parked`: it runs until that retry has. Its first result is no longer its
-    /// result, and its old follow-up time gives no "still working" note. `false`, and nothing
-    /// changes, when it was opened again since (sent back, carried on) or `parked` doesn't wait
-    /// any more.
+    /// result, its old follow-up time gives no "still working" note, and it waits for no other
+    /// hand-off. `false`, and nothing changes, when it was opened again since (sent back, carried
+    /// on) or `parked` doesn't wait any more.
     pub async fn reopen_delegation_late(&self, id: &str, ended_at: Option<DateTime<Utc>>, parked: &str) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
         let waits = sqlx::query("UPDATE parked_turns SET prompt = ? || prompt WHERE id = ? AND status = 'pending'")
@@ -259,7 +259,8 @@ impl Database {
             .await?
             .rows_affected();
         let opened = sqlx::query(
-            "UPDATE delegations SET status = 'running', error = NULL, result_message_id = NULL, ended_at = NULL, retries = 0, followed_up = 1 \
+            "UPDATE delegations SET status = 'running', error = NULL, result_message_id = NULL, ended_at = NULL, retries = 0, followed_up = 1, \
+             after_delegation_id = NULL \
              WHERE id = ? AND ended_at IS ? AND status NOT IN ('queued', 'running')",
         )
         .bind(id)
@@ -393,6 +394,32 @@ mod tests {
         assert!(both.starts_with("eu") && both.ends_with("us"), "{both}");
         assert_eq!((p.retry_at, p.reason.as_str()), (parked.retry_at, "usage_limit"));
         assert!(appended(&p.prompt, &more).starts_with(LATE_ANSWER), "the mark stays when the oldest part goes");
+    }
+
+    /// parked-task-moves-on-by-itself: a task that ended without starting keeps its link to what it
+    /// waited for. Opened again it runs, so that one's end must not find it any more.
+    #[tokio::test]
+    async fn a_hand_off_opened_again_waits_for_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let (d, parked, _) = late(&db).await;
+        for how in ["late", "failed", "completed"] {
+            if how == "failed" {
+                assert!(db.finish_delegation(&d.id, "failed", Some("not started: no luck"), None).await.unwrap());
+            } else if how == "completed" {
+                assert!(db.finish_delegation(&d.id, "completed", None, None).await.unwrap());
+            }
+            sqlx::query("UPDATE delegations SET after_delegation_id = 'first' WHERE id = ?").bind(&d.id).execute(&db.pool).await.unwrap();
+            let ended_at = db.get_delegation(&d.id).await.unwrap().unwrap().ended_at;
+            let opened = match how {
+                "late" => db.reopen_delegation_late(&d.id, ended_at, &parked.id).await.unwrap(),
+                "failed" => db.reopen_delegation(&d.id).await.unwrap(),
+                _ => db.reopen_reviewed_delegation(&d.id).await.unwrap(),
+            };
+            assert!(opened, "{how}");
+            assert_eq!(db.get_delegation(&d.id).await.unwrap().unwrap().after_delegation_id, None, "{how}");
+            assert!(db.list_dependent_delegations("first").await.unwrap().is_empty(), "{how}");
+        }
     }
 
     #[tokio::test]
