@@ -731,11 +731,11 @@ fn hold_from(text: &str) -> usize {
 /// Where the credential starts when `head`, the text about to stream, ends before its value is
 /// whole, so the key is held with it. The same pairs [`crate::profiles::classify::mask_credentials`]
 /// masks: `password:` or `password =` with the value still to come (`next`, the held text, starts
-/// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is not all lowercase
-/// (so "Bearer tokens expire" is prose), and `password = "` with the closing quote still to come.
+/// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is no prose (so
+/// "Bearer tokens expire" goes out), and `password = "` with the closing quote still to come.
 /// A credential word on its own ("the password field") is not held.
 fn value_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::is_credential_key;
+    use crate::profiles::classify::{is_credential_key, is_prose_after_bearer};
     let is_key = |word: &str| -> bool {
         // `"password"` and `X-Api-Key` count; the name is the trailing run of name characters
         let word = word.strip_suffix(['"', '\'']).unwrap_or(word);
@@ -775,7 +775,7 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
                     return Some(prev_at);
                 }
             }
-            if scheme == "bearer" && !next_word.is_empty() && !next_word.bytes().all(|b| b.is_ascii_lowercase()) {
+            if scheme == "bearer" && !is_prose_after_bearer(next_word) {
                 return Some(at);
             }
         }
@@ -1475,6 +1475,55 @@ mod tests {
         assert_eq!(redact("I send Bearer abcdefghij now", &[]), "I send Bearer abcdefghij now");
         assert!(value_pending("send Authorization: Bearer", "abcdefghij now").is_some());
         assert!(!redact("send Authorization: Bearer abcdefghij now", &[]).contains("abcdefghij"));
+    }
+
+    /// `text` as it streams when it arrives in `pieces`: held back, masked and sent as
+    /// `hold_thinking` does, with the rest sent at the end.
+    fn streamed(pieces: &[&str]) -> String {
+        let (mut held, mut live) = (String::new(), String::new());
+        for piece in pieces {
+            held.push_str(piece);
+            let ready: String = held.drain(..hold_from(&held)).collect();
+            live.push_str(&redact(&ready, &[]));
+        }
+        live + &redact(&held, &[])
+    }
+
+    /// `text` streamed whole, cut in two at every place, and one character at a time.
+    fn streamed_every_way(text: &str) -> Vec<String> {
+        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let mut out: Vec<String> = ends.iter().map(|&i| streamed(&[&text[..i], &text[i..]])).collect();
+        out.push(streamed(&ends.windows(2).map(|w| &text[w[0]..w[1]]).collect::<Vec<_>>()));
+        out
+    }
+
+    /// bearer-in-a-sentence: the same with a sentence's punctuation after the word.
+    #[test]
+    fn bare_bearer_before_punctuation_is_prose_live_and_saved() {
+        assert_eq!(value_pending("I send a Bearer", "header. Then more"), None);
+        for text in ["I send a Bearer header. Then more of it", "one (as a bearer scheme), then more of it"] {
+            assert_eq!(redact(text, &[]), text);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, text);
+            }
+        }
+    }
+
+    /// A word that goes on after its punctuation is a key, also when the rest arrives later.
+    #[test]
+    fn a_bearer_key_with_punctuation_in_it_is_hidden_live_and_saved() {
+        for (text, want) in [
+            ("I send Bearer abc.def now and more", "I send Bearer [redacted] now and more"),
+            ("I send Bearer abc.def. Then more", "I send Bearer [redacted] Then more"),
+            ("I send Bearer abc123. Then more", "I send Bearer [redacted] Then more"),
+            ("A Bearer token: Bearer tulip7 and more", "A Bearer [redacted] Bearer [redacted] and more"),
+            ("I send Authorization: Bearer abc. Then more", "I send Authorization: Bearer [redacted] Then more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
     }
 
     /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
