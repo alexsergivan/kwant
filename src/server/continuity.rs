@@ -2794,13 +2794,15 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
 /// `?=`. A word may have 75.
 const TITLE_WORD_BYTES: usize = 45;
 
-/// `title` as the webhook's `Title` header. A header holds plain ASCII only, so any other title goes as
-/// RFC 2047 words, which ntfy decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does
-/// one with `=?` in it, which the receiver would decode. Line breaks and other control characters
-/// become a space.
+/// `title` as the webhook's `Title` header. A header holds plain ASCII only, and not every receiver decodes
+/// anything else, so the signs kwant itself puts in a title ("·", "…", "“ ”") go as "-", "..." and `"` when
+/// that makes the whole title plain. Any other title keeps its signs and goes as RFC 2047 words, which ntfy
+/// decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does one with `=?` in it, which the
+/// receiver would decode. Line breaks and other control characters become a space.
 fn webhook_title(title: &str) -> String {
-    if title.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !title.contains("=?") {
-        return title.to_string();
+    let plain = title.replace('·', "-").replace('…', "...").replace(['“', '”'], "\"");
+    if plain.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !plain.contains("=?") {
+        return plain;
     }
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     let line = title.split(breaks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
@@ -3838,12 +3840,88 @@ mod tests {
             "Routine \"Щоденний звіт\" failed",
             "Routine \"Tägliche Grüße\" failed",
             "Routine \"🌻 Garden 👩‍🌾\" failed",
-            "Home · Writer needs your approval",
         ] {
             let sent = webhook_title(title);
             assert!(sent.starts_with("=?UTF-8?B?") && sent.is_ascii(), "{sent}");
             assert_eq!(title_read_back(&sent), title);
         }
+    }
+
+    /// webhook-title-in-plain-signs: with two spaces every title has kwant's own " · " in it.
+    #[test]
+    fn a_webhook_title_with_a_space_name_is_plain() {
+        for (title, sent) in [
+            ("Home · Writer needs your approval", "Home - Writer needs your approval"),
+            ("Home · Ann asked for a time · Bakery", "Home - Ann asked for a time - Bakery"),
+            // Typed by a person: the same plain signs
+            ("Home · Routine \"News · daily…\" failed", "Home - Routine \"News - daily...\" failed"),
+        ] {
+            let request = webhook_request(&reqwest::Client::new(), "https://ntfy.sh/my-topic", title, String::new()).build().unwrap();
+            assert_eq!(request.headers()["Title"], sent);
+        }
+    }
+
+    #[test]
+    fn a_cut_webhook_title_is_plain() {
+        let title = clip(&format!("Home · Routine \"{}\" failed", "Daily report ".repeat(20)), 120);
+        assert!(title.ends_with('…'), "{title}");
+        let sent = webhook_title(&title);
+        assert!(sent.starts_with("Home - Routine \"Daily report ") && sent.ends_with("..."), "{sent}");
+        assert_eq!(sent.len(), 122);
+    }
+
+    #[test]
+    fn a_webhook_title_that_quotes_a_task_is_plain() {
+        assert_eq!(webhook_title("Writer handed “Draft the post” to Ann"), "Writer handed \"Draft the post\" to Ann");
+        assert_eq!(webhook_title("Home · Writer handed “Draft the…” to Ann"), "Home - Writer handed \"Draft the...\" to Ann");
+    }
+
+    /// Plain signs wouldn't make these plain, so they keep the app's own.
+    #[test]
+    fn a_webhook_title_that_stays_encoded_keeps_its_signs() {
+        for (title, shown) in [
+            ("Home · Routine \"Щоденний звіт\" failed", "Home · Routine \"Щоденний звіт\" failed"),
+            ("Дім · Writer handed “Draft the…” to Ann", "Дім · Writer handed “Draft the…” to Ann"),
+            ("Home · 🌻 Garden needs you", "Home · 🌻 Garden needs you"),
+            ("Home · Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "Home · Routine \"=?UTF-8?B?SGVsbG8=?=\" failed"),
+            ("Home · Daily\r\nX-Extra: 1", "Home · Daily X-Extra: 1"),
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.starts_with("=?UTF-8?B?") && sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
+            assert_eq!(title_read_back(&sent), shown);
+        }
+    }
+
+    /// Only the webhook's title changes. No webhook is set here, so nothing is sent.
+    #[tokio::test]
+    async fn the_apps_own_notice_keeps_its_signs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::Config { data_dir: tmp.path().to_path_buf(), ..Default::default() };
+        let state = AppState::new(
+            config.clone(),
+            crate::db::Database::init(tmp.path()).await.unwrap(),
+            crate::tools::ToolRunner::new(tmp.path().join("workspace")),
+            crate::broker::PermissionBroker::new(),
+            crate::router::LayaRouter::new(config.laya_url.clone()),
+        );
+        let home = crate::db::spaces::SpaceId::default_space();
+        let lab = crate::db::spaces::NewSpace { name: "Lab".into(), icon: "box".into(), color: None, this_machine_enabled: true };
+        state.db.create_space(&lab).await.unwrap();
+        let space = state.db.get_space(&home).await.unwrap().unwrap().name;
+        let bot = state.db.list_kwants(&home).await.unwrap()[0].id.clone();
+        let mut events = state.event_sender.subscribe();
+        for title in ["Writer needs your approval".to_string(), "Daily report ".repeat(20)] {
+            notify(&state, Notification { kind: "approval_needed", kwant_id: bot.clone(), title, ..Default::default() }).await;
+        }
+        let mut titles = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let RuntimeEvent::Notify { title, .. } = event.unscoped() {
+                titles.push(title.clone());
+            }
+        }
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert_eq!(titles[0], format!("{space} · Writer needs your approval"));
+        assert!(titles[1].starts_with(&format!("{space} · Daily report ")) && titles[1].ends_with('…'), "{}", titles[1]);
     }
 
     #[test]
