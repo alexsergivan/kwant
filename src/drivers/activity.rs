@@ -1543,6 +1543,7 @@ mod tests {
             ("A Bearer value: \"tulip7 x y z\" now and more", "A Bearer [redacted] \"[redacted]\" now and more"),
             ("A Bearer token:\n\n```\ntulip7\n```\nnow and more", "A Bearer token:\n\n```\n[redacted]\n```\nnow and more"),
             ("A Bearer tulip7: no access and more", "A Bearer [redacted] [redacted] access and more"),
+            ("A Bearer value: token=tulip7&sig=tulip8 now and more", "A Bearer [redacted] [redacted] now and more"),
         ] {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {

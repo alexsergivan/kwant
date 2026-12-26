@@ -1803,6 +1803,13 @@ mod tests {
         }
     }
 
+    /// bearer-label-hides-its-value: a link behind a label is hidden whole, with the key in it.
+    #[test]
+    fn a_call_record_hides_a_link_behind_a_bearer_label() {
+        let command = "Bearer callback: https://app.example.com/cb?state=xyz&code=Qp7Lk2Vn9sXw4Rt8";
+        assert_eq!(summary("Bash", &json!({ "command": command })), "Bash command=Bearer [redacted] [redacted]");
+    }
+
     #[test]
     fn summaries_never_carry_bodies_or_secrets() {
         let s = summary("Write", &json!({"file_path": "a.txt", "content": "TOP SECRET BODY"}));
