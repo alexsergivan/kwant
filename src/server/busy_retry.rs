@@ -28,11 +28,15 @@
 //! with the running reply ([`step_starts`], [`step_ended`]): a kwnt restart then treats it like a
 //! step it cut off mid-call ([`super::restart_resume::cut_off_outward`]) and asks the person.
 //!
+//! A browser click may reach outside by what its control reads too ("Send newsletter"). A click by
+//! number says nothing by its arguments, so the control is read from the page before the click
+//! ([`Step::reads`]).
+//!
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
 //! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
 //! answered, with the page read after it, settles it. See [`Ended`] for every way a step ends.
 
-use crate::sandbox::BrowserError;
+use crate::sandbox::{BrowserError, ClickTarget};
 use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -172,15 +176,26 @@ impl StepEnd {
 pub struct Step {
     pub tool: String,
     pub args: String,
+    /// A browser click on a control that says it sends
+    /// ([`super::restart_resume::says_it_sends`]): it may reach outside, whatever its arguments
+    /// say. Only this yes or no is kept, never what the page wrote on the control.
+    pub sends: bool,
 }
 
 impl Step {
-    fn of(tool: &str, args: &Value) -> Self {
-        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect() }
+    pub(super) fn of(tool: &str, args: &Value) -> Self {
+        let sends = matches!(clicked(tool, args), Some(ClickTarget::Text(text)) if super::restart_resume::says_it_sends(&text));
+        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect(), sends }
+    }
+
+    /// Takes in what the control clicked by number ([`clicked_number`]) reads. One that can't be
+    /// read may be sending: the person is asked if the click then gets no answer.
+    pub(super) fn reads(&mut self, label: Option<&str>) {
+        self.sends = label.is_none_or(super::restart_resume::says_it_sends);
     }
 
     fn is_outward(&self) -> bool {
-        super::restart_resume::outward(&self.tool, &self.args)
+        self.sends || super::restart_resume::outward(&self.tool, &self.args)
     }
 
     /// As it is saved with the running reply `turn_id` and its board task: a step the restart
@@ -192,8 +207,24 @@ impl Step {
             args: self.args.clone(),
             read_only: false,
             done: false,
+            sends: self.sends,
         };
         serde_json::to_string(&step).unwrap_or_default()
+    }
+}
+
+/// What a `browser_act` click aims at.
+fn clicked(tool: &str, args: &Value) -> Option<ClickTarget> {
+    let click = tool == super::continuity::BROWSER_ACT && matches!(args["action"].as_str(), Some("click" | "click_text"));
+    click.then(|| ClickTarget::from_args(args)).flatten()
+}
+
+/// The number of the control a `browser_act` click goes by, when it does: what that control reads
+/// is only in the page.
+pub(super) fn clicked_number(tool: &str, args: &Value) -> Option<u32> {
+    match clicked(tool, args)? {
+        ClickTarget::Ref(n) => Some(n),
+        ClickTarget::Text(_) => None,
     }
 }
 
@@ -219,10 +250,9 @@ pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
 /// Called right before a turn's browser step runs: one that may reach outside is saved with the
 /// running reply, so a restart in the middle of it knows. Any other step writes nothing. A save
 /// that fails (a full disk) doesn't hold the step up.
-pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value) {
-    let step = Step::of(tool, args);
+pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, step: &Step) {
     if !turn_id.is_empty() && step.is_outward() {
-        save(db, turn_id, &step).await;
+        save(db, turn_id, step).await;
     }
 }
 
@@ -230,11 +260,11 @@ pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &
 /// browser answered, with the page read after it, settles an earlier one that may have gone out:
 /// until then that one stays noted and saved (put back if this one was saved over it), whatever
 /// else busy, lost, unseen or refused comes after it. A later step that may itself have gone out takes its place.
-pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value, ended: Ended) {
+pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, step: &Step, ended: Ended) {
     if turn_id.is_empty() {
         return;
     }
-    let (keep, settled) = settle(turn_id, Step::of(tool, args), ended);
+    let (keep, settled) = settle(turn_id, step.clone(), ended);
     if let Some(step) = keep {
         save(db, turn_id, &step).await;
     }
@@ -335,7 +365,7 @@ pub enum Exit {
 /// The rule: retried by itself up to [`MAX_RETRIES`] times (`done` already happened for this
 /// message), except a step that may reach outside.
 pub fn decide(step: &Step, done: u8) -> Exit {
-    if super::restart_resume::outward(&step.tool, &step.args) {
+    if step.is_outward() {
         return Exit::Outward;
     }
     if done >= MAX_RETRIES {
@@ -579,8 +609,8 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
 /// [`unwatched_failure`] for a step a board task's run left open, as [`save`] kept it.
 pub(super) fn saved_failure(record: &str) -> String {
     let saved = serde_json::from_str::<super::restart_resume::Step>(record);
-    let (tool, args) = saved.map_or_else(|_| ("browser_act".into(), String::new()), |s| (s.name, s.args));
-    unwatched_failure(&Step { tool, args }, &Exit::Outward)
+    let (tool, args, sends) = saved.map_or_else(|_| ("browser_act".into(), String::new(), false), |s| (s.name, s.args, s.sends));
+    unwatched_failure(&Step { tool, args, sends }, &Exit::Outward)
 }
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
@@ -692,7 +722,46 @@ mod tests {
     use serde_json::json;
 
     fn act(args: Value) -> Step {
-        Step { tool: "browser_act".into(), args: args.to_string() }
+        Step::of("browser_act", &args)
+    }
+
+    async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value) {
+        super::step_starts(db, turn_id, &Step::of(tool, args)).await;
+    }
+
+    async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value, ended: Ended) {
+        super::step_ended(db, turn_id, &Step::of(tool, args), ended).await;
+    }
+
+    #[test]
+    fn a_click_by_words_may_send_when_a_sending_word_stands_whole_in_them() {
+        for text in ["Send newsletter", "Post reply", "Submit the form"] {
+            assert_eq!(decide(&act(json!({"action": "click", "text": text})), 0), Exit::Outward, "{text}");
+        }
+        for text in ["Posts", "Sender", "Next page"] {
+            assert!(matches!(decide(&act(json!({"action": "click", "text": text})), 0), Exit::Retry { .. }), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_click_by_number_goes_by_what_the_control_reads() {
+        let by_number = json!({"action": "click", "ref": 3});
+        let mut step = act(by_number.clone());
+        step.reads(Some("Next page"));
+        assert!(matches!(decide(&step, 0), Exit::Retry { .. }));
+        for label in [Some("Send"), None] {
+            step.reads(label);
+            assert_eq!(decide(&step, 0), Exit::Outward, "{label:?}");
+        }
+        assert_eq!(step.args, by_number.to_string(), "the label isn't kept");
+        for (args, number) in [
+            (by_number, Some(3)),
+            (json!({"action": "click_text", "text": "[4] button \"Send\""}), Some(4)),
+            (json!({"action": "click", "text": "Send"}), None),
+            (json!({"action": "type", "ref": 3, "text": "hi"}), None),
+        ] {
+            assert_eq!(clicked_number("browser_act", &args), number, "{args}");
+        }
     }
 
     #[test]
@@ -733,7 +802,7 @@ mod tests {
         assert_eq!(retries_of(reason(2)), Some(2));
         assert_eq!(retries_of("usage_limit"), None);
         assert_eq!(retries_of("restart"), None);
-        let reads = Step { tool: "browser_page".into(), args: "{}".into() };
+        let reads = Step::of("browser_page", &json!({}));
         assert!(matches!(decide(&reads, 0), Exit::Retry { .. }));
     }
 
@@ -741,7 +810,7 @@ mod tests {
     fn a_busy_step_that_may_reach_outside_is_never_run_again_by_itself() {
         // a click whose arguments name a "Send" button, or a tool named for a payment
         assert_eq!(decide(&act(json!({"action": "type", "ref": "e4", "text": "Send"})), 0), Exit::Outward);
-        let pay = Step { tool: "pay_invoice".into(), args: "{}".into() };
+        let pay = Step::of("pay_invoice", &json!({}));
         assert_eq!(decide(&pay, 0), Exit::Outward);
         // ...even with retries left, and before the cap
         assert_eq!(decide(&pay, 1), Exit::Outward);
@@ -778,13 +847,13 @@ mod tests {
         note(&turn, "browser_act", &json!({"action": "scroll"}), true);
         assert!(!may_have_sent(&turn), "a harmless step");
         assert_eq!(take_outward(&turn), None);
-        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        note(&turn, "browser_act", &json!({"action": "click", "text": "Send"}), true);
         assert!(may_have_sent(&turn));
         assert!(may_have_sent(&turn), "asking keeps the step");
         // the browser answered a later step
         note(&turn, "browser_page", &json!({}), false);
         assert!(!may_have_sent(&turn));
-        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        note(&turn, "browser_act", &json!({"action": "click", "text": "Send"}), true);
         assert_eq!(take_outward(&turn).map(|s| s.tool).as_deref(), Some("browser_act"));
         assert!(!may_have_sent(&turn), "taken once");
     }
@@ -796,7 +865,7 @@ mod tests {
         assert!(first.starts_with(PROMPT_HEAD));
         assert!(first.contains("`browser_act` with {\"action\":\"click\",\"ref\":\"e9\"}"));
         assert!(first.ends_with("\n\nFind the price on example.com"));
-        let second = prompt(&Step { tool: "browser_open".into(), args: "{}".into() }, &first);
+        let second = prompt(&Step::of("browser_open", &json!({})), &first);
         assert_eq!(second.matches(PROMPT_HEAD).count(), 1);
         assert!(second.contains("`browser_open`"));
         assert!(second.ends_with("\n\nFind the price on example.com"));
@@ -869,7 +938,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hand_off_that_ends_busy_is_retried_twice_then_fails_back_to_its_lead() {
-        let step = Step { tool: "browser_open".into(), args: json!({"url": "https://example.com"}).to_string() };
+        let step = Step::of("browser_open", &json!({"url": "https://example.com"}));
         let (outcome, prompts, waits) = drive(step.clone(), &[true, true, true], None).await;
         assert_eq!(prompts.len(), 3);
         busy_retries_of(&prompts, &step);
@@ -898,7 +967,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unwatched_outward_step_is_never_run_again_by_itself() {
-        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let send = act(json!({"action": "click", "text": "Send"}));
         let (outcome, prompts, waits) = drive(send, &[true, true, true], None).await;
         assert_eq!((prompts.len(), waits.len()), (1, 0), "straight to the one failure, no retry");
         let err = outcome.unwrap_err();
@@ -924,7 +993,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_that_failed_after_an_outward_step_says_to_check_it_then_why() {
-        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let send = act(json!({"action": "click", "text": "Send"}));
         for why in ["API Error: 500 Internal server error", "Claude AI usage limit reached|1792162800", "API Error: 401 Invalid authentication credentials"] {
             let (outcome, runs) = drive_failing(send.clone(), why).await;
             let err = outcome.unwrap_err();
@@ -938,7 +1007,7 @@ mod tests {
     /// The notice of a routine that stopped at a step which may have sent something, from the run's
     /// real error: `why` the turn itself failed, or `None` when its reply just ended there.
     async fn outward_notice(name: &str, why: Option<&str>, retries: i64) -> String {
-        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let send = act(json!({"action": "click", "text": "Send"}));
         let outcome = match why {
             Some(why) => drive_failing(send, why).await.0,
             None => drive(send, &[true], None).await.0,
@@ -1001,7 +1070,7 @@ mod tests {
     #[test]
     fn a_failed_turn_leaves_only_an_outward_step() {
         let turn = format!("t-{}", uuid::Uuid::new_v4());
-        for (args, left) in [(json!({"action": "click", "name": "Send"}), true), (json!({"action": "scroll"}), false)] {
+        for (args, left) in [(json!({"action": "click", "text": "Send"}), true), (json!({"action": "scroll"}), false)] {
             let slot = Slot::default();
             note(&turn, "browser_act", &args, true);
             leave_outward(&turn, &slot);
@@ -1010,7 +1079,7 @@ mod tests {
             assert_eq!(take(&turn), None, "nothing stays noted for the ended turn");
         }
         // The browser answered since: nothing to check
-        note(&turn, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+        note(&turn, "browser_act", &json!({"action": "click", "text": "Send"}), true);
         note(&turn, "browser_open", &json!({}), false);
         let slot = Slot::default();
         leave_outward(&turn, &slot);
@@ -1046,7 +1115,7 @@ mod tests {
     #[test]
     fn kwnts_own_busy_give_up_is_told_from_any_other_error() {
         let step = act(json!({"action": "scroll"}));
-        let send = act(json!({"action": "click", "name": "Send"}));
+        let send = act(json!({"action": "click", "text": "Send"}));
         let exhausted = unwatched_failure(&step, &Exit::Exhausted);
         let outward = unwatched_failure(&send, &Exit::Outward);
         assert_eq!(gave_up(&exhausted), Some(Exit::Exhausted));

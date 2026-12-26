@@ -29,6 +29,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::net::TcpSocket;
 use tower::ServiceExt;
 
 const MODEL: &str = "qwen-home:latest";
@@ -54,14 +55,18 @@ async fn chat(State(o): State<Ollama>, Json(_): Json<Value>) -> Json<Value> {
     )
 }
 
-/// A free port with nothing listening on it yet: Ollama "not started".
-async fn closed_port() -> u16 {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap().port()
+/// A port nothing listens on yet, held for as long as the socket lives: Ollama "not started".
+/// Bound, not listening and without SO_REUSEADDR, so nothing else can be given it meanwhile.
+fn closed_port() -> (TcpSocket, u16) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(false).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
 }
 
-/// Starts the fake Ollama on `port` (Ollama "came up").
-async fn start_ollama(port: u16) -> Ollama {
+/// Starts the fake Ollama on the port `held` holds (Ollama "came up"): never free in between.
+fn start_ollama(held: TcpSocket) -> Ollama {
     let o = Ollama::default();
     let app = Router::new()
         .route("/api/tags", get(tags))
@@ -71,9 +76,7 @@ async fn start_ollama(port: u16) -> Ollama {
         )
         .route("/v1/chat/completions", post(chat))
         .with_state(o.clone());
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .unwrap();
+    let listener = held.listen(1024).unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     o
 }
@@ -107,7 +110,7 @@ async fn after_a_failed_check_a_second_look_offers_ollama_again_and_shares_one_c
     let db = Database::init(&tmp.path().join("data")).await.unwrap();
     let none = HashSet::new();
     let reg = EngineRegistry::default();
-    let port = closed_port().await;
+    let (held, port) = closed_port();
     let env = env_at(port);
 
     // Down: the look fails and Ollama stays out
@@ -121,7 +124,7 @@ async fn after_a_failed_check_a_second_look_offers_ollama_again_and_shares_one_c
     ));
 
     // Up: one look and it is offered again
-    let ollama = start_ollama(port).await;
+    let ollama = start_ollama(held);
     assert_eq!(
         reg.recheck_joined(EngineId::Ollama, &env, Duration::from_secs(3))
             .await,
@@ -193,7 +196,7 @@ async fn a_second_look_never_holds_a_turn_past_its_limit() {
 
 #[tokio::test]
 async fn the_watcher_finds_ollama_once_it_comes_up_with_no_call_from_the_app() {
-    let port = closed_port().await;
+    let (held, port) = closed_port();
     let reg = Arc::new(EngineRegistry::default());
     reg.store(vec![(EngineId::Ollama, failed())]);
     let delays = [Duration::from_millis(40)];
@@ -207,7 +210,7 @@ async fn the_watcher_finds_ollama_once_it_comes_up_with_no_call_from_the_app() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(reg.status(EngineId::Ollama), EngineStatus::Error);
 
-    let ollama = start_ollama(port).await;
+    let ollama = start_ollama(held);
     tokio::time::timeout(Duration::from_secs(10), async {
         while reg.status(EngineId::Ollama) != EngineStatus::Ready {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -353,7 +356,7 @@ async fn a_bot_pinned_to_ollama_runs_once_ollama_is_back_and_the_space_counts_it
     ] {
         std::env::remove_var(var);
     }
-    let port = closed_port().await;
+    let (held, port) = closed_port();
     let root = format!("http://127.0.0.1:{port}");
     std::env::set_var("OLLAMA_URL", &root);
 
@@ -414,7 +417,7 @@ async fn a_bot_pinned_to_ollama_runs_once_ollama_is_back_and_the_space_counts_it
     );
 
     // Ollama comes up. The cache still says it failed, and nobody presses Re-check
-    let ollama = start_ollama(port).await;
+    let ollama = start_ollama(held);
     state.engines.store(vec![(EngineId::Ollama, failed())]);
     let (text, _) = turn(&app, &state, &kid).await;
     assert!(text.contains("lights are off"), "{text}");
@@ -434,7 +437,7 @@ async fn a_bot_pinned_to_ollama_runs_once_ollama_is_back_and_the_space_counts_it
     state.engines.set_enabled(EngineId::Ollama, true);
 
     // A bot not pinned to Ollama, with Ollama down and nothing else: the usual setup card
-    let port2 = closed_port().await;
+    let (_held2, port2) = closed_port();
     std::env::set_var("OLLAMA_URL", format!("http://127.0.0.1:{port2}"));
     state.engines.store(vec![(EngineId::Ollama, failed())]);
     let mut body = k.clone();

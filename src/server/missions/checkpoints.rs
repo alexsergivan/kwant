@@ -1789,6 +1789,20 @@ mod tests {
         assert_eq!(effect(&req("mcp__kwnt_tools__delegate", crate::mcp::SELF_SERVER_NAME, json!({}), d), f), "external");
     }
 
+    /// The record is masked in two steps; what the first leaves must be something the second reads.
+    #[test]
+    fn a_call_record_keeps_these_values_out() {
+        for (command, value) in [
+            ("Set `password=`\"q7hunterq7\" in the file", "q7hunterq7"),
+            ("Set `token=`,Zq8VwK3mT9pL2rX4e7", "Zq8VwK3mT9pL2rX4e7"),
+            ("Set `token=`/`password=`\"Zq8VwK3mT9pL2rX4e7\"", "Zq8VwK3mT9pL2rX4e7"),
+            ("api key: `cat token=tulip7` then Zq8VwK3mT9pL2rX4e7 `b`", "Zq8VwK3mT9pL2rX4e7"),
+        ] {
+            let s = summary("Bash", &json!({ "command": command }));
+            assert!(!s.contains(value) && s.contains("removed key"), "{command}: {s}");
+        }
+    }
+
     #[test]
     fn summaries_never_carry_bodies_or_secrets() {
         let s = summary("Write", &json!({"file_path": "a.txt", "content": "TOP SECRET BODY"}));
