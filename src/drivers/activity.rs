@@ -731,11 +731,11 @@ fn hold_from(text: &str) -> usize {
 /// Where the credential starts when `head`, the text about to stream, ends before its value is
 /// whole, so the key is held with it. The same pairs [`crate::profiles::classify::mask_credentials`]
 /// masks: `password:` or `password =` with the value still to come (`next`, the held text, starts
-/// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is not all lowercase
-/// (so "Bearer tokens expire" is prose), and `password = "` with the closing quote still to come.
+/// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is no prose (so
+/// "Bearer tokens expire" goes out), and `password = "` with the closing quote still to come.
 /// A credential word on its own ("the password field") is not held.
 fn value_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::is_credential_key;
+    use crate::profiles::classify::{is_credential_key, is_prose_after_bearer};
     let is_key = |word: &str| -> bool {
         // `"password"` and `X-Api-Key` count; the name is the trailing run of name characters
         let word = word.strip_suffix(['"', '\'']).unwrap_or(word);
@@ -775,7 +775,7 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
                     return Some(prev_at);
                 }
             }
-            if scheme == "bearer" && !next_word.is_empty() && !next_word.bytes().all(|b| b.is_ascii_lowercase()) {
+            if scheme == "bearer" && !is_prose_after_bearer(next_word) {
                 return Some(at);
             }
         }

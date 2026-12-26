@@ -537,6 +537,16 @@ pub(crate) fn is_credential_key(name: &str) -> bool {
             .any(|k| after_separator(k, false))
 }
 
+/// Whether `word`, what stands between a bare `Bearer` and the next space, is prose rather than a
+/// key: all lowercase ("Bearer token", "bearer of"), also with a sentence's punctuation after it
+/// ("a Bearer header."). Punctuation inside it (`abc.def`) or on its own (`...`) is no prose, nor
+/// is a word before a colon: a value may follow (`Bearer value: …`). The live text asks this too,
+/// so what is shown live is what is saved.
+pub(crate) fn is_prose_after_bearer(word: &str) -> bool {
+    let bare = word.trim_end_matches(['.', ',', ';', '!', '?', ')']);
+    word.is_empty() || (!bare.is_empty() && bare.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
 /// Masks the password in URL userinfo, keeping the user and host:
 /// `postgres://bob:hunter2@db/x` → `postgres://bob:[redacted]@db/x`.
 fn mask_url_passwords(text: &str) -> String {
@@ -630,11 +640,11 @@ pub fn mask_credentials(text: &str) -> String {
         }
         let mut j;
         if name == "bearer" {
-            // a bare `Bearer <token>`; an all-lowercase word is prose ("Bearer token", "bearer of")
+            // a bare `Bearer <token>`, unless the word after it is prose
             j = skip_spaces(i);
             let word = &text[j..];
             let word = &word[..word.find(char::is_whitespace).unwrap_or(word.len())];
-            if j == i || word.is_empty() || word.bytes().all(|b| b.is_ascii_lowercase()) {
+            if j == i || is_prose_after_bearer(word) {
                 continue;
             }
         } else {
