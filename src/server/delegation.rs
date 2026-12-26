@@ -5,8 +5,10 @@
 use super::routes::{continue_once_if_capped_as, scope_for, try_kwant_turn, TurnOpts};
 use super::AppState;
 use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
+use crate::db::questions::Question;
 use crate::db::spaces::SpaceId;
 use crate::db::threads::{Delegation, DelegationLinks, NewDelegation, Thread, MAX_TASK_CHARS};
+use crate::db::DbError;
 use crate::drivers::RuntimeEvent;
 use axum::{
     extract::{Path, Query, State},
@@ -560,7 +562,9 @@ const WAITED_RESULT_CHARS: usize = 4000;
 /// - it completed and asked the person nothing: each starts, with the result added to its task;
 /// - it completed but waits for the person's answer: they stay parked, and the chat says so
 ///   (the answer continues it, and [`resume_after_answer`] calls this again);
-/// - it failed, was stopped or cut short: they don't start and end as failed, saying why.
+/// - it failed, was stopped or cut short: they don't start and end as failed, saying why;
+/// - what decides this can't be read (the result, an open question, a bot): they stay parked as they
+///   are. An error is no answer. They move on when this is called again, at the latest at a restart.
 ///
 /// Returns how many started, and which ended without starting.
 pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> Released {
@@ -581,15 +585,28 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> Rel
             continue;
         }
         let who = name_of(state, &p.specialist_kwant_id).await;
-        let asked = open_question(state, &p).await;
+        // Only a completed one's question and result decide anything
+        let left = if p.status == "completed" { left_behind(state, &p).await } else { Ok((None, String::new())) };
+        let (asked, result) = match left {
+            Ok(left) => left,
+            Err(e) => {
+                let parked: Vec<&str> = waiting.iter().map(|d| d.id.as_str()).collect();
+                tracing::warn!(after = %p.id, ?parked, error = %e, "could not read what an ended hand-off left: the tasks that wait for it stay parked");
+                continue;
+            }
+        };
         // A result whose last line asks the person: there is no card to answer, so nothing
         // would start the waiting task later; it ends as not started, saying why
-        let result = if p.status == "completed" { result_of(state, &p).await } else { String::new() };
         let asked_in_reply = asked.is_none() && crate::router::sticky::asks_the_person(&result);
-        for d in waiting {
-            let (Ok(Some(lead)), Ok(Some(specialist))) =
-                (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
-            else {
+        for mut d in waiting {
+            let bots = match (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await) {
+                (Ok(lead), Ok(specialist)) => lead.zip(specialist),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::warn!(delegation = %d.id, after = %p.id, error = %e, "could not read a parked task's bots: it stays parked");
+                    continue;
+                }
+            };
+            let Some((lead, specialist)) = bots else {
                 // A bot it needed was removed (a hire's Undo can remove a made team's lead): it can
                 // never start, so it ends, saying why, and so does a chain behind it
                 let name = name_of(state, &d.specialist_kwant_id).await;
@@ -607,7 +624,10 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> Rel
                     if !state.db.unpark_delegation(&d.id, &task).await.unwrap_or(false) {
                         continue;
                     }
-                    let Ok(Some(d)) = state.db.get_delegation(&d.id).await else { continue };
+                    // The row as just saved, from the values in hand: from here on nothing can fail
+                    // before it starts, and nothing else changes a parked task's row
+                    d.task = task;
+                    d.after_delegation_id = None;
                     post_to_origin(
                         state,
                         &d,
@@ -1287,14 +1307,14 @@ pub async fn release_cut_short(state: &AppState, turns: &[crate::db::continuity:
 }
 
 /// A question the specialist asked in the delegation's thread that the person hasn't answered.
-async fn open_question(state: &AppState, d: &Delegation) -> Option<crate::db::questions::Question> {
-    state
-        .db
-        .list_questions(Some("open"), Some(&d.thread_id), None)
-        .await
-        .ok()?
-        .into_iter()
-        .find(|q| q.kwant_id == d.specialist_kwant_id && q.thread_id.as_deref() == Some(d.thread_id.as_str()))
+/// One that can't be read counts as none; [`read_open_question`] tells the two apart.
+async fn open_question(state: &AppState, d: &Delegation) -> Option<Question> {
+    read_open_question(state, d).await.ok().flatten()
+}
+
+async fn read_open_question(state: &AppState, d: &Delegation) -> Result<Option<Question>, DbError> {
+    let open = state.db.list_questions(Some("open"), Some(&d.thread_id), None).await?;
+    Ok(open.into_iter().find(|q| q.kwant_id == d.specialist_kwant_id && q.thread_id.as_deref() == Some(d.thread_id.as_str())))
 }
 
 /// A late answer to a question the specialist asked in an ended delegation's thread: the
@@ -1635,19 +1655,30 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
     Some(if stopped { Ended::Stopped(batch) } else { Ended::Results(batch) })
 }
 
-/// The specialist's last reply in a delegation thread.
+/// What stands for the result of a specialist that wrote no message.
+const NO_REPLY: &str = "(The result is in the chat above.)";
+
+/// The specialist's last reply in a delegation thread. One that can't be read counts as none;
+/// [`left_behind`] tells the two apart.
 async fn result_of(state: &AppState, d: &Delegation) -> String {
     let lead = name_of(state, &d.lead_kwant_id).await;
-    state
-        .db
-        .list_messages(&d.thread_id, 100)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .rev()
-        .find(|m| m.sender_role == "kwant" && m.sender_id != lead)
-        .map(|m| m.text)
-        .unwrap_or_else(|| "(The result is in the chat above.)".into())
+    last_reply(state, d, &lead).await.unwrap_or_else(|_| NO_REPLY.into())
+}
+
+/// The last message in `d`'s thread that a bot other than `lead` wrote, or [`NO_REPLY`].
+async fn last_reply(state: &AppState, d: &Delegation, lead: &str) -> Result<String, DbError> {
+    let messages = state.db.list_messages(&d.thread_id, 100).await?;
+    let reply = messages.into_iter().rev().find(|m| m.sender_role == "kwant" && m.sender_id != lead);
+    Ok(reply.map_or_else(|| NO_REPLY.into(), |m| m.text))
+}
+
+/// What a completed hand-off left for the tasks parked behind it: the question it still has open and
+/// its result. An error when one of them can't be read. So is a lead that can't be read: without its
+/// name, the task it wrote into the thread could pass for the result.
+async fn left_behind(state: &AppState, d: &Delegation) -> Result<(Option<Question>, String), DbError> {
+    let asked = read_open_question(state, d).await?;
+    let lead = state.db.get_kwant(&d.lead_kwant_id).await?.map_or_else(|| "A bot".to_string(), |k| k.name);
+    Ok((asked, last_reply(state, d, &lead).await?))
 }
 
 /// Gives the lead one turn in the origin chat with every result of the batch, so it checks them
