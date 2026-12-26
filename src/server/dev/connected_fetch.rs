@@ -447,6 +447,28 @@ mod tests {
         assert_eq!(p("git fetch origin main 2>&1 | tail -n 2"), f("", "origin", &["main"], false, false, false));
     }
 
+    /// push-to-main-uses-the-connection: a folder with a space, quoted.
+    #[test]
+    fn a_quoted_cd_is_followed() {
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my app")).unwrap();
+        for c in ["cd \"my app\" && git fetch origin main", "cd 'my app'; git fetch origin main"] {
+            let got = parse(c, t.path()).unwrap_or_else(|| panic!("{c}"));
+            assert_eq!(got.cd, Some(PathBuf::from("my app")), "{c}");
+            assert_eq!(bare(Some(got)), f("my app", "origin", &["main"], false, false, false), "{c}");
+        }
+        for c in [
+            "cd \"my $APP\" && git fetch origin main",
+            "cd \"my `pwd`\" && git fetch origin main",
+            "cd 'my \"app' && git fetch origin main",
+            "cd \"my app && git fetch origin main",
+            "cd \"../my app\" && git fetch origin main",
+            "cd \"/tmp\" && git fetch origin main",
+        ] {
+            assert_eq!(parse(c, t.path()), None, "{c}");
+        }
+    }
+
     #[test]
     fn any_other_shape_runs_as_written() {
         let t = folder();
