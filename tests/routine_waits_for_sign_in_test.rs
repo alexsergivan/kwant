@@ -15,7 +15,11 @@ use chrono::{DateTime, Duration as Span, Utc};
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::Database,
+    db::{
+        models::{NewLlmProfile, ProfileKey},
+        spaces::SpaceId,
+        Database,
+    },
     drivers::{
         engines::{EngineId, DISABLED_SETTING},
         RuntimeEvent,
@@ -34,21 +38,26 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-/// `$FAKE_DIR/login` says whether someone is signed in: `good` or `out`. A turn that ran adds a line
-/// to `$FAKE_DIR/turns`.
+/// `$FAKE_DIR/login` says whether someone is signed in: `good`, `out`, or `unreadable` (the check gives
+/// no clear answer). `$FAKE_DIR/calls` gets a line `check` for each sign-in check, and one with the
+/// engine's name for each turn that ran.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
+# An account's claude gets kwnt's provider overrides first, as `claude --settings <json> auth …`
+if [ "$1" = --settings ]; then shift 2; fi
 login=$(cat "$FAKE_DIR/login")
 case "$1" in
   --version) echo "2.1.358 (Claude Code)"; exit 0 ;;
   auth)
+    echo check >> "$FAKE_DIR/calls"
     if [ "$login" = out ]; then echo '{"loggedIn":false}'; exit 1; fi
+    if [ "$login" = unreadable ]; then echo 'Error: could not read the settings file'; exit 1; fi
     echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
 esac
 if [ "$login" = out ]; then
   echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Not logged in · Please run /login","usage":{"input_tokens":0,"output_tokens":0}}'
   exit 1
 fi
-echo claude >> "$FAKE_DIR/turns"
+echo claude >> "$FAKE_DIR/calls"
 echo '{"type":"result","is_error":false,"num_turns":1,"result":"the report","usage":{"input_tokens":3,"output_tokens":4}}'
 "#;
 
@@ -66,7 +75,7 @@ for a in "$@"; do
   prev="$a"
 done
 [ -n "$out" ] && echo "the report from codex" > "$out"
-echo codex >> "$FAKE_DIR/turns"
+echo codex >> "$FAKE_DIR/calls"
 exit 0
 "#;
 
@@ -129,10 +138,12 @@ async fn setup(on: &[EngineId], lost: bool) -> Env {
             std::env::remove_var(var);
         }
         std::env::set_var("OLLAMA_URL", "http://127.0.0.1:9");
+        // No turn on an API key ever leaves this computer
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
         dir
     });
     std::fs::write(fake.join("login"), "out").unwrap();
-    std::fs::write(fake.join("turns"), "").unwrap();
+    std::fs::write(fake.join("calls"), "").unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
     let (state, app, scheduler) = kwant_on(tmp.path()).await;
@@ -251,7 +262,29 @@ impl Env {
 
     /// Turns that ran on an engine.
     fn turns(&self) -> usize {
-        std::fs::read_to_string(self.fake.join("turns")).unwrap().lines().count()
+        self.calls().iter().filter(|c| *c != "check").count()
+    }
+
+    /// What the fakes were called for, oldest first: `check`, or the engine a turn ran on.
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.fake.join("calls")).unwrap().lines().map(String::from).collect()
+    }
+
+    fn forget_calls(&self) {
+        std::fs::write(self.fake.join("calls"), "").unwrap();
+    }
+
+    /// kwant's own check of this computer's Claude sign-in finds it so; no turn runs.
+    async fn check_finds(&self, login: &str) {
+        std::fs::write(self.fake.join("login"), login).unwrap();
+        ok(&self.app, "POST", "/api/engines/recheck", None).await;
+    }
+
+    /// Asserts that `routine` started at its time and its one run ended as `status`.
+    async fn assert_ran_at_once(&self, routine: &str, status: &str) {
+        let runs = self.runs(routine).await;
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!((&runs[0]["status"], &runs[0]["note"]), (&json!(status), &Value::Null), "{runs:?}");
     }
 
     /// Notifications since the last call: kind, title and body.
@@ -376,10 +409,8 @@ async fn a_waiting_routine_still_waits_after_a_restart_and_runs_once() {
 #[tokio::test]
 async fn a_routine_waits_when_only_the_check_found_the_sign_in_gone() {
     let env = setup(&[EngineId::Claude], false).await;
-    for login in ["good", "out"] {
-        std::fs::write(env.fake.join("login"), login).unwrap();
-        ok(&env.app, "POST", "/api/engines/recheck", None).await;
-    }
+    env.check_finds("good").await;
+    env.check_finds("out").await;
     let report = env.routine("Report", daily(), None).await;
     env.comes_due(&report).await;
     env.assert_waits(&report).await;
@@ -399,6 +430,94 @@ async fn a_routine_waits_when_the_sign_in_was_gone_after_a_restart() {
     env.assert_waits(&report).await;
     env.sign_in().await;
     env.assert_ran_late_once(&report).await;
+}
+
+/// Right after a start, routines due together share one sign-in check, and each one waits.
+#[tokio::test]
+async fn routines_due_together_after_a_restart_share_one_check() {
+    let env = setup(&[EngineId::Claude], false).await;
+    let usage = kwnt::profiles::usage::AccountUsage::new(Default::default(), "turn", Utc::now());
+    env.state.db.record_profile_usage("prf_system_claude", &usage).await.unwrap();
+    let mut routines = Vec::new();
+    for name in ["One", "Two", "Three"] {
+        routines.push(env.routine(name, daily(), None).await);
+    }
+    let env = env.restart().await;
+    env.forget_calls();
+    for r in &routines {
+        env.state.db.set_routine_schedule_state(r, Some(Utc::now() - Span::seconds(5)), true, None).await.unwrap();
+    }
+    env.pass().await;
+    for r in &routines {
+        env.assert_waits(r).await;
+    }
+    assert_eq!(env.calls(), ["check"]);
+}
+
+/// Guard: while one account is known to work, a routine starts without waiting for the check of
+/// another one that has no answer yet.
+#[tokio::test]
+async fn with_an_account_known_to_work_a_routine_waits_for_no_check() {
+    let env = setup(&[EngineId::Claude], false).await;
+    env.sign_in().await;
+    let work = json!({"engine": "claude", "name": "Work", "kind": "cli_home", "priority": 30});
+    let work = id(&ok(&env.app, "POST", "/api/profiles", Some(work)).await);
+    let report = env.routine("Report", daily(), None).await;
+    env.state.profiles.invalidate(&work);
+    env.forget_calls();
+    env.comes_due(&report).await;
+    env.assert_ran_at_once(&report, "ok").await;
+    assert_eq!(env.calls().first().map(String::as_str), Some("claude"), "the turn came before any check");
+}
+
+/// Guard: only the check found Claude signed out, and another account works: the routine runs there.
+#[tokio::test]
+async fn a_sign_in_the_check_found_gone_holds_nothing_while_another_account_works() {
+    let env = setup(&[EngineId::Claude, EngineId::Codex], false).await;
+    env.check_finds("good").await;
+    env.check_finds("out").await;
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    env.assert_ran_at_once(&report, "ok").await;
+    assert_eq!(env.turns(), 1);
+}
+
+/// Guard: ...and an API key is such an account. Its turn fails here, as nothing can be reached.
+#[tokio::test]
+async fn a_sign_in_the_check_found_gone_holds_nothing_while_there_is_an_api_key() {
+    let env = setup(&[EngineId::Claude, EngineId::AnthropicApi], false).await;
+    env.check_finds("good").await;
+    env.check_finds("out").await;
+    let key = NewLlmProfile {
+        engine: "claude".into(),
+        name: "Key".into(),
+        kind: "api_key".into(),
+        home_dir: None,
+        priority: 30,
+        enabled: true,
+        is_default: false,
+    };
+    let key = env.state.db.create_profile(&SpaceId::default_space(), &key).await.unwrap();
+    env.state.db.set_profile_key(&key.id, &ProfileKey("sk-ant-made-up".into())).await.unwrap();
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    let runs = env.state.db.list_routine_runs(&report, 10).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_ne!(runs[0].status, "skipped", "it started");
+}
+
+/// Guard: a check that fails without saying "signed out" is no lost sign-in, though the account
+/// worked before: nothing waits, the run fails as before.
+#[tokio::test]
+async fn a_check_without_a_clear_answer_holds_nothing() {
+    let env = setup(&[EngineId::Claude], false).await;
+    env.check_finds("good").await;
+    env.check_finds("unreadable").await;
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    env.assert_ran_at_once(&report, "error").await;
+    env.sign_in().await;
+    assert_eq!(env.runs(&report).await.len(), 1, "nothing waited");
 }
 
 /// Guard: with another account that works, the routine runs there at its time.
