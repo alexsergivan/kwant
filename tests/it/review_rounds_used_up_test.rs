@@ -21,7 +21,7 @@ const FINISHED: &str = "Branch is ready. test result: ok. 9 passed; 0 failed\nDo
 /// Only the last fix's block says this, and only the block of the step after it says the second.
 const LAST_FIX: &str = "This is the last fix: no review follows it";
 const NOT_REVIEWED: &str = "the last fix after it wasn't reviewed again";
-/// Only the block of the step after "Finish as it is" says this.
+/// Only the block of the step after "Skip the fix" says this.
 const LEFT_OPEN: &str = "The person chose to go on with them open";
 
 struct Team {
@@ -215,9 +215,9 @@ async fn fix_it_fixes(tag: &'static str, stops: &str, review: &str, open: &str) 
     let t = on_the_last_review(tag, "superpowers", stops, "review", &[review, FIXED, CLEAN, FINISHED]).await;
     t.review(review.lines().next().unwrap()).await;
     let (card, words, choices) = t.card().await;
-    assert!(words.contains(&format!("still found {open} in “add a search page”")), "{words}");
+    assert!(words.contains(&format!("Code review still found {open} to fix in “add a search page”")), "{words}");
     assert!(!words.contains("starts building"), "{words}");
-    assert_eq!(choices, ["Fix it", "Finish as it is"]);
+    assert_eq!(choices, ["Fix it", "Skip the fix"]);
     assert_eq!(t.turns_on(&STEPS), [0, 1, 0], "it waits for the person");
 
     t.answer(&card, json!({"choice": 0})).await;
@@ -244,12 +244,12 @@ async fn every_asks_and_fix_it_fixes() {
     fix_it_fixes("rrufixe", "every", ONE_IMPORTANT, "1 important thing").await;
 }
 
-/// "Finish as it is" goes on, and the next step is told what stays open.
-async fn finish_as_it_is_goes_on(tag: &'static str, stops: &str, review: &str) {
+/// "Skip the fix" goes on, and the next step is told what stays open.
+async fn skipping_the_fix_goes_on(tag: &'static str, stops: &str, review: &str) {
     let t = on_the_last_review(tag, "superpowers", stops, "review", &[review, FINISHED]).await;
     t.review(review.lines().next().unwrap()).await;
     let (card, _, choices) = t.card().await;
-    assert_eq!(choices, ["Fix it", "Finish as it is"]);
+    assert_eq!(choices, ["Fix it", "Skip the fix"]);
     t.answer(&card, json!({"choice": 1})).await;
     t.until("Branch is ready.").await;
     assert_eq!(t.turns_on(&STEPS), [0, 1, 1]);
@@ -259,18 +259,18 @@ async fn finish_as_it_is_goes_on(tag: &'static str, stops: &str, review: &str) {
 }
 
 #[tokio::test]
-async fn never_with_a_critical_finding_finishes_as_it_is() {
-    finish_as_it_is_goes_on("rruleaven", "never", ONE_CRITICAL).await;
+async fn never_with_a_critical_finding_skips_the_fix() {
+    skipping_the_fix_goes_on("rruleaven", "never", ONE_CRITICAL).await;
 }
 
 #[tokio::test]
-async fn before_build_finishes_as_it_is() {
-    finish_as_it_is_goes_on("rruleaveb", "before_build", ONE_IMPORTANT).await;
+async fn before_build_skips_the_fix() {
+    skipping_the_fix_goes_on("rruleaveb", "before_build", ONE_IMPORTANT).await;
 }
 
 #[tokio::test]
-async fn every_finishes_as_it_is() {
-    finish_as_it_is_goes_on("rruleavee", "every", ONE_IMPORTANT).await;
+async fn every_skips_the_fix() {
+    skipping_the_fix_goes_on("rruleavee", "every", ONE_IMPORTANT).await;
 }
 
 /// A plain yes says neither choice, so nothing is left open on it.
@@ -341,8 +341,8 @@ async fn the_changes_api_names_the_choices_and_takes_both() {
     let t = on_the_last_review("rruapifix", "superpowers", "never", "review", &[ONE_CRITICAL, "Looking at it now."]).await;
     t.review("Anyone can read the notes.").await;
     let gate = t.view().await["gate"].clone();
-    assert_eq!(gate["choices"], json!(["Fix it", "Finish as it is"]), "{gate}");
-    assert_eq!(gate["tab_line"], "The Code review still found 3 things", "{gate}");
+    assert_eq!(gate["choices"], json!(["Fix it", "Skip the fix"]), "{gate}");
+    assert_eq!(gate["tab_line"], "Code review found 3 things to fix", "{gate}");
     let (s, v) = t.gate(json!({"action": "ask_changes"})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     t.until("Looking at it now.").await;
@@ -365,7 +365,7 @@ async fn a_last_step_that_waits_on_its_card_keeps_the_change_open() {
     t.review("One of them matters.").await;
     assert!(t.view().await["closed_at"].is_null(), "the card can still be answered");
     let (card, words, _) = t.card().await;
-    assert!(words.contains("the change ends with them open"), "{words}");
+    assert!(words.contains("the change ends with it open"), "{words}");
     t.answer(&card, json!({"choice": 0})).await;
     t.until("All good now.").await;
     assert_eq!(t.turns_on(&["Build", "Code review"]), [1, 2]);
