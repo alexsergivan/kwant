@@ -22,6 +22,8 @@
 mod common;
 #[path = "../support/mock_github.rs"]
 mod mock_github;
+#[path = "../support/number_browser.rs"]
+mod number_browser;
 
 // Group 1: Dev mode
 mod dev_any_git_test;
@@ -64,6 +66,7 @@ mod cloud_signin_test;
 mod chat_busy_send_test;
 mod restart_browser_step_test;
 mod unread_page_test;
+mod retry_asks_first_test;
 
 // Group 6: work that runs by itself
 mod task_after_a_send_test;
@@ -79,6 +82,7 @@ mod check_question_stays_test;
 mod dropped_retry_says_so_test;
 
 // Groups 5 and 6: a browser step whose answer never came
+mod click_by_number_test;
 mod lost_browser_answer_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
@@ -95,3 +99,6 @@ mod stuck_routine_says_went_silent_test;
 
 // Groups 5 and 6: a routine run AutoFix starts again, told what the earlier runs did
 mod routine_retry_says_what_was_done_test;
+
+// Groups 5 and 6: a Framework review whose rounds are used up
+mod review_rounds_used_up_test;

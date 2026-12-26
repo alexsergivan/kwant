@@ -56,6 +56,25 @@ pub struct DriveState {
     pub review_rounds: u32,
     /// The last review's findings, for the Build step's next round.
     pub findings: Option<String>,
+    /// How many of them were critical, how many important, and how many the review counted without a
+    /// level (Spec Kit's tasks). All 0 when it gave no number, or the change was saved before kwnt kept this.
+    pub critical: u32,
+    pub important: u32,
+    pub other: u32,
+    /// The rounds were used up with nothing critical open, in `never`: the Build got its one last
+    /// fix, which no review follows. Set once per change.
+    pub last_fix: bool,
+    /// The rounds were used up and the person sent the Build back once more: their note, "" without one.
+    pub fix_asked: Option<String>,
+    /// The rounds were used up and the person went on with the findings open.
+    pub left_open: bool,
+}
+
+impl DriveState {
+    /// What a different step "now" starts with: the watchdog's count is over, the review's part stays.
+    pub fn for_next_step(&mut self) -> DriveState {
+        DriveState { step_id: None, nudges: 0, last_nudge_at: None, retried: false, stuck_at: None, stuck_line: None, ..std::mem::take(self) }
+    }
 }
 
 /// df6c, [`Change::path_by`]: the path was set when the change started (the person picked it on

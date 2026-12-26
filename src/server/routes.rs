@@ -934,6 +934,10 @@ pub struct SendChatPayload {
     /// else is dropped.
     #[serde(default)]
     pub guide_screen: Option<serde_json::Value>,
+    /// The person pressed Retry, so this is their last message again: refused while the chat asks
+    /// them to check a step first ([`super::waiting::check_before_retry`]).
+    #[serde(default)]
+    pub retry: bool,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -1853,17 +1857,7 @@ fn order_dependents<T>(queue: &mut std::collections::VecDeque<(Kwant, String, St
 where
     T: AsRef<str>,
 {
-    for _ in 0..queue.len() {
-        let misplaced = queue.iter().enumerate().find_map(|(i, (_, _, _, after))| {
-            let p = after.as_ref()?;
-            let at = queue.iter().position(|(k, _, _, _)| k.id == p.as_ref())?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { return };
-        if let Some(item) = queue.remove(i) {
-            queue.insert(at, item);
-        }
-    }
+    crate::router::waited_for_first(queue.make_contiguous(), |(_, _, _, after), (k, _, _, _)| after.as_ref().is_some_and(|p| k.id == p.as_ref()));
 }
 
 /// A teammate's result @mentioned one already in this chain of relays.
@@ -2075,15 +2069,7 @@ pub(super) async fn delegate_mentions(
         }
     }
     // Teammates waited for start first, so their delegation exists when the waiting one is created
-    for _ in 0..targets.len() {
-        let misplaced = targets.iter().enumerate().find_map(|(i, k)| {
-            let at = targets.iter().position(|t| Some(&t.id) == after_of.get(&k.id))?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { break };
-        let k = targets.remove(i);
-        targets.insert(at, k);
-    }
+    crate::router::waited_for_first(&mut targets, |k, other| after_of.get(&k.id) == Some(&other.id));
     let mut started: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut created = Vec::new();
     let mut sent = 0;
@@ -2171,11 +2157,15 @@ pub(super) async fn delegate_mentions(
         let after = match (wait_on.get(&specialist.id), after_of.get(&specialist.id)) {
             (Some(own), _) => Some(own.clone()),
             (None, Some(p)) => {
-                let earlier = || mine.iter().find(|d| d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
+                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                let asked = targets_mentioned(&found.targets, scope, p);
+                // Asked in this message and refused: an older task it is still on isn't the one meant,
+                // unless that is why it was refused, or the message only credited it
+                let refused = asked && skipped.iter().any(|(n, why)| *n == name && why != STILL_ON_IT && why != CREDIT_ONLY);
+                let earlier = || mine.iter().find(|d| !refused && d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
                 match started.get(p).cloned().or_else(earlier) {
                     Some(id) => Some(id),
-                    None if targets_mentioned(&found.targets, scope, p) => {
-                        let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                    None if asked => {
                         skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
                         continue;
                     }
@@ -4340,7 +4330,12 @@ async fn run_kwant_turn_inner(
                 // Every engine here is known to refuse a no-tools turn, and none can hold its tools
                 crate::profiles::no_tools::nothing_left_line(&target_kwant.name)
             } else if brief_turn && (rehearse_blocked || had_attempts) {
-                if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+                // The account it would have run on is out: that one is named, not the engine
+                let out = if mcp_turn.is_some() { Box::pin(super::profile_turn::brief_account_out(state, target_kwant, pin)).await } else { None };
+                if let Some(text) = out {
+                    opts.leave_why(&target_kwant.name, &text);
+                    text
+                } else if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
                     super::dev::map::draw::engine_refused_line(&target_kwant.name)
                 } else {
                     super::dev::tickets::engine_refused_line(&target_kwant.name)
@@ -5450,6 +5445,12 @@ pub async fn send_chat(
     // G3: a 6th picked part of a page gets a code the composer can name
     if let Some(r) = super::attachments::too_many_points(&state, &payload.attachment_ids).await {
         return r;
+    }
+    // Before the message is saved and before its `client_message_id` counts as used
+    if payload.retry && from_person {
+        if let Some(r) = super::waiting::check_before_retry(&state, &payload).await {
+            return r;
+        }
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());

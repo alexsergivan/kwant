@@ -432,12 +432,12 @@ const Footer: React.FC<{
         <p className="min-w-0 flex-1 flex items-center gap-2 text-ui text-zinc-100">
           <Hand size={16} aria-hidden="true" className="shrink-0 text-warn" />
           <span>
-            <span className="font-semibold text-warn">Waiting for you</span> · {c.gate_id ? `Approve the ${step.label}` : `Check the ${step.label}`}
+            <span className="font-semibold text-warn">Waiting for you</span> · {c.gate_line ?? (c.gate_id ? `Approve the ${step.label}` : `Check the ${step.label}`)}
           </span>
         </p>
         {onOpenApproval && (
           <button type="button" onClick={() => onOpenApproval(c)} className={`${buttonClass({ variant: 'primary' })} justify-center ${phone ? 'w-full' : 'shrink-0'}`} data-building-open-approval>
-            {c.gate_id ? 'Open the approval' : 'Open the team chat'}
+            {!c.gate_id ? 'Open the team chat' : c.gate_line ? 'Open the card' : 'Open the approval'}
             <ChevronRight size={15} aria-hidden="true" />
           </button>
         )}

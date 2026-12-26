@@ -253,6 +253,26 @@ impl Database {
         self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND NOT {CHECK_FIRST}")).await
     }
 
+    /// The newest open question in one chat that asks the person to check a step first
+    /// ([`CHECK_FIRST`]). The chat is matched as [`Self::close_in_chat`] matches it.
+    pub async fn check_question_in_chat(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+    ) -> Result<Option<String>, DbError> {
+        let (chat, id) = match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => ("thread_id = ?", t),
+            (None, Some(c), _) => ("channel_id = ? AND thread_id IS NULL", c),
+            (None, None, Some(k)) => ("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k),
+            (None, None, None) => return Ok(None),
+        };
+        let sql = format!(
+            "SELECT question FROM waiting_on_person WHERE status != 'closed' AND {chat} AND {CHECK_FIRST} ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        );
+        Ok(sqlx::query_scalar(&sql).bind(id).fetch_optional(&self.pool).await?)
+    }
+
     async fn close_in_chat(
         &self,
         channel_id: Option<&str>,

@@ -593,12 +593,12 @@ impl Watched {
 
 /// How a run fails after a busy step that may reach outside.
 fn may_have_sent() -> String {
-    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into() }, &Exit::Outward)
+    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into(), sends: false }, &Exit::Outward)
 }
 
 /// How a run fails when a step that only reads stayed busy.
 fn only_read() -> String {
-    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into() }, &Exit::Exhausted)
+    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into(), sends: false }, &Exit::Exhausted)
 }
 
 const SIGNED_OUT: &str = "Not logged in";
