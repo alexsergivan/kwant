@@ -430,6 +430,25 @@ mod tests {
         assert!(line.contains("in the middle of running a command, which may already have gone out."), "{line}");
     }
 
+    /// check-question-row-says-check: a bot's row shows only the question of both lines that ask the person to check
+    /// first (`checkLine`, frontend/src/chatsTab.ts), so each has a sentence that starts with "Check whether".
+    /// Reword that opening only together with the row.
+    #[test]
+    fn both_lines_that_ask_to_check_first_have_a_sentence_the_row_can_show() {
+        use crate::server::busy_retry::{ask_line, note, take, Exit};
+        for name in ["Ben", "Dr. Ann", "O'Neil"] {
+            let mut t = turn(&[step("mcp__slack__send_message", false)], None);
+            t.kwant_name = name.into();
+            let restart = outward_line(&t, &cut_off_outward(&t).unwrap());
+            note("row-check", "browser_act", &json!({}), true);
+            let busy = ask_line(name, &take("row-check").unwrap(), &Exit::Outward);
+            for (line, went) in [(restart, "out"), (busy, "through")] {
+                let question = format!(". Check whether it went {went}, then tell {name} in the chat whether to do it again.");
+                assert!(line.ends_with(&question), "{line}");
+            }
+        }
+    }
+
     /// 33n: the model still gets the exact tool names in its bracketed note.
     #[test]
     fn the_models_note_keeps_the_exact_tool_names() {
