@@ -1539,6 +1539,30 @@ mod tests {
         }
     }
 
+    /// bearer-label-hides-its-value: what is glued to the value goes with it, once cleaned and when
+    /// `scrub_text` runs after it, which can no longer read the name that was hidden.
+    #[test]
+    fn what_is_glued_to_a_value_after_a_bearer_label_is_hidden_with_it() {
+        let (one, two) = ("8CZHmSZJtef144R1WN", "Qp7Lk2Vn9sXw4Rt8");
+        for (text, want) in [
+            ("DEBUG Bearer params: token={1}&sig={2} status=401", "DEBUG Bearer [redacted] [redacted] status=401"),
+            ("INFO oauth Bearer grant: client_secret={1}&code={2}", "INFO oauth Bearer [redacted] [redacted]"),
+            ("bearer = token={1}&sig={2}", "bearer = [redacted]"),
+            (
+                "curl -H \"Bearer header: password={1}&otp={2}\" https://api.example.com",
+                "curl -H \"Bearer [redacted] [redacted]\" https://api.example.com",
+            ),
+            ("Bearer callback: https://app.example.com/cb?state=xyz&code={2}", "Bearer [redacted] [redacted]"),
+            ("Bearer params: token={1};sig={2}, then b", "Bearer [redacted] [redacted], then b"),
+            ("(Bearer params: token={1},{2}) b", "(Bearer [redacted] [redacted]) b"),
+        ] {
+            let once = mask_credentials(&text.replace("{1}", one).replace("{2}", two));
+            let twice = crate::import::scrub::scrub_text(&once).0;
+            assert_eq!(once, want, "{text}");
+            assert_eq!(twice, want, "cleaned twice: {text}");
+        }
+    }
+
     #[test]
     fn a_label_after_bearer_hides_its_value_in_a_short_error() {
         for (text, want) in [
