@@ -1,3 +1,3 @@
 ### Fixed
 
-- Amber buttons are easier to read under the mouse in light mode. The amber text is a little darker everywhere in light mode; dark mode is unchanged. (#3046)
+- Amber buttons are easier to read under the mouse in light mode. Amber words are a little darker in light mode; amber dots, meters and borders keep their colour, and dark mode is unchanged. (#3046)
