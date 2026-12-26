@@ -253,7 +253,10 @@ impl Env {
     /// stopped, so the run is first to look at the chat after the sign-in.
     async fn work_ahead(&self, says: &str) {
         std::fs::write(self.fake.join("ahead"), says).unwrap();
-        self.set_time("UPDATE messages SET created_at = ?", Utc::now() - Span::hours(7)).await;
+        // Shifted in SQL, which keeps the column's own format. A bound time is written with a `T`,
+        // which sorts after the space: on the same day these would count as newer than the reply.
+        let sql = "UPDATE messages SET created_at = datetime(created_at, '-7 hours')";
+        self.state.db.exec_raw_for_test(sql).await.unwrap();
         let started = ok(&self.app, "POST", "/api/work-ahead/run", None).await;
         assert_eq!(started["started"].as_array().unwrap().len(), 1, "the chat is quiet, so a run starts: {started}");
         wait_for("the work-ahead run to end", || async {
