@@ -1960,9 +1960,6 @@ pub(super) struct Relay<'a> {
     pub source: &'a crate::db::threads::Delegation,
     /// Teammates already in this chain of relays, `from` included: never handed the work back.
     pub chain: Vec<String>,
-    /// Teammates the lead has working alongside it (open, or ran at the same time): the lead's one
-    /// follow-up sees their results next to this one, so they aren't handed it again.
-    pub alongside: Vec<String>,
 }
 
 /// A team lead's @mentions in its team channel hand work on as delegations, not handoff turns:
@@ -2057,7 +2054,8 @@ pub(super) async fn delegate_mentions(
         }
         if relay.is_some_and(|r| r.chain.contains(&k.id)) {
             skipped.push((k.name.clone(), RELAY_PING_PONG.to_string()));
-        } else if relay.is_some_and(|r| r.alongside.contains(&k.id)) {
+        } else if relay.is_some_and(|r| mine.iter().any(|d| d.specialist_kwant_id == k.id && super::delegation::ran_alongside(d, r.source))) {
+            // The lead's one follow-up sees that teammate's result next to this one
             continue;
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
@@ -2208,6 +2206,8 @@ pub(super) async fn delegate_mentions(
                 room -= 1;
                 created.push(c);
             }
+            // Its longer text is for a bot or program that can try again; the chat keeps its one line
+            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), "database error".to_string())),
             Err((_, why)) => skipped.push((specialist.name.clone(), why.trim_end_matches('.').to_string())),
         }
     }

@@ -115,7 +115,8 @@ pub(super) fn solo_done_line(reply: &str, teammates: &[&str]) -> Option<String> 
 /// request on its own: in the person's chat (not inside a hand-off), with a `Done: …` last line,
 /// handing nothing on by @mention, and with no hand-off of its own from this chat that is open
 /// or was made since the person's last message here. A lead's request with hand-offs is left to
-/// [`after_lead_turn`], which marks its results turn as before. Same shape as [`mark_done`].
+/// [`after_lead_turn`], which marks its results turn as before. No mark when its hand-offs can't be
+/// read: one may still be open. Same shape as [`mark_done`].
 pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Option<Value> {
     if scope.delegation_depth != 0 {
         return None;
@@ -124,7 +125,8 @@ pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Op
     let text = solo_done_line(reply, &names)?;
     let context = scope.context_id(bot);
     let since = super::routes::last_user_message_at(scope, &context).await;
-    let handed_on = lead_delegations(&scope.state, &context, bot).await.iter().any(|d| d.is_open() || since.is_none_or(|s| d.created_at >= s));
+    let delegations = lead_delegations(&scope.state, &context, bot).await.map_err(|why| unread(bot, &context, "hand-offs", "no Done mark", &why)).ok()?;
+    let handed_on = delegations.iter().any(|d| d.is_open() || since.is_none_or(|s| d.created_at >= s));
     (!handed_on).then(|| json!({ "text": text, "at": Utc::now() }))
 }
 
@@ -132,7 +134,9 @@ pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Op
 pub(super) struct Snapshot {
     context: String,
     messages: HashSet<String>,
-    delegations: HashSet<String>,
+    /// `None` when they couldn't be read: nobody can say then what the turn handed on, so no
+    /// keep-going turn and no card follow it.
+    delegations: Option<HashSet<String>>,
     last_user: Option<String>,
 }
 
@@ -142,20 +146,38 @@ pub(super) async fn snapshot(state: &AppState, context: &str, lead: &Kwant) -> S
     Snapshot {
         context: context.to_string(),
         messages: msgs.iter().map(|m| m.id.clone()).collect(),
-        delegations: lead_delegations(state, context, lead).await.into_iter().map(|d| d.id).collect(),
+        delegations: lead_delegations(state, context, lead)
+            .await
+            .map(|all| all.into_iter().map(|d| d.id).collect())
+            .map_err(|why| unread(lead, context, "hand-offs", "no keep-going turn after this one", &why))
+            .ok(),
         last_user: msgs.iter().rev().find(|m| m.sender_role == "user").map(|m| m.id.clone()),
     }
 }
 
-async fn lead_delegations(state: &AppState, context: &str, lead: &Kwant) -> Vec<crate::db::threads::Delegation> {
-    state
-        .db
-        .list_delegations(Some(&lead.id), None, 100)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| d.origin_context().unwrap_or(&lead.id) == context)
-        .collect()
+/// `lead`'s hand-offs from the chat `context`. An error is not "none": each caller then leaves the
+/// chain as it is ([`unread`]).
+async fn lead_delegations(state: &AppState, context: &str, lead: &Kwant) -> Result<Vec<crate::db::threads::Delegation>, crate::db::DbError> {
+    let mut all = state.db.list_delegations(Some(&lead.id), None, 100).await?;
+    all.retain(|d| d.origin_context().unwrap_or(&lead.id) == context);
+    Ok(all)
+}
+
+/// The log line for a list that couldn't be read, and what isn't done because of it.
+fn unread(lead: &Kwant, context: &str, what: &str, so: &str, why: &crate::db::DbError) {
+    tracing::warn!(lead = %lead.id, context = %context, "the {what} can't be read, so {so}: {why}");
+}
+
+/// Whether a question card is open in the chat or thread `context`; one that can't be read counts
+/// as open, so nothing goes ahead past a question the person may still have.
+async fn question_open(state: &AppState, lead: &Kwant, context: &str) -> bool {
+    match state.db.list_questions(Some("open"), Some(context), None).await {
+        Ok(open) => !open.is_empty(),
+        Err(why) => {
+            unread(lead, context, "open questions", "no keep-going turn", &why);
+            true
+        }
+    }
 }
 
 /// The `meta.blocked` text saved on `lead`'s `reply` (its newest message with that text that is new
@@ -308,13 +330,21 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
             return Verdict::Moving;
         }
     }
-    let delegations = lead_delegations(state, &snap.context, lead).await;
+    // Hand-offs that can't be read, before the turn or now, may be new or open: the chain isn't pushed
+    let Some(before) = &snap.delegations else { return Verdict::Moving };
+    let delegations = match lead_delegations(state, &snap.context, lead).await {
+        Ok(delegations) => delegations,
+        Err(why) => {
+            unread(lead, &snap.context, "hand-offs", "no keep-going turn", &why);
+            return Verdict::Moving;
+        }
+    };
     // Handed on, or a hand-off of this lead here is still open or parked
-    if delegations.iter().any(|d| !snap.delegations.contains(&d.id) || d.is_open()) {
+    if delegations.iter().any(|d| !before.contains(&d.id) || d.is_open()) {
         return Verdict::Moving;
     }
     // A question card waits on the person here, or in a thread of this request's hand-offs
-    if !state.db.list_questions(Some("open"), Some(&snap.context), None).await.unwrap_or_default().is_empty() {
+    if question_open(state, lead, &snap.context).await {
         return Verdict::Moving;
     }
     let since = request_tail(&msgs).first().and_then(|m| m.created_at);
@@ -324,7 +354,7 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         return Verdict::Moving;
     }
     for d in delegations.iter().filter(|d| since.is_none_or(|s| d.created_at >= s)) {
-        if !state.db.list_questions(Some("open"), Some(&d.thread_id), None).await.unwrap_or_default().is_empty() {
+        if question_open(state, lead, &d.thread_id).await {
             return Verdict::Moving;
         }
     }

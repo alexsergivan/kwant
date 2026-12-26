@@ -432,13 +432,21 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     if super::channel_archive::is_archived(state, o.channel_id.as_deref()).await {
         return Err((StatusCode::CONFLICT, crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
     }
-    // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts nothing
+    // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts
+    // nothing. One that can't be ruled out isn't sent either: the caller hears that and can retry
     let since = Utc::now() - chrono::Duration::seconds(DEDUPE_SECS);
-    if let Ok(Some(same)) = state
+    let repeat = state
         .db
         .find_recent_delegation(&req.lead.id, &req.specialist.id, o.channel_id.as_deref(), o.kwant_id.as_deref(), o.thread_id.as_deref(), task, since)
         .await
-    {
+        .map_err(|why| {
+            tracing::warn!(lead = %req.lead.id, specialist = %req.specialist.id, "the last minute's hand-offs can't be read, so the task isn't sent: {why}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{} wasn't sent this task: kwant couldn't check whether it already has it (database error). You can try again.", req.specialist.name),
+            )
+        })?;
+    if let Some(same) = repeat {
         return Err((
             StatusCode::CONFLICT,
             format!(
@@ -1161,19 +1169,17 @@ async fn relay_mentions(state: &AppState, done: &Delegation, specialist: &Kwant,
         return;
     }
     let user_prompt = request_text(state, done.origin_context().unwrap_or(&lead.id), &done.task).await;
-    let end = |d: &Delegation| d.ended_at.unwrap_or(d.created_at);
-    let alongside = state
-        .db
-        .list_delegations(Some(&done.lead_kwant_id), None, 50)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| s.continue_lead && s.origin_context() == done.origin_context())
-        .filter(|s| s.is_open() || (s.created_at <= end(done) && end(s) >= done.created_at))
-        .map(|s| s.specialist_kwant_id)
-        .collect();
-    let relay = super::routes::Relay { from: specialist, source: done, chain: relay_chain(state, done).await, alongside };
+    let relay = super::routes::Relay { from: specialist, source: done, chain: relay_chain(state, done).await };
     super::routes::delegate_mentions(&scope, &lead, reply, &user_prompt, &[], None, Some(&relay)).await;
+}
+
+/// Whether the lead has `other` working alongside `done` (open, or ran at the same time): its one
+/// follow-up sees that result next to this one, so a relay doesn't hand that teammate more.
+pub(super) fn ran_alongside(other: &Delegation, done: &Delegation) -> bool {
+    let end = |d: &Delegation| d.ended_at.unwrap_or(d.created_at);
+    other.continue_lead
+        && other.origin_context() == done.origin_context()
+        && (other.is_open() || (other.created_at <= end(done) && end(other) >= done.created_at))
 }
 
 /// The teammates of `d` and of every delegation it was relayed from.
