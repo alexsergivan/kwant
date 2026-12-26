@@ -848,11 +848,21 @@ pub struct CancelPayload {
     pub kwant_id: Option<String>,
 }
 
+/// Ends the turns holding any of `keys`, for a chat's or a thread's Stop; returns how many. The person's
+/// Stop is remembered as theirs, so a routine or a goal's step it ends isn't started again by itself. A
+/// bot's call ends the same turns but isn't the person's Stop (chat-stop-by-a-bot-isnt-yours).
+pub(super) async fn stop_turns(state: &AppState, headers: &axum::http::HeaderMap, keys: &[String]) -> usize {
+    let by_person = super::mcp_suggest::refuse_agent_tokens(state, headers, "").await.is_ok();
+    keys.iter().map(|k| if by_person { state.turns.stop(k) } else { state.turns.cancel(Some(k)) }).sum()
+}
+
 /// Stops the dispatches for one turn, message, thread, channel, team or direct chat (the first
 /// given), or everything with no body. A direct chat's Stop leaves that agent's threads running.
+/// Whose Stop it is: [`stop_turns`].
 pub async fn cancel_chat(
     State(state): State<AppState>,
     Scope(space): Scope,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let key = if !body.is_empty() {
@@ -864,8 +874,8 @@ pub async fn cancel_chat(
     };
     // Without an id, "stop all" stops only the request's space (Default when no ?space=)
     let cancelled = match &key {
-        Some(k) => state.turns.stop(k),
-        None => super::spaces::turn_keys(&state, &space).await.iter().map(|k| state.turns.stop(k)).sum(),
+        Some(k) => stop_turns(&state, &headers, std::slice::from_ref(k)).await,
+        None => stop_turns(&state, &headers, &super::spaces::turn_keys(&state, &space).await).await,
     };
     // A listed turn no job holds has nothing to cancel, and kept its chat "getting started" after
     // Stop (stuck-getting-started, 0.9.51): it ends here, so every app clears it
