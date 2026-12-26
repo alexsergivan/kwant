@@ -1401,6 +1401,46 @@ mod tests {
     }
 
     #[test]
+    fn a_value_inside_backticks_keeps_the_closing_one() {
+        for (text, want) in [
+            ("set `token=tulip7` first", "set `token=[redacted]` first"),
+            ("set `--password tulip7` first", "set `--password [redacted]` first"),
+            ("sent `Authorization: Bearer tulip7` twice", "sent `Authorization: Bearer [redacted]` twice"),
+            ("sent `Bearer tulip7` twice", "sent `Bearer [redacted]` twice"),
+            ("`a` and `token=tulip7` and `secret=tulip8`", "`a` and `token=[redacted]` and `secret=[redacted]`"),
+            ("one\n`token=tulip7`\ntwo", "one\n`token=[redacted]`\ntwo"),
+            // text glued to the closing one stays hidden, punctuation doesn't
+            ("`token=tulip7`tulip8 b", "`token=[redacted]`[redacted] b"),
+            ("`token=`tulip7 b", "`token=`[redacted] b"),
+            ("`token=tulip7`. b", "`token=[redacted]`. b"),
+            ("set `token=` first", "set `token=` first"),
+            ("`пароль` `token=ключ` ок", "`пароль` `token=[redacted]` ок"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_backtick_and_none_open_before_it_is_hidden_whole() {
+        for (text, want) in [
+            ("token=tulip7`tulip8 b", "token=[redacted] b"),
+            ("token=tulip7` b", "token=[redacted] b"),
+            ("`a` token=tulip7`tulip8 b", "`a` token=[redacted] b"),
+            ("--password `tulip7` b", "--password [redacted] b"),
+            // one that is open on an earlier line doesn't count
+            ("a ` b\ntoken=tulip7`tulip8 c", "a ` b\ntoken=[redacted] c"),
+            ("a ` b\r\ntoken=tulip7` c", "a ` b\r\ntoken=[redacted] c"),
+            // the value already ends before it
+            ("`token=\"tulip7\"` b", "`token=\"[redacted]\"` b"),
+            ("`token=tulip7;` b", "`token=[redacted];` b"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    #[test]
     fn masking_never_panics_on_utf8() {
         let nasty = "🔑 postgres://ü:пароль@хост/ä Authorization: Bearer 秘密 --password 🙈 pass=é token: 鍵 passphrase=ключ xoxb-1-é Cookie: 🍪=秘\nPWD=/дом ";
         let out = mask_credentials(nasty);
