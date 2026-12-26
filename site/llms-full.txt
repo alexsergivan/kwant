@@ -399,7 +399,7 @@ A bot checks that something stays OK and offers one fix when it breaks.
 
 Keep work, home and each client apart, and let bots use the AI accounts you already pay for.
 
-[The space rail with five spaces, each with its own icon and colour, and a badge on one with something waiting. Trailhead is open on #general, with a weekly digest posted by a routine.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=0955d103b0)
+[The space rail with five spaces, each with its own icon and colour, and a badge on one with something waiting. Trailhead is open on #general, with a weekly digest posted by a routine.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=70f92094ce)
 
 ### Spaces
 
@@ -465,7 +465,7 @@ A plain-words card for every merge and a review of every pull request by a bot t
 
 kwnt has the web app and an SQLite database built in. Run it on a laptop, a VPS, Docker or Railway; no telemetry.
 
-[Parallel Universe comparing ways to host an API, side by side. Bigger VPS is marked Fastest and Small VPS is marked Cheapest. Each card lists response times, requests per second and memory, marked Measured, the monthly cost, marked Estimate, and running it and rolling back, marked Guess. The figures are sample data.](https://kwant.si/assets/media/v2-parallel-universe-2880.webp?v=a71bda8c29)
+[Parallel Universe comparing ways to host an API, side by side. Bigger VPS is marked Fastest and Small VPS is marked Cheapest. Each card lists response times, requests per second and memory, marked Measured, the monthly cost, marked Estimate, and running it and rolling back, marked Guess. The figures are sample data.](https://kwant.si/assets/media/v2-parallel-universe-2880.webp?v=7c1814f351)
 
 ### Laptop, VPS or Railway
 
