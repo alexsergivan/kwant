@@ -3864,6 +3864,80 @@ mod tests {
         assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::Held));
     }
 
+    /// critical-counts-however-written: the closing lines that were counted wrong.
+    const HOWEVER_WRITTEN: [(&str, (u32, u32, u32)); 7] = [
+        ("reviewed b, critical: 1, important: 2", (1, 2, 0)),
+        ("reviewed b, critical: 0, important: 2, minor: 3", (0, 2, 0)),
+        ("reviewed b, 1 new critical, 2 important", (1, 2, 0)),
+        ("reviewed b, one critical, 2 important", (1, 2, 0)),
+        ("5 tasks appended to specs/001-search/tasks.md (2 critical)", (2, 0, 3)),
+        ("3 tasks appended to specs/003-critical-alerts/tasks.md", (0, 0, 3)),
+        ("reviewed 12-high-contrast, 0 critical, 0 important, 1 minor", (0, 0, 0)),
+    ];
+
+    #[test]
+    fn a_closing_line_counts_however_it_is_written() {
+        let wrong: Vec<_> = HOWEVER_WRITTEN
+            .iter()
+            .filter_map(|&(line, (critical, important, other))| {
+                let got = (counted_findings(line), review_findings(line, ""));
+                (got != (Some(Found { critical, important, other }), critical + important + other)).then_some((line, got))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Out of rounds in `never`: what is or may be critical waits for the person, the rest gets its
+    /// last fix, and a clean review passes.
+    #[test]
+    fn out_of_rounds_never_asks_when_something_may_be_critical() {
+        let m = method("superpowers");
+        let (held, fix) = (Some(ReviewMove::Held), Some(ReviewMove::LastFix));
+        let mut cases: Vec<(String, Option<ReviewMove>)> = HOWEVER_WRITTEN
+            .iter()
+            .map(|&(line, (critical, important, other))| {
+                let want = if critical > 0 { held } else if important + other > 0 { fix } else { None };
+                (format!("Looked at it all.\nDone: {line}"), want)
+            })
+            .collect();
+        for (reply, want) in [
+            ("1 critical: anyone can read the notes. Ready after the fixes.\nDone: reviewed b", held),
+            ("Done: reviewed b, critical ones are left, 2 important", held),
+            ("Done: reviewed b, critical: anyone can read the notes", held),
+            ("No critical. The retry has no test. Ready after the fixes.\nDone: reviewed b", fix),
+            ("The retry has no test. Ready after the fixes.\nDone: reviewed b", fix),
+            ("The 1 critical from last time is fixed. Ready to finish.\nDone: reviewed b", None),
+            ("Done: reviewed b, no critical", None),
+            ("Done: reviewed b, critical: 0", None),
+        ] {
+            cases.push((reply.into(), want));
+        }
+        let wrong: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (reply, want))| {
+                let mut c = out_of_rounds("never", &format!("may-be-critical-{i}"));
+                let found = review_findings(&step_done_line(reply).unwrap(), reply);
+                let got = review_loop(&mut c, m, 3, found, reply);
+                (got != *want).then_some((reply, got))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The question about something critical nobody counted is asked in `never` on the last round
+    /// only: before it, and in the other modes, such a review goes on as before.
+    #[test]
+    fn only_the_last_round_in_never_asks_when_in_doubt() {
+        let m = method("superpowers");
+        let doubt = "Done: reviewed b, critical path looked at";
+        for (mode, rounds) in [("never", 1), ("before_build", MAX_REVIEW_ROUNDS), ("every", MAX_REVIEW_ROUNDS)] {
+            let mut c = out_of_rounds(mode, &format!("doubt-{mode}"));
+            c.drive.review_rounds = rounds;
+            assert_eq!(review_loop(&mut c, m, 3, 0, doubt), None, "{mode}");
+        }
+    }
+
     /// Out of rounds with something critical, or in a mode that stops for the person: the review waits.
     #[test]
     fn out_of_rounds_the_review_waits_and_each_answer_does_what_it_says() {
