@@ -7016,6 +7016,7 @@ pub async fn save_settings(
     payload: Result<Json<SaveSettingsPayload>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use super::turns::{GLOBAL_SETTING, MAX_GLOBAL, MAX_PER_AGENT, PER_AGENT_SETTING};
+    use crate::profiles::Engine;
     let bad = |m: String| Err((StatusCode::BAD_REQUEST, Json(json!({ "error": m }))));
     // 400 rather than axum's 422, like the other refusals here
     let Json(payload) = match payload {
@@ -7163,6 +7164,7 @@ pub async fn save_settings(
     // A new key or Ollama URL is checked right away, in the background
     let typed = |key: Option<String>| key.filter(|k| !k.starts_with('•') && !k.is_empty());
     let mut engines_changed = false;
+    let mut replaced = Vec::new();
     let mut kept = Ok(());
     for (key, value, what) in [
         ("anthropic_api_key", typed(payload.anthropic_api_key), "the Anthropic API key"),
@@ -7172,17 +7174,25 @@ pub async fn save_settings(
         ("ollama_url", payload.ollama_url.filter(|u| !u.is_empty()), "the Ollama address"),
     ] {
         let Some(value) = value else { continue };
+        // The engine whose key it is, if any
+        let engine = [Engine::Claude, Engine::Grok, Engine::Codex, Engine::Mistral].into_iter().find(|e| e.key_setting() == key);
+        let had_key = match engine {
+            Some(e) => super::profile_routes::has_host_key(&state, e).await,
+            None => false,
+        };
         kept = keep_setting(&state, key, &value, what).await;
         if kept.is_err() {
             break;
         }
         engines_changed = true;
+        replaced.extend(engine.filter(|_| had_key));
     }
     // Also when a later one failed: those before it are saved
     if engines_changed {
         let state = state.clone();
         tokio::spawn(async move {
             super::engine_routes::recheck_all(&state, &SpaceId::default_space()).await;
+            super::profile_turn::forget_replaced_keys(&state, &replaced).await;
         });
     }
     kept?;
