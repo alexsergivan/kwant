@@ -80,9 +80,10 @@ ARG KWNT_CLIS=""
 # python3 (Debian's, no pip) is there for every bot, CLI or not: Claude Code, Codex and kwnt's own
 # shell tool reach for it for JSON edits and quick scripts, and without it 17 bot steps failed with
 # "python3: command not found" from Dec 10 to Dec 16 2026 (a daily routine every morning).
+# libatomic1 comes with any CLI: only node's binary is copied from the Node image, and it needs that library.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git openssh-client tini python3 \
-      $(if [ -n "$KWNT_CLIS" ]; then echo curl procps ripgrep less; fi) \
+      $(if [ -n "$KWNT_CLIS" ]; then echo curl procps ripgrep less libatomic1; fi) \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/kwnt --shell /bin/bash kwnt \
  && mkdir -p /data && chown kwnt:kwnt /data
@@ -102,6 +103,14 @@ ENV PATH=/opt/clis/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 # Not root: CLI sign-ins (`docker compose exec kwnt claude auth login`) land in /home/kwnt.
 USER kwnt
 WORKDIR /home/kwnt
+# A CLI that doesn't start stops the build here, not a bot's first step. Run as that user, with a
+# throwaway HOME so nothing is left in /home/kwnt. With no CLIs there is nothing to start.
+RUN set -eu; tmp=$(mktemp -d); export HOME="$tmp" TMPDIR="$tmp"; \
+    for cli in /opt/clis/bin/*; do \
+      [ -e "$cli" ] || [ -L "$cli" ] || continue; \
+      echo "$cli --version"; "$cli" --version; \
+    done; \
+    rm -rf "$tmp"
 VOLUME /data
 EXPOSE 8799
 # tini is PID 1 and reaps every orphan the kernel hands it. Bot tool runs leave orphans behind
