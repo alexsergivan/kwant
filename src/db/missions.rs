@@ -101,6 +101,16 @@ pub struct Claim {
     pub release_reason: Option<String>,
 }
 
+/// The claim a bot's turn in `context_id` works on, out of [`Database::spend_claims`]: one kwant
+/// holds for it there (a hand-off, a routine run), else its own.
+pub fn claim_here<'a>(claims: &'a [Claim], context_id: &str) -> Option<&'a Claim> {
+    let here = |c: &&Claim| c.context_id.as_deref().is_none_or(|x| x == context_id);
+    claims
+        .iter()
+        .find(|c| c.system && c.context_id.as_deref() == Some(context_id))
+        .or_else(|| claims.iter().filter(here).find(|c| !c.system))
+}
+
 impl Claim {
     pub fn claimed_at_utc(&self) -> DateTime<Utc> {
         ms_to_utc(self.claimed_at)
@@ -975,6 +985,41 @@ impl Database {
         .bind(turn_id)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// Keeps `step`, a browser step that may reach outside, with the run of the board task that
+    /// `turn_id` works on ([`claim_here`]; not a hand-off's or a routine's). A claim is one run, so
+    /// the step stays with the task however that run ends, a restart included.
+    pub async fn set_claim_browser_step(&self, turn_id: &str, step: &str) -> Result<(), DbError> {
+        let Some(turn) = self.running_turn(turn_id).await? else { return Ok(()) };
+        let claims = self.spend_claims(&turn.kwant_id, Some(turn_id), turn.started_at.timestamp_millis()).await?;
+        // The turn's chat, as `TurnScope::context_id` names it
+        let context = turn.channel_id.or(turn.thread_id).or(turn.direct_kwant_id).unwrap_or(turn.kwant_id);
+        let Some(claim) = claim_here(&claims, &context).filter(|c| !c.system) else { return Ok(()) };
+        sqlx::query("UPDATE agent_claims SET browser_step = ? WHERE id = ?").bind(step).bind(&claim.id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Forgets `step` where [`Self::set_claim_browser_step`] kept it: the browser answered. The
+    /// step's record names its turn, so no other run's step is meant.
+    pub async fn clear_claim_browser_step(&self, step: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE agent_claims SET browser_step = NULL WHERE browser_step = ?").bind(step).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// The browser step the task's latest run left open, unless the task went back to backlog or
+    /// ready since that run began: then it was put back, and what the run left is settled.
+    pub async fn open_browser_step(&self, task_id: &str) -> Result<Option<String>, DbError> {
+        let step: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT browser_step FROM agent_claims \
+             WHERE id = (SELECT id FROM agent_claims WHERE task_id = ?1 ORDER BY claimed_at DESC, rowid DESC LIMIT 1) \
+             AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND to_state IN ('backlog', 'ready') \
+               AND id > (SELECT MAX(id) FROM task_events WHERE task_id = ?1 AND kind = 'claimed'))",
+        )
+        .bind(task_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(step.and_then(|s| s.0))
     }
 
     /// Pushes the task's open claim out to `now + lease_ms` (never shortens it).
