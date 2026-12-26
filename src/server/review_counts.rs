@@ -328,7 +328,7 @@ fn level_then_number(t: &[Token]) -> Option<(u32, &Token, usize)> {
         end += 1;
     }
     let ends = match t.get(end) {
-        None | Some(Token::Stop | Token::Line | Token::Link | Token::Close) => true,
+        None | Some(Token::Stop | Token::Line | Token::Link | Token::Open | Token::Close) => true,
         Some(Token::Word(w)) => w == "and" || w == "but",
         _ => false,
     };
@@ -357,6 +357,8 @@ mod tests {
             ("reviewed b, critical=1; important=2", found(1, 2, 0)),
             ("reviewed b,critical:1,important:2", found(1, 2, 0)),
             ("reviewed b, critical (1), important (2)", found(1, 2, 0)),
+            ("reviewed b, critical 1 (login), important 2 (retry, test)", found(1, 2, 0)),
+            ("reviewed b, critical: 1 (was 2), important: 0", found(1, 0, 0)),
             ("reviewed b: 1 critical / 2 important", found(1, 2, 0)),
             ("reviewed b, 1 critical/2 important", found(1, 2, 0)),
             ("reviewed b – 1 critical – 2 important", found(1, 2, 0)),
