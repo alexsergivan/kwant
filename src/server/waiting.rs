@@ -154,7 +154,7 @@ pub async fn person_wrote(
 }
 
 /// Said instead of the question when kwant can't read whether one is open.
-const CHECK_UNKNOWN: &str = "kwant couldn't tell whether an earlier step in this chat already went out.";
+const CHECK_UNKNOWN: &str = "Look back in this chat for a step that may already have gone out. kwant couldn't check that itself just now.";
 
 /// What the person's Retry gets while a question in that chat asks them to check a step first: 409
 /// `check_first` with the newest such question. The app asks, and sends again without `retry`.

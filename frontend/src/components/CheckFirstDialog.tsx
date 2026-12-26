@@ -15,7 +15,7 @@ export const CheckFirstDialog: React.FC<{ question: string; onAnswer: (again: bo
         <p className="text-ui leading-5 text-zinc-100 [overflow-wrap:anywhere]">
           <strong id="check-first-title" className="font-semibold">Check this first:</strong> <span id="check-first-text">{question}</span>
         </p>
-        <p id="check-first-why" className="mt-2 text-ui leading-5 text-zinc-300">Sending your message again could do that step twice.</p>
+        <p id="check-first-why" className="mt-2 text-ui leading-5 text-zinc-300">If it went out, sending your message again could do it twice.</p>
         <div className="mt-4 flex justify-end gap-2">
           <button ref={notNow} type="button" onClick={() => onAnswer(false)} className={`${BTN} border border-hairline-strong text-zinc-100 hover:bg-ink/5`} data-not-now>Not now</button>
           <button type="button" onClick={() => onAnswer(true)} className={`${BTN} border border-warn/40 bg-warn/15 font-medium text-warn hover:bg-warn/25`} data-send-again>Send again</button>

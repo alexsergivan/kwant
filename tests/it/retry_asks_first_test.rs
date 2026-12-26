@@ -115,7 +115,7 @@ async fn a_retry_asks_when_the_questions_cant_be_read() {
     let (s, v) = send(&env, ("kwant_id", &env.a), json!({"retry": true})).await;
     on_db(&env, "ALTER TABLE waiting_away RENAME TO waiting_on_person").await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("check_first")), "{v}");
-    assert_eq!(v["question"], "kwant couldn't tell whether an earlier step in this chat already went out.");
+    assert_eq!(v["question"], "Look back in this chat for a step that may already have gone out. kwant couldn't check that itself just now.");
     assert_eq!(times_sent(&env, &env.a).await, 0);
 }
 

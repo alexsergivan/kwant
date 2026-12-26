@@ -133,7 +133,7 @@ for (const [where, asks, find] of [
     const box = await until('the question', dialog);
     const words = box.textContent.replace(/\s+/g, ' ');
     assert.ok(words.includes(`Check this first: ${QUESTION}`), words);
-    assert.ok(words.includes('Sending your message again could do that step twice.'), words);
+    assert.ok(words.includes('If it went out, sending your message again could do it twice.'), words);
     assert.equal(document.activeElement?.textContent.trim(), 'Not now', 'the safe button has focus');
     assert.equal(bubbles(), 0, 'no message of yours in the chat');
 
