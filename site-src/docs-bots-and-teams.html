@@ -82,7 +82,7 @@ card_art: avatar:tech_lead
 </figure>
 
 <h2 id="routing">Who answers</h2>
-<p>In a channel, kwant picks one bot to answer each message, and the line under that bot's name says why. A team's own chat works as before: the lead answers and hands parts on.</p>
+<p>In a channel, kwant picks one bot to answer each message, and <strong>Details</strong> on its reply says why. A team's own chat works as before: the lead answers and hands parts on.</p>
 
 <h3 id="how-routing-picks">How it picks a bot</h3>
 <p>kwant goes down this list and stops at the first rule that picks a bot:</p>
@@ -98,10 +98,10 @@ card_art: avatar:tech_lead
 <p>A bot's Not for list keeps it out of rules 2, 4, 5 and 6, and it never carries on as the last speaker. The <a href="models.html#laya">Laya router</a> reads the bots' titles and makes its own guess alongside. Laya never picks a bot alone: when it guesses the same bot, the pick is a little surer and the reason line says so. While Laya is off or still starting, the rules above still pick, and the reason line says it was a keyword match.</p>
 
 <h3 id="reason-line">The reason line</h3>
-<p>Under the name of a bot that kwant picked, one line says why it answers. For example: "Support (Customer Support Lead) shares words with your message: customer, refunds, returns; Laya picked the same bot. Chosen from 7 bots in Trailhead Outfitters." It names the rule that picked the bot and the words that matched, whether Laya agreed, and how many bots it chose from. On a phone the line shows its start, and a tap opens the rest.</p>
+<p>Press <strong>Details</strong> beside the bot's name on a reply. When kwant picked the bot, the first line says why it answered. For example: "Support (Customer Support Lead) shares words with your message: customer, refunds, returns; Laya picked the same bot." It names the rule that picked the bot and the words that matched, and says whether Laya agreed.</p>
 
 <h3 id="wrong-bot">Wrong bot?</h3>
-<p>Click <strong>Wrong bot?</strong> at the end of the reason line to see the other bots here: every bot in <code>#general</code>, or the channel's members and lead. Pick one, and kwant does two things:</p>
+<p>Press <strong>Details</strong> on the reply, then <strong>Wrong bot?</strong> at the end of the reason line, to see the other bots here: every bot in <code>#general</code>, or the channel's members and lead. Pick one, and kwant does two things:</p>
 <ul>
   <li>It learns that messages like this one go to that bot. This holds for the whole space.</li>
   <li>It sends your message again to that bot, with an @mention.</li>

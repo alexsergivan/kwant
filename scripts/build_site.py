@@ -639,7 +639,7 @@ PERSONAS = {
         # ("A request becomes a plan, a branch, a tested change and a Verified card.") comes back in PR 3.
         "caption": "Your Claude Code and Codex logins, connected as coding agents.",
         "steps_h": "From request to merge in three steps.",
-        "steps": [("thumb-v0102-frameworks-640.webp", "Pick a repo and a method",
+        "steps": [("thumb-v01242-frameworks-640.webp", "Pick a repo and a method",
                    "Dev mode watches each team’s repo. Use kwant’s own method, BMad Method, OpenSpec, Spec Kit or Superpowers."),
                   ("thumb-v01238-dev-desk-640.webp", "Ask for a change",
                    "The team plans it, splits the work and builds it on a branch. The Dev desk shows what landed, in plain words."),
