@@ -22,6 +22,8 @@
 mod common;
 #[path = "../support/mock_github.rs"]
 mod mock_github;
+#[path = "../support/number_browser.rs"]
+mod number_browser;
 
 // Group 1: Dev mode
 mod dev_any_git_test;
@@ -79,6 +81,7 @@ mod check_question_stays_test;
 mod dropped_retry_says_so_test;
 
 // Groups 5 and 6: a browser step whose answer never came
+mod click_by_number_test;
 mod lost_browser_answer_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it

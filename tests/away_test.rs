@@ -599,7 +599,7 @@ const CHECK_FIRST: &str = "Check whether it went through before you run it again
 /// The error kwnt records for a run whose browser step `args` was still open, from the real retry
 /// loop: `why` the turn itself failed, or `None` when it just ended there.
 async fn open_step_error(args: Value, why: Option<&str>) -> String {
-    let step = Step { tool: "browser_act".into(), args: args.to_string() };
+    let step = Step { tool: "browser_act".into(), args: args.to_string(), sends: false };
     let outcome = retry_loop(
         "Post it",
         |_, slot| {
