@@ -78,7 +78,7 @@ import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice, routeChoiceView } from './routeChoice';
 import type { RoutineFocus } from './components/RoutinesPanel';
-import { failedRoutineToastAction, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
+import { failedRoutineToastAction, noticeTone, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
 import { InboxNew } from './components/InboxNew';
 import { isReview, type InboxItem } from './api/inbox';
 import { needsYouTotal, unreadRows } from './doneAway';
@@ -1067,7 +1067,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               : n.kind === 'human_step'
                 ? { label: 'Open', onClick: () => openHumanStepRef.current(n.kwant_id) || openPlaceRef.current(n) }
                 : { label: 'Open', onClick: () => openPlaceRef.current(n) };
-      showToast({ tone: n.kind === 'routine_failed' ? 'bad' : 'news', title: n.title, detail: n.body, action });
+      showToast({ tone: noticeTone(n), title: n.title, detail: n.body, action });
       if (n.kind !== 'routine_failed') playSfx('alert');
       return;
     }
@@ -3601,7 +3601,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     openFailedRoutine(n, {
       routines: continuityApi.routines,
       openRoutines: () => openSpaceSettings('routines'),
-      focusRoutine: (id) => setRoutineFocus({ id, mode: 'run', nonce: Date.now() }),
+      focusRoutine: (id, mode) => setRoutineFocus({ id, mode, nonce: Date.now() }),
     });
   // routine-row-opens-history: a chat routine row's History. A bot's chat (or its thread) matches by that bot plus the
   // name; a channel by the name among its routines. No match: Routines opens unfocused.
