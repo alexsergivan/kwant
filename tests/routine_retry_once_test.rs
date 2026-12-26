@@ -384,3 +384,89 @@ async fn a_routine_that_fails_in_its_thread_is_still_retried() {
     let failed = told.notices.iter().filter(|(k, ..)| k == "routine_failed").count();
     assert_eq!(failed, 1, "told once, at the end: {told:?}");
 }
+
+/// Stops the routine's run right after its last browser step, `args`, met a busy browser (with
+/// `answered`, the browser then answered it); `stop` presses Stop, given the turn's id. Checks what
+/// holds for every stopped run, and returns the run's error.
+async fn stopped_after_a_step<F, Fut>(env: &mut Env, id: &str, args: Value, answered: bool, stop: F) -> String
+where
+    F: FnOnce(Router, String) -> Fut,
+    Fut: std::future::Future<Output = Value>,
+{
+    let turn = running_turn(env, id).await;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &args, true);
+    if answered {
+        kwnt::server::busy_retry::note(&turn, "browser_act", &args, false);
+    }
+    let stopped = stop(env.app.clone(), turn.clone()).await;
+    assert!(stopped["cancelled"].as_u64() >= Some(1), "{stopped}");
+    let told = env.told_until_runs_end(id, 1).await;
+
+    let runs = env.runs(id).await;
+    assert_eq!(runs.len(), 1, "it isn't run again by itself: {runs:?}");
+    assert_eq!(runs[0].status, "error", "{runs:?}");
+    assert!(told.notices.iter().all(|(k, ..)| k != "routine_failed"), "no notice: {told:?}");
+    let away = ok(&env.app, "GET", "/api/away", None).await;
+    assert_eq!(away["failed"], json!([]), "nothing needs them: {away}");
+    assert_eq!(kwnt::server::busy_retry::take(&turn), None, "no step stays noted for the ended turn");
+    runs[0].error.clone().unwrap_or_default()
+}
+
+async fn stop_the_turn(app: Router, turn: String) -> Value {
+    ok(&app, "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await
+}
+
+fn says_to_check_the_send(error: &str) {
+    assert_eq!(kwnt::server::busy_retry::gave_up(error), Some(kwnt::server::busy_retry::Exit::Outward), "{error}");
+    assert!(error.contains("Check whether it went through before running it again"), "{error}");
+    assert_eq!(kwnt::server::busy_retry::outward_reason(error), Some("stopped by the user"), "{error}");
+}
+
+/// stopped-routine-says-check-first: the person stops a run right after a step that may have sent
+/// something. The run says to check it, as a failed one does, and still asks and tells nothing.
+#[tokio::test]
+async fn a_routine_you_stop_after_a_busy_send_says_to_check_it() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), false, stop_the_turn).await;
+    says_to_check_the_send(&error);
+}
+
+/// The same with the Stop of the thread the routine posts in.
+#[tokio::test]
+async fn a_routine_you_stop_in_its_thread_after_a_busy_send_says_to_check_it() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    let thread = in_a_thread(&env, &id).await;
+    let stop = |app: Router, _| async move { ok(&app, "POST", &format!("/api/threads/{thread}/cancel"), None).await };
+    let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), false, stop).await;
+    says_to_check_the_send(&error);
+}
+
+/// The same with Stop everything.
+#[tokio::test]
+async fn a_routine_stopped_with_everything_after_a_busy_send_says_to_check_it() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    let stop = |app: Router, _| async move { ok(&app, "POST", "/api/chat/cancel", None).await };
+    let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), false, stop).await;
+    says_to_check_the_send(&error);
+}
+
+/// A guard, green before the change too: after a step that sends nothing there is nothing to check.
+#[tokio::test]
+async fn a_routine_you_stop_after_a_harmless_busy_step_says_only_that() {
+    let mut env = setup().await;
+    let id = env.routine("DIES read the digest.").await;
+    let error = stopped_after_a_step(&mut env, &id, json!({"action": "scroll"}), false, stop_the_turn).await;
+    assert_eq!(error, "stopped by the user");
+}
+
+/// A guard, green before the change too: the browser answered the send before the Stop.
+#[tokio::test]
+async fn a_routine_you_stop_after_an_answered_send_says_only_that() {
+    let mut env = setup().await;
+    let id = env.routine("DIES post the digest.").await;
+    let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), true, stop_the_turn).await;
+    assert_eq!(error, "stopped by the user");
+}

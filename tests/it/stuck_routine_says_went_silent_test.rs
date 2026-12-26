@@ -1,7 +1,7 @@
 //! stuck-routine-says-went-silent: a routine run goes silent until kwant's own silence check stops
 //! it. Nobody chose that, so the run says it got stuck, and when its last browser step met a busy
 //! browser and may have sent something, it names that step and AutoFix doesn't run it again. A run
-//! the person stops ends as before.
+//! the person stops says they stopped it, after what to check when it may have sent something.
 
 use crate::common::*;
 use crate::stuck_work_says_check_first_test::{at_work, harmless, send, silence_check, STOPPED, STUCK};
@@ -148,10 +148,27 @@ async fn stop(env: &Env, turn: &str) {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
-/// It ended as the person's choice: nothing to check.
-async fn ended_as_stopped(env: &Env, routine: &str) {
+/// What the person's Stop found open in the run's browser.
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Nothing,
+    /// A send the busy browser may have made
+    Send,
+}
+
+/// It ended as the person's choice. Only a send left open is there to check, and only the run says
+/// so, never the chat.
+async fn ended_as_stopped(env: &Env, routine: &str, open: Open) {
     let runs = runs(env, routine, 1).await;
-    assert_eq!((runs[0].status.as_str(), runs[0].error.as_deref()), ("error", Some(STOPPED)));
+    let error = runs[0].error.as_deref().unwrap_or_default();
+    assert_eq!(runs[0].status, "error", "{error}");
+    if open == Open::Send {
+        says_to_check_first(error, STOPPED);
+        assert!(error.contains("`browser_act`") && error.ends_with(&format!(": {STOPPED}")), "{error}");
+        assert!(!error.contains(STUCK), "the person's Stop is the reason: {error}");
+    } else {
+        assert_eq!(error, STOPPED);
+    }
     let chat = messages(env, &env.a).await;
     assert!(!chat.iter().any(|m| m.text.contains(CHECK)), "{chat:#?}");
 }
@@ -163,7 +180,7 @@ async fn a_routine_the_person_stops_after_a_busy_send_ends_as_stopped() {
     let turn = busy_step(&env, &env.a, &send()).await;
     at_work(&env, &turn, "SRSSTOP").await;
     stop(&env, &turn).await;
-    ended_as_stopped(&env, &id).await;
+    ended_as_stopped(&env, &id, Open::Send).await;
 }
 
 #[tokio::test]
@@ -173,7 +190,7 @@ async fn a_routine_the_person_stops_ends_as_stopped() {
     let turn = running(&env).await;
     at_work(&env, &turn, "SRSENDPLAIN").await;
     stop(&env, &turn).await;
-    ended_as_stopped(&env, &id).await;
+    ended_as_stopped(&env, &id, Open::Nothing).await;
 }
 
 /// Both stop it: the person's Stop wins.
@@ -185,20 +202,20 @@ async fn a_stuck_routine_the_person_stops_too_ends_as_stopped() {
     at_work(&env, &turn, "SRSBOTH").await;
     // Nothing runs between the two, so the turn meets both
     assert_eq!((env.state.turns.cancel_lost(&turn), env.state.turns.stop(&turn)), (1, 1));
-    ended_as_stopped(&env, &id).await;
+    ended_as_stopped(&env, &id, Open::Send).await;
 }
 
 // quick-stop-after-the-silence-check: the person's Stop right after the silence check is theirs
 
 /// With AutoFix on: the silence check stops `turn` and the person presses Stop right after. The
 /// routine's one run ends as stopped, nothing runs it again, and nothing tells or asks them.
-async fn stays_stopped(env: &Env, rx: Receiver<RuntimeEvent>, routine: &str, turn: &str, marker: &str) {
+async fn stays_stopped(env: &Env, rx: Receiver<RuntimeEvent>, routine: &str, turn: &str, marker: &str, open: Open) {
     at_work(env, turn, marker).await;
     // Nothing runs between the two, so the turn meets both
     assert_eq!((env.state.turns.cancel_lost(turn), env.state.turns.stop(turn)), (1, 1));
     let all = runs(env, routine, 1).await;
     assert_eq!(all.len(), 1, "AutoFix starts nothing: {all:?}");
-    ended_as_stopped(env, routine).await;
+    ended_as_stopped(env, routine, open).await;
     ran_once(env, marker).await;
     let told = told(rx);
     assert!(told.is_empty(), "no notice: {told:?}");
@@ -215,7 +232,7 @@ async fn a_stuck_routine_stopped_right_after_a_busy_send_is_not_run_again() {
     let rx = env.state.event_sender.subscribe();
     let id = run_routine(&env, "SRSQUICKSEND").await;
     let turn = busy_step(&env, &env.a, &send()).await;
-    stays_stopped(&env, rx, &id, &turn, "SRSQUICKSEND").await;
+    stays_stopped(&env, rx, &id, &turn, "SRSQUICKSEND", Open::Send).await;
 }
 
 #[tokio::test]
@@ -224,5 +241,5 @@ async fn a_stuck_routine_stopped_right_after_with_nothing_open_is_not_run_again(
     let rx = env.state.event_sender.subscribe();
     let id = run_routine(&env, "SRSQUICKPLAIN").await;
     let turn = running(&env).await;
-    stays_stopped(&env, rx, &id, &turn, "SRSQUICKPLAIN").await;
+    stays_stopped(&env, rx, &id, &turn, "SRSQUICKPLAIN", Open::Nothing).await;
 }
