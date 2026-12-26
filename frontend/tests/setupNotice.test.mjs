@@ -160,3 +160,35 @@ test('a Re-check that finds Ollama still down says so', () => {
   assert.equal(m.ollamaDownDetail(undefined, true), "Ollama still isn't answering at the address in Settings. Start it, then try again.");
   assert.equal(m.ollamaDownDetail(undefined, false), "Ollama isn't answering at the address in Settings. Start it, then try again.");
 });
+
+// message-answered-after-sign-in: `parked` and `parked_id`, from src/server/kept_messages.rs
+test('a card whose message is kept says the bot answers it, and offers no Send again', () => {
+  const retry = { text: 'Plan my week', attachments: [] };
+  const kept = (parked, canRun, over = {}) =>
+    card({ meta: m.parseSetupMeta({ ...SIGNED_OUT, parked_id: 'p1', parked, ...over }), canRun, retry, onSendAgain: () => {} });
+
+  const out = kept('waiting', false);
+  assert.match(out, /Sign in again and Architect answers your message\./);
+  assert.match(out, /<button[^>]*>.*Sign in again<\/button>/s);
+  assert.doesNotMatch(out, /Send again|carry on/);
+
+  const back = kept('waiting', true);
+  assert.match(back, /An account works in Default now\. Architect answers your message in a moment\./);
+  assert.doesNotMatch(back, /<button|[Ss]end your message again/);
+
+  // Its turn has started: the card stays that way, also when the sign-in is lost once more
+  for (const canRun of [true, false]) {
+    const ran = kept('ran', canRun);
+    assert.match(ran, /Architect went on with your message\./);
+    assert.doesNotMatch(ran, /<button|[Ss]end your message again/);
+  }
+});
+
+test('a card whose message is not kept, or no longer, still offers Send again', () => {
+  for (const over of [{}, { parked_id: 'p1' }, { parked: null }, { parked: 'later' }]) {
+    const meta = m.parseSetupMeta({ ...SIGNED_OUT, ...over });
+    assert.equal(meta.kept, undefined);
+    const html = card({ meta, canRun: true, retry: { text: 'Plan my week', attachments: [] }, onSendAgain: () => {} });
+    assert.match(html, /data-setup-send-again/, JSON.stringify(over));
+  }
+});

@@ -468,3 +468,19 @@ async fn a_message_with_no_account_at_all_is_not_kept() {
     env.sign_in().await;
     env.assert_nothing_runs(&env.ann).await;
 }
+
+/// A turn in an outside person's thread needs options a kept row doesn't have, so none waits there.
+#[tokio::test]
+async fn only_a_thread_of_the_person_keeps_its_message() {
+    let env = setup("out", true).await;
+    let own = env.state.db.create_thread(&env.ann, "Own", "chat", None, "user").await.unwrap().id;
+    let customer = env.state.db.create_thread(&env.ann, "Customer", "chat", None, "telegram-customer").await.unwrap().id;
+    for (thread, text) in [(&customer, "The BLUE list."), (&own, "The GREEN list.")] {
+        ok(&env.app, "POST", "/api/chat/send", Some(json!({"thread_id": thread, "prompt": text, "sender_id": "user"}))).await;
+        env.idle(thread).await;
+    }
+    env.sign_in().await;
+    env.assert_answered_once(&own).await;
+    env.assert_nothing_runs(&customer).await;
+    assert_eq!(env.asked().len(), 1, "{:?}", env.asked());
+}

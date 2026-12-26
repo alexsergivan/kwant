@@ -72,6 +72,18 @@ pub(super) async fn park(
     park_for(scope, kwant, prompt, no_park, delegation_id, retry_at, "usage_limit").await
 }
 
+/// Whether a turn that couldn't run may run again by itself, whatever it waits for: it allows that
+/// (`no_park`), and it is in a chat its retry can open that isn't an outside person's.
+pub(super) async fn can_park(scope: &TurnScope, kwant: &Kwant, no_park: bool, delegation_id: Option<&str>) -> bool {
+    // A direct chat with another bot (a hand-off) isn't a chat this bot's retry can open
+    if no_park || scope.kwant_id.as_deref().is_some_and(|k| k != kwant.id) {
+        return false;
+    }
+    // [`retry`] runs nothing in an outside person's thread, so none is promised there. A hand-off
+    // has its own record and its own retry
+    delegation_id.is_some() || !super::outsider_turns::is_outsiders_thread(&scope.state, scope.thread_id.as_deref()).await
+}
+
 /// [`park`], with why it waits: "usage_limit" or "bot_budget" (G2, see
 /// [`super::bot_budget`]). Budget holds keep every message in the chat (appended, oldest first).
 pub(super) async fn park_for(
@@ -83,17 +95,8 @@ pub(super) async fn park_for(
     retry_at: Option<DateTime<Utc>>,
     reason: &'static str,
 ) -> Option<String> {
-    if no_park {
-        return None;
-    }
     let at = retry_at?;
-    // A direct chat with another bot (a hand-off) isn't a chat this bot's retry can open
-    if scope.kwant_id.as_deref().is_some_and(|k| k != kwant.id) {
-        return None;
-    }
-    // [`retry`] runs nothing in an outside person's thread, so none is promised there. A hand-off
-    // has its own record and its own retry
-    if delegation_id.is_none() && super::outsider_turns::is_outsiders_thread(&scope.state, scope.thread_id.as_deref()).await {
+    if !can_park(scope, kwant, no_park, delegation_id.as_deref()).await {
         return None;
     }
     let row = scope
