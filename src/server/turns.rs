@@ -261,6 +261,16 @@ impl TurnRegistry {
         self.lock().followed_up.contains(&(job_id.to_string(), kwant_id.to_string()))
     }
 
+    /// The retry [`Self::mark_followed_up`] noted for `kwant_id` in the job was dropped, so the reply
+    /// may be continued again. Not once kwant asked the person to check a step: that keeps holding.
+    pub fn retry_dropped(&self, job_id: &str, kwant_id: &str) {
+        let key = (job_id.to_string(), kwant_id.to_string());
+        let mut inner = self.lock();
+        if !inner.asked_to_check.contains(&key) {
+            inner.followed_up.remove(&key);
+        }
+    }
+
     /// kwant asked the person to check the step a turn of `kwant_id` in the job ended on. The bot's
     /// next step waits for them, so kwant starts none by itself; a harmless step's retry isn't one.
     pub fn mark_asked_to_check(&self, job_id: &str, kwant_id: &str) {
@@ -1042,6 +1052,20 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_dropped_retry_frees_the_reply_unless_the_person_was_asked_to_check() {
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        for bot in ["a", "b"] {
+            reg.mark_followed_up(&job.id, bot);
+        }
+        reg.retry_dropped(&job.id, "a");
+        assert!(!reg.followed_up(&job.id, "a") && reg.followed_up(&job.id, "b"), "only that bot's");
+        reg.mark_asked_to_check(&job.id, "b");
+        reg.retry_dropped(&job.id, "b");
+        assert!(reg.followed_up(&job.id, "b") && reg.asked_to_check(&job.id, "b"));
+    }
+
     #[test]
     fn a_running_turn_counts_its_tool_calls_and_keeps_its_newest_usage() {
         use crate::drivers::events::{RuntimeEvent as E, TurnTag, UsageDetail};

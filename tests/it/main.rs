@@ -76,6 +76,7 @@ mod next_step_after_a_busy_send_test;
 // Groups 5 and 6: a busy browser step in the turns that aren't a plain reply or hand-off
 mod busy_send_other_turns_test;
 mod check_question_stays_test;
+mod dropped_retry_says_so_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod lost_browser_answer_test;

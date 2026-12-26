@@ -377,6 +377,11 @@ pub fn retry_note(name: &str, step: &Step, attempt: u8, at: chrono::DateTime<chr
     )
 }
 
+/// The chat line when a newer turn dropped the retry [`retry_note`] promised.
+pub fn dropped_note(name: &str) -> String {
+    format!("{name} went on with something newer here, so the busy browser step isn't tried again by itself. Ask {name} if you still need it.")
+}
+
 /// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself.
 pub fn ask_line(name: &str, step: &Step, exit: &Exit) -> String {
     match exit {
@@ -448,6 +453,18 @@ pub(super) async fn after_turn(
     if let Some(item) = ask_person(scope, kwant, step, &exit).await {
         state.turns.keep_ask(&scope.job_id, &kwant.id, &item.id);
     }
+}
+
+/// A turn of `kwant` got through and dropped what waited in its chat (`reasons`). For a busy retry,
+/// which the chat was promised, it says so once, and the job's reply may be continued again.
+pub(super) async fn after_drop(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, reasons: &[String]) {
+    if !reasons.iter().any(|r| retries_of(r).is_some()) {
+        return;
+    }
+    scope.state.turns.retry_dropped(&scope.job_id, &kwant.id);
+    let note = scope.message("system", "kwnt", dropped_note(&kwant.name));
+    scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_dropped"}))).await;
+    tracing::info!(kwant = %kwant.id, "a newer turn dropped the busy browser step's retry");
 }
 
 /// The `kind` in the meta of the note that asks the person to check a step.
@@ -787,6 +804,10 @@ mod tests {
         assert_eq!(
             retry_note("Ben", &step, 1, at),
             "The browser was busy when Ben ran `browser_act` (it is overloaded, not gone), so Ben tries that same step again at 22:30 UTC (retry 1 of 2)."
+        );
+        assert_eq!(
+            dropped_note("Ben"),
+            "Ben went on with something newer here, so the busy browser step isn't tried again by itself. Ask Ben if you still need it."
         );
     }
 

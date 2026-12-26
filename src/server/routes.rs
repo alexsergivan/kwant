@@ -4994,9 +4994,12 @@ async fn run_kwant_turn_inner(
             return Err(returned_failure(text, &opts, &event_broadcast.activity));
         } else if let Some(Ok(Ok(output))) = driver_result {
             // This chat got through: a turn parked behind a usage limit would only repeat it
-            let _ = db
+            let dropped = db
                 .drop_parked_for_chat(&target_kwant.id, scope.channel_id.as_deref(), scope.kwant_id.as_deref(), scope.thread_id.as_deref())
-                .await;
+                .await
+                .unwrap_or_default();
+            // Boxed: this turn's future is large already (#1262). Before the reply, which stays last
+            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped)).await;
             // A bot reply never moves the browser: the first domain-like word in it (e.g. Docker's
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
