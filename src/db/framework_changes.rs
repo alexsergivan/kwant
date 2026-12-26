@@ -56,10 +56,11 @@ pub struct DriveState {
     pub review_rounds: u32,
     /// The last review's findings, for the Build step's next round.
     pub findings: Option<String>,
-    /// How many of them were critical, and how many important; both 0 when kwnt doesn't know (a
-    /// change saved before it kept this).
+    /// How many of them were critical, how many important, and how many the review counted without a
+    /// level (Spec Kit's tasks). All 0 when it gave no number, or the change was saved before kwnt kept this.
     pub critical: u32,
     pub important: u32,
+    pub other: u32,
     /// The rounds were used up with nothing critical open, in `never`: the Build got its one last
     /// fix, which no review follows. Set once per change.
     pub last_fix: bool,

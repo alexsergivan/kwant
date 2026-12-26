@@ -188,9 +188,9 @@ test('a gate with no question id offers the team chat instead', async () => {
 });
 
 test('a review that still found things says so instead of asking for an approval', async () => {
-  const raw = { ...fx.WAITING, gate: { ...fx.WAITING.gate, tab_line: 'The Code review still found 3 things' } };
+  const raw = { ...fx.WAITING, gate: { ...fx.WAITING.gate, tab_line: 'Code review found 3 things to fix' } };
   const footer = (await panel(parsed([raw]), { onOpenApproval() {} })).querySelector('[data-building-footer]');
-  assert.match(text(footer), /Waiting for you · The Code review still found 3 things/);
+  assert.match(text(footer), /Waiting for you · Code review found 3 things to fix/);
   assert.doesNotMatch(text(footer), /approv/i);
   assert.equal(text(footer.querySelector('[data-building-open-approval]')), 'Open the card');
 });

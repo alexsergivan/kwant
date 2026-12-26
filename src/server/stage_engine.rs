@@ -118,7 +118,7 @@ pub const ASK_CHANGES: &str = "Ask for changes";
 /// The card's two choices when a review used up its rounds and still found things; an answer that
 /// doesn't clearly pick the second sends the Build back.
 pub const FIX_IT: &str = "Fix it";
-pub const LEAVE_OPEN: &str = "Finish as it is";
+pub const LEAVE_OPEN: &str = "Skip the fix";
 /// Characters of a note asking for changes kept at most.
 pub const NOTE_CHARS: usize = 2000;
 /// Characters of the change's title the card's line keeps (design.md §4).
@@ -971,23 +971,69 @@ fn review_step(method: &Method, steps: &[StepState], idx: usize) -> bool {
 /// "important" or "high" ("0 critical, 1 important, 3 minor"; BMad's "4 findings (1 high)"),
 /// Spec Kit's "<n> tasks appended", and, with no count at all, a verdict "ready after the fixes".
 pub fn review_findings(done: &str, reply: &str) -> u32 {
-    let (critical, important) = findings_by_level(done, reply);
-    critical.saturating_add(important)
+    match counted_findings(done) {
+        Some(f) => f.total(),
+        None => {
+            let said = reply.to_lowercase();
+            u32::from(said.contains("ready after the fixes") && !said.contains("ready to finish"))
+        }
+    }
 }
 
-/// [`review_findings`], the critical ones apart from the rest: only a count before "critical" says so.
-fn findings_by_level(done: &str, reply: &str) -> (u32, u32) {
+/// The findings to fix a review counted, by level; `other` has none (Spec Kit's tasks).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Found {
+    critical: u32,
+    important: u32,
+    other: u32,
+}
+
+impl Found {
+    fn total(self) -> u32 {
+        self.critical.saturating_add(self.important).saturating_add(self.other)
+    }
+
+    /// The last review's, as the change keeps them.
+    fn kept(c: &Change) -> Found {
+        Found { critical: c.drive.critical, important: c.drive.important, other: c.drive.other }
+    }
+
+    /// "1 critical and 2 important things to fix", "1 important thing to fix", "3 things to fix";
+    /// "things to fix" when the number isn't known.
+    fn words(self) -> String {
+        let things = |n: u32| if n == 1 { "thing to fix" } else { "things to fix" };
+        match (self.critical, self.important) {
+            _ if self.other > 0 => self.plain(),
+            (0, 0) => things(0).into(),
+            (0, n) => format!("{n} important {}", things(n)),
+            (n, 0) => format!("{n} critical {}", things(n)),
+            (k, n) => format!("{k} critical and {n} important {}", things(n)),
+        }
+    }
+
+    /// [`Found::words`] without the levels.
+    fn plain(self) -> String {
+        match self.total() {
+            0 => "things to fix".into(),
+            1 => "1 thing to fix".into(),
+            n => format!("{n} things to fix"),
+        }
+    }
+}
+
+/// The counts in a review's `Done:` line; `None` when it has none. Only a count before "critical"
+/// is critical.
+fn counted_findings(done: &str) -> Option<Found> {
     let low = done.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let mut counted = false;
-    let (mut critical, mut important) = (0u32, 0u32);
+    let mut found: Option<Found> = None;
     for (i, w) in words.windows(2).enumerate() {
         // "3 high-level notes" names no findings to fix
         let level = words.get(i + 2).is_some_and(|x| *x == "level");
         if let Ok(k) = w[0].parse::<u32>() {
             if ["critical", "important", "high"].contains(&w[1]) && !level {
-                counted = true;
-                let n = if w[1] == "critical" { &mut critical } else { &mut important };
+                let f = found.get_or_insert_default();
+                let n = if w[1] == "critical" { &mut f.critical } else { &mut f.important };
                 *n = n.saturating_add(k);
             }
         }
@@ -995,16 +1041,12 @@ fn findings_by_level(done: &str, reply: &str) -> (u32, u32) {
     for w in words.windows(3) {
         if let Ok(k) = w[0].parse::<u32>() {
             if w[1].starts_with("task") && w[2] == "appended" {
-                counted = true;
-                important = important.saturating_add(k);
+                let f = found.get_or_insert_default();
+                f.other = f.other.saturating_add(k);
             }
         }
     }
-    let said = reply.to_lowercase();
-    if !counted && said.contains("ready after the fixes") && !said.contains("ready to finish") {
-        important = 1;
-    }
-    (critical, important)
+    found
 }
 
 /// What a review's findings did to a change.
@@ -1033,8 +1075,8 @@ fn review_loop(c: &mut Change, method: &Method, now: usize, found: u32, reply: &
     }
     let findings: String = reply.trim().chars().take(FINDINGS_CHARS).collect();
     c.drive.findings = Some(findings);
-    let (critical, important) = findings_by_level(&step_done_line(reply).unwrap_or_default(), reply);
-    (c.drive.critical, c.drive.important) = (critical, important);
+    let Found { critical, important, other } = step_done_line(reply).and_then(|d| counted_findings(&d)).unwrap_or_default();
+    (c.drive.critical, c.drive.important, c.drive.other) = (critical, important, other);
     c.drive.fix_asked = None;
     if c.drive.review_rounds >= MAX_REVIEW_ROUNDS {
         if c.stop_mode != "never" || critical > 0 || c.drive.last_fix {
@@ -1073,19 +1115,18 @@ fn review_gate(c: &Change, method: &Method) -> Option<usize> {
     pending(c).filter(|&i| review_step(method, &c.steps, i) && c.drive.review_rounds >= MAX_REVIEW_ROUNDS && c.drive.findings.is_some())
 }
 
-/// Words around a choice that change nothing about it ("ok, finish as it is please").
+/// Words around a choice that change nothing about it ("ok, skip the fix please").
 const CHOICE_FILLER: [&str; 12] = ["ok", "okay", "yes", "no", "just", "please", "thanks", "thank", "you", "lets", "let's", "then"];
 
-/// Whether the answer on a [`review_gate`]'s card clearly goes on with the findings open: that
-/// choice in its own words, or "Approve", which an older card offers. A plain yes doesn't say which
-/// of the two it means, so it doesn't.
-fn leaves_open(answer: &str) -> bool {
+/// Whether the answer on a [`review_gate`]'s card goes on with the findings open: only that choice,
+/// bare, or "Approve" on a card an older kwnt asked (`older`). A plain yes doesn't say which of the
+/// two it means, so it doesn't.
+fn leaves_open(answer: &str, older: bool) -> bool {
     let a = without_mentions(answer).to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> =
         a.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty() && !CHOICE_FILLER.contains(w)).collect();
-    let said = words.join(" ");
-    ["finish as it is", "finish it as it is", "finish as is", "leave it as it is", "go on as it is"].contains(&said.as_str())
-        || (words.first().is_some_and(|w| w.starts_with("approve")) && approves(answer))
+    ["skip the fix", "skip it", "skip"].contains(&words.join(" ").as_str())
+        || (older && words.first().is_some_and(|w| w.starts_with("approve")) && approves(answer))
 }
 
 /// What the person's answer asks the Build for beyond the findings; `None` when it only says to fix
@@ -1102,15 +1143,15 @@ fn fix_request(answer: &str) -> Option<String> {
 
 /// The person's answer to the step that waits: at a [`review_gate`] the Build goes again with the
 /// findings, or the change goes on with them open; at any other gate the step is approved or goes
-/// again. `false` when none waits.
-fn answer_gate(c: &mut Change, method: &Method, answer: &str) -> bool {
+/// again. `older`: the card is one an older kwnt asked ([`older_card`]). `false` when none waits.
+fn answer_gate(c: &mut Change, method: &Method, answer: &str, older: bool) -> bool {
     if review_gate(c, method).is_none() {
         return if approves(answer) { approve(c) } else { ask_changes(c, Some(answer)) };
     }
-    if leaves_open(answer) { go_on_open(c) } else { fix_open(c, method, fix_request(answer).as_deref()) }
+    if leaves_open(answer, older) { go_on_open(c) } else { fix_open(c, method, fix_request(answer).as_deref()) }
 }
 
-/// "Finish as it is" at a [`review_gate`]: the next step is now, the findings stay open. kwnt starts
+/// "Skip the fix" at a [`review_gate`]: the next step is now, the findings stay open. kwnt starts
 /// that step itself, since the lead who hears the answer may not wear it.
 fn go_on_open(c: &mut Change) -> bool {
     c.drive.left_open = true;
@@ -1123,6 +1164,7 @@ fn go_on_open(c: &mut Change) -> bool {
 /// then the review once more. kwnt starts it itself, as in [`go_on_open`].
 fn fix_open(c: &mut Change, method: &Method, note: Option<&str>) -> bool {
     let Some(review) = review_gate(c, method) else { return false };
+    c.drive.review_rounds += 1; // the card says how often the Build went back
     c.drive.fix_asked = Some(note.map(|n| n.trim().chars().take(NOTE_CHARS).collect()).unwrap_or_default());
     c.gate = None;
     c.gate_note = None;
@@ -1225,7 +1267,13 @@ async fn settle(state: &AppState, c: &mut Change, method: &Method) -> bool {
     if q.status != "answered" {
         return false;
     }
-    answer_gate(c, method, &q.answer.unwrap_or_default())
+    let older = older_card(&q);
+    answer_gate(c, method, &q.answer.unwrap_or_default(), older)
+}
+
+/// Whether the card is one an older kwnt asked for any gate: "Approve" is among its choices.
+fn older_card(q: &crate::db::questions::Question) -> bool {
+    q.choice_list().iter().any(|c| c == APPROVE)
 }
 
 async fn bot_name(state: &AppState, id: &str) -> String {
@@ -1269,31 +1317,19 @@ pub fn card_text(mode: &str, step_id: &str, step: &str, next: &str, title: &str,
     }
 }
 
-/// "1 critical and 2 important things", "1 important thing"; "things to fix" when the numbers aren't known.
-fn found_words(critical: u32, important: u32) -> String {
-    let thing = |n: u32| if n == 1 { "thing" } else { "things" };
-    match (critical, important) {
-        (0, 0) => "things to fix".into(),
-        (0, n) => format!("{n} important {}", thing(n)),
-        (n, 0) => format!("{n} critical {}", thing(n)),
-        (k, n) => format!("{k} critical and {n} important {}", thing(n)),
-    }
-}
-
 /// The card for a review whose rounds are used up ([`review_gate`]): what is still open, and what each
-/// choice does. `next` is `None` when the review is the last step. Its words hold no approval phrase
-/// ([`asks_approval`]): no answer to it is a yes to anything.
+/// choice does. `next` is `None` when the review is the last step; `back` is how often the Build went
+/// back. Its words hold no approval phrase ([`asks_approval`]): no answer to it is a yes to anything.
 #[allow(clippy::too_many_arguments)]
-pub fn review_card_text(step: &str, next: Option<&str>, title: &str, found: (u32, u32), lead: &str, builder: &str, reviewer: &str, at: &str) -> CardText {
-    let on = match next {
-        Some(next) => format!("{lead} goes on to the {next} with them open"),
-        None => "the change ends with them open".into(),
-    };
+fn review_card_text(step: &str, next: Option<&str>, title: &str, found: Found, back: u32, lead: &str, builder: &str, reviewer: &str, at: &str) -> CardText {
+    let them = if found.total() == 1 { "it" } else { "them" };
+    let again = if builder == reviewer { String::new() } else { format!("{reviewer} ") };
+    let on = next.map_or_else(|| "the change ends".to_string(), |next| format!("the team goes on to {next}"));
     CardText {
         heading: format!("✋ {lead} needs you"),
-        kind_line: format!("Open findings · {step} · {at}"),
-        line: format!("The {step} still found {} in “{}”", found_words(found.0, found.1), card_title(title)),
-        hint: format!("All {MAX_REVIEW_ROUNDS} review rounds are used. {FIX_IT} and {builder} works on them, then {reviewer} reviews again. {LEAVE_OPEN} and {on}."),
+        kind_line: format!("Still to fix · {step} · {at}"),
+        line: format!("{step} still found {} in “{}”", found.words(), card_title(title)),
+        hint: format!("The build went back {back} times already. {FIX_IT} and {builder} works on {them}, then {again}reviews once more. {LEAVE_OPEN} and {on} with {them} open."),
     }
 }
 
@@ -1329,9 +1365,8 @@ async fn gate_card(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) 
     let at = card_time(g.asked_at);
     if review_gate(c, method).is_some() {
         let step = label(idx).unwrap_or_default();
-        let found = (c.drive.critical, c.drive.important);
         let next = (idx + 1..c.steps.len()).find(|&i| c.steps[i].status == "upcoming").and_then(label);
-        return Some(review_card_text(&step, next.as_deref(), &c.title, found, &lead, &builder, &doer, &at));
+        return Some(review_card_text(&step, next.as_deref(), &c.title, Found::kept(c), c.drive.review_rounds, &lead, &builder, &doer, &at));
     }
     Some(card_text(&c.stop_mode, step_id, &label(idx).unwrap_or_default(), &next, &c.title, &lead, &doer, &builder, &at))
 }
@@ -1833,10 +1868,12 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
             // it asks for the fix unless it clearly goes on without
             let builds = wears(method, &hats, &kwant.id, &c.steps[build_index(method, &c.steps)].id);
             if let Some(msg) = person.filter(|_| (later || builds) && !theirs) {
+                let mut older = false;
                 if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
+                    older = state.db.get_question(&qid).await.ok().flatten().is_some_and(|q| older_card(&q));
                     super::questions::close_answered(state, &qid, &msg.text).await;
                 }
-                moved |= answer_gate(&mut c, method, &msg.text);
+                moved |= answer_gate(&mut c, method, &msg.text, older);
             }
         } else if later && !theirs {
             if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
@@ -1929,7 +1966,7 @@ fn hold_block(method: &Method, c: &Change, g: usize) -> String {
     if review_gate(c, method).is_some() {
         return format!(
             "\n\n[Framework step]\nThe {} of this change used up its rounds and still found things. The person decides on its card: \
-             fix them, or go on with them open. Don't start or hand on anything until they answer; then the right step starts by itself.",
+             have it fixed, or go on with it open. Don't start or hand on anything until they answer; then the right step starts by itself.",
             label(g)
         );
     }
@@ -2796,15 +2833,7 @@ async fn view(state: &AppState, c: Change, team: &Team) -> ChangeView {
             asked_at: g.asked_at,
             actions: ["approve", "ask_changes"],
             choices: gate_choices(&c, method),
-            tab_line: review_gate(&c, method).map(|i| {
-                let n = c.drive.critical.saturating_add(c.drive.important);
-                let found = match n {
-                    0 => "things to fix".to_string(),
-                    1 => "1 thing".into(),
-                    n => format!("{n} things"),
-                };
-                format!("The {} still found {found}", label(&c.steps[i].id))
-            }),
+            tab_line: review_gate(&c, method).map(|i| format!("{} found {}", label(&c.steps[i].id), Found::kept(&c).plain())),
             card,
         }),
         _ => None,
@@ -3754,10 +3783,11 @@ mod tests {
         assert_eq!(review_findings("reviewed lin-x, 3 high-level notes, 0 critical", ""), 0, "high-level is no severity");
         assert_eq!(review_findings("2 high level notes, 1 high", ""), 1);
         // Only a count before "critical" is critical
-        assert_eq!(findings_by_level("reviewed lin-x, 1 critical, 2 important", ""), (1, 2));
-        assert_eq!(findings_by_level("4 findings (1 high)", ""), (0, 1));
-        assert_eq!(findings_by_level("3 tasks appended to tasks.md", ""), (0, 3));
-        assert_eq!(findings_by_level("reviewed it", "Verdict: ready after the fixes."), (0, 1));
+        let found = |critical, important, other| Some(Found { critical, important, other });
+        assert_eq!(counted_findings("reviewed lin-x, 1 critical, 2 important"), found(1, 2, 0));
+        assert_eq!(counted_findings("4 findings (1 high)"), found(0, 1, 0));
+        assert_eq!(counted_findings("3 tasks appended to tasks.md"), found(0, 0, 3));
+        assert_eq!(counted_findings("reviewed it"), None);
     }
 
     /// Superpowers: a review with 1 important sends the Build back with the findings; a clean second
@@ -3842,12 +3872,16 @@ mod tests {
                 c
             };
             let mut fix = held(&format!("held-fix-{mode}"));
-            assert!(answer_gate(&mut fix, m, FIX_IT));
+            assert!(answer_gate(&mut fix, m, FIX_IT, false));
             assert_eq!(ids_of(&fix)[2..], [("build", "now"), ("review", "upcoming"), ("finish", "upcoming")], "{mode}");
             assert!(fix_note(&fix).unwrap().contains("The person asked you to fix them. Fix every"), "{mode}");
             assert!(fix.gate_note.is_none() && review_gate(&fix, m).is_none());
+            // The review after it still finds something: the card returns, with one more round counted
+            finish(&mut fix, m, 2);
+            assert_eq!(review_loop(&mut fix, m, 3, 1, CRITICAL), Some(ReviewMove::Held), "{mode}");
+            assert_eq!((review_gate(&fix, m), fix.drive.review_rounds), (Some(3), MAX_REVIEW_ROUNDS + 1), "{mode}");
             let mut go = held(&format!("held-go-{mode}"));
-            assert!(answer_gate(&mut go, m, LEAVE_OPEN));
+            assert!(answer_gate(&mut go, m, LEAVE_OPEN, false));
             assert_eq!(ids_of(&go)[2..], [("build", "done"), ("review", "done"), ("finish", "now")], "{mode}");
             assert!(open_note(&go, m, 4).unwrap().contains("chose to go on with them open"), "{mode}");
         }
@@ -3862,35 +3896,48 @@ mod tests {
     /// Only that choice in its own words, or an older card's Approve, leaves the findings open.
     #[test]
     fn what_an_answer_to_open_findings_means() {
-        for go in ["Finish as it is", "ok, finish as it is please", "@TL1 Finish as it is.", "leave it as it is", "Approve", "approved, thanks"] {
-            assert!(leaves_open(go), "{go}");
+        for go in ["Skip the fix", "ok, skip the fix please", "@TL1 skip it.", "Skip"] {
+            assert!(leaves_open(go, false) && leaves_open(go, true), "{go}");
+        }
+        for go in ["Approve", "approved, thanks"] {
+            assert!(leaves_open(go, true) && !leaves_open(go, false), "{go}: a choice of an older card only");
         }
         for fix in ["Fix it", "Ask for changes", "yes", "ok", "go ahead", "lgtm", "✓", ""] {
-            assert!(!leaves_open(fix), "{fix}");
+            assert!(!leaves_open(fix, false) && !leaves_open(fix, true), "{fix}");
             assert_eq!(fix_request(fix), None, "{fix}: nothing beyond the findings");
         }
-        for note in ["finish as it is but fix the retry", "approve only if you add tests", "don't finish as it is", "cover the retry"] {
-            assert!(!leaves_open(note), "{note}");
+        for note in ["skip the fix for the colour but cover the retry", "approve only if you add tests", "don't skip it", "cover the retry"] {
+            assert!(!leaves_open(note, false) && !leaves_open(note, true), "{note}");
             assert_eq!(fix_request(note).as_deref(), Some(note));
         }
     }
 
     #[test]
     fn the_open_findings_card_reads_as_designed() {
-        let card = review_card_text("Code review", Some("Finish"), "fix the login button", (1, 2), "TL1", "Be1", "Rv1", "09:41");
+        let found = |critical, important, other| Found { critical, important, other };
+        let card = review_card_text("Code review", Some("Finish"), "fix the login button", found(1, 2, 0), 3, "TL1", "Be1", "Rv1", "09:41");
         assert_eq!(card.heading, "✋ TL1 needs you");
-        assert_eq!(card.kind_line, "Open findings · Code review · 09:41");
-        assert_eq!(card.line, "The Code review still found 1 critical and 2 important things in “fix the login button”");
+        assert_eq!(card.kind_line, "Still to fix · Code review · 09:41");
+        assert_eq!(card.line, "Code review still found 1 critical and 2 important things to fix in “fix the login button”");
         assert_eq!(
             card.hint,
-            "All 3 review rounds are used. Fix it and Be1 works on them, then Rv1 reviews again. Finish as it is and TL1 goes on to the Finish with them open."
+            "The build went back 3 times already. Fix it and Be1 works on them, then Rv1 reviews once more. Skip the fix and the team goes on to Finish with them open."
         );
-        let last = review_card_text("Converge", None, "x", (0, 0), "TL1", "Be1", "Rv1", "09:41");
-        assert_eq!(last.line, "The Converge still found things to fix in “x”");
-        assert!(last.hint.ends_with("Finish as it is and the change ends with them open."), "{}", last.hint);
-        assert_eq!((found_words(0, 1), found_words(1, 0)), ("1 important thing".into(), "1 critical thing".into()));
+        let one = review_card_text("Code review", Some("Finish"), "x", found(0, 1, 0), 4, "TL1", "TL1", "TL1", "09:41");
+        assert_eq!(one.line, "Code review still found 1 important thing to fix in “x”");
+        assert_eq!(
+            one.hint,
+            "The build went back 4 times already. Fix it and TL1 works on it, then reviews once more. Skip the fix and the team goes on to Finish with it open."
+        );
+        let last = review_card_text("Converge", None, "x", found(0, 0, 3), 3, "TL1", "Be1", "Rv1", "09:41");
+        assert_eq!(last.line, "Converge still found 3 things to fix in “x”");
+        assert!(last.hint.ends_with("Skip the fix and the change ends with them open."), "{}", last.hint);
+        let unknown = review_card_text("Code review", None, "x", Found::default(), 3, "TL1", "Be1", "Rv1", "09:41");
+        assert_eq!(unknown.line, "Code review still found things to fix in “x”");
+        assert_eq!((found(2, 0, 0).words(), found(0, 0, 1).words()), ("2 critical things to fix".into(), "1 thing to fix".into()));
+        assert_eq!((found(1, 2, 0).plain(), Found::default().plain()), ("3 things to fix".into(), "things to fix".into()));
         // No answer to it is a yes to a step's work (`card_yes`)
-        for c in [&card, &last] {
+        for c in [&card, &one, &last, &unknown] {
             assert!(!asks_approval(&format!("{}\n{}", c.line, c.hint)), "{c:?}");
         }
     }
