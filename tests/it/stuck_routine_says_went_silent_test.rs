@@ -187,3 +187,42 @@ async fn a_stuck_routine_the_person_stops_too_ends_as_stopped() {
     assert_eq!((env.state.turns.cancel_lost(&turn), env.state.turns.stop(&turn)), (1, 1));
     ended_as_stopped(&env, &id).await;
 }
+
+// quick-stop-after-the-silence-check: the person's Stop right after the silence check is theirs
+
+/// With AutoFix on: the silence check stops `turn` and the person presses Stop right after. The
+/// routine's one run ends as stopped, nothing runs it again, and nothing tells or asks them.
+async fn stays_stopped(env: &Env, rx: Receiver<RuntimeEvent>, routine: &str, turn: &str, marker: &str) {
+    at_work(env, turn, marker).await;
+    // Nothing runs between the two, so the turn meets both
+    assert_eq!((env.state.turns.cancel_lost(turn), env.state.turns.stop(turn)), (1, 1));
+    let all = runs(env, routine, 1).await;
+    assert_eq!(all.len(), 1, "AutoFix starts nothing: {all:?}");
+    ended_as_stopped(env, routine).await;
+    ran_once(env, marker).await;
+    let told = told(rx);
+    assert!(told.is_empty(), "no notice: {told:?}");
+    let (s, away) = call(&env.app, "GET", "/api/away", None).await;
+    assert_eq!((s, &away["failed"]), (StatusCode::OK, &json!([])), "nothing needs them: {away}");
+    // The silence check leaves its own line in the chat, so there is no second one
+    let chat = messages(env, &env.a).await;
+    assert!(!chat.iter().any(|m| m.meta.as_deref().is_some_and(|x| x.contains("stopped_by_person"))), "{chat:#?}");
+}
+
+#[tokio::test]
+async fn a_stuck_routine_stopped_right_after_a_busy_send_is_not_run_again() {
+    let env = with_autofix().await;
+    let rx = env.state.event_sender.subscribe();
+    let id = run_routine(&env, "SRSQUICKSEND").await;
+    let turn = busy_step(&env, &env.a, &send()).await;
+    stays_stopped(&env, rx, &id, &turn, "SRSQUICKSEND").await;
+}
+
+#[tokio::test]
+async fn a_stuck_routine_stopped_right_after_with_nothing_open_is_not_run_again() {
+    let env = with_autofix().await;
+    let rx = env.state.event_sender.subscribe();
+    let id = run_routine(&env, "SRSQUICKPLAIN").await;
+    let turn = running(&env).await;
+    stays_stopped(&env, rx, &id, &turn, "SRSQUICKPLAIN").await;
+}
