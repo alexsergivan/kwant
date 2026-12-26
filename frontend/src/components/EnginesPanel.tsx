@@ -6,6 +6,7 @@ import type { EnginesApi } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { ClaudeSignIn, ClaudeSignOut } from './ClaudeSignIn';
 import { AccountList, StatusPill } from './EngineAccounts';
+import type { SignInAgain } from '../signInEnds';
 import { Profile, accountUsable, accountsForCard, activeLimit, formatUntil } from '../profiles';
 import type { ProfilesState } from '../useProfiles';
 import { RouteRow, routeSummary } from '../routing';
@@ -60,8 +61,10 @@ export const EngineCard: React.FC<{
   onInstalled?: () => void;
   /** Claude's install sits in "Pick one to start" above the cards. */
   installAbove?: boolean;
+  /** Added accounts whose sign-in ends soon. */
+  signInEnds?: SignInAgain;
   now?: number;
-}> = ({ engine, onToggle, accounts, onAccountsChanged, hostAction, signInAbove = false, onInstalled, installAbove = false, now = Date.now() }) => {
+}> = ({ engine, onToggle, accounts, onAccountsChanged, hostAction, signInAbove = false, onInstalled, installAbove = false, signInEnds, now = Date.now() }) => {
   const view = statusView(engine);
   const Icon = KIND_ICON[engine.kind] ?? Cpu;
   const off = engine.enabled === false;
@@ -143,7 +146,7 @@ export const EngineCard: React.FC<{
       </div>
       {showAccounts && (
         <div className="border-t border-zinc-800/80 px-3 pt-2 pb-3">
-          <AccountList engine={engine} accounts={accounts!} onChanged={onAccountsChanged!} hostAction={hostAction} />
+          <AccountList engine={engine} accounts={accounts!} onChanged={onAccountsChanged!} hostAction={hostAction} signInEnds={signInEnds} />
         </div>
       )}
     </li>
@@ -151,10 +154,19 @@ export const EngineCard: React.FC<{
 };
 
 /** "This machine"'s sign-in or sign-out: Claude's in the page, the other CLIs' as the command to run. */
-const hostAction = (e: EngineInfo, api: EnginesApi, onSignedIn: () => void, focusClaudeSignIn?: number) => {
+const hostAction = (e: EngineInfo, api: EnginesApi, onSignedIn: () => void, focusClaudeSignIn?: number, onSignedInAgain?: () => Promise<void>) => {
   if (e.enabled === false || e.kind !== 'cli') return null;
   if (e.id === 'claude') {
     if (e.status === 'signed_out') return <ClaudeSignIn onSignedIn={onSignedIn} focusRequest={focusClaudeSignIn} />;
+    // sign-in-ends-soon: a new sign-in while the old one still works, before it stops the bots.
+    if (onSignedInAgain) {
+      return (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <ClaudeSignIn again onSignedIn={onSignedInAgain} />
+          {e.status === 'ready' && <ClaudeSignOut beside onSignedOut={api.apply} />}
+        </div>
+      );
+    }
     if (e.status === 'ready') return <ClaudeSignOut onSignedOut={api.apply} />;
     return null;
   }
@@ -221,7 +233,9 @@ export const EnginesPanel: React.FC<{
   focusClaudeSignIn?: number;
   /** Apps & accounts: the AI accounts list above already says what runs the bots, so skip "What runs your kwant bots". */
   hideRoutes?: boolean;
-}> = ({ api, accounts, now = Date.now(), focusClaudeSignIn, hideRoutes = false }) => {
+  /** Claude sign-ins that end soon: their cards offer "Sign in again" as the main button. */
+  signInEnds?: SignInAgain;
+}> = ({ api, accounts, now = Date.now(), focusClaudeSignIn, hideRoutes = false, signInEnds }) => {
   const { engines, error, rechecking, recheck, setEnabled, reload } = api;
   const [showAbsent, setShowAbsent] = useState(false);
   const profiles = accounts?.profiles ?? null;
@@ -249,6 +263,15 @@ export const EnginesPanel: React.FC<{
   // An engine someone switched off isn't a first run: its card says how to turn it back on.
   const picking = !!engines && engines.length > 0 && !engines.some(isUsable) && !engines.some((e) => e.enabled === false);
 
+  /** This computer's Claude account, while its sign-in ends soon. */
+  const endingHere = profiles?.find((p) => p.engine === 'claude' && p.kind === 'system' && signInEnds?.hints[p.id])?.id;
+  const signedInAgain = endingHere
+    ? async () => {
+        await accountsChanged();
+        signInEnds?.onDone(endingHere);
+      }
+    : undefined;
+
   const card = (e: EngineInfo) => (
     <EngineCard
       key={e.id}
@@ -258,7 +281,8 @@ export const EnginesPanel: React.FC<{
       onToggle={isAbsent(e) || picking ? undefined : (on) => setEnabled(e.id, on)}
       accounts={cardAccounts(e)}
       onAccountsChanged={accounts ? accountsChanged : undefined}
-      hostAction={picking && e.id === 'claude' ? null : hostAction(e, api, signedIn, focusClaudeSignIn)}
+      hostAction={picking && e.id === 'claude' ? null : hostAction(e, api, signedIn, focusClaudeSignIn, signedInAgain)}
+      signInEnds={signInEnds}
       signInAbove={picking && e.id === 'claude' && claudeNeedsSignIn(engines)}
       // "Pick one to start" holds Claude's install, so it isn't offered twice.
       onInstalled={picking && e.id === 'claude' ? undefined : installed}

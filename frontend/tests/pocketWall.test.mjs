@@ -31,6 +31,10 @@ const h = React.createElement;
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 };
+// For a test that holds the clock: React and promises run on setImmediate and microtasks, which a held setTimeout leaves alone.
+const drain = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mounted = new Set();
 const realFetch = g.fetch;
@@ -344,24 +348,35 @@ test('Approve all N from one guest sends approve_all_from with that guest, never
   assert.ok(button(v, 'Approve all 2'), "Priya's group is next");
 });
 
-test('Hide on a waiting photo: 5 s Undo, nothing sent until it runs out; Undo brings it back', async () => {
+test('Hide on a waiting photo: 5 s Undo, nothing sent until it runs out; Undo brings it back', async (t) => {
   const calls = box('waiting');
-  // A whole second: on a busy machine the click alone can take longer than 120 ms
   const v = await card('waiting', { undoMs: 1000 });
-  await click(v.host.querySelector('[data-row="ph_q3"] [data-action="hide"]'));
+  // From here the test moves the clock itself, so a slow machine can't run the Undo out early.
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const press = async (el) => {
+    el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await drain();
+  };
+  const pass = async (ms) => {
+    t.mock.timers.tick(ms);
+    await drain();
+  };
+  await press(v.host.querySelector('[data-row="ph_q3"] [data-action="hide"]'));
+  await pass(999); // 1 ms before it runs out
   assert.match(v.host.textContent, /Hid Leo's photo\. It's deleted in 1 s, and nobody else saw it\./);
   assert.equal(document.activeElement?.dataset.action, 'undo', 'focus moves to Undo');
   assert.equal(tile(v, 'Waiting for you'), 8);
   assert.equal(actions(calls).length, 0, 'nothing sent yet');
-  await click(button(v, 'Undo'));
+  await press(button(v, 'Undo'));
   assert.ok(rows(v).includes('ph_q3'));
   assert.equal(tile(v, 'Waiting for you'), 9);
-  await sleep(1200);
+  await pass(1200);
   assert.equal(actions(calls).length, 0, 'an undone hide is never sent');
   // Let it run out this time.
-  await click(v.host.querySelector('[data-row="ph_q3"] [data-action="hide"]'));
-  await sleep(1200);
-  await settle();
+  await press(v.host.querySelector('[data-row="ph_q3"] [data-action="hide"]'));
+  await pass(999);
+  assert.equal(actions(calls).length, 0, 'still waiting 1 ms before it runs out');
+  await pass(1);
   assert.deepEqual(actions(calls), [{ name: 'hide', body: { id: 'ph_q3' } }]);
   assert.ok(!v.host.querySelector('[data-undo]'));
 });

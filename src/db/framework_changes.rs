@@ -87,6 +87,10 @@ pub struct StepState {
     pub status: String,
     /// The step's artifact in the repo, as the Framework names it; `None` for a step with none.
     pub file_path: Option<String>,
+    /// When a finished step, or a review that sent the work back, made it "now". `None` for the first
+    /// step, and for one that moved before kwnt kept this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// One change, as stored.
@@ -414,7 +418,7 @@ mod tests {
     use super::*;
 
     fn step(id: &str, status: &str) -> StepState {
-        StepState { id: id.into(), status: status.into(), file_path: None }
+        StepState { id: id.into(), status: status.into(), file_path: None, since: None }
     }
 
     fn new_change(team: &str, context: &str) -> NewChange {

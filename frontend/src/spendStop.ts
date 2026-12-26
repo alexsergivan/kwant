@@ -240,6 +240,26 @@ export function routineRunNote(r: { status: string; error: string | null; note?:
   return err ? { text: `${said} ${err.text}`, quiet: err.quiet } : { text: said, quiet: true };
 }
 
+// routine-history-says-check-first: a run that stopped at a browser step to check before it runs again. The server
+// keeps it as an error with these pieces in it (`BUSY_OUTWARD`, `OUTWARD_TAIL` and `OUTWARD_END`, src/server/busy_retry.rs).
+export const BUSY_OUTWARD = 'the browser was busy at `';
+export const OUTWARD_TAIL = 'a step that may reach outside';
+export const OUTWARD_END = 'Check whether it went through before running it again';
+/** What the notice says for such a run (`check_first_body`, src/server/scheduler.rs). */
+export const CHECK_FIRST_BODY = 'It stopped at a step that may have sent, posted or paid for something. Check whether it went through before you run it again.';
+/** The chat's own start of a failure, "⚠️ [Bot] ", which the notice leaves out too (`short_line`, src/server/stopped.rs). */
+const CHAT_PREFIX = /^⚠️\s*(?:\[[^\]\n]{1,80}\] )?/;
+
+/** Such a run's error in the notice's words, with the whole reason after them; null for any other error. */
+export function checkFirstNote(error: string): string | null {
+  const low = error.toLowerCase();
+  if (!low.includes(BUSY_OUTWARD) || !low.includes(OUTWARD_TAIL)) return null;
+  const at = error.indexOf(OUTWARD_END);
+  const rest = at < 0 ? '' : error.slice(at + OUTWARD_END.length);
+  const why = rest.replace(/^:+/, '').trim().replace(CHAT_PREFIX, '').replace(/[.\s]+$/, '');
+  return why ? `${CHECK_FIRST_BODY} Why it stopped: ${why}.` : CHECK_FIRST_BODY;
+}
+
 function routineErrorNote(r: { status: string; error: string | null }): { text: string; quiet: boolean } | null {
   if (!r.error) return null;
   // 26d: the run row's badge already says a needs_you run waited on your approval and nothing ran.
@@ -247,6 +267,9 @@ function routineErrorNote(r: { status: string; error: string | null }): { text: 
   if (r.status === 'skipped' && isSpendStopReason(r.error)) return { text: ROUTINE_SKIPPED_TEXT, quiet: true };
   // 28f: the person's own no is grey, like its badge; only a real failure's reason is rose.
   if (r.status === 'incomplete' && saidNoRun(r.error)) return { text: r.error, quiet: true };
+  // What to check comes first, before the reason: Run now is in the same panel.
+  const check = r.status === 'error' || r.status === 'incomplete' ? checkFirstNote(r.error) : null;
+  if (check) return { text: check, quiet: false };
   return { text: r.error, quiet: false };
 }
 

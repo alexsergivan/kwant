@@ -555,7 +555,7 @@ async fn two_approvals_at_once_move_the_step_once() {
 async fn an_old_change_without_a_stop_choice_stops_before_the_build() {
     let env = setup().await;
     let (team_id, channel, ids) = coding_team(&env, "sg-old", "TLh", "Beh", "never").await;
-    let step = |id: &str, status: &str| StepState { id: id.into(), status: status.into(), file_path: None };
+    let step = |id: &str, status: &str| StepState { id: id.into(), status: status.into(), file_path: None, since: None };
     env.state
         .db
         .create_framework_change(&NewChange {
