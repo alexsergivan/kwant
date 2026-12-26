@@ -4358,7 +4358,12 @@ async fn run_kwant_turn_inner(
                 // Every engine here is known to refuse a no-tools turn, and none can hold its tools
                 crate::profiles::no_tools::nothing_left_line(&target_kwant.name)
             } else if brief_turn && (rehearse_blocked || had_attempts) {
-                if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+                // The account it would have run on is out: that one is named, not the engine
+                let out = if mcp_turn.is_some() { Box::pin(super::profile_turn::brief_account_out(state, target_kwant, pin)).await } else { None };
+                if let Some(text) = out {
+                    opts.leave_why(&target_kwant.name, &text);
+                    text
+                } else if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
                     super::dev::map::draw::engine_refused_line(&target_kwant.name)
                 } else {
                     super::dev::tickets::engine_refused_line(&target_kwant.name)

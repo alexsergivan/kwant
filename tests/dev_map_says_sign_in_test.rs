@@ -31,11 +31,55 @@ const GENERAL: &str = "The bot couldn't finish the drawing.";
 
 /// A kwant with only Claude turned on, saved as Settings does so a re-check keeps the rest off.
 async fn only_claude() -> Env {
+    only(&[EngineId::Claude]).await
+}
+
+async fn only(on: &[EngineId]) -> Env {
     let env = setup().await;
-    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| *e != EngineId::Claude).map(EngineId::as_str).collect();
+    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
     env.state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
     engine_routes::load_disabled(&env.state).await;
     env
+}
+
+/// Claude, and a signed-in Grok account next to it: a turn has somewhere else to go, a drawing
+/// doesn't (it never runs on Grok).
+async fn claude_and_grok() -> Env {
+    let env = only(&[EngineId::Claude, EngineId::Grok]).await;
+    add_account(&env, "grok", "Spare", 50, true).await;
+    env
+}
+
+/// Adds a signed-in or signed-out account with its own login; answers its id.
+async fn add_account(env: &Env, engine: &str, name: &str, priority: i64, signed_in: bool) -> String {
+    let account = NewLlmProfile {
+        engine: engine.into(),
+        name: name.into(),
+        kind: "cli_home".into(),
+        home_dir: Some(env.tmp.path().join(format!("{name}-login")).to_string_lossy().to_string()),
+        priority,
+        enabled: true,
+        is_default: false,
+    };
+    let id = env.state.db.create_profile(&SpaceId::default_space(), &account).await.unwrap().id;
+    env.state.profiles.set_status(&id, ProfileStatus { signed_in: Some(signed_in), account_label: None });
+    id
+}
+
+/// Claude's own login on this computer was refused in an earlier turn.
+async fn claude_was_refused(env: &Env) {
+    host_signed_out(env);
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
+}
+
+/// The lead's engine, as the bot's settings save it.
+async fn put_lead_on(env: &Env, engine: &str) {
+    let mut body = call(&env.app, "GET", "/api/kwants", None).await.1.as_array().unwrap().iter().find(|k| k["id"] == json!(env.a)).unwrap().clone();
+    body.as_object_mut().unwrap().retain(|key, _| ["name", "title", "persona_prompt", "soul", "avatar_sprite"].contains(&key.as_str()));
+    body["preferred_model"] = json!(engine);
+    let (s, v) = call(&env.app, "PUT", &format!("/api/kwants/{}", env.a), Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }
 
 /// This computer's own Claude login is out: nothing on the host can run a turn.
@@ -61,6 +105,13 @@ async fn draw(env: &Env, repo: &str) -> String {
     };
     let team_id = env.state.db.create_team(&sp, &team).await.unwrap().id;
     env.state.db.add_dev_repo_git(sp.as_str(), "you/app", Some(&team_id), repo, None, "main", &dir.to_string_lossy(), "team").await.unwrap();
+    press(env).await
+}
+
+/// Presses Draw (again) for the repo [`draw`] added. The press itself clears the last reason, so
+/// the one read here is this drawing's.
+async fn press(env: &Env) -> String {
+    let sp = SpaceId::default_space();
     let uri = |tail: &str| format!("/api/spaces/{}/dev/map{tail}?repo=you%2Fapp", sp.as_str());
     let (status, body) = call(&env.app, "POST", &uri("/draw"), None).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
@@ -75,12 +126,15 @@ async fn draw(env: &Env, repo: &str) -> String {
     panic!("the drawing never failed: {map}");
 }
 
-/// The drawing's chat has no message and Needs you no card.
+/// No drawing's chat has a message and Needs you no card.
 async fn left_no_card(env: &Env) {
     let threads = env.state.db.list_threads(&env.a, true, 50).await.unwrap();
-    let thread = threads.into_iter().find(|t| t.title.starts_with("Draw the project map")).expect("the drawing's chat");
-    let said: Vec<_> = messages(env, &thread.id).await.into_iter().filter(|m| m.sender_role == "kwant" || m.meta.is_some()).map(|m| m.text).collect();
-    assert!(said.is_empty(), "the map already says it: {said:?}");
+    let drawings: Vec<_> = threads.into_iter().filter(|t| t.title.starts_with("Draw the project map")).collect();
+    assert!(!drawings.is_empty(), "the drawing's chat");
+    for thread in drawings {
+        let said: Vec<_> = messages(env, &thread.id).await.into_iter().filter(|m| m.sender_role == "kwant" || m.meta.is_some()).map(|m| m.text).collect();
+        assert!(said.is_empty(), "the map already says it: {said:?}");
+    }
     let asks: Vec<_> = env.state.db.list_waiting(None).await.unwrap().into_iter().filter(|w| w.kwant_id == env.a).collect();
     assert!(asks.is_empty(), "Needs you has nothing to answer here: {asks:?}");
 }
@@ -197,4 +251,82 @@ async fn a_drawing_no_account_could_run_leaves_no_card() {
     let env = only_claude().await;
     draw(&env, &late_error_marker("Not logged in · Please run /login")).await;
     left_no_card(&env).await;
+}
+
+const SIGN_IN_AGAIN: &str = "The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts.";
+const OTHER_ENGINE: &str = "The map is drawn only on Claude or Codex; put the team's lead on one of them, then try again.";
+
+/// second-draw-names-the-right-account: the first press finds Claude signed out; the next one skips
+/// it, and only Grok is left, which never draws. It still names the Claude sign-in.
+#[tokio::test]
+async fn the_second_press_names_the_lost_sign_in_with_another_engine_on() {
+    let env = claude_and_grok().await;
+    assert_eq!(
+        draw(&env, &late_error_marker("Not logged in · Please run /login")).await,
+        "Claude on this computer is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+    );
+    assert_eq!(press(&env).await, SIGN_IN_AGAIN);
+    left_no_card(&env).await;
+}
+
+/// Out of usage until a known time: both presses say the same, and never that every model is out.
+#[tokio::test]
+async fn the_second_press_names_the_account_out_of_usage_with_another_engine_on() {
+    let env = claude_and_grok().await;
+    let first = draw(&env, "QUOTAALWAYS/QUOTARESET:7200").await;
+    assert!(first.starts_with("Claude on this computer is out of usage until "), "{first}");
+    assert_eq!(press(&env).await, first);
+}
+
+/// On Auto the router no longer offers Claude, so the drawing would go to Grok: Claude is named.
+#[tokio::test]
+async fn a_lead_on_auto_is_told_which_account_is_out() {
+    let env = claude_and_grok().await;
+    put_lead_on(&env, "auto").await;
+    claude_was_refused(&env).await;
+    assert_eq!(draw(&env, "you/app").await, SIGN_IN_AGAIN);
+}
+
+/// With a Claude and a Codex account out, the lead's own engine is the one named.
+#[tokio::test]
+async fn with_claude_and_codex_out_the_leads_own_is_named() {
+    let env = only(&[EngineId::Claude, EngineId::Codex, EngineId::Grok]).await;
+    add_account(&env, "grok", "Spare", 50, true).await;
+    let codex = add_account(&env, "codex", "Second", 1, false).await;
+    claude_was_refused(&env).await;
+    // Codex's own login here is out too, its refusal is the newer one, and it is higher in the list
+    env.state.profiles.set_status("prf_system_codex", ProfileStatus { signed_in: Some(false), account_label: None });
+    env.state.db.record_profile_failure(&codex, "auth", None).await.unwrap();
+    assert_eq!(draw(&env, "you/app").await, SIGN_IN_AGAIN);
+    put_lead_on(&env, "codex").await;
+    assert_eq!(press(&env).await, "The sign-in for the Codex account \"Second\" no longer works. Sign in again in Settings › This space › Apps & accounts.");
+}
+
+/// Guard: a lead on another engine is still told to change it, whatever happened to Claude.
+#[tokio::test]
+async fn a_lead_on_another_engine_is_still_told_to_change_it() {
+    let env = claude_and_grok().await;
+    put_lead_on(&env, "grok").await;
+    claude_was_refused(&env).await;
+    assert_eq!(draw(&env, "you/app").await, OTHER_ENGINE);
+}
+
+/// Guard: a lead on Auto, kept on its Grok account, never used Claude: it is told of no other account.
+#[tokio::test]
+async fn a_lead_kept_on_one_account_is_not_told_about_another() {
+    let env = only(&[EngineId::Claude, EngineId::Grok]).await;
+    let spare = add_account(&env, "grok", "Spare", 50, true).await;
+    put_lead_on(&env, "auto").await;
+    env.state.db.set_kwant_binding(&env.a, Some(Some(&spare)), Some(false)).await.unwrap();
+    claude_was_refused(&env).await;
+    assert_eq!(draw(&env, "you/app").await, OTHER_ENGINE);
+}
+
+/// Guard: Claude that never worked here has nothing to sign in to again.
+#[tokio::test]
+async fn an_account_that_never_worked_is_not_named() {
+    let env = claude_and_grok().await;
+    host_signed_out(&env);
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), account_label: None });
+    assert_eq!(draw(&env, "you/app").await, OTHER_ENGINE);
 }
