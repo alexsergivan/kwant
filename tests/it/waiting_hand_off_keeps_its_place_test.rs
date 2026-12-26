@@ -8,6 +8,7 @@
 use crate::common::*;
 use axum::http::StatusCode;
 use kwnt::db::models::{Kwant, MessageExtra, NewMessage};
+use kwnt::db::questions::QuestionPlace;
 use kwnt::db::threads::{Delegation, NewDelegation};
 use kwnt::server::delegation::{self, Origin, StartRequest};
 
@@ -335,4 +336,166 @@ async fn one_whose_wait_ends_as_it_is_saved_still_runs() {
     completed(&env, &second).await;
     assert_eq!(stored(&env, &second.id).await.after_delegation_id, None);
     only_run("Justended second");
+}
+
+// --- ended-wait-is-read-right: what an ended hand-off left can't be read. That isn't "there is none" ---
+
+/// The hand-off `<tag> first`, completed with bot B's answer `reply` (or without a word), and
+/// `<tag> second`, still parked behind it: nothing has let it go on yet.
+async fn ended_with_one_waiting(env: &Env, tag: &str, reply: Option<&str>) -> (Delegation, Delegation) {
+    let first = save(env, saved(env, &format!("{tag} first"), "First")).await;
+    let second = parked_behind(env, &first, &format!("{tag} second")).await;
+    match reply {
+        Some(text) => end_with(env, &first, text).await,
+        None => assert!(env.state.db.finish_delegation(&first.id, "completed", None, None).await.unwrap()),
+    }
+    (first, second)
+}
+
+/// The hand-off `title`, parked behind `after`, which is still open.
+async fn parked_behind(env: &Env, after: &Delegation, title: &str) -> Delegation {
+    let mut req = request(env, title, &format!("Go on with {title} REPLYTAG:ewgoeson")).await;
+    req.after = Some(after.id.clone());
+    let d = delegation::start(&env.state, req).await.unwrap();
+    assert_eq!((d.status.as_str(), &d.after_delegation_id), ("queued", &Some(after.id.clone())), "{title} waits");
+    d
+}
+
+/// Lets what is parked behind an ended hand-off go on, as a restart does.
+async fn go_on(env: &Env) {
+    delegation::interrupt_open(&env.state).await;
+}
+
+/// `parked` don't move while they are let go on: not started, not ended, and no line in the chat.
+async fn stay_parked(env: &Env, parked: &[&Delegation]) {
+    let mut before = Vec::new();
+    for d in parked {
+        before.push(stored(env, &d.id).await);
+    }
+    let lines = messages(env, &env.a).await.len();
+    go_on(env).await;
+    for (d, before) in parked.iter().zip(before) {
+        assert_eq!(stored(env, &d.id).await, before, "“{}” stays exactly as it was", d.title);
+    }
+    assert_eq!(messages(env, &env.a).await.len(), lines, "nothing in the chat");
+    assert!(env.state.turns.active_turns().is_empty(), "nobody has a turn");
+}
+
+/// `d` ran once, with `result` as what it waited for.
+async fn ran_with(env: &Env, d: &Delegation, result: &str) {
+    completed(env, d).await;
+    let run = only_run(&d.title);
+    assert!(run.contains(WAITED) && run.contains(result), "it starts with the result it waited for: {run}");
+}
+
+#[tokio::test]
+async fn a_task_whose_awaited_result_cant_be_read_stays_parked() {
+    let env = setup().await;
+    let (first, second) = ended_with_one_waiting(&env, "Ewresult", Some("The numbers are 42.")).await;
+    run_sql(&env, &format!("UPDATE messages SET reasoning_content = x'ff' WHERE thread_id = '{}'", first.thread_id)).await;
+    assert!(env.state.db.list_messages(&first.thread_id, 100).await.is_err(), "the result can't be read");
+    stay_parked(&env, &[&second]).await;
+
+    run_sql(&env, &format!("UPDATE messages SET reasoning_content = NULL WHERE thread_id = '{}'", first.thread_id)).await;
+    go_on(&env).await;
+    ran_with(&env, &second, "The numbers are 42.").await;
+}
+
+#[tokio::test]
+async fn a_task_stays_parked_when_the_awaited_ones_question_cant_be_read() {
+    let env = setup().await;
+    let (first, second) = ended_with_one_waiting(&env, "Ewquestion", Some("I asked which region.")).await;
+    let place = QuestionPlace { kwant_id: env.b.clone(), thread_id: Some(first.thread_id.clone()), ..Default::default() };
+    let question = env.state.db.create_question(&place, "Which region?", &[]).await.unwrap();
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", question.id)).await;
+    assert!(env.state.db.list_questions(Some("open"), Some(&first.thread_id), None).await.is_err(), "the question can't be read");
+    stay_parked(&env, &[&second]).await;
+
+    // Read again, it is still open: the task waits for the answer, and the chat says so
+    run_sql(&env, &format!("UPDATE questions SET checked = NULL WHERE id = '{}'", question.id)).await;
+    go_on(&env).await;
+    assert_eq!(stored(&env, &second.id).await.after_delegation_id, Some(first.id.clone()), "it waits for the answer");
+    let said = messages(&env, &env.a).await.iter().filter(|m| m.text.contains("hasn't started “Ewquestion second”")).count();
+    assert_eq!(said, 1, "the chat says what it waits for");
+    assert!(env.state.db.close_question(&question.id, "answered", Some("eu")).await.unwrap());
+    go_on(&env).await;
+    ran_with(&env, &second, "I asked which region.").await;
+}
+
+/// The bot in `column` of the waiting hand-off can't be read: the hand-off and the one behind it stay
+/// parked (both used to end as failed, "a bot it needed no longer exists"), and both run later.
+async fn stays_parked_while_a_bot_cant_be_read(env: &Env, tag: &str, bot: &str) {
+    let first = save(env, saved(env, &format!("{tag} first"), "First")).await;
+    let second = parked_behind(env, &first, &format!("{tag} second")).await;
+    let third = parked_behind(env, &second, &format!("{tag} third")).await;
+    end_with(env, &first, "The plan is ready.").await;
+    let title = env.state.db.get_kwant(bot).await.unwrap().unwrap().title;
+    run_sql(env, &format!("UPDATE kwants SET title = x'ff' WHERE id = '{bot}'")).await;
+    assert!(env.state.db.get_kwant(bot).await.is_err(), "the bot can't be read");
+    stay_parked(env, &[&second, &third]).await;
+
+    run_sql(env, &format!("UPDATE kwants SET title = '{}' WHERE id = '{bot}'", title.replace('\'', "''"))).await;
+    go_on(env).await;
+    ran_with(env, &second, "The plan is ready.").await;
+    ran_with(env, &third, "answer ewgoeson").await;
+}
+
+#[tokio::test]
+async fn a_task_whose_teammate_cant_be_read_stays_parked() {
+    let env = setup().await;
+    let teammate = env.b.clone();
+    stays_parked_while_a_bot_cant_be_read(&env, "Ewteammate", &teammate).await;
+}
+
+#[tokio::test]
+async fn a_task_whose_lead_cant_be_read_stays_parked() {
+    let env = setup().await;
+    let lead = env.a.clone();
+    stays_parked_while_a_bot_cant_be_read(&env, "Ewlead", &lead).await;
+}
+
+/// Its row can't be read from the moment it is saved as no longer waiting: it starts all the same (it
+/// used to stay behind, neither waiting nor started, until the next restart).
+#[tokio::test]
+async fn a_task_that_no_longer_waits_starts_even_if_its_row_cant_be_read() {
+    let env = setup().await;
+    let (_, second) = ended_with_one_waiting(&env, "Ewunparked", Some("The draft is ready.")).await;
+    let sql = format!(
+        "CREATE TRIGGER garble AFTER UPDATE OF after_delegation_id ON delegations WHEN NEW.id = '{}' AND NEW.after_delegation_id IS NULL \
+         BEGIN UPDATE delegations SET error = x'ff' WHERE id = NEW.id; END",
+        second.id
+    );
+    run_sql(&env, &sql).await;
+    go_on(&env).await;
+    let started = || !invocations_with("Task: Ewunparked second\n").is_empty();
+    wait_for("“Ewunparked second” to start", || async { started() }).await;
+    // Its end clears `error`, so the row can be read again
+    wait_for("“Ewunparked second” to end", || async { env.state.db.get_delegation(&second.id).await.is_ok_and(|d| d.is_some_and(|d| !d.is_open())) }).await;
+    ran_with(&env, &second, "The draft is ready.").await;
+}
+
+/// Really no message is still no message: the task starts and is told where to look.
+#[tokio::test]
+async fn a_task_whose_awaited_teammate_wrote_nothing_still_starts() {
+    let env = setup().await;
+    let (_, second) = ended_with_one_waiting(&env, "Ewsilent", None).await;
+    go_on(&env).await;
+    ran_with(&env, &second, "(The result is in the chat above.)").await;
+}
+
+/// Nothing of a failed hand-off decides anything but its status, so what it left isn't needed: the
+/// task that waited for it ends, saying why.
+#[tokio::test]
+async fn a_task_that_waited_for_a_failed_one_ends_whatever_cant_be_read() {
+    let env = setup().await;
+    let first = save(&env, saved(&env, "Ewfailed first", "First")).await;
+    let second = parked_behind(&env, &first, "Ewfailed second").await;
+    let place = QuestionPlace { kwant_id: env.b.clone(), thread_id: Some(first.thread_id.clone()), ..Default::default() };
+    env.state.db.create_question(&place, "Which region?", &[]).await.unwrap();
+    assert!(env.state.db.finish_delegation(&first.id, "failed", Some("no luck"), None).await.unwrap());
+    run_sql(&env, "UPDATE questions SET checked = x'ff'").await;
+    go_on(&env).await;
+    let second = stored(&env, &second.id).await;
+    assert_eq!(second.status, "failed");
+    assert!(second.error.as_deref().unwrap_or_default().ends_with("task was failed"), "{:?}", second.error);
 }
