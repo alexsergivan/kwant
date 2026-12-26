@@ -45,13 +45,15 @@ pub fn waiting_text(p: &LlmProfile, keyed: bool) -> String {
 }
 
 /// Why `routine` can't start now: nothing in its space can run a turn and signing in again fixes it.
+/// The cheap questions come first, as every scheduled run waits for the answer: while an account is
+/// known to work, or no sign-in was lost, nothing is checked that [`profile_turn::can_run`] would.
 async fn lost(state: &AppState, routine: &RoutineRow) -> Option<String> {
     let kwant = state.db.get_kwant(&routine.kwant_id).await.ok().flatten()?;
     let space = SpaceId::new(&kwant.space_id);
-    if state.db.lost_sign_in_ids(&space).await.ok()?.is_empty() {
+    if profile_turn::pinned_to_custom(state, &kwant.preferred_model) || profile_turn::finish_first_checks(state, &space).await {
         return None;
     }
-    profile_turn::finish_first_checks(state, &space).await;
+    profile_turn::lost_sign_in(state, &space).await?;
     match profile_turn::can_run(state, &space, &kwant.preferred_model).await {
         Err(profile_turn::Stuck::SignedOut(account, keyed)) => Some(waiting_text(&account, keyed)),
         _ => None,

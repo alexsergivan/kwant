@@ -819,13 +819,12 @@ pub async fn can_run(state: &AppState, space: &SpaceId, pin: &str) -> Result<Vec
     let profile_engines = profile_engines(state, space).await;
     let host_off = host_off(state, space).await;
     let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
-    let pinned = crate::router::parse_pin(super::hosted_ai::turn_pin(state, pin)).family;
-    if !models.is_empty() || pinned.as_deref() == Some(Engine::Custom.as_str()) {
+    if !models.is_empty() || pinned_to_custom(state, pin) {
         return Ok(models);
     }
     // Ollama may have come up after its last check (a restart): look once more, joining a check
     // already running, before saying nothing can run (26c)
-    let pinned_ollama = pinned.as_deref() == Some("local_ollama");
+    let pinned_ollama = crate::router::parse_pin(pin).family.as_deref() == Some("local_ollama");
     let env = super::engine_routes::probe_env(state).await;
     if (pinned_ollama || env.ollama_configured)
         && !matches!(state.engines.status(EngineId::Ollama), EngineStatus::Ready | EngineStatus::Disabled)
@@ -851,23 +850,57 @@ pub async fn can_run(state: &AppState, space: &SpaceId, pin: &str) -> Result<Vec
     })
 }
 
-/// Runs the sign-in checks a restart forgot. Until its first check an account counts as one that
-/// works, so a turn right after the start isn't refused; a routine can wait for the answer instead.
-pub async fn finish_first_checks(state: &AppState, space: &SpaceId) {
+/// Whether a bot pinned to `pin` runs on Custom API: always on a hosted kwant. [`can_run`] never
+/// refuses one, whatever its account's last check said.
+pub fn pinned_to_custom(state: &AppState, pin: &str) -> bool {
+    crate::router::parse_pin(super::hosted_ai::turn_pin(state, pin)).family.as_deref() == Some(Engine::Custom.as_str())
+}
+
+/// Runs the sign-in checks a restart forgot, unless an account in `space` is already known to work:
+/// then nothing is checked. Returns whether one is known to work now. Until its first check an account
+/// counts as one that works, so a turn right after the start isn't refused; a routine can wait for the
+/// answer instead.
+pub async fn finish_first_checks(state: &AppState, space: &SpaceId) -> bool {
     super::engine_routes::load_disabled(state).await;
+    if known_to_work(state, space).await {
+        return true;
+    }
     if EngineId::ALL.into_iter().any(|id| state.engines.status(id) == EngineStatus::Checking) {
         let env = super::engine_routes::probe_env(state).await;
         state.engines.recheck(&env).await;
+        if known_to_work(state, space).await {
+            return true;
+        }
     }
-    let Some((mut profiles, avail)) = accounts(state, space).await else { return };
+    let Some((mut profiles, avail)) = accounts(state, space).await else { return false };
     profiles.retain(|p| {
         let known = avail.signed_in.contains(&p.id) || avail.signed_out.contains(&p.id);
         p.enabled && !known && !matches!(p.kind.as_str(), "system" | "api_key")
     });
+    if profiles.is_empty() {
+        return false;
+    }
     state.profiles.statuses(&profiles, &avail.with_key).await;
     for p in &profiles {
         refresh_custom(state, p, false).await;
     }
+    known_to_work(state, space).await
+}
+
+/// Whether something in `space` can take a turn now, by the checks already made: it starts none.
+async fn known_to_work(state: &AppState, space: &SpaceId) -> bool {
+    let reports = state.engines.snapshot();
+    if reports.iter().any(runs_without_account) {
+        return true;
+    }
+    let Some((profiles, avail)) = accounts(state, space).await else { return false };
+    let now = chrono::Utc::now();
+    // This machine's sign-in is judged by its engine's check, in `is_ready`
+    let takes_turns = |p: &LlmProfile| match p.kind.as_str() {
+        "system" => avail.usable(p, now),
+        _ => avail.admits(p, now, SignInBar::SignedIn),
+    };
+    profiles.iter().any(|p| p.enabled && takes_turns(p) && is_ready(state, p, &avail, &reports))
 }
 
 /// Where a turn that no account could run leaves why, for a caller that shows it somewhere else
