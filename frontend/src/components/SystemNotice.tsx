@@ -50,7 +50,8 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
   const lock = useRef<RetryState>('idle');
   const headingId = `intr-${messageId}`;
   const canRetry = !!retry && !!onRetry;
-  const account = onFixAccount ? interruption.account : undefined;
+  // Once the bot went on with the kept message, there is nothing left to fix here
+  const account = onFixAccount && interruption.kept !== 'ran' ? interruption.account : undefined;
 
   const run = () => {
     if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState);

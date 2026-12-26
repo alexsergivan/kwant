@@ -196,5 +196,6 @@ test('the failed reply says its message is kept, or that the bot went on with it
   assert.match(text({ parked: 'waiting' }), /Your message is kept: Architect answers it once an account works again\./);
   assert.match(text({ parked: 'waiting' }), /Sign in again/);
   assert.match(text({ parked: 'ran' }), /Architect went on with your message\./);
+  assert.doesNotMatch(text({ parked: 'ran' }), /<button/);
   assert.doesNotMatch(text({}), /kept|went on/);
 });
