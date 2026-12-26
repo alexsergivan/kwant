@@ -1142,7 +1142,9 @@ async fn a_done_reply_gets_no_mark_when_the_hand_offs_cant_be_read() {
     let release = env.file("planned");
     env.queue("other", &[&format!("HOLD:{} Saved the plan to trip.md.\\nDone: 3-day plan saved", release.display())]);
     tokio::join!(person_writes_direct(&env, "Plan a 3-day trip to Lisbon"), async {
-        wait_for("the bot's turn", || async { !env.prompts("other").is_empty() }).await;
+        // Checker's brief quotes the person, `SCRIPT:` marker included, so it reads the same queue:
+        // only once the lead has taken its line is Checker sure to find none and reply "ok"
+        wait_for("the bot to take its line", || async { std::fs::read_to_string(env.script().join("other")).unwrap().is_empty() }).await;
         let (s, d) = call(
             &env.app,
             "POST",
