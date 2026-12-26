@@ -334,6 +334,74 @@ async fn two_yeses_at_once_run_the_steps_once() {
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts").await, 2);
 }
 
+/// The start of the steps reads the card and then writes. While another press (or anything else)
+/// is writing, it has to wait for that write, not give up.
+#[tokio::test]
+async fn a_yes_while_something_else_writes_still_runs_its_steps() {
+    let (env, pool) = on().await;
+    lisbon(&pool).await;
+    // The yes is in and its steps haven't started: pressing again starts them, and that start is
+    // then the first write of the request
+    sqlx::query("UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ? WHERE id = 'lmom_a'")
+        .bind(Utc::now())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let press = call(&env.app, "POST", "/api/life/moments/lmom_a/accept", Some(json!({"version": 1, "left_out": []})));
+    tokio::pin!(press);
+    let early = tokio::select! {
+        answer = &mut press => Some(answer),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(1500)) => None,
+    };
+    other.rollback().await.unwrap();
+    let gave_up = early.is_some();
+    let (s, v) = match early {
+        Some(answer) => answer,
+        None => press.await,
+    };
+    let receipts = count(&pool, "SELECT COUNT(*) FROM life_receipts").await;
+    assert_eq!((s, receipts, gave_up), (StatusCode::OK, 2, false), "status, receipts, answered while the other write was open: {v}");
+    assert_eq!(v["state"], "done", "{v}");
+}
+
+/// Presses "Looks good" while `trigger` makes a write fail, then again without it.
+async fn a_yes_whose_steps_cannot_start(trigger: &str) {
+    let (env, pool) = on().await;
+    lisbon(&pool).await;
+    sqlx::query(trigger).execute(&pool).await.unwrap();
+    let uri = "/api/life/moments/lmom_a/accept";
+    let body = json!({"version": 1, "left_out": []});
+    let (s, v) = call(&env.app, "POST", uri, Some(body.clone())).await;
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts").await, 0, "no step ran");
+    assert_eq!((s, &v["code"]), (StatusCode::INTERNAL_SERVER_ERROR, &json!("internal")), "an OK for steps that never ran: {v}");
+    assert!(!v.to_string().contains("disk"), "the database's own words stay in the log: {v}");
+
+    // The yes was kept, so the same press runs them, once
+    sqlx::query("DROP TRIGGER cannot_start").execute(&pool).await.unwrap();
+    let (s, v) = call(&env.app, "POST", uri, Some(body)).await;
+    assert_eq!((s, &v["state"]), (StatusCode::OK, &json!("done")), "{v}");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts").await, 2, "one receipt per step");
+}
+
+#[tokio::test]
+async fn a_yes_whose_steps_never_start_is_not_an_ok() {
+    a_yes_whose_steps_cannot_start(
+        "CREATE TRIGGER cannot_start BEFORE UPDATE ON life_moments WHEN NEW.state = 'doing' \
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_yes_whose_first_step_never_starts_is_not_an_ok() {
+    a_yes_whose_steps_cannot_start(
+        "CREATE TRIGGER cannot_start BEFORE UPDATE ON life_steps WHEN NEW.state = 'doing' \
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_left_out_step_never_runs() {
     let (env, pool) = on().await;
