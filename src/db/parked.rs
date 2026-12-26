@@ -23,7 +23,8 @@ pub struct ParkedTurn {
     pub status: String,
     pub created_at: DateTime<Utc>,
     /// Why it waits: "usage_limit" (the engine's limit) or "bot_budget" (G2: the bot is paused
-    /// at its monthly budget; released early by Continue or a raise).
+    /// at its monthly budget; released early by Continue or a raise). "signed_out" rows wait for a
+    /// sign-in with a status of their own (see [`super::kept_messages`]).
     #[sqlx(default)]
     pub reason: String,
 }
@@ -62,7 +63,12 @@ fn appended(held: &str, more: &str) -> String {
     if let Some(answer) = held.strip_prefix(LATE_ANSWER) {
         return format!("{LATE_ANSWER}{}", appended(answer, more));
     }
-    let mut s = format!("{held}\n\n[another message arrived while the bot was paused]\n\n{more}");
+    joined(held, "[another message arrived while the bot was paused]", more)
+}
+
+/// `held`, the line `note` and `more`, kept under [`MAX_HELD_PROMPT`] by dropping the oldest part.
+pub(super) fn joined(held: &str, note: &str, more: &str) -> String {
+    let mut s = format!("{held}\n\n{note}\n\n{more}");
     if s.len() > MAX_HELD_PROMPT {
         let mut cut = s.len() - MAX_HELD_PROMPT;
         while !s.is_char_boundary(cut) {
@@ -74,7 +80,7 @@ fn appended(held: &str, more: &str) -> String {
 }
 
 /// The chat a turn ran in, matched the way it was parked.
-const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALESCE(direct_kwant_id, '') = ? \
+pub(super) const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALESCE(direct_kwant_id, '') = ? \
      AND COALESCE(thread_id, '') = ?";
 
 impl Database {

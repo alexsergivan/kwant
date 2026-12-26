@@ -318,9 +318,18 @@ export function unreadFinished(finished: AwayItem[], kwantId: string, since: num
   return best;
 }
 
+/** Whether what a bot's row is about is already in the strip of the chat on screen (`asks`): the row's own item, by id.
+ *  Another item of the bot's there doesn't count, or the item the row names would be out of reach. A browser step alone
+ *  has no item, so any ask of the bot's in the strip counts for it. */
+export function rowInStrip<K extends { id: string }>(row: AttentionRow<K> | undefined, asks: readonly Pick<AwayItem, 'id' | 'kwant_id'>[]): boolean {
+  if (!row) return false;
+  const own = row.needs?.item ?? row.item;
+  return asks.some((a) => (own ? a.id === own.id : a.kwant_id === row.kwant.id));
+}
+
 /** What the bot's own chat offers in its one quiet line (NeedsYouStrip `elsewhere`), so a row click never leaves an item
  *  out of reach. Ranks 1–3 with an item, a review or an ask; nothing when that ask is already in this chat's strip
- *  (`inStrip`). Otherwise the finished item it had when the chat opened (rank 4, read once open): "Finished: <title>". */
+ *  (`inStrip`, from `rowInStrip`). Otherwise the finished item it had when the chat opened (rank 4, read once open): "Finished: <title>". */
 export type ChatWaits<K> = { kind: 'attention'; row: AttentionRow<K>; calm: boolean } | { kind: 'finished'; item: AwayItem; calm: true };
 export function chatWaits<K extends { id: string }>(
   row: AttentionRow<K> | undefined,

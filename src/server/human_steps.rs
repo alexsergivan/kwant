@@ -1582,6 +1582,8 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         // Not an answer: nothing to tell a new turn. A message's own turn reads the message.
         Outcome::AlreadyAsked | Outcome::Message => return,
     };
+    // The person's own Done or Skip, not a step that closed by itself
+    let persons = matches!(outcome, Outcome::Done | Outcome::Declined);
     let blocked = state.db.blocked_job(&s.id).await.ok().flatten();
     let prompt = match &blocked {
         Some(job) => with_blocked_job(&prompt, job),
@@ -1605,7 +1607,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
-    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone());
+    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone(), persons);
 }
 
 /// Starts a new turn of `kwant` in the background, holding `job` until it ends: Done on a step
@@ -1624,19 +1626,22 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// result to the lead.
 ///
 /// `asked_in` is the turn this one goes on from: in a customer's or a guest's thread it has that
-/// turn's options, and its reply goes to them ([`super::outsider_turns::Follow`]).
+/// turn's options, and its reply goes to them ([`super::outsider_turns::Follow`]). `persons`: it
+/// carries the person's own answer (see [`TurnOpts::persons_answer`]).
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
     prompt: String,
     job: super::turns::JobGuard,
     asked_in: Option<String>,
+    persons: bool,
 ) {
     tokio::spawn(async move {
         let _job = job;
         let follow = super::outsider_turns::follow_up_of(&scope.state, scope.thread_id.as_deref(), asked_in.as_deref()).await;
         let mut opts = TurnOpts::default();
         follow.apply(&mut opts);
+        opts.persons_answer = persons && follow.is_own();
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
         if scope.thread_id.is_some() {
