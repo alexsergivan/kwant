@@ -202,6 +202,13 @@ fn busy_steps() -> &'static Mutex<HashMap<String, Step>> {
     STEPS.get_or_init(Default::default)
 }
 
+/// Steps that may reach outside and that the browser hasn't answered yet, by turn. Only read for a
+/// turn the person stopped ([`leave_stopped`]): nobody waits for that answer any more.
+fn running_sends() -> &'static Mutex<HashMap<String, Step>> {
+    static SENDS: OnceLock<Mutex<HashMap<String, Step>>> = OnceLock::new();
+    SENDS.get_or_init(Default::default)
+}
+
 /// Records how a turn's browser step ended: busy keeps it as the turn's last busy step, anything
 /// else (the browser answered) clears it, so only a turn that *ended* on a busy step is retried.
 pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
@@ -222,6 +229,7 @@ pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
 pub(super) async fn step_starts(db: &crate::db::Database, turn_id: &str, tool: &str, args: &Value) {
     let step = Step::of(tool, args);
     if !turn_id.is_empty() && step.is_outward() {
+        running_sends().lock().unwrap_or_else(|e| e.into_inner()).insert(turn_id.to_string(), step.clone());
         save(db, turn_id, &step).await;
     }
 }
@@ -234,7 +242,10 @@ pub(super) async fn step_ended(db: &crate::db::Database, turn_id: &str, tool: &s
     if turn_id.is_empty() {
         return;
     }
-    let (keep, settled) = settle(turn_id, Step::of(tool, args), ended);
+    let step = Step::of(tool, args);
+    let (keep, settled) = settle(turn_id, step.clone(), ended);
+    // After `settle`, so a Stop in between finds the step in one place or the other
+    running_sends().lock().unwrap_or_else(|e| e.into_inner()).retain(|t, s| t != turn_id || *s != step);
     if let Some(step) = keep {
         save(db, turn_id, &step).await;
     }
@@ -299,6 +310,7 @@ fn noted(turn_id: &str) -> Option<Step> {
 
 /// The turn's last browser step, if it failed busy and nothing answered after it. Forgets it.
 pub fn take(turn_id: &str) -> Option<Step> {
+    running_sends().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id);
     busy_steps().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id)
 }
 
@@ -517,11 +529,22 @@ impl Slot {
     }
 }
 
-/// For a turn that failed (its engine, its model or a usage limit; never one the person stopped):
+/// For a turn that failed (its engine, its model or a usage limit; one the person stopped goes by
+/// [`leave_stopped`], and only for a routine's run):
 /// leaves its last busy step in `slot` only when that step may reach outside, since the send may
 /// have gone out. After any other busy step the failure is reported as it is.
 pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
     if let Some(step) = take_outward(turn_id) {
+        slot.put(step);
+    }
+}
+
+/// [`leave_outward`] for a routine run's turn the person stopped: a step that may reach outside and
+/// was still running then counts too, since its answer never came.
+pub(super) fn leave_stopped(turn_id: &str, slot: &Slot) {
+    let running = running_sends().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned();
+    // `take_outward` in any case: nothing stays noted for the ended turn
+    if let Some(step) = take_outward(turn_id).or(running) {
         slot.put(step);
     }
 }
@@ -581,6 +604,13 @@ pub(super) fn saved_failure(record: &str) -> String {
     let saved = serde_json::from_str::<super::restart_resume::Step>(record);
     let (tool, args) = saved.map_or_else(|_| ("browser_act".into(), String::new()), |s| (s.name, s.args));
     unwatched_failure(&Step { tool, args }, &Exit::Outward)
+}
+
+/// The error of a routine run the person stopped, when `error` says its last step may have gone out
+/// ([`gave_up`]): that same sentence, with the Stop as the reason.
+pub(super) fn stopped_failure(error: &str) -> Option<String> {
+    let (check, _) = error.split_once(OUTWARD_END).filter(|_| gave_up(error) == Some(Exit::Outward))?;
+    Some(format!("{check}{OUTWARD_END}: {}", crate::db::autofix::STOPPED_SUMMARY))
 }
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
@@ -1015,6 +1045,55 @@ mod tests {
         let slot = Slot::default();
         leave_outward(&turn, &slot);
         assert!(!slot.is_left());
+    }
+
+    #[test]
+    fn a_stopped_runs_error_keeps_what_to_check_with_the_stop_as_the_reason() {
+        let check = unwatched_failure(&act(json!({"action": "click", "name": "Send"})), &Exit::Outward);
+        for error in [check.clone(), format!("{check}: stopped by the user"), format!("{check}: API Error: 500")] {
+            assert_eq!(stopped_failure(&error), Some(format!("{check}: stopped by the user")), "{error}");
+        }
+        let busy = unwatched_failure(&act(json!({"action": "scroll"})), &Exit::Exhausted);
+        for error in ["stopped by the user", "stopped", "Check whether it went through before running it again", busy.as_str()] {
+            assert_eq!(stopped_failure(error), None, "{error}");
+        }
+    }
+
+    /// The step a stopped turn leaves for its run, after which nothing stays noted.
+    fn left_when_stopped(turn: &str) -> Option<String> {
+        let slot = Slot::default();
+        leave_stopped(turn, &slot);
+        assert_eq!(noted(turn), None);
+        assert!(!running_sends().lock().unwrap().contains_key(turn));
+        slot.take().map(|s| s.args)
+    }
+
+    #[tokio::test]
+    async fn a_stopped_turn_leaves_a_send_that_is_still_running_or_had_no_answer() {
+        let turn = uuid::Uuid::new_v4().to_string();
+        let (db, _tmp) = db_with(&[(&turn, None)]).await;
+        let (send, scroll) = (json!({"action": "click", "text": "Send"}), json!({"action": "scroll"}));
+
+        // Stopped while it ran: its answer never came
+        step_starts(&db, &turn, "browser_act", &send).await;
+        assert_eq!(left_when_stopped(&turn), Some(send.to_string()));
+        // It ended without an answer, then a harmless step ran
+        step_starts(&db, &turn, "browser_act", &send).await;
+        step_ended(&db, &turn, "browser_act", &send, Ended::Lost).await;
+        step_starts(&db, &turn, "browser_act", &scroll).await;
+        assert_eq!(left_when_stopped(&turn), Some(send.to_string()));
+        // Answered, refused before it ran, or nothing that sends
+        for ended in [Ended::Answered, Ended::NeverRan] {
+            step_starts(&db, &turn, "browser_act", &send).await;
+            step_ended(&db, &turn, "browser_act", &send, ended).await;
+            assert_eq!(left_when_stopped(&turn), None, "{ended:?}");
+        }
+        step_starts(&db, &turn, "browser_act", &scroll).await;
+        assert_eq!(left_when_stopped(&turn), None);
+        // A turn that ended any other way forgets it too
+        step_starts(&db, &turn, "browser_act", &send).await;
+        assert_eq!(take(&turn), None);
+        assert_eq!(left_when_stopped(&turn), None);
     }
 
     #[tokio::test]
