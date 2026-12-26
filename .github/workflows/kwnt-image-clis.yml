@@ -1,0 +1,60 @@
+name: kwnt-image-clis
+
+# The kwnt image with the AI CLIs in it (docker/kwnt.Dockerfile with KWNT_CLIS). The image job in
+# kwnt-linux.yml builds without them, so nothing noticed a node that couldn't load a library. The CLIs are
+# always the newest from npm and x.ai, so a weekly run on main finds a broken one before a self-hoster does.
+# A workflow of its own, with no workflow_call and no tag push: it is never part of a release, so a hiccup
+# at npm or x.ai can't hold one.
+on:
+  pull_request:
+    paths:
+      - "docker/kwnt.Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/kwnt-image-clis.yml"
+  schedule:
+    - cron: "17 5 * * 1" # Mondays 05:17 UTC, on main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kwnt-image-clis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clis:
+    name: image with CLIs (${{ matrix.arch }}, not pushed)
+    # ci-queue-relief: a red-proof pull request (-red, -red-proof, -redproof) skips the build
+    if: ${{ github.event_name != 'pull_request' || !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # target runtime needs no kwnt binary; the build itself starts every installed CLI
+      - name: Build the image with Claude Code, Codex and Grok
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/kwnt.Dockerfile
+          target: runtime
+          build-args: KWNT_CLIS=claude,codex,grok
+          load: true
+          tags: kwnt-ci:clis
+      - name: node, codex, claude and grok start as the image's own user, offline
+        run: |
+          set -euo pipefail
+          run() { docker run --rm --network none --entrypoint sh kwnt-ci:clis -c "$1"; }
+          # the build's own start of each CLI left nothing in the user's home or the temp folders
+          run 'test "$(id -un)" = kwnt && test "$(ls -A /home/kwnt)" = "$(ls -A /etc/skel)"'
+          run 'ls -A /tmp /var/tmp; test -z "$(ls -A /tmp)$(ls -A /var/tmp)"'
+          for cli in node codex claude grok; do run "$cli --version"; done

@@ -390,6 +390,16 @@ class Workflows(unittest.TestCase):
         self.assertIn("github.event_name != 'pull_request'", cond)
         self.assertIn("-redproof", cond)
 
+    def test_a_release_never_installs_clis_or_builds_laya(self):
+        # Both download from outside (npm, x.ai, PyPI, Hugging Face), so an outage there must not hold a release
+        name = "kwnt-image-clis.yml"
+        triggers = (WF / name).read_text().split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["pull_request", "schedule", "workflow_dispatch"])
+        for file in WF.glob("*.yml"):
+            self.assertNotIn(f"uses: ./.github/workflows/{name}", file.read_text(), file.name)
+        # mac.yml calls kwnt-linux.yml, also when someone starts it by hand on a tag
+        self.assertTrue(jobs("kwnt-linux.yml")["laya"]["if"].startswith("${{ !startsWith(github.ref, 'refs/tags/') && ("))
+
 
 class CiGateStep(unittest.TestCase):
     """Runs ci.yml's own `changes` step in a scratch repo whose HEAD^1..HEAD is the pull request's change."""
