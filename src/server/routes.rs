@@ -1857,17 +1857,7 @@ fn order_dependents<T>(queue: &mut std::collections::VecDeque<(Kwant, String, St
 where
     T: AsRef<str>,
 {
-    for _ in 0..queue.len() {
-        let misplaced = queue.iter().enumerate().find_map(|(i, (_, _, _, after))| {
-            let p = after.as_ref()?;
-            let at = queue.iter().position(|(k, _, _, _)| k.id == p.as_ref())?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { return };
-        if let Some(item) = queue.remove(i) {
-            queue.insert(at, item);
-        }
-    }
+    crate::router::waited_for_first(queue.make_contiguous(), |(_, _, _, after), (k, _, _, _)| after.as_ref().is_some_and(|p| k.id == p.as_ref()));
 }
 
 /// A teammate's result @mentioned one already in this chain of relays.
@@ -2079,15 +2069,7 @@ pub(super) async fn delegate_mentions(
         }
     }
     // Teammates waited for start first, so their delegation exists when the waiting one is created
-    for _ in 0..targets.len() {
-        let misplaced = targets.iter().enumerate().find_map(|(i, k)| {
-            let at = targets.iter().position(|t| Some(&t.id) == after_of.get(&k.id))?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { break };
-        let k = targets.remove(i);
-        targets.insert(at, k);
-    }
+    crate::router::waited_for_first(&mut targets, |k, other| after_of.get(&k.id) == Some(&other.id));
     let mut started: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut created = Vec::new();
     let mut sent = 0;
@@ -2175,11 +2157,15 @@ pub(super) async fn delegate_mentions(
         let after = match (wait_on.get(&specialist.id), after_of.get(&specialist.id)) {
             (Some(own), _) => Some(own.clone()),
             (None, Some(p)) => {
-                let earlier = || mine.iter().find(|d| d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
+                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                let asked = targets_mentioned(&found.targets, scope, p);
+                // Asked in this message and refused: an older task it is still on isn't the one meant,
+                // unless that is why it was refused, or the message only credited it
+                let refused = asked && skipped.iter().any(|(n, why)| *n == name && why != STILL_ON_IT && why != CREDIT_ONLY);
+                let earlier = || mine.iter().find(|d| !refused && d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
                 match started.get(p).cloned().or_else(earlier) {
                     Some(id) => Some(id),
-                    None if targets_mentioned(&found.targets, scope, p) => {
-                        let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                    None if asked => {
                         skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
                         continue;
                     }

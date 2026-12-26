@@ -39,6 +39,21 @@ pub fn handoff_dependencies(text: &str, names: &[&str]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Moves every item that waits for a later one (`waits_for(item, other)`) right behind it, until none
+/// does; the rest keep their order. One move can put an earlier item out of place again, so a chain
+/// takes more moves than it has items (four need up to 6, five up to 10): `len * len` is always
+/// enough, and still ends on a circle.
+pub fn waited_for_first<T>(items: &mut [T], waits_for: impl Fn(&T, &T) -> bool) {
+    for _ in 0..items.len() * items.len() {
+        let misplaced = items.iter().enumerate().find_map(|(i, item)| {
+            let at = items.iter().position(|other| waits_for(item, other))?;
+            (at > i).then_some((i, at))
+        });
+        let Some((i, at)) = misplaced else { return };
+        items[i..=at].rotate_left(1);
+    }
+}
+
 /// Trigger words in `sentence`, at word boundaries, in order.
 fn triggers(sentence: &str) -> Vec<(usize, &'static str)> {
     let mut found: Vec<(usize, &'static str)> = Vec::new();
@@ -182,5 +197,70 @@ mod tests {
             NAMES,
         );
         assert_eq!(deps, vec![(1, 0), (2, 1)]);
+    }
+
+    /// Every way `n` teammates can each wait for at most one other without a circle.
+    fn waiting_orders(n: usize) -> Vec<Vec<Option<usize>>> {
+        (0..(n + 1).pow(n as u32))
+            .map(|code| (0..n).map(|i| Some(code / (n + 1).pow(i as u32) % (n + 1)).filter(|&p| p < n)).collect::<Vec<_>>())
+            .filter(|after| (0..n).all(|start| (0..n).try_fold(start, |at, _| after[at]).is_none()))
+            .collect()
+    }
+
+    fn ordered(after: &[Option<usize>]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..after.len()).collect();
+        waited_for_first(&mut order, |&k, &other| after[k] == Some(other));
+        order
+    }
+
+    fn everyone_after_who_they_wait_for(after: &[Option<usize>], order: &[usize]) -> bool {
+        let at = |k: usize| order.iter().position(|&o| o == k).unwrap();
+        after.iter().enumerate().all(|(k, p)| p.is_none_or(|p| at(p) < at(k)))
+    }
+
+    #[test]
+    fn everyone_comes_after_the_one_they_wait_for() {
+        for (n, count) in [(2, 3), (3, 16), (4, 125), (5, 1296), (6, 16807)] {
+            let orders = waiting_orders(n);
+            assert_eq!(orders.len(), count);
+            for after in orders {
+                let order = ordered(&after);
+                assert!(everyone_after_who_they_wait_for(&after, &order), "{after:?} came out as {order:?}");
+            }
+        }
+    }
+
+    /// chain-of-four-says-who-waits: the loop used to stop after as many moves as there are
+    /// teammates. That was too early for three orders of four; every other one comes out as it did.
+    #[test]
+    fn only_the_orders_that_came_out_wrong_change() {
+        let stopped_early = |after: &[Option<usize>]| {
+            let mut order: Vec<usize> = (0..after.len()).collect();
+            for _ in 0..after.len() {
+                let misplaced = order.iter().enumerate().find_map(|(i, &k)| {
+                    let at = order.iter().position(|&o| Some(o) == after[k])?;
+                    (at > i).then_some((i, at))
+                });
+                let Some((i, at)) = misplaced else { break };
+                let k = order.remove(i);
+                order.insert(at, k);
+            }
+            order
+        };
+        for (n, wrong) in [(2, 0), (3, 0), (4, 3), (5, 68)] {
+            let (right, was_wrong): (Vec<_>, Vec<_>) =
+                waiting_orders(n).into_iter().partition(|after| everyone_after_who_they_wait_for(after, &stopped_early(after)));
+            assert_eq!(was_wrong.len(), wrong, "of {n}");
+            for after in right {
+                assert_eq!(ordered(&after), stopped_early(&after), "{after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_circle_still_ends() {
+        let mut order = ordered(&[Some(1), Some(2), Some(0), None]);
+        order.sort();
+        assert_eq!(order, [0, 1, 2, 3]);
     }
 }
