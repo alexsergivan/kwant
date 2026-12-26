@@ -756,11 +756,21 @@ async fn the_last_fix_is_handed_to_the_builder_and_finish_follows() {
     behave("Rvz", "The retry has no test.\nDone: reviewed lin-x, 0 critical, 1 important, 9 minor");
     behave("TLz.next", "@Bez over to you.");
     behave("TLz.resume", "Thanks, noted.");
-    behave("Bez", "It works. test result: ok. 3 passed; 0 failed\nDone: on lin-x.");
+    // The last fix ends only once the lead has other words for Finish: the same line again is a
+    // repeat, which is refused
+    let release = env._tmp.path().join("last-fix-may-end");
+    behave("Bez", &format!("WAIT:{}\nIt works. test result: ok. 3 passed; 0 failed\nDone: on lin-x.", release.display()));
     say_in(&env, &channel, "@Rvz go on with the review").await;
+    wait_for("the last fix to reach the builder", || async { !step_prompts("Bez").is_empty() }).await;
+    behave("TLz.next", "@Bez please finish the branch.");
+    std::fs::write(&release, "").unwrap();
     wait_for("the change to end", || async { !the_change(&env, &team_id).await["closed_at"].is_null() }).await;
+    // The lead hears each hand-off's result: the last fix's, then Finish's
+    let heard = || prompts_of("TLz").iter().filter(|p| p.contains("finished the task you delegated") || p.contains("tasks you delegated have ended")).count();
+    wait_for("the lead's second resume", || async { heard() >= 2 }).await;
     settle(&env, &channel).await;
     assert!(statuses(&the_change(&env, &team_id).await).iter().all(|(_, s)| s == "done"));
+    assert_eq!(refusals(&env, &channel).await, Vec::<String>::new(), "both hand-offs went out");
     assert!(env.state.db.list_questions(None, Some(&channel), None).await.unwrap().is_empty(), "nothing was asked");
     let built = step_prompts("Bez");
     assert_eq!(built.len(), 2, "the last fix, then Finish: {built:?}");
