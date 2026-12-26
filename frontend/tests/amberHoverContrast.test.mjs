@@ -1,14 +1,27 @@
-// Amber buttons stay readable under the mouse. `text-warn` on `hover:bg-warn/25` is amber on a tint of itself, so the
-// darker the tint, the less contrast is left, and the boxes these buttons stand on take away more. The colours come
-// from look.json, the boxes from the components (each one names the class it was read from, checked below).
+// Amber buttons stay readable under the mouse. `text-warn` on `hover:bg-warn/25` is amber on an amber tint, so the
+// darker the tint, the less contrast is left, and the boxes these buttons stand on take away more. Which colour a class
+// paints with comes from Tailwind itself, the colours from look.json, the boxes from the components (each one names the
+// class it was read from, checked below).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import postcss from 'postcss';
+import tailwind from 'tailwindcss';
+import config from '../tailwind.config.js';
 
 const root = new URL('../src/', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
 const look = JSON.parse(read('styles/look.json'));
 const STRONGEST = 25;
+
+/** The look.json colour a Tailwind class paints with: 'text-warn' -> 'warnText'. */
+const paintsWith = async (cls) => {
+  const { css } = await postcss([tailwind({ ...config, content: [{ raw: `<i class="${cls}"></i>` }] })]).process('@tailwind utilities;', { from: undefined });
+  const found = [...css.matchAll(/var\(--kw-([a-z0-9-]+)-rgb\)/g)].map((m) => m[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()));
+  assert.equal(new Set(found).size, 1, `${cls} paints with one colour: ${css}`);
+  return found[0];
+};
+const TEXT = await paintsWith('text-warn');
 
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 /** Whole numbers, rounded down: a browser may round a layer either way, and that alone moves the contrast by 0.04. */
@@ -54,13 +67,20 @@ const flat = (theme, layers) => layers.map((l) => paint(theme, l)).reduce((under
 
 for (const theme of ['light', 'dark']) {
   test(`Amber text is readable on its own hover colour, on every background its buttons stand on (${theme})`, () => {
-    const warn = rgb(look.color[theme].warn);
-    const low = BACKGROUNDS.map((b) => [b.name, ratio(warn, over(warn, STRONGEST / 100, flat(theme, b.layers)))])
+    const text = rgb(look.color[theme][TEXT]);
+    const tint = rgb(look.color[theme].warn);
+    const low = BACKGROUNDS.map((b) => [b.name, ratio(text, over(tint, STRONGEST / 100, flat(theme, b.layers)))])
       .filter(([, v]) => v < 4.5)
       .map(([name, v]) => `${name}: ${v.toFixed(2)}, needs 4.5`);
     assert.deepEqual(low, []);
   });
 }
+
+test('Amber words share one colour; amber fills, tints, borders and rings keep the warn colour', async () => {
+  for (const c of ['text-warn/80', 'hover:text-warn', 'group-hover:text-warn']) assert.equal(await paintsWith(c), TEXT, c);
+  for (const c of ['bg-warn', 'hover:bg-warn/25', 'border-warn', 'ring-warn', 'fill-warn', 'decoration-warn', 'accent-warn', 'outline-warn']) assert.equal(await paintsWith(c), 'warn', c);
+  for (const c of ['text-warn-soft', 'bg-warn-soft']) assert.equal(await paintsWith(c), 'warnSoft', c);
+});
 
 test(`No amber button gets a stronger hover than ${STRONGEST}%`, () => {
   const found = readdirSync(root, { recursive: true })
