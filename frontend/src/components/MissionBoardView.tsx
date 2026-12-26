@@ -3808,7 +3808,7 @@ export const MissionBoardPage: React.FC<{
     if (!alive.current) return;
     if (sent.errors.some((e) => e instanceof MissionError && e.status === 401)) setNeedsToken(true);
     const said = cardActionsText(sent, list);
-    if (said) setNotice({ text: said, error: sent.errors.length > 0 });
+    if (said) setNotice({ text: said, error: true });
     else if (a === 'verify') playSfx('coin');
     missionsApi.insights().then((i) => alive.current && setInsights(i), () => {});
   }, []);
