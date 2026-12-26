@@ -44,7 +44,9 @@ export const StatusLine: React.FC<StatusLineProps> = ({ kind, word, detail, wrap
     >
       <Icon size={12} strokeWidth={2.25} className="kw-sl-icon shrink-0" aria-hidden="true" />
       {stacked && detail ? (
-        <span className="min-w-0 flex-1">
+        // Its own key, so a row that starts or stops waiting gets a new element: the one-line span kept with new classes
+        // had an empty text column for one frame under Reduce motion (flex-grow started from 0).
+        <span key="stacked" className="min-w-0 flex-1">
           <span className="kw-sl-word block truncate font-semibold">{w}</span>
           {/* Not drawn, but read: the line stays "Waiting for you · Check …" and the words never run together. */}
           <span className="sr-only">{' · '}</span>

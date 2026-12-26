@@ -719,6 +719,13 @@ const REF_JS: &str = r#"function (ref, probe) {
   return { ok: true, x: s.x, y: s.y, label: item.label, hovered: !!card };
 }"#;
 
+/// `refLabel(ref)` evaluated in the page: what control `ref` of the last list reads, by both of the
+/// names [`CLICKABLES_JS`] keeps for it, or null. One lookup: no page walk, nothing is touched.
+const REF_LABEL_JS: &str = r#"function refLabel(ref) {
+  var reg = window[Symbol.for('kwnt.refs')], item = reg && reg.items && reg.items[ref - 1];
+  return item ? item.label + ' / ' + (item.old || '') : null;
+}"#;
+
 /// `function(target)`: a label or a ref to hover. Finds it (as a click would), keeps what is
 /// shown now (for [`APPEARED_JS`]) and returns where to put the mouse: the card of a control that
 /// shows on hover, else the control itself, as `{ok, x, y, label, card}` or `{ok: false, why}`.
@@ -3126,6 +3133,18 @@ impl BrowserController {
     /// caller returns next re-lists the controls.
     pub async fn click_ref(&self, r: u32) -> Result<String, BrowserError> {
         self.click_checked(json!(r), &format!("ref {r}")).await
+    }
+
+    /// What control `r` of the last list reads (see [`REF_LABEL_JS`]), for noting a click by
+    /// number. `None` when the page lists no such control.
+    pub async fn ref_label(&self, r: u32) -> Result<Option<String>, BrowserError> {
+        let res = self
+            .send_cdp_command(
+                "Runtime.evaluate",
+                json!({ "expression": format!("({REF_LABEL_JS})({r})"), "returnByValue": true }),
+            )
+            .await?;
+        Ok(res["result"]["value"].as_str().map(str::to_string))
     }
 
     /// One [`REF_JS`] check of `key` (a ref, or `"hovered"`).

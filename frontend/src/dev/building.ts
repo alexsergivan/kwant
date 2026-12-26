@@ -41,6 +41,8 @@ export interface Change {
   closed_at: string | null;
   /** The gate's question id (its Needs-you card in the team chat), when a step waits for the person. */
   gate_id: string | null;
+  /** What waits, in the server's words, when it isn't an approval: a review that still found things. */
+  gate_line: string | null;
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
@@ -99,6 +101,7 @@ export function parseChange(raw: unknown): Change | null {
     steps: steps as ChangeStep[],
     fallback_reason: str(c.fallback_reason),
     closed_at: str(c.closed_at),
+    gate_line: gate && str(gate.tab_line),
     gate_id: (gate && str(gate.gate_id)) ?? (steps as ChangeStep[]).find((s) => s.gate_id)?.gate_id ?? null,
   };
 }

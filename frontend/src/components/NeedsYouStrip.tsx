@@ -328,9 +328,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         if (!found) setGone(true);
       } else {
         const r = await onAction(item, action);
-        if (action === 'run_again' && r === 'skipped') {
-          setSkipped(true);
-          setSaid(RUN_AGAIN_SKIPPED);
+        if (r === 'skipped') {
+          // Nothing was sent, and the button comes back. Not now on a Retry needs no words.
+          if (action === 'run_again') {
+            setSkipped(true);
+            setSaid(RUN_AGAIN_SKIPPED);
+          } else focusAfterRender(() => actionRef.current);
         } else if (resolving) {
           // Sent: wait for the close event. Still open after 5 s, the button comes back with a note.
           waiting = true;

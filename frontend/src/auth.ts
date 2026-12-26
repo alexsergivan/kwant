@@ -205,7 +205,8 @@ export function consumeTokenLink(): Promise<string | null> {
             : result === 'link_used_or_expired'
               ? LINK_SPENT
               : "The link's token wasn't accepted. It may have been changed; sign in another way below.",
-        (e: unknown) => (e instanceof Error ? e.message : 'Could not reach the server.'),
+        // A TypeError is fetch's own "no connection", worded differently in every browser.
+        (e: unknown) => (e instanceof Error && !(e instanceof TypeError) ? e.message : 'Could not reach the server.'),
       );
   return linkSession;
 }

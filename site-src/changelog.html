@@ -27,6 +27,44 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01242" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.42</p>
+      <h2>A heads-up before a Claude sign-in ends, and a sidebar that says what a bot waits for</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="know-before-sign-in-ends">Know before a sign-in ends</h3>
+        <p>kwant tells you some days before a Claude sign-in ends, in Settings and in Needs you, so you can sign in again before your bots stop.</p>
+      </div>
+      <div class="frame">{{shot:v01242-know-before-sign-in-ends|Apps & accounts in kwant's settings. The Claude account Studio, used first, says in amber "This sign-in ends by Tue, Dec 29. After that, bots can't use it." with a Sign in again button below.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="what-a-bot-waits-for">See what a bot waits for</h3>
+        <p>In the sidebar, a bot that waits for you now says what for on a line of its own. You know what it needs before you open the chat.</p>
+      </div>
+      <div class="frame">{{shot:v01242-what-a-bot-waits-for|Three bots in kwant's sidebar beside an open chat with Ben. Ann's row says "Waiting for you" and, on the line below, "Wants to send an email". Ben and Cody are standing by.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="keep-what-you-typed">Keep what you typed</h3>
+        <p>When kwant doesn't answer for a moment, for example right after you change networks, the app stays open with what you typed.</p>
+      </div>
+      <div class="frame">{{shot:v01242-keep-what-you-typed|A chat with the bot Ben. A small sign under the chat's name says "Offline · reconnecting…", and the half-written message "Yes, please send the order. And can you check if the" is still in the message box.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01242">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>When something holds back live updates, you can still send messages.</li><li>When a bot has several things waiting for you, its row shows the question to check first.</li><li>When a newer message replaces a browser step kwant promised to try again, the chat says so.</li><li>With two or more spaces, webhook notice titles can use "-" instead of "·", so check your filters.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>A routine that comes due while your AI account is signed out runs after you sign in again.</li><li>Board tasks and routines that stop after a browser step now say what to check first.</li><li>When kwant runs a failed routine again, the bot knows why the last run failed.</li><li>A routine stays stopped when you press Stop in a thread, or in the bot's chat after it went quiet.</li><li>On a Framework team, the next step goes on when you check a browser step up to a week later.</li><li>A Framework bot is reminded to check its earlier browser step before it carries on.</li><li>If kwant can't look up a team's earlier tasks, the chat says who wasn't sent new work.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>When your bots can't work because an account is signed out, the chat and the sidebar say which one.</li><li>On your own server, Node and Codex start again in a Docker image built with KWNT_CLIS.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01241" class="fgroup">
   <div class="wrap">
     <div class="section-head">
