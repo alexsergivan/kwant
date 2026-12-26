@@ -297,7 +297,8 @@ test('a page that closes sends nothing on: the task stays failed, and a board st
   assert.deepEqual(posts, ['retry t1 ask leaving']);
   assert.equal(dialog() === null, true, 'nobody is there to answer');
   assert.equal(tasks.t1.state, 'failed');
-  await until('the line', () => document.body.textContent.includes('“Post the autumn numbers” wasn’t started: check its last step first, then try it again.'));
+  const line = await until('the line', () => [...document.querySelectorAll('p')].find((p) => words(p) === '“Post the autumn numbers” wasn’t started: check its last step first, then try it again.'));
+  assert.equal(line.getAttribute('role'), 'alert', 'not shown as something that worked');
   assert.ok(button(), 'the card is back');
 });
 
