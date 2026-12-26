@@ -55,6 +55,10 @@ pub struct ProfileOut {
     pub has_key: bool,
     pub signed_in: Option<bool>,
     pub account_label: Option<String>,
+    /// When a signed-in Claude account has to be signed in again: a UTC time or a plain date.
+    /// `None` when Claude Code doesn't say, for every other account, and on kwant Cloud, where
+    /// nobody can sign the shared account in.
+    pub sign_in_ends: Option<String>,
     pub limited_until: Option<chrono::DateTime<chrono::Utc>>,
     /// "quota" or "auth" from the last refused turn.
     pub last_error: Option<String>,
@@ -196,6 +200,7 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
                 has_key: own_keys.contains(&p.id),
                 signed_in: status.signed_in,
                 account_label: status.account_label,
+                sign_in_ends: status.sign_in_ends.filter(|_| !state.config.hosted),
                 limited_until: st
                     .and_then(|s| s.limited_until)
                     .filter(|t| *t > chrono::Utc::now()),
@@ -581,6 +586,7 @@ pub async fn set_key(
         mark_unchecked(&state, &id).await;
     }
     state.profiles.invalidate(&id);
+    state.scheduler_wake.notify_one();
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -689,14 +695,18 @@ pub async fn start_login(State(state): State<AppState>, Path(id): Path<String>) 
     }
     let db = state.db.clone();
     let manager = state.profiles.clone();
+    let wake = state.scheduler_wake.clone();
     let on_success: crate::profiles::login::OnSuccess =
         std::sync::Arc::new(move |view: LoginView| {
             let profile_id = view.profile_id;
             let db = db.clone();
             let manager = manager.clone();
+            let wake = wake.clone();
             tokio::spawn(async move {
                 let _ = db.clear_profile_state(&profile_id).await;
                 manager.invalidate(&profile_id);
+                // Routines that wait for a sign-in start now
+                wake.notify_one();
             });
         });
     match state
@@ -801,7 +811,7 @@ pub async fn logout(State(state): State<AppState>, Path(id): Path<String>) -> Re
         &p.id,
         ProfileStatus {
             signed_in: Some(false),
-            account_label: None,
+            ..Default::default()
         },
     );
     if ok {

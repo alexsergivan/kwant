@@ -112,7 +112,7 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
         }`}
       >
         <p className="text-ui font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer ${signedOut ? 'right now' : 'yet'}`}</p>
-        <p className="mt-1 text-meta text-zinc-400 leading-relaxed">{detail}</p>
+        <p className="mt-1 text-meta text-zinc-400 leading-relaxed text-pretty">{detail}</p>
         {!fixed && recheck && (
           <button
             type="button"

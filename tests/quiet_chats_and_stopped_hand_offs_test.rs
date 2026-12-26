@@ -245,9 +245,14 @@ impl Chat {
         .await;
     }
 
-    /// Bot A's replies in this chat.
+    /// Bot A's replies in this chat. A teammate's own ending may say "Stopped work on …" here, in the
+    /// teammate's name: that isn't bot A's.
     async fn replies(&self) -> usize {
-        common::messages(&self.env, &self.thread).await.iter().filter(|m| m.sender_role == "kwant").count()
+        let name = self.env.state.db.get_kwant(&self.env.a).await.unwrap().expect("bot A").name;
+        let all = common::messages(&self.env, &self.thread).await;
+        let n = all.iter().filter(|m| m.sender_role == "kwant" && m.sender_id == name).count();
+        assert!(n > 0, "bot A has answered here: {all:?}");
+        n
     }
 
     /// Ann's message makes bot A hand `task` to `to`, once the owner allows it: Ann hears bot A's

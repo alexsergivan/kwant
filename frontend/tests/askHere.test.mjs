@@ -162,6 +162,8 @@ const mount = (props) => {
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// For a test that holds the clock: React and promises run on setImmediate and microtasks, which a held setTimeout leaves alone.
+const drain = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const parse = (el) => new DOMParser().parseFromString(m.renderToStaticMarkup(el), 'text/html');
 const NOW = Date.parse('2026-11-15T17:45:00Z');
 
@@ -246,7 +248,9 @@ test('strip: steps through several asks (M1, M2), rings each one shown, and goes
   unmount();
 });
 
-test('strip: Retry sends once, waits for the close (busy), and comes back with a note when it stays open', async () => {
+test('strip: Retry sends once, waits for the close (busy), and comes back with a note when it stays open', async (t) => {
+  // The test moves the clock itself, so a slow machine can't end the wait early.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   const { host, unmount } = mount({
     asks: [stopped],
@@ -257,16 +261,17 @@ test('strip: Retry sends once, waits for the close (busy), and comes back with a
   const q = (s) => host.querySelector(s);
   q('[data-strip-action]').click();
   q('[data-strip-action]').click(); // a double press sends once
-  await tick();
-  await tick();
+  await drain();
+  t.mock.timers.tick(29); // 1 ms before the wait is over
+  await drain();
   assert.deepEqual(calls, ['retry:w1']);
   // A1b: busy until the close event, Done, clear it still pressable
   assert.equal(q('[data-strip-action]').textContent, 'Retrying…');
   assert.equal(q('[data-strip-action]').getAttribute('aria-busy'), 'true');
   assert.ok(q('[data-strip-action]').disabled);
   assert.ok(!q('[data-strip-dismiss]').disabled);
-  await wait(60);
-  await tick();
+  t.mock.timers.tick(1);
+  await drain();
   assert.equal(q('[data-strip-action]').textContent, 'Retry', 'still open after the wait: the button comes back');
   assert.equal(q('[data-strip-hint]').textContent, 'Sent. This clears once Quant answers.');
   unmount();
@@ -878,4 +883,22 @@ test('check first, guard: other failed runs, a failed hand-off and other kinds k
 
 test('check first, guard: the sidebar tooltip’s line stays the routine’s name', () => {
   assert.equal(m.askLine(checkRun()), 'Daily post');
+});
+
+// routine-history-says-check-first: going straight to the strip's button reads what to check with it.
+const describedBy = (it, sel = '[data-strip-action]') => {
+  const d = parse(h(m.NeedsYouStrip, { asks: [it], onAction: noop, onDismiss: async () => {}, onShow: noop, now: NOW }));
+  const ids = d.querySelector(sel).getAttribute('aria-describedby')?.split(' ') ?? [];
+  return ids.map((id) => d.getElementById(id)?.textContent ?? null);
+};
+
+test('check first: Run again is described by the strip’s line and hint', () => {
+  assert.deepEqual(describedBy(checkRun()), ['Daily post: check whether it went through before you run it again.', CHECK_HINT]);
+});
+
+test('strip: every action button is described by its line and hint', () => {
+  for (const it of [stopped, checkRun({ summary: 'the provider timed out' }), item('question', { title: 'Now or later?' })]) {
+    const s = stripText(it);
+    assert.deepEqual(describedBy(it), [s.line, s.hint]);
+  }
 });

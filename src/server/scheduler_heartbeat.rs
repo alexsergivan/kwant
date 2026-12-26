@@ -46,6 +46,7 @@ pub enum Step {
     Routines,
     FollowUps,
     BudgetRelease,
+    SignInRelease,
     Parked,
     ApprovalExpiry,
     Waiting,
@@ -57,7 +58,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 16] = [
+    pub const ALL: [Step; 17] = [
         Step::StartupFailInterruptedRuns,
         Step::StartupDeleteOrphanRoutines,
         Step::StartupLoadTurnLimits,
@@ -66,6 +67,7 @@ impl Step {
         Step::Routines,
         Step::FollowUps,
         Step::BudgetRelease,
+        Step::SignInRelease,
         Step::Parked,
         Step::ApprovalExpiry,
         Step::Waiting,
@@ -87,6 +89,7 @@ impl Step {
             Step::Routines => "routines",
             Step::FollowUps => "follow_ups",
             Step::BudgetRelease => "budget_release",
+            Step::SignInRelease => "sign_in_release",
             Step::Parked => "parked",
             Step::ApprovalExpiry => "approval_expiry",
             Step::Waiting => "waiting",

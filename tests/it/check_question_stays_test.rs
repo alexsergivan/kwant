@@ -9,6 +9,7 @@ use crate::restart_browser_step_test::{running, start};
 use axum::http::StatusCode;
 use kwnt::db::{
     continuity::RunningTurn,
+    human_steps::HumanStepPlace,
     models::{MessageExtra, NewMessage},
     waiting::{WaitingItem, STOPPED},
 };
@@ -303,4 +304,46 @@ async fn a_bots_message_still_closes_an_ordinary_stop() {
     let token = bot_token(&env).await;
     write(&env, ("kwant_id", &env.a), Some(&token)).await;
     assert!(open(&env).await.is_empty());
+}
+
+// check-question-comes-first: the lists say which open items are such a question, so a bot's row can show it first
+
+/// The open stopped items of `path`'s list, each with its `check_question`, or `None` without the field.
+async fn marks(env: &Env, path: &str, list: &str) -> Vec<(String, Option<bool>)> {
+    let (s, v) = call(&env.app, "GET", path, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let stopped = v[list].as_array().unwrap().iter().filter(|i| i["kind"] == "stopped");
+    let mut marks: Vec<_> = stopped.map(|i| (i["id"].as_str().unwrap().to_string(), i.get("check_question").map(|c| c.as_bool().unwrap()))).collect();
+    marks.sort();
+    marks
+}
+
+fn sorted(mut marks: Vec<(String, Option<bool>)>) -> Vec<(String, Option<bool>)> {
+    marks.sort();
+    marks
+}
+
+#[tokio::test]
+async fn the_lists_say_which_item_is_a_check_question() {
+    let env = setup().await;
+    let busy = item(&env, Some(&thread(&env).await), may_have_sent(), CHECK).await;
+    let restart = json!({"kind": "turn_interrupted", "interrupted": true, "outward_step": "browser_act"});
+    let restart = item(&env, Some(&thread(&env).await), restart, "Check whether it went out.").await;
+    let stop = item(&env, None, json!({"kind": "turn_failed"}), "The reply stopped.").await;
+    let expected = sorted(vec![(busy.id, Some(true)), (restart.id, Some(true)), (stop.id, None)]);
+    assert_eq!(marks(&env, "/api/away", "waiting").await, expected);
+    assert_eq!(marks(&env, "/api/inbox", "items").await, expected);
+}
+
+/// A guard, green before the change too: only a check question has the field.
+#[tokio::test]
+async fn an_ordinary_stop_and_a_sign_in_step_are_not_marked() {
+    let env = setup().await;
+    let harmless = item(&env, Some(&thread(&env).await), json!({"kind": "browser_busy_stopped", "outward": false}), "The browser was busy.").await;
+    let stop = item(&env, None, json!({"kind": "turn_failed"}), "The reply stopped.").await;
+    let place = HumanStepPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let site = Some("https://example.com/login");
+    let step = env.state.db.create_human_step_with_card(&place, "sign_in", "Sign in to the shop", site, None, "bot", |_| None).await.unwrap().0;
+    let expected = sorted(vec![(harmless.id, None), (stop.id, None), (step.id, None)]);
+    assert_eq!(marks(&env, "/api/away", "waiting").await, expected);
 }

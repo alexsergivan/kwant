@@ -13,10 +13,14 @@ for (const k of ['window', 'document', 'Image', 'navigator', 'HTMLElement', 'Ele
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
-// Opens at once: the app reads what waits on the person when it connects.
+// Opens at once: the app reads what waits on the person when it connects. `heldBack`: it never opens, so the app reads
+// the chat every 5 seconds instead, here every 20 ms.
+let heldBack = false;
+const { setTimeout: wait } = g;
+g.setTimeout = (fn, ms, ...rest) => wait(fn, heldBack && ms === 5000 ? 20 : ms, ...rest);
 class FakeEvents {
   constructor() {
-    setTimeout(() => this.onopen?.(), 0);
+    if (!heldBack) setTimeout(() => this.onopen?.(), 0);
   }
   addEventListener() {}
   removeEventListener() {}
@@ -39,6 +43,9 @@ const stopped = { kind: 'stopped', id: 'w1', message_id: 'm2', kwant_id: 'k1', k
 let waiting = [];
 let question = QUESTION;
 let sends = [];
+let turnReads = 0;
+/** While it is a list, each read of the chat waits in it until the test lets it go. */
+let chatReads = null;
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 const routes = {
   '/api/kwants': [{ id: 'k1', name: 'Ann', title: 'Analyst', persona_prompt: '', avatar_sprite: 'mouse', driver_type: 'claude', preferred_model: '' }],
@@ -56,6 +63,9 @@ g.fetch = g.window.fetch = async (url, init) => {
     if (body.retry && question) return json({ error: `Check this first: ${question}`, code: 'check_first', question }, 409);
     return json({ status: 'ok', user_message_id: 'm9' });
   }
+  if (pathname === '/api/auth/status') return json({ auth_required: false, authenticated: true });
+  if (pathname === '/api/turns') turnReads++;
+  if (pathname === '/api/channels/k1/messages' && chatReads) await new Promise((go) => chatReads.push(go));
   if (pathname === '/api/away') return json({ since: at(0), last_seen: at(0), now: at(9), stuck_after_minutes: 30, waiting, finished: [], failed: [], unseen: { total: waiting.length, waiting: waiting.length, failed: 0, finished: 0 } });
   return json(pathname in routes ? routes[pathname] : init?.method === 'PUT' ? {} : []);
 };
@@ -81,6 +91,9 @@ const space = { id: 'spc_default', name: 'Default', icon: 'x', color: 'amber', s
 let unmount = noop;
 afterEach(() => {
   unmount();
+  heldBack = false;
+  chatReads?.forEach((go) => go());
+  chatReads = null;
   document.body.replaceChildren();
 });
 const openChat = async (asks = [], open = QUESTION) => {
@@ -148,6 +161,41 @@ test('Escape is Not now', async () => {
   await settle();
   assert.equal(dialog() === null, true);
   assert.equal(sends.length, 1);
+});
+
+// Without live updates the app reads the chat instead, but not while a message is on its way
+test('While the question is open, and after either answer, the chat is still read without live updates', async () => {
+  heldBack = true;
+  await openChat();
+  const stillRead = async (when) => {
+    const from = turnReads;
+    await until(`reads ${when}`, () => turnReads >= from + 3);
+  };
+  const retry = () => $('[role="log"] [data-retry]');
+  await press(await until('Retry', retry));
+  const box = await until('the question', dialog);
+  await stillRead('while the question is open');
+  await press(button(box, 'Not now'));
+  await stillRead('after Not now');
+  await press(retry());
+  await press(button(await until('the question again', dialog), 'Send again'));
+  assert.equal(sends.length, 3);
+  await stillRead('after Send again');
+});
+
+test('A read of the chat that began before the refused Retry does not bring its message back', async () => {
+  heldBack = true;
+  await openChat();
+  const retry = await until('Retry', () => $('[role="log"] [data-retry]'));
+  chatReads = [];
+  await until('a read of the chat', () => chatReads.length > 0);
+  await press(retry);
+  const box = await until('the question', dialog);
+  chatReads[0]();
+  await settle();
+  assert.equal(bubbles(), 0, 'while the question is open');
+  await press(button(box, 'Not now'));
+  assert.equal(bubbles(), 0, 'after Not now');
 });
 
 // A guard, green before the change too
