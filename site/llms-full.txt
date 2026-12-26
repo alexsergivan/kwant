@@ -399,7 +399,7 @@ A bot checks that something stays OK and offers one fix when it breaks.
 
 Keep work, home and each client apart, and let bots use the AI accounts you already pay for.
 
-[The space rail with five spaces, each with its own icon and colour, and a badge on one with something waiting. Trailhead is open on #general, with a weekly digest posted by a routine.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=70f92094ce)
+[The space rail with five spaces, each with its own icon and colour, and a badge on one with something waiting. Trailhead is open on #general, with last week's digest from TechLead.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=70f92094ce)
 
 ### Spaces
 
