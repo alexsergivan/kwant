@@ -34,6 +34,7 @@ use tower::ServiceExt;
 /// `$FAKE_DIR/login` is the state of the sign-in: `good`, `out`, or `expired` (the check still says
 /// signed in, the next turn is refused and the sign-in becomes `out`). A turn that ran leaves what it
 /// was asked in `$FAKE_DIR/prompts`. A work-ahead run answers with `$FAKE_DIR/ahead`.
+/// (`exe::write_executable` makes the prompt its last argument.)
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 login=$(cat "$FAKE_DIR/login")
 case "$1" in
@@ -42,7 +43,7 @@ case "$1" in
     if [ "$login" = out ]; then echo '{"loggedIn":false}'; exit 1; fi
     echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
 esac
-asked=$(cat)
+for asked in "$@"; do :; done
 if [ "$login" != good ]; then
   echo out > "$FAKE_DIR/login"
   echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Not logged in · Please run /login","usage":{"input_tokens":0,"output_tokens":0}}'
