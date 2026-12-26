@@ -39,6 +39,10 @@ pub struct Step {
     pub read_only: bool,
     /// It finished before the turn ended.
     pub done: bool,
+    /// A browser click on a control that says it sends ([`says_it_sends`]): it reaches outside,
+    /// whatever its arguments say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sends: bool,
 }
 
 /// A turn's steps as they happen.
@@ -51,7 +55,7 @@ impl Steps {
         match e {
             RuntimeEvent::ToolCallPending { id, name, args } => {
                 let args = clip(&args.to_string(), MAX_ARGS_CHARS);
-                self.0.push(Step { id: id.clone(), read_only: read_only(name), name: name.clone(), args, done: false });
+                self.0.push(Step { id: id.clone(), read_only: read_only(name), name: name.clone(), args, done: false, sends: false });
                 if self.0.len() > MAX_STEPS {
                     self.0.remove(0);
                 }
@@ -134,6 +138,15 @@ pub fn outward(name: &str, args: &str) -> bool {
     named || OUTWARD_ARG_PARTS.iter().any(|p| args.contains(p))
 }
 
+/// Words that, standing whole in what a clicked control reads, say the click may send something.
+const SENDING_WORDS: &[&str] = &["send", "post", "publish", "pay", "buy", "submit", "tweet", "reply"];
+
+/// Whether a control that reads `label` sends something: one of the words stands in it as a whole
+/// word ("Send newsletter", "Post reply"; not "Posts" or "Sender"). For browser clicks only.
+pub fn says_it_sends(label: &str) -> bool {
+    label.split(|c: char| !c.is_alphanumeric()).any(|word| SENDING_WORDS.iter().any(|s| word.eq_ignore_ascii_case(s)))
+}
+
 /// The step a restart cut off mid-call that reaches outside, if any: then the reply isn't
 /// continued and the person is asked instead. A browser step saved with the reply
 /// ([`RunningTurn::browser_step`]) counts too, also when the engine never reported it or
@@ -145,7 +158,7 @@ pub fn cut_off_outward(t: &RunningTurn) -> Option<Step> {
 
 fn browser_step(t: &RunningTurn) -> Option<Step> {
     let step: Step = serde_json::from_str(t.browser_step.as_deref()?).ok()?;
-    outward(&step.name, &step.args).then_some(step)
+    (step.sends || outward(&step.name, &step.args)).then_some(step)
 }
 
 /// The chat notice and Needs-you line when the cut-off step reaches outside: what stopped, why
@@ -266,7 +279,17 @@ mod tests {
     }
 
     fn step(name: &str, done: bool) -> Step {
-        Step { id: format!("id-{name}"), name: name.into(), args: r#"{"x":1}"#.into(), read_only: read_only(name), done }
+        Step { id: format!("id-{name}"), name: name.into(), args: r#"{"x":1}"#.into(), read_only: read_only(name), done, sends: false }
+    }
+
+    #[test]
+    fn a_control_says_it_sends_when_a_sending_word_stands_whole_in_it() {
+        for label in ["Send", "SEND", "Send newsletter", "Post reply", "Pay €60", "Buy now", "Re-send", "Reply (field)"] {
+            assert!(says_it_sends(label), "{label}");
+        }
+        for label in ["Posts", "Sender", "Payments", "PayPal", "Next page", ""] {
+            assert!(!says_it_sends(label), "{label}");
+        }
     }
 
     #[test]
@@ -428,6 +451,25 @@ mod tests {
         let t = turn(&[Step { args: r#"{"command":"git push origin main"}"#.into(), ..step("Bash", false) }], None);
         let line = outward_line(&t, &cut_off_outward(&t).unwrap());
         assert!(line.contains("in the middle of running a command, which may already have gone out."), "{line}");
+    }
+
+    /// check-question-row-says-check: a bot's row shows only the question of both lines that ask the person to check
+    /// first (`checkLine`, frontend/src/chatsTab.ts), so each has a sentence that starts with "Check whether".
+    /// Reword that opening only together with the row.
+    #[test]
+    fn both_lines_that_ask_to_check_first_have_a_sentence_the_row_can_show() {
+        use crate::server::busy_retry::{ask_line, note, take, Exit};
+        for name in ["Ben", "Dr. Ann", "O'Neil"] {
+            let mut t = turn(&[step("mcp__slack__send_message", false)], None);
+            t.kwant_name = name.into();
+            let restart = outward_line(&t, &cut_off_outward(&t).unwrap());
+            note("row-check", "browser_act", &json!({}), true);
+            let busy = ask_line(name, &take("row-check").unwrap(), &Exit::Outward);
+            for (line, went) in [(restart, "out"), (busy, "through")] {
+                let question = format!(". Check whether it went {went}, then tell {name} in the chat whether to do it again.");
+                assert!(line.ends_with(&question), "{line}");
+            }
+        }
     }
 
     /// 33n: the model still gets the exact tool names in its bracketed note.

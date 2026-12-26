@@ -37,7 +37,7 @@ test('link codes are told apart from the API token', () => {
 test('a live link signs in: the code is posted, then cleared from the address bar', async () => {
   const calls = server(204);
   const replaced = page('#kwnt_token=kl1.live');
-  const err = await m.consumeTokenLink();
+  const err = (await m.consumeTokenLink().answer).says;
   assert.equal(err, null);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, '/api/auth/session');
@@ -49,7 +49,7 @@ test('a live link signs in: the code is posted, then cleared from the address ba
 test('a used or expired link says so, not "wrong token"', async () => {
   server(401, { error: 'this sign-in link was already used or has expired', reason: 'link_used_or_expired' });
   page('#kwnt_token=kl1.spent');
-  assert.equal(await m.consumeTokenLink(), m.LINK_SPENT);
+  assert.equal((await m.consumeTokenLink().answer).says, m.LINK_SPENT);
   assert.match(m.LINK_SPENT, /already used or has expired.*works once, for 15 minutes.*Sign in another way below/);
 });
 
@@ -57,14 +57,14 @@ test('a link the server forgot (it restarted) reads as expired too', async () =>
   server(401, { error: 'wrong token', reason: 'wrong_token' });
   assert.equal(await m.redeemSignIn('kl1.forgotten'), 'link_used_or_expired');
   page('#kwnt_token=kl1.forgotten');
-  assert.equal(await m.consumeTokenLink(), m.LINK_SPENT);
+  assert.equal((await m.consumeTokenLink().answer).says, m.LINK_SPENT);
 });
 
 test('a wrong API token stays a wrong token', async () => {
   server(401, { error: 'wrong token', reason: 'wrong_token' });
   assert.equal(await m.redeemSignIn('not-the-token'), 'wrong_token');
   page('#kwnt_token=not-the-token');
-  assert.match(await m.consumeTokenLink(), /token wasn't accepted/);
+  assert.match((await m.consumeTokenLink().answer).says, /token wasn't accepted/);
 });
 
 test('an old server without a reason still works', async () => {
@@ -76,7 +76,7 @@ test('an old server without a reason still works', async () => {
 
 test('an empty link and a server error are explained', async () => {
   page('#kwnt_token=');
-  assert.match(await m.consumeTokenLink(), /incomplete/);
+  assert.match((await m.consumeTokenLink().answer).says, /incomplete/);
   server(500, {});
   await assert.rejects(m.redeemSignIn('kl1.x'), /500/);
 });

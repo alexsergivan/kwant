@@ -79,9 +79,13 @@ async fn server(codes: Vec<u16>) -> String {
     format!("http://{addr}/")
 }
 
-fn closed_port() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port())
+/// An address nothing listens on, held for as long as the socket lives so nothing else gets it.
+fn closed_port() -> (tokio::net::TcpSocket, String) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(false).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/", socket.local_addr().unwrap());
+    (socket, url)
 }
 
 fn http_check(url: &str, severity: &str) -> NewGoalCheck {
@@ -183,7 +187,8 @@ async fn every_run_logs_one_checked_event_with_what_it_saw() {
     assert_eq!(second, [("checked".to_string(), json!({ "verdict": "met", "passed": 1, "total": 1 }))], "an unchanged status logs exactly one check");
 
     // A held blip (met stays met) logs no status event, but its check says it couldn't tell
-    point(&e, &g.id, &closed_port()).await;
+    let (_held, down) = closed_port();
+    point(&e, &g.id, &down).await;
     let before = rows(&e, &g.id).await;
     let blip = run_now(&e, &g.id).await;
     assert_eq!(blip.status, "met", "one blip is held");

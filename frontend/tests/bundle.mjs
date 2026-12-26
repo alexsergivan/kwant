@@ -75,6 +75,7 @@ export const serverBrowserLegacy = {
 
 /** `opts.whatsNew`: { entries, changelog } to bundle instead of src/whatsnew and CHANGELOG.md.
  * `opts.liveStickers`: release versions whose "New" stickers should still show (see liveStickerContent).
+ * `opts.plugins`: esbuild plugins that run before the ones here, such as one that edits a source file for a test.
  * `opts.dev`: bundle React's development build, which logs warnings (duplicate keys and the like) to console.error. */
 export async function loadBundled(contents, opts = {}) {
   if (opts.liveStickers) opts = { ...opts, whatsNew: liveStickerContent(opts.liveStickers) };
@@ -87,7 +88,7 @@ export async function loadBundled(contents, opts = {}) {
     jsx: 'automatic',
     logLevel: 'silent',
     define: { 'process.env.NODE_ENV': opts.dev ? '"development"' : '"production"' },
-    plugins: [virtual(opts.whatsNew), richStubs, serverBrowserLegacy],
+    plugins: [...(opts.plugins ?? []), virtual(opts.whatsNew), richStubs, serverBrowserLegacy],
   });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 }

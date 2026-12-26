@@ -200,6 +200,11 @@ export class ChatLoads {
     (this.live[ctx] ??= []).push({ after: this.seq[ctx] ?? 0, message });
   }
 
+  /** A noted message that was never saved (its send failed): no load puts it back. */
+  forgetLive(ctx: string, id: string): void {
+    this.live[ctx] = (this.live[ctx] ?? []).filter((l) => l.message.id !== id);
+  }
+
   /**
    * `data`, the list load `n` of `ctx` got, plus the messages that came live after that load started and aren't in
    * it, in the order they came. A message the load also has is never added twice.

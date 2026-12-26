@@ -944,6 +944,10 @@ pub struct SendChatPayload {
     /// else is dropped.
     #[serde(default)]
     pub guide_screen: Option<serde_json::Value>,
+    /// The person pressed Retry, so this is their last message again: refused while the chat asks
+    /// them to check a step first ([`super::waiting::check_before_retry`]).
+    #[serde(default)]
+    pub retry: bool,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -1489,8 +1493,13 @@ async fn run_turn_with(
         let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
+    let mut stopped = "stopped by the user".to_string();
     if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
         state.turns.note_stopped_run(run);
+        // Its last step may have gone out: the run says to check that first
+        if let Some(check_first) = reply.as_ref().err().and_then(|e| super::busy_retry::stopped_failure(e)) {
+            stopped = check_first;
+        }
     }
     match super::delegation::if_stopped(state, &job, reply) {
         Ok(text) => {
@@ -1508,7 +1517,7 @@ async fn run_turn_with(
         }
         // The silent-turn sweep stopped it, not the person: it failed
         Err(why) if state.turns.failed_as_lost(&job.id) => Err(routine_turn_error(&why)),
-        Err(_) if job.token.is_cancelled() => Err("stopped by the user".into()),
+        Err(_) if job.token.is_cancelled() => Err(stopped),
         // Today's spending stop held the turn: it never ran, so the caller records a skip
         Err(why) if super::spend_stop::is_stop_error(&why) => Err(why),
         Err(why) => Err(routine_turn_error(&why)),
@@ -1863,17 +1872,7 @@ fn order_dependents<T>(queue: &mut std::collections::VecDeque<(Kwant, String, St
 where
     T: AsRef<str>,
 {
-    for _ in 0..queue.len() {
-        let misplaced = queue.iter().enumerate().find_map(|(i, (_, _, _, after))| {
-            let p = after.as_ref()?;
-            let at = queue.iter().position(|(k, _, _, _)| k.id == p.as_ref())?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { return };
-        if let Some(item) = queue.remove(i) {
-            queue.insert(at, item);
-        }
-    }
+    crate::router::waited_for_first(queue.make_contiguous(), |(_, _, _, after), (k, _, _, _)| after.as_ref().is_some_and(|p| k.id == p.as_ref()));
 }
 
 /// A teammate's result @mentioned one already in this chain of relays.
@@ -2085,15 +2084,7 @@ pub(super) async fn delegate_mentions(
         }
     }
     // Teammates waited for start first, so their delegation exists when the waiting one is created
-    for _ in 0..targets.len() {
-        let misplaced = targets.iter().enumerate().find_map(|(i, k)| {
-            let at = targets.iter().position(|t| Some(&t.id) == after_of.get(&k.id))?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { break };
-        let k = targets.remove(i);
-        targets.insert(at, k);
-    }
+    crate::router::waited_for_first(&mut targets, |k, other| after_of.get(&k.id) == Some(&other.id));
     let mut started: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut created = Vec::new();
     let mut sent = 0;
@@ -2181,11 +2172,15 @@ pub(super) async fn delegate_mentions(
         let after = match (wait_on.get(&specialist.id), after_of.get(&specialist.id)) {
             (Some(own), _) => Some(own.clone()),
             (None, Some(p)) => {
-                let earlier = || mine.iter().find(|d| d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
+                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                let asked = targets_mentioned(&found.targets, scope, p);
+                // Asked in this message and refused: an older task it is still on isn't the one meant,
+                // unless that is why it was refused, or the message only credited it
+                let refused = asked && skipped.iter().any(|(n, why)| *n == name && why != STILL_ON_IT && why != CREDIT_ONLY);
+                let earlier = || mine.iter().find(|d| !refused && d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
                 match started.get(p).cloned().or_else(earlier) {
                     Some(id) => Some(id),
-                    None if targets_mentioned(&found.targets, scope, p) => {
-                        let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                    None if asked => {
                         skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
                         continue;
                     }
@@ -2649,6 +2644,12 @@ pub(super) struct TurnOpts {
     /// carries it. Empty for every turn that wasn't held. One pointer wide (see
     /// [`super::bot_status::HeldPlace`]).
     pub(super) held_place: super::bot_status::HeldPlace,
+    /// The turn carries the person's answer to a question or a step this bot asked for: like their
+    /// own message, it is kept when nothing can run it because of a lost sign-in.
+    pub(super) persons_answer: bool,
+    /// Awaited once the turn has its place in its chat and passed every gate, before anything of it
+    /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
+    pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
 }
 
 /// See [`TurnOpts::chat_handover`].
@@ -2781,6 +2782,14 @@ impl TurnOpts {
             || (self.asks_its_own_way() && self.delegation_id.is_none())
             || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
             || super::dev::reading_purpose(self.purpose.as_deref())
+    }
+
+    /// The turn carries the person's own message or answer and shows its failure in their chat: when
+    /// nothing can run it because of a lost sign-in, it is kept and answered after the next one (see
+    /// [`super::kept_messages`]). Hand-offs, routines and kwant's own turns aren't.
+    fn kept_for_sign_in(&self) -> bool {
+        let persons = self.persons_answer || (self.nav_prompt.is_some() && self.source.as_ref().is_some_and(|s| s.kind == "person"));
+        persons && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -3238,6 +3247,11 @@ pub(super) async fn turn_once(
     channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
+    if let Some(goes_ahead) = opts.goes_ahead.take() {
+        if !goes_ahead.await {
+            return Err("the chat moved on before this turn started".into());
+        }
+    }
     turns.set_turn(super::turns::ActiveTurn {
         turn_id: tag.turn_id.clone(),
         kwant_id: tag.kwant_id.clone(),
@@ -3290,6 +3304,7 @@ pub(super) async fn turn_once(
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
+    let routine_run = opts.extra_meta.as_ref().is_some_and(|m| m.get(super::scheduler::ROUTINE_RUN_KEY).is_some());
     let says_to_check = says_to_check(&opts);
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
@@ -3318,6 +3333,9 @@ pub(super) async fn turn_once(
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
     if let (true, Some(slot)) = (failed, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
+    } else if let (true, true, Some(slot)) = (routine_run, reply.is_err() && scope.state.turns.stopped_by_person(&scope.job_id), &busy_slot) {
+        // ...and for a routine's run the person stopped: its error says to check the send
+        super::busy_retry::leave_stopped(&tag.turn_id, slot);
     } else if failed && says_to_check {
         // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
         Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
@@ -3345,6 +3363,33 @@ pub(super) async fn turn_once(
         }
     }
     reply.map_err(|why| truncate_chars(&scrub_urls(why.trim()), MAX_FAILURE_CHARS).to_string())
+}
+
+/// Saves the card of a turn nothing could run. `keep`: the prompt to keep until an account works
+/// again, which the card then says.
+async fn save_stuck(scope: &TurnScope, kwant: &Kwant, keep: Option<&str>, msg: NewMessage, meta: serde_json::Value) {
+    let row = match keep {
+        Some(prompt) => super::kept_messages::keep(scope, kwant, prompt, false).await,
+        None => None,
+    };
+    let meta = match &row {
+        Some(id) => super::kept_messages::on_card(meta, id),
+        None => meta,
+    };
+    scope.save(&msg, Some(meta)).await;
+    if let Some(id) = &row {
+        super::kept_messages::card_saved(&scope.state, id).await;
+    }
+}
+
+/// Keeps the prompt of a turn whose sign-in was refused before it did anything, when that leaves the
+/// bot with no account that works. Returns the row its card names.
+async fn keep_refused(scope: &TurnScope, kwant: &Kwant, pin: &str, prompt: &str) -> Option<String> {
+    let space = SpaceId::new(&kwant.space_id);
+    match super::profile_turn::can_run(&scope.state, &space, pin).await {
+        Err(super::profile_turn::Stuck::SignedOut(..)) => super::kept_messages::keep(scope, kwant, prompt, false).await,
+        _ => None,
+    }
 }
 
 /// Says in each chat which reply a previous run of kwnt cut off by stopping mid-turn. Runs once at
@@ -3723,6 +3768,7 @@ async fn run_kwant_turn_inner(
         let can_run = Box::pin(super::profile_turn::can_run(state, &space, pin)).await;
         let pin = super::hosted_ai::turn_pin(state, pin);
         let stuck = can_run.as_ref().err().map(|stuck| stuck.notice(&target_kwant.name));
+        let keeps = matches!(can_run, Err(super::profile_turn::Stuck::SignedOut(..))) && opts.kept_for_sign_in();
         let available_models = can_run.unwrap_or_default();
         if let Some((text, meta)) = stuck {
             opts.leave_why(&target_kwant.name, &text);
@@ -3739,7 +3785,7 @@ async fn run_kwant_turn_inner(
                     reasoning_content: opts.label.clone(),
                     ..scope.message("kwant", &target_kwant.name, text.clone())
                 };
-                scope.save(&msg, Some(meta)).await;
+                Box::pin(save_stuck(scope, target_kwant, keeps.then_some(prompt.as_str()), msg, meta)).await;
             }
             return Err(text);
         }
@@ -4288,6 +4334,9 @@ async fn run_kwant_turn_inner(
         // Set when the turn was parked behind a usage limit: it retries by itself at the reset, so
         // its note asks nothing of the person (0.9.5, see `super::stopped`)
         let mut resumes_itself = false;
+        // The row of a message kept for the next sign-in ([`super::kept_messages`])
+        let mut kept_row: Option<String> = None;
+        let keeps_refused = opts.kept_for_sign_in() && opts.rehearse.is_none();
         let mut ran_on: Option<RanOn> = None;
         // Only Claude's permission hook holds every call of a replay to the scratch folder. A
         // Dev mode brief (J7) runs on Claude, whose hook holds every call to reading, or on Codex,
@@ -4350,7 +4399,12 @@ async fn run_kwant_turn_inner(
                 // Every engine here is known to refuse a no-tools turn, and none can hold its tools
                 crate::profiles::no_tools::nothing_left_line(&target_kwant.name)
             } else if brief_turn && (rehearse_blocked || had_attempts) {
-                if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+                // The account it would have run on is out: that one is named, not the engine
+                let out = if mcp_turn.is_some() { Box::pin(super::profile_turn::brief_account_out(state, target_kwant, pin)).await } else { None };
+                if let Some(text) = out {
+                    opts.leave_why(&target_kwant.name, &text);
+                    text
+                } else if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
                     super::dev::map::draw::engine_refused_line(&target_kwant.name)
                 } else {
                     super::dev::tickets::engine_refused_line(&target_kwant.name)
@@ -4892,6 +4946,14 @@ async fn run_kwant_turn_inner(
                         text = format!("{text}\n\n{line}");
                     }
                 }
+                // The sign-in turned out to be gone and no other account works: the message waits
+                if failure.class == crate::profiles::classify::FailClass::Auth && profile.is_some() && keeps_refused && !side_effects && !rehearse_blocked {
+                    kept_row = Box::pin(keep_refused(scope, target_kwant, pin, &park_prompt)).await;
+                    if let Some(id) = &kept_row {
+                        resumes_itself = true;
+                        gave_up_meta = Some(super::kept_messages::on_card(gave_up_meta.take().unwrap_or_else(|| json!({})), id));
+                    }
+                }
                 event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
                 event_broadcast.send(RuntimeEvent::TurnComplete {
                     tokens: 0,
@@ -5006,6 +5068,9 @@ async fn run_kwant_turn_inner(
                 };
                 let meta = with_failure_meta(super::stopped::gave_up_meta(gave_up_meta, resumes_itself), &opts.failure_meta);
                 let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
+                if let Some(id) = &kept_row {
+                    Box::pin(super::kept_messages::card_saved(state, id)).await;
+                }
                 if !resumes_itself && failure_asks(scope, &opts, &tag.turn_id) {
                     let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
                     let line = super::stopped::reply_line(&text);
@@ -5460,6 +5525,12 @@ pub async fn send_chat(
     // G3: a 6th picked part of a page gets a code the composer can name
     if let Some(r) = super::attachments::too_many_points(&state, &payload.attachment_ids).await {
         return r;
+    }
+    // Before the message is saved and before its `client_message_id` counts as used
+    if payload.retry && from_person {
+        if let Some(r) = super::waiting::check_before_retry(&state, &payload).await {
+            return r;
+        }
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());
@@ -7025,6 +7096,7 @@ pub async fn save_settings(
     payload: Result<Json<SaveSettingsPayload>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     use super::turns::{GLOBAL_SETTING, MAX_GLOBAL, MAX_PER_AGENT, PER_AGENT_SETTING};
+    use crate::profiles::Engine;
     let bad = |m: String| Err((StatusCode::BAD_REQUEST, Json(json!({ "error": m }))));
     // 400 rather than axum's 422, like the other refusals here
     let Json(payload) = match payload {
@@ -7172,6 +7244,7 @@ pub async fn save_settings(
     // A new key or Ollama URL is checked right away, in the background
     let typed = |key: Option<String>| key.filter(|k| !k.starts_with('•') && !k.is_empty());
     let mut engines_changed = false;
+    let mut replaced = Vec::new();
     let mut kept = Ok(());
     for (key, value, what) in [
         ("anthropic_api_key", typed(payload.anthropic_api_key), "the Anthropic API key"),
@@ -7181,17 +7254,25 @@ pub async fn save_settings(
         ("ollama_url", payload.ollama_url.filter(|u| !u.is_empty()), "the Ollama address"),
     ] {
         let Some(value) = value else { continue };
+        // The engine whose key it is, if any
+        let engine = [Engine::Claude, Engine::Grok, Engine::Codex, Engine::Mistral].into_iter().find(|e| e.key_setting() == key);
+        let had_key = match engine {
+            Some(e) => super::profile_routes::has_host_key(&state, e).await,
+            None => false,
+        };
         kept = keep_setting(&state, key, &value, what).await;
         if kept.is_err() {
             break;
         }
         engines_changed = true;
+        replaced.extend(engine.filter(|_| had_key));
     }
     // Also when a later one failed: those before it are saved
     if engines_changed {
         let state = state.clone();
         tokio::spawn(async move {
             super::engine_routes::recheck_all(&state, &SpaceId::default_space()).await;
+            super::profile_turn::forget_replaced_keys(&state, &replaced).await;
         });
     }
     kept?;
@@ -9442,6 +9523,28 @@ mod tests {
         // As kwnt's own checks set them (work_ahead, missions, decide-first)
         assert!(!stop_leaves_a_line(&TurnOpts { unsaved: true, quiet_failure: true, purpose: Some("check".into()), ..Default::default() }));
         assert_eq!(STOPPED_BY_PERSON, "Stopped. You stopped this reply.");
+    }
+
+    /// message-answered-after-sign-in: only the person's own message or answer waits for a sign-in,
+    /// and only when a turn with default options can answer it.
+    #[test]
+    fn only_the_persons_own_message_waits_for_a_sign_in() {
+        let theirs = || TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..person_turn() };
+        assert!(theirs().kept_for_sign_in());
+        assert!(TurnOpts { persons_answer: true, ..Default::default() }.kept_for_sign_in());
+        for (what, opts) in [
+            ("a turn nobody typed", TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..Default::default() }),
+            ("another source", person_turn()),
+            ("a hand-off", TurnOpts { delegation_id: Some("d1".into()), ..theirs() }),
+            ("a kept message's own turn", TurnOpts { retried: true, ..theirs() }),
+            ("a no-tools turn", TurnOpts { no_tools: true, ..theirs() }),
+            ("fresh eyes", TurnOpts { fresh_eyes: true, ..theirs() }),
+            ("kwnt's own check", TurnOpts { purpose: Some("check".into()), ..theirs() }),
+            ("an unsaved turn", TurnOpts { unsaved: true, ..theirs() }),
+            ("a quiet turn", TurnOpts { quiet_failure: true, ..theirs() }),
+        ] {
+            assert!(!opts.kept_for_sign_in(), "{what}");
+        }
     }
 
     fn plan_of(opts: &TurnOpts, m: &Message, git_repo: bool) -> Option<DeliveryPlan> {

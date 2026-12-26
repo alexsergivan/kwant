@@ -192,14 +192,15 @@ impl Env {
         id(&ok(&self.app, "POST", "/api/routines", Some(body)).await)
     }
 
-    /// One whole scheduler pass that started after this call.
+    /// One whole scheduler pass that started after this call. Its end must be later than its start: with both in the same
+    /// millisecond, that end can be the pass before's, while this one has only begun.
     async fn pass(&self) {
         let asked = Utc::now();
         let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
         wait_for("a scheduler pass", || async {
             let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
             match (time(s.pass_started_at), time(s.last_tick_at)) {
-                (Some(started), Some(ended)) if started > asked && ended >= started => true,
+                (Some(started), Some(ended)) if started > asked && ended > started => true,
                 _ => {
                     self.state.scheduler_wake.notify_one();
                     false

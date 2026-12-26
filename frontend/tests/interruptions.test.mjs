@@ -155,3 +155,49 @@ test('an idle Retry button is not disabled', () => {
   const html = render({ messageId: 'n1', interruption: { kind: 'restart', botName: 'A' }, retry: { text: 'x', attachments: [] }, onRetry: () => {} });
   assert.doesNotMatch(html, /<button[^>]*\sdisabled=""/);
 });
+
+// message-answered-after-sign-in: the server's `parked` on a sign-in card or a failed reply
+const signInCard = (id, over = {}) => ({
+  id,
+  sender_role: 'kwant',
+  sender_id: 'Architect',
+  text: 'x',
+  meta: JSON.stringify({ kind: 'setup_needed', reason: 'signed_out', ...over }),
+});
+const lostSignIn = (id, over = {}) => ({
+  id,
+  sender_role: 'kwant',
+  sender_id: 'Architect',
+  text: '⚠️ [Architect] Claude on this computer is signed out.',
+  meta: JSON.stringify({ kind: 'turn_failed', gave_up: true, account: { profile_id: 'p', name: 'This machine', fix: 'sign_in' }, ...over }),
+});
+
+test('a message kept for the sign-in, or answered after it, gets no Retry', () => {
+  for (const notice of [signInCard, lostSignIn]) {
+    assert.equal(m.retryTargets([user('u1', 'hi'), notice('n1')]).get('n1')?.text, 'hi');
+    for (const parked of ['waiting', 'ran']) {
+      assert.equal(m.retryTargets([user('u1', 'hi'), notice('n1', { parked, parked_id: 'p1' })]).size, 0, parked);
+    }
+  }
+});
+
+test('a sign-in card the bot replied after gets no Send again', () => {
+  assert.equal(m.retryTargets([user('u1', 'hi'), signInCard('n1'), bot('b1', 'Here is your week.')]).size, 0);
+  // Another bot's message, or kwnt's own note, answers nothing
+  const other = { ...bot('b2', 'Hello'), sender_id: 'Writer' };
+  assert.equal(m.retryTargets([user('u1', 'hi'), signInCard('n1'), other]).get('n1')?.text, 'hi');
+});
+
+test('the failed reply says its message is kept, or that the bot picked it up', () => {
+  const text = (over) => {
+    const interruption = m.parseInterruption(lostSignIn('n1', over));
+    return m.renderToStaticMarkup(m.createElement(m.InterruptedNotice, { messageId: 'n1', interruption, onFixAccount: () => {} }));
+  };
+  assert.match(text({ parked: 'waiting' }), /Your message is kept\. Architect answers it when an account works again\./);
+  assert.match(text({ parked: 'waiting' }), /Sign in again/);
+  // Its turn has started: only that, in the quiet look, with nothing left to fix
+  const ran = text({ parked: 'ran' });
+  assert.match(ran, /<span[^>]*>Architect picked up your message\. It waited until an account worked again\.<\/span>/);
+  assert.doesNotMatch(ran, /<button|signed out|text-warn|border-warn/);
+  assert.doesNotMatch(text({}), /kept|picked up/);
+});

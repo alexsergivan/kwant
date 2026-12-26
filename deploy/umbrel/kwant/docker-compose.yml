@@ -7,7 +7,7 @@ services:
       APP_PORT: 8799
 
   web:
-    image: ghcr.io/alexsergivan/kwnt:0.12.41@sha256:1ecc0cbe8ed360155741d5a44069eb937bcb4fb659f90eda4da52aed63bbacf3
+    image: ghcr.io/alexsergivan/kwnt:0.12.42@sha256:1e54b783c0c001357ee28bfd94a8cfca8c3d3e80c021bb2f7af37d8784f20eb8
     user: "1000:1000"
     restart: on-failure
     init: true
