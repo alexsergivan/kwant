@@ -1,7 +1,7 @@
 import React, { useId, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronRight, Loader2 } from 'lucide-react';
 import { claudeNeedsSignIn } from '../claudeLogin';
-import { Profile, readyCustomAccounts } from '../profiles';
+import { Profile, lacksKey, readyCustomAccounts } from '../profiles';
 import { catalogRowsOf, customModels, followsNewVersions, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
 import {
   CustomSource,
@@ -15,6 +15,7 @@ import {
   groupByTier,
   parsePick,
   pickHealth,
+  withoutKeylessAccount,
 } from '../engines';
 
 interface ModelPickerProps {
@@ -53,11 +54,12 @@ const SELECT =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-50';
 
 /** One Engine → Model choice used wherever a kwant's model is set. Only engines that can run are offered. */
-export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId }) => {
+export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines: checked, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId }) => {
   const id = useId();
   const rowsNow = () => catalogRowsOf(spaceId);
   const catalog = useSyncExternalStore(subscribeCatalogRows, rowsNow, rowsNow);
   const pick = parsePick(value);
+  const engines = checked && withoutKeylessAccount(checked, profiles);
   const customAccounts = readyCustomAccounts(profiles);
   const custom: CustomSource[] = customAccounts.map((p) => ({ name: p.name, models: customModels(p) }));
   // A server without engine checks: offer every family, as before.
@@ -78,7 +80,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
 
   // Custom API: one group per account, and picking a model pins its account as well.
   const byAccount = family === 'custom' && customAccounts.length > 0;
-  const owner = byAccount && pick.model
+  // Pinned to an account without its key: its model reads as not offered, never as the same one on another account.
+  const pinned = profiles?.find((p) => p.id === profileId);
+  const owner = byAccount && pick.model && !(pinned?.kind === 'custom_api' && lacksKey(pinned))
     ? customAccounts.find((p) => p.id === profileId && customModels(p).some((m) => m.id === pick.model)) ??
       customAccounts.find((p) => customModels(p).some((m) => m.id === pick.model))
     : undefined;
