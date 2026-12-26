@@ -1869,10 +1869,10 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
         let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
         if review_gate(&c, method).is_some() {
-            // Findings are open: what they wrote to the builder or a later step's bot decides, and
-            // it asks for the fix unless it clearly goes on without
+            // Findings are open: what they wrote to the builder (who may wear the review too) or a
+            // later step's bot decides, and it asks for the fix unless it clearly goes on without
             let builds = wears(method, &hats, &kwant.id, &c.steps[build_index(method, &c.steps)].id);
-            if let Some(msg) = person.filter(|_| (later || builds) && !theirs) {
+            if let Some(msg) = person.filter(|_| builds || (later && !theirs)) {
                 let mut older = false;
                 if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
                     older = state.db.get_question(&qid).await.ok().flatten().is_some_and(|q| older_card(&q));
