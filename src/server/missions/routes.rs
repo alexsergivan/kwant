@@ -908,6 +908,35 @@ pub async fn block_task(State(state): State<AppState>, RawQuery(q): RawQuery, Pa
     }
 }
 
+/// Before the person's own Retry or Unblock of `t` starts it again, when the app can ask
+/// (`?ask_first=1`; an older one would show the question as a failure): 409 `check_first` if its
+/// last step may have gone through, or if that can't be told now. The app asks, and sends again
+/// without `ask_first`.
+async fn check_before_rerun(state: &AppState, query: Option<&str>, t: &Task) -> Option<Response> {
+    if !query.is_some_and(|q| q.split('&').any(|p| p == "ask_first=1")) {
+        return None;
+    }
+    let title = crate::server::away::clip_title(&t.title);
+    let question = match super::check_first(state, t).await {
+        Ok(false) => return None,
+        Ok(true) => format!("The last step of “{title}” may already have gone through. Look there first."),
+        Err(e) => {
+            tracing::warn!(task_id = %t.id, "a retry asks first: can't tell how the last step ended: {e}");
+            format!("Look at what “{title}” did last: a step may already have gone through. kwant couldn't check that itself just now.")
+        }
+    };
+    Some(crate::server::waiting::ask_first(&question))
+}
+
+/// The person sends blocked `t` on: back to the board, and ready when nothing holds it.
+#[allow(clippy::result_large_err)]
+async fn unblock(state: &AppState, t: &Task) -> Result<Task, Response> {
+    let t = moved(transition(state, &t.id, "blocked", "backlog", Actor::Person, "person", TaskChange::default()).await)?;
+    super::promote_one(state, &t).await;
+    state.db.get_task(&t.id).await.ok().flatten().ok_or_else(|| not_found("task"))
+}
+
+/// `?ask_first=1`: see [`check_before_rerun`].
 pub async fn unblock_task(State(state): State<AppState>, RawQuery(q): RawQuery, Path(id): Path<String>) -> Response {
     let t = match load_task(&state, q.as_deref(), &id).await {
         Ok(t) => t,
@@ -916,23 +945,29 @@ pub async fn unblock_task(State(state): State<AppState>, RawQuery(q): RawQuery, 
     if t.state != "blocked" {
         return conflict(format!("the task is {}, not blocked", t.state));
     }
-    let change = TaskChange::default();
-    let t = match moved(transition(&state, &id, "blocked", "backlog", Actor::Person, "person", change).await) {
-        Ok(t) => t,
-        Err(r) => return r,
-    };
-    super::promote_one(&state, &t).await;
-    match state.db.get_task(&id).await {
-        Ok(Some(t)) => task_out(&state, &t).await,
-        _ => not_found("task"),
+    if let Some(ask) = check_before_rerun(&state, q.as_deref(), &t).await {
+        return ask;
+    }
+    match unblock(&state, &t).await {
+        Ok(t) => task_out(&state, &t).await,
+        Err(r) => r,
     }
 }
 
 /// `Idempotency-Key` optional (Phase B1 §5): a repeated retry returns the first response.
+/// `?ask_first=1`: see [`check_before_rerun`]; the question isn't stored, so the same key goes
+/// through after it. A task blocked on a step that may have gone through says to press Retry, so
+/// Retry unblocks that one; any other blocked task is refused.
 pub async fn retry_task(State(state): State<AppState>, RawQuery(q): RawQuery, headers: axum::http::HeaderMap, Path(id): Path<String>) -> Response {
     let route = format!("POST /api/tasks/{id}/retry");
     super::graph::idempotent(&state, &headers, route, || async {
-        load_task(&state, q.as_deref(), &id).await?;
+        let t = load_task(&state, q.as_deref(), &id).await?;
+        if let Some(ask) = check_before_rerun(&state, q.as_deref(), &t).await {
+            return Err(ask);
+        }
+        if t.state == "blocked" && super::check_first(&state, &t).await.unwrap_or(false) {
+            return Ok(task_json(&state, &unblock(&state, &t).await?).await);
+        }
         // A retry gets the same number of attempts again
         let change = TaskChange { reason: Some("retried by the person".into()), detail: Some(json!({"reset_attempts": true})), ..Default::default() };
         let t = moved(transition(&state, &id, "failed", "ready", Actor::Person, "person", change).await)?;
