@@ -128,6 +128,38 @@ test('a bot set to one of its models still shows that model, and why it can’t 
   assert.equal(pinned.model, 'spare-large (not offered now)');
 });
 
+/** The line under the selects as the bot's settings show it: its words, and whether it reads and looks like today's warning. */
+const warning = async (value, profiles, profileId = null) => {
+  const { host } = await mount(small(value, profiles, [claude, customEngine(profiles[0])], profileId));
+  const line = host.querySelector('[role="status"]');
+  const select = host.querySelectorAll('select')[1];
+  return {
+    words: text(line), model: text(select.selectedOptions[0]), links: line?.querySelectorAll('a, button').length ?? 0,
+    asWarning: !!line && line.matches('p.text-warn') && !!line.querySelector('svg') && select.classList.contains('border-warn/60') && select.getAttribute('aria-describedby') === line.id,
+  };
+};
+const NO_KEY = { words: 'Spare models has no key, so this bot can’t use “spare-large”. Add a key, or pick another model.', model: 'spare-large (not offered now)', links: 0, asWarning: true };
+const GONE = { words: 'Custom API no longer offers “spare-large”. Pick another model, or Auto.', model: 'spare-large (not offered now)', links: 0, asWarning: true };
+
+test('a bot pinned to the account without a key: its settings say the key is missing, not that the model is gone', async () => {
+  assert.deepEqual(await warning('custom:spare-large', [router(), home], 'router'), NO_KEY);
+  // The pinned account is the one named, also when an earlier one lacks its key and lists the model too.
+  assert.deepEqual(await warning('custom:spare-large', [router({ id: 'other', name: 'Other models', priority: 5 }), router(), home], 'router'), NO_KEY);
+});
+
+test('pinned, and the other account has a model with the same id: the settings still say the key is missing', async () => {
+  assert.deepEqual(await warning('custom:spare-large', [router(), custom({}, { models: [model('spare-large')] })], 'router'), NO_KEY);
+});
+
+test('nothing pinned: the settings name the first account without a key that lists the model', async () => {
+  // Listed first, but it doesn't have the model.
+  const other = router({ id: 'other', name: 'Other models', priority: 5 }, { models: [model('other-1')] });
+  assert.deepEqual(await warning('custom:spare-large', [other, router(), home]), NO_KEY);
+  // A ready account has the model as well: the bot can use it there, so there is nothing to warn about.
+  const shown = await warning('custom:spare-large', [router(), custom({}, { models: [model('spare-large')] })]);
+  assert.deepEqual([shown.model, shown.words], ['spare-large · Home server', '']);
+});
+
 test('the chat’s picker offers none of its models, only the bot’s own pick as one that can’t run now', async () => {
   const engines = [claude, customEngine(router())];
   for (const listed of [true, false]) {
@@ -199,6 +231,19 @@ test('guard: the same OpenRouter account with a key stays offered and counted', 
   const card = await panel([customEngine(keyed)], [keyed, home]);
   assert.deepEqual([card.status, card.summary], ['ready', 'Bots use Spare models']);
   assert.equal(m.routeSummary([customEngine(keyed)], [keyed], NOW)[0].note, null);
+});
+
+test('guard: a model that is really gone keeps today’s line when no account that is on lacks its key', async () => {
+  const keyed = router({ has_key: true }, { models: [model('spare-small')] });
+  assert.deepEqual(await warning('custom:spare-large', [keyed, home], 'router'), GONE);
+  assert.deepEqual(await warning('custom:spare-large', [keyed, home]), GONE);
+  // Off: its missing key isn't what stops the bot.
+  assert.deepEqual(await warning('custom:spare-large', [home, router({ enabled: false })], 'router'), GONE);
+  assert.deepEqual(await warning('custom:spare-large', [home, router({ enabled: false })]), GONE);
+  // Off, and the other account has the same model: that one is shown, with nothing to warn about.
+  const twin = custom({}, { models: [model('spare-large')] });
+  const shown = await warning('custom:spare-large', [twin, router({ enabled: false })], 'router');
+  assert.deepEqual([shown.model, shown.words], ['spare-large · Home server', '']);
 });
 
 test('guard: the route says what the server does, so it still starts with the account without a key', () => {
