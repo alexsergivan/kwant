@@ -16,10 +16,17 @@ const NO_ANSWER = 'kwant isn’t answering. Check that it’s running and that t
 const OFFLINE = 'You’re offline. kwant opens once this device is connected again.';
 const ADDRESS = "This page's address isn't allowed to use the API (403). Open kwant at its own address.";
 
-// The 15-second timers that are running. Every other timer is the real one.
+// The 15-second timers that are running, and the wait between two questions about a device code. Every other timer is
+// the real one.
 const limits = new Map();
+const POLL_SECONDS = 7;
+let nextPoll = null;
 const { setTimeout: set, clearTimeout: clear } = g;
 g.setTimeout = (cb, ms, ...rest) => {
+  if (ms === POLL_SECONDS * 1000) {
+    nextPoll = cb;
+    return {};
+  }
   if (ms !== 15_000) return set(cb, ms, ...rest);
   const id = {};
   limits.set(id, cb);
@@ -36,7 +43,14 @@ const headersOnly = () => new Response(new ReadableStream({ start: (c) => c.enqu
 
 // Every sign-in check waits here until the test answers it.
 let checks = [];
+// What the server says to a pasted or opened token or link, and whether the device code was approved.
+let session = () => new Response(null, { status: 204 });
+let approved = false;
+const DEVICE = { device_code: 'secret', user_code: 'WXYZ-2345', expires_in: 600, interval: POLL_SECONDS };
 g.fetch = g.window.fetch = (url, init) => {
+  if (url === '/api/auth/session' && init.method === 'POST') return Promise.resolve().then(session);
+  if (url === '/api/auth/device') return Promise.resolve(json(DEVICE));
+  if (url === '/api/auth/device/poll') return Promise.resolve(json({ status: approved ? 'approved' : 'pending' }));
   if (String(url) !== '/api/auth/status') return Promise.resolve(json({}));
   return new Promise((answer, fail) => checks.push({ answer, fail, signal: init?.signal }));
 };
@@ -75,6 +89,9 @@ function runOut() {
 async function start(t, { online = true, strict = false, app = 'The app' } = {}) {
   checks = [];
   limits.clear();
+  nextPoll = null;
+  approved = false;
+  session = () => new Response(null, { status: 204 });
   Object.defineProperty(dom.window.navigator, 'onLine', { value: online, configurable: true });
   const host = document.body.appendChild(document.createElement('div'));
   const root = m.createRoot(host);
@@ -302,4 +319,194 @@ test('Leaving the page stops the check and its timer', async (t) => {
   leave();
   assert.ok(checks[0].signal.aborted);
   assert.equal(limits.size, 0);
+});
+
+test('A 404 for the first check says so (guard)', async (t) => {
+  await start(t);
+  checks[0].answer(json({}, 404));
+  await says('The server answered 404.');
+});
+
+const PASTED = 'pasted-by-hand';
+const box = () => document.querySelector('#kwnt-token');
+const button = (name) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+const notice = () => document.querySelector('form p[role="status"]')?.textContent ?? null;
+const paste = (value) =>
+  m.flushSync(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(box(), value);
+    box().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+/** The sign-in form, after the first check said "not signed in". */
+async function openForm(t, status = {}) {
+  await start(t);
+  checks[0].answer(json({ auth_required: true, authenticated: false, ...status }));
+  await until('the sign-in form', box);
+}
+/** Presses Continue with a value the server takes. */
+async function signIn() {
+  paste(PASTED);
+  m.flushSync(() => button('Continue').click());
+  await until('the emptied box', () => box()?.value !== PASTED);
+}
+/** A sign-in link opened in this tab: only the part after # changes. */
+function openLink() {
+  dom.window.history.replaceState(null, '', '/#kwnt_token=kl1.abc');
+  event('hashchange');
+}
+
+const CHECK_FAILS = [
+  ['fails at once', () => checks.at(-1).fail(new TypeError('Failed to fetch'))],
+  ['runs out of time', () => runOut()],
+  ['gets a 403', () => checks.at(-1).answer(json({}, 403))],
+];
+
+for (const [what, end] of CHECK_FAILS) {
+  test(`The sign-in form keeps its text and its open fold when a check ${what}, and the next check can start`, async (t) => {
+    await openForm(t);
+    const input = box();
+    const fold = input.closest('details');
+    fold.open = true;
+    await settle();
+    paste(PASTED);
+    event('online');
+    await asked(2);
+    end();
+    await settle();
+    assert.ok(box() === input, `the same box is still on the page, not: ${text().slice(0, 200)}`);
+    assert.equal(input.value, PASTED);
+    assert.ok(fold.open, 'the fold is still open');
+    assert.equal(alert(), null);
+    event('online');
+    await asked(3);
+    checks[2].answer(open());
+    await until('the app', appOpen);
+  });
+
+  test(`A waiting device code goes on when a check ${what}, and its approval opens the app`, async (t) => {
+    await openForm(t, { device_login: true });
+    m.flushSync(() => button('Sign in from another device').click());
+    await until('the code', () => text().includes(DEVICE.user_code) && nextPoll);
+    event('online');
+    await asked(2);
+    end();
+    await settle();
+    assert.ok(text().includes(DEVICE.user_code), `the code is still there, not: ${text().slice(0, 200)}`);
+    approved = true;
+    nextPoll();
+    await asked(3);
+    checks[2].answer(open());
+    await until('the app', appOpen);
+  });
+
+  test(`Signed in with Continue and the check after it ${what}: the start screen with Try again, not the form (guard)`, async (t) => {
+    await openForm(t);
+    await signIn();
+    await asked(2);
+    end();
+    await until('Try again', () => button('Try again'));
+    assert.ok(alert());
+    assert.equal(box(), null);
+    tryAgain();
+    await asked(3);
+    checks[2].answer(open());
+    await until('the app', appOpen);
+  });
+
+  test(`Signed in with Continue while an older check runs, and that one ${what}: the start screen with Try again (guard)`, async (t) => {
+    await openForm(t);
+    event('online');
+    await asked(2);
+    await signIn();
+    await settle();
+    assert.equal(checks.length, 2, 'the older check is still the only one');
+    end();
+    await until('Try again', () => button('Try again'));
+    assert.equal(box(), null);
+  });
+}
+
+test('A device code was approved and the check after it fails: the start screen with Try again (guard)', async (t) => {
+  await openForm(t, { device_login: true });
+  m.flushSync(() => button('Sign in from another device').click());
+  await until('the code', () => nextPoll);
+  approved = true;
+  nextPoll();
+  await asked(2);
+  checks[1].fail(new TypeError('Failed to fetch'));
+  await says(NO_ANSWER);
+  assert.equal(box(), null);
+});
+
+test('A sign-in link worked in a tab with the form and the check after it fails: the start screen with Try again (guard)', async (t) => {
+  await openForm(t);
+  openLink();
+  await asked(2);
+  checks[1].fail(new TypeError('Failed to fetch'));
+  await says(NO_ANSWER);
+  assert.equal(box(), null);
+});
+
+const SPENT = /already used or has expired/;
+test('A sign-in link was refused in a tab with the form and the check after it fails: the form stays and says so', async (t) => {
+  await openForm(t);
+  paste(PASTED);
+  session = () => json({ reason: 'link_used_or_expired' }, 401);
+  openLink();
+  await asked(2);
+  checks[1].fail(new TypeError('Failed to fetch'));
+  await settle();
+  assert.match(notice() ?? '', SPENT);
+  assert.equal(box()?.value, PASTED);
+});
+
+test('A sign-in link was refused while an older check runs: the form says so', async (t) => {
+  await openForm(t);
+  event('online');
+  await asked(2);
+  session = () => json({ reason: 'link_used_or_expired' }, 401);
+  openLink();
+  await until('the refused link', () => SPENT.test(notice() ?? ''));
+  checks[1].fail(new TypeError('Failed to fetch'));
+  await settle();
+  assert.match(notice() ?? '', SPENT);
+});
+
+test('A sign-in link and the check after it get no connection: the form says so in our words', async (t) => {
+  await openForm(t);
+  session = () => Promise.reject(new TypeError('NetworkError when attempting to fetch resource.'));
+  openLink();
+  await asked(2);
+  checks[1].fail(new TypeError('NetworkError when attempting to fetch resource.'));
+  await settle();
+  assert.equal(notice(), 'Could not reach the server.');
+});
+
+test('Signed in, but the next check still says "not signed in": after that the form stays again', async (t) => {
+  await openForm(t);
+  await signIn();
+  await asked(2);
+  checks[1].answer(locked());
+  await settle();
+  paste('second try');
+  event('online');
+  await asked(3);
+  checks[2].fail(new TypeError('Failed to fetch'));
+  await settle();
+  assert.equal(box()?.value, 'second try');
+});
+
+test('A sign-in link worked in the open app, its check failed, then the person signed out: the form stays after a failed check', async (t) => {
+  const App = () => m.React.createElement('button', { onClick: m.useAuth().signOut }, 'The app');
+  await openApp(t, { app: m.React.createElement(App) });
+  openLink();
+  await asked(2);
+  checks[1].fail(new TypeError('Failed to fetch'));
+  await settle();
+  m.flushSync(() => button('The app').click());
+  await until('the sign-in form', box);
+  event('online');
+  await asked(3);
+  checks[2].fail(new TypeError('Failed to fetch'));
+  await settle();
+  assert.equal(notice(), 'Signed out.');
 });
