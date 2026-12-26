@@ -229,7 +229,8 @@ async fn accept(State(state): State<AppState>, headers: HeaderMap, Scope(space):
     // On its own task: closing the phone half way doesn't stop what the yes started
     let (st, sp, mid) = (state.clone(), space.clone(), id.clone());
     let run = tokio::spawn(async move {
-        if let Err(e) = runner::after_yes(&st.db, &deps(), &sp, &mid, crate::clock::now()).await {
+        let ran = runner::after_yes(&st.db, &deps(), &sp, &mid, crate::clock::now()).await;
+        if let Err(e) = &ran {
             tracing::warn!("kwant Life: the steps after a yes stopped: {e}");
         }
         match st.db.life_moment(&sp, &mid).await {
@@ -237,11 +238,15 @@ async fn accept(State(state): State<AppState>, headers: HeaderMap, Scope(space):
             Ok(_) => {}
             Err(e) => tracing::warn!("kwant Life: {e}"),
         }
+        ran
     });
-    if let Err(e) = run.await {
-        return internal(e);
+    match run.await {
+        Err(e) => internal(e),
+        // Never an OK for steps that stopped on an error: the yes is kept, and the same press
+        // again runs what hasn't run
+        Ok(Err(e)) => internal(e),
+        Ok(Ok(_)) => card_answer(&state, &space, &id, false).await,
     }
-    card_answer(&state, &space, &id, false).await
 }
 
 #[derive(Deserialize)]
