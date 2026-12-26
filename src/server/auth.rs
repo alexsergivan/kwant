@@ -1128,6 +1128,10 @@ mod tests {
         assert!(person_only(&put, "/api/spaces/spc_a/life"));
         assert!(person_only(&del, "/api/spaces/spc_a/life/data"));
         assert!(person_only(&get, "/api/life/today"));
+        // kwant Life onboarding G1b: About you is the person's
+        assert!(person_only(&get, "/api/life/about"));
+        assert!(person_only(&put, "/api/life/about"));
+        assert!(person_only(&del, "/api/life/about/home"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));

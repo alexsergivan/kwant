@@ -85,6 +85,7 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_about;
 pub mod life_nudge;
 pub mod life_runner;
 pub mod life_switch;
@@ -486,6 +487,9 @@ impl Database {
         db.migrate_life_reads().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
+        // kwant Life onboarding G1b: About you (add-only table, life_spaces.wrote_location) and the
+        // Life branch of the Truth Ledger's delete guards. After the ledger and the Life switch
+        db.migrate_life_about().await?;
         db.migrate_life_nudge().await?;
         db.pool.close().await;
 

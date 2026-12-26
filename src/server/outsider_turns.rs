@@ -110,6 +110,18 @@ pub(in crate::server) fn outsider_opts(opts: &mut TurnOpts, started_by: &str, pu
     opts.purpose = Some(purpose.into());
 }
 
+/// Every `purpose` [`outsider_opts`] is called with: a guest on a desk page, a Telegram customer,
+/// a Santa maker. Not the person, so their turns never get the person's `[About the person]`
+/// block (kwant Life onboarding G1b). A test fails when a caller passes a purpose not listed here.
+pub(in crate::server) const OUTSIDER_PURPOSES: [&str; 3] =
+    [super::desk_turns::PURPOSE, super::telegram::customers::PURPOSE, super::santa_desk::MAKER_PURPOSE];
+
+/// Whether `opts` is an outsider's turn. Keyed on `purpose`, not `strict_ask`: the person's own
+/// unattended turns (`TurnOpts::strict_asking`) ask strictly too.
+pub(in crate::server) fn is_outsider(opts: &TurnOpts) -> bool {
+    opts.purpose.as_deref().is_some_and(|p| OUTSIDER_PURPOSES.contains(&p))
+}
+
 /// A resumed turn (a late Allow, an expired card's retry) whose chat says it answered an
 /// outsider goes on as one: the person allowed that call, not the ones after it.
 pub(in crate::server) fn resume_as_outsider(chat: &Value, opts: &mut TurnOpts) {

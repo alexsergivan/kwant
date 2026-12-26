@@ -337,9 +337,9 @@ async fn the_pocket_note_is_left_out_where_the_pocket_tools_are() {
     let e = setup().await;
     let id = create(&e, blank("Pockets")).await;
     let k = kwant(&e, &id).await;
-    let with_note = continuity::prompt_block_memories(&e.state, &k, None, None, true, false, "", true, true).await;
+    let with_note = continuity::prompt_block_memories(&e.state, &k, None, None, true, false, "", true, true, false).await;
     assert!(with_note.contains("[Pocket apps]"), "pocket apps are on by default:\n{with_note}");
-    let without = continuity::prompt_block_memories(&e.state, &k, None, None, true, false, "", true, false).await;
+    let without = continuity::prompt_block_memories(&e.state, &k, None, None, true, false, "", true, false, false).await;
     assert!(!without.contains("[Pocket apps]"), "{without}");
     assert!(prompt_block(&e.state, &k, None, None, true).await.contains("[Pocket apps]"), "a plain turn keeps it");
     // The turn route passes false for exactly these two kinds of turn
