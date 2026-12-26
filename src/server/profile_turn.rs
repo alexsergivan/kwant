@@ -728,6 +728,31 @@ pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfi
     newest.map(|(_, account)| account).or(found)
 }
 
+/// Forgets, in every space, what This machine was refused on the old key of `engines`, whose key was
+/// just replaced. Call it after the check of the new key: one that is refused too keeps the refusal.
+///
+/// A refusal doesn't say whether it was the key or the computer's own sign-in. Where that sign-in
+/// worked before and isn't known to work now it can be either, so it stays until a turn is answered.
+pub async fn forget_replaced_keys(state: &AppState, engines: &[Engine]) {
+    let mut ids = Vec::new();
+    for engine in engines {
+        let (cli, api) = EngineId::of_family(*engine);
+        if state.engines.status(api) == EngineStatus::SignedOut {
+            continue;
+        }
+        let Ok(own) = state.db.system_profile_ids(engine.as_str()).await else { continue };
+        let sign_in_lost = cli != api
+            && !matches!(state.engines.status(cli), EngineStatus::Ready | EngineStatus::NotInstalled | EngineStatus::Disabled)
+            && (state.engines.was_ready(cli) || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(true));
+        if !sign_in_lost {
+            ids.extend(own);
+        }
+    }
+    if let Err(e) = state.db.forget_refusals(&ids).await {
+        tracing::warn!(error = %e, "could not forget what a replaced key was refused for");
+    }
+}
+
 /// Why nothing in a space can run a bot's turn, for the notice in its chat.
 pub enum Stuck {
     /// The bot is pinned to Ollama, which isn't answering at this address.

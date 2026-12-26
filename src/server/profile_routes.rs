@@ -96,23 +96,18 @@ pub(super) async fn keyed_ids(state: &AppState, profiles: &[LlmProfile]) -> Hash
         let Some(engine) = Engine::parse(&p.engine) else {
             continue;
         };
-        let setting = state
-            .db
-            .get_setting(engine.key_setting())
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|k| !k.is_empty());
-        let env = engine
-            .credential_env()
-            .first()
-            .and_then(std::env::var_os)
-            .is_some_and(|v| !v.is_empty());
-        if setting || env {
+        if has_host_key(state, engine).await {
             ids.insert(p.id.clone());
         }
     }
     ids
+}
+
+/// Whether this computer has a key for `engine`: in Settings or the env.
+pub(super) async fn has_host_key(state: &AppState, engine: Engine) -> bool {
+    let setting = state.db.get_setting(engine.key_setting()).await.ok().flatten().is_some_and(|k| !k.is_empty());
+    let env = engine.credential_env().first().and_then(std::env::var_os).is_some_and(|v| !v.is_empty());
+    setting || env
 }
 
 /// Marks an API-key account whose key was saved while its provider couldn't be reached: shown as

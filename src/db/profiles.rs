@@ -189,12 +189,20 @@ impl Database {
         Ok(())
     }
 
+    /// Removes an account's key, and with it what was known about the account behind that key: its
+    /// failure and usage reading. Without a stored key nothing changes, so a sign-in keeps both.
     pub async fn delete_profile_key(&self, id: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
         let res = sqlx::query("DELETE FROM llm_profile_secrets WHERE profile_id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(res.rows_affected() > 0)
+        let removed = res.rows_affected() > 0;
+        if removed {
+            sqlx::query("DELETE FROM llm_profile_state WHERE profile_id = ?").bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(removed)
     }
 
     pub async fn get_profile_key(&self, id: &str) -> Result<Option<ProfileKey>, DbError> {
@@ -320,6 +328,19 @@ impl Database {
              WHERE profile_id = ?",
         )
         .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forgets that these profiles were refused as signed out or with a bad key. Another failure (a
+    /// usage limit) and the usage reading stay.
+    pub async fn forget_refusals(&self, ids: &[String]) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE llm_profile_state SET last_error = NULL, updated_at = CURRENT_TIMESTAMP
+             WHERE last_error = 'auth' AND profile_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(serde_json::json!(ids).to_string())
         .execute(&self.pool)
         .await?;
         Ok(())
