@@ -64,6 +64,7 @@ mod cloud_signin_test;
 mod chat_busy_send_test;
 mod restart_browser_step_test;
 mod unread_page_test;
+mod retry_asks_first_test;
 
 // Group 6: work that runs by itself
 mod task_after_a_send_test;
