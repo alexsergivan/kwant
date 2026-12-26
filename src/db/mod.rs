@@ -86,6 +86,7 @@ pub mod frameworks;
 pub mod bot_email;
 pub mod life;
 pub mod life_nudge;
+pub mod life_onboarding;
 pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;
@@ -486,6 +487,8 @@ impl Database {
         db.migrate_life_reads().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
+        // kwant Life onboarding G1a: "Get to know you" state per space (add-only, no foreign key)
+        db.migrate_life_onboarding().await?;
         db.migrate_life_nudge().await?;
         db.pool.close().await;
 
