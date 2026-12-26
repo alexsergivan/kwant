@@ -277,7 +277,7 @@ test('the sign-in check: only the server saying "not signed in" (or 401/403) cou
 test('App.tsx opens the event stream through keepStreamOpen, not a bare EventSource it never reopens', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /keepStreamOpen\(\{/);
-  assert.match(app, /onSignedOut: \(\) => window\.dispatchEvent\(new Event\(UNAUTHORIZED_EVENT\)\)/);
+  assert.match(app, /onSignedOut: \(\) => window\.dispatchEvent\(new Event\(SIGNED_OUT_EVENT\)\)/);
   assert.doesNotMatch(app, /sse\.onerror =/);
 });
 
