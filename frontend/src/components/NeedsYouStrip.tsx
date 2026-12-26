@@ -29,6 +29,7 @@ import { useFocusAfterRender } from '../focusAfterRender';
 import type { RailStep } from '../waitingState';
 import { TurnRail } from './WaitingBanner';
 import { ModernAvatar } from './ModernAvatar';
+import { useMoreBelow } from './ScrollRow';
 import { PlainMessage } from './Message';
 import type { PlainError } from '../plainWords';
 
@@ -93,6 +94,89 @@ const motionOk = () => typeof window !== 'undefined' && !!window.matchMedia && !
 
 const focusComposer = () => document.querySelector<HTMLElement>('textarea[data-composer]')?.focus();
 
+/** About two lines of the ask. With less room than this for the text, the whole strip scrolls instead. */
+const MIN_TEXT_PX = 44;
+
+/**
+ * The ask's text. At the strip's height limit only this scrolls, so the heading and the buttons stay in view. It
+ * mounts with the ask on screen (the strip itself is mounted with none), so the scroll listener finds its element.
+ */
+const StripText: React.FC<{
+  itemId: string;
+  bot: string;
+  error: unknown;
+  /** Too little room for the text alone: the whole strip scrolls. */
+  whole: boolean;
+  onWhole: (whole: boolean) => void;
+  className?: string;
+  children: React.ReactNode;
+}> = ({ itemId, bot, error, whole, onWhole, className = '', children }) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const content = useRef<HTMLDivElement | null>(null);
+  const [scrolls, setScrolls] = useState(false);
+  // The strip's own box. Read from the page: the parent's ref isn't set yet when this mounts.
+  const box = () => ref.current?.parentElement ?? null;
+  const measure = () => {
+    const el = ref.current;
+    const all = box();
+    if (!el || !all) return;
+    if (whole) {
+      const room = all.clientHeight - (all.scrollHeight - el.offsetHeight);
+      // Leaving takes a little more room than entering, so a rounded pixel can't flip it back and forth.
+      if (all.scrollHeight <= all.clientHeight || room >= MIN_TEXT_PX + 16) onWhole(false);
+      return setScrolls(false);
+    }
+    const over = el.scrollHeight > el.clientHeight + 1;
+    if (over && el.clientHeight < MIN_TEXT_PX) onWhole(true);
+    setScrolls(over);
+  };
+  const latest = useRef(measure);
+  latest.current = measure;
+  useLayoutEffect(measure);
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => latest.current());
+    for (const el of [box(), ref.current, content.current]) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useMoreBelow(ref, content);
+
+  // Another ask starts at the top of its text.
+  useLayoutEffect(() => {
+    for (const el of [box(), ref.current]) if (el) el.scrollTop = 0;
+  }, [itemId]);
+  // A new error comes into view inside the strip. Not scrollIntoView: that would move the chat too.
+  const shownError = useRef<{ error: unknown; itemId: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!error) return;
+    if (shownError.current?.error !== error) shownError.current = { error, itemId };
+    if (shownError.current.itemId !== itemId) return;
+    const scroller = whole ? box() : ref.current;
+    const block = ref.current?.querySelector('[data-strip-error]');
+    if (!scroller || !block) return;
+    const view = scroller.getBoundingClientRect();
+    const at = block.getBoundingClientRect();
+    // One taller than the view shows its start.
+    if (at.bottom > view.bottom) scroller.scrollTop += Math.min(at.bottom - view.bottom, at.top - view.top);
+  }, [error, itemId, whole]);
+
+  return (
+    <div
+      ref={ref}
+      data-strip-text
+      tabIndex={scrolls ? 0 : undefined}
+      role={scrolls ? 'group' : undefined}
+      aria-label={scrolls ? `What ${bot} needs` : undefined}
+      // -mx-1 px-1: room for a focus ring inside the scroller, at the same text width.
+      className={`-mx-1 px-1 min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${
+        whole ? 'shrink-0' : 'kw-fade-bottom [--kw-fade-b:16px] min-h-0 overflow-y-auto'
+      } ${className}`}
+    >
+      <div ref={content}>{children}</div>
+    </div>
+  );
+};
+
 /**
  * 22i: the "Needs you" strip above the composer (design.md §2). While an open ask sits in the chat on
  * screen it says the whole ask, what kind it is, what its one button does, and "Mark handled", and steps
@@ -122,6 +206,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const sectionRef = useRef<HTMLElement | null>(null);
   const hadFocus = useRef(false);
   const [narrow, setNarrow] = useState(false);
+  const [whole, setWhole] = useState(false);
 
   // Leaving: the last ask fades for 120 ms (none under reduced motion) instead of vanishing mid-read.
   const [ghost, setGhost] = useState<AwayItem[] | null>(null);
@@ -364,6 +449,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   };
 
   const stacked = phone || narrow;
+  // Neither answer is the likelier one until the person has checked: on a phone both buttons get the same width.
+  const even = phone && !gone && checkBeforeRetry(item, action);
   const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
@@ -384,7 +471,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const buttons = (
     <div
       data-strip-buttons
-      className={phone ? `mt-2.5 flex gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse' : ''}` : stacked ? 'mt-2 flex justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
+      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
       {clearable && (
         <button
@@ -395,9 +482,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           aria-label={markHandledName(bot, !!item.prepush_hold)}
           title={markHandledHint(bot, !!item.prepush_hold)}
           onClick={() => void clear()}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} disabled:opacity-60 disabled:cursor-default`}
+          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
-          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin" /> : <Check size={13} aria-hidden="true" />}
+          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : undefined} />}
           {clearing ? 'Marking handled…' : MARK_HANDLED}
         </button>
       )}
@@ -424,7 +511,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           aria-describedby={`${lineId} ${hintId}`}
           onClick={() => void act()}
           // Neither button is filled until the person has checked: Retry could send it a second time.
-          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
+          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
         >
           {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
           {label}
@@ -449,10 +536,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         }}
         className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-chat mx-auto mb-2 rounded-xl border border-warn/35 bg-surface-main px-3 py-2.5 kw-focus ${
           phone ? 'max-h-[45vh]' : 'max-h-[240px]'
-        } overflow-y-auto ${stacked ? '' : 'grid grid-cols-[1fr_auto] gap-x-4'}`}
+        } ${whole ? 'overflow-y-auto' : 'overflow-hidden'} ${stacked ? 'flex flex-col' : `grid grid-cols-[1fr_auto] gap-x-4 ${whole ? '' : 'grid-rows-[auto_minmax(0,1fr)]'}`}`}
         style={{ backgroundImage: 'linear-gradient(rgb(252 211 77 / 0.06), rgb(252 211 77 / 0.06))' }}
       >
-        <div className="flex items-center gap-1.5 min-w-0 col-span-2">
+        <div className="flex items-center gap-1.5 min-w-0 shrink-0 col-span-2">
           <Hand size={12} aria-hidden="true" className="shrink-0 text-warn" />
           <h2 id={headId} className="text-meta font-semibold text-warn truncate">
             {heading}
@@ -471,28 +558,30 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
             </span>
           )}
         </div>
-        {/* Stepping cross-fades the ask (opacity only); keyed so each ask enters on its own. */}
-        <div key={item.id} className={`kw-needs-fade min-w-0 ${stacked ? '' : 'col-start-1 row-start-2'}`}>
-          <p className="mt-0.5 text-meta text-zinc-400" data-strip-kind>
-            <span className="font-semibold text-warn">{askKind(item, action)}</span>
-            {manyBots && <> · {bot}</>}
-            {time && <> · {time}</>}
-          </p>
-          {/* The whole line, never cut: it wraps, and the box scrolls past 240 px. */}
-          <p id={lineId} data-strip-line className="mt-0.5 text-ui font-medium text-zinc-50 break-words">
-            {approvalLine(item) ?? bandLine(item, action)}
-          </p>
-          <p id={hintId} data-strip-hint className={`mt-0.5 text-meta ${gone ? 'text-zinc-300' : 'text-zinc-400'}`}>
-            {hint}
-          </p>
-          {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
-          {/* errors-once IR-04/IR-18: one plain block; the strip's own button is its one retry, so the block has none. */}
-          {error && (
-            <div data-strip-error className="mt-1">
-              <PlainMessage error={error.plain} problem={error.problem} />
-            </div>
-          )}
-        </div>
+        <StripText itemId={item.id} bot={bot} error={error} whole={whole} onWhole={setWhole} className={stacked ? '' : 'col-start-1 row-start-2'}>
+          {/* Stepping cross-fades the ask (opacity only); keyed so each ask enters on its own. */}
+          <div key={item.id} className="kw-needs-fade min-w-0">
+            <p className="mt-0.5 text-meta text-zinc-400" data-strip-kind>
+              <span className="font-semibold text-warn">{askKind(item, action)}</span>
+              {manyBots && <> · {bot}</>}
+              {time && <> · {time}</>}
+            </p>
+            {/* The whole line, never cut: it wraps, and the text scrolls at the strip's height limit. */}
+            <p id={lineId} data-strip-line className="mt-0.5 text-ui font-medium text-zinc-50 break-words">
+              {approvalLine(item) ?? bandLine(item, action)}
+            </p>
+            <p id={hintId} data-strip-hint className={`mt-0.5 text-meta ${gone ? 'text-zinc-300' : 'text-zinc-400'}`}>
+              {hint}
+            </p>
+            {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
+            {/* errors-once IR-04/IR-18: one plain block; the strip's own button is its one retry, so the block has none. */}
+            {error && (
+              <div data-strip-error className="mt-1">
+                <PlainMessage error={error.plain} problem={error.problem} />
+              </div>
+            )}
+          </div>
+        </StripText>
         {clearable || action || stopHere ? buttons : null}
       </section>
       {away}

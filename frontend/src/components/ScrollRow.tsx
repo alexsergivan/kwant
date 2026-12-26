@@ -12,8 +12,9 @@ export const scrollEdges = (el: { scrollLeft: number; clientWidth: number; scrol
 export const moreBelow = (el: { scrollTop: number; clientHeight: number; scrollHeight: number }) =>
   el.scrollTop + el.clientHeight < el.scrollHeight - 1;
 
-/** #1801: keeps `data-more-below` on a vertical scroller ("true" while there is more below), for .kw-fade-bottom. */
-export function useMoreBelow<T extends HTMLElement>(ref: React.RefObject<T | null>) {
+/** #1801: keeps `data-more-below` on a vertical scroller ("true" while there is more below), for .kw-fade-bottom.
+ *  `content`: what is inside it, when that can grow without a render here (an opened "Show details"). */
+export function useMoreBelow<T extends HTMLElement>(ref: React.RefObject<T | null>, content?: React.RefObject<HTMLElement | null>) {
   const update = () => {
     const el = ref.current;
     if (el) el.dataset.moreBelow = String(moreBelow(el));
@@ -24,6 +25,7 @@ export function useMoreBelow<T extends HTMLElement>(ref: React.RefObject<T | nul
     el.addEventListener('scroll', update, { passive: true });
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     resize?.observe(el);
+    if (content?.current) resize?.observe(content.current);
     return () => {
       el.removeEventListener('scroll', update);
       resize?.disconnect();
