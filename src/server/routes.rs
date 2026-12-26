@@ -1479,8 +1479,13 @@ async fn run_turn_with(
         let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
+    let mut stopped = "stopped by the user".to_string();
     if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
         state.turns.note_stopped_run(run);
+        // Its last step may have gone out: the run says to check that first
+        if let Some(check_first) = reply.as_ref().err().and_then(|e| super::busy_retry::stopped_failure(e)) {
+            stopped = check_first;
+        }
     }
     match super::delegation::if_stopped(state, &job, reply) {
         Ok(text) => {
@@ -1498,7 +1503,7 @@ async fn run_turn_with(
         }
         // The silent-turn sweep stopped it, not the person: it failed
         Err(why) if state.turns.failed_as_lost(&job.id) => Err(routine_turn_error(&why)),
-        Err(_) if job.token.is_cancelled() => Err("stopped by the user".into()),
+        Err(_) if job.token.is_cancelled() => Err(stopped),
         // Today's spending stop held the turn: it never ran, so the caller records a skip
         Err(why) if super::spend_stop::is_stop_error(&why) => Err(why),
         Err(why) => Err(routine_turn_error(&why)),
@@ -3269,6 +3274,7 @@ pub(super) async fn turn_once(
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
+    let routine_run = opts.extra_meta.as_ref().is_some_and(|m| m.get(super::scheduler::ROUTINE_RUN_KEY).is_some());
     let says_to_check = says_to_check(&opts);
     let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
@@ -3297,6 +3303,9 @@ pub(super) async fn turn_once(
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
     if let (true, Some(slot)) = (failed, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
+    } else if let (true, true, Some(slot)) = (routine_run, reply.is_err() && scope.state.turns.stopped_by_person(&scope.job_id), &busy_slot) {
+        // ...and for a routine's run the person stopped: its error says to check the send
+        super::busy_retry::leave_stopped(&tag.turn_id, slot);
     } else if failed && says_to_check {
         // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
         Box::pin(super::busy_retry::ask_after_failure(scope, target_kwant, &tag.turn_id)).await;
