@@ -38,6 +38,17 @@ pub struct ProfileManager {
     usage_checks: Mutex<HashMap<String, Instant>>,
     /// When each API key that couldn't be checked when it was added was last tried again.
     pub key_rechecks: super::key_check::Rechecks,
+    /// What the checks said that [`ProfileStatus`] doesn't tell.
+    heard: Mutex<Heard>,
+}
+
+#[derive(Default)]
+struct Heard {
+    /// Accounts signed in on some check since the start.
+    in_once: HashSet<String>,
+    /// Accounts whose last check answered something other than signed in or out. Failover skips
+    /// them as signed out, but nobody is told that they are.
+    unread: HashSet<String>,
 }
 
 impl ProfileManager {
@@ -49,6 +60,7 @@ impl ProfileManager {
             custom: Mutex::new(HashMap::new()),
             usage_checks: Mutex::new(HashMap::new()),
             key_rechecks: Default::default(),
+            heard: Default::default(),
         }
     }
 
@@ -75,6 +87,13 @@ impl ProfileManager {
     }
 
     pub fn set_status(&self, id: &str, status: ProfileStatus) {
+        {
+            let mut heard = self.heard.lock().unwrap();
+            heard.unread.remove(id);
+            if status.signed_in == Some(true) {
+                heard.in_once.insert(id.to_string());
+            }
+        }
         self.cache
             .lock()
             .unwrap()
@@ -136,6 +155,18 @@ impl ProfileManager {
             .collect()
     }
 
+    /// What the account's last check clearly said: signed in or signed out. `None` without a check,
+    /// and when its answer couldn't be read.
+    pub fn clear_answer(&self, id: &str) -> Option<bool> {
+        let said = self.cache.lock().unwrap().get(id).and_then(|(_, s)| s.signed_in);
+        said.filter(|_| !self.heard.lock().unwrap().unread.contains(id))
+    }
+
+    /// Whether a check since the start found the account signed in.
+    pub fn was_signed_in(&self, id: &str) -> bool {
+        self.heard.lock().unwrap().in_once.contains(id)
+    }
+
     /// Profiles whose last check said signed in, for Engines to call ready.
     pub fn signed_in(&self) -> HashSet<String> {
         self.cache
@@ -193,12 +224,16 @@ impl ProfileManager {
         }
         let results =
             futures::future::join_all(checks.into_iter().map(|(id, engine, home)| async move {
-                let status = probe(engine, home.as_deref()).await;
-                (id, status)
+                let mut unread = false;
+                let status = probe_noting(engine, home.as_deref(), &mut unread).await;
+                (id, status, unread)
             }))
             .await;
-        for (id, status) in results {
+        for (id, status, unread) in results {
             self.set_status(&id, status.clone());
+            if unread {
+                self.heard.lock().unwrap().unread.insert(id.clone());
+            }
             out.insert(id, status);
         }
         out
@@ -208,6 +243,11 @@ impl ProfileManager {
 /// Asks the engine's CLI whether it's signed in, with `home` as its config dir (`None`: the
 /// CLI's own default, i.e. the system profile).
 pub async fn probe(engine: Engine, home: Option<&Path>) -> ProfileStatus {
+    probe_noting(engine, home, &mut false).await
+}
+
+/// [`probe`], setting `unread` when a "signed out" only means the answer couldn't be read.
+async fn probe_noting(engine: Engine, home: Option<&Path>, unread: &mut bool) -> ProfileStatus {
     if engine == Engine::Grok {
         // grok has no status command; a login is its auth file
         let file = match home {
@@ -251,7 +291,10 @@ pub async fn probe(engine: Engine, home: Option<&Path>) -> ProfileStatus {
     let stderr = String::from_utf8_lossy(&out.stderr);
     match engine {
         Engine::Claude => claude_status(&stdout),
-        _ => codex_status(out.status.success(), &stdout, &stderr),
+        _ => {
+            *unread = codex_unread(out.status.success(), &stdout, &stderr);
+            codex_status(out.status.success(), &stdout, &stderr)
+        }
     }
 }
 
@@ -297,6 +340,11 @@ fn third_party_name(provider: Option<&str>) -> String {
         _ => "a third-party provider",
     }
     .into()
+}
+
+/// Whether `codex login status` failed without saying it isn't logged in (a broken config, say).
+pub(crate) fn codex_unread(success: bool, stdout: &str, stderr: &str) -> bool {
+    !success && !format!("{stdout}{stderr}").to_lowercase().contains("not logged in")
 }
 
 pub(crate) fn codex_status(success: bool, stdout: &str, stderr: &str) -> ProfileStatus {
@@ -368,6 +416,27 @@ mod tests {
             probe(Engine::Grok, Some(dir.path())).await.signed_in,
             Some(true)
         );
+    }
+
+    #[test]
+    fn only_a_clear_codex_answer_is_read() {
+        assert!(!codex_unread(true, "Logged in using ChatGPT\n", ""));
+        assert!(!codex_unread(false, "", "Not logged in\n"));
+        assert!(codex_unread(false, "", "Error loading configuration: invalid value\n"));
+        assert!(codex_unread(false, "", ""));
+    }
+
+    #[test]
+    fn a_check_that_found_an_account_signed_in_is_remembered() {
+        let m = ProfileManager::new(PathBuf::from("/tmp/x"));
+        let says = |signed_in| ProfileStatus { signed_in, ..Default::default() };
+        m.set_status("a", says(Some(false)));
+        assert_eq!((m.clear_answer("a"), m.was_signed_in("a")), (Some(false), false));
+        m.set_status("a", says(Some(true)));
+        m.invalidate("a");
+        assert_eq!((m.clear_answer("a"), m.was_signed_in("a")), (None, true));
+        m.set_status("a", says(None));
+        assert_eq!((m.clear_answer("a"), m.was_signed_in("a")), (None, true));
     }
 
     #[test]

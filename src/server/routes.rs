@@ -1981,6 +1981,8 @@ pub(super) struct Relay<'a> {
 /// A teammate the lead mentions while it is still on an earlier task from this chat gets the new
 /// task after that one, with its result ("Waiting for … to start"); a teammate's result (a relay)
 /// doesn't hand it more, and the lead's same line again isn't sent ([`STILL_ON_IT`]).
+/// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
+/// the channel says "database error" for each teammate asked.
 /// `resumed`: the person pressed Continue on such a notice: only these teammates are handed the
 /// work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
 /// see [`super::mention_push`]).
@@ -2010,19 +2012,26 @@ pub(super) async fn delegate_mentions(
         report_skipped(scope, skipped).await;
         return Vec::new();
     }
-    let mine: Vec<_> = scope
-        .state
-        .db
-        .list_delegations(Some(&lead.id), None, 4 * MAX_DELEGATIONS_PER_REQUEST as i64)
-        .await
+    let earlier = scope.state.db.list_delegations(Some(&lead.id), None, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
+    // When the request started; a Continue has a fresh allowance, so it counts nothing
+    let since = match resumed {
+        Some(_) => Ok(None),
+        None => scope.state.db.list_messages(&cid, 400).await.map(|messages| request_start(&messages)),
+    };
+    // A list that can't be read isn't an empty one: a task would start without the result it waits
+    // for, and the guards below would count from zero. So nothing is handed on, and the chat says so
+    let unread = earlier.as_ref().err().or(since.as_ref().err()).map(ToString::to_string);
+    if let Some(why) = &unread {
+        tracing::warn!(lead = %lead.id, context = %cid, "the earlier hand-offs can't be read, so nothing is handed on: {why}");
+    }
+    let since = since.ok().flatten();
+    let mine: Vec<_> = earlier
         .unwrap_or_default()
         .into_iter()
         .filter(|d| d.origin_channel_id.as_deref() == Some(cid.as_str()))
         .collect();
     let open: Vec<&str> = mine.iter().filter(|d| d.is_open()).map(|d| d.specialist_kwant_id.as_str()).collect();
     // Delegations this user message already started, counting earlier follow-up rounds
-    let messages = scope.state.db.list_messages(&cid, 400).await.unwrap_or_default();
-    let since = request_start(&messages);
     let mut this_request: Vec<_> = match resumed {
         Some(_) => Vec::new(),
         None => mine.iter().filter(|d| d.continue_lead && since.is_some_and(|t| d.created_at >= t)).collect(),
@@ -2052,6 +2061,8 @@ pub(super) async fn delegate_mentions(
             continue;
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
+        } else if unread.is_some() {
+            skipped.push((k.name.clone(), "database error".to_string()));
         } else if relay.is_some() && open.contains(&k.id.as_str()) {
             skipped.push((k.name.clone(), STILL_ON_IT.to_string()));
         } else if failure_streak(this_request.iter().copied(), &k.id) {
