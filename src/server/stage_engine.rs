@@ -118,7 +118,7 @@ pub const ASK_CHANGES: &str = "Ask for changes";
 /// The card's two choices when a review used up its rounds and still found things; an answer that
 /// doesn't clearly pick the second sends the Build back.
 pub const FIX_IT: &str = "Fix it";
-pub const LEAVE_OPEN: &str = "Skip the fix";
+pub const LEAVE_OPEN: &str = "Don’t fix it";
 /// Characters of a note asking for changes kept at most.
 pub const NOTE_CHARS: usize = 2000;
 /// Characters of the change's title the card's line keeps (design.md §4).
@@ -1115,17 +1115,22 @@ fn review_gate(c: &Change, method: &Method) -> Option<usize> {
     pending(c).filter(|&i| review_step(method, &c.steps, i) && c.drive.review_rounds >= MAX_REVIEW_ROUNDS && c.drive.findings.is_some())
 }
 
-/// Words around a choice that change nothing about it ("ok, skip the fix please").
+/// Words around a choice that change nothing about it ("ok, don't fix it please").
 const CHOICE_FILLER: [&str; 12] = ["ok", "okay", "yes", "no", "just", "please", "thanks", "thank", "you", "lets", "let's", "then"];
 
+/// The bare answers that go on with the findings open.
+const NO_FIX: [&str; 9] =
+    ["don't fix it", "dont fix it", "do not fix it", "don't fix them", "dont fix them", "do not fix them", "skip the fix", "skip it", "skip"];
+
 /// Whether the answer on a [`review_gate`]'s card goes on with the findings open: only that choice,
-/// bare, or "Approve" on a card an older kwnt asked (`older`). A plain yes doesn't say which of the
-/// two it means, so it doesn't.
+/// bare. A plain no does too, but on a card an older kwnt asked (`older`) it answers "Approve?", so
+/// there it doesn't and "Approve" does. A plain yes doesn't say which of the two it means.
 fn leaves_open(answer: &str, older: bool) -> bool {
     let a = without_mentions(answer).to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> =
-        a.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty() && !CHOICE_FILLER.contains(w)).collect();
-    ["skip the fix", "skip it", "skip"].contains(&words.join(" ").as_str())
+    let all: Vec<&str> = a.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = all.iter().copied().filter(|w| !CHOICE_FILLER.contains(w)).collect();
+    NO_FIX.contains(&words.join(" ").as_str())
+        || (!older && words.is_empty() && all.contains(&"no") && !all.contains(&"yes"))
         || (older && words.first().is_some_and(|w| w.starts_with("approve")) && approves(answer))
 }
 
@@ -1151,7 +1156,7 @@ fn answer_gate(c: &mut Change, method: &Method, answer: &str, older: bool) -> bo
     if leaves_open(answer, older) { go_on_open(c) } else { fix_open(c, method, fix_request(answer).as_deref()) }
 }
 
-/// "Skip the fix" at a [`review_gate`]: the next step is now, the findings stay open. kwnt starts
+/// "Don’t fix it" at a [`review_gate`]: the next step is now, the findings stay open. kwnt starts
 /// that step itself, since the lead who hears the answer may not wear it.
 fn go_on_open(c: &mut Change) -> bool {
     c.drive.left_open = true;
@@ -3896,8 +3901,14 @@ mod tests {
     /// Only that choice in its own words, or an older card's Approve, leaves the findings open.
     #[test]
     fn what_an_answer_to_open_findings_means() {
-        for go in ["Skip the fix", "ok, skip the fix please", "@TL1 skip it.", "Skip"] {
+        for go in [
+            LEAVE_OPEN, "don't fix it", "Dont fix it.", "do not fix it", "no, don’t fix them", "dont fix them", "do not fix them", "ok, don't fix it please",
+            "Skip the fix", "@TL1 skip it.", "Skip",
+        ] {
             assert!(leaves_open(go, false) && leaves_open(go, true), "{go}");
+        }
+        for no in ["no", "No thanks.", "no, thank you"] {
+            assert!(leaves_open(no, false) && !leaves_open(no, true), "{no}: an older card asked to approve");
         }
         for go in ["Approve", "approved, thanks"] {
             assert!(leaves_open(go, true) && !leaves_open(go, false), "{go}: a choice of an older card only");
@@ -3906,7 +3917,10 @@ mod tests {
             assert!(!leaves_open(fix, false) && !leaves_open(fix, true), "{fix}");
             assert_eq!(fix_request(fix), None, "{fix}: nothing beyond the findings");
         }
-        for note in ["skip the fix for the colour but cover the retry", "approve only if you add tests", "don't skip it", "cover the retry"] {
+        for note in [
+            "skip the fix for the colour but cover the retry", "don't fix the colour, cover the retry", "approve only if you add tests",
+            "don't skip it", "no, cover the retry", "cover the retry",
+        ] {
             assert!(!leaves_open(note, false) && !leaves_open(note, true), "{note}");
             assert_eq!(fix_request(note).as_deref(), Some(note));
         }
@@ -3921,17 +3935,17 @@ mod tests {
         assert_eq!(card.line, "Code review still found 1 critical and 2 important things to fix in “fix the login button”");
         assert_eq!(
             card.hint,
-            "The build went back 3 times already. Fix it and Be1 works on them, then Rv1 reviews once more. Skip the fix and the team goes on to Finish with them open."
+            "The build went back 3 times already. Fix it and Be1 works on them, then Rv1 reviews once more. Don’t fix it and the team goes on to Finish with them open."
         );
         let one = review_card_text("Code review", Some("Finish"), "x", found(0, 1, 0), 4, "TL1", "TL1", "TL1", "09:41");
         assert_eq!(one.line, "Code review still found 1 important thing to fix in “x”");
         assert_eq!(
             one.hint,
-            "The build went back 4 times already. Fix it and TL1 works on it, then reviews once more. Skip the fix and the team goes on to Finish with it open."
+            "The build went back 4 times already. Fix it and TL1 works on it, then reviews once more. Don’t fix it and the team goes on to Finish with it open."
         );
         let last = review_card_text("Converge", None, "x", found(0, 0, 3), 3, "TL1", "Be1", "Rv1", "09:41");
         assert_eq!(last.line, "Converge still found 3 things to fix in “x”");
-        assert!(last.hint.ends_with("Skip the fix and the change ends with them open."), "{}", last.hint);
+        assert!(last.hint.ends_with("Don’t fix it and the change ends with them open."), "{}", last.hint);
         let unknown = review_card_text("Code review", None, "x", Found::default(), 3, "TL1", "Be1", "Rv1", "09:41");
         assert_eq!(unknown.line, "Code review still found things to fix in “x”");
         assert_eq!((found(2, 0, 0).words(), found(0, 0, 1).words()), ("2 critical things to fix".into(), "1 thing to fix".into()));
