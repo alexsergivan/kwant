@@ -21,15 +21,15 @@ use std::time::Duration;
 const LIMIT_IS_OVER: &str = "usage_limit";
 
 /// The open stopped items, oldest first.
-async fn open(env: &Env) -> Vec<WaitingItem> {
+pub(crate) async fn open(env: &Env) -> Vec<WaitingItem> {
     env.state.db.list_waiting(None).await.unwrap().into_iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).collect()
 }
 
-fn ids(items: &[WaitingItem]) -> Vec<&str> {
+pub(crate) fn ids(items: &[WaitingItem]) -> Vec<&str> {
     items.iter().map(|i| i.id.as_str()).collect()
 }
 
-async fn idle(env: &Env) {
+pub(crate) async fn idle(env: &Env) {
     wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
 }
 
@@ -47,7 +47,7 @@ async fn busy_send(env: &Env, tool: &str) {
 }
 
 /// The person's message gets a reply that ends on a busy Send. Returns the question about it.
-async fn question(env: &Env, tag: &str) -> WaitingItem {
+pub(crate) async fn question(env: &Env, tag: &str) -> WaitingItem {
     send_direct(env, &env.a, &format!("Post it HANGONCE:{tag}:2500 REPLYTAG:{tag}"), json!({})).await;
     busy_send(env, "browser_act").await;
     wait_reply(env, &env.a, &format!("answer {tag}")).await;
@@ -65,7 +65,7 @@ async fn a_turn_of_its_own(env: &Env, tag: &str) {
 }
 
 /// kwant's line with `meta` in a channel, in a thread or in bot A's own chat. Returns its id.
-async fn notice(env: &Env, channel: Option<&str>, thread: Option<&str>, meta: Value, line: &str) -> String {
+pub(crate) async fn notice(env: &Env, channel: Option<&str>, thread: Option<&str>, meta: Value, line: &str) -> String {
     let direct = (channel.is_none() && thread.is_none()).then(|| env.a.clone());
     let notice = NewMessage {
         channel_id: channel.map(String::from),
@@ -82,14 +82,14 @@ async fn notice(env: &Env, channel: Option<&str>, thread: Option<&str>, meta: Va
 }
 
 /// An open stopped item whose notice has `meta`, in the thread or in bot A's own chat.
-async fn item(env: &Env, thread: Option<&str>, meta: Value, line: &str) -> WaitingItem {
+pub(crate) async fn item(env: &Env, thread: Option<&str>, meta: Value, line: &str) -> WaitingItem {
     let notice = notice(env, None, thread, meta, line).await;
     let direct = thread.is_none().then_some(env.a.as_str());
     env.state.db.add_stopped(&env.a, None, direct, thread, Some(&notice), line, None).await.unwrap().0
 }
 
 /// A team of bot A alone. Returns its id and its chat's.
-async fn team(env: &Env) -> (String, String) {
+pub(crate) async fn team(env: &Env) -> (String, String) {
     let body = json!({"name": "posts", "lead_kwant_id": env.a, "member_kwants": [env.a]});
     let (s, team) = call(&env.app, "POST", "/api/teams", Some(body)).await;
     assert!(s.is_success(), "{team}");
@@ -101,11 +101,11 @@ async fn team(env: &Env) -> (String, String) {
 }
 
 /// What a busy Send leaves ([`question`] shows the real one).
-fn may_have_sent() -> Value {
+pub(crate) fn may_have_sent() -> Value {
     json!({"kind": "browser_busy_stopped", "outward": true})
 }
 
-async fn thread(env: &Env) -> String {
+pub(crate) async fn thread(env: &Env) -> String {
     env.state.db.create_thread(&env.a, "The post", "chat", None, "person").await.unwrap().id
 }
 
@@ -120,7 +120,7 @@ async fn write(env: &Env, chat: (&str, &str), token: Option<&str>) {
 }
 
 /// The token bot A's turn holds.
-async fn bot_token(env: &Env) -> String {
+pub(crate) async fn bot_token(env: &Env) -> String {
     start(env, &running(env, "check-question-bot")).await
 }
 

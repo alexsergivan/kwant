@@ -934,6 +934,10 @@ pub struct SendChatPayload {
     /// else is dropped.
     #[serde(default)]
     pub guide_screen: Option<serde_json::Value>,
+    /// The person pressed Retry, so this is their last message again: refused while the chat asks
+    /// them to check a step first ([`super::waiting::check_before_retry`]).
+    #[serde(default)]
+    pub retry: bool,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -1853,17 +1857,7 @@ fn order_dependents<T>(queue: &mut std::collections::VecDeque<(Kwant, String, St
 where
     T: AsRef<str>,
 {
-    for _ in 0..queue.len() {
-        let misplaced = queue.iter().enumerate().find_map(|(i, (_, _, _, after))| {
-            let p = after.as_ref()?;
-            let at = queue.iter().position(|(k, _, _, _)| k.id == p.as_ref())?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { return };
-        if let Some(item) = queue.remove(i) {
-            queue.insert(at, item);
-        }
-    }
+    crate::router::waited_for_first(queue.make_contiguous(), |(_, _, _, after), (k, _, _, _)| after.as_ref().is_some_and(|p| k.id == p.as_ref()));
 }
 
 /// A teammate's result @mentioned one already in this chain of relays.
@@ -1981,6 +1975,8 @@ pub(super) struct Relay<'a> {
 /// A teammate the lead mentions while it is still on an earlier task from this chat gets the new
 /// task after that one, with its result ("Waiting for … to start"); a teammate's result (a relay)
 /// doesn't hand it more, and the lead's same line again isn't sent ([`STILL_ON_IT`]).
+/// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
+/// the channel says "database error" for each teammate asked.
 /// `resumed`: the person pressed Continue on such a notice: only these teammates are handed the
 /// work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
 /// see [`super::mention_push`]).
@@ -2010,19 +2006,26 @@ pub(super) async fn delegate_mentions(
         report_skipped(scope, skipped).await;
         return Vec::new();
     }
-    let mine: Vec<_> = scope
-        .state
-        .db
-        .list_delegations(Some(&lead.id), None, 4 * MAX_DELEGATIONS_PER_REQUEST as i64)
-        .await
+    let earlier = scope.state.db.list_delegations(Some(&lead.id), None, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
+    // When the request started; a Continue has a fresh allowance, so it counts nothing
+    let since = match resumed {
+        Some(_) => Ok(None),
+        None => scope.state.db.list_messages(&cid, 400).await.map(|messages| request_start(&messages)),
+    };
+    // A list that can't be read isn't an empty one: a task would start without the result it waits
+    // for, and the guards below would count from zero. So nothing is handed on, and the chat says so
+    let unread = earlier.as_ref().err().or(since.as_ref().err()).map(ToString::to_string);
+    if let Some(why) = &unread {
+        tracing::warn!(lead = %lead.id, context = %cid, "the earlier hand-offs can't be read, so nothing is handed on: {why}");
+    }
+    let since = since.ok().flatten();
+    let mine: Vec<_> = earlier
         .unwrap_or_default()
         .into_iter()
         .filter(|d| d.origin_channel_id.as_deref() == Some(cid.as_str()))
         .collect();
     let open: Vec<&str> = mine.iter().filter(|d| d.is_open()).map(|d| d.specialist_kwant_id.as_str()).collect();
     // Delegations this user message already started, counting earlier follow-up rounds
-    let messages = scope.state.db.list_messages(&cid, 400).await.unwrap_or_default();
-    let since = request_start(&messages);
     let mut this_request: Vec<_> = match resumed {
         Some(_) => Vec::new(),
         None => mine.iter().filter(|d| d.continue_lead && since.is_some_and(|t| d.created_at >= t)).collect(),
@@ -2052,6 +2055,8 @@ pub(super) async fn delegate_mentions(
             continue;
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
+        } else if unread.is_some() {
+            skipped.push((k.name.clone(), "database error".to_string()));
         } else if relay.is_some() && open.contains(&k.id.as_str()) {
             skipped.push((k.name.clone(), STILL_ON_IT.to_string()));
         } else if failure_streak(this_request.iter().copied(), &k.id) {
@@ -2064,15 +2069,7 @@ pub(super) async fn delegate_mentions(
         }
     }
     // Teammates waited for start first, so their delegation exists when the waiting one is created
-    for _ in 0..targets.len() {
-        let misplaced = targets.iter().enumerate().find_map(|(i, k)| {
-            let at = targets.iter().position(|t| Some(&t.id) == after_of.get(&k.id))?;
-            (at > i).then_some((i, at))
-        });
-        let Some((i, at)) = misplaced else { break };
-        let k = targets.remove(i);
-        targets.insert(at, k);
-    }
+    crate::router::waited_for_first(&mut targets, |k, other| after_of.get(&k.id) == Some(&other.id));
     let mut started: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut created = Vec::new();
     let mut sent = 0;
@@ -2160,11 +2157,15 @@ pub(super) async fn delegate_mentions(
         let after = match (wait_on.get(&specialist.id), after_of.get(&specialist.id)) {
             (Some(own), _) => Some(own.clone()),
             (None, Some(p)) => {
-                let earlier = || mine.iter().find(|d| d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
+                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                let asked = targets_mentioned(&found.targets, scope, p);
+                // Asked in this message and refused: an older task it is still on isn't the one meant,
+                // unless that is why it was refused, or the message only credited it
+                let refused = asked && skipped.iter().any(|(n, why)| *n == name && why != STILL_ON_IT && why != CREDIT_ONLY);
+                let earlier = || mine.iter().find(|d| !refused && d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
                 match started.get(p).cloned().or_else(earlier) {
                     Some(id) => Some(id),
-                    None if targets_mentioned(&found.targets, scope, p) => {
-                        let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                    None if asked => {
                         skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
                         continue;
                     }
@@ -4329,7 +4330,12 @@ async fn run_kwant_turn_inner(
                 // Every engine here is known to refuse a no-tools turn, and none can hold its tools
                 crate::profiles::no_tools::nothing_left_line(&target_kwant.name)
             } else if brief_turn && (rehearse_blocked || had_attempts) {
-                if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
+                // The account it would have run on is out: that one is named, not the engine
+                let out = if mcp_turn.is_some() { Box::pin(super::profile_turn::brief_account_out(state, target_kwant, pin)).await } else { None };
+                if let Some(text) = out {
+                    opts.leave_why(&target_kwant.name, &text);
+                    text
+                } else if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
                     super::dev::map::draw::engine_refused_line(&target_kwant.name)
                 } else {
                     super::dev::tickets::engine_refused_line(&target_kwant.name)
@@ -5439,6 +5445,12 @@ pub async fn send_chat(
     // G3: a 6th picked part of a page gets a code the composer can name
     if let Some(r) = super::attachments::too_many_points(&state, &payload.attachment_ids).await {
         return r;
+    }
+    // Before the message is saved and before its `client_message_id` counts as used
+    if payload.retry && from_person {
+        if let Some(r) = super::waiting::check_before_retry(&state, &payload).await {
+            return r;
+        }
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());

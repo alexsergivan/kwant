@@ -8,6 +8,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.42] - 2026-12-26
+
+kwant 0.12.42: a heads-up before a Claude sign-in ends, a sidebar that says what a bot waits for and an app that stays open when you change networks.
+
+### Added
+- kwant tells you some days before a Claude sign-in ends, in Settings and in Needs you, so you can sign in again before your bots stop (#2980)
+
+### Changed
+- In the sidebar, a bot that waits for you now says what for on a line of its own, below "Waiting for you" (#2972)
+
+### Fixed
+- Board tasks are more careful after a browser step (#2921)
+- When kwant runs a failed routine again by itself, the bot now knows why the last run failed and what the earlier runs already did (#2982)
+- On a Framework team, the next step also goes on when you check a browser step more than a day later, for up to a week (#2984)
+- A Framework bot that carries on with a step is reminded to check its earlier browser step first (#2988)
+- When a bot has more than one thing waiting for you, its row now shows the question you need to check first (#2990)
+- When something between you and kwant holds back live updates, you can still send messages. kwant says "Replies show a few seconds late" instead of "Offline" (#2962)
+- When kwant doesn't answer for a moment, for example right after you change networks, the open app stays open with what you typed, instead of going back to the start screen (#2974)
+- When a routine stops after a browser step, its History in Routines now says what to check before you run it again, and then why it stopped (#2969)
+- When your bots can't work because an account is signed out, the sidebar now says which one and takes you to it, so you can sign in again (#2993)
+- A routine that comes due while your AI account is signed out now waits and runs after you sign in again, one-time routines too. One-time routines that waited for a bot's monthly budget now run as well (#2995)
+- A routine or a goal's step that went quiet stays stopped when you press Stop in the bot's chat (#2999)
+- When a newer message in a chat replaces a promised retry of a busy browser step, the chat says so once, so you know to ask again if you still need it (#3000)
+- When kwant can't look up the task a teammate should wait for, it no longer gives that teammate the work too early. The chat says it wasn't sent, so you can ask again (#3006)
+- With two or more spaces, a notice title sent to a webhook is now plain text that any app can show, such as "Home - Writer needs your approval", unless a name in it has special signs or non-English letters. It has "-" where the app shows "·", so if you filter webhook titles on " · ", look for " - " too (#3007)
+- When your bots can't work because an account is signed out, the chat now names that account and offers to sign in again (#3002)
+- When kwant can't look up what a team lead already handed on in a chat, the lead no longer hands on new work too early. The chat says who wasn't sent it, so you can ask the lead again (#3010)
+- A routine or a goal's step that runs in a thread stays stopped when you press Stop there (#3015)
+- Node and Codex start again in a Docker image built with `KWNT_CLIS` (#3016)
+
 ## [Mac 0.12.41] - 2026-12-25
 
 kwant 0.12.41: bots that can change filled-in fields.

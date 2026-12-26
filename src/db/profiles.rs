@@ -242,6 +242,56 @@ impl Database {
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
+    /// Profiles of every space whose last turn was refused as signed out or with a bad key, the
+    /// newest refusal first.
+    pub async fn refused_sign_ins(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT p.id FROM llm_profiles p JOIN llm_profile_state s ON s.profile_id = p.id
+             WHERE s.last_error = 'auth' ORDER BY s.updated_at DESC, p.priority, p.id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    /// Every space's This machine profile of `engine`: they all run on the computer's one sign-in.
+    pub async fn system_profile_ids(&self, engine: &str) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM llm_profiles WHERE kind = 'system' AND engine = ?")
+            .bind(engine)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    /// Whether the sign-in these profiles share is known to have worked: one of them has a usage
+    /// reading, or a saved reply says it ran on one of them through `cli` (the engine's own CLI; This
+    /// machine can also run on an API key, which says nothing about the sign-in). The second part
+    /// reads through `messages`, so ask only when it matters.
+    pub async fn sign_in_worked(&self, profile_ids: &[String], cli: &str) -> Result<bool, DbError> {
+        let ids = serde_json::json!(profile_ids).to_string();
+        let (read,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM llm_profile_state
+             WHERE usage_json IS NOT NULL AND profile_id IN (SELECT value FROM json_each(?)))",
+        )
+        .bind(&ids)
+        .fetch_one(&self.pool)
+        .await?;
+        if read {
+            return Ok(true);
+        }
+        let (replied,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM messages
+             WHERE sender_role = 'kwant' AND meta LIKE '%\"ran_on\"%'
+               AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.ran_on.engine') = ?1
+                 AND json_extract(meta, '$.ran_on.profile_id') IN (SELECT value FROM json_each(?2)) ELSE 0 END)",
+        )
+        .bind(cli)
+        .bind(&ids)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(replied)
+    }
+
     /// Records why a profile failed. `limited_until` skips it in failover until then.
     pub async fn record_profile_failure(
         &self,
@@ -420,5 +470,57 @@ impl Database {
             covers: scope.covers,
             avoids: scope.avoids,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::models::NewMessage;
+    use serde_json::json;
+
+    async fn saved(db: &Database, role: &str, meta: serde_json::Value) -> String {
+        let m = NewMessage {
+            channel_id: None,
+            direct_kwant_id: None,
+            sender_role: role.into(),
+            sender_id: "Ann".into(),
+            text: "hello".into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        db.insert_message_with(&m, &crate::db::MessageExtra { meta: Some(meta), ..Default::default() }).await.unwrap().id
+    }
+
+    #[tokio::test]
+    async fn a_saved_reply_shows_that_its_sign_in_worked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ids = ["prf_system_claude".to_string(), "prf_system_claude_spc_side".to_string()];
+        let ran = |engine: &str, id: &str| json!({"ran_on": {"engine": engine, "profile_id": id}});
+        // On a key, on another account, not a reply, and a meta that can't be read: none is proof
+        saved(&db, "kwant", ran("anthropic_api", &ids[0])).await;
+        saved(&db, "kwant", ran("claude", "prf_work")).await;
+        saved(&db, "user", ran("claude", &ids[0])).await;
+        let cut = saved(&db, "kwant", ran("claude", &ids[0])).await;
+        sqlx::query("UPDATE messages SET meta = substr(meta, 1, length(meta) - 1) WHERE id = ?").bind(&cut).execute(&db.pool).await.unwrap();
+        assert!(!db.sign_in_worked(&ids, "claude").await.unwrap());
+        saved(&db, "kwant", ran("claude", &ids[1])).await;
+        assert!(db.sign_in_worked(&ids, "claude").await.unwrap());
+        assert!(!db.sign_in_worked(&ids[..1], "claude").await.unwrap());
+        assert!(!db.sign_in_worked(&[], "claude").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_usage_reading_shows_that_its_sign_in_worked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ids = [system_profile_id("claude")];
+        db.record_profile_failure(&ids[0], "transient", None).await.unwrap();
+        assert!(!db.sign_in_worked(&ids, "claude").await.unwrap());
+        let usage = crate::profiles::usage::AccountUsage::new(Default::default(), "turn", Utc::now());
+        db.record_profile_usage(&ids[0], &usage).await.unwrap();
+        assert!(db.sign_in_worked(&ids, "claude").await.unwrap());
     }
 }

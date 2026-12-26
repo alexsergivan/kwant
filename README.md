@@ -215,6 +215,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.39.** A Helm chart installs kwant on your own Kubernetes cluster with one command. Always allow on merging now counts in ordinary chats and routines too; a merge rule you wrote yourself still comes first.
 - **New in 0.12.40.** kwant asks you to check first in more cases when a browser step may already have sent something. A board task or a routine run you stop stays stopped until you start it again. Bots can fill in text editors, tag boxes and dropdowns that a website left without a name.
 - **New in 0.12.41.** Bots can replace the text in a field that is already filled in, not only add to it.
+- **New in 0.12.42.** When kwant doesn't answer for a moment, for example right after you change networks, the open app stays open with what you typed. In the sidebar, a bot that waits for you says what for on a line of its own. kwant tells you some days before a Claude sign-in ends, so you can sign in again before your bots stop.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

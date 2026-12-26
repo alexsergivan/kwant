@@ -150,6 +150,60 @@ pub async fn unusable_engines(state: &AppState, space: &SpaceId) -> HashSet<Engi
         .collect()
 }
 
+/// Why a turn that only Claude or Codex may run (a project map drawing, a ticket's brief) was left
+/// with neither: the notice naming the account its bot would have used, out of usage until a known
+/// time or refused as signed out or with a bad key. The bot's own account comes first, then the
+/// Accounts list order. `pin`: the engine the turn is held to, if any; a bot kept on one account is
+/// told about no other. `None` when no account is the reason: the bot is on another engine, one of
+/// these accounts works, or none ever did.
+pub async fn brief_account_out(state: &AppState, bot: &crate::db::models::Kwant, pin: &str) -> Option<String> {
+    use crate::server::dev::tickets::brief_engine;
+    let pinned = match crate::router::parse_pin(pin).family {
+        Some(f) => Some(Engine::parse(&f).filter(|e| brief_engine(*e))?),
+        None => None,
+    };
+    let space = state.db.space_of_kwant(&bot.id).await.ok()??;
+    let (profiles, avail) = accounts(state, &space).await?;
+    let (bound, failover) = state.db.get_kwant_binding(&bot.id).await.ok()?.unwrap_or((None, true));
+    let with_key = super::profile_routes::keyed_ids(state, &profiles).await;
+    let ready = |e: EngineId| state.engines.status(e) == EngineStatus::Ready;
+    let now = chrono::Utc::now();
+    let limited = |p: &LlmProfile| avail.states.get(&p.id).and_then(|s| s.limited_until).filter(|t| *t > now);
+    let refused = |p: &LlmProfile| avail.states.get(&p.id).is_some_and(|s| s.last_error.as_deref() == Some("auth"));
+    // Each with whether it runs on a key, and whether it works now. An engine turned off or not
+    // installed is a setup matter, as in [`lost_sign_in`]
+    let mut mine: Vec<(&LlmProfile, bool, bool)> = Vec::new();
+    for p in profiles.iter().filter(|p| p.enabled) {
+        let Some(family) = Engine::parse(&p.engine).filter(|e| brief_engine(*e) && pinned.is_none_or(|f| f == *e)) else { continue };
+        let (cli, api) = EngineId::of_family(family);
+        let keyed = p.kind == "api_key" || with_key.contains(&p.id);
+        let gone = !keyed && state.engines.status(cli) == EngineStatus::NotInstalled;
+        if gone || !state.engines.is_enabled(if keyed { api } else { cli }) {
+            continue;
+        }
+        // This machine is judged by its engine check, a key by its last answer
+        let works = match p.kind.as_str() {
+            "system" => limited(p).is_none() && (ready(cli) || ready(api)),
+            kind => avail.usable(p, now) && !(kind == "api_key" && refused(p)),
+        };
+        mine.push((p, keyed, works));
+    }
+    let other = |p: &LlmProfile| bound.as_deref() != Some(p.id.as_str());
+    mine.sort_by(|(a, ..), (b, ..)| (other(a), a.priority, a.created_at, &a.id).cmp(&(other(b), b.priority, b.created_at, &b.id)));
+    if !failover {
+        mine.truncate(1);
+        mine.retain(|(p, ..)| bound.is_none() || !other(p));
+    }
+    if mine.iter().any(|(.., works)| *works) {
+        return None;
+    }
+    let lost = lost_sign_in(state, &space).await.map(|(p, _)| p.id);
+    let (p, keyed, _) = mine.into_iter().find(|(p, ..)| limited(p).is_some() || refused(p) || lost.as_ref() == Some(&p.id))?;
+    let Some(until) = limited(p) else { return Some(signed_out_notice(&bot.name, p, keyed).0) };
+    let failure = ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() };
+    Some(give_up_notice(&bot.name, p, &failure, 1, &crate::zombie::settings::local_tz(&state.db).await))
+}
+
 /// Engines whose This machine profile is off in `space`. A turn on one of them never falls back
 /// to the host's own login or Settings key there; it needs one of the space's own accounts.
 pub async fn host_off(state: &AppState, space: &SpaceId) -> HashSet<Engine> {
@@ -667,20 +721,65 @@ pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool
 }
 
 /// The account to name when nothing in `space` can run a turn because a sign-in was lost: an
-/// enabled account whose last turn was refused as signed out or with a bad key, the newest first.
-/// With it, whether it runs on a key. `None` when no account was: the space never had one that
-/// worked, or its engine was turned off or uninstalled since, which signing in wouldn't fix.
+/// enabled account whose last turn was refused as signed out or with a bad key, the newest first,
+/// else one that worked before and that kwnt's own check now finds signed out. With it, whether it
+/// runs on a key. `None` when there is none: the space never had one that worked, it is signed in
+/// again, or its engine was turned off or uninstalled since, which signing in wouldn't fix.
+///
+/// Worked out here from what is stored and the last check, so it ends by itself. This machine is one
+/// sign-in for every space: what happened to it in one counts in each where that account is on.
 pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfile, bool)> {
-    let ids = state.db.lost_sign_in_ids(space).await.ok().filter(|ids| !ids.is_empty())?;
+    let refused = state.db.refused_sign_ins().await.ok()?;
     let profiles = state.db.list_profiles(space).await.ok()?;
-    let keyed = super::profile_routes::keyed_ids(state, &profiles).await;
-    ids.iter().filter_map(|id| profiles.iter().find(|p| &p.id == id)).find_map(|p| {
-        let keyed = matches!(p.kind.as_str(), "api_key" | "custom_api") || keyed.contains(&p.id);
-        let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
-        let engine = if keyed { api } else { cli };
-        let gone = !keyed && state.engines.status(engine) == EngineStatus::NotInstalled;
-        (state.engines.is_enabled(engine) && !gone).then(|| (p.clone(), keyed))
-    })
+    let with_key = super::profile_routes::keyed_ids(state, &profiles).await;
+    // The newest refusal, and the first sign-in only the check found gone
+    let mut newest: Option<(usize, (LlmProfile, bool))> = None;
+    let mut found = None;
+    for p in profiles.into_iter().filter(|p| p.enabled) {
+        let Some(family) = Engine::parse(&p.engine) else { continue };
+        let keyed = matches!(p.kind.as_str(), "api_key" | "custom_api") || with_key.contains(&p.id);
+        let (cli, api) = EngineId::of_family(family);
+        if !state.engines.is_enabled(if keyed { api } else { cli }) {
+            continue;
+        }
+        let refused_at = |ids: &[String]| refused.iter().position(|id| ids.contains(id));
+        let mut own = vec![p.id.clone()];
+        let mut at = refused_at(&own);
+        if !keyed {
+            let status = state.engines.status(cli);
+            let system = p.kind == "system";
+            // The computer's own sign-in is judged by the engine's check, newer than the account's
+            // right after a sign-in
+            let signed_in = match status {
+                EngineStatus::NotInstalled => continue,
+                EngineStatus::Ready if system => Some(true),
+                EngineStatus::SignedOut if system => Some(false),
+                _ if system => None,
+                _ => state.profiles.clear_answer(&p.id),
+            };
+            match signed_in {
+                Some(true) => continue,
+                // No clear answer: only this account's own refusal counts
+                None => {}
+                Some(false) => {
+                    if system {
+                        own = state.db.system_profile_ids(&p.engine).await.unwrap_or(own);
+                        at = refused_at(&own);
+                    }
+                    if at.is_none() && found.is_none() {
+                        let seen = if system { state.engines.was_ready(cli) } else { state.profiles.was_signed_in(&p.id) };
+                        if seen || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(false) {
+                            found = Some((p.clone(), keyed));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(at) = at.filter(|at| newest.as_ref().is_none_or(|(n, _)| at < n)) {
+            newest = Some((at, (p, keyed)));
+        }
+    }
+    newest.map(|(_, account)| account).or(found)
 }
 
 /// Why nothing in a space can run a bot's turn, for the notice in its chat.

@@ -3,13 +3,16 @@
 //! someone does. Claude Code's own sentence is never a reply, and a quiet overnight run says
 //! nothing. Fake claude and codex CLIs on PATH, no real login. Its own test binary: it changes
 //! PATH, HOME and the process env.
+//!
+//! signed-out-found-by-the-check: the same when kwnt's own check finds the sign-in gone before any
+//! turn was refused, for an account that worked before.
 
 #[path = "common/exe.rs"]
 mod exe;
 
 use axum::{
     body::{to_bytes, Body},
-    http::{Request, StatusCode},
+    http::Request,
     Router,
 };
 use chrono::{Duration as Span, Utc};
@@ -18,6 +21,7 @@ use kwnt::{
     config::Config,
     db::{
         models::{Message, NewMessage},
+        spaces::SpaceId,
         Database,
     },
     drivers::{
@@ -26,35 +30,47 @@ use kwnt::{
     },
     profiles::classify::{FailClass, ProviderFailure},
     router::LayaRouter,
-    server::{create_router, engine_routes, AppState},
+    server::{create_router, engine_routes, profile_turn, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::{broadcast, Mutex, MutexGuard};
 use tower::ServiceExt;
 
 /// `$FAKE_DIR/login` holds the state of the sign-in: `good`, `expired` (the next turn is refused and
-/// Claude Code drops the saved login, so it becomes `out`) or `out`.
+/// Claude Code drops the saved login, so it becomes `out`), `out`, or `unreadable` (the sign-in check
+/// gives no clear answer). An account with its own sign-in folder has its own `login` file there.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
-login=$(cat "$FAKE_DIR/login")
+# An account's claude gets kwnt's provider overrides first, as `claude --settings <json> auth …`
+if [ "$1" = --settings ]; then shift 2; fi
+file="${CLAUDE_CONFIG_DIR:-$FAKE_DIR}/login"
+login=$(cat "$file")
 case "$1" in
   --version) echo "2.1.358 (Claude Code)"; exit 0 ;;
   auth)
     if [ "$login" = out ]; then echo '{"loggedIn":false}'; exit 1; fi
+    if [ "$login" = unreadable ]; then echo 'Error: could not read the settings file'; exit 1; fi
     echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
 esac
 if [ "$login" != good ]; then
-  echo out > "$FAKE_DIR/login"
+  echo out > "$file"
   echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs","usage":{"input_tokens":0,"output_tokens":0}}'
   exit 1
 fi
 echo '{"type":"result","is_error":false,"num_turns":1,"result":"hello from fake claude","usage":{"input_tokens":3,"output_tokens":4}}'
 "#;
 
+/// Codex on this computer is always signed in; in an account's own folder, `login` decides.
 const FAKE_CODEX: &str = r#"#!/bin/sh
+login=good
+if [ -n "$CODEX_HOME" ]; then login=$(cat "$CODEX_HOME/login"); fi
+case "$1 $2 $login" in
+  "login status out") echo "Not logged in"; exit 1 ;;
+  "login status unreadable") echo "Error loading configuration: invalid value" >&2; exit 1 ;;
+esac
 case "$1 $2" in
   "--version "*) echo "codex-cli 0.162.1"; exit 0 ;;
   "login status") echo "Logged in using ChatGPT"; exit 0 ;;
@@ -100,7 +116,7 @@ async fn setup(login: &str, on: &[EngineId]) -> Env {
         std::env::set_var("FAKE_DIR", &dir);
         for var in [
             "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY", "OLLAMA_MODEL", "CLAUDE_CONFIG_DIR",
-            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_HOME",
         ] {
             std::env::remove_var(var);
         }
@@ -111,21 +127,7 @@ async fn setup(login: &str, on: &[EngineId]) -> Env {
     std::fs::write(&file, login).unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
-    let db = Database::init(tmp.path()).await.unwrap();
-    let config = Config {
-        data_dir: tmp.path().to_path_buf(),
-        laya_url: "http://127.0.0.1:9".into(),
-        browser_cdp_url: Some("http://127.0.0.1:9".into()),
-        ..Config::default()
-    };
-    let state = AppState::new(
-        config.clone(),
-        db,
-        ToolRunner::new(tmp.path().join("workspace")),
-        PermissionBroker::new(),
-        LayaRouter::new(config.laya_url.clone()),
-    );
-    let app = create_router(state.clone());
+    let (app, state) = start(tmp.path()).await;
     only_on(&state, on).await;
     ok(&app, "POST", "/api/engines/recheck", None).await;
     for (id, priority) in [("prf_system_claude", 10), ("prf_system_codex", 20)] {
@@ -135,6 +137,25 @@ async fn setup(login: &str, on: &[EngineId]) -> Env {
         "driver_type": "cli", "preferred_model": "claude"});
     let ann = ok(&app, "POST", "/api/kwants", Some(bot)).await["id"].as_str().unwrap().to_string();
     Env { app, state, ann, login: file, _tmp: tmp, _one_at_a_time: one_at_a_time }
+}
+
+/// kwnt on the data in `dir`, as a start finds it: nothing checked yet.
+async fn start(dir: &Path) -> (Router, AppState) {
+    let db = Database::init(dir).await.unwrap();
+    let config = Config {
+        data_dir: dir.to_path_buf(),
+        laya_url: "http://127.0.0.1:9".into(),
+        browser_cdp_url: Some("http://127.0.0.1:9".into()),
+        ..Config::default()
+    };
+    let state = AppState::new(
+        config.clone(),
+        db,
+        ToolRunner::new(dir.join("workspace")),
+        PermissionBroker::new(),
+        LayaRouter::new(config.laya_url.clone()),
+    );
+    (create_router(state.clone()), state)
 }
 
 /// Turns every engine but `on` off as Settings does: saved, so a re-check keeps them off.
@@ -154,7 +175,7 @@ async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value
     let s = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let v = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
-    assert_eq!(s, StatusCode::OK, "{method} {uri}: {v}");
+    assert!(s.is_success(), "{method} {uri}: {s} {v}");
     v
 }
 
@@ -165,8 +186,13 @@ fn meta(m: &Message) -> Value {
 impl Env {
     /// Ann's reply to "hi": its saved text and meta. What was streamed never had Claude's sentence.
     async fn turn(&self) -> (String, Value) {
+        self.turn_of(&self.ann).await
+    }
+
+    /// The same for another bot.
+    async fn turn_of(&self, bot: &str) -> (String, Value) {
         let mut rx = self.state.event_sender.subscribe();
-        ok(&self.app, "POST", "/api/chat/send", Some(json!({"kwant_id": self.ann, "prompt": "hi", "sender_id": "user"}))).await;
+        ok(&self.app, "POST", "/api/chat/send", Some(json!({"kwant_id": bot, "prompt": "hi", "sender_id": "user"}))).await;
         let mut streamed = String::new();
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
@@ -174,7 +200,7 @@ impl Env {
                 if let RuntimeEvent::TextDelta(t) = e.unscoped() {
                     streamed.push_str(t);
                 }
-                if matches!(&e, RuntimeEvent::TurnEnded { kwant_id, .. } if *kwant_id == self.ann) {
+                if matches!(&e, RuntimeEvent::TurnEnded { kwant_id, .. } if kwant_id == bot) {
                     break;
                 }
             }
@@ -184,7 +210,7 @@ impl Env {
         for raw in NOT_ALLOWED {
             assert!(!streamed.contains(raw), "{streamed}");
         }
-        let chat = self.chat().await;
+        let chat = self.chat_of(bot).await;
         let last = chat.iter().rev().find(|m| m.sender_role == "kwant").expect("a saved reply");
         (last.text.clone(), meta(last))
     }
@@ -196,11 +222,63 @@ impl Env {
 
     /// Ann's chat, which never has Claude Code's own sentence in it.
     async fn chat(&self) -> Vec<Message> {
-        let chat = self.state.db.list_messages(&self.ann, 100).await.unwrap();
+        self.chat_of(&self.ann).await
+    }
+
+    async fn chat_of(&self, bot: &str) -> Vec<Message> {
+        let chat = self.state.db.list_messages(bot, 100).await.unwrap();
         for m in &chat {
             assert!(!NOT_ALLOWED.iter().any(|raw| m.text.contains(raw)), "{}", m.text);
         }
         chat
+    }
+
+    /// Someone signs in or out outside kwnt (`login`), and kwnt's own check sees it.
+    async fn check_finds(&self, login: &str) {
+        std::fs::write(&self.login, login).unwrap();
+        ok(&self.app, "POST", "/api/engines/recheck", None).await;
+    }
+
+    /// The same for an account with its own sign-in folder, once its last check is a minute old.
+    async fn check_finds_in(&self, account: &str, login: &str) {
+        let profile = self.state.db.get_profile(account).await.unwrap().expect("the account");
+        let home = self.state.profiles.home_of(&profile).expect("its own folder");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("login"), login).unwrap();
+        self.state.profiles.invalidate(account);
+        ok(&self.app, "POST", "/api/engines/recheck", None).await;
+    }
+
+    /// kwnt stops and starts again on the same data, with its check at the start.
+    async fn restart(&mut self) {
+        let (app, state) = start(&self.state.config.data_dir).await;
+        engine_routes::load_disabled(&state).await;
+        ok(&app, "POST", "/api/engines/recheck", None).await;
+        (self.app, self.state) = (app, state);
+    }
+
+    /// Another space, where This machine is on or off, with a Claude bot of its own.
+    async fn other_space(&self, this_machine: bool) -> (SpaceId, String) {
+        let space = ok(&self.app, "POST", "/api/spaces", Some(json!({"name": "Side", "this_machine_enabled": this_machine}))).await;
+        let space = space["id"].as_str().unwrap().to_string();
+        let bot = json!({"name": "Ben", "title": "Ben the tester", "persona_prompt": "Test persona", "avatar_sprite": "s",
+            "driver_type": "cli", "preferred_model": "claude"});
+        let ben = ok(&self.app, "POST", &format!("/api/kwants?space={space}"), Some(bot)).await["id"].as_str().unwrap().to_string();
+        ok(&self.app, "POST", "/api/engines/recheck", None).await;
+        (SpaceId::new(&space), ben)
+    }
+
+    /// An account of the Default space with its own sign-in folder, signed in.
+    async fn own_folder_account(&self, engine: &str) -> String {
+        let account = json!({"engine": engine, "name": "Work", "kind": "cli_home", "priority": 1});
+        let id = ok(&self.app, "POST", "/api/profiles", Some(account)).await["id"].as_str().unwrap().to_string();
+        self.check_finds_in(&id, "good").await;
+        id
+    }
+
+    /// The account the chat would name in the Default space.
+    async fn named(&self) -> Option<String> {
+        profile_turn::lost_sign_in(&self.state, &SpaceId::default_space()).await.map(|(p, _)| p.id)
     }
 
     /// A question and its answer in Ann's chat from this afternoon, so work ahead may run there.
@@ -355,4 +433,165 @@ async fn an_overnight_run_with_no_account_posts_and_sends_nothing() {
     assert_eq!(env.overnight().await, ("failed".to_string(), vec![]));
     let chat = env.chat().await;
     assert_eq!(chat.len(), 2, "only the seeded messages: {:?}", chat.iter().map(|m| &m.text).collect::<Vec<_>>());
+}
+
+const NO_ACCOUNT: &str = "no_account";
+
+/// The card's meta for Claude's sign-in on this computer, in the space whose account is `id`.
+fn claude_here(id: &str) -> Value {
+    json!({
+        "kind": "setup_needed", "reason": "signed_out", "line": "The Claude sign-in on this computer no longer works.",
+        "account": {"profile_id": id, "name": "This machine", "engine": "Claude", "fix": "sign_in"},
+    })
+}
+
+/// It answered, then the check finds the sign-in gone: the first message after says to sign in again.
+#[tokio::test]
+async fn a_sign_in_the_check_finds_gone_is_named_with_no_turn_refused() {
+    let env = setup("good", &[EngineId::Claude]).await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("out").await;
+    assert_eq!(env.last_error("prf_system_claude").await, Value::Null, "no turn was refused");
+    let (reply, meta) = env.turn().await;
+    assert_eq!(
+        reply,
+        "⚠️ [Ann] The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."
+    );
+    assert_eq!(meta, claude_here("prf_system_claude"));
+}
+
+/// ...also when kwnt was restarted in between, which forgets every check.
+#[tokio::test]
+async fn a_sign_in_found_gone_is_still_named_after_a_restart() {
+    let mut env = setup("good", &[EngineId::Claude]).await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("out").await;
+    env.restart().await;
+    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+}
+
+/// Signed in on one check and out on a later one is enough, with no turn ever run on it.
+#[tokio::test]
+async fn a_sign_in_seen_working_by_the_check_alone_is_named() {
+    let env = setup("good", &[EngineId::Claude]).await;
+    env.check_finds("out").await;
+    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+}
+
+/// Guard: an account that was never signed in is still "add an account", after a restart too.
+#[tokio::test]
+async fn an_account_never_signed_in_is_not_named_after_a_restart() {
+    let mut env = setup("out", &[EngineId::Claude]).await;
+    env.restart().await;
+    assert_eq!(env.turn().await.1["reason"], NO_ACCOUNT);
+    assert_eq!(env.turn().await.1["reason"], NO_ACCOUNT, "nor after a turn that couldn't run");
+}
+
+/// Guard: a check that gives no clear answer is no sign-out, though the account worked before.
+#[tokio::test]
+async fn a_check_without_a_clear_answer_names_nobody() {
+    let env = setup("good", &[EngineId::Claude]).await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("unreadable").await;
+    assert_eq!(env.turn().await.1["reason"], NO_ACCOUNT);
+}
+
+/// ...nor for Codex in its own folder, whose unreadable answer failover treats as signed out.
+#[tokio::test]
+async fn an_own_folder_check_without_a_clear_answer_names_nobody() {
+    let env = setup("out", &[EngineId::Codex]).await;
+    let work = env.own_folder_account("codex").await;
+    env.check_finds_in(&work, "unreadable").await;
+    assert_eq!(env.named().await, None);
+}
+
+/// ...and its clear one does name it.
+#[tokio::test]
+async fn an_own_folder_sign_in_found_gone_is_named() {
+    let env = setup("out", &[EngineId::Codex]).await;
+    let work = env.own_folder_account("codex").await;
+    env.check_finds_in(&work, "out").await;
+    assert_eq!(env.named().await, Some(work));
+}
+
+/// This computer's sign-in is one for every space: found gone, each names its own account for it.
+#[tokio::test]
+async fn a_sign_in_found_gone_is_named_in_every_space_that_uses_it() {
+    let mut env = setup("good", &[EngineId::Claude]).await;
+    let (side, ben) = env.other_space(true).await;
+    // It only ever answered in the Default space
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("out").await;
+    env.restart().await;
+    assert_eq!(env.turn().await.1, claude_here("prf_system_claude"));
+    assert_eq!(env.turn_of(&ben).await.1, claude_here(&format!("prf_system_claude_{side}")));
+}
+
+/// ...and so does a turn refused in one of them.
+#[tokio::test]
+async fn a_sign_in_refused_in_one_space_is_named_in_the_other() {
+    let env = setup("expired", &[EngineId::Claude]).await;
+    let (side, ben) = env.other_space(true).await;
+    assert_eq!(env.turn().await.1["gave_up"], true);
+    assert_eq!(env.turn_of(&ben).await.1, claude_here(&format!("prf_system_claude_{side}")));
+}
+
+/// Guard: a space that keeps its turns off this computer's sign-in doesn't hear that it is gone.
+#[tokio::test]
+async fn a_space_with_this_machine_off_does_not_name_it() {
+    let env = setup("good", &[EngineId::Claude]).await;
+    let (side, ben) = env.other_space(false).await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("out").await;
+    assert_eq!(env.turn_of(&ben).await.1["reason"], "host_off");
+    assert!(profile_turn::lost_sign_in(&env.state, &side).await.is_none());
+}
+
+/// An account with its own folder belongs to one space: only that one names it.
+#[tokio::test]
+async fn an_own_folder_account_is_named_only_in_its_space() {
+    let env = setup("out", &[EngineId::Claude]).await;
+    let (side, ben) = env.other_space(true).await;
+    let work = env.own_folder_account("claude").await;
+    let (reply, meta) = env.turn().await;
+    assert_eq!((reply.trim(), &meta["ran_on"]["profile_id"]), ("hello from fake claude", &json!(work)), "{meta}");
+    env.check_finds_in(&work, "out").await;
+    assert_eq!(env.turn_of(&ben).await.1["reason"], NO_ACCOUNT, "never another space's account");
+    assert!(profile_turn::lost_sign_in(&env.state, &side).await.is_none());
+    let (reply, meta) = env.turn().await;
+    assert_eq!(meta["account"]["profile_id"], json!(work), "{meta}");
+    assert!(reply.contains("The sign-in for the Claude account \"Work\" no longer works."), "{reply}");
+}
+
+/// Signed in again, it isn't named any more, before any turn ran, and turns run.
+#[tokio::test]
+async fn once_signed_in_again_it_is_not_named() {
+    let env = setup("good", &[EngineId::Claude]).await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("out").await;
+    assert_eq!(env.named().await.as_deref(), Some("prf_system_claude"));
+    env.check_finds("good").await;
+    assert_eq!(env.named().await, None);
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+}
+
+/// ...and neither is one a turn was refused on, though that refusal is still stored.
+#[tokio::test]
+async fn a_refused_sign_in_made_again_is_not_named() {
+    let env = setup("expired", &[EngineId::Claude]).await;
+    assert_eq!(env.turn().await.1["gave_up"], true);
+    assert_eq!(env.named().await.as_deref(), Some("prf_system_claude"));
+    env.check_finds("good").await;
+    assert_eq!(env.last_error("prf_system_claude").await, "auth");
+    assert_eq!(env.named().await, None);
+}
+
+/// Guard: while another account works there is no card, its turn runs.
+#[tokio::test]
+async fn a_sign_in_found_gone_leaves_the_turn_to_another_account() {
+    let env = setup("good", &[EngineId::Claude, EngineId::Codex]).await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    env.check_finds("out").await;
+    let (reply, meta) = env.turn().await;
+    assert_eq!(reply.trim(), "hello from fake codex", "{meta}");
 }
