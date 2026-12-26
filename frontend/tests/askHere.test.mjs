@@ -884,3 +884,21 @@ test('check first, guard: other failed runs, a failed hand-off and other kinds k
 test('check first, guard: the sidebar tooltip’s line stays the routine’s name', () => {
   assert.equal(m.askLine(checkRun()), 'Daily post');
 });
+
+// routine-history-says-check-first: going straight to the strip's button reads what to check with it.
+const describedBy = (it, sel = '[data-strip-action]') => {
+  const d = parse(h(m.NeedsYouStrip, { asks: [it], onAction: noop, onDismiss: async () => {}, onShow: noop, now: NOW }));
+  const ids = d.querySelector(sel).getAttribute('aria-describedby')?.split(' ') ?? [];
+  return ids.map((id) => d.getElementById(id)?.textContent ?? null);
+};
+
+test('check first: Run again is described by the strip’s line and hint', () => {
+  assert.deepEqual(describedBy(checkRun()), ['Daily post: check whether it went through before you run it again.', CHECK_HINT]);
+});
+
+test('strip: every action button is described by its line and hint', () => {
+  for (const it of [stopped, checkRun({ summary: 'the provider timed out' }), item('question', { title: 'Now or later?' })]) {
+    const s = stripText(it);
+    assert.deepEqual(describedBy(it), [s.line, s.hint]);
+  }
+});
