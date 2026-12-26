@@ -1,7 +1,7 @@
 import React, { useId, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronRight, Loader2 } from 'lucide-react';
 import { claudeNeedsSignIn } from '../claudeLogin';
-import { Profile, lacksKey, readyCustomAccounts } from '../profiles';
+import { Profile, lacksKey, profilesForEngine, readyCustomAccounts } from '../profiles';
 import { catalogRowsOf, customModels, followsNewVersions, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
 import {
   CustomSource,
@@ -15,6 +15,7 @@ import {
   groupByTier,
   parsePick,
   pickHealth,
+  type PickHealth,
   withoutKeylessAccount,
 } from '../engines';
 
@@ -53,6 +54,9 @@ const SEP = '\n';
 const SELECT =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-50';
 
+/** What the line under the selects says: the pick's health, or the one thing only the accounts know. */
+type Hint = PickHealth | { kind: 'no_key'; account: string; model: string };
+
 /** One Engine → Model choice used wherever a kwant's model is set. Only engines that can run are offered. */
 export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines: checked, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId }) => {
   const id = useId();
@@ -68,7 +72,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
       ? // An older server has no Custom API.
         FAMILIES.filter((f) => f.id !== 'custom').map((f) => ({ id: f.id, label: f.label, via: [], models: [] }))
       : familyOptions(engines ?? [], custom);
-  const health = engines && engines.length === 0 ? ({ kind: 'ok' } as const) : pickHealth(value, engines, custom);
+  const checkedHealth: PickHealth = engines && engines.length === 0 ? { kind: 'ok' } : pickHealth(value, engines, custom);
   const family = pick.family;
   const current = family && family !== 'auto' ? options.find((o) => o.id === family) : undefined;
   const staleFamily = family && family !== 'auto' && !current ? family : null;
@@ -82,10 +86,17 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
   const byAccount = family === 'custom' && customAccounts.length > 0;
   // Pinned to an account without its key: its model reads as not offered, never as the same one on another account.
   const pinned = profiles?.find((p) => p.id === profileId);
-  const owner = byAccount && pick.model && !(pinned?.kind === 'custom_api' && lacksKey(pinned))
+  const noKeyHere = (p: Profile) => p.kind === 'custom_api' && p.enabled && lacksKey(p);
+  const owner = byAccount && pick.model && !(pinned && noKeyHere(pinned))
     ? customAccounts.find((p) => p.id === profileId && customModels(p).some((m) => m.id === pick.model)) ??
       customAccounts.find((p) => customModels(p).some((m) => m.id === pick.model))
     : undefined;
+  // Only the key is missing: say so, not that the model is gone. The pinned account, else the first that lists the model.
+  const keyless = family === 'custom' && pick.model && !owner && (checkedHealth.kind === 'ok' || checkedHealth.kind === 'model_missing')
+    ? (pinned ? [pinned] : profilesForEngine(profiles ?? [], 'custom').filter((p) => customModels(p).some((m) => m.id === pick.model))).find(noKeyHere)
+    : undefined;
+  const health: Hint = keyless && pick.model ? { kind: 'no_key', account: keyless.name, model: pick.model } : checkedHealth;
+  const modelBorder = health.kind === 'model_missing' || health.kind === 'no_key' ? 'border-warn/60' : '';
   const pickCustom = (v: string) => {
     if (!v) return onChange('custom');
     const [pid, ...rest] = v.split(SEP);
@@ -132,7 +143,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
               value={owner && pick.model ? `${owner.id}${SEP}${pick.model}` : pick.model ?? ''}
               onChange={(e) => pickCustom(e.target.value)}
               aria-describedby={describedBy}
-              className={`${SELECT} ${health.kind === 'model_missing' ? 'border-warn/60' : ''}`}
+              className={`${SELECT} ${modelBorder}`}
             >
               <option value="">Each account’s own model</option>
               {customAccounts.map((p) => (
@@ -153,7 +164,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
             onChange={(e) => pickModel(e.target.value)}
             disabled={family === 'auto' || family === null}
             aria-describedby={describedBy}
-            className={`${SELECT} ${health.kind === 'model_missing' ? 'border-warn/60' : ''}`}
+            className={`${SELECT} ${modelBorder}`}
           >
             <option value="">{family === 'auto' ? 'kwant picks per task' : 'Auto (kwant picks)'}</option>
             {groupByTier(models).map((g) => (
@@ -192,7 +203,7 @@ const SignInClaudeLink: React.FC<{ onSignInClaude: () => void }> = ({ onSignInCl
   </button>
 );
 
-const PickHint: React.FC<{ id: string; health: ReturnType<typeof pickHealth>; onOpenSettings?: () => void; onSignInClaude?: () => void }> = ({
+const PickHint: React.FC<{ id: string; health: Hint; onOpenSettings?: () => void; onSignInClaude?: () => void }> = ({
   id,
   health,
   onOpenSettings,
@@ -244,6 +255,13 @@ const PickHint: React.FC<{ id: string; health: ReturnType<typeof pickHealth>; on
         <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
           <AlertTriangle size={12} className="mt-px shrink-0" />
           {familyLabel(health.family)} no longer offers “{health.model}”. Pick another model, or Auto.
+        </p>
+      );
+    case 'no_key':
+      return (
+        <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
+          <AlertTriangle size={12} className="mt-px shrink-0" />
+          {health.account} has no key, so this bot can’t use “{health.model}”. Add a key, or pick another model.
         </p>
       );
     case 'unknown':
