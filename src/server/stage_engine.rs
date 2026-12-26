@@ -75,6 +75,9 @@ use std::sync::OnceLock;
 pub const LIST_REFUSAL: &str = "only the person reads a team's changes";
 /// An open change nobody moved for this long is ended when the person asks for something new.
 pub const STALE_HOURS: i64 = 24;
+/// dismissed-check-after-a-day: a person who deals with a finished step's browser check this many
+/// days after the step still gets the next one; clearing out older items wakes no old work.
+const CHECK_DAYS: i64 = 7;
 /// framework-runs-itself: an open change whose first step never moved is ended this much sooner
 /// when the person asks for something new (song-studio's "merge everything to main" kept one
 /// open for a day and swallowed every request after it).
@@ -2209,6 +2212,19 @@ async fn check_waits(state: &AppState, msgs: &[Message]) -> bool {
     waiting.iter().any(|w| w.status != "closed" && w.message_id.as_deref().is_some_and(|id| notes.contains(&id)))
 }
 
+/// When the person dealt with the browser step to check of `c`, whose last move is over
+/// [`STALE_HOURS`] old: their Dismiss, or their message in its chat. `None` when that is as old
+/// itself, came over [`CHECK_DAYS`] after the move, or nobody asked them by then: a check from a
+/// later turn, the waiting step's own, doesn't count.
+async fn checked_late(state: &AppState, c: &Change, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let (day, limit) = (chrono::Duration::hours(STALE_HOURS), chrono::Duration::days(CHECK_DAYS));
+    if now - c.updated_at > limit + day {
+        return None;
+    }
+    let at = state.db.last_settled(&c.context_id, super::busy_retry::STOPPED_NOTE, c.updated_at).await.ok().flatten()?;
+    (now - at <= day && at - c.updated_at <= limit).then_some(at)
+}
+
 /// Whether a message is a failed turn's.
 fn turn_failed(m: &Message) -> bool {
     has_kind(m, "turn_failed")
@@ -2244,8 +2260,15 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
         return nudged_ids;
     };
     for first in open {
-        if first.now_index().is_none() || pending(&first).is_some() || now - first.updated_at > chrono::Duration::hours(STALE_HOURS) {
+        if first.now_index().is_none() || pending(&first).is_some() {
             continue;
+        }
+        let mut checked_at = None;
+        if now - first.updated_at > chrono::Duration::hours(STALE_HOURS) {
+            checked_at = checked_late(state, &first, now).await;
+            if checked_at.is_none() {
+                continue;
+            }
         }
         let Some(tt) = team_in(state, &first.team_id, Some(&first.context_id), None).await else {
             continue;
@@ -2279,7 +2302,8 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
         }
         let busy = chat_busy(state, &c, &runner, &msgs).await;
         let last_at = msgs.iter().filter_map(|m| m.created_at).max();
-        let idle_since = last_at.map_or(c.updated_at, |t| t.max(c.updated_at));
+        // A late Dismiss writes nothing in the chat: its quiet minutes count from the Dismiss
+        let idle_since = last_at.max(checked_at).map_or(c.updated_at, |t| t.max(c.updated_at));
         let failed = msgs.last().is_some_and(turn_failed);
         match drive_call(&c, idle_since, now, failed, busy) {
             DriveCall::Wait => {}

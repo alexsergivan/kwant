@@ -142,8 +142,15 @@ pub async fn person_wrote(
         state.db.close_waiting_in_chat(channel_id, direct_kwant_id, thread_id).await
     } else {
         state.db.close_waiting_after_bot_message(channel_id, direct_kwant_id, thread_id).await
-    };
-    closed(state, &rows.unwrap_or_default(), REASON_PERSON_WROTE);
+    }
+    .unwrap_or_default();
+    // The item keeps no time of its own: the Framework watchdog reads when they dealt with a check
+    for w in rows.iter().filter(|w| from_person && w.kind.as_deref() == Some(crate::db::waiting::STOPPED)) {
+        if let Err(e) = state.db.close_attention("waiting", &w.id, Some(&w.kwant_id), crate::db::away::CLOSED_PERSON_WROTE).await {
+            tracing::warn!(waiting_id = %w.id, "couldn't keep when the person answered a stopped item: {e}");
+        }
+    }
+    closed(state, &rows, REASON_PERSON_WROTE);
 }
 
 // ---- prepush-wait-closes-with-card (Dec 18 live watch) ----
