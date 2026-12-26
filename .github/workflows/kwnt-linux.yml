@@ -7,7 +7,8 @@ name: kwnt-linux
 # Pull requests and manual runs build kwnt-linux-<arch>.tar.gz (+ .sha256) as workflow artifacts,
 # start each binary and check /api/health, run install.sh in clean Ubuntu 22.04 and Debian 12
 # containers against a local mock release (scripts/test_install_sh.sh), and build the image for
-# amd64 and arm64 without pushing it, then check the image's own ffmpeg reads kwant's test clips.
+# amd64 and arm64 without pushing it, then check the image's own ffmpeg reads kwant's test clips. When
+# the image's files change they also build it with Claude Code and Codex and start them (job `clis`).
 # A mac-v* tag runs this from mac.yml (workflow_call): its release job attaches the tarballs to the
 # same release as the Mac app, and its image job pushes ghcr.io/<owner>/kwnt after the release exists.
 #
@@ -388,3 +389,60 @@ jobs:
         if: steps.changed.outputs.run == '1'
         run: |
           docker image inspect -f '{{.Size}}' kwnt-laya-ci:test | awk '{printf "laya image: %.1f MB\n", $1/1e6}'
+
+  clis:
+    name: image with CLIs (${{ matrix.arch }}, not pushed)
+    # The image job builds without KWNT_CLIS, so nothing noticed a node that couldn't load a library.
+    # laya's rule: pull requests and manual runs only, never tags or release builds, since this installs
+    # from npm and a hiccup there must never hold a release.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof'))) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Only when the image's own files changed
+        id: changed
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=1" >> "$GITHUB_OUTPUT"
+          else
+            changed=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}")
+            echo "$changed"
+            if grep -qE '^(docker/kwnt\.Dockerfile|\.dockerignore|\.github/workflows/kwnt-linux\.yml)$' <<< "$changed"; then
+              echo "run=1" >> "$GITHUB_OUTPUT"
+            else
+              echo "run=0" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.changed.outputs.run == '1'
+      # target runtime needs no kwnt binary; the build itself starts every installed CLI
+      - name: Build the image with Claude Code and Codex
+        if: steps.changed.outputs.run == '1'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/kwnt.Dockerfile
+          target: runtime
+          build-args: KWNT_CLIS=claude,codex
+          load: true
+          tags: kwnt-ci:clis
+      - name: node, codex and claude start as the image's own user, offline
+        if: steps.changed.outputs.run == '1'
+        run: |
+          set -euo pipefail
+          run() { docker run --rm --network none --entrypoint sh kwnt-ci:clis -c "$1"; }
+          # the build's own start of each CLI left nothing in the user's home
+          run 'test "$(id -un)" = kwnt && test "$(ls -A /home/kwnt)" = "$(ls -A /etc/skel)"'
+          for cli in node codex claude; do run "$cli --version"; done

@@ -610,7 +610,7 @@ async fn probe_codex(bin: Option<&str>) -> Probe {
         };
         let models = if models.is_empty() { cli_default_model("Codex") } else { models };
         Probe::ready(status.account_label.unwrap_or_else(|| "Signed in".into()), models)
-    } else if !out.success && !format!("{}{}", out.stdout, out.stderr).to_lowercase().contains("not logged in") {
+    } else if crate::profiles::status::codex_unread(out.success, &out.stdout, &out.stderr) {
         Probe::error(format!("Couldn't read the sign-in status: {}", failure_line(&out)))
     } else {
         Probe::signed_out("Not signed in: run `codex login`")
@@ -923,6 +923,8 @@ struct Mark {
 pub struct EngineRegistry {
     checked: RwLock<HashMap<EngineId, EngineReport>>,
     marks: RwLock<HashMap<EngineId, Mark>>,
+    /// Engines some check since the start found ready.
+    ready_once: RwLock<HashSet<EngineId>>,
     /// Turned off in Settings (`engines_disabled`).
     disabled: RwLock<HashSet<EngineId>>,
     running: tokio::sync::Mutex<()>,
@@ -1046,6 +1048,11 @@ impl EngineRegistry {
         self.report(id).status
     }
 
+    /// Whether a check since the start found the engine ready (for a CLI: signed in).
+    pub fn was_ready(&self, id: EngineId) -> bool {
+        self.ready_once.read().unwrap().contains(&id)
+    }
+
     /// When the last stored check of `id` ran (marks from turns don't count).
     fn checked_at(&self, id: EngineId) -> Option<DateTime<Utc>> {
         self.checked.read().unwrap().get(&id).and_then(|r| r.checked_at)
@@ -1125,6 +1132,9 @@ impl EngineRegistry {
         let mut marks = self.marks.write().unwrap();
         for (id, probe) in results {
             marks.remove(&id);
+            if probe.status == EngineStatus::Ready {
+                self.ready_once.write().unwrap().insert(id);
+            }
             checked.insert(id, EngineReport::from_probe(id, probe, Some(now)));
         }
     }
