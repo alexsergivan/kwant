@@ -210,7 +210,7 @@ import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, rowInStrip, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
 import { loadOpenedAt, saveOpenedAt } from './openedAt';
 import { attentionStatus, cardLines, headStatusLine, liveLineHides } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
@@ -5766,7 +5766,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     : null;
   // bot-row-opens-chat: a bot's row always opens its chat, so the chat carries the one click to what the bot waits on
   // when that isn't already on screen here: a review (Needs you page), an ask in a thread or another chat, a browser
-  // step, or a stuck run's item. An ask already in this chat's strip is left to the strip.
+  // step, or a stuck run's item. When the row's own item is in this chat's strip, it is left to the strip (rowInStrip).
   const botWaits = !isChannel && page === 'chat' && currentKwant ? attention?.find((a) => a.kwant.id === currentKwant.id) : undefined;
   // bot-row-followups: the chat header's status from the same attention row and rule as the sidebar row (a working
   // bot says Working for ranks 2–4, statusLine.ts liveLineHides), never from the live turn alone.
@@ -5783,7 +5783,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     botWaits && chatOpenedFrom?.kwantId === botWaits.kwant.id
       ? unreadFinished(awayDone?.finished ?? [], botWaits.kwant.id, chatOpenedFrom.since, chatOpenedFrom.until)
       : undefined;
-  const chatWait = chatWaits(botWaits, { inStrip: !!botWaits && asks.some((x) => x.kwant_id === botWaits.kwant.id), finished: openedFinished });
+  const chatWait = chatWaits(botWaits, { inStrip: rowInStrip(botWaits, asks), finished: openedFinished });
   const waitsHere =
     botWaits && chatWait
       ? {
