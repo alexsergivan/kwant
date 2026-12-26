@@ -2394,7 +2394,9 @@ export const QUICK_LABELS: Record<QuickAction, string> = { verify: 'Mark verifie
 export const leftToCheckText = (left: number, of: number, title?: string): string =>
   of === 1
     ? `${title ? `“${title}”` : 'The task'} wasn’t started: check its last step first, then try it again.`
-    : `${left} of ${of} ${left === 1 ? 'wasn’t' : 'weren’t'} started: check ${left === 1 ? 'its' : 'their'} last step first, then try ${left === 1 ? 'it' : 'them one at a time'} again.`;
+    : left === 1
+      ? `1 of ${of} wasn’t started: check its last step first, then try it again.`
+      : `${left} of ${of} weren’t started: check their last steps first, then try them again one at a time.`;
 
 /** Sending back needs a reason on the server; an empty note sends this one. */
 export const DEFAULT_SEND_BACK = 'Take another look: it isn’t done yet.';

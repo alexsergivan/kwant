@@ -919,10 +919,10 @@ async fn check_before_rerun(state: &AppState, query: Option<&str>, t: &Task) -> 
     let title = crate::server::away::clip_title(&t.title);
     let question = match super::check_first(state, t).await {
         Ok(false) => return None,
-        Ok(true) => format!("The last step of “{title}” may already have gone through. Look there first."),
+        Ok(true) => format!("The last step of “{title}” may already have gone through. See if it did before you run the task again."),
         Err(e) => {
             tracing::warn!(task_id = %t.id, "a retry asks first: can't tell how the last step ended: {e}");
-            format!("Look at what “{title}” did last: a step may already have gone through. kwant couldn't check that itself just now.")
+            format!("Look at the last step of “{title}”. It may already have gone through. kwant couldn't check that itself just now.")
         }
     };
     Some(crate::server::waiting::ask_first(&question))

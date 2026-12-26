@@ -42,7 +42,7 @@ const h = m.React.createElement;
 const { missions, fx, store } = m;
 
 const at = (i) => new Date(Date.now() - 600_000 + i * 60_000).toISOString();
-const QUESTION = 'The last step of “Post the autumn numbers” may already have gone through. Look there first.';
+const QUESTION = 'The last step of “Post the autumn numbers” may already have gone through. See if it did before you run the task again.';
 const WHY = 'If it went through, running the task again could do it twice.';
 const task = (over = {}) => ({
   id: 't1', space_id: 'spc_default', mission_id: null, mission_title: null, title: 'Post the autumn numbers', acceptance: '',
@@ -306,7 +306,7 @@ test('a page that closes sends nothing on: the task stays failed, and a board st
 test('several cards: the ones with nothing to check start, and the line says how many were left', async () => {
   const list = ['a', 'b', 'c', 'd', 'e'].map((id) => task({ id, title: `Task ${id}` }));
   for (const [check, line] of [
-    [['b', 'd'], '2 of 5 weren’t started: check their last step first, then try them one at a time again.'],
+    [['b', 'd'], '2 of 5 weren’t started: check their last steps first, then try them again one at a time.'],
     [['b'], '1 of 5 wasn’t started: check its last step first, then try it again.'],
     [[], null],
   ]) {
@@ -323,7 +323,7 @@ test('several cards: the ones with nothing to check start, and the line says how
       unmount();
     }
   }
-  assert.equal(missions.cardActionsText({ errors: [new Error('The server is restarting.')], left: 2 }, list), '1 of 5 didn’t go through: The server is restarting. 2 of 5 weren’t started: check their last step first, then try them one at a time again.');
+  assert.equal(missions.cardActionsText({ errors: [new Error('The server is restarting.')], left: 2 }, list), '1 of 5 didn’t go through: The server is restarting. 2 of 5 weren’t started: check their last steps first, then try them again one at a time.');
 });
 
 test('the app going away with the question open is Not now', async () => {

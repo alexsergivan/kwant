@@ -625,8 +625,8 @@ async fn a_task_the_person_stopped_after_a_scroll_asks_nothing() {
 // task-retry-asks-first: the person's own Retry and Unblock of such a task show what to check
 // first, when the app says it can ask (`?ask_first=1`).
 
-const ASKED: &str = "The last step of “Send the news” may already have gone through. Look there first.";
-const ASKED_UNREAD: &str = "Look at what “Send the news” did last: a step may already have gone through. kwant couldn't check that itself just now.";
+const ASKED: &str = "The last step of “Send the news” may already have gone through. See if it did before you run the task again.";
+const ASKED_UNREAD: &str = "Look at the last step of “Send the news”. It may already have gone through. kwant couldn't check that itself just now.";
 
 impl Board {
     /// The person's `action` ("retry", "retry?ask_first=1", "unblock") on `task`.
