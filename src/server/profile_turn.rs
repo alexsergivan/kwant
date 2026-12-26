@@ -839,9 +839,13 @@ async fn known_to_work(state: &AppState, space: &SpaceId) -> bool {
     if reports.iter().any(runs_without_account) {
         return true;
     }
-    let Some((profiles, avail)) = accounts(state, space).await else { return false };
+    let Some((profiles, mut avail)) = accounts(state, space).await else { return false };
     let now = chrono::Utc::now();
-    // This machine's sign-in is judged by its engine's check, in `is_ready`
+    // This machine's sign-in is judged by its engine's check, in `is_ready`: its account's own answer
+    // is reused for a minute, so right after a sign-in it can still say signed out
+    for p in profiles.iter().filter(|p| p.kind == "system") {
+        avail.signed_out.remove(&p.id);
+    }
     let takes_turns = |p: &LlmProfile| match p.kind.as_str() {
         "system" => avail.usable(p, now),
         _ => avail.admits(p, now, SignInBar::SignedIn),
