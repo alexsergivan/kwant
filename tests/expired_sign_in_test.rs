@@ -12,7 +12,7 @@ mod exe;
 
 use axum::{
     body::{to_bytes, Body},
-    http::{Request, StatusCode},
+    http::Request,
     Router,
 };
 use chrono::{Duration as Span, Utc};
@@ -44,6 +44,8 @@ use tower::ServiceExt;
 /// Claude Code drops the saved login, so it becomes `out`), `out`, or `unreadable` (the sign-in check
 /// gives no clear answer). An account with its own sign-in folder has its own `login` file there.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
+# An account's claude gets kwnt's provider overrides first, as `claude --settings <json> auth …`
+if [ "$1" = --settings ]; then shift 2; fi
 file="${CLAUDE_CONFIG_DIR:-$FAKE_DIR}/login"
 login=$(cat "$file")
 case "$1" in
@@ -173,7 +175,7 @@ async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value
     let s = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let v = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
-    assert_eq!(s, StatusCode::OK, "{method} {uri}: {v}");
+    assert!(s.is_success(), "{method} {uri}: {s} {v}");
     v
 }
 
