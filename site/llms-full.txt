@@ -351,7 +351,7 @@ Bots keep notes and learn skills, and you can import bots from Claude Code subag
 
 One Mission board for every task. A task counts as Verified only when a check passes, never on a bot's word.
 
-[The Mission board's columns: Ready with three blocked Spring catalogue launch tasks, Working and Needs you empty, Review with two tasks, each with Review and Dismiss, and Verified with 7 tasks showing their checks passed and the tokens used.](https://kwant.si/assets/media/v3-board-2880.webp?v=1fe68d60bf)
+[The Mission board's columns: Ready with three blocked Spring catalogue launch tasks, Working and Needs you empty, Review with two tasks, each with Review and Dismiss, and Verified with 7 tasks, each with its checks passed and the tokens used.](https://kwant.si/assets/media/v3-board-2880.webp?v=db39e0cbe0)
 
 ### Verified, with a receipt
 
@@ -375,7 +375,7 @@ Web facts come with links that open the page at the exact quote, checked word fo
 
 Routines run on a schedule, and the Inbox keeps what needs you in one place, on your computer or your phone.
 
-[The Inbox since you last looked. Waiting on you: Ann's high-risk task Speed up the search box, marked Needs you with medium confidence, and her question about the pack size guide with cm, inches and Both buttons. Nothing failed or finished, and one task waits in To review. On the right, the search task's verdict says it couldn't time the full catalogue, with Approve, Send back and Roll back.](https://kwant.si/assets/media/v2-away-2880.webp?v=6c6876785d)
+[The Needs you page, with three things waiting: Ann's high-risk task Speed up the search box, with medium confidence, a question about the pack size guide with cm, inches and Both buttons, and a product page to read. Done while you were away lists finished work below. On the right, the search task says it couldn't time the full 10,000-product catalogue, with Looks good and Ask Ann to redo buttons.](https://kwant.si/assets/media/v2-away-2880.webp?v=dfb10684fb)
 
 ### Routines
 
@@ -399,7 +399,7 @@ A bot checks that something stays OK and offers one fix when it breaks.
 
 Keep work, home and each client apart, and let bots use the AI accounts you already pay for.
 
-[The space rail with three spaces, Trailhead, Pixel Quest and Home, each with its own icon and colour. Trailhead is open on #general with a weekly digest posted by a routine.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=2ec07eaf56)
+[The space rail with five spaces, each with its own icon and colour, and a badge on one with something waiting. Trailhead is open on #general, with a weekly digest posted by a routine.](https://kwant.si/assets/media/v2-spaces-rail-2880.webp?v=0955d103b0)
 
 ### Spaces
 
@@ -423,7 +423,7 @@ Connect Gmail, Slack, Notion, Linear and more through Composio, for only the bot
 
 Ask a bot for a pub quiz or a sign-up sheet and you get a small app on your own box with a QR code. Guests join from their phone's browser with no account.
 
-[kwant Settings, All spaces, the "Bots on their own" section, which applies to every space. Switches, all on: "Bots can use their own tools", "Pocket apps" (guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account), "Bots decide reversible choices themselves", "Bots work ahead while I'm away" and more.](https://kwant.si/assets/media/v0100-pocket-switch-2880.webp?v=4b23dc7dce)
+[kwant Settings, All spaces, the "Bots on their own" section, which applies to every space. Switches, all on: "Bots can use their own tools", "Pocket apps" (guests join your quizzes, Secret Santas and other pocket apps from their phones, with no account) with "Open in Telegram" under it, "Bots decide reversible choices themselves", "Bots work ahead while I'm away" and more.](https://kwant.si/assets/media/v01242-pocket-switch-2880.webp?v=9087b29567)
 
 ### One sentence in, a QR code out
 
@@ -465,7 +465,7 @@ A plain-words card for every merge and a review of every pull request by a bot t
 
 kwnt has the web app and an SQLite database built in. Run it on a laptop, a VPS, Docker or Railway; no telemetry.
 
-[Parallel Universe comparing three ways to host an API on cost, p95 latency, ops burden and rollback, with the fastest and cheapest option marked. The figures are sample data.](https://kwant.si/assets/media/v2-parallel-universe-2880.webp?v=d469eac8e8)
+[Parallel Universe comparing ways to host an API, side by side. Bigger VPS is marked Fastest and Small VPS is marked Cheapest. Each card lists response times, requests per second and memory, marked Measured, the monthly cost, marked Estimate, and running it and rolling back, marked Guess. The figures are sample data.](https://kwant.si/assets/media/v2-parallel-universe-2880.webp?v=a71bda8c29)
 
 ### Laptop, VPS or Railway
 
@@ -988,7 +988,7 @@ cargo run -- serve on its own works only once frontend/dist exists, because the 
 
 New in 0.7.6. A new person's #general starts with one Get started card, in three steps. It replaces the old welcome.
 
-[kwant's #general channel for a new person, with the Get started card: step 1, Choose your AI, with tiles for Claude, ChatGPT, Grok and an API key, then step 2, Sign in, and step 3, Pick a team.](https://kwant.si/assets/media/v076-get-started-2880.webp?v=4f033d65b1)
+[kwant's #general channel for a new person, with the Get started card: step 1, Choose your AI, with tiles for Claude, ChatGPT, Grok and an API key, then step 2, Sign in, and step 3, Your team.](https://kwant.si/assets/media/v076-get-started-2880.webp?v=4b37e3f67d)
 
 The Get started card in #general. Screens on this site come from a sample space.
 
@@ -1004,21 +1004,21 @@ The Get started card in #general. Screens on this site come from a sample space.
 
 - Pick a team: each ready-made team has a lead, helpers and skills for one job. Or choose Start with @helpers: Assistant, Researcher and Writer, for everyday asks. Or choose Bring your bots (new in 0.7.7): it opens the importer, so you can bring bots from Grok Bot, ChatGPT, Claude or a file and check a preview first. A finished import completes this step. You can add more teams later.
 
-[The Get started card on a phone, under Welcome to kwant bots, with its three steps one under the other: Choose your AI with tiles for Claude, ChatGPT, Grok and an API key, then Sign in and Pick a team.](https://kwant.si/assets/media/phone-v076-get-started-780.webp?v=4c55a68bd2)
+[The Get started card on a phone, under Welcome to kwant, with its three steps one under the other: Choose your AI with tiles for Claude, ChatGPT, Grok and an API key, then Sign in and Your team.](https://kwant.si/assets/media/phone-v076-get-started-780.webp?v=6447d4a4c0)
 
 The same card on a phone.
 
-[The Sign in step of the Get started card after choosing ChatGPT. It says to open auth.openai.com/codex/device and enter the code TRLH-4821, with a Copy button, an Open auth.openai.com/codex/device button and a note that kwant is waiting for you to finish there.](https://kwant.si/assets/media/v076-device-sign-in-card-2880.webp?v=f5c812f225)
+[The Sign in step of the Get started card after choosing ChatGPT. It says to open auth.openai.com/codex/device and enter the code TRLH-4821, with a Copy button, an Open auth.openai.com/codex/device button and a note that kwant is waiting for you to finish there.](https://kwant.si/assets/media/v01242-device-sign-in-card-2880.webp?v=32ac623101)
 
 Signing in to ChatGPT with a short code. The code here is made up.
 
-[kwant's Get started screen at step 3, Pick a team: the Inbox, Sales and Coding teams, Keep the starter bots, and a new Bring your bots tile for importing bots from Grok Bot, ChatGPT, Claude or a file.](https://kwant.si/assets/media/v077-bring-your-bots-2880.webp?v=6c538df142)
+[The team step of kwant's Get started card: ready-made teams such as Local services, Real estate, Recruiting, Online shop, Agency / freelancer and Content creator, each with a Preview, and a Bring your bots tile for importing bots from Grok Bot, ChatGPT, Claude, a file, a folder or a GitHub link.](https://kwant.si/assets/media/v077-bring-your-bots-2880.webp?v=abc8383fa8)
 
 Bring your bots opens the importer from Get started.
 
 The importer's Upload a file takes several files in one pick or drop, for example every Grok Bot export you have. kwant packs them into one zip in your browser and shows one preview with every bot, plus the names of any files it couldn't read. A pick is limited to 500 files and 20 MB in all, and a zip can only be imported on its own.
 
-[The Check before importing preview: 3 bots will be created from 3 files, with Gear-Scout and Trail-Guide ticked.](https://kwant.si/assets/media/v077-import-several-card-2880.webp?v=0c8a4887ab)
+[The Check before importing preview: 3 bots will be created from 3 files, with Gear-Scout and Trail-Guide ticked.](https://kwant.si/assets/media/v077-import-several-card-2880.webp?v=2bee998097)
 
 Three files, one preview. Nothing is created until you press Import.
 
@@ -1038,7 +1038,7 @@ Writer | Writer & Editor | Drafts emails, posts and documents
 
 Type a question in #general. kwant picks the bot that fits best and shows why. Mention a bot by name (@Researcher) to ask it directly, or ask in the team's chat (@helpers): when a question needs several views, the lead runs a short discussion and posts one summary.
 
-[The general channel. kwant routes a Postgres or queue question to Architect and shows why, plus the model and effort it used.](https://kwant.si/assets/media/desktop-reasoning-2880.webp?v=2e4eb7a396)
+[The general channel. kwant sends a Postgres or queue question to Architect and shows why it picked that bot, plus the model, the effort and the cost.](https://kwant.si/assets/media/desktop-reasoning-2880.webp?v=fef9f4c93a)
 
 kwant shows which bot it picked and why. Screens on this site come from a sample space.
 
@@ -1262,7 +1262,7 @@ The Windows app is a beta. It doesn't update itself yet: a new version is a new 
 
 The Mac and Linux app can open This Mac and every server you use at the same time, each in its own window. Nothing restarts when you go from one to another.
 
-[kwant's Add a server window with the address kwant.example.com typed in and a Connect button.](https://kwant.si/assets/media/v075-side-by-side-card-2880.webp?v=44385910be)
+[kwant's Add a server window with the address kwant.example.com typed in and a Connect button.](https://kwant.si/assets/media/v01242-add-a-server-card-2880.webp?v=9b9b5a0c38)
 
 Add a server takes an address or a sign-in link.
 
@@ -1284,9 +1284,9 @@ The list is kept in ~/.kwnt/desktop-places.json. It holds addresses only, never 
 
 New in 0.7.6. After kwant updates, a What's new sheet shows the version's highlights, smaller changes and fixes. Each device shows it once, and Got it closes it. The web app shows it when its server updates. See what's new on the Updated banner opens it again, and Settings › About keeps every version's notes.
 
-[kwant's What's new dialog for 0.7.7 over the app, updated from 0.7.6: Run Claude inside the VM, kwant for Windows (beta), Dev mode reviews only fresh work and Bring your bots, then Smaller changes and fixes: 6, and a Got it button.](https://kwant.si/assets/media/v077-whats-new-2880.webp?v=a60c9e9d93)
+[kwant's What's new dialog for 0.12.42 over the app, updated from 0.12.41: a picture of the AI accounts page, then Know before a sign-in ends, See what a bot waits for and Keep what you typed, with All changes and Got it buttons.](https://kwant.si/assets/media/v077-whats-new-2880.webp?v=da72752faa)
 
-What's new in 0.7.7, as the app shows it after the update.
+What's new in 0.12.42, as the app shows it after the update.
 
 ## Install the web app
 
@@ -1332,7 +1332,7 @@ New in 0.7.6. On Ubuntu 22.04 or newer, or Debian 12 or newer, on x86_64 or arm6
 
 curl -fsSL https://kwant.si/install.sh | sh
 
-[A terminal on a Linux server running curl -fsSL https://kwant.si/install.sh piped to sh. It installs kwant 0.7.6 for Linux arm64, says it runs in the background and that Laya and a browser are getting ready, then shows a one-time sign-in link and the ssh tunnel command to run on a laptop.](https://kwant.si/assets/media/v076-linux-install-card-2880.webp?v=2051f5d939)
+[A terminal on a Linux server running curl -fsSL https://kwant.si/install.sh piped to sh. It installs kwant 0.12.42 for Linux arm64, says it runs in the background and that Laya and a browser are getting ready, then shows a one-time sign-in link and the ssh tunnel command to run on a laptop.](https://kwant.si/assets/media/v01242-linux-install-card-2880.webp?v=6f552b8db1)
 
 The install ends with your sign-in link. The rest happens in the browser.
 
