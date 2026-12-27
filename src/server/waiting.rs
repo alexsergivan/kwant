@@ -167,8 +167,13 @@ pub(super) async fn check_before_retry(state: &AppState, payload: &super::routes
             CHECK_UNKNOWN.to_string()
         }
     };
+    Some(ask_first(&question))
+}
+
+/// 409 `check_first`: the app shows the person `question` and sends again only if they say so.
+pub(super) fn ask_first(question: &str) -> Response {
     let body = json!({ "error": format!("Check this first: {question}"), "code": "check_first", "question": question });
-    Some((StatusCode::CONFLICT, Json(body)).into_response())
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 // ---- prepush-wait-closes-with-card (Dec 18 live watch) ----

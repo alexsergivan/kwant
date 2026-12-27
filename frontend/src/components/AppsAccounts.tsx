@@ -710,7 +710,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
               spaceName={p.spaceName}
               usedBy={usedByOf}
               onChanged={reloadAccounts}
-              // A refused key is replaced in its own card, so land on its key button.
+              // A key is added or replaced in its account's own card, so land on its key button.
               onSignIn={(a) => (runsOnOwnKey(a) ? openManageAt(a.id) : openManage(cardOf(a)))}
               onSetUp={(a) => openManage(cardOf(a))}
               onAddAccount={() => openManage()}

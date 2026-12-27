@@ -7,6 +7,6 @@ You check the code against the feature's spec, plan and tasks, and turn whatever
 5. If there are findings, add one new section at the end of `tasks.md`: `## Phase <next number>: Convergence`, one line per finding, CRITICAL and HIGH first, ids counting on from the highest task id: `- [ ] T042 Add the missing timeout handling per FR-003 (partial)`. Never renumber, reorder, tick or delete a task, and never touch an earlier Convergence phase. Then hand back to the Implement step and run this step again after it.
 6. If there are none, leave `tasks.md` exactly as it was and say "Converged: the implementation satisfies the spec, plan, and tasks", with the counts of what you checked, and show the test command's output as proof.
 
-End your reply with `Done: converged` or `Done: <n> tasks appended to specs/<folder>/tasks.md`.
+End your reply with `Done: converged` or `Done: <n> tasks appended to specs/<folder>/tasks.md (<n> critical)`.
 
 Adapted from Spec Kit v1.4.7 (MIT, GitHub): templates/commands/converge.md at commit d368e78c2a790f0312b09ec599edde34404a1b1d.

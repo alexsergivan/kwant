@@ -40,6 +40,8 @@ import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
+import { NOT_NOW } from '../checkFirst';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { type FoldedHandoff, InboxItem, ReviewItem, isBeingChecked, isRechecking, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
@@ -1254,6 +1256,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const onRetry = (item: InboxItem, approvalId: string) => act(item, () => awayApi.retryApproval(approvalId));
   // failed-handoff-retry: reruns the hand-off's board task, which sends the result back to the chat that asked.
   // The row says "Sent again" until it leaves the list; an error stays on the row, as well as in the notice.
+  const focusAfterRender = useFocusAfterRender();
   const [retried, setRetried] = useState<Record<string, { sent: true } | { error: string; final?: boolean }>>({});
   useEffect(() => {
     setRetried((was) => {
@@ -1266,9 +1269,16 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const onRetryTask = async (item: InboxItem, taskId: string) => {
     if (inboxStore.get().busy) return;
     const title = awayTitle(item as AwayItem);
+    const pressed = document.activeElement as HTMLElement | null;
+    const { notice: shown } = inboxStore.get();
     inboxStore.patch({ busy: item.id, notice: null });
     try {
-      await awayApi.retryTask(taskId);
+      if ((await awayApi.retryTask(taskId)) === NOT_NOW) {
+        // Nothing was sent: the row is as it was, and its button has focus again.
+        inboxStore.patch({ busy: null, notice: shown });
+        focusAfterRender(() => (document.activeElement === document.body ? pressed : null));
+        return;
+      }
       setRetried((was) => ({ ...was, [item.id]: { sent: true } }));
       inboxStore.patch({ busy: null, notice: { text: `Sent again: “${title}”. ${HAND_OFF_RETRY_HINT}`, tone: 'ok' } });
     } catch (err) {

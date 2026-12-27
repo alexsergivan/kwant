@@ -526,7 +526,8 @@ impl Database {
     pub async fn life_ingest_signal(&self, space: &SpaceId, signal: NewSignal) -> Result<Ingested, DbError> {
         let fields = serde_json::to_string(&signal.fields)?;
         let now = crate::clock::now();
-        let mut tx = self.pool.begin().await?;
+        // It reads before it writes, so it waits for the lock here
+        let mut tx = self.begin_write().await?;
 
         let existing: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT id, fields, strong_key, moment_id FROM life_signals \
@@ -753,12 +754,23 @@ impl Database {
             return Ok(Err(Refused::PersonOnly));
         }
         let now = crate::clock::now();
-        let mut tx = self.pool.begin().await?;
-        let Some(m) = load_moment(&mut tx, space, id).await? else { return Ok(Err(Refused::Missing)) };
-        let Some(from) = m.state() else { return Ok(Err(Refused::Missing)) };
+        // It reads before it writes: a plain `begin` fails at once while another press is writing,
+        // and the steps after a yes then never start
+        let mut tx = self.begin_write().await?;
+        let Some(m) = load_moment(&mut tx, space, id).await? else {
+            tx.rollback().await?;
+            return Ok(Err(Refused::Missing));
+        };
+        let Some(from) = m.state() else {
+            tx.rollback().await?;
+            return Ok(Err(Refused::Missing));
+        };
         let to = match next(from, &event) {
             Ok(to) => to,
-            Err(refused) => return Ok(Err(refused)),
+            Err(refused) => {
+                tx.rollback().await?;
+                return Ok(Err(refused));
+            }
         };
         if event == Event::FactChanged {
             return match bump(&mut tx, space, &m, m.starts_at, m.ends_at).await? {
@@ -766,7 +778,10 @@ impl Database {
                     tx.commit().await?;
                     Ok(Ok(to))
                 }
-                None => Ok(Err(Refused::NotFrom { from, event: event.name() })),
+                None => {
+                    tx.rollback().await?;
+                    Ok(Err(Refused::NotFrom { from, event: event.name() }))
+                }
             };
         }
         let snooze_until = match &event {
@@ -788,6 +803,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         if res.rows_affected() != 1 {
+            tx.rollback().await?;
             return Ok(Err(Refused::NotFrom { from, event: event.name() }));
         }
         if event == Event::PersonDone {
@@ -825,7 +841,8 @@ impl Database {
     /// nudges; receipts stay 180 days, on their own clock.
     pub async fn life_prune(&self, space: &SpaceId, now: DateTime<Utc>) -> Result<Pruned, DbError> {
         let cutoff = now - Duration::days(MOMENT_KEEP_DAYS);
-        let mut tx = self.pool.begin().await?;
+        // It reads before it writes, so it waits for the lock here
+        let mut tx = self.begin_write().await?;
         let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> =
             sqlx::query_as("SELECT id, starts_at, ends_at FROM life_moments WHERE space_id = ?")
                 .bind(space.as_str())
