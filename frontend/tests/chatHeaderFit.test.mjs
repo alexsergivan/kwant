@@ -7,6 +7,10 @@ import { chromium } from 'playwright-core';
 import { buildApp, findChrome, openApp, readHeader, server, showPanel, turn } from './realApp.mjs';
 
 const chrome = findChrome();
+function busyElsewhere() {
+  const api = server({ turns: [turn('art', 40, { turn_id: 'a1', context_id: 'studio' }), turn('art', 30, { turn_id: 'a2', context_id: 'ch1' }), turn('economy', 13), turn('lead', 265)] });
+  return { ...api, '/api/kwants': api['/api/kwants'].map((k) => (k.id === 'art' ? { ...k, name: 'Neighbourhood Bakery Artist' } : k)) };
+}
 const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
 const CHATS = {
   team: {},
@@ -16,6 +20,8 @@ const CHATS = {
   long: { api: server({ name: 'Neighbourhood Bakery Website Relaunch' }) },
   wideSidebar: { side: 420 },
   wideSidebarBot: { side: 420, chat: 'art' },
+  // One bot with a long name that works in two other chats, so a badge stands beside the name.
+  badge: { side: 420, chat: 'art', api: busyElsewhere() },
 };
 
 describe('chat header', { skip }, () => {
@@ -75,6 +81,28 @@ describe('chat header', { skip }, () => {
       assert.deepEqual(h.buttons.filter((b) => b.spills).map((b) => b.name), [], 'words spill out of a button');
     });
   }
+
+  test('the last step: no repo icon, one face in the pill, narrower sides', async () => {
+    const h = await headerAt('badge', 1280, { panel: true });
+    assert.deepEqual({ step: h.step, endGap: h.endGap, sideways: h.sideways }, { step: '7', endGap: 12, sideways: false });
+    assert.equal(await pages.badge.locator('[data-fit-pill-faces] > :visible').count(), 1);
+    assert.equal(await pages.badge.locator('[data-fit-repo]:visible').count(), 0);
+    assert.ok(h.name >= 120 + 8 + 96, `the name and its badge have ${h.name}px`);
+  });
+
+  test('a badge that has to shorten still says "Working"', async () => {
+    const badge = pages.badge.locator('[data-chat-header]').getByRole('button', { name: 'Working on @Roblox Studio +1 more', exact: true });
+    for (const width of [1280, 1360, 1440]) {
+      await headerAt('badge', width, { panel: true });
+      const [word, room] = await badge.locator('.truncate').evaluate((text) => {
+        const node = [...text.childNodes].find((n) => n.data?.startsWith('Working')), range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, 'Working'.length);
+        return [range.getBoundingClientRect().right, text.getBoundingClientRect().right].map(Math.round);
+      });
+      assert.ok(word < room, `${width}px: "Working" ends at ${word}, the text's room at ${room}`);
+    }
+  });
 
   test('a one-bot chat with room keeps every word', async () => {
     for (const [width, panel] of [[1440, true], [1100, false], [900, false]]) {
