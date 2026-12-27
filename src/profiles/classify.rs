@@ -540,11 +540,133 @@ pub(crate) fn is_credential_key(name: &str) -> bool {
 /// Whether `word`, what stands between a bare `Bearer` and the next space, is prose rather than a
 /// key: all lowercase ("Bearer token", "bearer of"), also with a sentence's punctuation after it
 /// ("a Bearer header."). Punctuation inside it (`abc.def`) or on its own (`...`) is no prose, nor
-/// is a word before a colon: a value may follow (`Bearer value: …`). The live text asks this too,
-/// so what is shown live is what is saved.
+/// is a word before a colon: a value may follow ([`words_after_bearer`]).
 pub(crate) fn is_prose_after_bearer(word: &str) -> bool {
     let bare = word.trim_end_matches(['.', ',', ';', '!', '?', ')']);
     word.is_empty() || (!bare.is_empty() && bare.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+/// The words a bare `Bearer` ending at `end` hides, as `(from, to)`, or `None` when it hides none
+/// (nothing after it, or prose). Usually that is one word, the key. When it is a label
+/// (`Bearer token: …`, `Bearer value = …`), the value behind it comes after it, and so on while that
+/// is a label too: all but the last are labels. The live text asks this too.
+pub(crate) fn words_after_bearer(text: &str, end: usize) -> Option<Vec<(usize, usize)>> {
+    let first = end + text[end..].len() - text[end..].trim_start_matches(' ').len();
+    let word = &text[first..];
+    let word = &word[..word.find(char::is_whitespace).unwrap_or(word.len())];
+    if first == end || word.is_empty() {
+        return None;
+    }
+    let mut words = vec![word_range(text, first)];
+    let mut at = first;
+    while let Some(next) = value_after_label(text, at) {
+        let (from, to) = words[words.len() - 1];
+        // a cookie holds several `name=value; …` pairs, so its value goes on to the line end
+        if label_name(&text[from..to]).to_ascii_lowercase().ends_with("cookie") {
+            words.push((next, next + text[next..].find(['\n', '\r']).unwrap_or(text.len() - next)));
+            break;
+        }
+        words.push(word_range(text, next));
+        at = next;
+    }
+    (words.len() > 1 || !is_prose_after_bearer(word)).then_some(words)
+}
+
+/// The value that starts at `at`: inside its quotes, otherwise up to whitespace or a quote.
+fn word_range(text: &str, at: usize) -> (usize, usize) {
+    match text[at..].chars().next() {
+        Some(q @ ('"' | '\'')) => (at + 1, text[at + 1..].find(q).map_or(text.len(), |e| at + 1 + e)),
+        _ if text[at..].starts_with("[redacted]") => (at, at),
+        _ => {
+            // what is glued to the value (`token=…&sig=…`) goes with it, a sentence's punctuation does not
+            let word = &text[at..];
+            let word = &word[..word.find(|c: char| c.is_whitespace() || "\"'".contains(c)).unwrap_or(word.len())];
+            let end = at + word.trim_end_matches([',', ';', '&', ')', ']', '}']).len();
+            (at, end.max(value_end(text, at)))
+        }
+    }
+}
+
+/// Where the value starts when the word at `at` is a label: it ends in `:` or `=`, or one follows it
+/// (`"token": …`, `value = …`). The value may be on a later line, in a code block or behind another
+/// `Bearer`. Two `=` at the end of a word are the end of a key, not of a label.
+fn value_after_label(text: &str, at: usize) -> Option<usize> {
+    const CLOSERS: [char; 4] = ['"', '\'', '`', '*'];
+    const PUNCTUATION: [char; 6] = [',', ';', '&', ')', ']', '}'];
+    let rest = &text[at..];
+    let end = match rest.chars().next()? {
+        q @ ('"' | '\'') => rest[1..].find(q)? + 1,
+        _ if rest.starts_with("[redacted]") => "[redacted]".len(),
+        _ => value_end(rest, 0),
+    };
+    let word = rest[..end].trim_end_matches(CLOSERS);
+    let after = &rest[end..];
+    let value = if word.ends_with(':') || (word.ends_with('=') && !word.ends_with("==")) {
+        let closed = after.trim_start_matches(CLOSERS);
+        if closed.is_empty() || closed.starts_with(char::is_whitespace) {
+            closed
+        } else if after.starts_with(['"', '\'']) && !closed.starts_with([',', ';', '.', ')', ']', '}']) {
+            // `token:"…"`: the quote opens the value
+            after
+        } else {
+            return None;
+        }
+    } else {
+        let sep = after.trim_start_matches(CLOSERS).trim_start_matches(' ');
+        let value = sep.trim_start_matches([':', '=']);
+        if value.len() == sep.len() {
+            return None;
+        }
+        value.strip_prefix('>').unwrap_or(value)
+    };
+    const SCHEMES: [&str; 4] = ["bearer", "basic", "digest", "token"];
+    let mut value = value.trim_start();
+    loop {
+        let word = &value[..value.find(char::is_whitespace).unwrap_or(value.len())];
+        // the line that opens a code block, with its language
+        let fence = word.starts_with("```") && value[word.len()..].trim_start_matches([' ', '\r']).starts_with('\n');
+        let mark = fence || ["|", "-", "*", ">", "->", "=>"].contains(&word);
+        let scheme = SCHEMES.iter().any(|s| word.eq_ignore_ascii_case(s));
+        if !(mark || scheme) {
+            // `Bearer"…"`: the value is glued to its scheme
+            let glued = word.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            let named = SCHEMES.iter().any(|s| word[..word.len() - glued.len()].eq_ignore_ascii_case(s));
+            let behind = glued.trim_start_matches(PUNCTUATION).trim_start_matches(['"', '\'']);
+            if named && !behind.is_empty() && !behind.starts_with(PUNCTUATION) && glued.len() > behind.len() {
+                value = &value[word.len() - glued.len()..];
+            }
+            break;
+        }
+        let next = value[word.len()..].trim_start();
+        // `token : …` is a label, not a scheme
+        if scheme && next.starts_with([':', '=']) {
+            break;
+        }
+        value = next;
+    }
+    value = value.trim_start_matches(PUNCTUATION);
+    // the quotes of a value inside a JSON string
+    if value.starts_with("\\\"") {
+        value = &value[1..];
+    }
+    Some(text.len() - value.len())
+}
+
+/// Where a value that starts at `at` without a quote ends: at whitespace or punctuation.
+fn value_end(text: &str, at: usize) -> usize {
+    text[at..].find(|c: char| c.is_whitespace() || ",;&)]}\"'".contains(c)).map_or(text.len(), |e| at + e)
+}
+
+/// A label's name without what is written around it: `"token":` is `token`.
+fn label_name(label: &str) -> &str {
+    label.trim_matches(['"', '\'', '`', '*', ':', '='])
+}
+
+/// Whether a label after a bare `Bearer` is one of the key names as listed (`token:`, `"api_key"`).
+/// Only those stay readable: in `Bearer tulip7: no access` the word before the colon is the key.
+fn is_listed_label(label: &str) -> bool {
+    let name = label_name(label);
+    name.is_empty() || CREDENTIAL_KEYS.iter().chain(&SHORT_CREDENTIAL_KEYS).any(|k| name.eq_ignore_ascii_case(k))
 }
 
 /// Masks the password in URL userinfo, keeping the user and host:
@@ -580,7 +702,8 @@ fn mask_url_passwords(text: &str) -> String {
 /// `password=[redacted]`, `Bearer [redacted]` and so on, a `Cookie:`/`Set-Cookie:` value is
 /// hidden to the end of the line, a Slack token (`xoxb-…`) or AWS access key ID (`AKIA…`) is
 /// hidden whole, and a password in a
-/// URL becomes `postgres://bob:[redacted]@db`. Only a key followed by `=` or `:` (or a `--flag`
+/// URL becomes `postgres://bob:[redacted]@db`. A label after a bare `Bearer` hides the value behind it
+/// (`Bearer token: [redacted]`), whatever it is called. Only a key followed by `=` or `:` (or a `--flag`
 /// followed by a value) counts, so prose like "the password field is empty" is left alone.
 /// Where a backtick is open on the line, a value ends at the closing one: `` `token=[redacted]` ``.
 /// With nothing before the closing one it is hidden as well, because `scrub_text`, which runs next
@@ -595,8 +718,8 @@ pub fn mask_credentials(text: &str) -> String {
         j
     };
     let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
+    // what is hidden, as `(from, to)`
+    let mut hidden: Vec<(usize, usize)> = Vec::new();
     // whether the backtick at `at` starts the value of a secret label (`api key: `, `token => `):
     // `scrub_text` hides up to the closing one, which then has to stay where it was
     let starts_value = |at: usize| {
@@ -615,8 +738,21 @@ pub fn mask_credentials(text: &str) -> String {
             _ => open,
         })
     };
+    // a value without quotes, up to the closing backtick when one is open, and the text glued to
+    // that backtick, hidden on its own
+    let split = |open: Option<bool>, from: usize, end: usize| {
+        let Some(e) = text[from..end].find('`').filter(|&e| open == Some(true) && e > 0) else {
+            return [(from, end), (from, from)];
+        };
+        let after = from + e + 1;
+        let plain = text[after..end].chars().all(|c| "`.:!?*".contains(c));
+        let glued = !plain && !text[after..].starts_with("[redacted]");
+        [(from, from + e), (after, if glued { end } else { after })]
+    };
     let mut open = None;
     let mut counted = 0;
+    // where the last value behind a label after `Bearer` starts
+    let mut labelled = 0;
     let mut i = 0;
     while i < bytes.len() {
         if !is_name(bytes[i]) || (i > 0 && is_name(bytes[i - 1])) {
@@ -633,20 +769,38 @@ pub fn mask_credentials(text: &str) -> String {
             .any(|p| name.len() > p.len() && name.starts_with(p))
             || is_aws_access_key_id(&text[start..i])
         {
-            out.push_str(&text[copied..start]);
-            out.push_str("[redacted]");
-            copied = i;
+            hidden.push((start, i));
             continue;
         }
         let mut j;
+        // `Bearer token: …`: the label's name stays readable
+        let mut listed = false;
         if name == "bearer" {
             // a bare `Bearer <token>`, unless the word after it is prose
             j = skip_spaces(i);
+            let label = j > i && value_after_label(text, j).is_some();
+            // the values behind a label, unless an earlier `Bearer` led to them already
+            if label && start >= labelled {
+                let words = words_after_bearer(text, i).unwrap_or_default();
+                let (mut ticks, mut at) = (open, counted);
+                for (n, &(from, to)) in words.iter().enumerate().skip(1) {
+                    ticks = open_at(ticks, at, from);
+                    at = from;
+                    let whole = text[from..to].contains(char::is_whitespace) || text[..from].ends_with(['"', '\'']);
+                    if n + 1 == words.len() || !is_listed_label(&text[from..to]) {
+                        // a quoted value or a whole line is hidden in one piece
+                        hidden.extend(if whole { [(from, to), (to, to)] } else { split(ticks, from, to) });
+                    }
+                    labelled = if whole { to } else { from };
+                }
+            }
             let word = &text[j..];
             let word = &word[..word.find(char::is_whitespace).unwrap_or(word.len())];
             if j == i || is_prose_after_bearer(word) {
                 continue;
             }
+            let (from, to) = word_range(text, j);
+            listed = label && is_listed_label(&text[from..to]);
         } else {
             if !is_credential_key(&name) {
                 continue;
@@ -685,49 +839,46 @@ pub fn mask_credentials(text: &str) -> String {
         }
         open = open_at(open, counted, j);
         counted = j;
-        // text glued to the value's closing backtick, hidden on its own
-        let mut glued = (j, j);
         // a quoted value up to its closing quote, otherwise up to whitespace or punctuation
         let value = match bytes.get(j) {
             Some(&q) if q == b'"' || q == b'\'' => {
                 let end = text[j + 1..].find(q as char).map_or(bytes.len(), |e| j + 1 + e);
-                (j + 1, end)
+                [(j + 1, end), (end, end)]
             }
             // a cookie header holds several `name=value; …` pairs, so it is hidden to the line end
             _ if name.ends_with("cookie") => {
                 let end = text[j..].find(['\n', '\r']).map_or(bytes.len(), |e| j + e);
-                (j, text[j..end].trim_end().len() + j)
+                [(j, text[j..end].trim_end().len() + j), (end, end)]
             }
             // already masked (text that went through here once): leave it, or the `]` would be
             // left behind as `[redacted]]`
-            _ if text[j..].starts_with("[redacted]") => (j, j),
-            _ => {
-                let end = text[j..]
-                    .find(|c: char| c.is_whitespace() || ",;&)]}\"'".contains(c))
-                    .map_or(bytes.len(), |e| j + e);
-                match text[j..end].find('`').filter(|&e| open == Some(true) && e > 0) {
-                    Some(e) => {
-                        let after = j + e + 1;
-                        let plain = text[after..end].chars().all(|c| "`.:!?*".contains(c));
-                        if !plain && !text[after..].starts_with("[redacted]") {
-                            glued = (after, end);
-                        }
-                        (j, j + e)
-                    }
-                    None => (j, end),
-                }
+            _ if text[j..].starts_with("[redacted]") => {
+                i = j;
+                [(j, j); 2]
             }
+            _ => split(open, j, value_end(text, j)),
         };
-        for (from, to) in [value, glued] {
+        for (n, (from, to)) in value.into_iter().enumerate() {
             if to > from {
                 open = open_at(open, counted, from);
                 counted = to;
-                out.push_str(&text[copied..from]);
-                out.push_str("[redacted]");
-                copied = to;
+                if n > 0 || !listed {
+                    hidden.push((from, to));
+                }
                 i = to;
             }
         }
+    }
+    // a value behind a label can hold one that is hidden by itself: both are hidden as one
+    hidden.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (from, to) in hidden.into_iter().filter(|(from, to)| to > from) {
+        if from > copied || out.is_empty() {
+            out.push_str(&text[copied..from]);
+            out.push_str("[redacted]");
+        }
+        copied = copied.max(to);
     }
     out.push_str(&text[copied..]);
     out
@@ -741,6 +892,8 @@ pub fn redact_detail(text: &str, max: usize) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or_default();
+    // `Bearer…` with something glued to it is hidden whole, also when its start is hidden already
+    let bearer_glued = line.split(' ').any(|w| w.starts_with("Bearer") && w.len() > 8);
     let line = mask_credentials(line);
     let masked: Vec<String> = line
         .split(' ')
@@ -754,7 +907,8 @@ pub fn redact_detail(text: &str, max: usize) -> String {
                 .iter()
                 .any(|p| w.starts_with(p))
                 && w.len() > 8;
-            if looks_secret || prefixed {
+            let glued = bearer_glued && w.strip_prefix("[redacted]").is_some_and(|rest| rest.contains(char::is_alphanumeric));
+            if looks_secret || prefixed || glued {
                 "[redacted]".to_string()
             } else {
                 w.to_string()
@@ -1332,13 +1486,122 @@ mod tests {
             ("Bearer ключ. b", "Bearer [redacted] b"),
             ("Bearer ... b", "Bearer [redacted] b"),
             // a colon is where a value starts, not the end of a sentence
-            ("Bearer header: b", "Bearer [redacted] b"),
-            ("Bearer token: Bearer tulip7 b", "Bearer [redacted] Bearer [redacted] b"),
+            ("Bearer header: b", "Bearer [redacted] [redacted]"),
+            ("Bearer token: Bearer tulip7 b", "Bearer token: Bearer [redacted] b"),
             ("Authorization: Bearer abc. b", "Authorization: Bearer [redacted] b"),
             ("Authorization: Bearer header, b", "Authorization: Bearer [redacted], b"),
         ] {
             assert_eq!(mask_credentials(text), want, "{text}");
             assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    /// bearer-label-hides-its-value: a label after `Bearer` is not the value, what follows it is.
+    #[test]
+    fn a_label_after_bearer_hides_the_value_behind_it() {
+        for (text, want) in [
+            ("Bearer token: tulip7", "Bearer token: [redacted]"),
+            ("a Bearer token: tulip7, then b", "a Bearer token: [redacted], then b"),
+            ("Bearer token= tulip7 b", "Bearer token= [redacted] b"),
+            ("Bearer API_KEY: tulip7 b", "Bearer API_KEY: [redacted] b"),
+            ("Bearer token : tulip7 b", "Bearer token : [redacted] b"),
+            // a label that isn't a listed key name
+            ("Bearer value: tulip7 b", "Bearer [redacted] [redacted] b"),
+            ("Bearer value : tulip7 b", "Bearer value : [redacted] b"),
+            ("Bearer value = tulip7 b", "Bearer value = [redacted] b"),
+            ("Bearer value :tulip7 b", "Bearer value :[redacted] b"),
+            // another scheme or label before the value
+            ("Bearer token: Bearer tulip7", "Bearer token: Bearer [redacted]"),
+            ("Bearer token: Bearer tulip b", "Bearer token: Bearer [redacted] b"),
+            ("Bearer token: (Bearer tulip7) b", "Bearer token: [redacted] [redacted]) b"),
+            ("Bearer token: Bearer\"tulip7\" b", "Bearer token: Bearer\"[redacted]\" b"),
+            ("Bearer value : Bearer tulip7 b", "Bearer value : Bearer [redacted] b"),
+            ("Bearer token: password: tulip7 b", "Bearer token: password: [redacted] b"),
+            ("Bearer token: value: tulip7 b", "Bearer token: [redacted] [redacted] b"),
+            // quotes, backticks and bold
+            ("Bearer token: \"tulip7 x\" b", "Bearer token: \"[redacted]\" b"),
+            ("Bearer token:\"tulip7 x\" b", "Bearer token:\"[redacted]\" b"),
+            (r#"{"Bearer token": "tulip7 x"}"#, r#"{"Bearer token": "[redacted]"}"#),
+            ("Bearer 'token': 'tulip7' b", "Bearer 'token': '[redacted]' b"),
+            ("Bearer token: `tulip7` b", "Bearer token: [redacted] b"),
+            ("`Bearer token: tulip7` b", "`Bearer token: [redacted]` b"),
+            ("`Bearer token:` tulip7 b", "`Bearer token:` [redacted] b"),
+            ("**Bearer token:** tulip7 b", "**Bearer token:** [redacted] b"),
+            // the value on a later line
+            ("Bearer token:\ntulip7\nb", "Bearer token:\n[redacted]\nb"),
+            ("Bearer token:\n```text\ntulip7\n```", "Bearer token:\n```text\n[redacted]\n```"),
+            ("Bearer token: ```tulip7 b", "Bearer token: [redacted] b"),
+            ("Bearer token:\r\n\r\ntulip7 b", "Bearer token:\r\n\r\n[redacted] b"),
+            ("Bearer token:\n```\ntulip7\n```", "Bearer token:\n```\n[redacted]\n```"),
+            ("| Bearer token: | tulip7 |", "| Bearer token: | [redacted] |"),
+            ("Bearer token: cookie: a=tulip7; b=tulip8", "Bearer token: cookie: [redacted]"),
+            ("Bearer cookie: a=tulip7; b=tulip8\nc", "Bearer cookie: [redacted]\nc"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+        for text in ["Bearer token:", "Bearer token: ", "Bearer token: Bearer", "Bearer token = ", "Bearer \"token\":"] {
+            assert_eq!(mask_credentials(text), text, "nothing behind the label");
+        }
+    }
+
+    /// bearer-label-hides-its-value: what is glued to the value goes with it, once cleaned and when
+    /// `scrub_text` runs after it, which can no longer read the name that was hidden.
+    #[test]
+    fn what_is_glued_to_a_value_after_a_bearer_label_is_hidden_with_it() {
+        let (one, two) = ("8CZHmSZJtef144R1WN", "Qp7Lk2Vn9sXw4Rt8");
+        for (text, want) in [
+            ("DEBUG Bearer params: token={1}&sig={2} status=401", "DEBUG Bearer [redacted] [redacted] status=401"),
+            ("INFO oauth Bearer grant: client_secret={1}&code={2}", "INFO oauth Bearer [redacted] [redacted]"),
+            ("bearer = token={1}&sig={2}", "bearer = [redacted]"),
+            (
+                "curl -H \"Bearer header: password={1}&otp={2}\" https://api.example.com",
+                "curl -H \"Bearer [redacted] [redacted]\" https://api.example.com",
+            ),
+            ("Bearer callback: https://app.example.com/cb?state=xyz&code={2}", "Bearer [redacted] [redacted]"),
+            ("Bearer params: token={1};sig={2}, then b", "Bearer [redacted] [redacted], then b"),
+            ("(Bearer params: token={1},{2}) b", "(Bearer [redacted] [redacted]) b"),
+        ] {
+            let once = mask_credentials(&text.replace("{1}", one).replace("{2}", two));
+            let twice = crate::import::scrub::scrub_text(&once).0;
+            assert_eq!(once, want, "{text}");
+            assert_eq!(twice, want, "cleaned twice: {text}");
+        }
+    }
+
+    #[test]
+    fn a_label_after_bearer_hides_its_value_in_a_short_error() {
+        for (text, want) in [
+            ("401: Bearer token: tulip7 was refused", "401: Bearer token: [redacted] was refused"),
+            ("401: Bearer token: Bearertulip7)tulip8 b", "401: Bearer token: [redacted] b"),
+        ] {
+            assert_eq!(redact_detail(text, 200), want);
+        }
+    }
+
+    /// bearer-label-hides-its-value: what stands before the colon can be the key itself.
+    #[test]
+    fn a_key_after_bearer_that_looks_like_a_label_stays_hidden() {
+        for text in [
+            "Bearer tulip7: no access",
+            "Bearer tulip7 : no access",
+            "Bearer tulip7= b",
+            "Bearer dHVsaXA3== b",
+            "Bearer \"tulip7: x\" b",
+            "Bearer \"tulip7\": b",
+            "Bearer tuliptoken: b",
+            "Bearer token:tulip7 b",
+            "Bearer token=tulip7 b",
+            "Authorization: Bearer tulip7: b",
+            "Authorization: Bearer tulip7 : b",
+        ] {
+            let masked = mask_credentials(text);
+            assert!(!masked.contains("tulip") && !masked.contains("dHVs"), "{masked}");
+            assert_eq!(mask_credentials(&masked), masked, "twice: {text}");
+        }
+        assert_eq!(mask_credentials("Bearer dHVsaXA3== b"), "Bearer [redacted] b");
+        for text in ["missing Bearer token", "a Bearer header, then: b", "bearer: b", "the bearer of news: b"] {
+            assert_eq!(mask_credentials(text), text);
         }
     }
 

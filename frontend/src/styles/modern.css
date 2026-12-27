@@ -315,10 +315,11 @@ body:not(:has([data-main-pane])) [data-skip-link] {
 }
 
 /* #1801: a vertical list fades out at its bottom edge while more is below, so a section under the fold
-   (Channels, with 4-5 bots) reads as "keep scrolling". Mask only: nothing moves, and no colour to retint. */
+   (Channels, with 4-5 bots) reads as "keep scrolling". Mask only: nothing moves, and no colour to retint.
+   A short scroller sets --kw-fade-b lower, so the fade never covers a whole line. */
 .kw-fade-bottom[data-more-below='true'] {
-  mask-image: linear-gradient(to bottom, rgb(var(--kw-black)) calc(100% - 40px), transparent);
-  -webkit-mask-image: linear-gradient(to bottom, rgb(var(--kw-black)) calc(100% - 40px), transparent);
+  mask-image: linear-gradient(to bottom, rgb(var(--kw-black)) calc(100% - var(--kw-fade-b, 40px)), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, rgb(var(--kw-black)) calc(100% - var(--kw-fade-b, 40px)), transparent);
 }
 
 /* Phone-width chat: the header's action buttons as plain icons so they don't crowd the title. */

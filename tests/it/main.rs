@@ -102,3 +102,6 @@ mod routine_retry_says_what_was_done_test;
 
 // Groups 5 and 6: a Framework review whose rounds are used up
 mod review_rounds_used_up_test;
+
+// Groups 5 and 6: a hand-off that waits for another one's result, and goes on by itself
+mod parked_task_moves_on_test;
