@@ -160,9 +160,9 @@ the menu bar menu, "Share with <host>…".
   settings of Claude Code, Claude Desktop, Cursor and Codex, and those added by command.
 - **Only the app's own two pages** (the window and the strip) can turn anything on, off or back on. A server's
   pages have no command for it, and which server a window is about comes from the window, not from its page.
-- **The command is copied** when it is shared. A later change in a config file is shown, and used only after
-  "Use the new one". The values of its environment variables are copied too, into a file only the person can
-  read. None of this is ever sent.
+- **The command is copied** each time it is switched on in that window, as the window shows it. While it is on,
+  a later change in a config file is shown, and used only after "Use the new one". The values of its environment
+  variables are copied too, into a file only the person can read. None of this is ever sent.
 - **Shared programs** run with the person's `PATH`, in their home folder, without the app's own environment or
   sign-in, each in its own process group. They end when the app quits. After a crash the next start ends what
   was left, and only a process whose pid, start time and command all match what was written down.
