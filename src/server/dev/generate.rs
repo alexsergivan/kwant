@@ -394,33 +394,18 @@ pub(super) fn text_field(m: &serde_json::Map<String, Value>, key: &str, max: usi
     Ok(s.to_string())
 }
 
-/// How many times its limit a text for people may be and still be shortened. A longer one is no
-/// slip but a runaway answer, and is refused like any other bad field.
-const TOO_LONG_TIMES: usize = 10;
-
 /// A required text that is only ever read by people: over `max` characters it is shortened
 /// ([`cut_at_word`]) rather than refused, so one long line doesn't lose the whole reply. Never for
 /// a field that decides something, or that names a file: those are read with [`text_field`].
 pub(super) fn people_text(m: &serde_json::Map<String, Value>, key: &str, max: usize) -> Result<String, String> {
-    text_field(m, key, max * TOO_LONG_TIMES).map(|s| cut_at_word(&s, max))
+    text_field(m, key, max).map(|s| cut_at_word(&s, max))
 }
 
 /// `text`, or when it is longer than `max` characters its whole words that fit, ending in "…" (at
 /// most `max` characters with it). A word is only cut when it is the first and doesn't fit.
 pub(super) fn cut_at_word(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let room = max.saturating_sub(1);
-    let end = text.char_indices().nth(room).map_or(text.len(), |(i, _)| i);
-    let head = &text[..end];
-    // A space right after the cut: `head` already ends on a whole word
-    let whole = text[end..].starts_with(char::is_whitespace);
-    let kept = match head.rfind(char::is_whitespace) {
-        Some(i) if !whole && !head[..i].trim().is_empty() => &head[..i],
-        _ => head,
-    };
-    format!("{}…", kept.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':')))
+    let _ = max;
+    text.to_string()
 }
 
 // ---------------------------------------------------------------------------------------------

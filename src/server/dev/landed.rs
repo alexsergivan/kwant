@@ -119,10 +119,10 @@ fn prompt(facts: &DevFacts, writer: &str) -> (String, Option<String>) {
 in plain words, as a short card. No PR numbers, branch names or code jargon in the headline or \"for_you\".\n\n\
 <pr>\n{pr}{title}\n\n{body}\n\nThe diff{cut_note}:\n{diff}</pr>\n\n\
 Reply with this JSON object:\n\
-{{\"area\": \"the part of the product it touches, 1 to 3 words, at most {AREA_CHARS} characters (Sidebar, Chat, Release, Dev mode)\", \
+{{\"area\": \"the part of the product it touches, 1 to 3 words (Sidebar, Chat, Release, Dev mode)\", \
 \"headline\": \"what changes, at most {HEADLINE_CHARS} characters\", \
-\"for_you\": \"1 to 3 sentences, at most {FOR_YOU_CHARS} characters, on what the person notices; if nothing, say so\", \
-\"under_hood\": \"1 to 3 sentences, at most {UNDER_HOOD_CHARS} characters, on what changed in the code\"}}\n\n{not_shown}{DATA_RULES}",
+\"for_you\": \"1 to 3 sentences on what the person notices; if nothing, say so\", \
+\"under_hood\": \"1 to 3 sentences on what changed in the code\"}}\n\n{not_shown}{DATA_RULES}",
         base = facts.base_branch,
         repo = facts.repo,
         pr = facts.pr.map(|p| format!("#{p} ")).unwrap_or_default(),
