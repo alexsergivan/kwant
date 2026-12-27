@@ -1,8 +1,8 @@
 import React, { useId, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronRight, Loader2 } from 'lucide-react';
 import { claudeNeedsSignIn } from '../claudeLogin';
-import { Profile, lacksKey, profilesForEngine, readyCustomAccounts } from '../profiles';
-import { catalogRowsOf, customModels, followsNewVersions, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
+import { Profile, profilesForEngine, readyCustomAccounts } from '../profiles';
+import { catalogRowsOf, customModels, followsNewVersions, isKeyless, noKeyLine, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
 import {
   CustomSource,
   EngineInfo,
@@ -54,8 +54,11 @@ const SEP = '\n';
 const SELECT =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-50';
 
-/** What the line under the selects says: the pick's health, or the one thing only the accounts know. */
-type Hint = PickHealth | { kind: 'no_key'; account: string; model: string };
+/** Swapped, not added: next to border-zinc-800 the amber one loses, as it comes first in the stylesheet. */
+const SELECT_WARN = SELECT.replace('border-zinc-800', 'border-warn/60');
+
+/** What the line under the selects says: the pick's health, or the one thing only the accounts know (`model` null: none chosen). */
+type Hint = PickHealth | { kind: 'no_key'; account: string; model: string | null };
 
 /** One Engine → Model choice used wherever a kwant's model is set. Only engines that can run are offered. */
 export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines: checked, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId }) => {
@@ -86,18 +89,20 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
   const byAccount = family === 'custom' && customAccounts.length > 0;
   // Pinned to an account without its key: its model reads as not offered, never as the same one on another account.
   const pinned = profiles?.find((p) => p.id === profileId);
-  const noKeyHere = (p: Profile) => p.kind === 'custom_api' && p.enabled && lacksKey(p);
-  const owner = byAccount && pick.model && !(pinned && noKeyHere(pinned))
+  const owner = byAccount && pick.model && !(pinned && isKeyless(pinned))
     ? customAccounts.find((p) => p.id === profileId && customModels(p).some((m) => m.id === pick.model)) ??
       customAccounts.find((p) => customModels(p).some((m) => m.id === pick.model))
     : undefined;
   // Only the key is missing: say so, not that the model is gone. The pinned account, else the first that lists the model.
-  const keyless = family === 'custom' && pick.model && !owner && (checkedHealth.kind === 'ok' || checkedHealth.kind === 'model_missing')
-    ? (pinned ? [pinned] : profilesForEngine(profiles ?? [], 'custom').filter((p) => customModels(p).some((m) => m.id === pick.model))).find(noKeyHere)
+  const keyless = family === 'custom' && !owner && (checkedHealth.kind === 'ok' || checkedHealth.kind === 'model_missing')
+    ? (pinned ? [pinned] : profilesForEngine(profiles ?? [], 'custom').filter((p) => customModels(p).some((m) => m.id === pick.model))).find(isKeyless)
     : undefined;
-  const health: Hint = keyless && pick.model ? { kind: 'no_key', account: keyless.name, model: pick.model } : checkedHealth;
-  // Swapped, not added: next to border-zinc-800 the amber one loses, as it comes first in the stylesheet.
-  const modelSelect = health.kind === 'model_missing' || health.kind === 'no_key' ? SELECT.replace('border-zinc-800', 'border-warn/60') : SELECT;
+  const health: Hint = keyless ? { kind: 'no_key', account: keyless.name, model: pick.model } : checkedHealth;
+  const engineSelect = health.kind === 'engine_unavailable' ? SELECT_WARN : SELECT;
+  const modelSelect = health.kind === 'model_missing' || (health.kind === 'no_key' && health.model) ? SELECT_WARN : SELECT;
+  // Custom API names the accounts that are ready. Pinned to one that isn't, theirs would read as the bot's own: name none.
+  const pinnedElsewhere = pinned?.kind === 'custom_api' && !customAccounts.includes(pinned);
+  const optionText = (o: FamilyOption) => (o.via.length && !(o.id === 'custom' && pinnedElsewhere) ? `${o.label} · ${o.via.join(', ')}` : o.label);
   const pickCustom = (v: string) => {
     if (!v) return onChange('custom');
     const [pid, ...rest] = v.split(SEP);
@@ -121,12 +126,12 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
             onChange={(e) => pickFamily(e.target.value)}
             aria-describedby={describedBy}
             aria-invalid={health.kind === 'engine_unavailable' || undefined}
-            className={`${SELECT} ${health.kind === 'engine_unavailable' ? 'border-warn/60' : ''}`}
+            className={engineSelect}
           >
             <option value="auto">Auto (kwant picks)</option>
             {options.map((o) => (
               <option key={o.id} value={o.id}>
-                {o.via.length ? `${o.label} · ${o.via.join(', ')}` : o.label}
+                {optionText(o)}
               </option>
             ))}
             {staleFamily && <option value={staleFamily}>{`${familyLabel(staleFamily)} (can't run now)`}</option>}
@@ -262,7 +267,7 @@ const PickHint: React.FC<{ id: string; health: Hint; onOpenSettings?: () => void
       return (
         <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
           <AlertTriangle size={12} className="mt-px shrink-0" />
-          {health.account} has no key, so this bot can’t use “{health.model}”. Add a key, or pick another model.
+          {health.model ? noKeyLine(health.account, health.model) : `${health.account} has no key. Add a key, or pick another account.`}
         </p>
       );
     case 'unknown':
