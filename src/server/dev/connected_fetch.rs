@@ -106,7 +106,7 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
     let (mut w, rest) = loop {
         let tail = &command[pos..];
         let cut = [tail.find("&&"), tail.find(';')].into_iter().flatten().min();
-        let seg = tail[..cut.unwrap_or(tail.len())].trim();
+        let seg = tail[..cut.unwrap_or(tail.len())].trim_matches([' ', '\t']);
         let mut w: Vec<&str> = seg.split_whitespace().collect();
         // Ada's addendum (Dec 16-18 live steps): `timeout <n>[s] git fetch ...`; kwant's fetch
         // keeps its own limit
@@ -472,6 +472,7 @@ mod tests {
             "cd \"my app && git fetch origin main",
             "cd \"../my app\" && git fetch origin main",
             "cd \"/tmp\" && git fetch origin main",
+            "cd \"my app\"\u{a0} && git fetch origin main",
         ] {
             assert_eq!(parse(c, t.path()), None, "{c}");
         }

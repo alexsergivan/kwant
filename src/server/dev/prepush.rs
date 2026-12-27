@@ -6,8 +6,8 @@
 //!   permission prompt, and kwant's own `execute_shell` in Local mode) goes through [`gate`] first.
 //!   A command that isn't a `git push`, a space with Dev mode off, and a push the production floor
 //!   already asks the person about (a protected branch, a force-push, a tag, a deploy remote) pass
-//!   straight on: the floor card is the stricter check. A plain push to a protected branch on GitHub
-//!   is still pinned, so kwant can send it with the bot's GitHub connection ([`floor_pin`]).
+//!   straight on: the floor card is the stricter check. A plain push that names a protected branch on
+//!   GitHub is still pinned, so kwant can send it with the bot's GitHub connection ([`floor_pin`]).
 //! - **What it checks:** the commits the push would send, from where they leave the watched branch
 //!   (`origin/<branch>`, else the local one) to the pushed commit, read with kwant's safe git
 //!   ([`super::git::Repo::local`]: no hooks, fsmonitor, pager, textconv or external diff), then the
@@ -187,8 +187,9 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
 /// The folder in a segment that is exactly `cd "<path>"` or `cd '<path>'`, so one with a space in
 /// it is read too: letters, digits, spaces and `-_./@+` only, which mean themselves inside either
 /// quote. `None` for anything else (`$`, a backtick, a backslash, another quote, a second word).
+/// Only spaces and tabs around it are dropped, as the shell does.
 pub(super) fn quoted_cd(segment: &str) -> Option<&str> {
-    let word = segment.trim().strip_prefix("cd")?.strip_prefix([' ', '\t'])?.trim_start();
+    let word = segment.trim_matches([' ', '\t']).strip_prefix("cd")?.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']);
     let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''))?;
     let path = word.strip_prefix(quote)?.strip_suffix(quote)?;
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '/' | '@' | '+');
@@ -961,7 +962,7 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
         let mut pass = Pass::default();
         if let (prod_floor::FloorKind::PushMain, Parsed::Pushes(list)) = (floor.kind, &parsed) {
             if let [push] = list.as_slice() {
-                if let Some((pinned, push)) = floor_pin(state, command, folder, push, ctx.head_branch.as_deref()).await {
+                if let Some((pinned, push)) = floor_pin(state, command, folder, push).await {
                     pass = Pass { pinned: Some(pinned), push: Some(push), asks_as_written: true, ..pass };
                 }
             }
@@ -1001,15 +1002,10 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
 /// pre-push card: the floor card stays the only question.
 ///
 /// `None` for anything but a plain push of a local branch to a GitHub remote; it runs as the bot
-/// wrote it, never refused here. `head` is the branch checked out where the push runs.
-async fn floor_pin(state: &AppState, command: &str, folder: &Path, push: &Push, head: Option<&str>) -> Option<(String, PinnedPush)> {
-    let branch = match &push.dst {
-        Some(b) => b.as_str(),
-        // The card reads the branch checked out in the bot's own folder, whatever the command
-        // `cd`s into. kwant sends only to the branch the person was asked about, so with another
-        // one out where the push runs the command stays as written.
-        None => head.filter(|h| super::floor::head_branch(folder, folder).as_deref() == Some(*h))?,
-    };
+/// wrote it, never refused here. Only pins a push that names its branch (`main`, `HEAD:main`), so
+/// the card and the pin read the same words.
+async fn floor_pin(state: &AppState, command: &str, folder: &Path, push: &Push) -> Option<(String, PinnedPush)> {
+    let branch = push.dst.as_deref()?;
     let dir = folder.join(&push.dir);
     let repo = Repo::local(&dir, &state.config.data_dir).await.ok()?;
     let sha = resolve(&repo, &push.src).await.ok()?;
@@ -1184,7 +1180,7 @@ fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool, folder: Op
     }
     // With the folder, `;` joins steps too (`sleep 90; git push`); the pinned command uses `&&`
     let semi: &[char] = if root.is_some() { &[';'] } else { &[] };
-    let segments: Vec<&str> = command.split("&&").flat_map(|s| s.split(semi)).map(str::trim).collect();
+    let segments: Vec<&str> = command.split("&&").flat_map(|s| s.split(semi)).map(|s| s.trim_matches([' ', '\t'])).collect();
     let (last, cds) = segments.split_last()?;
     let stays = |d: &str| (!d.starts_with('/') || abs_ok(d)) && !d.split('/').any(|p| p == "..");
     let cd_ok = |d: &str| plain(d) && !d.contains(':') && stays(d);
@@ -4738,6 +4734,7 @@ mod friction_tests {
             "cd 'my \"app'".to_string(),
             "cd \"my\\ app\"".to_string(),
             "cd \"my app".to_string(),
+            "cd \"my app\"\u{a0}".to_string(),
         ] {
             let cmd = format!("{cd} && git push origin feat/x");
             assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");

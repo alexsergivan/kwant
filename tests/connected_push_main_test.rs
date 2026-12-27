@@ -18,8 +18,9 @@ use common::*;
 use kwnt::db::models::McpServer;
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::events::RuntimeEvent;
-use kwnt::mcp::{FixedApprover, McpTurnContext, ToolApprover};
-use kwnt::server::dev::connected_push;
+use kwnt::mcp::{ApprovalOutcome, FixedApprover, McpTurnContext, ToolApprovalRequest, ToolApprover};
+use kwnt::server::computer;
+use kwnt::server::dev::{connected_push, prepush};
 use kwnt::server::mcp_runtime::{BrokerApprover, PermissionSession};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -314,6 +315,8 @@ async fn resolve(env: &Env, id: &str, decision: &str) {
 }
 
 const PUSH: &str = "git push origin main";
+/// The same push with `main` checked out, without its name.
+const NO_BRANCH: [&str; 3] = ["git push origin HEAD", "git push origin @", "git push origin"];
 
 /// The case: a repo that is empty on GitHub, and one that has `main`.
 #[tokio::test]
@@ -433,14 +436,19 @@ async fn a_push_to_main_behind_github_is_told_to_fetch_first() {
     assert_eq!(w.on_github("main"), Some(theirs));
 }
 
-/// A push that names no branch (`HEAD`) goes only when the branch checked out in the bot's folder,
-/// which the card reads, is the one where the push runs.
+/// A push that names its branch goes with the connection, from any folder; one that doesn't
+/// (`HEAD`, `@`, no branch) still gets the production card and runs as the bot wrote it.
 #[tokio::test]
-async fn a_push_of_head_goes_only_to_the_branch_the_card_reads() {
+async fn only_a_push_that_names_its_branch_uses_the_connection() {
     let _turn = TURN.lock().await;
-    // `main` in the bot's folder itself
     let w = world(true, "").await;
-    let (answer, card) = w.answered("git push origin HEAD", "allow_once", || {}).await;
+    for command in NO_BRANCH {
+        let (answer, card) = w.answered(command, "allow_once", || {}).await;
+        assert_eq!(card["prod_floor"]["kind"], "push_main", "{command}: {card}");
+        assert_eq!(answer["updatedInput"]["command"], command, "as written: {answer}");
+        assert!(!w.used_the_connection(), "{command}");
+    }
+    let (answer, card) = w.answered("git push origin HEAD:main", "allow_once", || {}).await;
     assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
     assert_eq!(w.run(&answer).await.1, w.went(&w.sha, "main"));
 
@@ -452,10 +460,69 @@ async fn a_push_of_head_goes_only_to_the_branch_the_card_reads() {
     let answer = w.ask(command, Arc::new(FixedApprover(true))).await;
     assert_eq!(answer["updatedInput"]["command"], command, "as written: {answer}");
     assert!(!w.used_the_connection());
-    // Naming the branch is enough
     let (answer, card) = w.answered("cd app && git push origin main", "allow_once", || {}).await;
     assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
     assert_eq!(w.run(&answer).await.1, w.went(&w.sha, "main"));
+}
+
+/// The bot's real approver, asked with the branch `side` checked out.
+struct OnSide {
+    inner: Arc<dyn ToolApprover>,
+    folder: PathBuf,
+}
+
+#[async_trait::async_trait]
+impl ToolApprover for OnSide {
+    async fn approve(&self, request: ToolApprovalRequest) -> bool {
+        self.decide(request).await.allowed()
+    }
+
+    async fn decide(&self, request: ToolApprovalRequest) -> ApprovalOutcome {
+        git(&self.folder, &["checkout", "-q", "side"]);
+        self.inner.decide(request).await
+    }
+}
+
+/// What the check read and what the approver reads are the same push: by name it gets the
+/// production card, and without a name kwant sends nothing itself. Approvals are off.
+#[tokio::test]
+async fn a_push_goes_to_main_only_after_the_card_about_main() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "").await;
+    let (state, bot) = (&w.env.state, w.env.a.as_str());
+    git(&w.folder, &["branch", "side"]);
+    state.db.set_kwant_approvals(bot, "off").await.unwrap();
+    let before = w.on_github("main");
+    let on_side = || Arc::new(OnSide { inner: w.person(), folder: w.folder.clone() });
+
+    for command in NO_BRANCH {
+        // claude's `Bash`
+        git(&w.folder, &["checkout", "-q", "main"]);
+        let answer = w.ask(command, on_side()).await;
+        assert_eq!(git(&w.folder, &["branch", "--show-current"]), "side");
+        assert_eq!(answer["updatedInput"]["command"], command, "as written: {answer}");
+        w.run(&answer).await;
+        // kwant's own shell tool: its check, then its approval, in its order
+        git(&w.folder, &["checkout", "-q", "main"]);
+        let pass = prepush::check_command(state, bot, command, &w.folder).await.unwrap();
+        git(&w.folder, &["checkout", "-q", "side"]);
+        assert!(computer::approve_local_shell_granted(state, bot, command, &w.folder, pass.grant.as_ref()).await, "{command}");
+        assert!(pass.push.is_none() && pass.pinned.is_none(), "{command}: {:?}", pass.pinned);
+
+        assert!(!w.used_the_connection(), "{command}");
+        assert_eq!(w.on_github("main"), before, "{command}");
+    }
+
+    git(&w.folder, &["checkout", "-q", "main"]);
+    let mut cards = state.event_sender.subscribe();
+    let (answer, card) = tokio::join!(w.ask(PUSH, on_side()), async {
+        let (id, card) = next_card(&mut cards).await;
+        resolve(&w.env, &id, "deny").await;
+        card
+    });
+    assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
+    assert_eq!(answer["behavior"], "deny", "{answer}");
+    assert_eq!(w.on_github("main"), before);
 }
 
 /// A folder with a space, quoted: the push and the fetch both go with the connection.
