@@ -4,7 +4,7 @@
 use super::AppState;
 use crate::db::models::LlmProfile;
 use crate::db::spaces::SpaceId;
-use crate::drivers::engines::{EngineAccount, EngineId, EngineReport, EngineStatus};
+use crate::drivers::engines::{EngineAccount, EngineId, EngineReport, EngineStatus, ModelWish, Tier};
 use crate::drivers::{find_cli_binary, ApiDriver, CliDriver, Driver};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -253,6 +253,17 @@ pub fn account_name(profile: Option<&LlmProfile>, engine: EngineId) -> Option<St
 /// An engine turned off in Settings is off for every account on it too.
 fn profile_engine_on(state: &AppState, p: &LlmProfile) -> bool {
     profile_engine(p).is_none_or(|e| state.engines.is_enabled(e))
+}
+
+/// Tells `driver` the bot's own model, on an account whose models the server has no list of: the one it names, or
+/// after a move to another engine (`named` is `None`) that model's `tier`. Out of line: the turn loop's frame is
+/// near the debug stack's limit.
+#[inline(never)]
+pub fn wish_model(driver: &mut dyn Driver, named: Option<&str>, tier: Tier) {
+    driver.wish_model(match named {
+        Some(name) => ModelWish::Named(name.to_string()),
+        None => ModelWish::Tier(tier),
+    });
 }
 
 /// The driver for one attempt, and the engine it runs on when it's the host's own (no profile
