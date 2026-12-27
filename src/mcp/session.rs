@@ -325,9 +325,12 @@ impl McpToolSession {
         }
         let offered = self.tools.iter().find(|t| t.name == name);
         // mac-link: before any card, so nobody is asked about a step their Mac can't take now
-        let away = match offered {
-            Some(t) if arguments.is_object() => self.clients[t.server_index].1.ready().await.err().map(|e| e.to_string()),
-            _ => None,
+        let (mark, away) = match offered {
+            Some(t) if arguments.is_object() => match self.clients[t.server_index].1.ready().await {
+                Ok(mark) => (mark, None),
+                Err(e) => (None, Some(e.to_string())),
+            },
+            _ => (None, None),
         };
         let (status, text) = match offered {
             None => ("error", format!("Unknown tool {name}.")),
@@ -374,20 +377,22 @@ impl McpToolSession {
                         Ok(pass) => {
                             // A push the person's Retry or Override covers skips the ordinary card (0.9.7)
                             // 29o: and a Deny may come with the person's reason
-                            let (outcome, reason) = super::hear_deny_reason(async {
+                            let decided = super::hear_deny_reason(async {
                                 match &pass.grant {
                                     Some(g) => self.ctx.approver.decide_granted(req, g).await,
                                     None => self.ctx.approver.decide(req).await,
                                 }
-                            })
-                            .await;
+                            });
+                            // mac-link: the call goes to the server that was decided about, no other
+                            let ((outcome, reason), decided_for) = super::hear_device_mark(decided).await;
+                            let mark = decided_for.or(mark);
                             if !outcome.allowed() {
                                 (outcome.record_status(), outcome.refusal(reason.as_deref()))
                             } else if let Some(why) = self.ctx.approver.prepush_use(&pass.overrides).await {
                                 held();
                                 ("denied", why)
                             } else {
-                                match client.call_tool(&t.tool.name, arguments.clone()).await {
+                                match client.call_allowed(&t.tool.name, arguments.clone(), mark.as_deref()).await {
                                     Ok(r) if r.is_error => ("error", r.text),
                                     // 26h: files it returned are saved in the chat and named, never sent as base64.
                                     // kwnt's own tools are not (bot-remembers-minors): read_attachment hands back
