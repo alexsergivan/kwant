@@ -9535,7 +9535,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
+        Carried, ChatHandover, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -9704,7 +9704,7 @@ mod tests {
         assert!(first.continuation_slot().is_some());
         let ideas = turn_plan(&first, Some(&saved("user", "user", "What cool feature can we add?", None)), &[], true, "").unwrap();
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]);
-        let next = Carried::of(&first).continuation(Some(ideas.clone()), label, None, Some("msg-first".into()));
+        let next = Carried::of(&first).continuation(Some(ideas.clone()), label, ChatHandover::default(), Some("msg-first".into()));
         assert_eq!(next.delivery.as_deref(), Some(&ideas));
         // one-ask-one-reply (S2): its reply names the reply it continues
         assert_eq!(
@@ -9725,7 +9725,7 @@ mod tests {
     #[test]
     fn a_follow_through_continuation_has_no_plan_and_never_continues_again() {
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::FollowThrough]);
-        let next = Carried::of(&person_turn()).continuation(None, label, None, None);
+        let next = Carried::of(&person_turn()).continuation(None, label, ChatHandover::default(), None);
         assert_eq!(next.delivery, None);
         // No first reply was saved: nothing to fold under, but it still says why it runs
         assert_eq!(
