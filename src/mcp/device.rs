@@ -39,9 +39,10 @@ pub trait DeviceCalls: Send + Sync {
     /// or not. `None` when the server isn't shared from a Mac any more.
     async fn saved(&self, server_id: &str) -> Result<Option<(Value, Vec<McpTool>)>, String>;
 
-    /// Whether a call would reach the server now, else why not. Waits a few seconds for a Mac that
-    /// was there a moment ago.
-    async fn ready(&self, server_id: &str, server_name: &str) -> Result<(), CallFail>;
+    /// Whether a call of the bot `kwant_id` would reach the server now, else why not. Waits a few
+    /// seconds for a Mac that was there a moment ago. What it gives stands for the server and its
+    /// program (`DeviceShare::mark`): an answer about one isn't for another.
+    async fn ready(&self, server_id: &str, server_name: &str, kwant_id: &str) -> Result<String, CallFail>;
 
     /// Makes one call and waits for the raw `tools/call` result. It is sent at most once, and
     /// dropping the wait cancels it on the Mac.

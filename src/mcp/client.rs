@@ -556,7 +556,10 @@ impl McpClient {
     /// server shared from a Mac can say no; the others find out when they are called.
     pub async fn ready(&self) -> Result<(), McpError> {
         match &self.transport {
-            Transport::Device(d) => d.access.calls.ready(&self.server_id, &self.server_name).await.map_err(McpError::Device),
+            Transport::Device(d) => {
+                let ready = d.access.calls.ready(&self.server_id, &self.server_name, &d.access.caller.kwant_id).await;
+                ready.map(|_| ()).map_err(McpError::Device)
+            }
             Transport::Stdio(_) | Transport::Http(_) => Ok(()),
         }
     }

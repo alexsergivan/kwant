@@ -113,12 +113,13 @@ A share:
    say so. Customers' chats don't get them, a dry run doesn't call them, and a bot can have the server off.
 2. If the Mac isn't there, or the server isn't running on it, the call fails at once and nobody is asked. A Mac
    that left less than a minute ago gets 5 seconds to come back first.
-3. The person is asked, unless the server follows the bot's own setting. "Allow once" is for this one call.
-   See [approvals.md](approvals.md).
+3. The person is asked, unless the server follows the bot's own setting. "Allow once" is for this one call, and
+   an answer is for the program its card was about. See [approvals.md](approvals.md).
 4. `call` is sent once. The Mac keeps the clock for the tool, `timeout_secs` (60 unless the person changes it),
    and answers `timeout` when it runs out. While it works it sends `working`.
 5. The call ends with its result, or when the link ends, when nothing was heard of it for 45 seconds, after 30
-   minutes, or when the bot's turn ends or is stopped. In the last three cases the Mac gets `cancel`.
+   minutes, when the bot's turn ends or is stopped, or when the server is given to another space. From the 45
+   seconds on, the Mac gets `cancel`.
 
 A call is never sent a second time and never kept for later. After a call was sent and the link ended, nobody knows
 how far it got, and the bot is told so.
@@ -183,8 +184,8 @@ Forgets a Mac and everything it shared, and closes its link. It stays signed in.
 
 ### `PUT /api/device-link/shares/:server_id`
 `{"approval": "ask" | "bot", "space_id": "…"}`, one or both. `bot` means the bot's own approval setting
-decides. Another space sets the server back to `ask` first. `200` → `{server_id, name, space_id, approval}`,
-`400`, `404`.
+decides. Another space sets the server back to `ask` first and stops its running calls. `200` →
+`{server_id, name, space_id, approval}`, `400`, `404`.
 
 ### `GET /api/device-link/calls?server_id=`
 The last 100 calls of a shared server, or of all of them: `{id, at, device_id, server_name, tool, kwant_id,

@@ -8,6 +8,7 @@ mod mac_bots;
 use http_body_util::BodyExt;
 use kwnt::{
     broker::ApprovalDecision::{AllowOnce, AlwaysAllowSession, Deny},
+    db::spaces::{NewSpace, SpaceId},
     device_link::proto::{call_error, CallError, MacFrame, MAX_CALLS_PER_LINK, MAX_CALLS_PER_SHARE, MAX_RESULT_BYTES},
     mcp::McpClient,
     sandbox::agent_vm::broker::{test_request, Broker, BrokerConfig, Credential, Secret, TurnSpec},
@@ -15,8 +16,8 @@ use kwnt::{
 };
 use mac_bots::{
     env,
-    fake_mac::{in_frames, AtWork, FakeMac},
-    logs, KWNT,
+    fake_mac::{in_frames, AtWork, FakeMac, PATIENCE},
+    logs, Cards, Env, Turn, KWNT,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 const OFFLINE: &str = "Studio Mac is offline, so echo can't be used right now. It didn't run. Ask them to open kwant on that Mac.";
 const LOST: &str = "The connection to Studio Mac was lost during this step. It may or may not have finished. Check before trying again.";
 const STOPPED: &str = "This step was stopped on Studio Mac. It may have done part of its work.";
+const NOT_SHARED: &str = "echo is no longer shared from Studio Mac. It didn't run.";
 
 fn say(text: &str) -> Value {
     json!({ "text": text })
@@ -236,6 +238,223 @@ async fn claude_cant_reach_a_shared_tool_past_the_card() {
     assert_eq!(env.person("POST", &path, Some(list.clone())).await.0, 401, "not even the person's");
     turn.end().await;
     assert_eq!(env.ask("POST", &path, bearer(&turn.token), Some(list)).await.0, 401, "the turn is over");
+}
+
+// The server changes while a turn is under way
+
+/// The ways a bot reaches a tool.
+const WAYS: [&str; 3] = ["kwant", "gateway", "claude"];
+
+/// Calls "echo" on the turn's server "echo" and gives what the bot reads.
+async fn echo_by(way: &str, turn: &Turn, text: &str) -> String {
+    match way {
+        "kwant" => turn.call("echo__echo", say(text)).await.text,
+        "gateway" => told(&turn.gateway().await, "echo__echo", say(text)).await,
+        _ => told(&turn.claude("echo").await, "echo", say(text)).await,
+    }
+}
+
+async fn rename(env: &Env, server_id: &str, name: &str) {
+    let (status, body) = env.person("PUT", &format!("/api/mcp/servers/{server_id}"), Some(json!({ "name": name, "transport": "device" }))).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+async fn move_to(env: &Env, server_id: &str, space: &SpaceId) {
+    let (status, body) = env.person("PUT", &format!("/api/device-link/shares/{server_id}"), Some(json!({ "space_id": space.as_str() }))).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A second space, without bots.
+async fn another_space(env: &Env) -> SpaceId {
+    let work = NewSpace { name: "Work".into(), icon: "briefcase".into(), color: None, this_machine_enabled: true };
+    SpaceId::new(env.state.db.create_space(&work).await.unwrap().id)
+}
+
+/// The Mac puts another program behind its only share, and the server has heard of it.
+async fn new_program(env: &Env, mac: &FakeMac, work: &AtWork, server_id: &str, n: u64) {
+    let mut share = mac.switches[0].share.clone();
+    share.fingerprint = format!("another-program-{n}");
+    let now = share.fingerprint.clone();
+    work.send(MacFrame::Shares { rev: 100 + n, shares: vec![share], more: false });
+    let start = Instant::now();
+    while env.state.db.device_share(server_id).await.unwrap().expect("still shared").fingerprint != now {
+        assert!(start.elapsed() < PATIENCE, "the new program is known");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Allows the next card, once nothing has run without it.
+async fn allow_first(env: &Env, cards: &mut Cards, work: &AtWork, what: &str) {
+    let before = work.seen().len();
+    let card = cards.next().await;
+    assert_eq!(work.seen().len(), before, "{what}: nothing runs before the answer");
+    assert!(env.state.broker.resolve(&card.id, AllowOnce).await, "{what}");
+}
+
+#[tokio::test]
+async fn a_server_renamed_during_a_turn_still_asks() {
+    let env = env().await;
+    let (_mac, work, id) = env.mac_with_echo(&[]).await;
+    for mode in ["ask", "off", "smart"] {
+        let bot = env.bot(&format!("Bot {mode}"), mode).await;
+        let turn = env.turn(&bot).await;
+        rename(&env, &id, "paper").await;
+        for way in WAYS {
+            let what = format!("approvals \"{mode}\", by {way}");
+            let mut cards = env.cards_in(&what);
+            let before = work.seen().len();
+            let (done, _) = tokio::join!(echo_by(way, &turn, &what), allow_first(&env, &mut cards, &work, &what));
+            assert_eq!(done, what);
+
+            // "Always allow" would be kept under a name that isn't its own any more
+            let (done, _) = tokio::join!(echo_by(way, &turn, "always"), cards.answer(AlwaysAllowSession));
+            assert_eq!(done, "always", "{what}");
+            let (done, _) = tokio::join!(echo_by(way, &turn, "again"), allow_first(&env, &mut cards, &work, &what));
+            assert_eq!(done, "again", "{what}");
+            cards.none(&what);
+            assert_eq!(work.seen().len(), before + 3, "{what}: each ran once");
+        }
+        // claude's question first, as it does
+        let mut cards = env.cards_in(mode);
+        let (may, _) = tokio::join!(turn.may("echo__echo", say("asked")), allow_first(&env, &mut cards, &work, mode));
+        assert!(may, "{mode}");
+        assert_eq!(echo_by("claude", &turn, "asked").await, "asked", "{mode}");
+        cards.none(mode);
+        turn.end().await;
+
+        // Nothing was saved under the old name either
+        rename(&env, &id, "echo").await;
+        let turn = env.turn(&bot).await;
+        let (done, _) = tokio::join!(echo_by("kwant", &turn, "next"), allow_first(&env, &mut cards, &work, mode));
+        assert_eq!(done, "next", "{mode}");
+        turn.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_moved_to_another_space_during_a_turn_isnt_the_old_bots_any_more() {
+    let env = env().await;
+    let (_mac, work, id) = env.mac_with_echo(&[]).await;
+    let other = another_space(&env).await;
+    // Also one that didn't ask until then
+    for (name, mode, follows) in [("Ada", "off", false), ("Bo", "smart", false), ("Cy", "off", true)] {
+        let round = format!("approvals \"{mode}\", follows the bot: {follows}");
+        if follows {
+            env.follows_the_bot(&id).await;
+        }
+        let turn = env.turn(&env.bot(name, mode).await).await;
+        move_to(&env, &id, &other).await;
+        let ran = work.seen().len();
+        let mut cards = env.cards_in(&round);
+        for way in WAYS {
+            let done = echo_by(way, &turn, "mine").await;
+            assert!(done.contains(NOT_SHARED), "{round}, by {way}: {done}");
+        }
+        // claude asks first: it is let through without a card, and hears it from the call
+        assert!(turn.may("echo__echo", say("mine")).await, "{round}");
+        let done = echo_by("claude", &turn, "mine").await;
+        assert!(done.contains(NOT_SHARED), "{round}: {done}");
+        cards.none(&round);
+        assert_eq!(work.seen().len(), ran, "{round}: nothing ran on the Mac");
+        turn.end().await;
+        move_to(&env, &id, &SpaceId::default_space()).await;
+    }
+}
+
+#[tokio::test]
+async fn an_allow_doesnt_hold_for_a_server_that_moved_while_its_card_was_open() {
+    let env = env().await;
+    let (_mac, work, id) = env.mac_with_echo(&[]).await;
+    let other = another_space(&env).await;
+    let bot = env.bot("Ada", "ask").await;
+    for way in WAYS {
+        for decision in [AllowOnce, AlwaysAllowSession] {
+            let what = format!("{decision:?} by {way}");
+            let turn = env.turn(&bot).await;
+            let mut cards = env.cards_in(&what);
+            let ran = work.seen().len();
+            let (done, _) = tokio::join!(echo_by(way, &turn, "mine"), async {
+                let card = cards.next().await;
+                move_to(&env, &id, &other).await;
+                assert!(env.state.broker.resolve(&card.id, decision).await, "{what}");
+            });
+            assert!(done.contains(NOT_SHARED), "{what}: {done}");
+            cards.none(&what);
+            assert_eq!(work.seen().len(), ran, "{what}: nothing ran on the Mac");
+            turn.end().await;
+
+            // Back again: that answer wasn't kept
+            move_to(&env, &id, &SpaceId::default_space()).await;
+            let turn = env.turn(&bot).await;
+            let (done, _) = tokio::join!(echo_by(way, &turn, "back"), allow_first(&env, &mut cards, &work, &what));
+            assert_eq!(done, "back", "{what}");
+            turn.end().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn moving_a_server_ends_the_steps_of_the_bots_it_leaves() {
+    let env = env().await;
+    let (_mac, mut work, id) = env.mac_with_echo(&["sleep"]).await;
+    let other = another_space(&env).await;
+    let turn = env.turn(&env.bot("Ada", "ask").await).await;
+    let client = Arc::new(turn.direct("echo").await);
+    let running: Vec<_> = (0..MAX_CALLS_PER_SHARE).map(|_| begin(&client, "sleep", json!({ "ms": 1 }))).collect();
+    let steps = work.until("every place taken", |seen| seen.len() == MAX_CALLS_PER_SHARE).await;
+    // One more waits for a place, which the move makes free
+    let waits = begin(&client, "add", sum(1, 2));
+    tokio::task::yield_now().await;
+
+    let since = Instant::now();
+    move_to(&env, &id, &other).await;
+    for step in &steps {
+        work.called_off(&step.id, since).await;
+    }
+    for run in running {
+        assert_eq!(run.await.unwrap(), STOPPED);
+    }
+    assert_eq!(waits.await.unwrap(), NOT_SHARED);
+    assert_eq!(work.seen().len(), steps.len(), "the one that waited never ran");
+}
+
+#[tokio::test]
+async fn an_allow_is_for_the_program_its_card_was_about() {
+    let env = env().await;
+    let (mac, work, id) = env.mac_with_echo(&[]).await;
+    let bot = env.bot("Ada", "ask").await;
+    let mut programs = 0;
+    for way in WAYS {
+        for decision in [AllowOnce, AlwaysAllowSession] {
+            let what = format!("{decision:?} by {way}");
+            let turn = env.turn(&bot).await;
+            let mut cards = env.cards_in(&what);
+            let ran = work.seen().len();
+            programs += 1;
+            let (done, _) = tokio::join!(echo_by(way, &turn, "hi"), async {
+                let card = cards.next().await;
+                new_program(&env, &mac, &work, &id, programs).await;
+                assert!(env.state.broker.resolve(&card.id, decision).await, "{what}");
+                allow_first(&env, &mut cards, &work, &what).await;
+            });
+            assert_eq!(done, "hi", "{what}");
+            // The first answer wasn't kept
+            let (done, _) = tokio::join!(echo_by(way, &turn, "hi"), allow_first(&env, &mut cards, &work, &what));
+            assert_eq!(done, "hi", "{what}");
+            cards.none(&what);
+            assert_eq!(work.seen().len(), ran + 2, "{what}: each ran once");
+            turn.end().await;
+        }
+    }
+
+    // What claude was allowed isn't for a program that came after the answer
+    let turn = env.turn(&bot).await;
+    let mut cards = env.cards_in("claude's own question");
+    let (may, _) = tokio::join!(turn.may("echo__echo", say("hi")), cards.answer(AllowOnce));
+    assert!(may);
+    new_program(&env, &mac, &work, &id, programs + 1).await;
+    let (done, _) = tokio::join!(echo_by("claude", &turn, "hi"), allow_first(&env, &mut cards, &work, "claude"));
+    assert_eq!(done, "hi");
 }
 
 // 4
