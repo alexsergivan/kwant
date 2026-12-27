@@ -594,7 +594,7 @@ fn a_turn(env: &Env, id: &str) -> kwnt::server::turns::ActiveTurn {
     }
 }
 
-async fn card_of(env: &Env, id: &str) -> Value {
+async fn card_from_api(env: &Env, id: &str) -> Value {
     call(&env.app, "GET", &format!("/api/dev/prepush/{id}"), None).await.1
 }
 
@@ -608,8 +608,8 @@ fn resumes_of(branch: &str) -> (usize, usize) {
 }
 
 async fn waits_for_the_person(env: &Env, id: &str) -> Value {
-    wait_for("the card to wait for the person", || async { card_of(env, id).await["needs_you"] == true }).await;
-    card_of(env, id).await
+    wait_for("the card to wait for the person", || async { card_from_api(env, id).await["needs_you"] == true }).await;
+    card_from_api(env, id).await
 }
 
 /// held-push-card-stays-current: the turn kwant resumed for a blocked push ends without a new
@@ -654,7 +654,7 @@ async fn a_turn_still_running_when_its_push_is_blocked_is_resumed_only_once_it_e
 
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!(resumes_of("juno-ran-on"), (0, 0), "a running turn is left alone");
-    assert_eq!(card_of(&env, &row.id).await["needs_you"], false);
+    assert_eq!(card_from_api(&env, &row.id).await["needs_you"], false);
 
     env.state.turns.end_turn("turn-ran-on");
     let v = waits_for_the_person(&env, &row.id).await;
@@ -703,7 +703,7 @@ async fn a_new_push_or_the_persons_choice_ends_the_resumes_of_a_blocked_push() {
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!((resumes_of("juno-fixed"), resumes_of("juno-let-go")), ((1, 0), (1, 0)));
     for id in [&fixed.id, &let_go.id, &newer.id] {
-        let v = card_of(&env, id).await;
+        let v = card_from_api(&env, id).await;
         assert_ne!(v["stopped_without_push"], true, "{v}");
         assert_ne!(v["needs_you"], true, "{v}");
     }
@@ -724,7 +724,7 @@ async fn a_persons_own_blocked_push_starts_no_turn_and_is_never_marked_as_stoppe
     assert_eq!(row.status, BLOCKED, "{row:?}");
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!(resumes_of("juno-own-push"), (0, 0));
-    assert_ne!(card_of(&env, &row.id).await["stopped_without_push"], true);
+    assert_ne!(card_from_api(&env, &row.id).await["stopped_without_push"], true);
 }
 
 /// review-runs-elsewhere A3 (Oleks, Dec 7): a review kwant couldn't run (no reviewer here can
