@@ -131,7 +131,7 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
 /// [`parse`], and what the bot's command does before the fetch when a [`look`] is in it: as
 /// written, its `cd`s included, up to and with the last `&&` or `;` (`cd app; ls;`).
 fn parse_with_looks(command: &str, folder: &Path) -> Option<(PinnedFetch, Option<String>)> {
-    if command.contains(['\n', '\r']) || command.len() > 1000 {
+    if super::prepush::odd_space(command) || command.len() > 1000 {
         return None;
     }
     let root = folder.canonicalize().ok()?;
@@ -663,6 +663,44 @@ mod tests {
         }
     }
 
+    /// A push is judged and checked in the folder it runs in ([`crate::server::dev::prepush::pushes_in`]):
+    /// a fetch after the same `cd`s goes into that folder's repo, so the check compares with what
+    /// it brought.
+    #[test]
+    fn a_fetch_goes_where_a_push_would_run() {
+        use crate::server::dev::prepush::{pushes_in, Parsed};
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my app/web")).unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let abs = root.display();
+        for (cds, dir) in [
+            ("".to_string(), ""),
+            ("cd app && ".to_string(), "app"),
+            ("cd app; ".to_string(), "app"),
+            ("cd \"my app\" && ".to_string(), "my app"),
+            ("cd 'my app'; ".to_string(), "my app"),
+            ("cd my\\ app && ".to_string(), "my app"),
+            ("cd my\\ app && cd web && ".to_string(), "my app/web"),
+            (format!("cd {abs}/my\\ app/web && "), "my app/web"),
+            (format!("cd \"{abs}/my app\"; "), "my app"),
+        ] {
+            for git in ["git", "git -C ."] {
+                let push = match pushes_in(&format!("{cds}{git} push origin feat/x"), Some(&root)) {
+                    Parsed::Pushes(list) => list[0].dir.clone(),
+                    other => panic!("{cds}{git}: {other:?}"),
+                };
+                assert_eq!(push, PathBuf::from(dir), "{cds}{git}");
+                for look in ["", "ls; ", "git status -sb && "] {
+                    let c = format!("{cds}{look}{git} fetch origin main");
+                    assert_eq!(parse(&c, &root).unwrap_or_else(|| panic!("{c}")).dir, push, "{c}");
+                    // In one command the push would be checked before the fetch ran
+                    let both = format!("{c} && git push origin feat/x");
+                    assert!(matches!(pushes_in(&both, Some(&root)), Parsed::Refused(_)), "{both}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn any_other_shape_runs_as_written() {
         let t = folder();
@@ -706,6 +744,10 @@ mod tests {
             "git ls-remote origin",
             "git push origin main",
             "git fetch origin main\ngit push",
+            "git fetch origin\u{a0}main",
+            "git fetch origin main\u{a0}",
+            "git fetch origin main\r",
+            "git fetch\u{c} origin main",
             "echo git fetch",
         ] {
             assert_eq!(parse(c, t.path()), None, "{c}");

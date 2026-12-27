@@ -365,6 +365,24 @@ async fn the_live_stream_opens_with_a_comment_before_any_event() {
     }
 }
 
+/// long-reply-behind-two-nginx: the app must hear the sign of life, and `EventSource` keeps a comment, or an event
+/// without data, to itself. It has a name, so `onmessage` never gets it.
+#[tokio::test]
+async fn a_quiet_live_stream_sends_a_sign_of_life_the_app_can_hear() {
+    let env = setup().await;
+    let mut stream = open_events(&env.app, "/api/events").await.into_body().into_data_stream();
+    let mut text = String::new();
+    // Two chunks: the opening line, and after 15 quiet seconds the sign of life
+    for _ in 0..2 {
+        let chunk = tokio::time::timeout(Duration::from_secs(20), stream.next()).await.expect("a sign of life within 20 seconds");
+        text = String::from_utf8_lossy(&chunk.unwrap().unwrap()).to_string();
+    }
+    assert!(text.lines().any(|l| l == "event: alive"), "not an event called alive: {text:?}");
+    let data = text.lines().find_map(|l| l.strip_prefix("data:")).expect("an event without data is dropped").trim();
+    assert!(!data.is_empty() && serde_json::from_str::<Value>(data).is_err(), "a plain word, no event of ours: {data:?}");
+    assert!(text.ends_with("\n\n"), "{text:?}");
+}
+
 #[tokio::test]
 async fn the_live_stream_asks_a_proxy_not_to_buffer_it() {
     let env = setup().await;

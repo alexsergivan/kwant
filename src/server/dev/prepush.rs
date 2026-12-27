@@ -112,17 +112,15 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
     let mut dir = PathBuf::new();
     // Something ran before the next push that could move what it sends
     let mut ran_before = false;
+    let mut cds = 0;
     for segment in command.split(SEGMENT_SPLIT) {
-        let words: Vec<String> = segment
-            .split_whitespace()
-            .map(|w| w.trim_matches(|c| c == '\'' || c == '"').trim_start_matches('\\').to_string())
-            .filter(|w| !w.is_empty())
-            .collect();
+        let words = flat_words(segment);
         if words.first().map(String::as_str) == Some("cd") || words.first().map(String::as_str) == Some("pushd") {
+            cds += 1;
             let quoted = quoted_cd(segment);
             match quoted.as_deref().or(words.get(1).map(String::as_str)) {
-                // `cd "$X app"`: the shell goes somewhere the first word alone doesn't name
-                Some(_) if quoted.is_none() && open_quote(segment.split_whitespace().nth(1).unwrap_or("")) => dir = PathBuf::from(".."),
+                // `cd "$X app"`, `cd ""`, `cd -`: the shell goes somewhere the first word alone doesn't name
+                _ if quoted.is_none() && (odd_space(segment) || segment.split_whitespace().nth(1).is_some_and(|w| open_quote(w) || matches!(w, "\"\"" | "''") || w.starts_with('-'))) => dir = PathBuf::from(".."),
                 None | Some("~") => dir = PathBuf::new(),
                 Some(d) => match moved(root, &dir, d) {
                     Some(next) => dir = next,
@@ -131,15 +129,30 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
             }
             continue;
         }
-        let Some(at) = words.iter().position(|w| w.rsplit('/').next() == Some("git")) else {
+        let Some(at) = words.iter().position(|w| is_git(w)) else {
             // `sleep 90; git push` waits, `echo pushing; git push` prints: neither moves what is
             // sent. Piped into the push it would be the push's input, so that still counts
             ran_before |= !words.is_empty() && !(harmless(&words, segment) && !piped_on(command, segment));
             continue;
         };
-        let a: Vec<&str> = words[at + 1..].iter().map(String::as_str).collect();
+        // git's options as the shell reads them (`-C "my app"` is one folder), then the words after
+        let git = segment.split_whitespace().find(|w| flat_words(w).first().is_some_and(|w| is_git(w))).unwrap_or(segment);
+        let text = &command[git.as_ptr() as usize - command.as_ptr() as usize + git.len()..];
+        let options = prod_floor::git_options(text);
+        let rest = &text[options.rest..];
+        if options.unsure && prod_floor::says_push(rest) {
+            return Parsed::Refused(C_UNREAD.into());
+        }
+        let rest = flat_words(rest.split(SEGMENT_SPLIT).next().unwrap_or_default());
+        if options.odd_folder && rest.first().map(String::as_str) == Some("push") {
+            return Parsed::Refused(C_UNREAD.into());
+        }
+        let a: Vec<&str> = options.words.iter().chain(&rest).map(String::as_str).collect();
         let mut i = 0;
-        let mut refused = None;
+        let mut refused = words[..at].iter().find(|w| moves_git(w)).map(|w| {
+            let name = w.split('=').next().unwrap_or(w);
+            format!("kwant checks a push before it goes, and can't follow `{name}`: run `git push` from inside the repo folder.")
+        });
         // Where this git runs: `-C <path>` moves it like a `cd` (inside the bot's folder only)
         let mut here = dir.clone();
         while i < a.len() && a[i].starts_with('-') {
@@ -159,7 +172,7 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
             } else if matches!(a[i], "--git-dir" | "--work-tree") || a[i].starts_with("--git-dir=") || a[i].starts_with("--work-tree=") {
                 refused = Some(format!("kwant checks a push before it goes, and can't follow `{}`: run `git push` from inside the repo folder.", a[i]));
             }
-            i += if matches!(a[i], "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path") { 2 } else { 1 };
+            i += if prod_floor::GIT_TAKES.contains(&a[i]) || a[i] == "--exec-path" { 2 } else { 1 };
         }
         if a.get(i) != Some(&"push") {
             // `git stash push` and the like are not a push, but still run before one
@@ -174,6 +187,8 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         }
         match push_args(&a[i + 1..]) {
             Ok(list) if !list.is_empty() && ran_before => return Parsed::Refused(RUN_ALONE.into()),
+            // `cd a || cd b`, `cd a && (cd ..)`: which of them moved the push isn't in the text
+            Ok(list) if cds > 1 && list.iter().any(|(_, dst)| dst.is_none()) && !only_ands(command, segment) => return Parsed::Refused(NO_BRANCH_READ.into()),
             Ok(list) => out.extend(list.into_iter().map(|(src, dst)| Push { dir: here.clone(), src, dst })),
             Err(why) => return Parsed::Refused(why),
         }
@@ -183,6 +198,27 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
     } else {
         Parsed::Pushes(out)
     }
+}
+
+/// A segment's words, split on spaces, with the quotes around each dropped.
+fn flat_words(segment: &str) -> Vec<String> {
+    let bare = |w: &str| w.trim_matches(['\'', '"']).trim_start_matches('\\').to_string();
+    segment.split_whitespace().map(bare).filter(|w| !w.is_empty()).collect()
+}
+
+fn is_git(word: &str) -> bool {
+    word.rsplit('/').next() == Some("git")
+}
+
+/// A word before `git` that makes it work in another folder: `GIT_DIR=<path>`, `env -C <path>`.
+fn moves_git(word: &str) -> bool {
+    ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=", "--chdir="].iter().any(|p| word.starts_with(p)) || matches!(word, "-C" | "-D" | "--chdir")
+}
+
+/// Whether `text` has a blank that is neither a space nor a tab: the shell keeps it as part of a
+/// word.
+pub(super) fn odd_space(text: &str) -> bool {
+    text.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'))
 }
 
 /// The folder in a segment that is exactly `cd "<path>"`, `cd '<path>'` or `cd <path>` with each
@@ -203,8 +239,7 @@ pub(super) fn quoted_cd(segment: &str) -> Option<Cow<'_, str>> {
             Cow::Owned(parts.join(" "))
         }
     };
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '/' | '@' | '+');
-    (!path.trim().is_empty() && !path.starts_with('-') && path.chars().all(plain)).then_some(path)
+    prod_floor::plain_folder(&path).then_some(path)
 }
 
 /// Whether `word` opens a quote it doesn't close (`"my` of `cd "my app"`).
@@ -236,6 +271,13 @@ fn piped_on(command: &str, segment: &str) -> bool {
     rest.starts_with('|') && !rest.starts_with("||")
 }
 
+/// Whether all that runs before `segment` (a slice of `command`) is joined by `&&`, so each step
+/// runs in the shell the one before left, and only when that worked.
+fn only_ands(command: &str, segment: &str) -> bool {
+    let before = &command[..segment.as_ptr() as usize - command.as_ptr() as usize];
+    before.split("&&").all(|step| !step.trim().contains(SEGMENT_SPLIT))
+}
+
 /// `dir` after `cd d` (or `git -C d`), relative to the bot's folder: `d` relative, kept inside by
 /// its text ([`inside`]); `d` absolute, only with the folder (`root`, canonical) and only when it
 /// is the folder or inside it once symlinks are followed. `None` for anything else.
@@ -262,6 +304,12 @@ pub(super) fn has_parent(d: &str) -> bool {
 /// A `git -C` with `..` in it ([`pushes_in`]).
 const C_PARENT: &str = "kwant checks a push before it goes, and can't follow `-C` with `..` in it: `cd` into the repo inside the bot's own folder, then push.";
 
+/// A push naming no branch, where kwant can't tell which one is checked out.
+const NO_BRANCH_READ: &str = "kwant checks a push before it goes, and can't tell which branch is checked out: push the branch by name.";
+
+/// A `git -C` whose folder can't be read whole ([`prod_floor::git_options`]).
+const C_UNREAD: &str = "kwant checks a push before it goes, and can't read the folder or the options before `push`: `cd` into the repo inside the bot's own folder, then push.";
+
 /// Whether `dir` (relative to the bot's folder) is still inside it once symlinks are followed.
 /// True without a folder (the text rules alone), and for a path that doesn't exist (git can't run
 /// there, so the push fails on its own).
@@ -281,7 +329,8 @@ fn inside(dir: &Path, d: &str) -> Option<PathBuf> {
             Component::Normal(p) => next.push(p),
             Component::CurDir => {}
             Component::ParentDir => {
-                if !next.pop() {
+                // `..` is where [`pushes_in`] puts a folder it can't follow: no way back from there
+                if next.ends_with("..") || !next.pop() {
                     return None;
                 }
             }
@@ -999,16 +1048,16 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
     if parsed == Parsed::NoPush {
         return Ok(Pass::default());
     }
-    // The floor reads the checked-out branch where the (first) push runs
-    let cwd = match &parsed {
-        Parsed::Pushes(list) => folder.join(&list[0].dir),
-        _ => folder.to_path_buf(),
-    };
-    let Some((space_id, ctx)) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((folder, &cwd))).await else {
+    let Some((space_id, ctx)) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((folder, folder))).await else {
         return Ok(Pass::default());
     };
-    // The production floor's card asks the person about this command already
-    if let Some(floor) = prod_floor::shell_reason(command, &ctx) {
+    if parsed == Parsed::Refused(C_UNREAD.into()) {
+        return Err(C_UNREAD.to_string().into());
+    }
+    // The production floor's card asks the person about this command already. It reads the same
+    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too
+    let (heads, _) = super::floor::push_heads(&parsed, command, folder);
+    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)) {
         let mut pass = Pass::default();
         if let (prod_floor::FloorKind::PushMain, Parsed::Pushes(list)) = (floor.kind, &parsed) {
             if let [push] = list.as_slice() {
@@ -1027,7 +1076,7 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
     let one = list.len() == 1;
     let mut pass = Pass::default();
     for push in list {
-        let (checked, local_src) = gate_one(state, kwant_id, &space_id, &ctx.branch, folder, &push).await?;
+        let (checked, local_src) = gate_one(state, kwant_id, &space_id, &ctx, folder, &push).await?;
         if checked.status == OVERRIDDEN {
             pass.overrides.push(checked.id.clone());
         }
@@ -1035,7 +1084,9 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
             pass.note = checked.note.clone();
         }
         if one {
-            if let Some((cds, remote)) = pin_parts(command, &checked.head_sha, &checked.branch, local_src, Some(folder)) {
+            // Only the production floor's card lets a push to a protected branch be pinned
+            let pin = if ctx.is_protected(&checked.branch) { None } else { pin_parts(command, &checked.head_sha, &checked.branch, local_src, Some(folder)) };
+            if let Some((cds, remote)) = pin {
                 pass.pinned = Some(pinned_text(&cds, &remote, &checked.head_sha, &checked.branch));
                 let dir = cds.iter().fold(folder.to_path_buf(), |d, c| d.join(c));
                 pass.push = Some(PinnedPush { dir, remote, sha: checked.head_sha.clone(), branch: checked.branch.clone() });
@@ -1219,7 +1270,7 @@ fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool, folder: Op
     let root = root.as_deref();
     let abs_ok = |d: &str| d.starts_with('/') && root.is_some() && moved(root, Path::new(""), d).is_some();
     let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+'));
-    if !super::git::is_sha(sha) || !super::routes::valid_branch(branch) || command.contains('\n') {
+    if !super::git::is_sha(sha) || !super::routes::valid_branch(branch) || odd_space(command) {
         return None;
     }
     // The caller passes the push's destination as `branch`: `refs/notes/x`, `refs/remotes/…` or
@@ -1295,15 +1346,23 @@ struct Checked {
     note: Option<PassNote>,
 }
 
+/// The branch a push that names none writes, read where it runs. Not a protected one: those are the
+/// production floor's card's.
+fn checked_out(folder: &Path, dir: &Path, ctx: &prod_floor::DevCtx) -> Result<String, String> {
+    super::floor::head_branch(folder, dir)
+        .filter(|b| !ctx.is_protected(b))
+        .ok_or_else(|| NO_BRANCH_READ.to_string())
+}
+
 /// The card a push goes on, and whether its source is `HEAD` or a local branch (see [`pin`]).
-async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, base: &str, folder: &Path, push: &Push) -> Result<(Checked, bool), Held> {
+async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, ctx: &prod_floor::DevCtx, folder: &Path, push: &Push) -> Result<(Checked, bool), Held> {
     let dir = folder.join(&push.dir);
     let repo = Repo::local(&dir, &state.config.data_dir)
         .await
         .map_err(|e| format!("kwant checks a push before it goes, and couldn't read this repo's git ({e}): run `git push` from the repo's top folder inside your own folder."))?;
     let branch = match &push.dst {
         Some(b) => b.clone(),
-        None => super::floor::head_branch(folder, &dir).ok_or_else(|| "kwant checks a push before it goes, and can't tell which branch is checked out: push the branch by name.".to_string())?,
+        None => checked_out(folder, &dir, ctx)?,
     };
     if !super::routes::valid_branch(&branch) {
         return Err(format!("kwant checks a push before it goes, and won't pass on the branch name {}.", scan::as_data_up_to(&branch, 80)).into());
@@ -1322,7 +1381,7 @@ async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, base: &str, 
         let note = note_for(&card);
         return Ok((Checked { id: card.id, status: card.status, branch, head_sha: sha, grant, note }, local_src));
     }
-    let checked = gate_card(state, kwant_id, space_id, base, &key, &branch, &sha, on_remote, || Source::Git(dir.clone())).await?;
+    let checked = gate_card(state, kwant_id, space_id, &ctx.branch, &key, &branch, &sha, on_remote, || Source::Git(dir.clone())).await?;
     Ok((checked, local_src))
 }
 
@@ -2247,7 +2306,12 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
     };
     // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
     let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
-    let model_for = |p: &super::review::Picked| super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap());
+    let tier = crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await);
+    let accounts = super::review_room::accounts(state, &row.space_id).await;
+    let model_for = |p: &super::review::Picked| {
+        let room = super::review_room::room(&state.engines, accounts.as_deref(), &p.bot.preferred_model, tier);
+        super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap()).with_room(room)
+    };
     let (status, mut card) = super::review::card_on_first_that_runs(&facts, &cands, model_for, None).await;
     card["kind"] = json!("prepush");
     card["head_sha"] = json!(row.head_sha);
@@ -2442,7 +2506,7 @@ async fn build_mcp(state: &AppState, row: &PrepushRow, write: &McpWrite, base: &
                 let lines = text.lines().count() as u64;
                 let mut patch = format!("@@ -0,0 +1,{lines} @@\n");
                 for l in text.lines() {
-                    if patch.len() > super::facts::DIFF_CHARS {
+                    if patch.len() > super::facts::BIG_DIFF_CHARS {
                         break;
                     }
                     patch.push('+');
@@ -5121,6 +5185,93 @@ mod friction_tests {
         std::fs::create_dir_all(base.join("other app")).unwrap();
         std::os::unix::fs::symlink(base.join("other app"), folder.join("way out")).unwrap();
         assert_eq!(pushes_in("cd way\\ out && git push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+    }
+
+    #[test]
+    fn a_quoted_git_c_inside_the_bots_folder_is_a_push_there() {
+        let (_tmp, folder, _) = folders();
+        std::fs::create_dir_all(folder.join("my app/web")).unwrap();
+        let f = folder.display();
+        for (cmd, dir) in [
+            ("git -C \"my app\" push origin feat/x".to_string(), "my app"),
+            ("git -C 'my app' push origin feat/x".to_string(), "my app"),
+            (format!("git -C \"{f}/my app\" push origin feat/x"), "my app"),
+            ("cd \"my app\" && git -C web push origin feat/x".to_string(), "my app/web"),
+            ("git -c user.name=\"My Bot\" push origin feat/x".to_string(), ""),
+            ("NAME=\"My Bot\" git push origin feat/x".to_string(), ""),
+            ("git --namespace x push origin feat/x".to_string(), ""),
+        ] {
+            assert_eq!(pushes_in(&cmd, Some(&folder)), push_in(dir), "{cmd}");
+        }
+        // Not read whole: refused, whatever it pushes
+        for folder_text in ["\"my app", "'my app", "my\\ app", "\"my $APP\"", "\"\"", "my\" \"app"] {
+            for end in ["origin main", "origin feat/x", ""] {
+                let cmd = format!("git -C {folder_text} push {end}");
+                assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(C_UNREAD.into()), "{cmd}");
+            }
+        }
+        for cmd in ["env -C web git push origin feat/x", "GIT_DIR=web/.git git push origin feat/x"] {
+            assert!(matches!(pushes_in(cmd, Some(&folder)), Parsed::Refused(why) if why.contains("run `git push` from inside the repo folder")), "{cmd}");
+        }
+        for cmd in ["git -C \"my app\" status", "git -C \"my app\" commit -m 'push it'", "git -C \"my app status"] {
+            assert_eq!(pushes_in(cmd, Some(&folder)), Parsed::NoPush, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_push_naming_no_branch_needs_a_folder_the_text_tells() {
+        let (_tmp, folder, _) = folders();
+        let head = |dir: &str| Parsed::Pushes(vec![Push { dir: PathBuf::from(dir), src: "HEAD".into(), dst: None }]);
+        for (cmd, dir) in [
+            ("cd web && git push origin HEAD", "web"),
+            ("cd web; git push", "web"),
+            ("cd web && cd .. && git push origin @", ""),
+            ("cd web &&\n cd .. && git push", ""),
+        ] {
+            assert_eq!(pushes_in(cmd, Some(&folder)), head(dir), "{cmd}");
+        }
+        for cmd in ["cd web || cd .. && git push", "cd web; cd ..; git push origin HEAD", "cd web && (cd ..) && git push origin @", "cd web && cd .. | true && git push"] {
+            assert_eq!(pushes_in(cmd, Some(&folder)), Parsed::Refused(NO_BRANCH_READ.into()), "{cmd}");
+        }
+        assert_eq!(pushes_in("cd web; cd ..; git push origin feat/x", Some(&folder)), push_in(""), "by name");
+        // Out of what the text tells, no `cd ..` leads back
+        for cd in ["cd /etc", "cd ..", "cd \"$APP x\"", "cd \"\"", "cd ''", "cd -", "cd web\u{a0}"] {
+            for end in ["git push origin HEAD", "git push origin feat/x", "cd .. && git push origin feat/x", "cd web && git push"] {
+                let cmd = format!("{cd} && {end}");
+                assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_checked_out_branch_is_a_name_the_push_can_go_by() {
+        let (_tmp, folder, _) = folders();
+        let ctx = prod_floor::DevCtx { branch: "main".into(), ..Default::default() };
+        let git = folder.join("web/.git");
+        std::fs::create_dir_all(git.join("objects")).unwrap();
+        std::fs::create_dir_all(git.join("refs")).unwrap();
+        let web = folder.join("web");
+        let on = |head: &str| std::fs::write(git.join("HEAD"), head).unwrap();
+        on("ref: refs/heads/feat/x\n");
+        assert_eq!(checked_out(&folder, &web, &ctx), Ok("feat/x".into()));
+        for head in ["ref: refs/heads/main\n", "ref: refs/heads/release/0.7\n", "0123456789abcdef0123456789abcdef01234567\n"] {
+            on(head);
+            let why = checked_out(&folder, &web, &ctx).unwrap_err();
+            assert!(why.ends_with("push the branch by name."), "{head}: {why}");
+        }
+    }
+
+    #[test]
+    fn only_spaces_and_tabs_are_blanks_in_a_pinned_push() {
+        let (_tmp, folder, _) = folders();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let pin = |cmd: &str| pin_parts(cmd, sha, "feat/x", true, Some(&folder));
+        assert!(pin("cd web && git push origin feat/x").is_some() && pin("git push\torigin feat/x ").is_some());
+        for blank in ["\u{a0}", "\r", "\u{c}", "\u{b}", "\u{2003}", "\n"] {
+            for cmd in [format!("git push origin feat/x{blank}"), format!("git push origin{blank}feat/x"), format!("git{blank}push origin feat/x"), format!("cd web{blank}&& git push origin feat/x"), format!("{blank}git push origin feat/x")] {
+                assert_eq!(pin(&cmd), None, "{cmd:?}");
+            }
+        }
     }
 
     #[test]
