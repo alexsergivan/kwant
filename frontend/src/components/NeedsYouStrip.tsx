@@ -62,9 +62,10 @@ export interface NeedsYouStripProps {
   waitTurn?: { bot: string; rail?: RailStep[]; stopLabel?: string; onStop?: () => void };
   /**
    * team-needs-you-lands: a team chat's member who needs you somewhere else (its thread, its 1:1): one quiet line,
-   * "PublishPrep needs you in its thread · Open", that opens that ask. Gone once the ask closes (null).
+   * "PublishPrep · Sign in to the store · Open", that opens that ask. Gone once the ask closes (null). `text` is cut
+   * with "…" when the line is full; `who` (a team chat has several bots) and `more` (others waiting elsewhere) stay.
    */
-  elsewhere?: { kwantId: string; name: string; avatar?: string; text: string; onOpen: () => void; openLabel?: string; calm?: boolean } | null;
+  elsewhere?: { kwantId: string; name: string; avatar?: string; who?: string; text: string; more?: number; onOpen: () => void; openLabel?: string; calm?: boolean } | null;
   /** Tests: the clock's "now", and how long a sent action waits before its button comes back. */
   now?: number;
   sentWaitMs?: number;
@@ -234,19 +235,27 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   );
 
   const focusAfterRender = useFocusAfterRender();
-  // Quiet: no amber box, no hand. The member's face, one line, and Open (44 px on a phone).
+  // Quiet: no amber box, no hand. The member's face, one line, and Open (44 px on a phone). The tooltip has all of it.
+  const moreElsewhere = elsewhere?.more ? `, and ${elsewhere.more} more elsewhere` : '';
   const away = elsewhere ? (
     <div
       data-needs-elsewhere={elsewhere.kwantId}
       data-elsewhere-calm={elsewhere.calm ? '' : undefined}
       className="max-w-chat mx-auto mb-2 flex items-center gap-2 min-w-0 rounded-lg border border-hairline bg-surface-main px-2.5 py-1.5"
     >
-      {/* The line names the bot; the face is decoration, so a screen reader reads the name once */}
+      {/* The line or the chat's header names the bot; the face is decoration, so a screen reader reads the name once */}
       <span aria-hidden="true" className="shrink-0 inline-flex">
         <ModernAvatar role={elsewhere.avatar} name={elsewhere.name} kwantId={elsewhere.kwantId} size={20} status={elsewhere.calm ? 'available' : 'needs_you'} modelBadge={false} />
       </span>
-      <p data-elsewhere-line className="flex-1 min-w-0 text-meta text-zinc-300 break-words">
-        {elsewhere.text}
+      <p data-elsewhere-line title={`${elsewhere.who ? `${elsewhere.who} · ` : ''}${elsewhere.text}${moreElsewhere}`} className="flex-1 min-w-0 flex text-meta text-zinc-300">
+        {elsewhere.who && (
+          <>
+            <span data-elsewhere-who className="shrink-0 max-w-[45%] truncate">{elsewhere.who}</span>
+            <span className="shrink-0 whitespace-pre"> · </span>
+          </>
+        )}
+        <span data-elsewhere-text className="min-w-0 truncate">{elsewhere.text}</span>
+        {moreElsewhere && <span data-elsewhere-more className="shrink-0 whitespace-pre">{phone ? ` +${elsewhere.more} more` : moreElsewhere}</span>}
       </p>
       <button
         type="button"
