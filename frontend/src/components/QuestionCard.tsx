@@ -33,6 +33,8 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
   const [error, setError] = useState<string | null>(null);
   // Shown right away; the server's question_updated confirms it.
   const [sent, setSent] = useState<string | null>(null);
+  // They asked something or wait: the server left the card open and the bot answers in the chat.
+  const [passedOn, setPassedOn] = useState(false);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const open = view.status === 'open' && sent === null;
@@ -71,7 +73,8 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
     if (typeof err === 'string') setError(err);
     else {
       // Their words are in the chat and the bot answers them there: the card waits on
-      if (!err?.stillOpen) setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
+      if (err?.stillOpen) setPassedOn(true);
+      else setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
       setText('');
     }
   };
@@ -117,6 +120,15 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       // Not on a phone: the working strip under the chat already says the bot waits, and says it once (spec C2).
       <span className="inline-flex items-center gap-1.5 text-warn max-md:hidden" data-question-waiting="">
         <Clock size={13} aria-hidden="true" /> {kwantName} is waiting for your answer. A message you send here answers it.
+      </span>
+    ) : passedOn ? (
+      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+        <Clock size={13} className="shrink-0" aria-hidden="true" /> {kwantName} got your message and answers in the chat. The question is still open.
+      </span>
+    ) : live && !live.turn_id ? (
+      // No reply ever waited on this one, so none stopped.
+      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+        <Clock size={13} className="shrink-0" aria-hidden="true" /> This question stays open until you answer or skip it.
       </span>
     ) : (
       <span className="inline-flex items-center gap-1.5 text-zinc-400">

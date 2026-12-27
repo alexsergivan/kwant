@@ -209,7 +209,9 @@ pub mod copy {
     pub const BAD_CODE: &str = "That code didn't work. Make a new one in kwant.";
     pub const ALREADY_ANSWERED: &str = "Already answered in kwant.";
     /// A reply to a question that picked none of its answers: the bot answers it in kwant.
-    pub const STILL_OPEN: &str = "Passed on. The bot answers in kwant. The question is still open: pick an answer above when you're ready.";
+    pub fn still_open(bot: &str) -> String {
+        format!("{bot} got your message and answers in kwant. The question is still open: pick an answer above when you're ready.")
+    }
     pub const TEST: &str = "Test from kwant. If you see this, alerts reach you.";
     pub const TEXT_ONLY: &str = "Only text works here for now. Send files in kwant.";
     pub const NO_GENERAL: &str = "This space has no #general, so your message wasn't sent. Open kwant to add one.";

@@ -502,7 +502,9 @@ async fn a_question_back_leaves_a_reviews_card_open() {
 
     let msg = tg.wait_send(&bot, |c| c.text().contains("Code review still found")).await;
     tg.reply_to(&bot, &PERSON, msg.message_id(), "which ones?");
-    tg.wait_send(&bot, |c| c.text().contains("The question is still open")).await;
+    let said = tg.wait_send(&bot, |c| c.text().contains("The question is still open")).await;
+    let who = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    assert_eq!(said.text(), format!("{who} got your message and answers in kwant. The question is still open: pick an answer above when you're ready."));
     assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "open");
     tg.reply_to(&bot, &PERSON, msg.message_id(), "fix only the first one");
     tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
