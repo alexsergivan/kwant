@@ -116,15 +116,20 @@ const without = (states: AskStates, id: string): AskStates => {
   const { [id]: _, ...rest } = states;
   return rest;
 };
-/** The ask left the screen: what its last press said goes, a press still running stays with it (its button is held). */
+/**
+ * The ask left the screen: what its last press said goes. A press still running stays with it (its button is held), and
+ * so does "Sent": that is true until the ask closes.
+ */
 const left = (states: AskStates, id: string): AskStates => {
-  const { acting, clearing, started } = states[id] ?? FRESH;
+  const { acting, clearing, started, sent } = states[id] ?? FRESH;
   const rest = without(states, id);
-  return acting || clearing || started ? { ...rest, [id]: { ...FRESH, acting, clearing, started, sent: started } } : rest;
+  return acting || clearing || started || sent ? { ...rest, [id]: { ...FRESH, acting, clearing, started, sent } } : rest;
 };
 
 /** About two lines of the ask. With less room than this for the text, the whole strip scrolls instead. */
 const MIN_TEXT_PX = 44;
+/** The fade at the top of scrolled text (--kw-fade-t in modern.css). */
+const TOP_FADE_PX = 12;
 
 /**
  * The ask's text. At the strip's height limit only this scrolls, so the heading and the buttons stay in view. It
@@ -145,10 +150,15 @@ const StripText: React.FC<{
   const [scrolls, setScrolls] = useState(false);
   // The strip's own box. Read from the page: the parent's ref isn't set yet when this mounts.
   const box = () => ref.current?.parentElement ?? null;
+  // Text above the view fades out under the heading, as the text below does at the bottom (`useMoreBelow`).
+  const markAbove = () => {
+    if (ref.current) ref.current.dataset.moreAbove = String(ref.current.scrollTop > 1);
+  };
   const measure = () => {
     const el = ref.current;
     const all = box();
     if (!el || !all) return;
+    markAbove();
     if (whole) {
       const room = all.clientHeight - (all.scrollHeight - el.offsetHeight);
       // Leaving takes a little more room than entering, so a rounded pixel can't flip it back and forth.
@@ -182,14 +192,15 @@ const StripText: React.FC<{
     if (!scroller || !block) return;
     const view = scroller.getBoundingClientRect();
     const at = block.getBoundingClientRect();
-    // One taller than the view shows its start.
-    if (at.bottom > view.bottom) scroller.scrollTop += Math.min(at.bottom - view.bottom, at.top - view.top);
+    // One taller than the view shows its start, below the fade.
+    if (at.bottom > view.bottom) scroller.scrollTop += Math.min(at.bottom - view.bottom, at.top - view.top - (whole ? 0 : TOP_FADE_PX));
   }, [error, itemId, whole]);
 
   return (
     <div
       ref={ref}
       data-strip-text
+      onScroll={markAbove}
       tabIndex={scrolls ? 0 : undefined}
       role={scrolls ? 'group' : undefined}
       aria-label={scrolls ? `What ${bot} needs` : undefined}
@@ -472,6 +483,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const stacked = phone || narrow;
   // Neither answer is the likelier one until the person has checked: on a phone both buttons get the same width.
   const even = phone && !gone && checkBeforeRetry(item, action);
+  // Below 390 px, Mark handled beside a short label: the same width for both leaves room for its whole check icon.
+  // "Answer <bot>" is too long for that, and a third button (Stop) leaves no room for it.
+  const tight = phone && resolving && !gone && !stopHere;
   const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
@@ -492,7 +506,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const buttons = (
     <div
       data-strip-buttons
-      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
+      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
       {clearable && (
         <button
@@ -503,9 +517,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           aria-label={markHandledName(bot, !!item.prepush_hold)}
           title={markHandledHint(bot, !!item.prepush_hold)}
           onClick={() => void clear()}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
+          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : tight ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
-          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : undefined} />}
+          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : undefined} />}
           {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
         </button>
       )}
@@ -532,7 +546,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           aria-describedby={`${lineId} ${hintId}`}
           onClick={() => void act()}
           // Neither button is filled until the person has checked: Retry could send it a second time.
-          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
+          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : ''}` : ''} whitespace-nowrap`}
         >
           {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
           {label}
@@ -556,7 +570,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
         }}
         className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-chat mx-auto mb-2 rounded-xl border border-warn/35 bg-surface-main px-3 py-2.5 kw-focus ${
-          phone ? 'max-h-[45vh]' : 'max-h-[240px]'
+          phone ? 'max-h-[45vh]' : 'max-h-[min(240px,45vh)]'
         } ${whole ? 'overflow-y-auto' : 'overflow-hidden'} ${stacked ? 'flex flex-col' : `grid grid-cols-[1fr_auto] gap-x-4 ${whole ? '' : 'grid-rows-[auto_minmax(0,1fr)]'}`}`}
         style={{ backgroundImage: 'linear-gradient(rgb(252 211 77 / 0.06), rgb(252 211 77 / 0.06))' }}
       >

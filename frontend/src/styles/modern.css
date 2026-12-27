@@ -321,6 +321,15 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   mask-image: linear-gradient(to bottom, rgb(var(--kw-black)) calc(100% - var(--kw-fade-b, 40px)), transparent);
   -webkit-mask-image: linear-gradient(to bottom, rgb(var(--kw-black)) calc(100% - var(--kw-fade-b, 40px)), transparent);
 }
+/* A scroller that also sets data-more-above (the Needs you strip's text) fades at its top edge while text is above. */
+.kw-fade-bottom[data-more-above='true'] {
+  --kw-fade-t: 12px;
+  mask-image: linear-gradient(to bottom, transparent, rgb(var(--kw-black)) var(--kw-fade-t), rgb(var(--kw-black)) calc(100% - var(--kw-fade-b, 40px)), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, rgb(var(--kw-black)) var(--kw-fade-t), rgb(var(--kw-black)) calc(100% - var(--kw-fade-b, 40px)), transparent);
+}
+.kw-fade-bottom[data-more-above='true']:not([data-more-below='true']) {
+  --kw-fade-b: 0px;
+}
 
 /* Phone-width chat: the header's action buttons as plain icons so they don't crowd the title. */
 @media (max-width: 639px) {
