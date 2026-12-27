@@ -271,6 +271,11 @@ async fn person_asks(env: &Env, text: &str) {
 /// A hand-off from the lead to Checker from the team channel (resuming the lead when it ends,
 /// unless `resumes` is false); returns its id.
 async fn hand_off(env: &Env, task: &str, resumes: bool) -> String {
+    hand_off_titled(env, task, &format!("Check {}", env.marker()), resumes).await
+}
+
+/// [`hand_off`] with the task's `title`.
+async fn hand_off_titled(env: &Env, task: &str, title: &str, resumes: bool) -> String {
     let (s, d) = call(
         &env.app,
         "POST",
@@ -279,7 +284,7 @@ async fn hand_off(env: &Env, task: &str, resumes: bool) -> String {
             "lead_kwant_id": env.lead,
             "specialist_kwant_id": env.checker,
             "task": task,
-            "title": format!("Check {}", env.marker()),
+            "title": title,
             "channel_id": env.channel,
             "continue_lead": resumes,
         })),
@@ -1142,7 +1147,10 @@ async fn unread_messages_mean_no_keep_going_turn() {
     let release = env.file("checked");
     env.queue("res", &["Part 1 looks fine."]);
     person_asks(&env, "Check part 1.").await;
-    let id = hand_off(&env, &format!("Check part 1 SPECHOLD:{}", release.display()), true).await;
+    // The results prompt then quotes nothing of the chat, so the marker is only in the title there. A
+    // word after it keeps the closing quote off the folder's name
+    let title = format!("Check {}now", env.marker());
+    let id = hand_off_titled(&env, &format!("Check part 1 SPECHOLD:{}", release.display()), &title, true).await;
     wait_for("part 1 to run", || async { env.state.db.get_delegation(&id).await.unwrap().is_some_and(|d| d.status == "running") }).await;
     let asked = messages(&env).await.iter().find(|m| m.sender_role == "user").unwrap().id.clone();
     on_db(&env, &format!("UPDATE messages SET reasoning_content = x'ff' WHERE id = '{asked}'")).await;
