@@ -4540,6 +4540,25 @@ mod tests {
         assert_eq!(pushes("git commit -am x && git push --dry-run"), Parsed::NoPush);
     }
 
+    /// Where a redirect goes is no branch, and a copied stream (`2>&1`) is no step of its own.
+    #[test]
+    fn a_push_with_a_redirect_is_the_same_push() {
+        let bare = Parsed::Pushes(vec![one("HEAD", None)]);
+        for cmd in ["git push origin 2>&1", "git push > log", "git push origin > push.log 2>&1", "git push origin 2> err.log", "git push 2>/dev/null", "git push origin 2>&1 | tail -3", "bash -c \"git push origin 2>&1\""] {
+            assert_eq!(pushes(cmd), bare, "{cmd}");
+        }
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in ["git push origin juno-x 2>&1", "git push origin 2>&1 juno-x", "git push 2>&1 origin juno-x", "git push > log origin juno-x", "git push origin >&2 juno-x"] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+        assert_eq!(pushes("git push origin a 2>&1 && git push origin b 2>&1"), Parsed::Pushes(vec![one("a", Some("a")), one("b", Some("b"))]));
+        assert_eq!(pushes("cd app 2>&1 && git push origin juno-x"), Parsed::Pushes(vec![Push { dir: PathBuf::from("app"), src: "juno-x".into(), dst: Some("juno-x".into()) }]));
+        // What runs before it still counts
+        for cmd in ["make fmt 2>&1 && git push origin juno-x", "echo x 2>&1 && git push origin juno-x"] {
+            assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+        }
+    }
+
     /// Must-fix 3: a matching `:` refspec and `--repo` push branches kwant didn't pin, so they're
     /// refused like `--all`.
     #[test]

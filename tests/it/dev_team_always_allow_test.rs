@@ -273,6 +273,91 @@ async fn a_team_grant_survives_a_restart_and_goes_with_take_back_or_the_team() {
     assert_eq!(n, 0, "the team's rows are deleted with it");
 }
 
+/// A shell command from `bot`, as claude's `Bash` asks about it.
+fn shell(bot: &str, command: &str) -> ToolApprovalRequest {
+    ToolApprovalRequest { arguments: json!({"command": command, "description": "demo"}), turn_id: format!("t-kinds-{}", uuid::Uuid::new_v4().simple()), ..drop_table(bot, "x") }
+}
+
+/// Whether `command` runs without a card, for claude's `Bash` and for a command on the person's
+/// computer: the same for both.
+async fn runs_silently(env: &Env, approver: &BrokerApprover, bot: &str, command: &str) -> bool {
+    let bash = approver.decide(shell(bot, command)).await;
+    let folder = env.tmp.path().join("bot-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    let ask = kwnt::server::computer::approve_local_shell(&env.state, bot, command, &folder);
+    let own = tokio::time::timeout(Duration::from_millis(300), ask).await;
+    assert_eq!(bash == ApprovalOutcome::Allowed, matches!(own, Ok(true)), "{command}: {bash:?}, {own:?}");
+    bash == ApprovalOutcome::Allowed
+}
+
+const DEPLOY: &str = "fly deploy";
+const PUSH: &str = "git push origin main";
+const BOTH: &str = "git push origin main && fly deploy";
+
+/// Always allow covers one kind of step: a command with two kinds runs without a card only when
+/// both are allowed, by the bot's own grants, its team's, or one of each.
+#[tokio::test]
+async fn always_allow_covers_only_its_own_kind_of_step() {
+    // Which chat each of the two is allowed in: the team's, or the bot's own
+    for (first, second, in_team) in [(DEPLOY, PUSH, [false, false]), (PUSH, DEPLOY, [false, false]), (DEPLOY, PUSH, [true, true]), (PUSH, DEPLOY, [true, false])] {
+        let env = setup().await;
+        dev_mode_on(&env).await;
+        let (a, b) = (env.a.clone(), env.b.clone());
+        let (_, chat) = team(&env, "song-studio", &a, &[&a, &b]).await;
+        let at = |team: bool| if team { in_channel(&env, &chat) } else { in_dm(&env, &a) };
+        let dm = in_dm(&env, &a);
+
+        let (ticket, _) = asks(&env, &at(in_team[0]), shell(&a, first), first).await;
+        always_allow(&env, &ticket).await;
+        assert!(runs_silently(&env, &dm, &a, first).await, "{first} is allowed");
+        assert!(!runs_silently(&env, &dm, &a, second).await, "{second} isn't");
+        assert!(!runs_silently(&env, &dm, &a, BOTH).await, "nor both, with only {first} allowed ({in_team:?})");
+
+        let (ticket, _) = asks(&env, &at(in_team[1]), shell(&a, second), second).await;
+        always_allow(&env, &ticket).await;
+        assert!(runs_silently(&env, &dm, &a, BOTH).await, "both are allowed ({in_team:?})");
+        let (_, ran) = card(&env, &a, "auto_allowed", BOTH).await.expect("recorded");
+        let audit = &ran["prod_floor"]["allowed_by_grant"];
+        assert!(audit["target"].as_str().unwrap().ends_with(":deploy_migration"), "{ran}");
+        assert!(audit["also"][0]["target"].as_str().unwrap().ends_with(":push_main"), "{ran}");
+        // The rest of the team, only by the team's grants
+        assert_eq!(runs_silently(&env, &in_dm(&env, &b), &b, BOTH).await, in_team == [true, true], "{in_team:?}");
+    }
+}
+
+/// A card about two kinds of step has no Always allow, and pressing it anyway saves nothing.
+#[tokio::test]
+async fn a_card_about_two_kinds_of_step_offers_no_always_allow() {
+    let env = setup().await;
+    dev_mode_on(&env).await;
+    let a = env.a.clone();
+    let (ticket, details) = asks(&env, &in_dm(&env, &a), shell(&a, BOTH), BOTH).await;
+    assert_eq!(details["prod_floor"]["kind"], "deploy_migration", "{details}");
+    assert!(details.get("grant").is_none() && details.get("grant_team").is_none(), "{details}");
+    // Nor when the card says it offers the first kind
+    let mut changed = details.clone();
+    changed["grant"] = json!({"kind": "prod_floor", "target": format!("{}:deploy_migration", details["prod_floor"]["space_id"].as_str().unwrap()), "label": "deploying"});
+    sqlx::query("UPDATE approvals SET parameters = ? WHERE id = ?").bind(changed.to_string()).bind(&ticket).execute(&db_pool(&env).await).await.unwrap();
+    let v = always_allow(&env, &ticket).await;
+    assert!(v["grant_saved"].is_null(), "{v}");
+    for command in [DEPLOY, PUSH, BOTH] {
+        assert!(!runs_silently(&env, &in_dm(&env, &a), &a, command).await, "{command}");
+    }
+}
+
+/// Two findings about one step are one step (`git push heroku main` is a push and a deploy).
+#[tokio::test]
+async fn a_push_that_deploys_is_one_step() {
+    let env = setup().await;
+    dev_mode_on(&env).await;
+    let a = env.a.clone();
+    let (ticket, details) = asks(&env, &in_dm(&env, &a), shell(&a, "git push heroku main"), "heroku").await;
+    assert_eq!(details["prod_floor"]["kind"], "deploy_migration", "{details}");
+    assert_eq!(details["grant"]["kind"], "prod_floor", "{details}");
+    always_allow(&env, &ticket).await;
+    assert!(runs_silently(&env, &in_dm(&env, &a), &a, "git push heroku main").await);
+}
+
 async fn db_pool(env: &Env) -> sqlx::SqlitePool {
     sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap()
 }

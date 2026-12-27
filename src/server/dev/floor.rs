@@ -920,13 +920,30 @@ mod tests {
 
     #[test]
     fn a_floor_grant_is_one_kind_in_one_space() {
-        let k = grant_key(&json!({"kind": "destructive", "space_id": "spc_1", "needs_backup": true})).unwrap();
+        let k = grant_key(&json!({"kind": "destructive", "space_id": "spc_1", "needs_backup": true, "also": []})).unwrap();
         assert_eq!((k.kind, k.target.as_str()), ("prod_floor", "spc_1:destructive"));
         assert_eq!(k.label(), "deleting data");
-        assert_eq!(grant_key(&json!({"kind": "prod_key", "space_id": "spc_1"})).unwrap().target, "spc_1:prod_key");
+        assert_eq!(grant_key(&json!({"kind": "prod_key", "space_id": "spc_1", "also": []})).unwrap().target, "spc_1:prod_key");
         for bad in [json!({"kind": "destructive"}), json!({"kind": "nope", "space_id": "spc_1"}), json!({"kind": "deploy", "space_id": "a:b"}), json!({"kind": "deploy", "space_id": ""}), Value::Null] {
+            let mut bad = bad;
+            if bad.is_object() {
+                bad["also"] = json!([]);
+            }
             assert_eq!(grant_key(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_floor_grant_never_covers_another_kind_of_step() {
+        let card = |also: Value| json!({"kind": "deploy", "space_id": "spc_1", "also": also});
+        let step = |kind: &str| json!({"kind": kind, "why": "git push sends new commits to main"});
+        for also in [json!([step("push_main")]), json!([step("deploy"), step("push_main")]), json!([step("nope")]), json!([{"why": "x"}]), json!("deploy"), Value::Null] {
+            assert_eq!(grant_key(&card(also.clone())), None, "{also}");
+        }
+        // A card that can't say whether it had another step
+        assert_eq!(grant_key(&json!({"kind": "deploy", "space_id": "spc_1"})), None);
+        // Two steps of one kind are one kind
+        assert_eq!(grant_key(&card(json!([step("deploy")]))).unwrap().target, "spc_1:deploy");
     }
 
     #[tokio::test]
