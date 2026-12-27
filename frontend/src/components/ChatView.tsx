@@ -142,7 +142,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
+import { approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -1616,6 +1616,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Read through a ref: the ResizeObserver keeps the measuring function from an earlier render.
   const holdCardRef = useRef(stripHoldCard);
   holdCardRef.current = stripHoldCard;
+  // isolation-notice-once: which of these cards (isolationCardAsks, below) are on screen, their message ids joined.
+  const isolationCardsRef = useRef<string[]>([]);
+  const [isolationInView, setIsolationInView] = useState('');
   const approvalKey = pendingApprovals.map((a) => a.id).join(',');
   const checkApprovalVisible = () => {
     const el = scrollRef.current;
@@ -1634,6 +1637,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const holdHere = !!holdRow && el.contains(holdRow);
     setHoldInView(holdHere && fullyVisible(holdRow!.getBoundingClientRect(), view));
     setFollowingHold(holdHere && stickRef.current);
+    // While the chat follows the bottom, where the card stands at the very bottom counts too (as for the cards above),
+    // but not a card that newer messages have pushed off the top.
+    const below = stickRef.current ? Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop) : 0;
+    const cards = isolationCardsRef.current.filter((id) => {
+      const card = el.querySelector(`[data-isolation-notice][data-message-id="${CSS.escape(id)}"]`);
+      const box = (card?.querySelector('[data-isolation-action="retry"]') ?? card)?.getBoundingClientRect();
+      return !!box && (fullyVisible(box, view) || fullyVisible({ top: box.top - below, bottom: box.bottom - below }, view));
+    });
+    setIsolationInView(cards.join(' '));
   };
   const onScroll = () => {
     const el = scrollRef.current;
@@ -1755,9 +1767,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
   const stripNode =
-    bannerYields && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
+    (bannerYields || isolationInView) && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
       ? React.cloneElement(needsYouStrip, {
-          waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+          ...(isolationInView && { onCards: isolationInView.split(' ') }),
+          ...(bannerYields && {
+            waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+          }),
         })
       : needsYouStrip;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
@@ -2600,6 +2615,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handOffThread = threadKind === 'delegation';
   const retryFor = (id: string) => (stripRetry || (handOffThread && !handOffTaskId) ? null : retries.get(id));
   const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
+  // isolation-notice-once: measured before the first paint, so the strip doesn't flash under the card.
+  isolationCardsRef.current = isolationCardAsks(stripAsks, messages, (id) => canRun !== false && !!retryFor(id));
+  const isolationCardsKey = isolationCardsRef.current.join(' ');
+  useLayoutEffect(() => checkApprovalVisible(), [isolationCardsKey]);
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
