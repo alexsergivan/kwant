@@ -9,6 +9,7 @@ mod exe;
 use axum::{
     body::{to_bytes, Body},
     http::Request,
+    response::Response,
     Router,
 };
 use chrono::{DateTime, Duration as Span, Utc};
@@ -24,6 +25,7 @@ use kwnt::{
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
@@ -33,7 +35,8 @@ use tower::ServiceExt;
 
 /// `$FAKE_DIR/login` is the state of the sign-in: `good`, `out`, or `expired` (the check still says
 /// signed in, the next turn is refused and the sign-in becomes `out`). A turn that ran leaves what it
-/// was asked in `$FAKE_DIR/prompts`. A work-ahead run answers with `$FAKE_DIR/ahead`.
+/// was asked in `$FAKE_DIR/prompts`. A work-ahead run answers with `$FAKE_DIR/ahead`. While
+/// `$FAKE_DIR/hold` is there, a turn stops before it answers or is refused, and leaves `$FAKE_DIR/held`.
 /// (`exe::write_executable` makes the prompt its last argument.)
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 login=$(cat "$FAKE_DIR/login")
@@ -44,6 +47,7 @@ case "$1" in
     echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
 esac
 for asked in "$@"; do :; done
+while [ -e "$FAKE_DIR/hold" ]; do : > "$FAKE_DIR/held"; sleep 0.05; done
 if [ "$login" != good ]; then
   echo out > "$FAKE_DIR/login"
   echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"Not logged in · Please run /login","usage":{"input_tokens":0,"output_tokens":0}}'
@@ -120,6 +124,9 @@ async fn setup(login: &str, worked: bool) -> Env {
     });
     std::fs::write(fake.join("login"), login).unwrap();
     std::fs::write(fake.join("ahead"), "[NOTHING]").unwrap();
+    for gate in ["hold", "held"] {
+        let _ = std::fs::remove_file(fake.join(gate));
+    }
     let _ = std::fs::remove_dir_all(fake.join("prompts"));
     std::fs::create_dir_all(fake.join("prompts")).unwrap();
 
@@ -217,8 +224,41 @@ impl Env {
     }
 
     async fn sign_in(&self) {
-        std::fs::write(self.fake.join("login"), "good").unwrap();
+        self.sign_in_as("good").await;
+    }
+
+    async fn sign_in_as(&self, login: &str) {
+        std::fs::write(self.fake.join("login"), login).unwrap();
         ok(&self.app, "POST", "/api/engines/recheck", None).await;
+    }
+
+    /// The next turn stops in the middle, with no answer and no card, until [`Self::let_go`].
+    fn hold_turns(&self) {
+        std::fs::write(self.fake.join("hold"), "").unwrap();
+    }
+
+    async fn a_turn_is_held(&self) {
+        wait_for("a turn to be held", || async { self.fake.join("held").exists() }).await;
+    }
+
+    fn let_go(&self) {
+        std::fs::remove_file(self.fake.join("hold")).unwrap();
+    }
+
+    /// Posts `body` to `uri` and stops as soon as `text` is saved in `chat`: its turn has no job yet.
+    /// The request goes on only when what this returns is awaited.
+    async fn stopped_once_saved(&self, uri: &str, body: Value, chat: &str, text: &str) -> Pin<Box<dyn Future<Output = Response>>> {
+        let req = Request::builder().method("POST").uri(uri).header("content-type", "application/json");
+        let sent = self.app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap());
+        let mut sent: Pin<Box<dyn Future<Output = Response>>> = Box::pin(async move { sent.await.unwrap() });
+        let end = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !self.state.db.list_messages(chat, 100).await.unwrap().iter().any(|m| m.text == text) {
+            assert!(tokio::time::Instant::now() < end, "waited 30 s for the message to be saved");
+            assert!(futures::poll!(sent.as_mut()).is_pending(), "the request ended before its message was seen");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(!self.state.turns.has_job(chat), "stopped too late: the turn already has its job");
+        sent
     }
 
     /// What each turn that ran was asked, oldest first.
@@ -236,7 +276,11 @@ impl Env {
 
     /// The sign-in cards in Ann's chat, oldest first: what each says about its message.
     async fn cards(&self) -> Vec<Value> {
-        let all = self.state.db.list_messages(&self.ann, 100).await.unwrap();
+        self.cards_in(&self.ann).await
+    }
+
+    async fn cards_in(&self, chat: &str) -> Vec<Value> {
+        let all = self.state.db.list_messages(chat, 100).await.unwrap();
         let metas = all.iter().filter_map(|m| serde_json::from_str::<Value>(m.meta.as_deref()?).ok());
         metas.filter(|m| m["kind"] == "setup_needed").map(|m| m["parked"].clone()).collect()
     }
@@ -280,6 +324,31 @@ impl Env {
         assert_eq!(self.replies(chat).await, ["here is your answer"]);
         self.settled(chat).await;
         assert_eq!(self.replies(chat).await.len(), 1, "a later pass starts nothing");
+    }
+
+    /// Asserts that the two messages in `chat` both wait, and that after the sign-in one turn answers
+    /// both: `blue`, then `green`.
+    async fn assert_both_wait_for_one_answer(&self, chat: &str, blue: &str, green: &str) {
+        assert_eq!(self.cards_in(chat).await, ["waiting", "waiting"]);
+        self.sign_in().await;
+        self.assert_answered_once(chat).await;
+        let asked = self.asked();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let (blue, green) = (asked[0].find(blue), asked[0].find(green));
+        assert!(blue.is_some() && blue < green, "both, in order: {}", asked[0]);
+        assert_eq!(self.cards_in(chat).await, ["ran", "ran"]);
+    }
+
+    /// An open question of Ann's in her chat.
+    async fn question(&self) -> String {
+        let place = QuestionPlace {
+            kwant_id: self.ann.clone(),
+            channel_id: None,
+            direct_kwant_id: Some(self.ann.clone()),
+            thread_id: None,
+            turn_id: None,
+        };
+        self.state.db.create_question(&place, "Which day suits you?", &[]).await.unwrap().id
     }
 
     /// Asserts that no turn runs by itself.
@@ -354,14 +423,7 @@ async fn a_message_is_still_answered_once_when_kwant_restarted_before_the_sign_i
 #[tokio::test]
 async fn an_answer_to_a_question_card_reaches_the_bot_after_the_sign_in() {
     let env = setup("out", true).await;
-    let place = QuestionPlace {
-        kwant_id: env.ann.clone(),
-        channel_id: None,
-        direct_kwant_id: Some(env.ann.clone()),
-        thread_id: None,
-        turn_id: None,
-    };
-    let q = env.state.db.create_question(&place, "Which day suits you?", &[]).await.unwrap().id;
+    let q = env.question().await;
     ok(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "TUESDAY"}))).await;
     env.idle(&env.ann).await;
     env.sign_in().await;
@@ -487,4 +549,124 @@ async fn only_a_thread_of_the_person_keeps_its_message() {
     env.assert_answered_once(&own).await;
     env.assert_nothing_runs(&customer).await;
     assert_eq!(env.asked().len(), 1, "{:?}", env.asked());
+}
+
+// kept-message-survives-a-check-in-between: kwant's regular check runs while the person's next
+// message has no answer and no card yet. Each test stops that message at a gate, runs one whole pass
+// there, and lets it go on.
+
+/// The message is saved, and its turn has no job yet.
+#[tokio::test]
+async fn a_check_right_after_the_next_message_is_saved_leaves_the_first_waiting() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let body = json!({"kwant_id": env.ann, "prompt": "The GREEN list.", "sender_id": "user"});
+    let sent = env.stopped_once_saved("/api/chat/send", body, &env.ann, "The GREEN list.").await;
+    env.pass().await;
+    assert!(sent.await.status().is_success());
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "The GREEN list.").await;
+}
+
+#[tokio::test]
+async fn a_check_right_after_the_next_message_is_saved_in_a_thread_leaves_the_first_waiting() {
+    let env = setup("out", true).await;
+    let own = env.state.db.create_thread(&env.ann, "Own", "chat", None, "user").await.unwrap().id;
+    let body = |text: &str| json!({"thread_id": own, "prompt": text, "sender_id": "user"});
+    ok(&env.app, "POST", "/api/chat/send", Some(body("The BLUE list."))).await;
+    env.idle(&own).await;
+    let sent = env.stopped_once_saved("/api/chat/send", body("The GREEN list."), &own, "The GREEN list.").await;
+    env.pass().await;
+    assert!(sent.await.status().is_success());
+    env.idle(&own).await;
+    env.assert_both_wait_for_one_answer(&own, "The BLUE list.", "The GREEN list.").await;
+}
+
+#[tokio::test]
+async fn a_check_right_after_an_answer_to_a_question_is_saved_leaves_the_first_waiting() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let uri = format!("/api/questions/{}/answer", env.question().await);
+    let sent = env.stopped_once_saved(&uri, json!({"text": "TUESDAY"}), &env.ann, "TUESDAY").await;
+    env.pass().await;
+    assert!(sent.await.status().is_success());
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "TUESDAY").await;
+}
+
+/// The next message's turn is running, and is refused after the check.
+#[tokio::test]
+async fn a_check_while_the_next_messages_turn_runs_leaves_the_first_waiting() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.stop_scheduler().await;
+    env.sign_in_as("expired").await;
+    env.hold_turns();
+    let body = json!({"kwant_id": env.ann, "prompt": "The GREEN list.", "sender_id": "user"});
+    ok(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    env.a_turn_is_held().await;
+    env.start_scheduler();
+    env.pass().await;
+    env.let_go();
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "The GREEN list.").await;
+}
+
+#[tokio::test]
+async fn a_check_while_the_turn_with_an_answer_to_a_question_runs_leaves_the_first_waiting() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let q = env.question().await;
+    env.stop_scheduler().await;
+    env.sign_in_as("expired").await;
+    env.hold_turns();
+    ok(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "TUESDAY"}))).await;
+    env.a_turn_is_held().await;
+    env.start_scheduler();
+    env.pass().await;
+    env.let_go();
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "TUESDAY").await;
+}
+
+/// The first message's turn is already in line when the person writes again. It looks at the chat once
+/// more when its turn comes, and makes way: it neither waits for itself nor is lost.
+#[tokio::test]
+async fn a_kept_message_whose_turn_comes_before_the_next_ones_makes_way_and_waits_on() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let Ok(place) = env.state.turns.limiter.try_acquire_in(&env.ann, Some(&env.ann)) else { panic!("the chat is quiet") };
+    let in_line = |n: usize| {
+        let limiter = env.state.turns.limiter.clone();
+        async move { limiter.load("").2 == n }
+    };
+    env.sign_in_as("expired").await;
+    env.pass().await;
+    wait_for("the kept message's turn to be in line", || in_line(1)).await;
+    let body = json!({"kwant_id": env.ann, "prompt": "The GREEN list.", "sender_id": "user"});
+    ok(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    wait_for("the next message's turn to be in line", || in_line(2)).await;
+    drop(place);
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "The GREEN list.").await;
+}
+
+/// The other way round: the next message gets its answer, so the first one is over.
+#[tokio::test]
+async fn a_check_while_the_next_message_is_being_answered_does_not_answer_the_first_as_well() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.stop_scheduler().await;
+    env.sign_in().await;
+    env.hold_turns();
+    let body = json!({"kwant_id": env.ann, "prompt": "The BLUE list, again.", "sender_id": "user"});
+    ok(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    env.a_turn_is_held().await;
+    env.start_scheduler();
+    env.pass().await;
+    env.let_go();
+    env.assert_answered_once(&env.ann).await;
+    let asked = env.asked();
+    assert!(asked.len() == 1 && asked[0].contains("The BLUE list, again."), "{asked:?}");
+    assert_eq!(env.cards().await, [Value::Null], "the card offers Send again");
 }

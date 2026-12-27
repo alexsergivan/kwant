@@ -5679,6 +5679,9 @@ async fn send_chat_routed(
     mut payload: SendChatPayload,
     from_person: bool,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    // Until this returns: by then its turn has a job, if it gets one (see `kept_messages::moved_on`)
+    let message_id = payload.message_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+    let _arriving = state.turns.arriving(message_id);
     let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
