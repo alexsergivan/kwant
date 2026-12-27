@@ -1,0 +1,129 @@
+<!doctype html>
+<!-- The strip under the menu bar while a server uses something on this Mac (share/strip.rs says
+     what it reads, share/window.rs puts it up). From Mira's design (mac-link, part 2). Every word
+     a server sent is set as text, never as HTML. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<title>In use on this Mac</title>
+<style>
+:root {
+  --overlay: #ffffff; --ink: #1c1838; --muted: #5f5886; --hairline: rgba(30, 24, 64, .16);
+  --control: #857eab; --hover: #efecf7; --accent: #5b44d4; --on-accent: #ffffff; --accent-ink: #5340c9;
+  --working: #2c5fcf; --focus: #5b44d4; --raise: 0 6px 18px -6px rgb(29 24 64 / .28);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --overlay: #221c44; --ink: #f4f2ff; --muted: #a7a1cd; --hairline: rgba(255, 255, 255, .14);
+    --control: #716aa6; --hover: #2a2358; --accent: #a593ff; --on-accent: #140f2e; --accent-ink: #b9adff;
+    --working: #94b5ff; --focus: #b3a5ff;
+    --raise: 0 1px 0 0 rgb(255 255 255 / .05) inset, 0 6px 18px -6px rgb(6 3 20 / .7);
+  }
+}
+* { box-sizing: border-box; }
+html { overflow: hidden; }
+html, body { margin: 0; background: transparent; }
+body { font: 13px/17px Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: var(--ink); user-select: none; -webkit-user-select: none; cursor: default; }
+.strip {
+  display: flex; align-items: center; gap: 10px; width: 440px; height: 52px; margin: 8px auto 0; padding: 0 8px 0 10px;
+  border-radius: 26px; background: var(--overlay); box-shadow: inset 0 0 0 1px var(--hairline), var(--raise);
+  opacity: 0; transform: translateY(-6px); transition: opacity 120ms linear, transform 120ms ease-in;
+  visibility: hidden;
+}
+.strip.in { opacity: 1; transform: none; visibility: visible; transition: opacity 160ms ease-out, transform 160ms ease-out; }
+.av { width: 32px; height: 32px; flex: none; display: grid; place-items: center; }
+.av svg.kw-face { display: block; border-radius: 50%; }
+.av.letter { border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; }
+.av.mac { color: var(--accent-ink); margin: 0 6px 0 8px; width: 16px; height: 16px; }
+.t { min-width: 0; flex: 1; }
+.t p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.t p + p { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted); }
+.live { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--working); margin-right: 6px; vertical-align: 2px; animation: live 1.6s ease-in-out infinite; }
+@keyframes live { 50% { opacity: .35; } }
+button {
+  flex: none; min-height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--control);
+  background: transparent; color: var(--ink); font-family: inherit; font-size: 12px; line-height: 16px; font-weight: 500; cursor: pointer;
+}
+button:hover { background: var(--hover); }
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .strip, .strip.in { transform: none; transition: opacity 120ms linear; } .live { animation: none; } }
+</style></head>
+<body>
+<div class="strip" id="strip" role="group" data-tauri-drag-region="deep">
+  <span class="av" id="av" aria-hidden="true"></span>
+  <div class="t"><p><span class="live" id="live" aria-hidden="true"></span><span id="title"></span></p><p id="detail"></p></div>
+  <button type="button" id="act"></button>
+</div>
+<p class="said" id="said" role="status"></p>
+<script src="creatures.js"></script>
+<script>
+(function () {
+  var ipc = window.__TAURI_INTERNALS__;
+  var strip = document.getElementById('strip');
+  var av = document.getElementById('av');
+  var live = document.getElementById('live');
+  var title = document.getElementById('title');
+  var detail = document.getElementById('detail');
+  var act = document.getElementById('act');
+  var said = document.getElementById('said');
+  var shown = null;
+  var last = '';
+  var MAC = '<svg viewBox="0 0 7 7" width="16" height="16" shape-rendering="crispEdges" fill="currentColor"><rect x="1" y="1" width="5" height="1"/><rect x="1" y="2" width="1" height="1"/><rect x="5" y="2" width="1" height="1"/><rect x="1" y="3" width="1" height="1"/><rect x="5" y="3" width="1" height="1"/><rect x="1" y="4" width="5" height="1"/><rect x="0" y="5" width="7" height="1"/></svg>';
+
+  function face(s) {
+    var creature = window.kwCreature;
+    av.textContent = '';
+    if (s.kind === 'using' && s.bot) {
+      if (s.avatar && creature && creature.isStyleId(s.avatar)) {
+        av.className = 'av';
+        av.innerHTML = creature.creatureSvg(s.avatar, s.bot, 32);
+      } else {
+        av.className = 'av letter';
+        av.textContent = Array.from(s.bot)[0].toUpperCase();
+      }
+    } else {
+      av.className = 'av mac';
+      av.innerHTML = MAC;
+    }
+  }
+
+  function show(s) {
+    var text = JSON.stringify(s);
+    if (text === last) return;
+    last = text;
+    shown = s;
+    if (!s) {
+      strip.classList.remove('in');
+      said.textContent = '';
+      return;
+    }
+    // said once, when it comes up: not for every call
+    if (!strip.classList.contains('in')) said.textContent = s.title;
+    face(s);
+    live.hidden = s.kind !== 'using';
+    title.textContent = s.title;
+    detail.textContent = s.detail || '';
+    detail.hidden = !s.detail;
+    act.textContent = s.kind === 'stopped' ? 'Turn back on' : (s.shares.length > 1 ? 'Stop all' : 'Stop');
+    strip.setAttribute('aria-label', s.title);
+    strip.classList.add('in');
+  }
+
+  function look() {
+    if (!ipc) return Promise.resolve();
+    return ipc.invoke('strip_state').then(show, function () { show(null); });
+  }
+
+  act.addEventListener('click', function () {
+    if (!ipc || !shown) return;
+    var done = shown.kind === 'stopped' ? ipc.invoke('strip_resume') : ipc.invoke('strip_stop', { shares: shown.shares });
+    done.then(look, look);
+  });
+
+  // pictures and tests set the strip without the app
+  window.kwStrip = { show: show };
+  look();
+  setInterval(look, 300);
+})();
+</script>
+</body></html>

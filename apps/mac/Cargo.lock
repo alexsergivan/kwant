@@ -2764,12 +2764,16 @@ dependencies = [
 name = "kwant"
 version = "0.12.43"
 dependencies = [
+ "chrono",
  "dirs",
  "futures-util",
  "kwnt",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "reqwest 0.12.28",
+ "ring",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -2777,9 +2781,13 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
+ "tokio-tungstenite",
+ "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "webkit2gtk",
  "zbus 6.8.0",
 ]
@@ -5822,7 +5830,9 @@ checksum = "edc5f74e248dc973e0dbb7b74c7e0d6fcc301c694ff50049504004ef4d0cdcd9"
 dependencies = [
  "futures-util",
  "log",
+ "native-tls",
  "tokio",
+ "tokio-native-tls",
  "tungstenite",
 ]
 
@@ -6083,6 +6093,7 @@ dependencies = [
  "http",
  "httparse",
  "log",
+ "native-tls",
  "rand 0.8.8",
  "sha1",
  "thiserror 1.0.69",

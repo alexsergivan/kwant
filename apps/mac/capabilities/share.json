@@ -1,0 +1,22 @@
+{
+  "identifier": "share",
+  "description": "The bundled Share window and strip: what this Mac shares with a server, and Stop. Local only: a server's own pages get no commands, so none of them can share, list or start anything.",
+  "local": true,
+  "windows": ["share-*", "strip-*"],
+  "permissions": [
+    "allow-share-state",
+    "allow-share-set",
+    "allow-share-space",
+    "allow-share-add",
+    "allow-share-remove",
+    "allow-share-use-new",
+    "allow-share-details",
+    "allow-share-choose-bots",
+    "allow-share-sign-in",
+    "allow-share-update",
+    "allow-strip-state",
+    "allow-strip-stop",
+    "allow-strip-resume",
+    "core:window:allow-start-dragging"
+  ]
+}

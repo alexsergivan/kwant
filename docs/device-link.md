@@ -6,8 +6,8 @@ Mac connects out to the server, so nothing on the Mac has to be reachable from o
 This is the contract between the two: the link, the list of shared servers and the person's routes.
 Both sides are built from the same definitions, `src/device_link/proto.rs`.
 
-**Not there yet:** calling a tool over the link. Until then bots don't see shared servers at all, and
-the Mac app has no switch for it. The frames for calls are fixed below so both sides can be built.
+**Not there yet:** the server calling a tool over the link. Until then bots don't see shared servers at
+all. The Mac app's side is built, see [On the Mac](#on-the-mac).
 
 ## Linking
 
@@ -150,3 +150,25 @@ called.
 Fetch the list again.
 
 The ordinary MCP routes also work on a shared server, within limits: see [mcp-api.md](mcp-api.md).
+
+## On the Mac
+
+The code is in `apps/mac/src/share/`. Sharing is offered by the Mac app only: a row per signed-in server in
+the menu bar menu, "Share with <host>…".
+
+- **Nothing is shared** until a switch in that window is turned on. The window lists the stdio servers in the
+  settings of Claude Code, Claude Desktop, Cursor and Codex, and those added by command.
+- **Only the app's own two pages** (the window and the strip) can turn anything on, off or back on. A server's
+  pages have no command for it, and which server a window is about comes from the window, not from its page.
+- **The command is copied** when it is shared. A later change in a config file is shown, and used only after
+  "Use the new one". The values of its environment variables are copied too, into a file only the person can
+  read. None of this is ever sent.
+- **Shared programs** run with the person's `PATH`, in their home folder, without the app's own environment or
+  sign-in, each in its own process group. They end when the app quits. After a crash the next start ends what
+  was left, and only a process whose pid, start time and command all match what was written down.
+- **Every call is checked on the Mac**: a share that is off, stopped or unknown answers `not_shared`.
+- **While a call runs** a strip under the menu bar names the server and what it uses. Stop takes it out of the
+  list and cancels its calls.
+- **Signing out or removing a server** ends its sharing at once, also without a network.
+- **The Mac's own log** (`mac-share.log`) has one line per call: time, server, bot, the shared server's name,
+  tool, outcome, duration and the call's id. Never arguments, results or command lines.

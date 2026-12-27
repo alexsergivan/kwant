@@ -173,6 +173,15 @@ pub async fn check(client: &reqwest::Client, origin: &Origin) -> Result<String, 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
 
+impl Token {
+    /// The `Cookie` header this sign-in goes out as, marked sensitive. `None`: not a header value.
+    pub(crate) fn cookie_header(&self) -> Option<reqwest::header::HeaderValue> {
+        let mut header = reqwest::header::HeaderValue::from_str(&format!("{COOKIE}={}", self.0)).ok()?;
+        header.set_sensitive(true);
+        Some(header)
+    }
+}
+
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Token([redacted])")
@@ -243,10 +252,8 @@ pub enum Answer {
 /// Adds the sign-in cookie (marked sensitive, so it never shows in a debug print). `None`: the
 /// token can't be a header value (then the place reads as signed out).
 fn with_cookie(request: reqwest::RequestBuilder, token: Option<&Token>) -> Option<reqwest::RequestBuilder> {
-    let Some(Token(value)) = token else { return Some(request) };
-    let mut header = reqwest::header::HeaderValue::from_str(&format!("{COOKIE}={value}")).ok()?;
-    header.set_sensitive(true);
-    Some(request.header(reqwest::header::COOKIE, header))
+    let Some(token) = token else { return Some(request) };
+    Some(request.header(reqwest::header::COOKIE, token.cookie_header()?))
 }
 
 /// GET one of kwant's API paths on the server with the sign-in cookie.

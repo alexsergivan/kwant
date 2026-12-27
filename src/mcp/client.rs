@@ -16,7 +16,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -196,6 +196,22 @@ async fn wait_alive<F: Future>(fut: F, idle: Duration, ceiling: Duration, clock:
     }
 }
 
+/// What a caller that keeps a stdio server running for days wants besides [`McpClient::connect`]
+/// (mac-link: the Mac app sharing a server). A restart starts the server with the same ones.
+#[derive(Clone, Default)]
+pub struct StdioOptions {
+    /// Starts the server as the leader of its own process group, so the caller can end everything
+    /// it started. Ending that group is the caller's job: the client kills only the server itself.
+    pub own_process_group: bool,
+    /// The pid of every process this client starts, restarts included.
+    pub on_spawn: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+    /// Told when the server says its tool list changed.
+    pub tools_changed: Option<Arc<Notify>>,
+    /// Keeps what the server writes to stderr out of kwnt's log: it can hold what a call was
+    /// given, and [`McpClient::stderr_tail`] still has it.
+    pub private_stderr: bool,
+}
+
 struct StdioTransport {
     child: Mutex<Option<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -211,6 +227,7 @@ struct StdioConn {
     current: StdMutex<Arc<StdioTransport>>,
     server: McpServer,
     cwd: Option<PathBuf>,
+    options: StdioOptions,
     /// Held while the server is started again, so calls that found it exited start it once.
     restart: Mutex<()>,
     respawns: AtomicUsize,
@@ -221,6 +238,15 @@ struct StdioConn {
 impl StdioConn {
     fn current(&self) -> Arc<StdioTransport> {
         self.current.lock().unwrap().clone()
+    }
+
+    /// What of a process's stderr goes into a log line.
+    fn logged(&self, s: &StdioTransport) -> String {
+        if self.options.private_stderr {
+            String::new()
+        } else {
+            s.tail().trim().to_string()
+        }
     }
 }
 
@@ -365,13 +391,19 @@ pub(crate) fn result_text_with(result: &Value, instead: impl Fn(usize) -> Option
 impl McpClient {
     /// Starts or connects to `server` and completes the MCP handshake. Stdio servers run in `cwd`.
     pub async fn connect(server: &McpServer, cwd: Option<&Path>) -> Result<Self, McpError> {
+        Self::connect_with(server, cwd, StdioOptions::default()).await
+    }
+
+    /// [`Self::connect`] with [`StdioOptions`]; they change nothing for a server over HTTP.
+    pub async fn connect_with(server: &McpServer, cwd: Option<&Path>, options: StdioOptions) -> Result<Self, McpError> {
         let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
         let progress: Progress = Arc::default();
         let transport = match server.transport.as_str() {
             "stdio" => Transport::Stdio(StdioConn {
-                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd, progress.clone())?)),
+                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd, &options, progress.clone())?)),
                 server: server.clone(),
                 cwd: cwd.map(Path::to_path_buf),
+                options,
                 restart: Mutex::new(()),
                 respawns: AtomicUsize::new(0),
                 live: AtomicBool::new(false),
@@ -404,7 +436,12 @@ impl McpClient {
         }
     }
 
-    fn spawn_stdio(server: &McpServer, cwd: Option<&Path>, progress: Progress) -> Result<StdioTransport, McpError> {
+    fn spawn_stdio(
+        server: &McpServer,
+        cwd: Option<&Path>,
+        options: &StdioOptions,
+        progress: Progress,
+    ) -> Result<StdioTransport, McpError> {
         let program = server.command.as_deref().ok_or_else(|| McpError::Spawn("no command".into()))?;
         let mut cmd = Command::new(program);
         cmd.args(&server.args).env_clear();
@@ -418,7 +455,14 @@ impl McpClient {
             cmd.current_dir(dir);
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        if options.own_process_group {
+            crate::drivers::cli::own_process_group(&mut cmd);
+        }
         let mut child = cmd.spawn().map_err(|e| McpError::Spawn(format!("{program}: {e}")))?;
+        if let (Some(told), Some(pid)) = (&options.on_spawn, child.id()) {
+            told(pid);
+        }
+        let tools_changed = options.tools_changed.clone();
 
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn("no stdout".into()))?;
@@ -449,7 +493,11 @@ impl McpClient {
                         };
                         let _ = write_line(&stdin, &reply).await;
                     } else {
-                        // Notifications: progress keeps the call it names alive; the rest are ignored
+                        // Notifications: progress keeps the call it names alive; a changed tool list
+                        // is passed on to whoever asked; the rest are ignored
+                        if let Some(changed) = tools_changed.as_ref().filter(|_| msg["method"] == "notifications/tools/list_changed") {
+                            changed.notify_one();
+                        }
                         note_progress(&progress, &msg);
                     }
                 }
@@ -547,7 +595,14 @@ impl McpClient {
     }
 
     pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
-        let mut tools = Vec::new();
+        let tools: Vec<McpTool> = self.list_tool_entries().await?.iter().filter_map(tool_from_list_entry).collect();
+        super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
+        Ok(tools)
+    }
+
+    /// The `tools/list` entries as the server sent them, all pages.
+    pub async fn list_tool_entries(&self) -> Result<Vec<Value>, McpError> {
+        let mut entries = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_TOOL_PAGES {
             let params = match &cursor {
@@ -556,18 +611,17 @@ impl McpClient {
             };
             let result = self.request("tools/list", params).await?;
             let page = result["tools"].as_array().ok_or_else(|| McpError::Protocol("tools/list without tools".into()))?;
-            tools.extend(page.iter().filter_map(tool_from_list_entry));
+            entries.extend(page.iter().cloned());
             cursor = result["nextCursor"].as_str().map(str::to_string);
             if cursor.is_none() {
                 break;
             }
         }
-        super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
-        Ok(tools)
+        Ok(entries)
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, McpError> {
-        self.call(name, arguments, None).await
+        self.call(name, arguments, self.timeout, None).await
     }
 
     /// [`Self::call_tool`] that ends with [`McpError::Cancelled`] once `cancel` completes with a
@@ -585,12 +639,31 @@ impl McpClient {
         cancel: impl Future<Output = String> + Send,
     ) -> Result<ToolCallResult, McpError> {
         let cancel = std::pin::pin!(cancel);
-        self.call(name, arguments, Some(cancel)).await
+        self.call(name, arguments, self.timeout, Some(cancel)).await
     }
 
-    async fn call(&self, name: &str, arguments: Value, cancel: Option<Cancel<'_>>) -> Result<ToolCallResult, McpError> {
+    /// [`Self::call_tool_or_cancel`] that gives up after `idle` without a reply or progress, for a
+    /// caller told how long each call may take (mac-link: the server's row decides, not this client).
+    pub async fn call_tool_within(
+        &self,
+        name: &str,
+        arguments: Value,
+        idle: Duration,
+        cancel: impl Future<Output = String> + Send,
+    ) -> Result<ToolCallResult, McpError> {
+        let cancel = std::pin::pin!(cancel);
+        self.call(name, arguments, idle, Some(cancel)).await
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        arguments: Value,
+        idle: Duration,
+        cancel: Option<Cancel<'_>>,
+    ) -> Result<ToolCallResult, McpError> {
         let args = if arguments.is_object() { arguments } else { json!({}) };
-        let result = self.send("tools/call", json!({"name": name, "arguments": args}), true, cancel).await?;
+        let result = self.send("tools/call", json!({"name": name, "arguments": args}), true, idle, cancel).await?;
         Ok(ToolCallResult {
             text: result_text(&result),
             is_error: result["isError"].as_bool().unwrap_or(false),
@@ -599,13 +672,20 @@ impl McpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
-        self.send(method, params, false, None).await
+        self.send(method, params, false, self.timeout, None).await
     }
 
     /// One request. With `progress` (only `tools/call`), it carries `_meta.progressToken` = its id,
     /// and the server's `notifications/progress` for it keep the wait going past `timeout`, up to
     /// `ceiling` in total (mcp-progress-keeps-alive). `cancel` ends it early.
-    async fn send(&self, method: &str, mut params: Value, progress: bool, cancel: Option<Cancel<'_>>) -> Result<Value, McpError> {
+    async fn send(
+        &self,
+        method: &str,
+        mut params: Value,
+        progress: bool,
+        idle: Duration,
+        cancel: Option<Cancel<'_>>,
+    ) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let watch = progress.then(|| {
             params["_meta"] = json!({"progressToken": id});
@@ -613,13 +693,13 @@ impl McpClient {
         });
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let response = match &self.transport {
-            Transport::Stdio(conn) => self.stdio_call(conn, id, method, &msg, cancel).await?,
+            Transport::Stdio(conn) => self.stdio_call(conn, id, method, &msg, idle, cancel).await?,
             Transport::Http(h) => {
                 let clock = watch.as_ref().map(|w| &w.clock);
-                let answer = wait_alive(self.http_post(h, &msg, Some(id)), self.timeout, self.ceiling, clock);
+                let answer = wait_alive(self.http_post(h, &msg, Some(id)), idle, self.ceiling, clock);
                 self.http_or_cancel(id, answer, cancel)
                     .await?
-                    .map_err(|why| self.gave_up(why, method))??
+                    .map_err(|why| self.gave_up(why, method, idle))??
                     .ok_or_else(|| McpError::Protocol(format!("no response to {method}")))?
             }
         };
@@ -657,15 +737,16 @@ impl McpClient {
         id: i64,
         method: &str,
         msg: &Value,
+        idle: Duration,
         mut cancel: Option<Cancel<'_>>,
     ) -> Result<Value, McpError> {
         let seen = conn.current();
-        match self.stdio_request(&seen, id, method, msg, &mut cancel).await {
+        match self.stdio_request(&seen, id, method, msg, idle, &mut cancel).await {
             Err(StdioFail::Unsent) if conn.live.load(Ordering::SeqCst) => {}
             other => return other.map_err(StdioFail::into_error),
         }
         let fresh = self.respawn(conn, &seen).await?;
-        self.stdio_request(&fresh, id, method, msg, &mut cancel).await.map_err(StdioFail::into_error)
+        self.stdio_request(&fresh, id, method, msg, idle, &mut cancel).await.map_err(StdioFail::into_error)
     }
 
     /// Starts the stdio server again after process `dead` exited: stops what is left of it, spawns
@@ -682,29 +763,29 @@ impl McpClient {
         if used >= MAX_RESPAWNS {
             if used == MAX_RESPAWNS {
                 conn.respawns.store(used + 1, Ordering::SeqCst);
-                tracing::warn!(server = %self.server_name, stderr_tail = %dead.tail().trim(),
+                tracing::warn!(server = %self.server_name, stderr_tail = %conn.logged(dead),
                     "MCP server exited again after {MAX_RESPAWNS} restarts; not starting it again this turn");
             }
             return Err(McpError::Closed);
         }
         conn.respawns.store(used + 1, Ordering::SeqCst);
         dead.close().await;
-        let old_tail = dead.tail();
-        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref(), self.progress.clone()) {
+        let old_tail = conn.logged(dead);
+        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref(), &conn.options, self.progress.clone()) {
             Ok(t) => Arc::new(t),
             Err(e) => {
-                tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
+                tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail,
                     "MCP server exited and could not be started again");
                 return Err(e);
             }
         };
         if let Err(e) = self.stdio_handshake(&fresh).await {
             fresh.close().await;
-            tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
-                new_stderr_tail = %fresh.tail().trim(), "MCP server exited; started again, but its handshake failed");
+            tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail,
+                new_stderr_tail = %conn.logged(&fresh), "MCP server exited; started again, but its handshake failed");
             return Err(McpError::Closed);
         }
-        tracing::warn!(server = %self.server_name, restart = used + 1, stderr_tail = %old_tail.trim(),
+        tracing::warn!(server = %self.server_name, restart = used + 1, stderr_tail = %old_tail,
             "MCP server restarted after it exited");
         *conn.current.lock().unwrap() = fresh.clone();
         Ok(fresh)
@@ -715,7 +796,8 @@ impl McpClient {
     async fn stdio_handshake(&self, s: &StdioTransport) -> Result<(), McpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": Self::initialize_params()});
-        let response = self.stdio_request(s, id, "initialize", &init, &mut None).await.map_err(StdioFail::into_error)?;
+        let response =
+            self.stdio_request(s, id, "initialize", &init, self.timeout, &mut None).await.map_err(StdioFail::into_error)?;
         if let Some(err) = response.get("error") {
             return Err(rpc_error(err));
         }
@@ -728,6 +810,7 @@ impl McpClient {
         id: i64,
         method: &str,
         msg: &Value,
+        idle: Duration,
         cancel: &mut Option<Cancel<'_>>,
     ) -> Result<Value, StdioFail> {
         if let Some(why) = cancel.as_mut().and_then(|c| c.as_mut().now_or_never()) {
@@ -762,9 +845,9 @@ impl McpClient {
                 e => StdioFail::Error(e),
             });
         }
-        // A `tools/call` has an idle clock ([`Self::send`]); other requests wait `timeout`
+        // A `tools/call` has an idle clock ([`Self::send`]); other requests wait `idle`
         let clock = self.progress.lock().unwrap().get(&id).cloned();
-        let waiting = wait_alive(rx, self.timeout, self.ceiling, clock.as_ref());
+        let waiting = wait_alive(rx, idle, self.ceiling, clock.as_ref());
         let waited = match cancel {
             None => waiting.await,
             Some(cancel) => tokio::select! {
@@ -779,16 +862,16 @@ impl McpClient {
             Err(why) => {
                 s.pending.lock().unwrap().remove(&id);
                 let _ = write_line(&s.stdin, &cancelled_notice(id, "timeout")).await;
-                Err(StdioFail::Error(self.gave_up(why, method)))
+                Err(StdioFail::Error(self.gave_up(why, method, idle)))
             }
         }
     }
 
-    /// The `Timeout` for a wait that ended: it names the idle window (`timeout_secs`), or the
-    /// ceiling when a call that kept sending progress ran that long.
-    fn gave_up(&self, why: GaveUp, method: &str) -> McpError {
+    /// The `Timeout` for a wait that ended: it names the idle window, or the ceiling when a call
+    /// that kept sending progress ran that long.
+    fn gave_up(&self, why: GaveUp, method: &str, idle: Duration) -> McpError {
         let after = match why {
-            GaveUp::Idle => self.timeout,
+            GaveUp::Idle => idle,
             GaveUp::Ceiling => self.ceiling,
         };
         McpError::Timeout(after.as_secs(), method.to_string())

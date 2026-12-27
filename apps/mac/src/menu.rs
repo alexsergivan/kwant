@@ -109,6 +109,17 @@ pub struct Input<'a> {
     pub show_nudges: bool,
     /// "Update to x.y.z…" and whether it can be clicked.
     pub update: Option<(String, bool)>,
+    /// The servers this Mac can share with (mac-link). Empty where the app doesn't share.
+    pub sharing: &'a [Sharing],
+}
+
+/// What the menu says about sharing with one server.
+pub struct Sharing {
+    pub origin: String,
+    pub host: String,
+    /// While the server uses something here: the strip's line, and what can be stopped as
+    /// `(share_id, name)`.
+    pub using: Option<(String, Vec<(String, String)>)>,
 }
 
 pub fn model(input: &Input) -> Vec<Entry> {
@@ -142,6 +153,21 @@ pub fn model(input: &Input) -> Vec<Entry> {
     }
     if !out.is_empty() && !matches!(out.last(), Some(Entry::Separator)) {
         out.push(Entry::Separator);
+    }
+    // what is in use first: this is also the keyboard's way to Stop
+    for server in input.sharing {
+        let Some((line, shares)) = &server.using else { continue };
+        // "&" marks a shortcut letter in a native menu; a name's own "&" is doubled
+        let plain = |text: &str| text.replace('&', "&&");
+        out.push(Entry::item(&format!("using:{}", server.origin), plain(line), false));
+        for (share_id, name) in shares {
+            out.push(Entry::item(&format!("stop:{}|{share_id}", server.origin), format!("Stop {}", plain(name)), true));
+        }
+        out.push(Entry::Separator);
+    }
+    for server in input.sharing {
+        let text = format!("Share with {}…", short_host(&server.host));
+        out.push(Entry::item(&format!("share:{}", server.origin), text, true));
     }
     out.push(add);
     if !places.servers.is_empty() {
@@ -188,7 +214,14 @@ mod tests {
     }
 
     fn input<'a>(places: &'a Places, status: &'a dyn Fn(&Place) -> Status) -> Input<'a> {
-        Input { places, status, local_line: "2 approvals waiting for you".into(), show_nudges: true, update: None }
+        Input {
+            places,
+            status,
+            local_line: "2 approvals waiting for you".into(),
+            show_nudges: true,
+            update: None,
+            sharing: &[],
+        }
     }
 
     #[test]
@@ -200,6 +233,31 @@ mod tests {
             ["Open kwant", "(2 approvals waiting for you)", "—", "Show nudges ✓", "—", "Add a server…", "—", "Quit kwant"]
         );
         assert_eq!(badge(&p, &st), Some("2".into()));
+    }
+
+    #[test]
+    fn sharing_adds_a_row_per_server_and_a_stop_while_something_is_in_use() {
+        let mut p = Places::default();
+        let a = o("https://kwant.jumpin.games");
+        p.add_server(a.clone());
+        let st = |_: &Place| Status::Waiting(0);
+        let mut sharing =
+            vec![Sharing { origin: a.as_str(), host: a.host(), using: None }];
+        let idle = texts(&model(&Input { sharing: &sharing, ..input(&p, &st) }));
+        let at = idle.iter().position(|t| t == "Add a server…").expect("add");
+        assert_eq!(idle[at - 1], "Share with kwant.jumpin.games…");
+        assert!(!idle.iter().any(|t| t.starts_with("Stop ")));
+
+        sharing[0].using = Some((
+            "kwant.jumpin.games is using Roblox Studio".into(),
+            vec![("1".into(), "Roblox Studio".into())],
+        ));
+        let busy = model(&Input { sharing: &sharing, ..input(&p, &st) });
+        let shown = texts(&busy);
+        let line = shown.iter().position(|t| t == "(kwant.jumpin.games is using Roblox Studio)").expect("line");
+        assert_eq!(shown[line + 1], "Stop Roblox Studio");
+        let stop = format!("stop:{}|1", a.as_str());
+        assert!(busy.iter().any(|e| matches!(e, Entry::Item { id, .. } if *id == stop)));
     }
 
     #[test]
