@@ -52,7 +52,7 @@ curl -fsSL https://kwant.si/install.sh | sh
   <img src="docs/media/verified.webp" width="410" vspace="4" alt="A task marked Verified, 1 of 1. It shows what done looks like, that Ben owns it, and an evidence receipt: teammate review passed, checked by Ann.">
 </p>
 
-**Code is checked, and risky steps ask.** Before a push, kwant looks for secrets, made-up packages and weakened tests, and a second bot reviews the change. For a risky step you see the exact command. **Payments always ask.** [Dev mode](docs/dev-mode.md) · [Approvals](docs/approvals.md)
+**Code is checked, and risky steps ask.** In Dev mode, kwant looks for secrets, made-up packages and weakened tests before a bot pushes, and a second bot reviews the change. For a risky step you see the exact command. **Payments always ask.** [Dev mode](docs/dev-mode.md) · [Approvals](docs/approvals.md)
 
 <p align="center">
   <img src="docs/media/pre-push.webp" width="410" vspace="4" alt="A card titled Before Ben pushes, marked Fixing. Secrets, new packages, risk rules and a fresh-eyes review by another bot are fine. The tests row is red: 1 test removed, skipped or weakened.">
@@ -63,20 +63,20 @@ curl -fsSL https://kwant.si/install.sh | sh
 
 <p align="center">
   <img src="docs/media/needs-you.webp" width="410" vspace="4" alt="The Needs you page. Two items wait on the left. The open one, Speed up the search box, says Ann couldn't time it on the full 10,000-product catalogue, with the buttons Looks good and Ask Ann to redo.">
-  <img src="docs/media/phone.webp" width="410" vspace="4" alt="Two phone screens: Ben's approval card with the command npm run deploy and a large Allow once button, and the Needs you list.">
+  <img src="docs/media/phone.webp" width="410" vspace="4" alt="Two phone screens: Ben's approval card with the command npm run deploy and a large Allow once button, and the open Needs you item Speed up the search box with the buttons Looks good and Ask Ann to redo.">
 </p>
 
 **Ask once, and it runs.** Say “every morning” and a bot sets up a routine, with Undo. Ask for a quiz or a sign-up sheet and guests join by QR code, with no account. [Routines](https://kwant.si/docs/routines) · [Pocket apps](https://kwant.si/pocket-apps)
 
 <p align="center">
-  <img src="docs/media/routine.webp" width="410" vspace="4" alt="Ann set up a routine, Overnight error check, every day at 7:00 AM UTC, posting in the direct chat, with the buttons Undo, Edit and Pause.">
+  <img src="docs/media/routine.webp" width="410" vspace="4" alt="You write: Check the overnight errors every morning. Below, a card says Ann set up a routine, Overnight error check, every day at 7:00 AM UTC, posting in the direct chat, with the buttons Undo, Edit and Pause.">
   <img src="docs/media/pocket-app.webp" width="410" vspace="4" alt="A live pocket app, Friday 90s Quiz, with a QR code and a link for guests, and the buttons Open the remote, Big screen, See questions and End quiz.">
 </p>
 
 **Your spaces, your accounts.** Keep work and home apart, each with its own bots. Use the Claude, Codex or Grok logins you have, API keys, or your own model server. When one runs out, the next takes over. [Spaces](https://kwant.si/docs/spaces) · [Accounts](docs/llm-profiles.md)
 
 <p align="center">
-  <img src="docs/media/spaces.webp" width="410" vspace="4" alt="The rail with five spaces, one with a badge for 1 item waiting. The Trailhead space is open on its general channel, where a bot posted last week's digest.">
+  <img src="docs/media/spaces.webp" width="410" vspace="4" alt="Two spaces side by side, each with its own channels and bots. The shop, Trailhead Outfitters, has Ann, who is waiting for you, and Ben. Home has Planner and Paperwork.">
   <img src="docs/media/accounts.webp" width="410" vspace="4" alt="The AI accounts of a space: Claude is used first and Codex takes over if it runs out. Both are ready.">
 </p>
 
@@ -228,7 +228,7 @@ To turn it off, run `kwnt serve --no-laya`. The settings, and what to do behind 
 
 **Can I use my Claude or ChatGPT plan?** Yes. kwant runs the Claude, Codex or Grok CLI you're signed in to, so your plan covers the work. You can also add Anthropic, OpenAI or xAI API keys, or your own OpenAI- or Anthropic-compatible server. When one account runs out of usage, the turn moves to the next.
 
-**How is it different from Grok Bot, Claude Duet or OpenAI dots?** It's the same idea, a team of named bots you message, but open source, running on your own computer or server, with any of your accounts. And a task counts as done only after a check by kwant, a teammate or you. Side by side: [kwant vs Grok Bot](https://kwant.si/alternatives/grok-bot).
+**How is it different from Grok Bot, Claude Duet or OpenAI Dots?** It's the same idea, a team of named bots you message, but open source, running on your own computer or server, with any of your accounts. And a task counts as done only after a check by kwant, a teammate or you. Side by side: [kwant vs Grok Bot](https://kwant.si/alternatives/grok-bot).
 
 **Where does my data go?** It stays on your computer or server, in kwant's data folder (`~/.kwnt` by default). kwant has no telemetry and sends nothing to us. Your messages go only to the AI providers and services you add.
 
