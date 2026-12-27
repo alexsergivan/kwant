@@ -1066,6 +1066,53 @@ mod tests {
         assert!(reg.followed_up(&job.id, "b") && reg.asked_to_check(&job.id, "b"));
     }
 
+    /// Whoever was asked to check is followed up too, also when a retry is dropped at that moment.
+    /// Two threads drop retries all the time: were the two marks set one after the other, a drop
+    /// would land between them long before the rounds are over.
+    #[test]
+    fn a_retry_dropped_while_the_person_is_asked_to_check_frees_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        let over = AtomicBool::new(false);
+        let freed = std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !over.load(Ordering::Relaxed) {
+                        reg.retry_dropped(&job.id, "a");
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            let freed = (0..100_000).find(|_| {
+                {
+                    let mut inner = reg.lock();
+                    inner.followed_up.clear();
+                    inner.asked_to_check.clear();
+                }
+                reg.mark_asked_to_check(&job.id, "a");
+                !reg.followed_up(&job.id, "a")
+            });
+            over.store(true, Ordering::Relaxed);
+            freed
+        });
+        assert_eq!(freed, None, "asked to check, but free to go on, in this round");
+        assert!(reg.asked_to_check(&job.id, "a"));
+    }
+
+    #[test]
+    fn a_job_that_ended_gets_neither_mark() {
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        let id = job.id.clone();
+        reg.mark_asked_to_check(&id, "a");
+        assert!(reg.followed_up(&id, "a") && reg.asked_to_check(&id, "a"));
+        drop(job);
+        assert!(!reg.followed_up(&id, "a") && !reg.asked_to_check(&id, "a"), "gone with the job");
+        reg.mark_asked_to_check(&id, "a");
+        assert!(!reg.followed_up(&id, "a") && !reg.asked_to_check(&id, "a"), "too late for a mark");
+    }
+
     #[test]
     fn a_running_turn_counts_its_tool_calls_and_keeps_its_newest_usage() {
         use crate::drivers::events::{RuntimeEvent as E, TurnTag, UsageDetail};
