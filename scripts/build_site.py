@@ -1073,13 +1073,15 @@ def expand(body, root):
 REEL = "assets/media/demo-h.mp4"
 REEL_VTT = "assets/media/demo-h.vtt"
 REEL_POSTERS = ("assets/media/demo-h-poster-960.webp", "assets/media/demo-h-poster.webp")
-REEL_DESC = ("kwant demo, 67 seconds. A team of bots shares one chat and hands off work; a risky step waits for your "
-             "OK with the exact command, even from your phone. Ask for a quiz, a sign-up sheet or a Secret Santa and "
-             "friends join with a QR code, or start from a ready-made team for your shop, inbox or code. It runs on "
-             "your Mac, your PC, your own server or on Railway in one click. Recorded on a sample demo workspace, "
-             "with no real account or repo.")
-# The real length (demos-v2/final/demo-h.json: 67.00 s, ffprobe-confirmed). The label never claims a full minute.
-REEL_LENGTH = "1:07"
+REEL_DESC = ("kwant demo, 78 seconds. You ask a team of AI bots for something, the lead hands it to the right teammate, "
+             "and a task turns Verified only after a check. Before a push, kwant can check for leaked keys, new "
+             "packages and weakened tests and have another bot review it. A risky step waits for your OK with the exact "
+             "command, at your desk, on your phone (the phone app needs kwant on a server with an https address) or in "
+             "Telegram. Plain words become a routine, and friends join a quiz with a QR code, no account needed. kwant "
+             "is free and open source, for your Mac, PC or own server, with the Claude, ChatGPT or Grok account you "
+             "already have. Recorded on a sample demo workspace, with no real account or repo.")
+# The real length (demos-v3/final/demo-h.json: 1:18; ffprobe says 78.30 s).
+REEL_LENGTH = "1:18"
 
 
 def reel_markup(root):

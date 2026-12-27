@@ -52,7 +52,7 @@ Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account yo
 [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.45/kwant_0.12.45_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
-[Watch the demo 1:07](https://kwant.si/assets/media/demo-h.mp4?v=8323d0e25c)
+[Watch the demo 1:18](https://kwant.si/assets/media/demo-h.mp4?v=8ac154282c)
 
 Windows warns the first time because the app is still unsigned: click More info, then Run anyway.
 
