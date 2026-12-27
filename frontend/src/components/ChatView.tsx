@@ -57,7 +57,7 @@ import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, sav
 import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
-import { DelegationMeta, parseDelegationMeta } from '../threads';
+import { DelegationMeta, notStartedReason, parseDelegationMeta } from '../threads';
 import { QuestionMeta, answerCardId, foldedAnswerIds, foldedAnswerTexts, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
 import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
@@ -537,7 +537,7 @@ export interface ChatViewProps {
   /** P6: turns waiting behind the reply that runs in this chat, oldest first. Drawn under that reply. */
   queuedBeside?: QueuedState[];
   /** Draws a delegation note or result (messages with delegation `meta`). */
-  renderDelegation?: (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => React.ReactNode;
+  renderDelegation?: (msg: ChatMessage, meta: DelegationMeta, flash: boolean, reasonBelow: boolean) => React.ReactNode;
   /** Draws a bot's question card (messages with `ask_user` meta). */
   renderQuestion?: (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => React.ReactNode;
   /** Draws a bot's tool suggestion card (messages with `mcp_suggestion` meta). */
@@ -2631,17 +2631,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [arranged.messages, askCards]);
   // 32l: a teammate that waits on another gets a second `delegation_started` (same delegation_id) when it starts.
   // Only the first one on screen is the live handoff card; later ones are the quiet line with their own text.
-  const repeatStarts = useMemo(() => {
-    if (!renderDelegation) return null;
+  // not-started-says-it-once: `reasonBelow` is the hand-offs whose result here says why they never began.
+  const { repeatStarts, reasonBelow } = useMemo(() => {
     const seen = new Set<string>();
     const repeats = new Set<string>();
-    for (const m of listed) {
+    const told = new Set<string>();
+    for (const m of renderDelegation ? listed : []) {
       const d = m.meta ? parseDelegationMeta(m.meta) : null;
+      if (d && notStartedReason(d, m.text)) told.add(d.delegation_id);
       if (d?.kind !== 'delegation_started') continue;
       if (seen.has(d.delegation_id)) repeats.add(m.id);
       else seen.add(d.delegation_id);
     }
-    return repeats;
+    return { repeatStarts: repeats, reasonBelow: told };
   }, [listed, renderDelegation]);
   const liveNote = isStreaming ? liveSwitchNote(switchNotes ?? [], switchNoteFor, streamingSpeakerName || title) : null;
   // 36d (working-scene/design.md §5): the scene's region goes with the scene, so the end of the turn is said once
@@ -2799,8 +2801,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
       );
     const meta = msg.meta && renderDelegation ? parseDelegationMeta(msg.meta) : null;
-    if (meta && repeatStarts?.has(msg.id)) return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
-    if (meta && renderDelegation) return <React.Fragment key={msg.id}>{renderDelegation(msg, meta, flashId === msg.id)}</React.Fragment>;
+    if (meta && repeatStarts.has(msg.id)) return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
+    if (meta && renderDelegation) return <React.Fragment key={msg.id}>{renderDelegation(msg, meta, flashId === msg.id, meta.kind !== 'delegation_result' && reasonBelow.has(meta.delegation_id))}</React.Fragment>;
     const question = msg.meta && renderQuestion ? parseQuestionMeta(msg.meta) : null;
     if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, { ...question, saved_answer: savedAnswers?.get(question.question_id) }, flashId === msg.id)}</React.Fragment>;
     const humanStep = msg.meta && renderHumanStep ? parseHumanStepMeta(msg.meta) : null;
@@ -3413,7 +3415,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
-    listed, continued, savedAnswers, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
+    listed, continued, savedAnswers, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, reasonBelow, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,
