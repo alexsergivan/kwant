@@ -110,6 +110,11 @@ struct Running {
     seq: u64,
 }
 
+/// The row a click was on is gone.
+const GONE: &str = "That server is no longer there. Look again.";
+/// The window showed another command than the one that click would start now.
+const CHANGED: &str = "That command has changed. Look again.";
+
 /// A shared server: the kwant server's origin and the share's id.
 type Key = (String, String);
 
@@ -252,17 +257,22 @@ impl Hub {
         self.changed();
     }
 
-    /// A switch turned on in the Share window. `row` is the row's id there.
-    pub fn switch_on(self: &Arc<Self>, origin: &str, row: &str) -> Result<(), &'static str> {
+    /// A switch turned on. `row` is the row's id in the Share window, and `shown` the stamp of the
+    /// command that row showed there. "Turn back on", on the strip, shows no command and passes
+    /// none: the copy that was stopped starts again.
+    pub fn switch_on(self: &Arc<Self>, origin: &str, row: &str, shown: Option<&str>) -> Result<(), &'static str> {
         let found = found::look(&self.home);
         let share_id = {
             let mut inner = self.lock();
             let rows = view::rows(&inner.saved, origin, &found);
-            let row = rows.into_iter().find(|r| r.id == row).ok_or("That server is no longer there. Look again.")?;
+            let row = rows.into_iter().find(|r| r.id == row).ok_or(GONE)?;
+            if shown.is_some_and(|shown| shown != view::stamp(&row.name, &row.program)) {
+                return Err(CHANGED);
+            }
             let server = inner.saved.server(origin);
             server.cleared = None;
-            let share_id = match row.share_id {
-                Some(id) => id,
+            let share_id = match &row.share_id {
+                Some(id) => id.clone(),
                 None => {
                     server.shares.push(Share {
                         share_id: store::new_id(),
@@ -276,11 +286,17 @@ impl Hub {
                     server.shares.last().expect("just pushed").share_id.clone()
                 }
             };
-            let share = server.share_mut(&share_id).ok_or("That server is no longer there. Look again.")?;
+            let share = server.share_mut(&share_id).ok_or(GONE)?;
+            let before = share.clone();
+            // off, the window shows the command its settings file has now: that one is copied
+            if !share.on && shown.is_some() {
+                share.program = row.program;
+                share.found_in = row.found_in;
+            }
             share.on = true;
             if !self.save(&inner) {
                 if let Some(share) = inner.saved.server(origin).share_mut(&share_id) {
-                    share.on = false;
+                    *share = before;
                 }
                 return Err("kwant couldn't save that. Check that ~/.kwnt can be written.");
             }
@@ -330,13 +346,18 @@ impl Hub {
         self.changed();
     }
 
-    fn drop_share(&self, inner: &mut Inner, origin: &str, share_id: &str) {
-        let key = (origin.to_string(), share_id.to_string());
+    /// Ends a share's calls, running or waiting for a place. The server is told.
+    fn cancel_calls(inner: &mut Inner, origin: &str, share_id: &str) {
         for call in inner.calls.values_mut().filter(|c| c.origin == origin && c.share_id == share_id) {
             if let Some(cancel) = call.cancel.take() {
                 let _ = cancel.send(DropCall::Stopped);
             }
         }
+    }
+
+    fn drop_share(&self, inner: &mut Inner, origin: &str, share_id: &str) {
+        let key = (origin.to_string(), share_id.to_string());
+        Self::cancel_calls(inner, origin, share_id);
         inner.first_start.remove(&key);
         inner.did_not_start.remove(&key);
         if let Some(runner) = inner.runners.remove(&key) {
@@ -445,25 +466,30 @@ impl Hub {
         self.changed();
     }
 
-    /// "Use the new one": copies the command the config file has now.
-    pub fn use_new(self: &Arc<Self>, origin: &str, share_id: &str) {
+    /// "Use the new one": copies the command the config file has now, when that is still the one
+    /// the window showed (`shown` is its stamp).
+    pub fn use_new(self: &Arc<Self>, origin: &str, share_id: &str, shown: &str) -> Result<(), &'static str> {
         let found = found::look(&self.home);
         {
             let mut inner = self.lock();
             let row =
                 view::rows(&inner.saved, origin, &found).into_iter().find(|r| r.share_id.as_deref() == Some(share_id));
-            let Some((program, found_in)) = row.and_then(|r| r.newer) else {
-                return;
-            };
-            let Some(share) = inner.saved.server(origin).share_mut(share_id) else {
-                return;
-            };
+            let (program, found_in) = row
+                .and_then(|r| {
+                    let (program, found_in) = r.newer?;
+                    (view::stamp(&r.name, &program) == shown).then_some((program, found_in))
+                })
+                .ok_or(CHANGED)?;
+            let share = inner.saved.server(origin).share_mut(share_id).ok_or(GONE)?;
             share.program = program;
             share.found_in = found_in;
             self.save(&inner);
+            // a call allowed for the old command is not run on the new one
+            Self::cancel_calls(&mut inner, origin, share_id);
         }
         self.run(origin, share_id);
         self.changed();
+        Ok(())
     }
 
     pub fn details(&self, origin: &str, share_id: &str) -> Option<String> {
@@ -520,7 +546,7 @@ impl Hub {
     pub fn resume(self: &Arc<Self>, origin: &str) {
         let shares = self.lock().strips.get_mut(origin).map(strip::Memory::take_stopped).unwrap_or_default();
         for share_id in shares {
-            if let Err(e) = self.switch_on(origin, &share_id) {
+            if let Err(e) = self.switch_on(origin, &share_id, None) {
                 tracing::info!(reason = e, "couldn't turn a shared server back on");
             }
         }

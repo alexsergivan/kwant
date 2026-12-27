@@ -303,18 +303,21 @@ pub async fn share_state<R: Runtime>(app: AppHandle<R>, webview: Webview<R>) -> 
     blocking(move || state_of(&hub, &origin)).await
 }
 
-/// A switch. `id` is the row's.
+/// A switch. `id` is the row's; `shown`, needed to turn on, the stamp of the command it showed.
 #[tauri::command]
 pub async fn share_set<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     id: String,
     on: bool,
+    shown: Option<String>,
 ) -> Result<Value, Value> {
     let (hub, origin) = asked(&app, &webview, SHARE_PREFIX)?;
     blocking(move || {
         if on {
-            hub.switch_on(&origin.as_str(), &id).map_err(|e| error("not_shared", e, None))?;
+            // the page always sends what it showed; no stamp matches an empty one
+            let shown = shown.unwrap_or_default();
+            hub.switch_on(&origin.as_str(), &id, Some(&shown)).map_err(|e| error("not_shared", e, None))?;
         } else {
             hub.switch_off(&origin.as_str(), &id);
         }
@@ -366,13 +369,18 @@ pub async fn share_remove<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, id
 }
 
 #[tauri::command]
-pub async fn share_use_new<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, id: String) -> Result<Value, Value> {
+pub async fn share_use_new<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
+    id: String,
+    shown: String,
+) -> Result<Value, Value> {
     let (hub, origin) = asked(&app, &webview, SHARE_PREFIX)?;
     blocking(move || {
-        hub.use_new(&origin.as_str(), &id);
-        state_of(&hub, &origin)
+        hub.use_new(&origin.as_str(), &id, &shown).map_err(|e| error("not_changed", e, None))?;
+        Ok(state_of(&hub, &origin))
     })
-    .await
+    .await?
 }
 
 /// What a server that didn't start printed last.

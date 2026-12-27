@@ -177,9 +177,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       case 'choose_bots':
         return link('Choose bots', key, function () { call('share_choose_bots', { id: id }); });
       case 'use_new':
-        return link('Use the new one', key, function () { change('share_use_new', { id: id }, id); });
+        return link('Use the new one', key, function () { change('share_use_new', { id: id, shown: row.new_stamp }, id); });
       case 'try_again':
-        return link('Try again', key, function () { delete details[at]; change('share_set', { id: id, on: true }, id); });
+        return link('Try again', key, function () { delete details[at]; change('share_set', { id: id, on: true, shown: row.stamp }, id); });
       case 'remove':
         return link('Remove', key, function () { change('share_remove', { id: id }, id); });
       default:
@@ -211,7 +211,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     sw.dataset.key = keys[row.id] + ' switch';
     sw.addEventListener('click', function () {
       if (added === row.id) added = null;
-      change('share_set', { id: row.id, on: row.switch === 'off' }, row.id);
+      change('share_set', { id: row.id, on: row.switch === 'off', shown: row.stamp }, row.id);
     });
     li.appendChild(sw);
 

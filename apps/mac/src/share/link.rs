@@ -653,6 +653,10 @@ impl CallTask {
         let running = {
             let inner = self.hub.lock();
             let runner = inner.runners.get(&(self.origin.clone(), call.share_id.clone()));
+            // the call was allowed for one command: it never runs on another
+            if runner.is_some_and(|r| *r.program() != self.program) {
+                return Err(cancel_error());
+            }
             runner.map(|r| {
                 r.call(call.tool.clone(), call.arguments.clone(), Duration::from_secs(seconds as u64), async move {
                     // a sender dropped without a word is not a reason to stop

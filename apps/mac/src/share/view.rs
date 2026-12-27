@@ -23,7 +23,9 @@ pub struct Row {
     pub newer: Option<(Program, Vec<String>)>,
 }
 
-fn row_id(name: &str, program: &Program) -> String {
+/// Names a server by its name and everything that would run. It is an unshared row's id, and what
+/// the page sends back with a click that starts a command: the one it was showing.
+pub(super) fn stamp(name: &str, program: &Program) -> String {
     let text = json!([name, program.command, program.args, program.env]).to_string();
     let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
     format!("f:{}", super::store::hex(&digest.as_ref()[..12]))
@@ -92,7 +94,7 @@ pub fn rows(saved: &Saved, origin: &str, found: &[Found]) -> Vec<Row> {
     for (at, b) in base.into_iter().enumerate() {
         if !taken[at] {
             let row = Row {
-                id: row_id(&b.name, &b.program),
+                id: stamp(&b.name, &b.program),
                 share_id: None,
                 by_command: b.found_in.is_empty(),
                 name: b.name,
@@ -164,8 +166,8 @@ fn say(inner: &Inner, origin: &str, host: &str, label: &str, signed_in: bool) ->
         Status::Replaced => line(
             "mut",
             format!(
-                "Another copy of kwant on this Mac is sharing with {host}, so this one isn’t. Quit the other copy, \
-                 then open this one again."
+                "Another copy of kwant on this Mac is sharing with {host}, so this one isn’t. Quit both copies, \
+                 then open kwant again."
             ),
         ),
         Status::Connected => line("ok", format!("Connected. The server calls this Mac “{label}”.")),
@@ -226,7 +228,7 @@ pub(super) fn window(inner: &Inner, origin: &str, host: &str, label: &str, signe
                         }
                         (Some(State::Failed { .. }), Some(from)) => {
                             tone = "warn";
-                            acts = vec!["use_new", "show_details"];
+                            acts = vec!["use_new", "show_new", "show_details"];
                             format!("It isn’t running, and its command changed in {from}.")
                         }
                         (Some(State::Failed { .. }), None) => {
@@ -269,6 +271,8 @@ pub(super) fn window(inner: &Inner, origin: &str, host: &str, label: &str, signe
                 "command": found::shown_command(&row.program),
                 "uses": uses(&row.program),
                 "new_command": row.newer.as_ref().map(|(p, _)| found::shown_command(p)),
+                "stamp": stamp(&row.name, &row.program),
+                "new_stamp": row.newer.as_ref().map(|(p, _)| stamp(&row.name, p)),
             })
         })
         .collect();

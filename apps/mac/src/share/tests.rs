@@ -68,13 +68,19 @@ impl Home {
         for sub in ["home", "data", "gates"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
         }
+        let home = Home { dir };
+        home.configure(SCRIPT);
+        home
+    }
+
+    /// Claude Code's file, with `script` as what starts the server.
+    fn configure(&self, script: &str) {
         let config = json!({ "mcpServers": { "fake": {
             "command": "sh",
-            "args": ["-c", SCRIPT],
-            "env": { "GATES": dir.path().join("gates") },
+            "args": ["-c", script],
+            "env": { "GATES": self.dir.path().join("gates") },
         } } });
-        std::fs::write(dir.path().join("home/.claude.json"), config.to_string()).unwrap();
-        Home { dir }
+        std::fs::write(self.dir.path().join("home/.claude.json"), config.to_string()).unwrap();
     }
 
     fn gate(&self, name: &str) -> std::path::PathBuf {
@@ -279,11 +285,39 @@ impl Conn {
     }
 }
 
+/// After the last share went off: the server takes the empty list, and the Mac hangs up.
+async fn unlinked(hub: &Hub, mut conn: Conn) {
+    while !matches!(conn.next().await, MacFrame::Shares { shares, .. } if shares.is_empty()) {}
+    until("nothing is left to say", || hub.lock().tasks.is_empty()).await;
+}
+
+/// The window's one row, as it shows now.
+fn row(hub: &Hub, origin: &str) -> Value {
+    hub.window_state(origin, "test")["rows"][0].clone()
+}
+
+/// The switch of a row, turned on as the page does it: with the command that row was showing.
+fn click(hub: &Arc<Hub>, origin: &str, row: &Value) -> Result<(), &'static str> {
+    hub.switch_on(origin, row["id"].as_str().unwrap(), Some(row["stamp"].as_str().unwrap()))
+}
+
 /// Turns the one found server on for `origin`, and answers its share id.
 fn switch_on(hub: &Arc<Hub>, origin: &str) -> String {
-    let row = hub.window_state(origin, "test")["rows"][0]["id"].as_str().unwrap().to_string();
-    hub.switch_on(origin, &row).unwrap();
+    click(hub, origin, &row(hub, origin)).unwrap();
     hub.lock().saved.servers[origin].shares[0].share_id.clone()
+}
+
+/// The same server after its settings changed: another command, and it says version 2.
+fn second() -> String {
+    SCRIPT.replace(r#""version":"1""#, r#""version":"2""#)
+}
+
+/// The command of the saved copy, and of the program that runs, when one does.
+fn commands(hub: &Hub, origin: &str, share: &str) -> (String, Option<String>) {
+    let inner = hub.lock();
+    let saved = inner.saved.servers[origin].share(share).unwrap().program.args[1].clone();
+    let running = inner.runners.get(&(origin.to_string(), share.to_string())).map(|r| r.program().args[1].clone());
+    (saved, running)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -556,7 +590,7 @@ async fn signing_in_again_brings_the_window_back_and_turns_nothing_on() {
     assert_eq!(state["rows"][0]["switch"], "off");
     assert!(hub.lock().runners.is_empty() && !home.saved().servers[&server.origin].any_on());
 
-    hub.switch_on(&server.origin, &share).unwrap();
+    click(&hub, &server.origin, &row(&hub, &server.origin)).unwrap();
     let mut conn = server.accept_from(COOKIE_AGAIN).await;
     conn.hello().await;
     conn.welcome(true).await;
@@ -624,7 +658,7 @@ async fn a_changed_command_says_bots_use_the_copy_only_while_it_runs() {
 async fn a_changed_command_says_when_the_copy_isnt_running() {
     let row = row_after_its_command_changed("exit 1", |s| matches!(s, State::Failed { .. })).await;
     let line = "It isn’t running, and its command changed in Claude Code.";
-    assert_eq!(said(&row), json!([line, "warn", "on", ["use_new", "show_details"]]));
+    assert_eq!(said(&row), json!([line, "warn", "on", ["use_new", "show_new", "show_details"]]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -632,4 +666,175 @@ async fn a_changed_command_says_only_starting_while_the_copy_starts() {
     // reads and never answers
     let row = row_after_its_command_changed("exec cat >/dev/null", |s| *s == State::Starting).await;
     assert_eq!(said(&row), json!(["Starting…", "mut", "busy", []]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_on_again_it_runs_the_command_the_window_shows() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let origin = server.origin.clone();
+    let hub = home.hub();
+    let share = switch_on(&hub, &origin);
+    let mut conn = server.linked().await;
+    let pid = conn.pid("0", &share).await;
+    hub.switch_off(&origin, &share);
+    until("the program ended", || !alive(pid)).await;
+    unlinked(&hub, conn).await;
+
+    home.configure(&second());
+    assert_eq!(switch_on(&hub, &origin), share, "the same share to the server");
+    let mut conn = server.linked().await;
+    assert_eq!(conn.ready().await.server_info["version"], "2");
+    assert_eq!(commands(&hub, &origin, &share), (second(), Some(second())));
+    assert_eq!(home.saved().servers[&origin].shares[0].program.args[1], second(), "and saved");
+    let line = row(&hub, &origin)["line"].as_str().unwrap().to_string();
+    assert!(!line.contains("changed"), "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn try_again_runs_the_command_as_it_is_now() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let origin = server.origin.clone();
+    let hub = home.hub();
+    home.configure("exit 1");
+    let share = switch_on(&hub, &origin);
+    let key = (origin.clone(), share.clone());
+    until("it didn't start", || hub.lock().did_not_start.contains_key(&key)).await;
+
+    home.configure(SCRIPT);
+    let shown = row(&hub, &origin);
+    assert_eq!(shown["actions"], json!(["show_details", "try_again"]));
+    click(&hub, &origin, &shown).unwrap();
+    until("ready, or off again", || {
+        let inner = hub.lock();
+        inner.did_not_start.contains_key(&key)
+            || inner.runners.get(&key).is_some_and(|r| matches!(r.state(), State::Ready { .. }))
+    })
+    .await;
+    assert!(!hub.lock().did_not_start.contains_key(&key), "the old command ran again");
+    assert!(home.saved().servers[&origin].any_on());
+    hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turn_back_on_from_the_strip_starts_the_copy_that_was_stopped() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let origin = server.origin.clone();
+    let hub = home.hub();
+    let share = switch_on(&hub, &origin);
+    let mut conn = server.linked().await;
+    conn.call("a", &share, "wait", json!({ "gate": "a" })).await;
+    until("in use", || !hub.in_use(&origin).is_empty()).await;
+    hub.stop(&origin, &share);
+    unlinked(&hub, conn).await;
+
+    home.configure(&second());
+    hub.resume(&origin);
+    let mut conn = server.linked().await;
+    assert_eq!(conn.ready().await.server_info["version"], "1");
+    assert_eq!(commands(&hub, &origin, &share), (SCRIPT.to_string(), Some(SCRIPT.to_string())));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_changed_under_the_window_is_not_started() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let origin = server.origin.clone();
+    let hub = home.hub();
+    let share = switch_on(&hub, &origin);
+    hub.switch_off(&origin, &share);
+
+    // the switch of a known share: its id stays the same when its command changes
+    let shown = row(&hub, &origin);
+    home.configure(&second());
+    assert_eq!(click(&hub, &origin, &shown), Err("That command has changed. Look again."));
+    assert!(!home.saved().servers[&origin].any_on() && hub.lock().runners.is_empty());
+    assert_eq!(commands(&hub, &origin, &share), (SCRIPT.to_string(), None));
+
+    // "Use the new one"
+    home.configure(SCRIPT);
+    switch_on(&hub, &origin);
+    home.configure(&second());
+    let shown = row(&hub, &origin)["new_stamp"].as_str().unwrap().to_string();
+    home.configure(&format!("{}\n# third", second()));
+    assert_eq!(hub.use_new(&origin, &share, &shown), Err("That command has changed. Look again."));
+    assert_eq!(commands(&hub, &origin, &share), (SCRIPT.to_string(), Some(SCRIPT.to_string())));
+    hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_that_cannot_be_saved_leaves_the_copy_as_it_was() {
+    let home = Home::new();
+    let origin = "https://kwant.example.com";
+    let hub = home.hub();
+    let share = switch_on(&hub, origin);
+    hub.switch_off(origin, &share);
+    home.configure(&second());
+    // a folder where the file goes: nothing can be written there
+    let file = store::path(&home.dir.path().join("data"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    assert!(click(&hub, origin, &row(&hub, origin)).is_err());
+    assert_eq!(commands(&hub, origin, &share), (SCRIPT.to_string(), None));
+    assert!(!hub.lock().saved.servers[origin].any_on());
+    hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_waiting_when_the_new_command_is_taken_never_runs_on_it() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let origin = server.origin.clone();
+    let hub = home.hub();
+    let share = switch_on(&hub, &origin);
+    let mut conn = server.linked().await;
+    // every place this share has is taken, and one more call waits
+    let gates = ["a", "b", "c", "d"];
+    assert_eq!(gates.len(), proto::MAX_CALLS_PER_SHARE);
+    for gate in gates {
+        conn.call(gate, &share, "wait", json!({ "gate": gate })).await;
+    }
+    until("all places are taken", || gates.iter().all(|g| home.gate(&format!("started-{g}")).exists())).await;
+    conn.call("late", &share, "wait", json!({ "gate": "late" })).await;
+    until("the last call waits", || hub.lock().calls.len() == 5).await;
+
+    home.configure(&second());
+    let shown = row(&hub, &origin)["new_stamp"].as_str().unwrap().to_string();
+    hub.use_new(&origin, &share, &shown).unwrap();
+    let mut answered = std::collections::BTreeMap::new();
+    while answered.len() < 5 {
+        let (id, result) = conn.answer().await;
+        answered.insert(id, result.map_err(|e| e.code));
+    }
+    for (id, result) in &answered {
+        assert_eq!(result.as_ref().err().map(String::as_str), Some(call_error::CANCELLED), "{id}: {answered:?}");
+    }
+    // the new one serves what comes after
+    while conn.ready().await.server_info["version"] != "2" {
+        conn.next().await;
+    }
+    assert!(!home.gate("started-late").exists());
+    conn.call("after", &share, "echo", json!({})).await;
+    conn.said("after").await;
+    hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_is_refused_once_its_program_is_not_the_one_running() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let origin = server.origin.clone();
+    let hub = home.hub();
+    let share = switch_on(&hub, &origin);
+    let mut conn = server.linked().await;
+    conn.pid("0", &share).await;
+    // the copy is another one, and the program from before is still there
+    hub.lock().saved.server(&origin).share_mut(&share).unwrap().program.args[1] = second();
+    conn.call("1", &share, "echo", json!({})).await;
+    let (_, result) = conn.answer().await;
+    assert_eq!(result.expect_err("it ran on another command").code, call_error::CANCELLED);
+    hub.shutdown();
 }
