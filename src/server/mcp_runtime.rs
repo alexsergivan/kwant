@@ -1178,7 +1178,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
-                grant_saved = Some(save_card_grant(state, &kwant.id, &key, &approval.tool_name, &details).await);
+                grant_saved = save_card_grant(state, &kwant.id, &key, &approval.tool_name, &details).await;
             }
             None if details.get("prod_floor").is_none() => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
             None => {}
@@ -1244,14 +1244,19 @@ async fn same_mac_server(db: &Database, kwant_id: &str, details: &Value) -> bool
 /// team-always-allow: saves the grant a card offered ([`card_grant`]) the way the card said: for
 /// every bot in its team when it carries `grant_team` and that team still exists, else for this
 /// bot in every chat. The reply's `grant_saved`: the key's details, with `team {id, name}` when
-/// it was saved team-wide.
-pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str, details: &Value) -> Value {
+/// it was saved team-wide. `None`, with nothing saved, when the card was about a server on the
+/// person's Mac that has changed since ([`same_mac_server`]): the grant would be for what came after.
+pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str, details: &Value) -> Option<Value> {
+    if !same_mac_server(&state.db, kwant_id, details).await {
+        tracing::info!(kwant = %kwant_id, tool = %tool_name, "an \"always allow\" isn't kept: the server on the person's Mac changed while its card was open");
+        return None;
+    }
     let team = details["grant_team"]["id"].as_str().filter(|t| !t.is_empty());
     let mut saved = key.details();
     if state.broker.allow_from_card(kwant_id, key, tool_name, team).await {
         saved["team"] = details["grant_team"].clone();
     }
-    saved
+    Some(saved)
 }
 
 /// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment
