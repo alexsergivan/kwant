@@ -507,8 +507,12 @@ export const RoutineForm: React.FC<{
   );
 };
 
-/** Phone: 44 px, centred, one line each, so the four buttons share one row at 390 px. */
-const rowBtn = 'min-h-11 sm:min-h-0 justify-center whitespace-nowrap';
+/**
+ * Phone: 44 px, centred, one line each, so the four buttons share one row. An icon never shrinks: where four icons and
+ * four words don't fit (a row under 17.5rem, on a 320 px phone or with large text), all four icons go and the words stay.
+ */
+const rowBtn =
+  'min-h-11 sm:min-h-0 justify-center whitespace-nowrap max-sm:px-1 max-sm:[&>svg]:shrink-0 max-sm:[@container(max-width:17.5rem)]:[&>svg]:hidden';
 
 /** "Mon, Nov 9": the card's last run, date only; the time is in History. */
 const lastRanDate = (iso: string | null | undefined): string | null => {
@@ -808,8 +812,9 @@ export const RoutineRow: React.FC<{
           )}
         </div>
       </div>
-      {/* Phone: four 44 px buttons in one row, no indent, so Delete never wraps. Desktop is as before. */}
-      <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-9">
+      {/* Phone: four 44 px buttons in one row, no indent, so Delete never wraps. Each is as wide as its words need, plus
+          an equal share of what is left. Desktop is as before. */}
+      <div className="grid grid-cols-[repeat(4,auto)] max-sm:[container-type:inline-size] gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-9">
         <button ref={runRef} type="button" onClick={runNow} disabled={busy} data-routine-run={routine.id} aria-describedby={checkId} className={`${rowSmallBtn} ${rowBtn} border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20`}>
           <Play size={11} aria-hidden="true" /> Run now
         </button>
