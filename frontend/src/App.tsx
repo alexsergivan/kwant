@@ -269,7 +269,8 @@ import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
 import type { FrameworkTeam } from './components/FrameworkSettings';
 import { stepsBody } from './stepsPath';
-import { CheckFirstDialog } from './components/CheckFirstDialog';
+import { NOT_NOW } from './checkFirst';
+import { CheckFirstDialog, CheckFirstHost } from './components/CheckFirstDialog';
 import { fetchListRetrying } from './firstLoad';
 import { lazyPreload, preloadPanelsWhenIdle } from './lazyPreload';
 
@@ -5713,8 +5714,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const route = retryRoute(item);
       if (!route) throw new Error('there’s nothing here to run again');
       if (route.via === 'approval') await awayApi.retryApproval(route.id);
-      else if (route.via === 'task') await awayApi.retryTask(route.id);
-      else {
+      else if (route.via === 'task') {
+        if ((await awayApi.retryTask(route.id)) === NOT_NOW) return 'skipped';
+      } else {
         const asksFirst = action === 'retry' && item.check_question === true;
         let target = resendTarget(messages, item.message_id, asksFirst);
         if (!target) throw new Error('there’s no message of yours here to send again');
@@ -6634,6 +6636,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </Suspense>
 
       {checkFirst && <CheckFirstDialog question={checkFirst.question} onAnswer={checkFirst.answer} />}
+      <CheckFirstHost />
 
       <NewChannelModal
         isOpen={isNewChannelOpen || !!editingChannel}
