@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- When a bot decides a choice itself before it answers you, a message you send meanwhile now waits for that answer, so the bot no longer works on both at once in the same chat and folder (#NNNN)
+- When a bot decides a choice itself before it answers you, a message you send meanwhile now waits for that answer, so the bot no longer works on both at once in the same chat and folder (#3217)
 
 ## [Mac 0.12.44] - 2026-12-27
 
