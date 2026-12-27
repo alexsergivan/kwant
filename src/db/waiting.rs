@@ -40,6 +40,12 @@ pub struct WaitingItem {
     /// only [`Database::list_waiting`] works it out, everywhere else it is `false`.
     #[sqlx(default)]
     pub check_question: bool,
+    /// The tool of the step a restart cut off, as the notice of a `check_question` saved it. Not a
+    /// column, only from [`Database::list_waiting`]. Never shown or sent as it is: only
+    /// `tool_words::noun` reads it.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub check_step: Option<String>,
 }
 
 /// The `kind` of an item that says a bot's work stopped.
@@ -75,6 +81,11 @@ const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALE
 const CHECK_FIRST: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = waiting_on_person.message_id AND CASE WHEN json_valid(m.meta) THEN \
      (json_extract(m.meta, '$.kind') = 'browser_busy_stopped' AND json_extract(m.meta, '$.outward') = 1) \
      OR (json_extract(m.meta, '$.kind') = 'turn_interrupted' AND json_extract(m.meta, '$.outward_step') IS NOT NULL) ELSE 0 END)";
+
+/// The tool a restart cut off, for a [`CHECK_FIRST`] item it left. NULL for any other item, and for
+/// a busy browser's step.
+const CHECK_STEP: &str = "(SELECT CASE WHEN json_valid(m.meta) THEN CASE json_extract(m.meta, '$.kind') WHEN 'turn_interrupted' \
+     THEN CAST(json_extract(m.meta, '$.outward_step') AS TEXT) END END FROM messages m WHERE m.id = waiting_on_person.message_id)";
 
 /// The words of a question without what changes from day to day: lower case, only letters (of any
 /// language), single spaces.
@@ -213,7 +224,7 @@ impl Database {
     /// that space's bots.
     pub async fn list_waiting(&self, space: Option<&super::spaces::SpaceId>) -> Result<Vec<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>(&format!(
-            "SELECT *, {CHECK_FIRST} AS check_question FROM waiting_on_person WHERE status != 'closed'
+            "SELECT *, {CHECK_FIRST} AS check_question, {CHECK_STEP} AS check_step FROM waiting_on_person WHERE status != 'closed'
                AND (?1 IS NULL OR COALESCE((SELECT k.space_id FROM kwants k WHERE k.id = waiting_on_person.kwant_id), 'spc_default') = ?1)
              ORDER BY created_at LIMIT 200"
         ))
