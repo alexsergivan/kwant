@@ -16,6 +16,7 @@ import {
   parsePick,
   pickHealth,
   type PickHealth,
+  withRefusedKey,
   withoutKeylessAccount,
 } from '../engines';
 
@@ -66,7 +67,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
   const rowsNow = () => catalogRowsOf(spaceId);
   const catalog = useSyncExternalStore(subscribeCatalogRows, rowsNow, rowsNow);
   const pick = parsePick(value);
-  const engines = checked && withoutKeylessAccount(checked, profiles);
+  const engines = checked && withRefusedKey(withoutKeylessAccount(checked, profiles), profiles, profileId);
   const customAccounts = readyCustomAccounts(profiles);
   const custom: CustomSource[] = customAccounts.map((p) => ({ name: p.name, models: customModels(p) }));
   // A server without engine checks: offer every family, as before.
