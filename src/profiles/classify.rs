@@ -1545,6 +1545,77 @@ mod tests {
         }
     }
 
+    /// authorization-label-hides-its-value: a label after the scheme word of an `Authorization` value
+    /// is read like one after a bare `Bearer`.
+    #[test]
+    fn a_label_after_an_authorization_scheme_hides_the_value_behind_it() {
+        for (text, want) in [
+            ("Authorization: Bearer token: tulip7", "Authorization: Bearer token: [redacted]"),
+            ("a Authorization: Bearer token: tulip7, then b", "a Authorization: Bearer token: [redacted], then b"),
+            ("Proxy-Authorization = Bearer token= tulip7 b", "Proxy-Authorization = Bearer token= [redacted] b"),
+            ("Authorization: Basic password: tulip7 b", "Authorization: Basic password: [redacted] b"),
+            ("Authorization: Digest secret : tulip7 b", "Authorization: Digest secret : [redacted] b"),
+            ("Authorization: Token token=\"tulip7\" b", "Authorization: Token token=\"[redacted]\" b"),
+            // a label that isn't a listed key name
+            ("Authorization: Bearer value: tulip7 b", "Authorization: Bearer [redacted] [redacted] b"),
+            ("Authorization: Basic value : tulip7 b", "Authorization: Basic [redacted] : [redacted] b"),
+            // another scheme or label before the value
+            ("Authorization: Bearer token: Bearer tulip7 b", "Authorization: Bearer token: Bearer [redacted] b"),
+            ("Authorization: Bearer token: value: tulip7 b", "Authorization: Bearer token: [redacted] [redacted] b"),
+            // quotes, backticks and bold
+            ("Authorization: Bearer token: \"tulip7 x\" b", "Authorization: Bearer token: \"[redacted]\" b"),
+            (r#"{"Authorization": "Bearer token: tulip7"}"#, r#"{"Authorization": "[redacted]"}"#),
+            ("`Authorization: Bearer token: tulip7` b", "`Authorization: Bearer token: [redacted]` b"),
+            ("Authorization: Bearer token: `tulip7` b", "Authorization: Bearer token: [redacted] b"),
+            // the value on a later line
+            ("Authorization: Bearer token:\ntulip7\nb", "Authorization: Bearer token:\n[redacted]\nb"),
+            ("Authorization: Bearer token:\n```\ntulip7\n```", "Authorization: Bearer token:\n```\n[redacted]\n```"),
+            ("Authorization: Bearer cookie: a=tulip7; b=tulip8\nc", "Authorization: Bearer cookie: [redacted]\nc"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+        let text = "Authorization: Bearer token:";
+        assert_eq!(mask_credentials(text), text, "nothing behind the label");
+    }
+
+    /// authorization-label-hides-its-value: what no label follows reads as before.
+    #[test]
+    fn an_authorization_value_without_a_label_reads_as_before() {
+        for (text, want) in [
+            ("Authorization: Bearer tulip7 b", "Authorization: Bearer [redacted] b"),
+            ("Authorization: Bearer tulip b", "Authorization: Bearer [redacted] b"),
+            ("Authorization: Basic dHVsaXA3== b", "Authorization: Basic [redacted] b"),
+            ("Authorization: Digest tulip7, b", "Authorization: Digest [redacted], b"),
+            ("Authorization: Token tulip7 b", "Authorization: Token [redacted] b"),
+            ("Authorization: tulip7 b", "Authorization: [redacted] b"),
+            ("Authorization: Bearer", "Authorization: Bearer"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+        }
+    }
+
+    /// authorization-label-hides-its-value: the same for what is glued on in quotes, once cleaned and
+    /// when `scrub_text` runs after it.
+    #[test]
+    fn a_quoted_value_glued_to_one_after_a_label_is_hidden_with_it() {
+        let (one, two) = ("8CZHmSZJtef144R1WN", "Qp7Lk2Vn9sXw4Rt8");
+        for (text, want) in [
+            ("Bearer params: token={1},sig=\"{2}\" b", "Bearer [redacted] [redacted] b"),
+            ("Bearer params: token={1}&sig='{2}', then b", "Bearer [redacted] [redacted], then b"),
+            ("Authorization: Bearer params: token={1}&sig=\"{2}\" b", "Authorization: Bearer [redacted] [redacted] b"),
+            ("Authorization: Bearer token=\"{1}\",signature=\"{2}\" b", "Authorization: Bearer token=\"[redacted]\"[redacted] b"),
+            ("Bearer token:\"{1}\";Bearer value: {2} b", "Bearer token:\"[redacted]\";Bearer [redacted] [redacted] b"),
+            // a quote that doesn't close on its line
+            ("Bearer params: token={1},sig=\"\nsay \"hi\" b", "Bearer [redacted] [redacted]\"\nsay \"hi\" b"),
+        ] {
+            let once = mask_credentials(&text.replace("{1}", one).replace("{2}", two));
+            let twice = crate::import::scrub::scrub_text(&once).0;
+            assert_eq!(once, want, "{text}");
+            assert!(!twice.contains(one) && !twice.contains(two), "cleaned twice: {twice}");
+        }
+    }
+
     /// bearer-label-hides-its-value: what is glued to the value goes with it, once cleaned and when
     /// `scrub_text` runs after it, which can no longer read the name that was hidden.
     #[test]

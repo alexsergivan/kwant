@@ -1578,6 +1578,27 @@ mod tests {
         }
     }
 
+    /// authorization-label-hides-its-value: the same after the scheme word of an `Authorization` value.
+    #[test]
+    fn a_label_after_an_authorization_scheme_hides_its_value_live_and_saved() {
+        assert_eq!(value_pending("A Authorization: Bearer token:", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Authorization: Basic value :", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Authorization: Bearer token: tulip7", "now and"), None);
+        for (text, want) in [
+            ("A Authorization: Bearer token: tulip7 now and more", "A Authorization: Bearer token: [redacted] now and more"),
+            ("A Authorization: Basic value: tulip7 now and more", "A Authorization: Basic [redacted] [redacted] now and more"),
+            ("A Authorization: Token value : tulip7 now and more", "A Authorization: Token [redacted] : [redacted] now and more"),
+            ("A Authorization: Bearer token: \"tulip7 x y\" now and more", "A Authorization: Bearer token: \"[redacted]\" now and more"),
+            ("A Authorization: Bearer token:\n\ntulip7\nnow and more", "A Authorization: Bearer token:\n\n[redacted]\nnow and more"),
+            ("A Authorization: Bearer tulip7 now and more", "A Authorization: Bearer [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
     /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
     /// step's title, and a tool step carries the engine's id for its call, so a saved reply's
     /// Details open the recorded call inside the step instead of listing it a second time.
