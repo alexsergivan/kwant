@@ -11,10 +11,10 @@ use axum::http::StatusCode;
 use kwnt::db::{
     continuity::RunningTurn,
     framework_changes::DriveState,
-    models::{MessageExtra, NewMessage},
+    models::{MessageExtra, NewApproval, NewMessage},
     waiting::STOPPED,
 };
-use kwnt::server::{keep_going, routes, stage_engine, waiting};
+use kwnt::server::{keep_going, mcp_runtime, routes, stage_engine, waiting};
 use serde_json::{json, Value};
 
 /// Words only the prompt of a turn kwant starts for a next step has, and the watchdog's.
@@ -810,4 +810,161 @@ async fn a_restarts_note_nobody_was_asked_about_still_holds_the_team() {
         assert!(!t.watchdog(minutes).await, "{minutes} minutes: it waits for the person");
     }
     assert_eq!(t.turns(CARRY_ON), 0);
+}
+
+// stop-holds-after-a-late-dismiss: a pressed Stop holds the team until the person writes again, on a
+// team that never stops for them too, whatever they do with an older check
+
+/// The person presses Stop on the turn whose prompt has `words`.
+async fn stop(t: &Team, words: &str) {
+    wait_for("the turn to stop", || async { t.turns(words) > 0 }).await;
+    post(&t.env, "/api/chat/cancel", json!({"channel_id": t.chat})).await;
+    t.over().await;
+    assert!(t.said("You stopped this reply.").await, "the reply was stopped");
+}
+
+/// The person writes again: the lead answers, and after that the watchdog goes on by itself.
+async fn goes_on_once_they_write(t: &Team, minutes: i64) {
+    t.say("@Ann go on").await;
+    second_outline(t).await;
+    assert!(t.watchdog(minutes).await, "they wrote again: the watchdog goes on");
+    wait_for("the third outline", || async { t.said("a third outline").await }).await;
+    t.over().await;
+}
+
+const TWO_MORE: [&str; 2] = ["Here is a second outline.", "Here is a third outline."];
+
+#[tokio::test]
+async fn a_stop_holds_a_team_that_never_stops_until_the_person_writes_again() {
+    let t = brief_begun("shlplain", Some("never"), &TWO_MORE).await;
+    t.say("@Ann it looks good so far HANGONCE:shlplainreply:20000").await;
+    stop(&t, "it looks good so far").await;
+    for minutes in [11, 30] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: the person stopped it");
+    }
+    goes_on_once_they_write(&t, 11).await;
+    assert_eq!(t.turns(CARRY_ON), 1, "one turn, after they wrote");
+}
+
+/// The turn they stopped is one the watchdog gave the team, not an answer to them.
+#[tokio::test]
+async fn a_stop_on_the_watchdogs_turn_holds_the_team_too() {
+    let plan = ["Here is a first outline. HANGONCE:shlnudgeturn:20000", TWO_MORE[0], TWO_MORE[1]];
+    let t = team("shlnudge", "bmad", Some("never"), &[LEAD, BUILDER], &plan).await;
+    t.say("@Ann add a search page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    assert!(t.watchdog(11).await, "the Brief sat idle");
+    stop(&t, CARRY_ON).await;
+    for minutes in [40, 60] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: the person stopped it");
+    }
+    goes_on_once_they_write(&t, 40).await;
+    assert_eq!(t.turns(CARRY_ON), 2, "the one they stopped, and one after they wrote");
+}
+
+/// Another turn asked them to check a browser step before they pressed Stop; they deal with it a day
+/// later.
+#[tokio::test]
+async fn a_check_dismissed_a_day_after_a_stop_starts_nothing() {
+    let t = brief_begun("shllate", Some("never"), &TWO_MORE).await;
+    t.say("@Ann it looks good so far HANGONCE:shllatereply:20000").await;
+    wait_for("the lead's turn", || async { t.turns("it looks good so far") > 0 }).await;
+    let note = write(&t, "system", CHECK, Some(json!({"kind": "browser_busy_stopped", "outward": true}))).await;
+    t.env.state.db.add_stopped(&t.bots[0], Some(&t.chat), None, None, Some(&note), CHECK, None).await.unwrap();
+    stop(&t, "it looks good so far").await;
+    let item = t.asked_once().await;
+    assert!(!t.watchdog(11).await, "it waits for the person");
+    // Saved after they were asked, as a finished step is: a later check wakes no old change
+    let mut change = t.env.state.db.open_framework_change(&t.chat).await.unwrap().expect("the change is open");
+    change.updated_at = chrono::Utc::now();
+    t.env.state.db.update_framework_change(&change).await.unwrap();
+
+    t.hours_pass(30).await;
+    t.dismiss(&item).await;
+    for minutes in [11, 30] {
+        assert!(!t.watchdog(minutes).await, "{minutes} minutes: the check is dealt with, the Stop still holds");
+    }
+    goes_on_once_they_write(&t, 11).await;
+    assert_eq!(t.turns(CARRY_ON), 1, "one turn, after they wrote");
+}
+
+/// They stopped the Analyst's reply. Its turn on a hand-off's result then finishes the Brief.
+#[tokio::test]
+async fn after_a_stop_another_turn_of_the_chat_does_not_start_the_next_step() {
+    let who = [LEAD, ("Rita", "Research Analyst"), BUILDER, ("Cid", "Technical Writer")];
+    let brief = format!("Brief drafted.\n{BRIEF_DONE}");
+    let plan = ["Here is a first outline.", "The links are fine.", &brief, "Requirements drafted for your read."];
+    let t = team("shlnext", "bmad", Some("never"), &who, &plan).await;
+    t.say("@Rita add a search page").await;
+    wait_for("the outline", || async { t.said("a first outline").await }).await;
+    t.over().await;
+    t.say("@Rita it looks good so far HANGONCE:shlnextreply:20000").await;
+    stop(&t, "it looks good so far").await;
+    let body = json!({"lead_kwant_id": t.bots[1], "specialist_kwant_id": t.bots[3], "channel_id": t.chat,
+        "title": "Check the links", "task": "Check the links."});
+    post(&t.env, "/api/delegations", body).await;
+    wait_for("Rita's turn on the result", || async { t.said("Brief drafted.").await }).await;
+    t.over().await;
+    assert_eq!(t.turns(NEXT), 0, "the person stopped it: the Requirements wait");
+    assert!(!t.watchdog(11).await, "so does the watchdog");
+
+    t.say("@Ann go on").await;
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(NEXT)), (1, 0), "one turn, the one on the person's message");
+}
+
+// Guards, green before the change too
+
+#[tokio::test]
+async fn without_a_stop_a_check_dismissed_after_a_day_starts_the_next_step_of_a_team_that_never_stops() {
+    let t = brief_done_on_a_busy_send("shlnostop", Some("never"), &["Requirements drafted for your read."]).await;
+    let item = t.asked_once().await;
+    t.hours_pass(30).await;
+    t.dismiss(&item).await;
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    wait_for("the Requirements' turn", || async { t.said("Requirements drafted").await }).await;
+    t.over().await;
+    assert_eq!((t.turns_on("Requirements"), t.turns(CARRY_ON), t.turns(NEXT)), (1, 1, 0), "one turn, the watchdog's");
+}
+
+/// An archive or a move ends a turn too, and leaves the same line in the chat.
+#[tokio::test]
+async fn a_turn_ended_by_something_else_than_a_stop_does_not_hold_the_team() {
+    let t = brief_begun("shlother", Some("never"), &TWO_MORE).await;
+    t.say("@Ann it looks good so far HANGONCE:shlotherreply:20000").await;
+    wait_for("the lead's turn", || async { t.turns("it looks good so far") > 0 }).await;
+    assert!(t.env.state.turns.cancel(Some(&t.chat)) > 0);
+    t.over().await;
+    assert!(t.watchdog(11).await, "the watchdog goes on");
+    assert_eq!(second_outline(&t).await.0, 1);
+}
+
+/// Retry on an approval card that ran out writes nothing in the chat, but the person wants it to go on.
+#[tokio::test]
+async fn retry_on_an_expired_card_after_a_stop_lets_the_team_go_on() {
+    let t = brief_begun("shlretry", Some("never"), &TWO_MORE).await;
+    t.say("@Ann it looks good so far HANGONCE:shlretryreply:20000").await;
+    stop(&t, "it looks good so far").await;
+    let db = &t.env.state.db;
+    let card = NewApproval {
+        turn_id: "shlretry-turn".into(),
+        kwant_id: t.bots[0].clone(),
+        tool_name: "Bash".into(),
+        parameters: json!({"arguments": {"command": "ls"}}),
+    };
+    let card = db.save_approval(&card).await.unwrap().id;
+    assert!(db.park_approval(&card, &json!({"channel_id": t.chat})).await.unwrap());
+    db.backdate_approval_for_test(&card, 25).await.unwrap();
+    assert_eq!(mcp_runtime::expire_unanswered(&t.env.state).await, 1);
+    assert!(!t.watchdog(11).await, "the card's Retry waits for the person");
+
+    let v = post(&t.env, &format!("/api/approvals/{card}/retry"), json!({})).await;
+    assert_eq!(v["resumed"], "new_turn", "{v}");
+    second_outline(&t).await;
+    assert!(t.watchdog(11).await, "they pressed Retry: the watchdog goes on");
+    wait_for("the third outline", || async { t.said("a third outline").await }).await;
+    t.over().await;
+    assert_eq!(t.turns(CARRY_ON), 1);
 }

@@ -1049,6 +1049,18 @@ async fn save_empty_reply(scope: &TurnScope, kwant_id: &str, asks: bool, msg: Ne
     }
 }
 
+/// The meta key on the [`STOPPED_BY_PERSON`] line when the person did press Stop: a turn that an
+/// archive, a move or a bot ended leaves the same line without it.
+const PRESSED_KEY: &str = "pressed";
+
+/// Whether `m` is the line of a Stop the person pressed.
+pub(super) fn persons_stop(m: &Message) -> bool {
+    m.meta
+        .as_deref()
+        .and_then(|x| serde_json::from_str::<serde_json::Value>(x).ok())
+        .is_some_and(|x| x["kind"] == "stopped_by_person" && x[PRESSED_KEY] == true)
+}
+
 /// A Stop the person pressed saves [`STOPPED_BY_PERSON`] only in a turn that would save a reply:
 /// not a quiet or unsaved one (kwnt's own checks, drafts, audits and decide-first views).
 fn stop_leaves_a_line(opts: &TurnOpts) -> bool {
@@ -5062,7 +5074,11 @@ async fn run_kwant_turn_inner(
                     reasoning_content: with_notices(opts.label.clone()),
                     ..scope.message("kwant", &target_kwant.name, STOPPED_BY_PERSON.into())
                 };
-                let meta = with_failure_meta(Some(json!({"kind": "stopped_by_person"})), &opts.failure_meta);
+                let mut meta = json!({"kind": "stopped_by_person"});
+                if state.turns.stopped_by_person(&scope.job_id) {
+                    meta[PRESSED_KEY] = json!(true);
+                }
+                let meta = with_failure_meta(Some(meta), &opts.failure_meta);
                 if let Some(saved) = scope.save(&msg, super::activity::with_activity(meta, activity)).await {
                     let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or_default() });
                 }
