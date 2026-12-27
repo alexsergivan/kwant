@@ -9,7 +9,6 @@ mod exe;
 use axum::{
     body::{to_bytes, Body},
     http::Request,
-    response::Response,
     Router,
 };
 use chrono::{DateTime, Duration as Span, Utc};
@@ -19,13 +18,12 @@ use kwnt::{
     db::{questions::QuestionPlace, Database},
     drivers::engines::{EngineId, DISABLED_SETTING},
     router::LayaRouter,
-    server::{create_router, engine_routes, scheduler, AppState},
+    server::{create_router, delegation::pause_release, engine_routes, scheduler, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
@@ -245,20 +243,21 @@ impl Env {
         std::fs::remove_file(self.fake.join("hold")).unwrap();
     }
 
-    /// Posts `body` to `uri` and stops as soon as `text` is saved in `chat`: its turn has no job yet.
-    /// The request goes on only when what this returns is awaited.
-    async fn stopped_once_saved(&self, uri: &str, body: Value, chat: &str, text: &str) -> Pin<Box<dyn Future<Output = Response>>> {
+    /// Posts `body` to `uri` and runs one whole pass while the request stands still: `text` is saved in
+    /// `chat`, and its turn has no job yet. Then the request goes on, and its turn ends. The request
+    /// stops itself there, at kwant's test hook for `at`: the chat, or the question that is answered.
+    async fn send_with_a_pass_once_saved(&self, uri: &str, body: Value, at: &str, chat: &str, text: &str) {
+        let (stopped, go_on) = pause_release(at);
         let req = Request::builder().method("POST").uri(uri).header("content-type", "application/json");
-        let sent = self.app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap());
-        let mut sent: Pin<Box<dyn Future<Output = Response>>> = Box::pin(async move { sent.await.unwrap() });
-        let end = tokio::time::Instant::now() + Duration::from_secs(30);
-        while !self.state.db.list_messages(chat, 100).await.unwrap().iter().any(|m| m.text == text) {
-            assert!(tokio::time::Instant::now() < end, "waited 30 s for the message to be saved");
-            assert!(futures::poll!(sent.as_mut()).is_pending(), "the request ended before its message was seen");
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        assert!(!self.state.turns.has_job(chat), "stopped too late: the turn already has its job");
-        sent
+        let sent = tokio::spawn(self.app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()));
+        tokio::time::timeout(Duration::from_secs(30), stopped.notified()).await.expect("the request stops once its message is saved");
+        assert!(self.state.db.list_messages(chat, 100).await.unwrap().iter().any(|m| m.text == text), "the message is saved");
+        assert!(!self.state.turns.has_job(chat), "its turn has no job yet");
+        self.pass().await;
+        assert!(!self.state.turns.has_job(chat), "the whole pass ran before its turn had a job");
+        go_on.notify_one();
+        assert!(sent.await.unwrap().unwrap().status().is_success());
+        self.idle(chat).await;
     }
 
     /// What each turn that ran was asked, oldest first.
@@ -279,10 +278,12 @@ impl Env {
         self.cards_in(&self.ann).await
     }
 
+    /// Both kinds: the turn was refused before it started (`setup_needed`), or in the middle
+    /// (`turn_failed`).
     async fn cards_in(&self, chat: &str) -> Vec<Value> {
         let all = self.state.db.list_messages(chat, 100).await.unwrap();
         let metas = all.iter().filter_map(|m| serde_json::from_str::<Value>(m.meta.as_deref()?).ok());
-        metas.filter(|m| m["kind"] == "setup_needed").map(|m| m["parked"].clone()).collect()
+        metas.filter(|m| m["kind"] == "setup_needed" || m["kind"] == "turn_failed").map(|m| m["parked"].clone()).collect()
     }
 
     /// Runs `sql` on the database file, with `time` as its one value.
@@ -561,10 +562,7 @@ async fn a_check_right_after_the_next_message_is_saved_leaves_the_first_waiting(
     let env = setup("out", true).await;
     env.write("The BLUE list.").await;
     let body = json!({"kwant_id": env.ann, "prompt": "The GREEN list.", "sender_id": "user"});
-    let sent = env.stopped_once_saved("/api/chat/send", body, &env.ann, "The GREEN list.").await;
-    env.pass().await;
-    assert!(sent.await.status().is_success());
-    env.idle(&env.ann).await;
+    env.send_with_a_pass_once_saved("/api/chat/send", body, &env.ann, &env.ann, "The GREEN list.").await;
     env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "The GREEN list.").await;
 }
 
@@ -575,10 +573,7 @@ async fn a_check_right_after_the_next_message_is_saved_in_a_thread_leaves_the_fi
     let body = |text: &str| json!({"thread_id": own, "prompt": text, "sender_id": "user"});
     ok(&env.app, "POST", "/api/chat/send", Some(body("The BLUE list."))).await;
     env.idle(&own).await;
-    let sent = env.stopped_once_saved("/api/chat/send", body("The GREEN list."), &own, "The GREEN list.").await;
-    env.pass().await;
-    assert!(sent.await.status().is_success());
-    env.idle(&own).await;
+    env.send_with_a_pass_once_saved("/api/chat/send", body("The GREEN list."), &own, &own, "The GREEN list.").await;
     env.assert_both_wait_for_one_answer(&own, "The BLUE list.", "The GREEN list.").await;
 }
 
@@ -586,11 +581,9 @@ async fn a_check_right_after_the_next_message_is_saved_in_a_thread_leaves_the_fi
 async fn a_check_right_after_an_answer_to_a_question_is_saved_leaves_the_first_waiting() {
     let env = setup("out", true).await;
     env.write("The BLUE list.").await;
-    let uri = format!("/api/questions/{}/answer", env.question().await);
-    let sent = env.stopped_once_saved(&uri, json!({"text": "TUESDAY"}), &env.ann, "TUESDAY").await;
-    env.pass().await;
-    assert!(sent.await.status().is_success());
-    env.idle(&env.ann).await;
+    let q = env.question().await;
+    let uri = format!("/api/questions/{q}/answer");
+    env.send_with_a_pass_once_saved(&uri, json!({"text": "TUESDAY"}), &q, &env.ann, "TUESDAY").await;
     env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "TUESDAY").await;
 }
 

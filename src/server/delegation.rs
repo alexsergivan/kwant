@@ -995,7 +995,9 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 /// Test hook (33s): the next [`release_dependents`] for hand-off `id` (right after `id` ended,
 /// before the tasks parked behind it move on and before its report) notifies the first `Notify`
 /// and waits for the second, so a test can run another report in that moment. With a question's id:
-/// the same once its answer is saved, before a push it lets go and before its bot hears it.
+/// the same once its answer is saved, before a push it lets go and before its bot hears it. With a
+/// chat's id (only with `test-seams`): the same once the person's next message there is saved,
+/// before its turn has a job.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
