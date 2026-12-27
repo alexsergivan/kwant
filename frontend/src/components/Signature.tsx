@@ -61,10 +61,10 @@ export const beatWhen = (at?: string, now: number = Date.now(), locale?: string)
  * Phones show the last 5; with under 64 px free (or under 360 px wide) only the newest square and its
  * "1/5 ok". One picture for screen readers; nothing at all when there is no check history.
  */
-export const GoalHeartbeat: React.FC<{ dots: HeartDot[]; status: string; fixing?: boolean; className?: string }> = ({ dots, status, fixing = false, className = '' }) => {
+export const GoalHeartbeat: React.FC<{ dots: HeartDot[]; status: string; fixing?: boolean; settled?: boolean; className?: string }> = ({ dots, status, fixing = false, settled = false, className = '' }) => {
   if (!dots.length) return null;
   const phone = dots.slice(-5);
-  const word = heartbeatWord(status, dots, fixing);
+  const word = heartbeatWord(status, dots, fixing, settled);
   const square = (d: HeartDot, i: number, newest: boolean, extra = '') => (
     <span key={i} className={`kws-beat kws-beat-${d.tone} ${newest ? 'kws-beat-newest' : ''} ${extra}`} title={[d.label, beatWhen(d.at)].filter(Boolean).join(' · ')} data-dot={d.tone} />
   );
