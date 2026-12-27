@@ -552,11 +552,90 @@ pub(super) async fn create_after(state: &AppState, req: StartRequest, ended_coun
     emit_thread(state, &thread);
     emit_delegation(state, &d);
     tracing::info!(delegation = %d.id, lead = %req.lead.id, specialist = %req.specialist.id, depth = d.depth, after = ?d.after_delegation_id, "delegation started");
+    // Before it can start, so nothing it does is missed. Boxed: rarely more than one read, and
+    // everything that hands work on carries this future
+    Box::pin(follow_newer(state, &d)).await;
     let next = match prereq {
         Some(p) => Next::Wait { over: !p.is_open(), after: p.id },
         None => Next::Run(Box::new((req.lead, req.specialist))),
     };
     Ok(Created { delegation: d, next })
+}
+
+/// Held while [`follow_newer`] moves tasks, so two moves can't each miss the other and close a circle.
+static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A lead handed a teammate `new`: the tasks of the same lead and chat that only wait for the person's
+/// answer to that teammate's earlier, completed task wait for `new` instead, with the earlier result
+/// already added. Without this, newer work that settles the matter would leave them waiting for an
+/// answer nobody needs any more. The question itself stays open.
+///
+/// Each is moved in one write that only counts while it still waits for the earlier one, so the answer
+/// can't start it as well. One that can't be read or saved, or that `new` would itself end up waiting
+/// for, stays where it is. `new` goes out in any case.
+async fn follow_newer(state: &AppState, new: &Delegation) {
+    let _moving = MOVING.lock().await;
+    let waiting = match state.db.list_waiting_for_an_answer_to(new).await {
+        Ok(waiting) => waiting,
+        Err(e) => return tracing::warn!(delegation = %new.id, error = %e, "could not read which tasks wait for its bot's earlier one: they stay parked there"),
+    };
+    for mut d in waiting {
+        let Some(after) = d.after_delegation_id.clone() else { continue };
+        let task = match task_with_earlier(state, &d, &after, new).await {
+            Ok(Some(task)) => task,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(delegation = %d.id, %after, newer = %new.id, error = %e, "could not read what a parked task needs to wait for newer work: it stays parked where it is");
+                continue;
+            }
+        };
+        match state.db.park_delegation_on(&d.id, &after, &task, &new.id).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!(delegation = %d.id, %after, newer = %new.id, error = %e, "could not save that a parked task waits for newer work: it stays parked where it is");
+                continue;
+            }
+        }
+        tracing::info!(delegation = %d.id, %after, newer = %new.id, "parked delegation waits for its teammate's newer task");
+        d.task = task;
+        d.after_delegation_id = Some(new.id.clone());
+        emit_delegation(state, &d);
+    }
+}
+
+/// The task of `d`, parked behind the completed hand-off `after`, with that one's result added, for
+/// [`follow_newer`] to park it behind `new`. `None` when it should stay where it is: `new` may wait for
+/// `d` or for `after` too, or `after` has no open question any more, so it lets `d` go on itself.
+async fn task_with_earlier(state: &AppState, d: &Delegation, after: &str, new: &Delegation) -> Result<Option<String>, DbError> {
+    if may_wait_for(state, new, &[&d.id, after]).await? {
+        return Ok(None);
+    }
+    let Some(p) = state.db.get_delegation(after).await? else { return Ok(None) };
+    let (Some(_), result) = left_behind(state, &p).await? else { return Ok(None) };
+    let who = name_of(state, &p.specialist_kwant_id).await;
+    pause_point(&d.id).await;
+    Ok(Some(with_result(&d.task, &who, &result)))
+}
+
+/// Whether `d` waits for one of `ids`, directly or down the chain, or may do so later: a parked task
+/// can still have an older one of its own bot to wait for (see [`own_task_first`]).
+async fn may_wait_for(state: &AppState, d: &Delegation, ids: &[&str]) -> Result<bool, DbError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ahead = vec![d.clone()];
+    while let Some(d) = ahead.pop() {
+        let Some(after) = d.after_delegation_id.clone().filter(|_| is_parked(&d)) else { continue };
+        if !seen.insert(d.id.clone()) {
+            continue;
+        }
+        let mut next = state.db.list_own_open_at(&d).await?;
+        next.extend(state.db.get_delegation(&after).await?);
+        if ids.contains(&after.as_str()) || next.iter().any(|n| ids.contains(&n.id.as_str())) {
+            return Ok(true);
+        }
+        ahead.append(&mut next);
+    }
+    Ok(false)
 }
 
 /// Starts a delegation's run in the background. A plain function, so the futures of [`run`] and
@@ -669,8 +748,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
             };
             match (p.status.as_str(), &asked) {
                 ("completed", None) if !asked_in_reply => {
-                    let result = clip(&result, WAITED_RESULT_CHARS);
-                    let task = clip(&format!("{}{}{result}", d.task, waited_result(&who)), MAX_TASK_CHARS);
+                    let task = with_result(&d.task, &who, &result);
                     let own = match own_task_first(state, &d, &p).await {
                         Ok(own) => own,
                         Err(e) => {
@@ -700,7 +778,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                         }
                         continue;
                     }
-                    match state.db.unpark_delegation(&d.id, &task).await {
+                    match state.db.unpark_delegation(&d.id, &p.id, &task).await {
                         Ok(true) => {}
                         Ok(false) => continue,
                         Err(e) => {
@@ -773,8 +851,14 @@ fn waited_result(who: &str) -> String {
     format!("\n\n{who}'s result, which this task waited for:\n")
 }
 
+/// `task` with the `result` of `who` that it waited for, both within their limits.
+fn with_result(task: &str, who: &str, result: &str) -> String {
+    clip(&format!("{task}{}{}", waited_result(who), clip(result, WAITED_RESULT_CHARS)), MAX_TASK_CHARS)
+}
+
 /// The tasks from `b`'s lead and chat that have the result of `b`'s bot `who` and are still parked,
-/// now behind an older task of their own bot (see [`own_task_first`]).
+/// now behind an older task of their own bot (see [`own_task_first`]) or a newer one of `who`'s (see
+/// [`follow_newer`]).
 async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec<Delegation> {
     let parked = match state.db.list_parked_delegations().await {
         Ok(parked) => parked,
@@ -2067,8 +2151,17 @@ async fn continue_lead(
             ));
         }
         for parked in waiting_with_result(state, b, &who).await {
+            let newer = match &parked.after_delegation_id {
+                Some(after) => state.db.get_delegation(after).await.ok().flatten().is_some_and(|p| p.specialist_kwant_id == b.specialist_kwant_id),
+                None => false,
+            };
+            let first = if newer && parked.specialist_kwant_id != b.specialist_kwant_id {
+                format!("waits for {who}'s newer task too")
+            } else {
+                "first finishes an earlier task of its own".into()
+            };
             results.push_str(&format!(
-                "(Not started yet: {} has {who}'s result for “{}” and first finishes an earlier task of its own. It starts by itself \
+                "(Not started yet: {} has {who}'s result for “{}” and {first}. It starts by itself \
                 then; don't hand it on again.)\n",
                 name_of(state, &parked.specialist_kwant_id).await,
                 parked.title
