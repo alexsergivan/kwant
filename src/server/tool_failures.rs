@@ -667,8 +667,12 @@ impl TurnWatch {
 
     async fn device_call_failed(self: &Arc<Self>, name: &str, why: &str, server: &Server) {
         let Some(why) = Why::read(why) else { return };
-        // Removed since: nothing is left to open or turn on
-        let Ok(Some(share)) = self.state.db.device_share(&server.id).await else { return };
+        // Removed or given to another space since: nothing is left to open or turn on
+        let db = &self.state.db;
+        let Ok(Some(share)) = db.device_share(&server.id).await else { return };
+        if !matches!(db.share_is_for(&share, &self.kwant_id).await, Ok(true)) {
+            return;
+        }
         if let Some(f) = device_failure(name, why, server, &share.device_id, &share.label) {
             self.failed(f).await;
         }
