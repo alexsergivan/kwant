@@ -45,7 +45,7 @@ pub async fn waiting(state: &AppState, routines: &[RoutineRow]) -> HashMap<Strin
     let held: HashMap<String, _> = held.into_iter().map(|(id, once, waits_for)| (id, (once, waits_for))).collect();
     let waits = |r: &RoutineRow| {
         let (once, waits_for) = held.get(&r.id)?;
-        still_wanted(r, once.as_deref()).then(|| match waits_for.as_deref() {
+        still_wanted(r, once.as_deref()).then_some(match waits_for.as_deref() {
             Some(FOR_SIGN_IN) => FOR_SIGN_IN,
             Some(FOR_KEY) => FOR_KEY,
             _ => FOR_UNKNOWN,
