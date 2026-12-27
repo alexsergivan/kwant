@@ -3980,6 +3980,34 @@ mod tests {
         }
     }
 
+    /// review-card-takes-a-question: a question, a wait, or words that don't say which move nothing
+    /// and count no round; the answer after them does what it says.
+    #[test]
+    fn an_answer_that_picks_neither_moves_nothing() {
+        let m = method("superpowers");
+        for (i, neither) in ["which ones?", "wait", "Don't fix it yet", "can you explain the first one?", "the reviewer is wrong"].iter().enumerate() {
+            let mut c = out_of_rounds("before_build", &format!("neither-{i}"));
+            assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::Held));
+            let before = (c.steps.clone(), c.gate.clone(), c.drive.review_rounds);
+            assert!(!answer_gate(&mut c, m, neither, false), "{neither}");
+            assert_eq!((c.steps.clone(), c.gate.clone(), c.drive.review_rounds), before, "{neither}");
+            assert!(answer_gate(&mut c, m, "can you fix only the first one?", false), "{neither}");
+            assert_eq!(ids_of(&c)[2..], [("build", "now"), ("review", "upcoming"), ("finish", "upcoming")], "{neither}");
+        }
+    }
+
+    /// "leave it" is the bare choice too.
+    #[test]
+    fn leave_it_goes_on_with_the_findings_open() {
+        let m = method("superpowers");
+        for (i, go) in ["leave it", "Leave them open, thanks."].iter().enumerate() {
+            let mut c = out_of_rounds("before_build", &format!("leave-{i}"));
+            assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::Held));
+            assert!(answer_gate(&mut c, m, go, false), "{go}");
+            assert_eq!(ids_of(&c)[2..], [("build", "done"), ("review", "done"), ("finish", "now")], "{go}");
+        }
+    }
+
     #[test]
     fn the_open_findings_card_reads_as_designed() {
         let found = |critical, important, other| Found { critical, important, other };

@@ -369,6 +369,24 @@ mod tests {
         assert_eq!(awaiting_answer(&chat, &[], &m).map(|a| a.kwant.id.as_str()), Some("Community"));
     }
 
+    /// review-card-takes-a-question: the person asked something about an open card instead of
+    /// answering it. The card waits on, so what they write next can answer it; a newer one wins.
+    #[test]
+    fn a_card_their_last_message_left_open_still_waits() {
+        let m = members();
+        let mut asked = msg(20, "user", "user", "which ones?");
+        let chat = |asked: Message| [msg(10, "kwant", "Architect", "It found two things."), asked, msg(30, "kwant", "Architect", "The retry and the title.")];
+        let open = [question(5, "Architect", "open"), question(6, "Analyst", "open")];
+        assert_eq!(awaiting_answer(&chat(asked.clone()), &open, &m), None, "an older card alone doesn't");
+        asked.meta = Some(r#"{"kept_card":"q5"}"#.into());
+        let a = awaiting_answer(&chat(asked.clone()), &open, &m).expect("the card waits");
+        assert_eq!((a.kwant.id.as_str(), a.question_id.as_deref(), a.card), ("Architect", Some("q5"), true));
+        let newer = [question(5, "Architect", "open"), question(25, "Analyst", "open")];
+        assert_eq!(awaiting_answer(&chat(asked.clone()), &newer, &m).map(|a| a.kwant.id.as_str()), Some("Analyst"));
+        let closed = [question(5, "Architect", "answered")];
+        assert_eq!(awaiting_answer(&chat(asked), &closed, &m), None);
+    }
+
     /// Two bots asked, the lead gathered both into one list: the answer goes to the lead,
     /// not to whichever card is newest.
     #[test]
