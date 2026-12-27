@@ -1,4 +1,4 @@
-//! mac-link S1a: a Mac links and shares its servers with this kwant. A fake Mac with a real
+//! mac-link: a Mac links and shares its servers with this kwant. A fake Mac with a real
 //! WebSocket and a real echo server behind it (`common/fake_mac.rs`) against a real kwant server on
 //! a loopback port. The clock tests are in `device_link_silence_test.rs`.
 
@@ -9,7 +9,11 @@ use fake_mac::{echo_on_the_mac, kept, open, FakeMac, Got, Socket, ECHO_ARG, ECHO
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{models::NewKwant, spaces::SpaceId, Database},
+    db::{
+        models::NewKwant,
+        spaces::{NewSpace, SpaceId},
+        Database,
+    },
     device_link::proto::{self, close, refused, MacFrame, ServerFrame},
     mcp::{risk_key::RiskKey, Approvals, FixedApprover, McpTurnContext},
     router::LayaRouter,
@@ -129,10 +133,43 @@ impl Env {
         (broker.is_allowed_for_session(bot, "chat-1", tool).await, broker.is_allowed_bot_wide(bot, &app_tool(tool)).await)
     }
 
+    /// The token a bot has for its running turn.
+    async fn running_bot(&self, bot: &str) -> &'static str {
+        let ctx = McpTurnContext {
+            servers: vec![],
+            approver: Arc::new(FixedApprover(true)),
+            config_dir: std::env::temp_dir(),
+            permission_url: None,
+            gateway: None,
+            max_tool_iterations: 8,
+            approvals: Approvals::Ask,
+            records: Default::default(),
+            kwnt_only: false,
+            media: None,
+            devices: None,
+        };
+        let token = "turn-token-of-a-running-bot";
+        self.state.mcp_sessions.lock().await.insert(token.into(), PermissionSession::new(bot.into(), "Ada".into(), "t1".into(), ctx, None));
+        token
+    }
+
+    /// The reply of a route, asked from this computer with a bot's token or with nothing.
+    async fn unsigned(&self, token: Option<&str>, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut request = self.http.request(method.parse().unwrap(), format!("{}{path}", self.base));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let answer = request.send().await.unwrap();
+        (answer.status().as_u16(), answer.json().await.unwrap_or(Value::Null))
+    }
+
     /// Nothing is left of any Mac: no rows, no link.
     async fn nothing_linked(&self) {
         assert_eq!(self.state.device_links.connected(), 0);
-        for table in ["linked_devices", "device_shares", "device_shares_removed"] {
+        for table in ["linked_devices", "device_shares", "device_shares_removed", "device_share_spaces"] {
             assert_eq!(self.count(&format!("SELECT COUNT(*) FROM {table}")).await, 0, "{table}");
         }
         assert_eq!(self.count("SELECT COUNT(*) FROM mcp_servers WHERE transport = 'device'").await, 0);
@@ -206,9 +243,9 @@ async fn a_mac_shares_a_server_and_nothing_says_how_it_starts() {
     assert_eq!(tested["ok"], true, "{tested}");
     assert_eq!(tested["tools"], real);
 
-    // S1a: no bot gets them yet
+    // Every bot of the space has it, without how it starts
     let of_bot = env.state.db.list_active_mcp_servers_for_kwant(&bot).await.unwrap();
-    assert!(of_bot.is_empty(), "{of_bot:?}");
+    assert_eq!(of_bot.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect::<Vec<_>>(), [(id.as_str(), "echo")]);
 
     // This Mac also sent how the server is started: no route shows it and nothing kept it
     let routes = [
@@ -243,21 +280,7 @@ async fn only_the_cookie_of_a_live_sign_in_links_a_mac() {
     let cookie = env.sign_in("kwant on Mac");
     let signed_in = format!("kwnt_token={cookie}");
     let token = env.state.api_token.reveal().to_string();
-    // A bot's token for its running turn
-    let ctx = McpTurnContext {
-        servers: vec![],
-        approver: Arc::new(FixedApprover(true)),
-        config_dir: std::env::temp_dir(),
-        permission_url: None,
-        gateway: None,
-        max_tool_iterations: 8,
-        approvals: Approvals::Ask,
-        records: Default::default(),
-        kwnt_only: false,
-        media: None,
-    };
-    let turn = "turn-token-of-a-running-bot";
-    env.state.mcp_sessions.lock().await.insert(turn.into(), PermissionSession::new("k1".into(), "Ada".into(), "t1".into(), ctx, None));
+    let turn = env.running_bot("k1").await;
 
     // All of this from this very computer, where other routes ask for nothing
     let bearer = |t: &str| format!("Bearer {t}");
@@ -648,4 +671,94 @@ async fn a_mac_that_breaks_the_rules_is_let_go_and_the_server_carries_on() {
     let devices = env.devices(&cookie).await;
     assert_eq!(devices.iter().map(|d| (d["label"].as_str().unwrap(), d["online"] == true)).collect::<Vec<_>>(), [("Mac", true), ("Busy Mac", true)]);
     assert_eq!(devices[1]["shares"].as_array().unwrap().len(), proto::MAX_SHARES);
+}
+
+// 11
+
+#[tokio::test]
+async fn what_a_mac_shares_is_the_persons_to_change() {
+    let env = env().await;
+    let cookie = env.sign_in("kwant on Mac");
+    let bot = env.bot("Ada").await;
+    let turn = env.running_bot(&bot).await;
+    let mut mac = FakeMac::new("Mac");
+    mac.share_small("notes");
+    let (_socket, linked) = mac.link(&env.base, &cookie).await.unwrap();
+    let (id, _) = linked.only();
+    let device = env.devices(&cookie).await[0]["id"].as_str().unwrap().to_string();
+    let (server, of_bot) = (format!("/api/mcp/servers/{id}"), format!("/api/kwants/{bot}/mcp-servers"));
+    let before = env.server(&cookie, &id).await;
+
+    for token in [Some(turn), None] {
+        for (method, path, body) in [
+            ("GET", server.clone(), None),
+            ("PUT", server.clone(), Some(json!({ "name": "other", "transport": "device", "enabled": false }))),
+            ("DELETE", server.clone(), None),
+            ("POST", format!("{server}/test"), None),
+            ("PUT", of_bot.clone(), Some(json!({ "server_ids": [id] }))),
+            ("PUT", format!("/api/device-link/shares/{id}"), Some(json!({ "approval": "bot" }))),
+            ("DELETE", format!("/api/device-link/devices/{device}"), None),
+        ] {
+            let (status, answer) = env.unsigned(token, method, &path, body).await;
+            assert_eq!((status, &answer["code"]), (403, &json!("person_only")), "{method} {path} with {token:?}: {answer}");
+        }
+        assert_eq!(env.unsigned(token, "GET", "/api/mcp/servers", None).await, (200, json!([])));
+        assert_eq!(env.unsigned(token, "GET", &of_bot, None).await, (200, json!({ "server_ids": [] })));
+        // A list saved without the person doesn't switch it off
+        assert_eq!(env.unsigned(token, "PUT", &of_bot, Some(json!({ "server_ids": [] }))).await, (200, json!({ "server_ids": [] })));
+    }
+    assert_eq!(env.server(&cookie, &id).await, before);
+    assert_eq!(env.state.db.get_kwant_mcp_server_ids(&bot).await.unwrap(), vec![id.clone()]);
+
+    // The person's does
+    assert_eq!(env.call(&cookie, "PUT", &of_bot, Some(json!({ "server_ids": [] }))).await, (200, json!({ "server_ids": [] })));
+    assert!(env.state.db.get_kwant_mcp_server_ids(&bot).await.unwrap().is_empty());
+}
+
+// 12
+
+#[tokio::test]
+async fn a_share_whose_space_is_gone_waits_for_a_new_choice() {
+    let env = env().await;
+    let cookie = env.sign_in("kwant on Mac");
+    let bot = env.bot("Ada").await;
+    let work = NewSpace { name: "Work".into(), icon: "briefcase".into(), color: None, this_machine_enabled: true };
+    let work = SpaceId::new(env.state.db.create_space(&work).await.unwrap().id);
+    let mut mac = FakeMac::new("Mac");
+    let share = mac.share_small("notes");
+    mac.switch(&share).share.space_id = Some(work.to_string());
+    let (socket, linked) = mac.link(&env.base, &cookie).await.unwrap();
+    let (id, _) = linked.only();
+    let has = || async { env.state.db.list_active_mcp_servers_for_kwant(&bot).await.unwrap().len() };
+    assert_eq!(has().await, 0, "bots of other spaces don't get it");
+    socket.hang_up().await;
+
+    // Archived, then deleted: the Mac doesn't name a space when it comes back
+    env.state.db.archive_space(&work).await.unwrap();
+    mac.switch(&share).share.space_id = None;
+    let (socket, linked) = mac.link(&env.base, &cookie).await.unwrap();
+    assert_eq!(linked.shares[0].refused.as_deref(), Some(refused::SPACE), "{:?}", linked.shares);
+    assert!(!mac.is_on(&share));
+    socket.hang_up().await;
+    let pool = env.pool().await;
+    for sql in [
+        "DELETE FROM mcp_server_facts WHERE server_id = ?1",
+        "DELETE FROM device_shares WHERE server_id = ?1",
+        "DELETE FROM mcp_servers WHERE id = ?1",
+    ] {
+        sqlx::query(sql).bind(&id).execute(&pool).await.unwrap();
+    }
+    sqlx::query("DELETE FROM spaces WHERE id = ?").bind(work.as_str()).execute(&pool).await.unwrap();
+    mac.switch(&share).on = true;
+    let (mut socket, linked) = mac.link(&env.base, &cookie).await.unwrap();
+    assert_eq!(linked.shares[0].refused.as_deref(), Some(refused::SPACE), "{:?}", linked.shares);
+    assert_eq!(has().await, 0, "it never moves to other bots by itself");
+
+    // Switched off, and on again: the person chose
+    assert!(!mac.is_on(&share));
+    assert!(mac.send_list(&mut socket).await.is_empty());
+    mac.switch(&share).on = true;
+    let answers = mac.send_list(&mut socket).await;
+    assert_ne!(kept(&answers[0]).0, id);
+    assert_eq!(has().await, 1);
 }

@@ -215,10 +215,8 @@ struct Known {
 impl Known {
     async fn load(state: &AppState, space: &SpaceId, kwant_id: &str) -> Self {
         let db = &state.db;
-        let mut servers = db.list_mcp_servers(space).await.unwrap_or_default();
-        servers.retain(|s| !s.is_device());
         Self {
-            servers,
+            servers: db.list_mcp_servers(space).await.unwrap_or_default(),
             active: db.list_active_mcp_servers_for_kwant(kwant_id).await.unwrap_or_default().into_iter().map(|s| s.id).collect(),
             installed: db.installed_mcp_suggestions(space).await.unwrap_or_default(),
             pending: db

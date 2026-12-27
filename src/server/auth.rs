@@ -371,6 +371,7 @@ fn exempt(path: &str) -> bool {
         || path == crate::mcp::oauth::CLIENT_DOCUMENT_PATH
         || path.starts_with("/api/mcp/permission/")
         || path.starts_with("/api/mcp/gateway")
+        || path.starts_with("/api/mcp/device/")
         || path == "/api/mcp/self"
         // Connected coding agents: the handler checks its own `kag_` bearer on every call
         || path == super::agents_connect::ENDPOINT
@@ -644,6 +645,13 @@ pub(super) fn require_person_token(state: &AppState, headers: &HeaderMap, peer: 
         return Err(person_token_required());
     }
     Ok(())
+}
+
+/// Whether the request is the signed-in person's own: the API token or a live sign-in, from this
+/// machine too. For what they share from their Mac, which only a sign-in can link in the first
+/// place. `KWNT_REQUIRE_TOKEN=never` has no sign-ins to ask for.
+pub(super) fn is_signed_in(state: &AppState, headers: &HeaderMap) -> bool {
+    state.api_token.require == Require::Never || presented_token_ok(&state.api_token, headers)
 }
 
 fn person_token_required() -> Response {
@@ -1120,6 +1128,8 @@ mod tests {
         assert!(person_only(&del, "/api/device-link/devices/d1"));
         assert!(person_only(&put, "/api/device-link/shares/s1"));
         assert!(person_only(&get, "/api/device-link/calls"));
+        // A bot's turn uses a shared server here, with its own token
+        assert!(!person_only(&post, "/api/mcp/device/s1"));
         assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
         assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));

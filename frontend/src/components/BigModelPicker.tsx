@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom';
 import { Brain, Check, Cloud, Eye, Laptop, Search, Sparkles, Wrench, X } from 'lucide-react';
 import { useEscapeLayer } from '../escape';
 import { useFocusAfterRender } from '../focusAfterRender';
+import type { Profile } from '../profiles';
 import { Button } from './Button';
 import {
   NO_FILTERS,
@@ -15,6 +16,7 @@ import {
   contextPages,
   filterRows,
   groupRows,
+  offeredRows,
   priceCell,
   rowFor,
   sourceHost,
@@ -301,8 +303,9 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
                             {abilityIcons(r)}
                           </span>
                           <span className="block text-meta text-muted truncate">
+                            {/* First, so a narrow column cuts off the rest and not this. */}
+                            {r.ready ? '' : "Can't run now · "}
                             {r.line}
-                            {r.ready ? '' : " · can't run now"}
                             {phone && facts ? ` · ${facts}` : ''}
                           </span>
                         </span>
@@ -365,13 +368,15 @@ export type ModelPickerPanelProps = Omit<BigModelPickerProps, 'rows' | 'hasCatal
   fallbackRows: PickerRow[] | null;
   /** The space whose catalog this is: the read is shared with the chip, the bar and Settings (modelPick.ts). */
   spaceId?: string | null;
+  /** The space's accounts: one without its key offers no models. */
+  profiles?: Profile[];
 };
 
 /**
  * What ChatView lazy-loads on the first open (ui-perf budget). The catalog is the space's shared read (catalogFor):
  * usually done already, since the chat starts it once idle; the engine rows (every fact blank) when there is none.
  */
-export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ fallbackRows, spaceId, ...props }) => {
+export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ fallbackRows, spaceId, profiles, ...props }) => {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [tried, setTried] = useState(false);
   const asked = useRef(false);
@@ -384,5 +389,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({ fallbackRows
     });
   }, [props.open, spaceId]);
   const catalogRows = useMemo(() => (catalog ? rowsFromCatalog(catalog) : null), [catalog]);
-  return <BigModelPicker {...props} rows={catalogRows ?? (tried ? fallbackRows : null)} hasCatalog={!!catalog} />;
+  const known = catalogRows ?? (tried ? fallbackRows : null);
+  const rows = useMemo(() => known && offeredRows(known, profiles, props.value, props.profileId, !catalogRows), [known, catalogRows, profiles, props.value, props.profileId]);
+  return <BigModelPicker {...props} rows={rows} hasCatalog={!!catalog} />;
 };

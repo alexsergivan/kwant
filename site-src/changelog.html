@@ -33,11 +33,27 @@ card_art: team
       <p class="kicker">New in 0.12.43</p>
       <h2>A sign-in form that keeps your place, and a sign-in page that says when it gets no answer</h2>
     </div>
-    <ul class="rel-hi">
-      <li id="keep-your-place-at-sign-in">{{icon:wn-lock}}<h3>Keep your place at sign-in</h3><p>When kwant doesn't answer for a moment while you sign in, the form stays open with what you pasted and the code you're waiting on.</p></li>
-      <li id="know-when-sign-in-is-stuck">{{icon:wn-waiting}}<h3>Know when sign-in is stuck</h3><p>When kwant doesn't answer a sign-in link for 15 seconds, the page says so. You can try again or sign in another way, and a late answer still signs you in.</p></li>
-      <li id="which-account-needs-you">{{icon:wn-model}}<h3>See which account needs you</h3><p>Press Draw again on a project map, or Start again on a Jira ticket, and kwant names the account that is signed out or out of usage.</p></li>
-    </ul>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="keep-your-place-at-sign-in">Keep your place at sign-in</h3>
+        <p>When kwant doesn't answer for a moment while you sign in, the form stays open with what you pasted and the code you're waiting on.</p>
+      </div>
+      <div class="frame">{{shot:v01243-keep-your-place-at-sign-in|kwant's sign-in form, still open while kwant doesn't answer. The pasted sign-in link is still in the box, shown as dots, and a red line below it says "Could not reach the server."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="know-when-sign-in-is-stuck">Know when sign-in is stuck</h3>
+        <p>When kwant doesn't answer a sign-in link for 15 seconds, the page says so. You can try again or sign in another way, and a late answer still signs you in.</p>
+      </div>
+      <div class="frame">{{shot:v01243-know-when-sign-in-is-stuck|kwant's sign-in form. Under the pasted sign-in link, shown as dots, an amber line says "kwant hasn’t answered this sign-in link yet. It may be used up, because each link works once. Make a new one, or sign in another way."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="which-account-needs-you">See which account needs you</h3>
+        <p>Press Draw again on a project map, or Start again on a Jira ticket, and kwant names the account that is signed out or out of usage.</p>
+      </div>
+      <div class="frame">{{shot:v01243-which-account-needs-you|The Map tab of a space's Dev desk. A red banner says "Couldn’t draw the map: The sign-in for the Claude account "Studio" no longer works. Sign in again in Settings › This space › Apps & accounts. The last map is shown." beside a Try again button. The last map of demo-app is below it.}}</div>
+    </div>
     <div class="rel-also" id="fixes-01243">
       <h3>Also improved</h3>
       <div class="rel-areas">

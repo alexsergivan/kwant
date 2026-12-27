@@ -3,11 +3,10 @@
 The Mac app can share MCP servers that run on that Mac with the kwant server it is signed in to. The
 Mac connects out to the server, so nothing on the Mac has to be reachable from outside.
 
-This is the contract between the two: the link, the list of shared servers and the person's routes.
+This is the contract between the two: the link, the list of shared servers, the calls and the person's routes.
 Both sides are built from the same definitions, `src/device_link/proto.rs`.
 
-**Not there yet:** the server calling a tool over the link. Until then bots don't see shared servers at
-all. The Mac app's side is built, see [On the Mac](#on-the-mac).
+The Mac app's side is described under [On the Mac](#on-the-mac).
 
 ## Linking
 
@@ -99,6 +98,52 @@ A share:
 
 `welcome.limits` has the numbers the Mac keeps to.
 
+### Limits for calls
+
+| | |
+|---|---|
+| Calls at once, per Mac and per shared server | 8, 4; one more waits up to 10 seconds for a place, then fails |
+| Arguments | 900 KiB |
+| One result | 32 MiB |
+| Unfinished results in parts, per Mac and in all | 64 MiB, 128 MiB; over that the newest one is stopped |
+
+## How a call runs
+
+1. A bot of the server's space gets the tools the Mac last sent, also while the Mac is offline, so a call can
+   say so. Customers' chats don't get them, a dry run doesn't call them, and a bot can have the server off.
+2. If the Mac isn't there, or the server isn't running on it, the call fails at once and nobody is asked. A Mac
+   that left less than a minute ago gets 5 seconds to come back first.
+3. The person is asked, unless the server follows the bot's own setting. "Allow once" is for this one call, and
+   an answer is for the program its card was about. See [approvals.md](approvals.md).
+4. `call` is sent once, and only to the program the answer was about. The Mac keeps the clock for the tool,
+   `timeout_secs` (60 unless the person changes it), and answers `timeout` when it runs out. While it works it
+   sends `working`.
+5. The call ends with its result, or when the link ends, when nothing was heard of it for 45 seconds, after 30
+   minutes, when the bot's turn ends or is stopped, or when the server is given to another space. From the 45
+   seconds on, the Mac gets `cancel`.
+
+A call is never sent a second time and never kept for later. After a call was sent and the link ended, nobody knows
+how far it got, and the bot is told so.
+
+What the bot reads when there is no result, for the server "notes" on "Studio Mac":
+
+| `outcome` | Text |
+|---|---|
+| `offline` | Studio Mac is offline, so notes can't be used right now. It didn't run. Ask them to open kwant on that Mac. |
+| `off` | notes is no longer shared from Studio Mac. It didn't run. |
+| `not_running` | notes isn't running on Studio Mac. It didn't run. |
+| `busy` | Studio Mac is busy with other steps. It didn't run. Try again in a moment. |
+| `input_too_large` | This step's input is too large to send to Studio Mac (over 900 KB). It didn't run. |
+| `lost` | The connection to Studio Mac was lost during this step. It may or may not have finished. Check before trying again. |
+| `timeout` | notes on Studio Mac didn't answer within 60 seconds. It may still have done it. |
+| `stopped` | This step was stopped on Studio Mac. It may have done part of its work. |
+| `too_large` | notes on Studio Mac finished this step, but its result is too large to send. Ask for less at once. |
+| `failed` | notes on Studio Mac couldn't finish this step: *what the Mac said* |
+
+The person gets one line per Mac and turn in the chat for `offline`, `off`, `not_running`, `lost` and `timeout`
+(`meta.kind: "tool_failure"`, `meta.device: {id, server_id, why, line_back}`). When the server can be used again, the
+line says so, except for `timeout`. No chat carries on by itself.
+
 ## What is saved
 
 A shared server is a row in `mcp_servers` with transport `device`. It has a name, a switch and a time limit;
@@ -106,6 +151,9 @@ how it starts stays on the Mac. Its tools and the Mac it comes from are in table
 
 - **Name:** made to fit the rules for server names. If the space has that name already, `_mac`, `_mac2` and
   so on is added.
+- **Its space.** A share stays in the space it was given to. If that space is archived or gone, the share is
+  refused with `space` and doesn't move to other bots; once the space is gone, switching the share off and on
+  again on the Mac makes it a new choice.
 - **Asks first.** A new share is there for every bot of its space and starts with `approval: "ask"`. Switching
   it off on the Mac, another program behind it or another space puts it back to `ask` and takes back every
   "Always allow" for its tools. Which bots it is switched off for is kept.
@@ -137,13 +185,13 @@ Forgets a Mac and everything it shared, and closes its link. It stays signed in.
 
 ### `PUT /api/device-link/shares/:server_id`
 `{"approval": "ask" | "bot", "space_id": "…"}`, one or both. `bot` means the bot's own approval setting
-decides. Another space sets the server back to `ask` first. `200` → `{server_id, name, space_id, approval}`,
-`400`, `404`.
+decides. Another space sets the server back to `ask` first and stops its running calls. `200` →
+`{server_id, name, space_id, approval}`, `400`, `404`.
 
 ### `GET /api/device-link/calls?server_id=`
 The last 100 calls of a shared server, or of all of them: `{id, at, device_id, server_name, tool, kwant_id,
-turn_id, outcome, ms, bytes}`. Never arguments or results. Empty until tools can be
-called.
+turn_id, outcome, ms, bytes}`. `outcome` is `ok`, `error` (the tool's own) or one of the words above. Never arguments or results, and the
+server's log has none either.
 
 ### Changes
 `device_link_changed` `{device_id}` on `GET /api/events` when a Mac comes, goes or shares something else.

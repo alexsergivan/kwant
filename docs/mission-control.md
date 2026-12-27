@@ -260,6 +260,10 @@ POST   /api/tasks/:id/reject  {reason}         -> Task  (review -> ready)
 POST   /api/tasks/:id/block   {reason}         -> Task
 POST   /api/tasks/:id/unblock                  -> Task
 POST   /api/tasks/:id/retry                    -> Task  (failed -> ready)
+                                 both take ?ask_first=1: 409 {error, code: "check_first", question} when only the
+                                 person can tell whether the task's last step went through (§13), or when that
+                                 can't be read now; the task stays as it is. The app shows `question` and sends
+                                 again without ask_first. An app that can't ask leaves it out.
 POST   /api/tasks/:id/cancel                   -> Task
 POST   /api/tasks/:id/checks  {kind, spec, required?}  -> Check   (approved, runs if the task is in review)
 POST   /api/tasks/:id/checks/run               -> {checks: [Check], task: Task, rechecking}  (rechecking as for
@@ -405,7 +409,7 @@ because kwant counts tokens when a model call returns.
   chat line quotes, is the turn's error (its first line, plus the next one when it ends in ":") or the
   denied action (the tool named once), masked, on one line and at most 160 characters; after a stall or
   a usage limit it is "no review after its last attempt".
-- `POST /api/tasks/:id/retry` resets `attempts` to 0.
+- `POST /api/tasks/:id/retry` resets `attempts` to 0. On a task blocked on a step that may have gone through it does what unblock does; any other blocked task is 409.
 - `POST /api/missions` also takes `tasks` (same shape as `mission_plan` tasks) and `lead_kwant_id`,
   `channel_id`, `thread_id`. A command check in a person-created mission is approved at once.
 - Not in Phase A: a plain @mention hand-off creates a task only when it goes through the delegation
@@ -499,6 +503,7 @@ What else happens:
 ### Idempotency-Key
 
 The header works on `POST /api/tasks/:id/fork`, `POST /api/tasks/:id/retry` and `POST /api/tasks/:id/flags/:flag_id/resolve` (so two Redo clicks from two tabs make one fork; the route includes the flag id). Keys are 1–200 characters.
+- Only a success is stored: a Retry answered 409 `check_first` goes through when the same key is sent again without `ask_first`.
 - The same key on the same route (method plus path, task id included) returns the stored response with `idempotent-replayed: true`, and nothing runs again.
 - The same key on another route gets 422.
 - Only successful responses are stored. Keyed requests run one at a time.

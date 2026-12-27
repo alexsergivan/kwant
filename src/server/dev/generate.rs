@@ -357,15 +357,18 @@ pub(super) fn text_field(m: &serde_json::Map<String, Value>, key: &str, max: usi
 // ---------------------------------------------------------------------------------------------
 // The prompt's diff
 
-/// The PR's patches for the prompt, at most [`DIFF_CHARS`] in all, and the files left out.
-pub(super) fn diff_text(files: &[FileDiff]) -> (String, usize) {
+/// The PR's patches for the prompt, at most [`DIFF_CHARS`] in all, in reading order
+/// ([`super::read_order`]), then the names of the files left out; and those files. A file the
+/// forge or [`super::poller::cut_diffs`] sent no patch for, with changed lines, is left out too.
+pub(super) fn diff_text(files: &[FileDiff]) -> (String, Vec<&FileDiff>) {
     let mut out = String::new();
-    let mut left_out = 0;
-    for f in files {
+    let mut unread = Vec::new();
+    for f in super::read_order::read_order(files).into_iter().map(|i| &files[i]) {
         let head = format!("--- {} ({}, +{} -{})\n", f.path, f.status, f.additions, f.deletions);
         let body = f.patch.as_deref().unwrap_or("(no text diff)\n");
-        if out.len() + head.len() + body.len() + 1 > DIFF_CHARS {
-            left_out += 1;
+        let no_patch = f.patch.is_none() && f.additions + f.deletions > 0;
+        if no_patch || out.len() + head.len() + body.len() + 1 > DIFF_CHARS {
+            unread.push(f);
             continue;
         }
         out.push_str(&head);
@@ -374,12 +377,13 @@ pub(super) fn diff_text(files: &[FileDiff]) -> (String, usize) {
             out.push('\n');
         }
     }
-    (out, left_out)
+    out.push_str(&super::read_order::not_shown(&unread));
+    (out, unread)
 }
 
-/// `"diff cut, N files not read"` as the poller writes it, or this prompt's own cut.
+/// `"diff cut, N files not read"`: this prompt's own count, else what the poller wrote.
 pub(super) fn cut_of(facts: &DevFacts, left_out: usize) -> Option<String> {
-    facts.cut.clone().or_else(|| (left_out > 0).then(|| format!("diff cut, {left_out} file{} not read", if left_out == 1 { "" } else { "s" })))
+    (left_out > 0).then(|| format!("diff cut, {left_out} file{} not read", if left_out == 1 { "" } else { "s" })).or_else(|| facts.cut.clone())
 }
 
 /// Text from the PR (title, body, diff, branch, task) with every `<pr>`, `</pr>`, `<task>` and
@@ -626,7 +630,7 @@ mod tests {
         let files: Vec<FileDiff> = (0..3).map(|i| FileDiff { path: format!("src/f{i}.rs"), status: "modified".into(), additions: 1, deletions: 0, patch: Some(big.clone()), previous_path: None }).collect();
         let (text, left_out) = diff_text(&files);
         assert!(text.len() <= DIFF_CHARS);
-        assert_eq!(left_out, 1);
+        assert_eq!(left_out.len(), 1);
         assert!(text.contains("--- src/f1.rs") && !text.contains("--- src/f2.rs"));
     }
 }

@@ -137,6 +137,7 @@ pub mod smart_results;
 pub mod space_docs;
 pub mod method_doc;
 pub mod stage_engine;
+mod review_counts;
 pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
@@ -199,6 +200,8 @@ pub struct AppState {
     /// How long a turn's tool call waits for its approval card, in ms: always
     /// [`crate::mcp::APPROVAL_CARD_WAIT_SECS`]; only tests shorten it (26b).
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Hand-offs whose end the scheduler's pass tries again for the tasks still waiting for them.
+    pub waiting_tries: Arc<delegation::WaitingTries>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
@@ -311,6 +314,7 @@ impl AppState {
             approval_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(
                 crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
+            waiting_tries: Default::default(),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
             questions: Default::default(),
@@ -624,6 +628,7 @@ pub fn create_router(state: AppState) -> Router {
             post(mcp_runtime::permission_hook_endpoint).layer(axum::extract::DefaultBodyLimit::max(mcp_runtime::HOOK_BODY_LIMIT)),
         )
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
+        .route("/api/mcp/device/:server_id", post(mcp_runtime::device_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))
         // 0.7.4: connected coding agents (the endpoint checks its own `kag_` token)

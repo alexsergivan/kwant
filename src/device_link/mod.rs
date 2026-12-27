@@ -9,10 +9,12 @@
 //! [`DeviceLinks::gate`]: a sign-out can't fall between a Mac's check and its registration, and a
 //! list that was on its way when the person removed something can't bring it back.
 //!
-//! S1a: this is the link and the list. Nothing calls a tool over it yet, and bots don't see the
-//! shared servers.
+//! Bots use the shared servers like any other (`mcp::client`, transport `device`); the calls
+//! themselves are in [`calls`] and what is said when one fails is in [`words`].
 
+mod calls;
 pub mod proto;
+pub mod words;
 
 use crate::broker::PermissionBroker;
 use crate::db::device_links::{ClearedGrants, SavedShare, ShareInput};
@@ -28,9 +30,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{broadcast, mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// How often a link looks at the clock: silence and the sign-in behind it.
@@ -58,7 +61,17 @@ struct Link {
     session_id: String,
     /// By `share_id`; empty until its first list is saved.
     shares: Mutex<HashMap<String, Live>>,
+    /// Its first list is saved.
+    listed: AtomicBool,
     control: mpsc::Sender<ServerFrame>,
+    /// Goes after `control`, so a cancel overtakes the calls that wait.
+    calls: mpsc::Sender<ServerFrame>,
+    /// The calls on this link by id. Locked after `shares` when both are.
+    running: Mutex<HashMap<String, calls::Running>>,
+    slots: Arc<Semaphore>,
+    share_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Unfinished results in parts.
+    part_bytes: Arc<AtomicUsize>,
     /// The close code the socket ends with; none when it is dead already.
     ended: Mutex<Option<(u16, &'static str)>>,
     closed: CancellationToken,
@@ -131,6 +144,13 @@ pub struct DeviceLinks {
     /// When each sign-in tried to link in the last minute.
     attempts: Mutex<HashMap<String, VecDeque<Instant>>>,
     slots: Arc<Semaphore>,
+    /// When a Mac's link ended, by device id.
+    left: Mutex<HashMap<String, Instant>>,
+    /// Moves with every [`DeviceLinks::changed`], for a call that waits for its Mac.
+    moved: watch::Sender<u64>,
+    calls_made: AtomicU64,
+    /// Unfinished results in parts, of all links.
+    part_bytes: Arc<AtomicUsize>,
     /// See the module's own notes.
     gate: tokio::sync::Mutex<()>,
 }
@@ -256,6 +276,10 @@ impl DeviceLinks {
             links: Default::default(),
             attempts: Default::default(),
             slots: Arc::new(Semaphore::new(proto::MAX_LINKS)),
+            left: Default::default(),
+            moved: watch::channel(0).0,
+            calls_made: Default::default(),
+            part_bytes: Default::default(),
             gate: Default::default(),
         }
     }
@@ -297,9 +321,9 @@ impl DeviceLinks {
         let (mac, on) = if s.label.is_empty() { ("Your Mac", "your Mac") } else { (s.label.as_str(), s.label.as_str()) };
         Ok(match self.state_of(&s).0 {
             "ready" => None,
-            "stopped" => Some(format!("{} was turned off on {on}. Turn it on there to use it again.", s.name)),
+            "stopped" => Some(format!("{} was turned off on {on}. Turn it on there to use it again.", words::readable(&s.name))),
             "offline" => Some(format!("{mac} is offline. Open kwant on it.")),
-            _ => Some(format!("{} isn’t running on {on}. Open Share in kwant’s menu there to see why.", s.name)),
+            _ => Some(format!("{} isn’t running on {on}. Open Share in kwant’s menu there to see why.", words::readable(&s.name))),
         })
     }
 
@@ -422,7 +446,7 @@ impl DeviceLinks {
             Ok(hello) => self.clone().join(hello, session_id).await,
             Err(why) => Err(why),
         };
-        let (link, control) = match joined {
+        let (link, frames) = match joined {
             Ok(joined) => joined,
             Err(why) => {
                 say_goodbye(&mut sink, Some(why)).await;
@@ -430,7 +454,7 @@ impl DeviceLinks {
                 return;
             }
         };
-        let writer = tokio::spawn(write_loop(sink, control, link.clone()));
+        let writer = tokio::spawn(write_loop(sink, frames, link.clone()));
         self.read_loop(&mut stream, &link).await;
         self.leave(&link).await;
         // The writer sends the close code; what still comes in is read and dropped meanwhile
@@ -442,7 +466,7 @@ impl DeviceLinks {
 
     /// Registers the Mac behind `hello`. The sign-in is read again here, behind the gate: one that
     /// ended since the request was let in gets [`close::SIGNED_OUT`] and nothing is registered.
-    async fn join(self: Arc<Self>, hello: Hello, session_id: String) -> Result<(Arc<Link>, mpsc::Receiver<ServerFrame>), (u16, &'static str)> {
+    async fn join(self: Arc<Self>, hello: Hello, session_id: String) -> Result<(Arc<Link>, Frames), (u16, &'static str)> {
         let this = self.clone();
         let joined = to_the_end(async move {
             let _gate = this.gate.lock().await;
@@ -453,13 +477,20 @@ impl DeviceLinks {
             let (known, cleared) = this.db.link_device(&hello.device_id, &hello.label, hello.app_version.as_deref(), &session_id).await?;
             this.forget_grants(&cleared).await;
             let spaces = this.db.spaces_open_to_shares().await?;
-            let (tx, rx) = mpsc::channel(proto::CONTROL_QUEUE);
+            let (control, control_rx) = mpsc::channel(proto::CONTROL_QUEUE);
+            let (calls, calls_rx) = mpsc::channel(proto::CALL_QUEUE);
             let link = Arc::new(Link {
                 link_id: uuid::Uuid::new_v4().to_string(),
                 device_id: hello.device_id.clone(),
                 session_id,
                 shares: Default::default(),
-                control: tx,
+                listed: Default::default(),
+                control,
+                calls,
+                running: Default::default(),
+                slots: Arc::new(Semaphore::new(proto::MAX_CALLS_PER_LINK)),
+                share_slots: Default::default(),
+                part_bytes: Default::default(),
                 ended: Mutex::new(None),
                 closed: CancellationToken::new(),
                 since: Instant::now(),
@@ -480,7 +511,7 @@ impl DeviceLinks {
             }
             tracing::info!(device = %link.device_id, link = %link.link_id, known, "a Mac linked");
             this.changed(&link.device_id);
-            Ok(Ok((link, rx)))
+            Ok(Ok((link, Frames { control: control_rx, calls: calls_rx })))
         })
         .await;
         joined.unwrap_or_else(|e| {
@@ -547,8 +578,19 @@ impl DeviceLinks {
                 }
                 self.apply(link, list).await
             }
-            // Nothing is called yet, so there is nothing these could answer
-            MacFrame::Working { .. } | MacFrame::Result { .. } | MacFrame::Part { .. } | MacFrame::Unknown => Ok(()),
+            MacFrame::Working { id } => {
+                link.working(&id);
+                Ok(())
+            }
+            MacFrame::Result { id, result, error } => {
+                link.answered(&id, result, error, text.len());
+                Ok(())
+            }
+            MacFrame::Part { id, seq, last, data } => {
+                link.part(&id, seq, last, &data, &self.part_bytes);
+                Ok(())
+            }
+            MacFrame::Unknown => Ok(()),
         }
     }
 
@@ -593,7 +635,13 @@ impl DeviceLinks {
             });
         }
         answers.extend(list.refused);
-        *lock(&link.shares) = live;
+        {
+            let mut shares = lock(&link.shares);
+            link.stop_shares(|id| !live.contains_key(id));
+            lock(&link.share_slots).retain(|id, _| live.contains_key(id));
+            *shares = live;
+        }
+        link.listed.store(true, Ordering::SeqCst);
         link.send(ServerFrame::SharesOk { rev: list.rev, shares: answers });
         self.changed(&link.device_id);
         Ok(())
@@ -607,6 +655,9 @@ impl DeviceLinks {
             let mut links = lock(&self.links);
             let ours = links.get(&link.device_id).is_some_and(|l| l.link_id == link.link_id);
             if ours {
+                let mut left = lock(&self.left);
+                left.retain(|_, at| at.elapsed() < Duration::from_secs(3600));
+                left.insert(link.device_id.clone(), Instant::now());
                 links.remove(&link.device_id);
             }
             ours
@@ -623,6 +674,7 @@ impl DeviceLinks {
     // Taking it back
 
     fn changed(&self, device_id: &str) {
+        self.moved.send_modify(|n| *n = n.wrapping_add(1));
         let _ = self.events.send(RuntimeEvent::DeviceLinkChanged { device_id: device_id.to_string() });
     }
 
@@ -710,7 +762,11 @@ impl DeviceLinks {
             let Some((device_id, share_id, cleared)) = this.db.remove_device_share(&id).await? else { return Ok(false) };
             this.forget_grants(&cleared).await;
             if let Some(link) = this.link(&device_id) {
-                lock(&link.shares).remove(&share_id);
+                {
+                    let mut shares = lock(&link.shares);
+                    shares.remove(&share_id);
+                    link.stop_shares(|id| id == share_id);
+                }
                 link.send(ServerFrame::Unshare { share_id });
             }
             this.changed(&device_id);
@@ -733,16 +789,20 @@ impl DeviceLinks {
         .await
     }
 
-    /// Gives a shared server to another space. `false` when it isn't one.
+    /// Gives a shared server to another space and ends what the old one's bots were doing with it.
+    /// `false` when it isn't one.
     pub async fn set_space(self: &Arc<Self>, server_id: &str, space_id: &str) -> Result<bool, DbError> {
         let (this, id, space) = (self.clone(), server_id.to_string(), space_id.to_string());
         to_the_end(async move {
             let _gate = this.gate.lock().await;
+            let Some(share) = this.db.device_share(&id).await? else { return Ok(false) };
             let Some(cleared) = this.db.move_device_share(&id, &space).await? else { return Ok(false) };
             this.forget_grants(&cleared).await;
-            if let Some(s) = this.db.device_share(&id).await? {
-                this.changed(&s.device_id);
+            // Saved first: a call that isn't in the link's list yet looks at the row once more
+            if let Some(link) = this.link(&share.device_id).filter(|_| share.space_id != space) {
+                link.stop_shares(|id| id == share.share_id);
             }
+            this.changed(&share.device_id);
             Ok(true)
         })
         .await
@@ -807,24 +867,36 @@ fn past(from: DateTime<Utc>, now: DateTime<Utc>, limit: Duration) -> bool {
     (now - from).to_std().is_ok_and(|d| d >= limit)
 }
 
+/// What the writer sends, `control` first.
+struct Frames {
+    control: mpsc::Receiver<ServerFrame>,
+    calls: mpsc::Receiver<ServerFrame>,
+}
+
 /// Writes frames and pings until the link ends, then its close code. A write that isn't taken
 /// ends the link.
-async fn write_loop(mut sink: Sink, mut control: mpsc::Receiver<ServerFrame>, link: Arc<Link>) {
+async fn write_loop(mut sink: Sink, mut frames: Frames, link: Arc<Link>) {
     let mut ping = tokio::time::interval(proto::PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let message = tokio::select! {
+        let frame = tokio::select! {
             biased;
             _ = link.closed.cancelled() => break,
-            Some(frame) = control.recv() => match serde_json::to_string(&frame) {
-                Ok(text) => Message::Text(text),
-                Err(e) => {
-                    tracing::warn!(error = %e, "could not write a frame for a Mac");
-                    continue;
-                }
-            },
-            _ = ping.tick() => Message::Ping(Vec::new()),
+            Some(frame) = frames.control.recv() => Some(frame),
+            _ = ping.tick() => None,
+            Some(frame) = frames.calls.recv() => Some(frame),
         };
+        let message = match frame.as_ref().map(serde_json::to_string) {
+            None => Message::Ping(Vec::new()),
+            Some(Ok(text)) => Message::Text(text),
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "could not write a frame for a Mac");
+                continue;
+            }
+        };
+        if frame.is_some_and(|f| !link.may_write(&f)) {
+            continue;
+        }
         // Raced with the end, so a socket that is stuck doesn't hold a sign-out for 20 s
         let sent = tokio::select! {
             sent = tokio::time::timeout(proto::WRITE_WAIT, sink.send(message)) => matches!(sent, Ok(Ok(()))),

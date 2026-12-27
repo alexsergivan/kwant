@@ -7,11 +7,17 @@
 
 use futures::{SinkExt, StreamExt};
 use kwnt::db::models::McpServer;
-use kwnt::device_link::proto::{close, MacFrame, ServerFrame, Share, ShareAnswer, ShareState, SpaceRef, SUBPROTOCOL, VERSION};
-use kwnt::mcp::McpClient;
+use kwnt::device_link::proto::{
+    call_error, close, CallError, MacFrame, ServerFrame, Share, ShareAnswer, ShareState, SpaceRef, PART_BYTES, SPLIT_RESULT_ABOVE_BYTES, SUBPROTOCOL, VERSION,
+};
+use kwnt::mcp::{McpClient, McpError};
+use kwnt::server::{signin, AppState};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, Error as WsError, Message},
@@ -299,4 +305,223 @@ impl Linked {
 pub fn kept(answer: &ShareAnswer) -> (String, String) {
     assert_eq!(answer.refused, None, "{answer:?}");
     (answer.server_id.clone().expect("a server id"), answer.name.clone().expect("a name"))
+}
+
+/// Links a Mac that shares the echo server as "echo", at work, to a kwant that has no port of its
+/// own yet: `app` is served on one. The server's id is the last.
+pub async fn echo_linked_to(state: &AppState, app: axum::Router) -> (FakeMac, AtWork, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = signin::Client { browser: "kwant on Mac".into(), ip: "203.0.113.9".into() };
+    let cookie = state.api_token.signin.create_session(signin::Via::Device, &client);
+    let mut mac = FakeMac::new("Studio Mac");
+    mac.share_echo(env!("CARGO_BIN_EXE_kwnt"), "echo").await;
+    let (socket, linked) = mac.link(&base, &cookie).await.expect("the Mac links");
+    (mac, socket.work(&[]), linked.only().0)
+}
+
+// The steps
+
+/// One step the server sent this Mac.
+#[derive(Debug, Clone)]
+pub struct SeenCall {
+    pub id: String,
+    pub share_id: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub timeout_secs: i64,
+    pub bot: String,
+    pub avatar: Option<String>,
+    /// When the server called it off, and the reason it gave.
+    pub cancelled: Option<(Instant, String)>,
+}
+
+enum Order {
+    Send(MacFrame),
+    Cut,
+}
+
+/// The Mac at work: it runs the steps that come over its link on the real echo server, one process
+/// per shared server, as the app does. It ends with the link.
+pub struct AtWork {
+    orders: mpsc::UnboundedSender<Order>,
+    seen: watch::Receiver<Vec<SeenCall>>,
+}
+
+impl Socket {
+    /// Puts the Mac to work. A step of a tool in `held` is taken and never answered: the test does
+    /// that with [`AtWork::send`], or doesn't.
+    pub fn work(self, held: &[&str]) -> AtWork {
+        let (orders, inbox) = mpsc::unbounded_channel();
+        let (note, seen) = watch::channel(Vec::new());
+        let held = held.iter().map(|t| t.to_string()).collect();
+        tokio::spawn(work(self, inbox, orders.clone(), note, held));
+        AtWork { orders, seen }
+    }
+}
+
+async fn work(
+    mut socket: Socket,
+    mut inbox: mpsc::UnboundedReceiver<Order>,
+    orders: mpsc::UnboundedSender<Order>,
+    note: watch::Sender<Vec<SeenCall>>,
+    held: HashSet<String>,
+) {
+    let programs = Programs::default();
+    let mut running: HashMap<String, CancellationToken> = HashMap::new();
+    let call_off = |running: &HashMap<String, CancellationToken>, note: &watch::Sender<Vec<SeenCall>>, id: &str, reason: &str| {
+        note.send_modify(|seen| {
+            if let Some(call) = seen.iter_mut().find(|c| c.id == id) {
+                call.cancelled.get_or_insert((Instant::now(), reason.into()));
+            }
+        });
+        if let Some(stop) = running.get(id) {
+            stop.cancel();
+        }
+    };
+    loop {
+        let message = tokio::select! {
+            order = inbox.recv() => match order {
+                Some(Order::Send(frame)) => {
+                    // The server may have closed the link by now
+                    let _ = socket.ws.send(Message::Text(serde_json::to_string(&frame).unwrap())).await;
+                    continue;
+                }
+                Some(Order::Cut) | None => return,
+            },
+            message = socket.ws.next() => message,
+        };
+        let frame: ServerFrame = match message {
+            Some(Ok(Message::Text(text))) => serde_json::from_str(&text).expect("a frame of the protocol"),
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+            Some(Ok(_)) => continue,
+        };
+        match frame {
+            ServerFrame::Call { id, share_id, tool, arguments, timeout_secs, bot, avatar } => {
+                let stop = CancellationToken::new();
+                running.insert(id.clone(), stop.clone());
+                let call = SeenCall { id: id.clone(), share_id: share_id.clone(), tool: tool.clone(), arguments: arguments.clone(), timeout_secs, bot, avatar, cancelled: None };
+                note.send_modify(|seen| seen.push(call));
+                if !held.contains(&tool) {
+                    let (programs, orders) = (programs.clone(), orders.clone());
+                    tokio::spawn(async move {
+                        for frame in programs.run(&id, &share_id, &tool, arguments, stop).await {
+                            let _ = orders.send(Order::Send(frame));
+                        }
+                    });
+                }
+            }
+            ServerFrame::Cancel { id, reason } => call_off(&running, &note, &id, &reason),
+            ServerFrame::Unshare { share_id } => {
+                let of_it: Vec<String> = note.borrow().iter().filter(|c| c.share_id == share_id).map(|c| c.id.clone()).collect();
+                of_it.iter().for_each(|id| call_off(&running, &note, id, "unshare"));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The running echo servers, by share.
+#[derive(Clone, Default)]
+struct Programs(Arc<tokio::sync::Mutex<HashMap<String, Arc<McpClient>>>>);
+
+impl Programs {
+    async fn of(&self, share_id: &str) -> Arc<McpClient> {
+        let mut programs = self.0.lock().await;
+        if let Some(program) = programs.get(share_id) {
+            return program.clone();
+        }
+        let started = McpClient::connect(&echo_on_the_mac(env!("CARGO_BIN_EXE_kwnt")), None).await.expect("the echo server starts");
+        programs.entry(share_id.into()).or_insert(Arc::new(started)).clone()
+    }
+
+    /// The frames that answer one step; none when it was called off.
+    async fn run(&self, id: &str, share_id: &str, tool: &str, arguments: Value, stop: CancellationToken) -> Vec<MacFrame> {
+        let program = self.of(share_id).await;
+        let stopped = async move {
+            stop.cancelled().await;
+            "stopped".to_string()
+        };
+        let failed = |code: &str, message: String| {
+            let error = Some(CallError { code: code.into(), message });
+            vec![MacFrame::Result { id: id.into(), result: None, error }]
+        };
+        match program.call_tool_or_cancel(tool, arguments, stopped).await {
+            Ok(done) => in_frames(id, &done.raw),
+            Err(McpError::Cancelled(_)) => Vec::new(),
+            Err(McpError::Timeout(..)) => failed(call_error::TIMEOUT, String::new()),
+            // The next step starts it again
+            Err(McpError::Closed) => failed(call_error::FAILED, "The program ended.".into()),
+            Err(_) => failed(call_error::FAILED, String::new()),
+        }
+    }
+}
+
+/// How a result goes over the link: whole, or in parts when it is big.
+pub fn in_frames(id: &str, result: &Value) -> Vec<MacFrame> {
+    let text = result.to_string();
+    if text.len() <= SPLIT_RESULT_ABOVE_BYTES {
+        return vec![MacFrame::Result { id: id.into(), result: Some(result.clone()), error: None }];
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut end = PART_BYTES.min(rest.len());
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        parts.push(rest[..end].into());
+        rest = &rest[end..];
+    }
+    let last = parts.len() - 1;
+    parts.into_iter().enumerate().map(|(n, data)| MacFrame::Part { id: id.into(), seq: n as u32, last: n == last, data }).collect()
+}
+
+impl AtWork {
+    pub fn send(&self, frame: MacFrame) {
+        let _ = self.orders.send(Order::Send(frame));
+    }
+
+    /// Answers a held step with `text`.
+    pub fn answer(&self, id: &str, text: &str) {
+        self.send(MacFrame::Result { id: id.into(), result: Some(json!({ "content": [{ "type": "text", "text": text }] })), error: None });
+    }
+
+    /// The connection just ends: a lid closed, a Wi-Fi gone.
+    pub fn cut(&self) {
+        let _ = self.orders.send(Order::Cut);
+    }
+
+    /// Every step that came over this link so far, in order.
+    pub fn seen(&self) -> Vec<SeenCall> {
+        self.seen.borrow().clone()
+    }
+
+    pub fn tools_seen(&self) -> Vec<String> {
+        self.seen().into_iter().map(|c| c.tool).collect()
+    }
+
+    /// Waits until the steps look like this.
+    pub async fn until(&mut self, what: &str, ok: impl Fn(&[SeenCall]) -> bool) -> Vec<SeenCall> {
+        let got = tokio::time::timeout(PATIENCE, self.seen.wait_for(|seen| ok(seen))).await;
+        match got {
+            Ok(Ok(seen)) => seen.clone(),
+            _ => panic!("the Mac never saw {what}"),
+        }
+    }
+
+    /// Waits for the first step of `tool`.
+    pub async fn step(&mut self, tool: &str) -> SeenCall {
+        let seen = self.until(tool, |seen| seen.iter().any(|c| c.tool == tool)).await;
+        seen.into_iter().find(|c| c.tool == tool).unwrap()
+    }
+
+    /// Waits until the step `id` was called off, which has to be within a second of `since`.
+    pub async fn called_off(&mut self, id: &str, since: Instant) {
+        let seen = self.until("the step called off", |seen| seen.iter().any(|c| c.id == id && c.cancelled.is_some())).await;
+        let (at, _) = seen.into_iter().find(|c| c.id == id).and_then(|c| c.cancelled).unwrap();
+        let took = at.saturating_duration_since(since);
+        assert!(took < Duration::from_secs(1), "called off after {took:?}");
+    }
 }

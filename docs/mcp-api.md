@@ -43,8 +43,7 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 
 ### Servers shared from a Mac
 
-A `device` server is made by linking a Mac ([device-link.md](device-link.md)), never through these routes, and
-bots don't get its tools yet. `PUT` can change its `name`, `enabled` and `timeout_secs`. Creating one, changing
+A `device` server is made by linking a Mac ([device-link.md](device-link.md)), never through these routes. `PUT` can change its `name`, `enabled` and `timeout_secs`. Creating one, changing
 its transport or sending a `command`, `args`, `url`, `env` or `headers` for it is a `400`: "Shared from a Mac. Change
 it there." Renaming it takes back every "Always allow" for its tools. `DELETE` also switches it off on the
 Mac, now or when it next connects. `POST /test` answers with the tools the Mac last sent while it is connected and
@@ -343,6 +342,11 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   (`--permission-prompt-tool mcp__kwnt__approve`, served at `POST /api/mcp/permission/<token>`,
   valid only while that turn runs), so only the kwant's own MCP tools can be approved; claude's
   built-in tools stay denied as before.
+- **Servers shared from a Mac**: claude reaches each one at `POST /api/mcp/device/<server id>` with
+  the turn's token, valid only while that turn runs and only for the servers it has. An Allow on
+  claude's permission prompt covers one call there, of that tool with that very input; a call
+  without one asks first (below). The other agents reach them the way they reach every server. How a call runs and what a bot reads
+  when the Mac isn't there: [device-link.md](device-link.md).
 - **CLI agents (`codex`)**: codex gets exactly one MCP server, kwnt's per-turn gateway
   (`POST /api/mcp/gateway`), via
   `-c mcp_servers={kwnt={url=…,bearer_token_env_var="KWNT_MCP_GATEWAY_TOKEN",default_tools_approval_mode="approve",…}}`.
@@ -395,7 +399,8 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
 Every MCP tool call needs approval through the permission broker, for both agent kinds, unless the
 bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHint: true`, whatever
 `destructiveHint` says (the MCP spec reads it only when `readOnlyHint` is false; see
-[approvals.md](approvals.md)):
+[approvals.md](approvals.md)). A server shared from a Mac asks whatever the bot's approvals are, until the
+person lets it follow them; its card has `details.device: {label, online}`.
 
 1. kwnt emits the SSE event
    `{"type":"ApprovalRequired","data":{"id":"<ticket>","tool_name":"mcp__echo__echo","details":{"source":"mcp","server":"echo","tool":"echo","arguments":{…},"kwant_id":"…","kwant_name":"…"}}}`

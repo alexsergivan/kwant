@@ -98,11 +98,12 @@ const KWNT_FORWARD: &[&str] = &[
     "accept", "content-type", "authorization", "mcp-session-id", "mcp-protocol-version", "last-event-id", "user-agent",
 ];
 
-/// The only kwnt paths a turn can be given: the MCP gateway, and a permission endpoint with a
-/// single opaque id. Nothing else of kwnt's API is reachable from a container.
+/// The only kwnt paths a turn can be given: the MCP gateway, and a permission endpoint or a server
+/// shared from a Mac with a single opaque id (that endpoint takes only the turn's own servers). Nothing else of kwnt's API is reachable from a container.
 pub fn kwnt_path_allowed(path: &str) -> bool {
     let id_ok = |id: &str| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    matches!(path, "/api/mcp/self" | "/api/mcp/gateway") || path.strip_prefix("/api/mcp/permission/").is_some_and(id_ok)
+    matches!(path, "/api/mcp/self" | "/api/mcp/gateway")
+        || ["/api/mcp/permission/", "/api/mcp/device/"].iter().any(|p| path.strip_prefix(p).is_some_and(id_ok))
 }
 
 /// Header read timeout on the socket, and the longest a request body may take to arrive.
@@ -1884,11 +1885,11 @@ mod tests {
 
     #[test]
     fn kwnt_paths_are_an_exact_list() {
-        for ok in ["/api/mcp/self", "/api/mcp/gateway", "/api/mcp/permission/abc_DEF-123"] {
+        for ok in ["/api/mcp/self", "/api/mcp/gateway", "/api/mcp/permission/abc_DEF-123", "/api/mcp/device/abc_DEF-123"] {
             assert!(kwnt_path_allowed(ok), "{ok}");
         }
         for bad in [
-            "/api/mcp/self/", "/api/mcp/selfx", "/api/mcp/gateway/grok", "/api/mcp/permission/", "/api/mcp/permission/a/b",
+            "/api/mcp/self/", "/api/mcp/selfx", "/api/mcp/gateway/grok", "/api/mcp/permission/", "/api/mcp/permission/a/b", "/api/mcp/device/", "/api/mcp/device/a/b",
             "/api/mcp/permission/a.b", "/api/settings/computer", "/api/mcp/servers", "/api/kwants", "/",
         ] {
             assert!(!kwnt_path_allowed(bad), "{bad}");

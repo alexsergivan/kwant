@@ -1,7 +1,9 @@
 //! A small MCP client: JSON-RPC over a child process's stdio, or over streamable HTTP.
 //! Supports what kwnt needs: initialize, tools/list, tools/call, timeouts and clean shutdown.
 
+use super::device::{DeviceAccess, ToCall};
 use crate::db::models::McpServer;
+use crate::device_link::words::{CallFail, Why};
 use futures::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,6 +21,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Variables a stdio server inherits from kwnt; everything else (API keys…) stays private.
@@ -57,6 +60,9 @@ pub enum McpError {
     /// may have run, or done part of its work, unless it was cancelled before it was sent.
     #[error("cancelled: {0}")]
     Cancelled(String),
+    /// A call to a server shared from a Mac gave no result; the words say whether it ran.
+    #[error("{0}")]
+    Device(CallFail),
 }
 
 /// What a 401 tells the person to do: sign in for a server that signs in (OAuth), put in a new
@@ -303,9 +309,18 @@ impl PostFail {
     }
 }
 
+/// A server shared from a Mac (mac-link). Nothing is started or connected here: the Mac runs it,
+/// and its tools are the ones the Mac last sent.
+struct DeviceConn {
+    access: DeviceAccess,
+    /// Ends every call this client has running; replaced once used ([`McpClient::cancel_pending`]).
+    stop: StdMutex<CancellationToken>,
+}
+
 enum Transport {
     Stdio(StdioConn),
     Http(HttpTransport),
+    Device(DeviceConn),
 }
 
 pub struct McpClient {
@@ -396,7 +411,6 @@ impl McpClient {
 
     /// [`Self::connect`] with [`StdioOptions`]; they change nothing for a server over HTTP.
     pub async fn connect_with(server: &McpServer, cwd: Option<&Path>, options: StdioOptions) -> Result<Self, McpError> {
-        let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
         let progress: Progress = Arc::default();
         let transport = match server.transport.as_str() {
             "stdio" => Transport::Stdio(StdioConn {
@@ -411,16 +425,7 @@ impl McpClient {
             "http" => Transport::Http(Self::http_transport(server)?),
             other => return Err(McpError::Spawn(format!("unknown transport '{other}'"))),
         };
-        let mut client = Self {
-            server_name: server.name.clone(),
-            server_id: server.id.clone(),
-            server_info: Value::Null,
-            timeout,
-            ceiling: Duration::from_secs(super::MAX_TIMEOUT_SECS as u64),
-            progress,
-            next_id: AtomicI64::new(1),
-            transport,
-        };
+        let mut client = Self::over(server, transport, progress);
         match client.handshake().await {
             Ok(()) => {
                 if let Transport::Stdio(conn) = &client.transport {
@@ -566,6 +571,82 @@ impl McpClient {
         })
     }
 
+    fn over(server: &McpServer, transport: Transport, progress: Progress) -> Self {
+        Self {
+            server_name: server.name.clone(),
+            server_id: server.id.clone(),
+            server_info: Value::Null,
+            timeout: Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64),
+            ceiling: Duration::from_secs(super::MAX_TIMEOUT_SECS as u64),
+            progress,
+            next_id: AtomicI64::new(1),
+            transport,
+        }
+    }
+
+    /// A client for a server shared from a Mac. It needs no connection now: the Mac may be away,
+    /// and its tools are offered all the same.
+    pub async fn connect_device(server: &McpServer, access: &DeviceAccess) -> Result<Self, McpError> {
+        let transport = Transport::Device(DeviceConn { access: access.clone(), stop: Default::default() });
+        let mut client = Self::over(server, transport, Progress::default());
+        client.server_info = client.saved(access).await?.0;
+        super::home_floor::note_server_info(&client.server_id, &client.server_info);
+        Ok(client)
+    }
+
+    /// What the Mac last said about the shared server and its tools.
+    async fn saved(&self, access: &DeviceAccess) -> Result<(Value, Vec<McpTool>), McpError> {
+        let saved = access.calls.saved(&self.server_id).await.map_err(McpError::Protocol)?;
+        saved.ok_or_else(|| McpError::Device(CallFail::new(Why::Off, &self.server_name, "")))
+    }
+
+    /// Whether a call can reach the server now, asked before anyone is asked to allow it. Only a
+    /// server shared from a Mac can say no; the others find out when they are called. Gives such a
+    /// server's mark, for [`Self::call_allowed`].
+    pub async fn ready(&self) -> Result<Option<String>, McpError> {
+        match &self.transport {
+            Transport::Device(d) => {
+                let ready = d.access.calls.ready(&self.server_id, &self.server_name, &d.access.caller.kwant_id).await;
+                ready.map(Some).map_err(McpError::Device)
+            }
+            Transport::Stdio(_) | Transport::Http(_) => Ok(None),
+        }
+    }
+
+    /// One call to a server shared from a Mac. Every way out drops the call, which cancels it there.
+    async fn device_call(
+        &self,
+        d: &DeviceConn,
+        name: &str,
+        arguments: &Value,
+        timeout: Duration,
+        mark: Option<&str>,
+        cancel: Option<Cancel<'_>>,
+    ) -> Result<Value, McpError> {
+        let stop = d.stop.lock().unwrap().clone();
+        let cancelled = async {
+            match cancel {
+                Some(cancel) => cancel.await,
+                None => std::future::pending().await,
+            }
+        };
+        let call = ToCall {
+            server_id: &self.server_id,
+            server_name: &self.server_name,
+            tool: name,
+            arguments,
+            timeout,
+            caller: &d.access.caller,
+            mark,
+        };
+        tokio::select! {
+            biased;
+            why = cancelled => Err(McpError::Cancelled(why)),
+            _ = stop.cancelled() => Err(McpError::Cancelled("stopped".into())),
+            done = d.access.calls.call(call) => done.map_err(McpError::Device),
+        }
+    }
+
     fn initialize_params() -> Value {
         json!({
             "protocolVersion": PROTOCOL_VERSION,
@@ -590,11 +671,16 @@ impl McpClient {
     pub fn stderr_tail(&self) -> String {
         match &self.transport {
             Transport::Stdio(conn) => conn.current().tail(),
-            Transport::Http(_) => String::new(),
+            Transport::Http(_) | Transport::Device(_) => String::new(),
         }
     }
 
     pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
+        if let Transport::Device(d) = &self.transport {
+            let tools = self.saved(&d.access).await?.1;
+            super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
+            return Ok(tools);
+        }
         let tools: Vec<McpTool> = self.list_tool_entries().await?.iter().filter_map(tool_from_list_entry).collect();
         super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
         Ok(tools)
@@ -621,7 +707,14 @@ impl McpClient {
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, McpError> {
-        self.call(name, arguments, self.timeout, None).await
+        self.call(name, arguments, self.timeout, None, None).await
+    }
+
+    /// [`Self::call_tool`] for a call that was allowed for the server with this `mark`
+    /// ([`Self::ready`]). Only a server shared from a Mac has one: another one in its place by now
+    /// doesn't get the call.
+    pub async fn call_allowed(&self, name: &str, arguments: Value, mark: Option<&str>) -> Result<ToolCallResult, McpError> {
+        self.call(name, arguments, self.timeout, mark, None).await
     }
 
     /// [`Self::call_tool`] that ends with [`McpError::Cancelled`] once `cancel` completes with a
@@ -639,7 +732,7 @@ impl McpClient {
         cancel: impl Future<Output = String> + Send,
     ) -> Result<ToolCallResult, McpError> {
         let cancel = std::pin::pin!(cancel);
-        self.call(name, arguments, self.timeout, Some(cancel)).await
+        self.call(name, arguments, self.timeout, None, Some(cancel)).await
     }
 
     /// [`Self::call_tool_or_cancel`] that gives up after `idle` without a reply or progress, for a
@@ -652,7 +745,7 @@ impl McpClient {
         cancel: impl Future<Output = String> + Send,
     ) -> Result<ToolCallResult, McpError> {
         let cancel = std::pin::pin!(cancel);
-        self.call(name, arguments, idle, Some(cancel)).await
+        self.call(name, arguments, idle, None, Some(cancel)).await
     }
 
     async fn call(
@@ -660,10 +753,16 @@ impl McpClient {
         name: &str,
         arguments: Value,
         idle: Duration,
+        mark: Option<&str>,
         cancel: Option<Cancel<'_>>,
     ) -> Result<ToolCallResult, McpError> {
         let args = if arguments.is_object() { arguments } else { json!({}) };
-        let result = self.send("tools/call", json!({"name": name, "arguments": args}), true, idle, cancel).await?;
+        let result = match &self.transport {
+            Transport::Device(d) => self.device_call(d, name, &args, idle, mark, cancel).await?,
+            Transport::Stdio(_) | Transport::Http(_) => {
+                self.send("tools/call", json!({"name": name, "arguments": args}), true, idle, cancel).await?
+            }
+        };
         Ok(ToolCallResult {
             text: result_text(&result),
             is_error: result["isError"].as_bool().unwrap_or(false),
@@ -702,6 +801,7 @@ impl McpClient {
                     .map_err(|why| self.gave_up(why, method, idle))??
                     .ok_or_else(|| McpError::Protocol(format!("no response to {method}")))?
             }
+            Transport::Device(_) => return Err(McpError::Protocol(format!("a shared server takes no {method} from here"))),
         };
         drop(watch);
         if let Some(err) = response.get("error") {
@@ -884,7 +984,11 @@ impl McpClient {
     /// ended that request. Only the running process is told: calls sent to one that exited and was
     /// started again (mcp-stdio-respawn) died with it. One call of several: [`Self::call_tool_or_cancel`].
     pub async fn cancel_pending(&self, reason: &str) {
-        let Transport::Stdio(conn) = &self.transport else { return };
+        let conn = match &self.transport {
+            Transport::Stdio(conn) => conn,
+            Transport::Http(_) => return,
+            Transport::Device(d) => return std::mem::take(&mut *d.stop.lock().unwrap()).cancel(),
+        };
         let s = conn.current();
         let mut ids: Vec<i64> = s.pending.lock().map(|mut p| p.drain().map(|(id, _)| id).collect()).unwrap_or_default();
         ids.sort_unstable();
@@ -903,6 +1007,7 @@ impl McpClient {
                 .await
                 .map_err(|_| McpError::Timeout(self.timeout.as_secs(), method.to_string()))?
                 .map(|_| ()),
+            Transport::Device(_) => Ok(()),
         }
     }
 
@@ -1047,6 +1152,8 @@ impl McpClient {
                     let _ = tokio::time::timeout(Duration::from_secs(2), req.send()).await;
                 }
             }
+            // The link is the Mac's, not this client's
+            Transport::Device(_) => {}
         }
     }
 }

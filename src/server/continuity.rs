@@ -2810,12 +2810,13 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
 const TITLE_WORD_BYTES: usize = 45;
 
 /// `title` as the webhook's `Title` header. A header holds plain ASCII only, and not every receiver decodes
-/// anything else, so the signs kwant itself puts in a title ("·", "…", "“ ”") go as "-", "..." and `"` when
-/// that makes the whole title plain. Any other title keeps its signs and goes as RFC 2047 words, which ntfy
-/// decodes and joins (<https://docs.ntfy.sh/publish/#message-title>). So does one with `=?` in it, which the
-/// receiver would decode. Line breaks and other control characters become a space.
+/// anything else, so the signs kwant itself puts in a title ("·", "…", "“ ”") go as "-", "..." and `"`, and
+/// those people type, often without knowing ("’", "‘", "–", "—"), as "'" and "-", when that makes the whole
+/// title plain. Any other title keeps its signs and goes as RFC 2047 words, which ntfy decodes and joins
+/// (<https://docs.ntfy.sh/publish/#message-title>). So does one with `=?` in it, which the receiver would
+/// decode. Line breaks and other control characters become a space.
 fn webhook_title(title: &str) -> String {
-    let plain = title.replace('·', "-").replace('…', "...").replace(['“', '”'], "\"");
+    let plain = title.replace(['·', '–', '—'], "-").replace('…', "...").replace(['“', '”'], "\"").replace(['’', '‘'], "'");
     if plain.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !plain.contains("=?") {
         return plain;
     }
@@ -3891,6 +3892,26 @@ mod tests {
         assert_eq!(webhook_title("Home · Writer handed “Draft the…” to Ann"), "Home - Writer handed \"Draft the...\" to Ann");
     }
 
+    /// webhook-title-plain-quotes: phones and Macs type these by themselves.
+    #[test]
+    fn a_webhook_title_with_a_curly_apostrophe_or_a_long_dash_is_plain() {
+        for (title, sent) in [
+            ("Home · Ann’s list needs you", "Home - Ann's list needs you"),
+            ("Routine \"it — works\" failed", "Routine \"it - works\" failed"),
+            ("Mon–Fri report", "Mon-Fri report"),
+            ("‘Draft’ is done", "'Draft' is done"),
+        ] {
+            assert_eq!(webhook_title(title), sent);
+        }
+    }
+
+    /// The swap puts a "-" between "=" and "?", never nothing, so it can't make a "=?" the receiver would decode.
+    #[test]
+    fn a_dash_in_a_webhook_title_makes_no_encoded_word() {
+        assert_eq!(webhook_title("=—?"), "=-?");
+        assert_eq!(webhook_title("=–?UTF-8?B?SGVsbG8?–="), "=-?UTF-8?B?SGVsbG8?-=");
+    }
+
     /// Plain signs wouldn't make these plain, so they keep the app's own.
     #[test]
     fn a_webhook_title_that_stays_encoded_keeps_its_signs() {
@@ -3900,6 +3921,10 @@ mod tests {
             ("Home · 🌻 Garden needs you", "Home · 🌻 Garden needs you"),
             ("Home · Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "Home · Routine \"=?UTF-8?B?SGVsbG8=?=\" failed"),
             ("Home · Daily\r\nX-Extra: 1", "Home · Daily X-Extra: 1"),
+            ("Список Ann’s — готово", "Список Ann’s — готово"),
+            ("Ann’s Grüße — ‘Mon–Fri’", "Ann’s Grüße — ‘Mon–Fri’"),
+            ("Ann’s 🌻 — done", "Ann’s 🌻 — done"),
+            ("Ann’s \"=?UTF-8?B?SGVsbG8=?=\" — done", "Ann’s \"=?UTF-8?B?SGVsbG8=?=\" — done"),
         ] {
             let sent = webhook_title(title);
             assert!(sent.starts_with("=?UTF-8?B?") && sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
@@ -3925,7 +3950,7 @@ mod tests {
         let space = state.db.get_space(&home).await.unwrap().unwrap().name;
         let bot = state.db.list_kwants(&home).await.unwrap()[0].id.clone();
         let mut events = state.event_sender.subscribe();
-        for title in ["Writer needs your approval".to_string(), "Daily report ".repeat(20)] {
+        for title in ["Writer needs your approval".to_string(), "Daily report ".repeat(20), "Ann’s list — done".to_string()] {
             notify(&state, Notification { kind: "approval_needed", kwant_id: bot.clone(), title, ..Default::default() }).await;
         }
         let mut titles = Vec::new();
@@ -3934,9 +3959,10 @@ mod tests {
                 titles.push(title.clone());
             }
         }
-        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert_eq!(titles.len(), 3, "{titles:?}");
         assert_eq!(titles[0], format!("{space} · Writer needs your approval"));
         assert!(titles[1].starts_with(&format!("{space} · Daily report ")) && titles[1].ends_with('…'), "{}", titles[1]);
+        assert_eq!(titles[2], format!("{space} · Ann’s list — done"));
     }
 
     #[test]

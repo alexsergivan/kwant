@@ -34,6 +34,9 @@ pub const WRITE_WAIT: Duration = Duration::from_secs(20);
 pub const SESSION_CHECK_EVERY: Duration = Duration::from_secs(60);
 /// Frames waiting to be written that go before calls (answers, `cancel`, `unshare`).
 pub const CONTROL_QUEUE: usize = 64;
+/// Calls waiting to be written. More than can be running, because one that ended while it waited is
+/// only left out when the writer gets to it.
+pub const CALL_QUEUE: usize = 32;
 
 /// Servers one Mac may share.
 pub const MAX_SHARES: usize = 32;
@@ -55,7 +58,7 @@ pub const MAX_LABEL_CHARS: usize = 40;
 /// Characters kept of a share's `problem`.
 pub const MAX_PROBLEM_CHARS: usize = 200;
 
-// Calls (S1b). Here so both sides are built with the same numbers.
+// Calls. Here so both sides are built with the same numbers.
 
 /// A result whose JSON is bigger than this goes in parts.
 pub const SPLIT_RESULT_ABOVE_BYTES: usize = 256 * 1024;

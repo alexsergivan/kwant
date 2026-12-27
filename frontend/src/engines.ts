@@ -1,7 +1,7 @@
 // Engines: whether each way of running a model (a CLI, an API key, Ollama) can run right now, from
 // GET /api/engines, and the shared Engine → Model choice stored in a kwant's preferred_model.
 import { aiNameHere } from './hosted';
-import { hasUsageLimits, isMistralModel, usageSummary, type Profile } from './profiles';
+import { accountState, hasUsageLimits, isMistralModel, lacksKey, readyCustomAccounts, usageSummary, type Profile } from './profiles';
 
 export type EngineId = 'claude' | 'codex' | 'grok' | 'anthropic_api' | 'openai_api' | 'xai_api' | 'mistral_api' | 'ollama' | 'custom_api';
 export type EngineKind = 'cli' | 'api' | 'local';
@@ -31,6 +31,8 @@ export interface EngineInfo {
   ready?: boolean;
   /** The account kwants run on now; null when not ready or the engine has no accounts. */
   uses?: { profile_id: string; label: string } | null;
+  /** Never sent: set by withoutKeylessAccount when only an account without its key made it ready. */
+  needs_key?: boolean;
 }
 
 /** What a kwant picks: the model family, whichever of its engines (CLI or key) can run it. */
@@ -73,7 +75,21 @@ export function canRunNow(engines: EngineInfo[] | null | undefined): boolean | n
   return engines.some((e) => e.enabled !== false && e.status === 'checking') ? null : false;
 }
 
-export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
+/**
+ * The engines as a person can use them. The server counts a Custom API account as ready once its address answers, and
+ * OpenRouter answers without a key. When the account it names lacks its key, Custom API isn't ready through it: another
+ * ready account keeps it ready (unnamed, as turns still try the keyless one first), else it says the key is missing.
+ */
+export function withoutKeylessAccount(engines: EngineInfo[], profiles: Profile[] | null | undefined, now = Date.now()): EngineInfo[] {
+  return engines.map((e) => {
+    const account = e.id === 'custom_api' && isUsable(e) ? profiles?.find((p) => p.id === e.uses?.profile_id) : undefined;
+    if (!account || !lacksKey(account)) return e;
+    if (readyCustomAccounts(profiles).length) return { ...e, uses: null };
+    return { ...e, status: 'not_installed', ready: false, uses: null, needs_key: true, detail: accountState(account, now).detail };
+  });
+}
+
+export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready' | 'needs_key'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
   if (e.enabled === false || e.status === 'disabled') return { label: 'Off', tone: 'muted' };
   if (isUsable(e)) return { label: 'Ready', tone: 'ok' };
   switch (e.status) {
@@ -83,7 +99,7 @@ export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready'> &
       return { label: 'Not signed in', tone: 'warn' };
     case 'not_installed':
       // An API engine without a key, or Ollama that isn't running, isn't "installed" either way.
-      return { label: e.id === 'custom_api' ? 'No server' : e.kind === 'api' ? 'No key' : e.kind === 'local' ? 'Not running' : 'Not installed', tone: 'muted' };
+      return { label: e.id === 'custom_api' && !e.needs_key ? 'No server' : e.kind === 'api' ? 'No key' : e.kind === 'local' ? 'Not running' : 'Not installed', tone: 'muted' };
     case 'error':
       return { label: 'Error', tone: 'error' };
     default:
@@ -365,7 +381,7 @@ export function engineSummary(e: EngineInfo, accounts: SummaryAccount[] = []): {
     case 'checking':
       return { text: 'Checking…', tone: 'busy' };
     case 'not_installed':
-      if (e.id === 'custom_api')
+      if (e.id === 'custom_api' && !e.needs_key)
         return accounts.length
           ? { text: 'None of its servers answered · Check them below', tone: 'warn' }
           : { text: 'Add a server below: Agent Maestro (GitHub Copilot), OpenRouter, NVIDIA, llama.cpp, vLLM, LM Studio or any OpenAI- or Anthropic-compatible one', tone: 'muted' };

@@ -848,11 +848,21 @@ pub struct CancelPayload {
     pub kwant_id: Option<String>,
 }
 
+/// Ends the turns holding any of `keys`, for a chat's or a thread's Stop; returns how many. The person's
+/// Stop is remembered as theirs, so a routine or a goal's step it ends isn't started again by itself. A
+/// bot's call ends the same turns but isn't the person's Stop (chat-stop-by-a-bot-isnt-yours).
+pub(super) async fn stop_turns(state: &AppState, headers: &axum::http::HeaderMap, keys: &[String]) -> usize {
+    let by_person = super::mcp_suggest::refuse_agent_tokens(state, headers, "").await.is_ok();
+    keys.iter().map(|k| if by_person { state.turns.stop(k) } else { state.turns.cancel(Some(k)) }).sum()
+}
+
 /// Stops the dispatches for one turn, message, thread, channel, team or direct chat (the first
 /// given), or everything with no body. A direct chat's Stop leaves that agent's threads running.
+/// Whose Stop it is: [`stop_turns`].
 pub async fn cancel_chat(
     State(state): State<AppState>,
     Scope(space): Scope,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let key = if !body.is_empty() {
@@ -864,8 +874,8 @@ pub async fn cancel_chat(
     };
     // Without an id, "stop all" stops only the request's space (Default when no ?space=)
     let cancelled = match &key {
-        Some(k) => state.turns.stop(k),
-        None => super::spaces::turn_keys(&state, &space).await.iter().map(|k| state.turns.stop(k)).sum(),
+        Some(k) => stop_turns(&state, &headers, std::slice::from_ref(k)).await,
+        None => stop_turns(&state, &headers, &super::spaces::turn_keys(&state, &space).await).await,
     };
     // A listed turn no job holds has nothing to cancel, and kept its chat "getting started" after
     // Stop (stuck-getting-started, 0.9.51): it ends here, so every app clears it
@@ -1484,10 +1494,15 @@ async fn run_turn_with(
         continue_once_if_capped(&scope, kwant, reply, None).await
     };
     let mut stopped = "stopped by the user".to_string();
-    if let Some(run) = run_id.filter(|_| state.turns.stopped_by_person(&job.id)) {
-        state.turns.note_stopped_run(run);
-        // Its last step may have gone out: the run says to check that first
-        if let Some(check_first) = reply.as_ref().err().and_then(|e| super::busy_retry::stopped_failure(e)) {
+    if let Some(run) = run_id.filter(|_| job.token.is_cancelled()) {
+        if state.turns.stopped_by_person(&job.id) {
+            state.turns.note_stopped_run(run);
+        } else {
+            stopped = RUN_STOPPED.to_string();
+        }
+        // Its last step may have gone out: the run says to check that first, whoever stopped it, and
+        // AutoFix goes by that sentence (chat-stop-by-a-bot-isnt-yours)
+        if let Some(check_first) = reply.as_ref().err().and_then(|e| super::busy_retry::stopped_failure(e, &stopped)) {
             stopped = check_first;
         }
     }
@@ -1513,6 +1528,9 @@ async fn run_turn_with(
         Err(why) => Err(routine_turn_error(&why)),
     }
 }
+
+/// The error of a routine run that was stopped, but not by the person: by a bot, or with its space.
+const RUN_STOPPED: &str = "the run was stopped";
 
 /// The error a routine run (or routed turn) records when its bot's turn failed with `why`.
 pub(super) fn routine_turn_error(why: &str) -> String {
@@ -1959,9 +1977,6 @@ pub(super) struct Relay<'a> {
     pub source: &'a crate::db::threads::Delegation,
     /// Teammates already in this chain of relays, `from` included: never handed the work back.
     pub chain: Vec<String>,
-    /// Teammates the lead has working alongside it (open, or ran at the same time): the lead's one
-    /// follow-up sees their results next to this one, so they aren't handed it again.
-    pub alongside: Vec<String>,
 }
 
 /// A team lead's @mentions in its team channel hand work on as delegations, not handoff turns:
@@ -2056,7 +2071,8 @@ pub(super) async fn delegate_mentions(
         }
         if relay.is_some_and(|r| r.chain.contains(&k.id)) {
             skipped.push((k.name.clone(), RELAY_PING_PONG.to_string()));
-        } else if relay.is_some_and(|r| r.alongside.contains(&k.id)) {
+        } else if relay.is_some_and(|r| mine.iter().any(|d| d.specialist_kwant_id == k.id && super::delegation::ran_alongside(d, r.source))) {
+            // The lead's one follow-up sees that teammate's result next to this one
             continue;
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
@@ -2203,6 +2219,8 @@ pub(super) async fn delegate_mentions(
                 room -= 1;
                 created.push(c);
             }
+            // Its longer text is for a bot or program that can try again; the chat keeps its one line
+            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), "database error".to_string())),
             Err((_, why)) => skipped.push((specialist.name.clone(), why.trim_end_matches('.').to_string())),
         }
     }
@@ -3323,8 +3341,8 @@ pub(super) async fn turn_once(
     // Every failure of an unwatched turn passes here: a send its busy browser may have made is kept
     if let (true, Some(slot)) = (failed, &busy_slot) {
         super::busy_retry::leave_outward(&tag.turn_id, slot);
-    } else if let (true, true, Some(slot)) = (routine_run, reply.is_err() && scope.state.turns.stopped_by_person(&scope.job_id), &busy_slot) {
-        // ...and for a routine's run the person stopped: its error says to check the send
+    } else if let (true, "cancelled", Some(slot)) = (routine_run, ended.outcome, &busy_slot) {
+        // ...and for a routine's run that was stopped, by whomever: its error says to check the send
         super::busy_retry::leave_stopped(&tag.turn_id, slot);
     } else if failed && says_to_check {
         // ...and with no caller to report it, kwant says to check it (boxed, as after a reply)
@@ -6711,8 +6729,9 @@ pub(crate) async fn resolve_approval_inner(
         if let Ok(Some(approval)) = state.db.get_approval(ticket_id).await {
             let details = serde_json::from_str::<serde_json::Value>(&approval.parameters).unwrap_or_default();
             if let Some(key) = super::mcp_runtime::card_grant(&details) {
-                // team-always-allow: for every bot in the team when the card was in its chat
-                grant_saved = Some(super::mcp_runtime::save_card_grant(state, &approval.kwant_id, &key, &approval.tool_name, &details).await);
+                // team-always-allow: for every bot in the team when the card was in its chat. Nothing
+                // when the server on the person's Mac changed while the card was open
+                grant_saved = super::mcp_runtime::save_card_grant(state, &approval.kwant_id, &key, &approval.tool_name, &details).await;
             }
         }
     }
@@ -9224,9 +9243,12 @@ pub async fn execute_tool(
         let pass = super::dev::prepush::check_command(state, team_id.unwrap_or("default"), command, &workspace)
             .await
             .map_err(crate::tools::ToolError::Execution)?;
-        // What runs (and what the person approves) is the push pinned to the checked commit
-        let command = pass.pinned.clone().unwrap_or_else(|| command.to_string());
-        if !super::computer::approve_local_shell_granted(state, team_id.unwrap_or("default"), &command, &workspace, pass.grant.as_ref()).await {
+        // What runs (and what the person approves) is the push pinned to the checked commit; the
+        // production floor's card shows the push as the bot wrote it
+        let written = command;
+        let command = pass.pinned.clone().unwrap_or_else(|| written.to_string());
+        let asked = if pass.asks_as_written { written } else { command.as_str() };
+        if !super::computer::approve_local_shell_granted(state, team_id.unwrap_or("default"), asked, &workspace, pass.grant.as_ref()).await {
             return Err(crate::tools::ToolError::Execution(
                 "The person did not approve this command, so it was not run.".into(),
             ));
