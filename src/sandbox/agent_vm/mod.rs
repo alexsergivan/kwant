@@ -1828,6 +1828,7 @@ mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let (path, mut dropped) = turn.write_mcp_config(&ctx).unwrap();
         dropped.sort();
