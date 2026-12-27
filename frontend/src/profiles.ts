@@ -165,12 +165,13 @@ export function engineOfModel(model: string | null | undefined): Engine | null {
   return null;
 }
 
-/** An engine's profiles in the order turns try them: default first, then by priority. */
+/** An engine's profiles in the order turns try them: default first, then by priority. Equal ones keep the server's
+ *  order (oldest first), which is the one it tries. */
 export function profilesForEngine(profiles: Profile[], engine: Engine | null): Profile[] {
   if (!engine) return [];
   return profiles
     .filter((p) => p.engine === engine)
-    .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.priority - b.priority || a.name.localeCompare(b.name));
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.priority - b.priority);
 }
 
 export const isLoginDone = (s: LoginStatus) => s !== 'starting' && s !== 'waiting';

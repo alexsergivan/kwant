@@ -4414,6 +4414,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             spaceId={spaceId}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
+            onOpenAccounts={onOpenAccounts}
             onClose={() => setModelOpen(false)}
           />
         )}
