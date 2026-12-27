@@ -36,8 +36,9 @@ What the server is comes from what it said on kwnt's own connections, stored at 
 kwnt never heard from asks for these calls.
 
 A server shared from the person's Mac ([device-link.md](device-link.md)) asks before every tool,
-reads too, whatever the mode, `off` included. "Always allow" works for its tools. The person can let
-one such server follow each bot's own mode (`PUT /api/device-link/shares/:server_id`
+reads too, whatever the mode, `off` included. "Allow once" there is for that one call: another text for
+the same file asks again, and so does the same call. "Always allow" works for its tools, and a no stays
+a no (below). The person can let one such server follow each bot's own mode (`PUT /api/device-link/shares/:server_id`
 `{"approval": "bot"}`); the table above then holds for it. It goes back to asking, and every "Always
 allow" for its tools is taken back, when the share is switched off, when another program is behind it
 and when it moves to another space. While the Mac isn't there no card is shown: the call fails and says so.

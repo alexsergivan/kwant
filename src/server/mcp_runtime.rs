@@ -220,7 +220,8 @@ pub struct BrokerApprover {
 /// lighter-approvals: what one turn remembers about its cards, by step ([`step_key`]). An Allow
 /// covers the same tool and target for the rest of the turn; a step whose card is still waiting
 /// gets no second card in the same turn. Never used for a call a floor asks about (payment,
-/// production, a lock, Flight School, a customer's turn): those ask every time.
+/// production, a lock, Flight School, a customer's turn): those ask every time. On a server shared
+/// from the person's Mac that asks first, an Allow is for one call and isn't remembered here.
 #[derive(Default)]
 pub struct TurnSteps {
     allowed: std::collections::HashSet<String>,
@@ -694,7 +695,9 @@ impl BrokerApprover {
             }
             return (ApprovalOutcome::Allowed, "auto_allowed", None);
         }
-        // lighter-approvals: the person already allowed this step on a card in this turn
+        // lighter-approvals: the person already allowed this step on a card in this turn. Not on
+        // their Mac (`device_asks`): a step is known by its file or address, so an Allow for one
+        // text would let another into the same file
         let step = (!forced).then(|| step_key(&req));
         if let Some(step) = &step {
             if self.steps.lock().unwrap_or_else(|e| e.into_inner()).allowed.contains(step) {

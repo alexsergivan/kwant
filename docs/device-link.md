@@ -113,7 +113,8 @@ A share:
    say so. Customers' chats don't get them, a dry run doesn't call them, and a bot can have the server off.
 2. If the Mac isn't there, or the server isn't running on it, the call fails at once and nobody is asked. A Mac
    that left less than a minute ago gets 5 seconds to come back first.
-3. The person is asked, unless the server follows the bot's own setting: see [approvals.md](approvals.md).
+3. The person is asked, unless the server follows the bot's own setting. "Allow once" is for this one call.
+   See [approvals.md](approvals.md).
 4. `call` is sent once. The Mac keeps the clock for the tool, `timeout_secs` (60 unless the person changes it),
    and answers `timeout` when it runs out. While it works it sends `working`.
 5. The call ends with its result, or when the link ends, when nothing was heard of it for 45 seconds, after 30
