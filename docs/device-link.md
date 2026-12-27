@@ -195,4 +195,7 @@ server's log has none either.
 `device_link_changed` `{device_id}` on `GET /api/events` when a Mac comes, goes or shares something else.
 Fetch the list again.
 
+The card for a call on a shared server has `details.device` `{id, label, online}`: its Mac, as it was when the
+card was made. The list above says whether that Mac is there now.
+
 The ordinary MCP routes also work on a shared server, within limits: see [mcp-api.md](mcp-api.md).

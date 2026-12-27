@@ -526,7 +526,7 @@ impl BrokerApprover {
         };
         // A card is only made while the Mac is there (`call_step`, `device_endpoint`)
         if let Some(device) = &device {
-            details["device"] = json!({"label": device.label, "online": true});
+            details["device"] = json!({"id": device.device_id, "label": device.label, "online": true});
         }
         if let Some(verdict) = &smart {
             details["smart_reason"] = json!(verdict.reason());

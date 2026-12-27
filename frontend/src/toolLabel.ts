@@ -226,6 +226,13 @@ export const toolLabel = (name: string, server?: string | null): string => verb(
 /** What a bot asks to do with a tool, after "<Bot> wants to": "open a pull request on GitHub". */
 export const toolAction = (name: string, server?: string | null): string => verb(name, server, 1);
 
+/** The same for a server on a person's own Mac: `place` says which Mac too, so it always ends the sentence: "use start playtest in Roblox Studio on Oleks’s Mac". */
+export function toolActionIn(name: string, server: string, place: string): string {
+  const p = split(name, server);
+  // Never kwant's own words for a tool of the same name: this one runs on the Mac.
+  return `${known(p.tool, false)?.[1] ?? `use ${spaced(p.tool) || 'a tool'}`} in ${place}`;
+}
+
 const cap = (t: string) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 
 /**

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Ban, CheckCircle2, Globe, Info, Loader2, RotateCw, Server, ShieldCheck, SquareTerminal, Wrench } from 'lucide-react';
 import { EngineKeys, McpServer, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
 import { useHosted } from '../hosted';
+import { macName } from '../deviceLink';
 import { TOOL_LOG_SHOWN, ToolLogEntry, toolArgLine } from '../panel';
 import { timeText } from '../clock';
 import { Button } from './Button';
@@ -280,12 +281,12 @@ export const PanelTools: React.FC<PanelToolsProps> = ({ kwantId, botName, avatar
         <ul className="px-2" aria-label="Tool servers">
           {servers.map((s) => {
             // What /api/mcp/servers says (no live check here): paused in Tools, signed in, or where it runs
-            const state = !s.enabled ? 'Paused' : s.oauth?.connected ? 'Signed in' : s.transport === 'stdio' ? 'On this computer' : 'By address';
+            const state = !s.enabled ? 'Paused' : s.oauth?.connected ? 'Signed in' : s.transport === 'device' ? `On ${macName(s.device?.label ?? '')}` : s.transport === 'stdio' ? 'On this computer' : 'By address';
             return (
               <li key={s.id} className="flex items-center gap-3 px-2 py-1.5" data-server-row={s.id}>
                 <Server size={16} aria-hidden="true" className="shrink-0 text-zinc-400" />
                 <span className="min-w-0 flex-1 truncate text-ui text-zinc-100">{s.name}</span>
-                <span className={`shrink-0 text-meta ${s.enabled ? 'text-zinc-400' : 'text-zinc-500'}`} data-server-state="">
+                <span title={s.transport === 'device' ? state : undefined} className={`${s.transport === 'device' ? 'max-w-[55%] truncate' : 'shrink-0'} text-meta ${s.enabled ? 'text-zinc-400' : 'text-zinc-500'}`} data-server-state="">
                   {state}
                 </span>
               </li>

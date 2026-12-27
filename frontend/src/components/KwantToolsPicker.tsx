@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Plug, Terminal, Globe, Info, Loader2 } from 'lucide-react';
 import { McpServer, EngineKeys, mcpSupportFor, serverSwitch, toggleServerId } from '../mcp';
 import { useHosted } from '../hosted';
+import { PixelMac } from './MacServers';
 
 interface KwantToolsPickerProps {
   /** Engine the kwant runs on (preferred_model), to say honestly when tools won't work. */
@@ -129,7 +130,7 @@ export const KwantToolsPicker: React.FC<KwantToolsPickerProps> = ({ model, selec
                     paused ? 'cursor-not-allowed opacity-60' : 'hover:bg-zinc-900/60'
                   }`}
                 >
-                  <span className="text-zinc-500">{s.transport === 'stdio' ? <Terminal size={13} /> : <Globe size={13} />}</span>
+                  <span className="text-zinc-500">{s.transport === 'device' ? <PixelMac size={13} /> : s.transport === 'stdio' ? <Terminal size={13} /> : <Globe size={13} />}</span>
                   <span className="flex-1 min-w-0">
                     <span className="block text-meta text-zinc-200 truncate">{s.name}</span>
                     {paused && (

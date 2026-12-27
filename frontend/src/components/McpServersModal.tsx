@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
 import { keepCentred } from '../scrollInScroller';
+import { macName } from '../deviceLink';
+import { PixelMac } from './MacServers';
 import { useAfterRender } from '../focusAfterRender';
 import {
   kwantUsage,
@@ -893,7 +895,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
       >
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 flex-shrink-0 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-sky-300">
-            {server.transport === 'stdio' ? <Terminal size={16} /> : <Globe size={16} />}
+            {server.transport === 'device' ? <PixelMac /> : server.transport === 'stdio' ? <Terminal size={16} /> : <Globe size={16} />}
           </div>
           <div className="flex-1 min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -901,7 +903,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <StatusPill server={server} status={status} testing={isTesting} />
             </div>
             <p className="text-meta text-zinc-500">
-              {server.transport === 'stdio' ? 'Runs a command on this machine' : 'Connects to a URL'}
+              {server.transport === 'device' ? <>Runs on <bdi className="[overflow-wrap:anywhere]">{macName(server.device?.label ?? '')}</bdi></> : server.transport === 'stdio' ? 'Runs a command on this machine' : 'Connects to a URL'}
               {secretCount > 0 && <span> · {secretCount} hidden {secretCount === 1 ? 'secret' : 'secrets'}</span>}
               {signedIn && (
                 <span className="text-ok/80">
@@ -911,9 +913,11 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                 </span>
               )}
             </p>
-            <p className="text-meta font-mono text-zinc-400 truncate" title={serverTarget(server)}>
-              {serverTarget(server)}
-            </p>
+            {server.transport !== 'device' && (
+              <p className="text-meta font-mono text-zinc-400 truncate" title={serverTarget(server)}>
+                {serverTarget(server)}
+              </p>
+            )}
             {kwants.length > 0 && (
               <p className="flex items-start gap-1 text-meta text-zinc-400">
                 <Users size={11} className="flex-shrink-0 mt-[3px] text-zinc-500" aria-hidden="true" />
@@ -1101,7 +1105,8 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
 
   const renderForm = () => (
     <form onSubmit={handleSave} className="space-y-5" noValidate>
-      <fieldset>
+      {/* mac-link: how a server on a Mac starts is set on that Mac, so there is nothing to pick or type here. */}
+      {form.transport !== 'device' && <fieldset>
         <legend className="text-meta font-medium text-zinc-300 mb-2">
           <span className="text-sky-400 mr-1.5">1</span>How does it connect?
         </legend>
@@ -1160,11 +1165,11 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
             </button>
           </div>
         )}
-      </fieldset>
+      </fieldset>}
 
       <fieldset className="space-y-3">
         <legend className="text-meta font-medium text-zinc-300 mb-2">
-          <span className="text-sky-400 mr-1.5">2</span>Details
+          {form.transport !== 'device' && <span className="text-sky-400 mr-1.5">2</span>}Details
         </legend>
         <div>
           <label htmlFor="mcp-name" className="block text-meta font-medium text-zinc-400 mb-1">Name</label>
@@ -1180,7 +1185,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
           </p>
         </div>
 
-        {form.transport === 'stdio' ? (
+        {form.transport === 'device' ? null : form.transport === 'stdio' ? (
           <>
             <div>
               <label htmlFor="mcp-command" className="block text-meta font-medium text-zinc-400 mb-1">Command</label>
@@ -1351,7 +1356,9 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
                   ? 'Find one by name, or add one by its address'
                   : editing === 'new'
                   ? 'Pick how it connects, then fill in the details'
-                  : editing
+                  : editing && form.transport === 'device'
+                    ? `Runs on ${macName(servers?.find((s) => s.id === editing)?.device?.label ?? '')}`
+                    : editing
                     ? 'Saved secrets stay hidden and are kept unless you change them'
                     : 'MCP servers your bots can use, with your approval'}
               </p>

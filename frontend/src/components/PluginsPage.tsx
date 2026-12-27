@@ -5,10 +5,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronLeft, Info, Plus, RefreshCw, Terminal } from 'lucide-react';
 import { keepCentred } from '../scrollInScroller';
 import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
-import { APP_TILES, AppTile, appInitials, listNames, tileFor } from '../appsAccounts';
+import { APP_TILES, AppTile, appInitials, listNames, removeServer, tileFor } from '../appsAccounts';
 import { Connection, ConnectionsError, ConnectionsList, canMarkProduction, composioErrorText, connectionsApi, isRawCommand, mcpServerId, statusBadge, usedByText } from '../connections';
 import { devApi, devStore } from '../devMode';
-import { inDesktopApp } from '../externalLinks';
+import { MacShare, LinkedMac, macsStore, readableName, setShareApproval, shareOf, shareText, takeWantedServer, useMacs } from '../deviceLink';
+import { desktopAppOs, inDesktopApp } from '../externalLinks';
 import { useAfterRender } from '../focusAfterRender';
 import { useHosted } from '../hosted';
 import { OPEN_ADD_TOOL_EVENT, OpenAddTool, SignInToServerResult } from '../mcp';
@@ -20,11 +21,12 @@ import { ConnectApi, ConnectSheet, ConnectSheetProps, tidyList } from './AppsAcc
 import { ComposioTile, ComposioTileApi } from './ComposioTile';
 import { useDevModeOn } from './DevModeSwitch';
 import { FindTool, FindToolApi } from './FindTool';
+import { MacSection, NoMacCard } from './MacServers';
 import { ModernAvatar } from './ModernAvatar';
 import { PageHeader } from './PageHeader';
 import { UnlockDialog, usePasswordStore } from './PasswordStorePanel';
 import { ServerBotsSheet, serverIdFrom } from './ServerBotsSheet';
-import type { Kwant } from './Sidebar';
+import { type Kwant, type Team, botGroups } from './Sidebar';
 import { TelegramConnection } from './TelegramCard';
 import { ToolNotesSection, ToolNotesSectionProps } from './ToolNotesSection';
 
@@ -115,6 +117,45 @@ const Status: React.FC<{ status: string }> = ({ status }) => {
   );
 };
 
+/** The light on a row a link opened (34h). */
+const RowLight: React.FC<{ lit: boolean }> = ({ lit }) => (
+  <span
+    aria-hidden="true"
+    data-row-light
+    className={`pointer-events-none absolute inset-0 rounded-[inherit] bg-sky-500/10 ring-1 ring-inset ring-sky-500 transition-opacity duration-200 motion-reduce:transition-none ${lit ? 'opacity-100' : 'opacity-0'}`}
+  />
+);
+
+const NotesChip: React.FC<{ name: string; notes: Connection['notes']; onNotes: () => void }> = ({ name, notes, onNotes }) =>
+  notes?.open ? (
+    <button
+      type="button"
+      className={`${linkBtn} in`}
+      onClick={onNotes}
+      aria-label={`${notesChipText(notes.open)} about ${name}${notes.broke ? `, ${notes.broke} didn’t work` : ''}: show them`}
+      data-notes-chip={name}
+    >
+      {notesChipText(notes.open)}
+    </button>
+  ) : null;
+
+const ProductionBadge: React.FC = () => (
+  <span className="rounded-md bg-warn-soft px-[7px] py-px text-meta font-medium text-warn" data-production-badge>
+    Production
+  </span>
+);
+
+/** Dev mode's "this one is production". */
+const ProductionToggle: React.FC<{ name: string; on: boolean; busy: boolean; onChange: (on: boolean) => void }> = ({ name, on, busy, onChange }) => (
+  <label className="plg-check text-meta text-ink2" title="With Dev mode on, steps that use a production connection ask first, unless you pressed Always allow for that kind of step." data-production-toggle>
+    <input type="checkbox" className="sr-only" checked={on} disabled={busy} onChange={(e) => onChange(e.target.checked)} aria-label={`${name} is production`} />
+    <span className="plg-box text-white" aria-hidden="true">
+      <Check size={12} strokeWidth={3} />
+    </span>
+    Production
+  </label>
+);
+
 /** What the last press on a row came to; it takes the place of the row's "Checked …". */
 export interface RowSaid {
   text: string;
@@ -141,7 +182,114 @@ interface RowProps {
   onOpenLooseEnds?: () => void;
   onProduction?: (on: boolean) => void;
   onNotes: () => void;
+  /** mac-link: takes away a server the person turned off on their Mac. */
+  onRemove?: () => Promise<void>;
 }
+
+/** What a row about something on the person's Mac offers: a share turned off there can only be removed here. */
+const MacActions: React.FC<{ name: string; share: MacShare; off: boolean; onChooseBots: () => void; onManageTools?: () => void; onRemove?: () => Promise<void>; children?: React.ReactNode }> = ({ name, share, off, onChooseBots, onManageTools, onRemove, children }) => {
+  const [asking, setAsking] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const acts = useRef<HTMLDivElement>(null);
+  const afterRender = useAfterRender();
+  const ask = (on: boolean) => {
+    setAsking(on);
+    afterRender(() => acts.current?.querySelector<HTMLElement>(on ? '[data-keep]' : '[data-remove]')?.focus());
+  };
+  if (share.state === 'stopped') {
+    return (
+      <div ref={acts} className={`plg-acts ${asking ? 'flex-wrap justify-end' : ''}`}>
+        {asking ? (
+          <>
+            <p className="plg-text col-span-full text-meta text-ink2" data-remove-question>
+              Remove {name}? Bots using it lose these tools.
+            </p>
+            <button type="button" className={quietBtn} onClick={() => ask(false)} disabled={removing} data-keep>
+              Keep it
+            </button>
+            <button
+              type="button"
+              className={`${btn} border border-transparent bg-bad-soft font-medium text-bad hover:bg-bad/25`}
+              disabled={removing}
+              onClick={() => {
+                setRemoving(true);
+                void onRemove?.().finally(() => {
+                  setRemoving(false);
+                  setAsking(false);
+                });
+              }}
+              aria-label={`Remove ${name}`}
+              data-remove-yes
+            >
+              {removing ? 'Removing…' : 'Remove'}
+            </button>
+          </>
+        ) : (
+          <button type="button" className={quietBtn} onClick={() => ask(true)} aria-label={`Remove ${name}`} data-remove>
+            Remove
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="plg-acts">
+      {children}
+      <button type="button" className={quietBtn} onClick={onChooseBots} aria-label={`Choose bots for ${name}`} data-choose-bots>
+        Choose bots
+      </button>
+      {onManageTools && (off || share.state === 'ready' || share.state === 'offline') && (
+        <button type="button" className={quietBtn} onClick={onManageTools} aria-label={`Manage tools for ${name}`} data-manage-tools>
+          Manage tools
+        </button>
+      )}
+    </div>
+  );
+};
+
+/** One server on the person's Mac. Whether the Mac is on is said once, in its section's heading. */
+const MacRow: React.FC<Pick<RowProps, 'item' | 'bots' | 'lit' | 'said' | 'marking' | 'onProduction' | 'onNotes' | 'onChooseBots' | 'onManageTools' | 'onRemove'> & { share: MacShare }> = (p) => {
+  const { item, share } = p;
+  const name = readableName(share.name);
+  const stopped = share.state === 'stopped';
+  // Turned off in Manage tools here, while the Mac still shares it.
+  const off = item.state === 'off' && !stopped;
+  const faces = item.used_by.map((u) => ({ ...u, avatar_sprite: p.bots.find((k) => k.id === u.id)?.avatar_sprite }));
+  return (
+    <li className="plg-row scroll-mt-4" data-connection={item.id} data-mac-row={share.state} data-flash={p.lit ? '' : undefined} tabIndex={-1} aria-label={name}>
+      <RowLight lit={p.lit} />
+      <Mark tone={off ? 'off' : 'on'}>{appInitials(name)}</Mark>
+      <div className="plg-main">
+        <div className="plg-line1">
+          <h3 className="m-0 min-w-0 text-ui font-semibold text-ink [overflow-wrap:anywhere]">
+            <bdi>{name}</bdi>
+          </h3>
+          <NotesChip name={name} notes={item.conn?.notes} onNotes={p.onNotes} />
+          {item.production && !p.onProduction && <ProductionBadge />}
+        </div>
+        <p className={`plg-text text-meta ${share.state === 'failed' && !off ? 'text-warn' : 'text-muted'}`} data-about>
+          {off ? 'No bot can use it until you turn it on in Manage tools.' : shareText(share)}
+        </p>
+        {!off && !stopped && (
+          <div className="plg-who text-meta text-muted">
+            <span className="inline-flex items-center gap-[7px] text-ink2" data-used-by>
+              {faces.length > 0 && <Faces bots={faces} size={22} />}
+              {usedByText(item.used_by, 'connected')}
+            </span>
+          </div>
+        )}
+        {p.said && (
+          <p className={`plg-text text-meta ${p.said.bad ? 'text-warn' : 'text-muted'}`} data-row-said>
+            {p.said.text}
+          </p>
+        )}
+      </div>
+      <MacActions name={name} share={share} off={off} onChooseBots={p.onChooseBots} onManageTools={p.onManageTools} onRemove={p.onRemove}>
+        {p.onProduction && <ProductionToggle name={name} on={item.production} busy={p.marking} onChange={p.onProduction} />}
+      </MacActions>
+    </li>
+  );
+};
 
 const PluginRow: React.FC<RowProps> = (p) => {
   const { item } = p;
@@ -162,32 +310,14 @@ const PluginRow: React.FC<RowProps> = (p) => {
 
   return (
     <li className="plg-row scroll-mt-4" data-connection={item.id} data-plugin-kind={item.kind} data-plugin-state={item.state} data-flash={p.lit ? '' : undefined} tabIndex={-1} aria-label={item.name}>
-      <span
-        aria-hidden="true"
-        data-row-light
-        className={`pointer-events-none absolute inset-0 rounded-[inherit] bg-sky-500/10 ring-1 ring-inset ring-sky-500 transition-opacity duration-200 motion-reduce:transition-none ${p.lit ? 'opacity-100' : 'opacity-0'}`}
-      />
+      <RowLight lit={p.lit} />
       <Mark tone={item.state}>{appInitials(item.name)}</Mark>
       <div className="plg-main">
         <div className="plg-line1">
           <h3 className="m-0 min-w-0 break-words text-ui font-semibold text-ink">{item.name}</h3>
           <Status status={status} />
-          {!!c?.notes?.open && (
-            <button
-              type="button"
-              className={`${linkBtn} in`}
-              onClick={p.onNotes}
-              aria-label={`${notesChipText(c.notes.open)} about ${item.name}${c.notes.broke ? `, ${c.notes.broke} didn’t work` : ''}: show them`}
-              data-notes-chip={item.name}
-            >
-              {notesChipText(c.notes.open)}
-            </button>
-          )}
-          {item.production && !p.onProduction && (
-            <span className="rounded-md bg-warn-soft px-[7px] py-px text-meta font-medium text-warn" data-production-badge>
-              Production
-            </span>
-          )}
+          <NotesChip name={item.name} notes={c?.notes} onNotes={p.onNotes} />
+          {item.production && !p.onProduction && <ProductionBadge />}
         </div>
         <p className={text} data-about>
           {about}
@@ -238,15 +368,7 @@ const PluginRow: React.FC<RowProps> = (p) => {
         )}
       </div>
       <div className="plg-acts">
-        {p.onProduction && (
-          <label className="plg-check text-meta text-ink2" title="With Dev mode on, steps that use a production connection ask first, unless you pressed Always allow for that kind of step." data-production-toggle>
-            <input type="checkbox" className="sr-only" checked={item.production} disabled={p.marking} onChange={(e) => p.onProduction!(e.target.checked)} aria-label={`${item.name} is production`} />
-            <span className="plg-box text-white" aria-hidden="true">
-              <Check size={12} strokeWidth={3} />
-            </span>
-            Production
-          </label>
-        )}
+        {p.onProduction && <ProductionToggle name={item.name} on={item.production} busy={p.marking} onChange={p.onProduction} />}
         {item.kind === 'source' ? (
           <button type="button" className={need ? primaryBtn : quietBtn} onClick={p.onOpenLooseEnds} aria-label={`Open Loose ends for ${item.name}`}>
             Open Loose ends
@@ -316,6 +438,8 @@ export interface PluginsPageProps {
   spaceName: string;
   spaceMode?: string;
   kwants: Kwant[];
+  /** mac-link: Choose bots for something on the person's Mac offers each team as one press. */
+  teams?: Team[];
   /** The bot list didn't load: the Connect sheet says so instead of "no bots yet" (#2238). */
   kwantsFailed?: boolean;
   /** A phone's way back to More. */
@@ -339,6 +463,8 @@ export interface PluginsPageProps {
   onConnectAppDone?: () => void;
   /** Tests and screenshots. */
   data?: ConnectionsList | null;
+  /** The person's Macs; null when they can't be read (somebody else's space). */
+  macs?: LinkedMac[] | null;
   loadError?: string;
   needsConfirm?: boolean;
   devOn?: boolean;
@@ -372,6 +498,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
   const phone = p.phone ?? phoneLayout;
   const fixed = p.data !== undefined || !!p.loadError || !!p.needsConfirm;
   const now = p.now ?? Date.now();
+  const { macs, everShared } = useMacs(p.macs !== undefined ? p.macs : fixed ? null : undefined);
 
   const [data, setData] = useState<ConnectionsList | null>(p.data ? tidyList(p.data) : null);
   const [load, setLoad] = useState<Load>(p.needsConfirm ? { state: 'token' } : p.loadError ? { state: 'error', text: p.loadError } : p.data ? { state: 'ok' } : { state: 'loading' });
@@ -408,7 +535,9 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
     const mine = ++loadSeq.current;
     setRefreshing(true);
     try {
-      const fresh = tidyList(await connectionsApi.list());
+      // Together, so a Mac's servers never show under Connected first and then jump to their own section.
+      const [list] = await Promise.all([connectionsApi.list(), p.macs === undefined ? macsStore.refresh() : null]);
+      const fresh = tidyList(list);
       if (!alive.current || mine !== loadSeq.current) return fresh;
       setData(fresh);
       setLoad({ state: 'ok' });
@@ -457,6 +586,28 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
     h.style.outline = 'none';
     h.focus({ preventScroll: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A Mac shared something new, or took something away: the list with the bots has to follow. Not for a Mac that only
+  // went on or off, which the shared list already says.
+  const sharedIds = (macs ?? []).flatMap((m) => m.shares.map((s) => s.server_id)).sort().join(' ');
+  const listed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const was = listed.current;
+    listed.current = sharedIds;
+    if (was !== null && was !== sharedIds) void reload();
+  }, [sharedIds, !!data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // `/?plugins=<server id>`: Choose bots for that server, once. One this space doesn't have leaves just the page.
+  const wanted = useRef<string | null>(null);
+  useEffect(() => {
+    wanted.current = takeWantedServer() ?? wanted.current;
+    if (!data) return;
+    const id = wanted.current;
+    wanted.current = null;
+    const c = id ? data.connections.find((x) => x.kind === 'mcp' && x.id === `mcp:${id}`) : undefined;
+    if (c) openServerBots(c.id, c.name);
+  }, [!!data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const lit = useConnectionFocus(p.focusConnection ?? null, !!data, p.onFocusConnectionDone);
 
@@ -617,8 +768,14 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
   // ── Drawing ──
   const items = data ? pluginItems(data) : [];
   const counts = data ? pluginCounts(items) : null;
-  const needing = items.filter((i) => i.state === 'need');
-  const connected = items.filter((i) => i.state !== 'need');
+  // What runs on a Mac has a section of its own, however it is doing.
+  const onMac = (i: PluginItem) => i.kind === 'mcp' && everShared.has(serverIdFrom(i.id));
+  const needing = items.filter((i) => i.state === 'need' && !onMac(i));
+  const connected = items.filter((i) => i.state !== 'need' && !onMac(i));
+  // The list of Macs covers every space; only what this space has shows here.
+  const macSections = (macs ?? [])
+    .map((mac) => ({ mac, rows: mac.shares.flatMap((share) => items.filter((i) => i.kind === 'mcp' && serverIdFrom(i.id) === share.server_id).map((item) => ({ item, share }))) }))
+    .filter((s) => s.rows.length > 0);
   const empty = !!data && load.state !== 'token' && items.length === 0;
   const behind = data ? composioRow(data) : null;
   const composioListed = items.some((i) => i.kind === 'composio');
@@ -650,6 +807,18 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
       onNotes={() => openNotes(item.name)}
     />
   );
+
+  const removeShare = async (item: PluginItem, name: string) => {
+    sayRow(item.id, null);
+    try {
+      await removeServer(serverIdFrom(item.id));
+    } catch (e) {
+      if (alive.current) sayRow(item.id, { text: `Couldn’t remove ${name}: ${errText(e).replace(/\.$/, '')}. Try again.`, bad: true });
+      return;
+    }
+    await reload();
+    if (alive.current) say({ text: `${name} is removed.`, tone: 'info' });
+  };
 
   const addSection = load.state !== 'token' && (
     <section aria-labelledby="plg-add" className="plg-sec" data-plugins-add>
@@ -718,8 +887,14 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
           </button>
         </div>
       </div>
+      {data && macs && macSections.length === 0 && <NoMacCard getApp={!phone && macs.length === 0 && !(inDesktopApp() && desktopAppOs() === 'Mac')} btn={`${quietBtn} no-underline`} />}
     </section>
   );
+
+  // Read while the sheet is open too, so a change on the Mac reaches it.
+  const sheetShare = serverSheet ? (shareOf(macs, serverSheet.serverId)?.share ?? null) : null;
+  const sheetName = !serverSheet ? '' : sheetShare ? readableName(sheetShare.name) : everShared.has(serverSheet.serverId) ? readableName(serverSheet.name) : serverSheet.name;
+  const quickTeams = botGroups(p.teams ?? [], p.kwants).flatMap((g) => (g.team && g.bots.length ? [{ id: g.team.id, name: g.team.name, bots: g.bots.map((b) => b.id) }] : []));
 
   // The rows' open notes are part of the total, so "Notes from bots" never says fewer (or "None yet") beside a row with notes: before its count arrives, if it fails, or if it is older than the list.
   const rowNotesOpen = (data?.connections ?? []).reduce((n, c) => n + (c.notes?.open ?? 0), 0);
@@ -873,6 +1048,28 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
               )}
             </section>
           )}
+
+          {load.state !== 'token' &&
+            macSections.map(({ mac, rows }) => (
+              <MacSection key={mac.id} mac={mac} now={now}>
+                {rows.map(({ item, share }) => (
+                  <MacRow
+                    key={item.id}
+                    item={item}
+                    share={share}
+                    bots={p.kwants}
+                    lit={lit === item.id}
+                    said={said[item.id]}
+                    marking={marking === item.id}
+                    onProduction={devOn && canMarkProduction(item) ? (on) => void markProduction(item, on) : undefined}
+                    onChooseBots={() => openServerBots(item.id, item.name)}
+                    onManageTools={p.onManageTools}
+                    onNotes={() => openNotes(item.name)}
+                    onRemove={() => removeShare(item, readableName(share.name))}
+                  />
+                ))}
+              </MacSection>
+            ))}
 
           {addSection}
 
@@ -1031,13 +1228,14 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
       {serverSheet && (
         <ServerBotsSheet
           serverId={serverSheet.serverId}
-          name={serverSheet.name}
+          name={sheetName}
           kwants={p.kwants}
+          mac={sheetShare && { approval: sheetShare.approval, save: (approval) => setShareApproval(serverSheet.serverId, approval), teams: quickTeams }}
           api={p.connectApi}
           phone={phone}
           onClose={() => setServerSheet(null)}
           onDone={(who) => {
-            const name = serverSheet.name;
+            const name = sheetName;
             setServerSheet(null);
             void reload().then(() => {
               if (alive.current) say(who.length ? { text: `${name} is on for ${listNames(who)}.`, tone: 'ok' } : { text: `No bot has ${name} now.`, tone: 'info' });

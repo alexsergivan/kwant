@@ -225,6 +225,7 @@ import { useSignInEnds } from './useSignInEnds';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
 import { PersonCancelledError, SIGNED_OUT_EVENT, personFetch } from './auth';
+import { macsStore } from './deviceLink';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
@@ -1871,6 +1872,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         refreshContext(openCtxRef.current);
         if (!isChannelRef.current && selectedIdRef.current) loadThreads(selectedIdRef.current);
         refreshOpenDelegations();
+        macsStore.changed();
       }
       dropped = false;
     };
@@ -2050,6 +2052,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               });
             break;
           }
+          case 'device_link_changed':
+          case 'DeviceLinkChanged':
+            macsStore.changed();
+            break;
           case 'mcp_suggestion_updated':
           case 'McpSuggestionUpdated': {
             const sg: Suggestion | undefined = event.data?.suggestion;
@@ -5908,6 +5914,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       spaceName={space.name}
       spaceMode={space.approvals}
       kwants={kwants}
+      teams={teams}
       kwantsFailed={kwantsFailed}
       onBack={backToList}
       refresh={toolsRefresh}
