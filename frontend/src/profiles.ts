@@ -331,7 +331,7 @@ export const runsOnOwnKey = (p: Pick<Profile, 'kind'>): boolean => p.kind === 'a
 
 /** It has no key and can't run without one: any API key account, and a custom server only when it is known to want one
  * (its own check said so, or it's a service like OpenRouter). Many custom servers need no key. */
-const lacksKey = (p: Profile): boolean =>
+export const lacksKey = (p: Profile): boolean =>
   !p.has_key && (p.kind === 'api_key' || p.custom?.status === 'key_rejected' || customKeyRequired(p.custom?.base_url ?? ''));
 
 /** What's wrong with an own-key account's key, or null when nothing is known to be. A missing key counts with or without
@@ -516,9 +516,10 @@ export function newAccountFor(card: string): NewAccountSpec | null {
   return api ? { engine: api, kind: 'api_key' } : null;
 }
 
-/** The space's Custom API accounts that answered their last check and are on, default first. */
+/** The space's Custom API accounts whose models can be picked, default first: on, answered their last check, and not
+ * missing their key (OpenRouter answers without one). */
 export const readyCustomAccounts = (profiles: Profile[] | null | undefined): Profile[] =>
-  profilesForEngine(profiles ?? [], 'custom').filter((p) => p.enabled && p.custom?.status === 'ready');
+  profilesForEngine(profiles ?? [], 'custom').filter((p) => p.enabled && p.custom?.status === 'ready' && !lacksKey(p));
 
 /** A card's accounts: "This machine" first, then the order turns try them (default, then priority). */
 export function accountsForCard(profiles: Profile[], card: string): Profile[] {
@@ -544,4 +545,4 @@ export const accountUsable = (p: Profile, now = Date.now()) =>
   p.enabled &&
   !activeLimit(p.limited_until, now) &&
   p.last_error !== 'auth' &&
-  (p.kind === 'custom_api' ? p.custom?.status === 'ready' : p.kind === 'api_key' ? p.has_key : p.signed_in === true);
+  (p.kind === 'custom_api' ? p.custom?.status === 'ready' && !lacksKey(p) : p.kind === 'api_key' ? p.has_key : p.signed_in === true);

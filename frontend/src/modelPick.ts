@@ -1,7 +1,7 @@
 // new-look-pickers (F): the part of the picker's rows the composer needs up front: the Model chip's label (from
 // /api/engines, no catalog), the row a bot's model points at, and the account pin a pick keeps or drops (App).
 // The catalog, its formatting and the picker itself load on first open (modelCatalog.ts, BigModelPicker.tsx).
-import { readyCustomAccounts, type Engine, type Profile } from './profiles';
+import { lacksKey, readyCustomAccounts, type Engine, type Profile } from './profiles';
 import { encodePick, familyLabel, type BadgeNames, familyOfRun, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family, type RunsOn } from './engines';
 import type { Catalog } from './modelCatalog';
 
@@ -85,6 +85,22 @@ export function rowFor(rows: PickerRow[], value: string, profileId?: string | nu
   if (!pick.family || pick.family === 'auto' || !pick.model) return undefined;
   const same = rows.filter((r) => r.family === pick.family && r.modelId === pick.model);
   return same.find((r) => !r.accountId || r.accountId === profileId) ?? same[0];
+}
+
+/**
+ * The rows to offer. The server lists an account's models whether or not it has its key; here an account without its
+ * key offers none. The bot's own pick stays in the list as one that can't run now, so the picker shows what is chosen.
+ * `fallback`: the rows are engineRows, which left those accounts out already.
+ */
+export function offeredRows(rows: PickerRow[], profiles: Profile[] | null | undefined, value: string, profileId?: string | null, fallback = false): PickerRow[] {
+  const keyless = (profiles ?? []).filter((p) => p.kind === 'custom_api' && p.enabled && lacksKey(p));
+  if (!keyless.length) return rows;
+  const all = fallback ? [...rows, ...rowsFromEngines([], keyless.map((p) => ({ id: p.id, name: p.name, models: customModels(p) })))] : rows;
+  const lacks = (r: PickerRow) => keyless.some((p) => p.id === r.accountId);
+  const offered = all.filter((r) => !lacks(r));
+  const mine = rowFor(all, value, profileId);
+  const kept = mine && lacks(mine) && (mine.accountId === profileId || !rowFor(offered, value, profileId)) ? mine : null;
+  return all.flatMap((r) => (!lacks(r) ? [r] : r === kept ? [{ ...r, ready: false }] : []));
 }
 
 /**
