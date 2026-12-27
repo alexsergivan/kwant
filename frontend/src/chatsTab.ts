@@ -282,6 +282,18 @@ export function rollupLabel(counts: { needs: number; stuck: number; review?: num
   return parts.join(', ');
 }
 
+/**
+ * open-line-names-the-item: a row's own text, for the quiet line that opens its item ("Check whether the newsletter went
+ * out", "To review: June totals"). Undefined when that says less than the line's usual words: a failure or a review
+ * without a title, or a live "Stuck: …" that isn't about the older item Open leads to.
+ */
+export function rowText(a: Pick<AttentionRow<unknown>, 'line' | 'needs' | 'item'>): string | undefined {
+  const line = a.line?.trim();
+  if (!line || a.needs) return line || undefined;
+  const title = a.item?.title?.trim();
+  return title && line.endsWith(title) ? line : undefined;
+}
+
 /** team-needs-you-lands: one team member who needs you somewhere other than the team chat on screen. */
 export interface NeedsElsewhere<K> {
   row: AttentionRow<K>;
@@ -292,16 +304,17 @@ export interface NeedsElsewhere<K> {
 }
 
 /**
- * The team chat's quiet "PublishPrep needs you in its thread · Open" line: the oldest of the team's waiting members
- * (`waitingMembers`) whose ask isn't already in this chat's strip. `stepIn` says where a bot's open browser step was
- * asked, for a member waiting on a step alone. Null when nobody waits elsewhere, so the line goes with the ask.
+ * The team chat's quiet "PublishPrep · Sign in to the store · Open" line: the oldest of the team's waiting members
+ * (`waitingMembers`) whose row's own item isn't already in this chat's strip (`asks`, by `rowInStrip`). `stepIn` says
+ * where a bot's open browser step was asked, for a member waiting on a step alone. Null when nobody waits elsewhere, so
+ * the line goes with the ask.
  */
 export function needsElsewhere<K extends { id: string }>(
   waiting: AttentionRow<K>[],
-  here: ReadonlySet<string>,
+  asks: readonly Pick<AwayItem, 'id' | 'kwant_id'>[],
   stepIn: (kwantId: string) => 'thread' | 'chat' | 'channel' | null = () => null,
 ): NeedsElsewhere<K> | null {
-  const away = waiting.filter((a) => !here.has(a.kwant.id));
+  const away = waiting.filter((a) => !rowInStrip(a, asks));
   const row = away[0];
   if (!row) return null;
   const item = row.needs?.item ?? row.item;
@@ -311,9 +324,17 @@ export function needsElsewhere<K extends { id: string }>(
   return { row, where, more: away.length - 1 };
 }
 
-/** The line's words: "PublishPrep needs you in its thread", "…, and 1 more elsewhere". */
-export const elsewhereText = (name: string, e: Pick<NeedsElsewhere<unknown>, 'where' | 'more'>): string =>
-  `${name} needs you ${e.where}${e.more ? `, and ${e.more} more elsewhere` : ''}`;
+/** The team line's words, in the parts NeedsYouStrip draws: who, then the row's own text, then how many more wait
+ *  elsewhere, and Open's name. No `who` when the text already starts with it ("Ben's reply was cut off"), and no full
+ *  stop at the end, since the count follows. Without a text of its own: "PublishPrep needs you in its thread". */
+export function elsewhereWords<K extends { name: string }>(e: NeedsElsewhere<K>): { who?: string; text: string; more: number; openLabel?: string } {
+  const who = e.row.kwant.name;
+  const text = rowText(e.row)?.replace(/([^.])\.$/, '$1');
+  if (!text) return { text: `${who} needs you ${e.where}`, more: e.more };
+  // "Ben needs…" and "Ben's reply…" name Ben; "Benedict…" doesn't.
+  if (text.startsWith(who) && /^(?:$|[ '’])/.test(text.slice(who.length))) return { text, more: e.more, openLabel: `Open: ${text}` };
+  return { who, text, more: e.more, openLabel: `Open: ${who} · ${text}` };
+}
 
 /** bot-row-followups: a bot's newest finished item not read before its chat opened (`since`, the time that chat was last
  *  seen) and not after it opened (`until`: one that lands while you watch is in the chat already), as attentionRows picks
@@ -350,18 +371,21 @@ export function chatWaits<K extends { id: string }>(
 }
 
 /**
- * bot-row-opens-chat: the one line at the top of a bot's own chat, naming what it waits on there
- * ("A result is ready to review", "StudioLead's work waits for your review", "Lin needs you in its thread", "Ben got stuck").
+ * bot-row-opens-chat: the one quiet line in a bot's own chat, naming what it waits on in the sidebar row's own words
+ * (`rowText`). A row without them: "A result is ready to review", "StudioLead's work waits for your review", "Lin needs
+ * you in its thread", "Ben got stuck".
  */
 export function waitsText<K extends { id: string; name: string }>(
   a: AttentionRow<K>,
   stepIn: (kwantId: string) => 'thread' | 'chat' | 'channel' | null = () => null,
 ): string {
+  const own = rowText(a);
+  if (own) return own;
   const name = a.kwant.name;
   // Rank 3 is optional (a result it made on its own); it reads as ready, never as a wait.
   if (a.rank === 3) return 'A result is ready to review';
   if (a.review && !a.needs) return `${name}’s work waits for your review`;
   if (a.rank === 2) return `${name} got stuck`;
-  const e = needsElsewhere([a], new Set(), stepIn);
-  return e ? elsewhereText(name, e) : `${name} needs you`;
+  const e = needsElsewhere([a], [], stepIn);
+  return e ? `${name} needs you ${e.where}` : `${name} needs you`;
 }
