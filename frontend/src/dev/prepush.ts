@@ -126,6 +126,12 @@ export interface PrepushCard {
    * and the server's plain sentence when it couldn't use the merge base. Absent on an older server or a card without it.
    */
   compared_with?: { how?: string; note?: string };
+  /**
+   * What the review didn't read, when the push was too long to show the reviewer whole: how many of its files it read,
+   * the first one it didn't, and whether all of those are data, lock, picture or generated files. Absent when it read
+   * them all, and on an older card.
+   */
+  unread?: { files: number; read: number; first: string; onlyData: boolean };
   checks: PrepushCheck[];
   blockers: PrepushFinding[];
   override: { by: string | null; reason: string; at: number | null } | null;
@@ -256,6 +262,28 @@ export function comparedNote(c: PrepushCard): { how: string; note: string } | nu
   return cw?.how && cw.how !== 'merge_base' && cw.note ? { how: cw.how, note: cw.note } : null;
 }
 
+function unreadFiles(v: unknown): PrepushCard['unread'] {
+  if (!isObj(v)) return undefined;
+  const files = num(v.files);
+  const read = num(v.read);
+  const first = str(arr(v.names)[0], 300);
+  if (files === null || read === null || read < 0 || read >= files || !first) return undefined;
+  return { files, read, first, onlyData: ['code', 'tests', 'docs'].every((k) => v[k] === 0) };
+}
+
+/**
+ * The card's one line on files the review didn't read. `file` is drawn as code between `before` and `after`; `calm` when
+ * nobody needs to read what was left out. Null when the review read everything, or didn't run.
+ */
+export function unreadNote(c: PrepushCard): { before: string; file: string | null; after: string; calm: boolean } | null {
+  const u = c.unread;
+  if (!u || c.review_failed) return null;
+  const left = u.files - u.read;
+  const lead = `The review read ${u.read} of ${plural(u.files, 'file')}.`;
+  if (u.onlyData) return { before: `${lead} The other ${left === 1 ? 'one is a data, lock, picture or generated file' : `${left} are data, lock, picture or generated files`}.`, file: null, after: '', calm: true };
+  return { before: `${lead} Not read: `, file: u.first, after: left > 1 ? ` and ${left - 1} more.` : '.', calm: false };
+}
+
 function grant(v: unknown): PrepushGrant | null {
   if (!isObj(v)) return null;
   const kind = v.kind === 'retry' || v.kind === 'override' ? v.kind : null;
@@ -302,6 +330,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
   const fixing = typeof pick('fixing') === 'boolean' ? (pick('fixing') as boolean) : null;
   const held = status === 'blocked' || status === 'failed';
   const compared = comparedWith(pick('compared_with'));
+  const unread = unreadFiles(pick('unread'));
   return {
     id,
     space_id: str(raw.space_id, 120),
@@ -320,6 +349,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     no_change: raw.no_change === true,
     diffstat: diffstat(raw.diffstat),
     ...(compared ? { compared_with: compared } : {}),
+    ...(unread ? { unread } : {}),
     checks,
     blockers: arr(raw.blockers).map(pfinding).filter((f): f is PrepushFinding => !!f),
     override: ov ? { by: str(ov.by, 80), reason: str(ov.reason, MAX_REASON) ?? '', at: num(ov.at) } : null,

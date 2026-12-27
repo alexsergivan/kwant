@@ -106,7 +106,7 @@ pub fn verified(ci: CiState, reviewer_id: Option<&str>, author_id: Option<&str>,
 
 fn prompt(facts: &DevFacts, writer: &str) -> (String, Option<String>) {
     let (diff, left_out) = diff_text(&facts.files);
-    let cut = cut_of(facts, left_out);
+    let cut = cut_of(facts, left_out.len());
     // Nothing from the PR can close the <pr> fence
     let diff = fence_safe(&diff);
     let body = fence_safe(&facts.body.chars().take(BODY_CHARS).collect::<String>());
