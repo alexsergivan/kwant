@@ -2432,7 +2432,7 @@ mod tests {
         assert!(refused_setting("notify_webhook_url").unwrap().contains("Notifications"));
         assert!(refused_setting("ollama_url").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("auth_token").unwrap().contains("secret"));
-        assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
+        assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwant is the person's alone; ask them to change it on the computer kwant runs on"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));
         assert!(refused_setting("computer_mode").unwrap().contains("Computer"));
         assert!(refused_setting("agent_tools").unwrap().contains("own tools"));
