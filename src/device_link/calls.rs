@@ -12,7 +12,7 @@
 use super::words::{CallFail, Why};
 use super::{clean, lock, past, proto, DeviceLinks, Link};
 use crate::db::device_links::{DeviceCall, DeviceShare};
-use crate::db::Database;
+use crate::db::{Database, DbError};
 use crate::mcp::device::{DeviceCalls, ToCall};
 use crate::mcp::McpTool;
 use async_trait::async_trait;
@@ -248,14 +248,19 @@ impl Drop for Logged {
     }
 }
 
+fn not_read(e: DbError, name: &str) -> CallFail {
+    tracing::warn!(error = %e, "could not read a server shared from a Mac");
+    CallFail::new(Why::Failed("kwant couldn't look it up".into()), name, "")
+}
+
 impl DeviceLinks {
     /// Whether the Mac was linked within the last minute and isn't now.
     fn just_left(&self, device_id: &str) -> bool {
         lock(&self.left).get(device_id).is_some_and(|at| at.elapsed() < BLIP)
     }
 
-    /// The share and the link its server can be reached over now, else why not.
-    async fn reach(&self, server_id: &str, name: &str) -> Result<(DeviceShare, Arc<Link>), CallFail> {
+    /// The share and the link the bot `kwant_id` can reach its server over now, else why not.
+    async fn reach(&self, server_id: &str, name: &str, kwant_id: &str) -> Result<(DeviceShare, Arc<Link>), CallFail> {
         let until = tokio::time::Instant::now() + BLIP_WAIT;
         let mut moved = self.moved.subscribe();
         loop {
@@ -263,11 +268,12 @@ impl DeviceLinks {
             let share = match self.db.device_share(server_id).await {
                 Ok(Some(share)) => share,
                 Ok(None) => return Err(CallFail::new(Why::Off, name, "")),
-                Err(e) => {
-                    tracing::warn!(error = %e, "could not read a server shared from a Mac");
-                    return Err(CallFail::new(Why::Failed("kwant couldn't look it up".into()), name, ""));
-                }
+                Err(e) => return Err(not_read(e, name)),
             };
+            // Its space may have changed since the turn began
+            if !self.db.share_is_for(&share, kwant_id).await.map_err(|e| not_read(e, name))? && share.space_id.is_empty() {
+                return Err(CallFail::new(Why::Off, name, &share.label));
+            }
             let fail = |why| Err(CallFail::new(why, &share.name, &share.label));
             if !share.shared {
                 return fail(Why::Off);
@@ -291,7 +297,7 @@ impl DeviceLinks {
 
     /// Sends the call and waits for its end.
     async fn run(&self, call: &ToCall<'_>, id: &str, log: &mut Logged) -> Result<Value, CallFail> {
-        let (share, link) = self.reach(call.server_id, call.server_name).await?;
+        let (share, link) = self.reach(call.server_id, call.server_name, &call.caller.kwant_id).await?;
         log.row.device_id = share.device_id.clone();
         let fail = |why| CallFail::new(why, &share.name, &share.label);
         if serde_json::to_string(call.arguments).map_or(true, |a| a.len() > proto::MAX_ARGUMENTS_BYTES) {
@@ -388,8 +394,8 @@ impl DeviceCalls for DeviceLinks {
         self.db.device_share_tools(server_id).await.map_err(|e| e.to_string())
     }
 
-    async fn ready(&self, server_id: &str, server_name: &str) -> Result<(), CallFail> {
-        self.reach(server_id, server_name).await.map(|_| ())
+    async fn ready(&self, server_id: &str, server_name: &str, kwant_id: &str) -> Result<String, CallFail> {
+        self.reach(server_id, server_name, kwant_id).await.map(|(share, _)| share.mark())
     }
 
     async fn call(&self, call: ToCall<'_>) -> Result<Value, CallFail> {
