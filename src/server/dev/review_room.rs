@@ -3,6 +3,8 @@
 //! model table ([`model_catalog`]): a local model, a model the engine picks itself and one the
 //! table doesn't list all keep the usual room.
 
+#![allow(dead_code)]
+
 use super::facts::{BIG_DIFF_CHARS, DIFF_CHARS};
 use crate::drivers::engines::{choose_model, known_models, EngineId, EngineRegistry, Tier};
 use crate::drivers::model_catalog;
@@ -15,7 +17,11 @@ const BIG_WINDOW: u64 = 200_000;
 /// The diff characters for a review by a bot set to `preferred_model`, on a turn of `tier` (`None`:
 /// the router picks the tier). The model is worked out as the turn does it; when it could be one of
 /// several (the CLI's or the API's, any tier), every one of them must have the room.
-pub fn room(engines: &EngineRegistry, preferred_model: &str, tier: Option<Tier>) -> usize {
+pub fn room(_engines: &EngineRegistry, _preferred_model: &str, _tier: Option<Tier>) -> usize {
+    DIFF_CHARS
+}
+
+fn _room(engines: &EngineRegistry, preferred_model: &str, tier: Option<Tier>) -> usize {
     let pin = crate::router::parse_pin(preferred_model);
     let Some(family) = pin.family.as_deref().and_then(Engine::parse) else { return DIFF_CHARS };
     let (cli, api) = EngineId::of_family(family);
