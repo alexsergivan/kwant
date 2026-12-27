@@ -7,8 +7,6 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
-### Changed
-- kwant.si: a new "Watch the demo" video, 1:18, of kwant 0.12.44 with one continuous voiceover and matching captions
 
 ## [Mac 0.12.45] - 2026-12-27
 
