@@ -22,6 +22,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -207,12 +208,22 @@ pub struct TurnSteps {
 pub struct TurnServer {
     pub id: String,
     pub url: Option<String>,
+    /// [`entry_hash`] of its stored row when the turn started.
+    pub entry: [u8; 32],
+}
+
+/// A hash of where a stored server is: its address, or its program with arguments and environment
+/// (a proxy can take its address from there). Only the hash is kept, since those can hold keys.
+fn entry_hash(server: &McpServer) -> [u8; 32] {
+    let entry = json!([server.transport, server.url, server.command, server.args, server.env]);
+    Sha256::digest(entry.to_string().as_bytes()).into()
 }
 
 impl TurnSteps {
-    /// The steps of a turn that has these servers.
+    /// The steps of a turn that has these servers, as they are stored: before a sign-in or an
+    /// empty folder is added to them.
     fn of_turn(servers: &[McpServer]) -> Arc<std::sync::Mutex<Self>> {
-        let servers = servers.iter().map(|s| (s.name.clone(), TurnServer { id: s.id.clone(), url: s.url.clone() })).collect();
+        let servers = servers.iter().map(|s| (s.name.clone(), TurnServer { id: s.id.clone(), url: s.url.clone(), entry: entry_hash(s) })).collect();
         Arc::new(std::sync::Mutex::new(Self { servers, ..Default::default() }))
     }
 }
@@ -926,7 +937,9 @@ pub async fn home_server_names(db: &Database, servers: &[McpServer]) -> Vec<Stri
 /// it said on kwnt's last connection to it in this run, else from what its last test stored; one
 /// learned in this run is stored too. A server kwnt never heard from counts as Home Assistant's
 /// (the safe side), and only for a call whose arguments name one of those things. The turn's
-/// `server` is looked up by its id, and such a call asks when the bot no longer has it.
+/// `server` is looked up by its id, and such a call asks when the bot no longer has it. When its
+/// entry was edited since the turn started, what kwnt knows is about the new one, so the turn's
+/// counts as one kwnt never heard from.
 pub async fn home_floor(db: &Database, req: &ToolApprovalRequest, server: Option<&TurnServer>) -> bool {
     if req.builtin.is_some() || req.server.is_empty() || req.server == mcp::SELF_SERVER_NAME {
         return false;
@@ -946,7 +959,11 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest, server: Option
             return true;
         }
     };
-    let Some(server) = row else { return server.is_some() };
+    let Some(row) = row else { return server.is_some() };
+    if server.is_some_and(|turn| turn.entry != entry_hash(&row)) {
+        return mcp::home_floor::decide(mcp::home_floor::ServerKind::Unknown, &req.tool, &req.arguments, None);
+    }
+    let server = row;
     let seen = mcp::home_floor::seen(&server.id);
     let stored = db.mcp_reported_name(&server.id).await.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "could not read what the MCP server said it is");
@@ -1474,6 +1491,7 @@ pub async fn prepare_turn_with_opts(
     if opts.every_call {
         servers.clear();
     }
+    let steps = TurnSteps::of_turn(&servers);
     let token = uuid::Uuid::new_v4().simple().to_string();
     isolate_stdio_servers(state, &mut servers, cwd.as_deref(), &token).await;
     if servers.is_empty() && self_scope.is_none() {
@@ -1532,7 +1550,7 @@ pub async fn prepare_turn_with_opts(
         strict_ask: opts.strict_ask,
         started_by: opts.started_by.clone(),
         data_dir: state.config.data_dir.clone(),
-        steps: TurnSteps::of_turn(&servers),
+        steps,
     });
     let approver: Arc<dyn ToolApprover> = if let Some(log) = opts.rehearse.clone() {
         Arc::new(RehearseApprover { log })
