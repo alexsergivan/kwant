@@ -13,7 +13,7 @@ use kwnt::{
     broker::{ApprovalDecision, PermissionBroker},
     config::Config,
     db::{
-        models::{Channel, Kwant, McpServer, NewKwant},
+        models::{Channel, Kwant, McpServer, NewKwant, NewTeam},
         spaces::SpaceId,
         Database,
     },
@@ -181,11 +181,33 @@ impl Env {
     }
 
     pub async fn turn_with(&self, bot: &Kwant, opts: TurnApprovalOpts) -> Turn {
+        self.turn_at(bot, &self.general.id, opts).await
+    }
+
+    /// A team of these bots, led by the first; the id of its chat.
+    pub async fn team(&self, name: &str, bots: &[&Kwant]) -> String {
+        let space = SpaceId::default_space();
+        let team = NewTeam {
+            name: name.into(),
+            description: None,
+            icon: None,
+            lead_kwant_id: bots[0].id.clone(),
+            member_kwants: bots.iter().map(|b| b.id.clone()).collect(),
+            workspace_path: None,
+            repo_url: None,
+        };
+        self.state.db.create_team(&space, &team).await.unwrap();
+        let chat = format!("team-{name}");
+        self.state.db.list_channels(&space).await.unwrap().into_iter().find(|c| c.name == chat).expect("the team's chat").id
+    }
+
+    /// A turn of `bot` in the channel `channel_id`.
+    pub async fn turn_at(&self, bot: &Kwant, channel_id: &str, opts: TurnApprovalOpts) -> Turn {
         let turn_id = uuid::Uuid::new_v4().to_string();
         self.state.turns.set_turn(ActiveTurn {
             turn_id: turn_id.clone(),
             kwant_id: bot.id.clone(),
-            context_id: self.general.id.clone(),
+            context_id: channel_id.into(),
             thread_id: None,
             state: "running".into(),
             since: chrono::Utc::now(),
@@ -195,7 +217,7 @@ impl Env {
         let scope = SelfScope {
             kwant_id: bot.id.clone(),
             kwant_name: bot.name.clone(),
-            origin: Some(TurnOrigin { channel_id: Some(self.general.id.clone()), ..Default::default() }),
+            origin: Some(TurnOrigin { channel_id: Some(channel_id.into()), ..Default::default() }),
             turn_id: Some(turn_id.clone()),
             ..Default::default()
         };
