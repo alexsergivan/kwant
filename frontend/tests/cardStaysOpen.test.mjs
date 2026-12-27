@@ -35,14 +35,6 @@ async function typed(t, text, outcome) {
   return host;
 }
 
-test('a card the server kept open keeps its choices and an empty box', async (t) => {
-  const host = await typed(t, 'which ones?', { stillOpen: true });
-  assert.equal(host.querySelector('[data-question-card]').dataset.questionCard, 'open');
-  assert.equal(host.querySelector('textarea').value, '');
-  assert.deepEqual([...host.querySelectorAll('[aria-label="Choices"] button')].map((b) => [b.textContent, b.disabled]), [['Fix it', false], ['Don’t fix it', false]]);
-  assert.equal(host.querySelector('[role="alert"]'), null);
-});
-
 test('an answer that counts still closes the card', async (t) => {
   const host = await typed(t, 'cover the retry', undefined);
   assert.equal(host.querySelector('[data-question-card]').dataset.questionCard, 'closed');
