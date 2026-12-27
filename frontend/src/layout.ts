@@ -12,3 +12,6 @@ export const isPhoneLayout = (): boolean => typeof window !== 'undefined' && !!w
 
 /** A touch screen: the finger is the pointer. With PHONE_QUERY, the phone layout on a phone. */
 export const TOUCH_QUERY = '(pointer: coarse)';
+
+/** A very low window (a phone on its side with the browser's bars): under 340 px there is hardly room for the chat. */
+export const LOW_QUERY = '(max-height: 339.98px)';
