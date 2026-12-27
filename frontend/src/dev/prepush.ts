@@ -703,8 +703,8 @@ export function footer(c: PrepushCard, bot: string): string {
       // prepush-no-history M1 (Mira's copy.md): no bot tried anything on a push kwant couldn't check, so it says who
       // starts the re-check instead of "the bots stopped trying".
       if (c.couldnt_check) return couldntCheckLine(c, bot);
-      // held-push-card-stays-current: nobody is on it, so it names both ways on.
-      if (c.stopped_without_push) return `The push waits for you: push anyway, or ask ${bot} to fix it. It’s also in your Inbox.`;
+      // held-push-card-stays-current: nobody is on it, so it says how to get it going again. It never asks for the override.
+      if (c.stopped_without_push) return `The push waits for you: tell ${bot} here to fix it and push again. It’s also in your Inbox.`;
       // prepush-bots-fix: only after kwant handed it off. No "try again": the lines above say what is stuck.
       return `The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.`;
     case 'P6':
