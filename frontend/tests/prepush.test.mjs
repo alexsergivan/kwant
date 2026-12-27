@@ -1162,9 +1162,9 @@ test('unread: a full card says once how many files the review read and names the
 test('unread: only data left out is a calm line that names no file, and the folded card stays quiet', () => {
   const data = { files: 61, read: 57, names: ['package-lock.json'], code: 0, tests: 0, docs: 0, data: 4 };
   const [line] = unreadLines(html(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, data)), bot: 'Pixel', live: true }));
-  assert.equal(line.textContent, 'The review read 57 of 61 files. The other 4 are data, lock or picture files.');
+  assert.equal(line.textContent, 'The review read 57 of 61 files. The other 4 are data, lock, picture or generated files.');
   assert.equal(line.dataset.prepushUnread, 'calm');
-  assert.equal(m.unreadNote(card(withUnread(fx.PP_CLEAR, { ...data, read: 60, data: 1 }))).before, 'The review read 60 of 61 files. The other one is a data, lock or picture file.');
+  assert.equal(m.unreadNote(card(withUnread(fx.PP_CLEAR, { ...data, read: 60, data: 1 }))).before, 'The review read 60 of 61 files. The other one is a data, lock, picture or generated file.');
 });
 
 test('unread: a clear card that folded still says it when code was left out, and stays clear', async () => {
@@ -1172,6 +1172,30 @@ test('unread: a clear card that folded still says it when code was left out, and
   assert.match(text(host), /^Cleared to push .+ passed .+ · the review read 32 of 61 files/);
   const calm = await mount(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, { files: 5, read: 4, names: ['a.csv'], code: 0, tests: 0, docs: 0, data: 1 })), bot: 'Pixel' });
   assert.equal(calm.host.querySelector('[data-prepush-unread-short]'), null);
+});
+
+test('unread: a folded clear card for a push of one file says "file", not "files"', async () => {
+  const one = { files: 1, read: 0, names: ['src/shop.luau'], code: 1, tests: 0, docs: 0, data: 0 };
+  const { host } = await mount(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, one)), bot: 'Pixel' });
+  assert.equal(text(host.querySelector('[data-prepush-unread-short]')).trim(), '· the review read 0 of 1 file');
+});
+
+test('unread: the folded "Pushed" line says it too after a retry or Push anyway, and stays quiet for data only', async () => {
+  const short = async (raw, unread) => {
+    const { host } = await mount(m.PrepushCard, { card: card(withUnread(raw, unread)), bot: 'Pixel' });
+    const line = host.querySelector('[data-pushed]');
+    assert.ok(line, 'the folded card is the Pushed line');
+    return { line: text(line), note: line.querySelector('[data-prepush-unread-short]') };
+  };
+  const retried = fx.PP_NEXT_PUSHED;
+  const anyway = { ...retried, grant: { ...retried.grant, kind: 'override' } };
+  for (const [raw, ok] of [[retried, 'your retry'], [anyway, 'your Push anyway']]) {
+    const { line } = await short(raw, UNREAD);
+    assert.ok(line.endsWith(`${ok} was the OK, so it didn't ask again. The review read 32 of 61 files.`), line);
+    const one = await short(raw, { files: 1, read: 0, names: ['src/shop.luau'], code: 1, tests: 0, docs: 0, data: 0 });
+    assert.ok(one.line.endsWith(' The review read 0 of 1 file.'), one.line);
+    assert.equal((await short(raw, { files: 5, read: 4, names: ['a.csv'], code: 0, tests: 0, docs: 0, data: 1 })).note, null);
+  }
 });
 
 test('unread: nothing when the review read it all, on an old card with only cut, on junk, or when no review ran', () => {

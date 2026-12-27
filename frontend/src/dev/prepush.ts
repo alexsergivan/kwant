@@ -280,7 +280,7 @@ export function unreadNote(c: PrepushCard): { before: string; file: string | nul
   if (!u || c.review_failed) return null;
   const left = u.files - u.read;
   const lead = `The review read ${u.read} of ${plural(u.files, 'file')}.`;
-  if (u.onlyData) return { before: `${lead} The other ${left === 1 ? 'one is a data, lock or picture file' : `${left} are data, lock or picture files`}.`, file: null, after: '', calm: true };
+  if (u.onlyData) return { before: `${lead} The other ${left === 1 ? 'one is a data, lock, picture or generated file' : `${left} are data, lock, picture or generated files`}.`, file: null, after: '', calm: true };
   return { before: `${lead} Not read: `, file: u.first, after: left > 1 ? ` and ${left - 1} more.` : '.', calm: false };
 }
 
