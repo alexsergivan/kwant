@@ -24,6 +24,10 @@ class FakeEvents {
 }
 g.EventSource = g.window.EventSource = FakeEvents;
 g.CSS ??= { escape: (v) => String(v) };
+// The app logs a failed send with its error, and that stack is the whole bundle as a data: URL, line after line:
+// that prints over 100 MB in this file. Keep the message only.
+const consoleError = console.error;
+console.error = (...a) => consoleError(...a.map((x) => (x instanceof Error ? String(x) : x)));
 
 const m = await loadBundled(`
   export { default as React } from 'react';

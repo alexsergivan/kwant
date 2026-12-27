@@ -2681,7 +2681,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // Retry while this chat asks the person to check a step first: that question. Nothing was saved or started.
     let question: string | null = null;
     // Its item was closed meanwhile: the server's sentence, for the caller to show. Nothing was saved or started.
-    let handled: string | null = null;
+    let handled: string | false = false;
     const given = opts;
     // A read without live updates that began before this send doesn't take its message or its working line away.
     if (withoutLiveRef.current?.reading()) chatLoadsRef.current.noteLive(targetId, userMsg);
@@ -2786,7 +2786,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         streamingContextIdRef.current = null;
       }
       chatLoadsRef.current.forgetLive(targetId, tempId); // or a read still on its way would bring it back
-      if (question === null) return handled ?? false;
+      if (question === null && !handled) return false;
+      if (question === null) return handled;
     } finally {
       sendingRef.current -= 1;
     }
