@@ -1,0 +1,197 @@
+// open-line-stays-without-the-strip: the quiet line that leads to the other place a bot waits sits under the "needs you"
+// card. When that card stepped aside, because the chat already shows the same ask, the line went with it.
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { NOW, buildApp, findChrome, openApp, server } from './realApp.mjs';
+
+const at = (sec) => new Date(NOW - sec * 1000).toISOString();
+const place = (chat) => (chat === 'studio' ? { channel_id: 'studio', direct_kwant_id: null } : { channel_id: null, direct_kwant_id: chat });
+const msg = (chat, id, who, text, sec, meta = null) =>
+  ({ id, thread_id: null, ...place(chat), sender_role: who === 'user' ? 'user' : 'kwant', sender_id: who, text, created_at: at(sec), meta: meta && JSON.stringify(meta) });
+const item = (kind, id, kwant_id, title, sec, link, over = {}) =>
+  ({ kind, id, kwant_id, kwant_name: { art: 'GameArt', lead: 'GameLead' }[kwant_id], title, summary: title, status: 'open', timestamp: at(sec), link: { thread_id: null, channel_id: null, direct_kwant_id: null, ...link }, retry: null, ...over });
+const approval = (id, kwant_id, command, sec, link) => item('approval', id, kwant_id, 'Use Bash', sec, link, { tool_name: 'Bash', details: { kwant_name: kwant_id === 'art' ? 'GameArt' : 'GameLead', command } });
+const thread = { id: 't1', kwant_id: 'art', title: 'Shop sign', kind: 'chat', team_id: null, created_by: 'user', archived: false, created_at: at(9000), updated_at: at(1200), delegation: null, active: [] };
+
+const chatter = (chat) => Array.from({ length: 24 }, (_, i) => msg(chat, `old${i}`, i % 2 ? 'art' : 'user', `Note ${i + 1} about the coin shop, the map and the prices we picked for it.`, 9000 - i * 60));
+const world = (chat, waiting, messages = [], more = {}) => server({ turns: [], more: {
+  '/api/threads': [thread], '/api/threads/t1': thread, '/api/kwants/art/threads': [thread], '/api/threads/t1/messages': [],
+  [`/api/channels/${chat}/messages`]: [...chatter(chat), msg(chat, 'ask', 'user', 'Please draw the shop sign.', 90), ...messages],
+  '/api/away': { since: at(54000), last_seen: at(54000), now: at(0), stuck_after_minutes: 30, waiting, finished: [], failed: [], unseen: { waiting: waiting.length, finished: 0, failed: 0, total: waiting.length } },
+  ...more,
+} });
+
+// Each case: the ask this chat already shows, and the older one that waits in the thread "Shop sign".
+const HERE = approval('a1', 'art', 'ls art/signs', 60, { direct_kwant_id: 'art' });
+const IN_THREAD = approval('a2', 'art', 'rm art/old-sign.png', 1200, { thread_id: 't1' });
+const QUESTION = item('question', 'q1', 'art', 'Which font should the sign use?', 1200, { thread_id: 't1' }, { question: 'Which font should the sign use?', message_id: 'tq' });
+const GAVE_UP = msg('art', 'gone', 'art', 'GameArt didn’t reply: the key for Work doesn’t work any more.', 60,
+  { kind: 'turn_failed', kwant_name: 'GameArt', gave_up: true, account: { profile_id: 'p1', name: 'Work', fix: 'update_key' } });
+const NO_KEY = item('stopped', 's1', 'art', 'GameArt didn’t reply: the key for Work doesn’t work any more.', 60, { direct_kwant_id: 'art' }, { message_id: 'gone' });
+const HELD = item('stopped', 's2', 'art', 'Blocked: the push of feat/letter is held by pre-push card pp_1', 60, { direct_kwant_id: 'art' });
+const secs = (sec) => Math.floor(NOW / 1000) - sec;
+const pushCard = { '/api/spaces/spc_default/dev_mode': { on: true, status: 'ready', repos: [], sources: [] }, '/api/spaces/spc_default/dev/prepush': { cards: [{
+  id: 'pp_1', space_id: 'spc_default', kwant_id: 'art', branch: 'feat/letter', head_sha: 'abc1234', status: 'blocked', needs_you: true, checks: [], updated_at: secs(60), created_at: secs(80),
+  blockers: [{ source: 'review', severity: 'high', file: 'src/letter.ts', line: 4, title: 'The letter opens twice' }] }] } };
+
+const CASES = {
+  'an approval here, an older one in a thread': { card: '[data-approval-card]', mine: [HERE], away: IN_THREAD },
+  'a reply that gave up here, a question in a thread': { card: '[data-message-id="gone"]', mine: [NO_KEY], messages: [GAVE_UP], away: QUESTION },
+  'a held push here, a question in a thread': { card: '#prepush-pp_1', mine: [HELD], more: pushCard, away: QUESTION },
+};
+const app = ({ mine, messages, more, away }, elsewhere = true) => world('art', elsewhere ? [away, ...mine] : mine, messages, more);
+const [APPROVAL] = Object.values(CASES);
+const SIZES = [['a phone', { width: 390 }], ['a wide window', { width: 1440, height: 900 }]];
+
+const chrome = findChrome();
+const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
+
+describe('in a real browser', { skip, concurrency: 3 }, () => {
+  let browser, built;
+  before(async () => {
+    assert.ok(chrome, 'no Chrome or Chromium here');
+    [built, browser] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
+  });
+  after(() => browser?.close());
+
+  /** What stands above the box once the chat has stood still. */
+  const look = (page) => page.evaluate(async () => {
+    const shown = (e) => !!e?.checkVisibility() && e.getBoundingClientRect().height > 0;
+    const read = () => {
+      const slot = document.querySelector('[data-needs-you-slot]'), line = document.querySelector('[data-needs-elsewhere]');
+      const strip = document.querySelector('[data-needs-you-strip]'), box = document.querySelector('textarea').getBoundingClientRect();
+      return {
+        slot: slot.dataset.needsYouSlot, strip: shown(strip), line: shown(line) ? line.querySelector('[data-elsewhere-line]').textContent : null,
+        // What the slot's own children take up, whatever way they are hidden.
+        height: Math.round([...slot.children].reduce((sum, e) => sum + (e.checkVisibility() && !e.matches('.sr-only') ? e.getBoundingClientRect().height : 0), 0)),
+        wrap: Math.round(slot.parentElement.getBoundingClientRect().height),
+        top: shown(line) ? Math.round(line.getBoundingClientRect().top) : null, box: Math.round(box.top),
+        said: document.querySelector('[data-needs-you-live]').textContent, sideways: document.documentElement.scrollWidth > innerWidth,
+      };
+    };
+    let last = '', same = 0;
+    for (const until = performance.now() + 15000; performance.now() < until; ) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const now = read(), key = JSON.stringify(now);
+      same = key === last ? same + 1 : 0;
+      last = key;
+      if (same >= 20) return now;
+    }
+    throw new Error(`the chat never stood still: ${last}`);
+  });
+  const open = async (t, options) => {
+    const page = await openApp(browser, built, { chat: 'art', ...options });
+    t.after(() => page.context().close());
+    await page.locator('[data-needs-you-strip]').waitFor({ state: 'attached' });
+    return page;
+  };
+  /** Up to read, or back down until the strip steps aside, in small steps as a finger or a trackpad scrolls. */
+  const scroll = async (page, way) => {
+    const log = await page.locator('.kw-chat-log').boundingBox();
+    await page.mouse.move(log.x + log.width / 2, log.y + 150);
+    let seen;
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 30; i++) {
+        await page.mouse.wheel(0, way === 'up' ? -40 : 80);
+        const slot = await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(document.querySelector('[data-needs-you-slot]').dataset.needsYouSlot)))));
+        if (way === 'down' && slot === 'aside') break;
+      }
+      seen = await look(page);
+      if (seen.slot === (way === 'up' ? 'shown' : 'aside')) break;
+    }
+    return seen;
+  };
+  const focused = (page) => page.evaluate(() => {
+    const a = document.activeElement;
+    return a.matches('[data-elsewhere-open]') ? 'the line' : a.tagName === 'TEXTAREA' ? 'the box' : a.closest('[data-needs-you-strip]') ? 'the strip' : a.tagName;
+  });
+
+  for (const [size, dims] of SIZES) {
+    for (const [name, c] of Object.entries(CASES)) {
+      test(`${size}: ${name}: the strip steps aside and the line stays`, async (t) => {
+        const page = await open(t, { ...dims, api: app(c) });
+        const seen = await look(page);
+        assert.deepEqual([seen.slot, seen.strip, seen.sideways], ['aside', false, false]);
+        assert.ok(await page.locator(c.card).first().isVisible(), 'the chat shows the same ask');
+        assert.match(seen.line ?? '', /GameArt/);
+        assert.deepEqual(page.errors, []);
+      });
+
+      test(`guard: ${size}: ${name}: with nothing elsewhere the strip leaves nothing behind`, async (t) => {
+        const page = await open(t, { ...dims, api: app(c, false) });
+        const seen = await look(page);
+        assert.deepEqual([seen.slot, seen.strip, seen.line, seen.height], ['aside', false, null, 0]);
+      });
+    }
+
+    test(`${size}: the line stands still while the strip above it comes and goes`, async (t) => {
+      const page = await open(t, { ...dims, api: app(APPROVAL) });
+      const start = await look(page);
+      await page.evaluate(() => {
+        const w = (window.__line = { node: document.querySelector('[data-needs-elsewhere]'), tops: new Set(), flips: 0, gone: 0 });
+        let slot;
+        const after = new MessageChannel();
+        after.port1.onmessage = () => {
+          const line = document.querySelector('[data-needs-elsewhere]'), now = document.querySelector('[data-needs-you-slot]').dataset.needsYouSlot;
+          if (line !== w.node || !line.checkVisibility()) w.gone++;
+          else w.tops.add(Math.round(line.getBoundingClientRect().top));
+          if (slot && now !== slot) w.flips++;
+          slot = now;
+          requestAnimationFrame(() => after.port2.postMessage(0));
+        };
+        after.port2.postMessage(0);
+      });
+      const up = await scroll(page, 'up');
+      const back = await scroll(page, 'down');
+      const seen = await page.evaluate(() => ({ tops: [...window.__line.tops], flips: window.__line.flips, gone: window.__line.gone }));
+      assert.deepEqual([up.slot, up.strip, back.slot, back.strip], ['shown', true, 'aside', false]);
+      assert.deepEqual([seen.tops, seen.gone], [[start.top], 0]);
+      assert.ok(seen.flips >= 2, `the strip came and went ${seen.flips} times`);
+    });
+  }
+
+  test('focus on the line’s Open stays there when the strip steps aside', async (t) => {
+    const page = await open(t, { width: 1440, height: 900, api: app(APPROVAL) });
+    await look(page);
+    assert.equal((await scroll(page, 'up')).slot, 'shown');
+    await page.locator('[data-elsewhere-open]').focus();
+    assert.equal((await scroll(page, 'down')).slot, 'aside');
+    assert.equal(await focused(page), 'the line');
+  });
+
+  test('guard: focus on the strip’s own button goes to the box when the strip steps aside', async (t) => {
+    const page = await open(t, { width: 1440, height: 900, api: app(APPROVAL) });
+    await look(page);
+    assert.equal((await scroll(page, 'up')).slot, 'shown');
+    await page.locator('[data-needs-you-strip] button').first().focus();
+    assert.equal(await focused(page), 'the strip');
+    assert.equal((await scroll(page, 'down')).slot, 'aside');
+    assert.equal(await focused(page), 'the box');
+  });
+
+  test('a screen reader can reach the line, and nothing says it again as the strip goes', async (t) => {
+    const page = await open(t, { width: 1440, height: 900, api: app(APPROVAL) });
+    const start = await look(page);
+    await page.evaluate(() => {
+      window.__said = 0;
+      new MutationObserver((all) => (window.__said += all.length)).observe(document.querySelector('[data-needs-you-slot]'), { childList: true, characterData: true, subtree: true });
+    });
+    await scroll(page, 'up');
+    const back = await scroll(page, 'down');
+    assert.equal(back.said, start.said);
+    assert.deepEqual(await page.evaluate(() => {
+      const line = document.querySelector('[data-needs-elsewhere]');
+      return { changes: window.__said, live: !!line.closest('[aria-live], [role="status"], [role="alert"], [role="log"]'), hidden: !!line.closest('[aria-hidden="true"], [hidden]') };
+    }), { changes: 0, live: false, hidden: false });
+    assert.equal(await page.getByRole('button', { name: 'Open GameArt’s ask' }).count(), 1);
+  });
+
+  test('a team chat: one member’s approval is here, another member waits elsewhere, and the line stays', async (t) => {
+    const waiting = [approval('a4', 'lead', 'ls maps', 1200, { direct_kwant_id: 'lead' }), approval('a3', 'art', 'ls art/signs', 60, { channel_id: 'studio' })];
+    const page = await open(t, { width: 1440, height: 900, chat: 'studio', api: world('studio', waiting) });
+    const seen = await look(page);
+    assert.deepEqual([seen.slot, seen.strip], ['aside', false]);
+    assert.match(seen.line ?? '', /GameLead/);
+  });
+});

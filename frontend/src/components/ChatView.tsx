@@ -1769,8 +1769,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // composer (as when the strip leaves), never to the page body.
   useLayoutEffect(() => {
     if (!stripAside || !stripHadFocusRef.current) return;
-    stripHadFocusRef.current = false;
     const a = document.activeElement;
+    // The line to another place stays on screen, and so does focus on its Open.
+    if (a?.closest('[data-needs-elsewhere]')) return;
+    stripHadFocusRef.current = false;
     if (!a || a === document.body || stripSlotRef.current?.contains(a)) textareaRef.current?.focus({ preventScroll: true });
   }, [stripAside]);
   // The running turn's summary line (WorkingStrip): inside the composer section, right above the box.
@@ -4354,8 +4356,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {budgetBanner}
         {workingStrip}
         {/* 22i: below the working line, right above the box (design.md §2 order). */}
-        {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen. */}
-        <div ref={stripSlotRef} className={stripAside ? 'hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
+        {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen.
+            Its line to another place (data-needs-elsewhere) stays: nothing else in the chat leads there. */}
+        <div ref={stripSlotRef} className={stripAside ? 'contents [&>:not([data-needs-elsewhere])]:hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
           {stripNode}
         </div>
 

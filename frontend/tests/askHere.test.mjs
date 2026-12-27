@@ -672,7 +672,8 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.
-  assert.match(chat, /className=\{stripAside \? 'hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
+  // open-line-stays-without-the-strip: all but its line to another place, which nothing else in the chat repeats.
+  assert.match(chat, /className=\{stripAside \? 'contents \[&>:not\(\[data-needs-elsewhere\]\)\]:hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
   assert.doesNotMatch(chat, /\n\s*\{(?:needsYouStrip|stripNode)\}\n\n\s*<form/);
   // Round 2 (Mira): only keyboard focus hands off to the composer; a tap (Android focuses the button) must not
   // raise the soft keyboard over Allow / Deny.
