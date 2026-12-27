@@ -640,10 +640,10 @@ async fn a_goal_draft_turn_proposes_without_a_card_and_still_asks_for_a_write() 
 async fn approvals_off_doesnt_cover_the_persons_mac() {
     let e = setup().await;
     put(&e, "/api/spaces/spc_default/approvals", "off").await;
-    let (mac, _work, id) = fake_mac::echo_linked_to(&e.state, e.app.clone()).await;
+    let (_mac, _work, id) = fake_mac::echo_linked_to(&e.state, e.app.clone()).await;
     let ask = || ask_with(&e, &e.bot, "mcp__echo__echo", json!({"text": "hi"}), Default::default());
     let card = ask().await.expect_err("a card, also for a tool that only reads");
-    assert_eq!(card["device"], json!({"id": mac.device_id, "label": "Studio Mac", "online": true}), "{card}");
+    assert_eq!(card["device"], json!({"label": "Studio Mac", "online": true}), "{card}");
     // Only that server: the rest is as off as before
     assert_eq!(ask_bash(&e, &e.bot, "ls").await, Some(true));
 

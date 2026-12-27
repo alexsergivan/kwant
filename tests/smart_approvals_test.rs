@@ -418,10 +418,10 @@ async fn an_older_approvals_table_learns_smart_and_keeps_its_rows() {
 async fn the_persons_mac_asks_for_reading_too_until_it_follows_the_bot() {
     let e = setup().await;
     space_mode(&e, "smart").await;
-    let (mac, _work, id) = fake_mac::echo_linked_to(&e.state, e.app.clone()).await;
+    let (_mac, _work, id) = fake_mac::echo_linked_to(&e.state, e.app.clone()).await;
     let read = || ask(&e, "mcp__echo__echo", |_| json!({"text": "hi"}));
     match read().await {
-        Outcome::Card(details) => assert_eq!(details["device"], json!({"id": mac.device_id, "label": "Studio Mac", "online": true}), "{details}"),
+        Outcome::Card(details) => assert_eq!(details["device"], json!({"label": "Studio Mac", "online": true}), "{details}"),
         other => panic!("no card: {other:?}"),
     }
     assert!(e.state.db.set_device_share_approval(&id, "bot").await.unwrap());

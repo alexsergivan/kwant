@@ -85,7 +85,7 @@ async fn a_shared_tool_works_over_every_way_a_bot_has() {
 #[tokio::test]
 async fn a_shared_tool_asks_first_whatever_the_bots_approvals() {
     let env = env().await;
-    let (mac, work, _) = env.mac_with_echo(&[]).await;
+    let (_mac, work, _) = env.mac_with_echo(&[]).await;
     for mode in ["ask", "smart", "off"] {
         let bot = env.bot(&format!("Bot {mode}"), mode).await;
         let turn = env.turn(&bot).await;
@@ -101,7 +101,7 @@ async fn a_shared_tool_asks_first_whatever_the_bots_approvals() {
         });
         assert_eq!(done.text, "one", "{mode}");
         assert_eq!(card.tool, "mcp__echo__echo");
-        assert_eq!(card.details["device"], json!({ "id": mac.device_id, "label": "Studio Mac", "online": true }), "{mode}");
+        assert_eq!(card.details["device"], json!({ "label": "Studio Mac", "online": true }), "{mode}");
 
         // Allowed once is once; "Always allow" is for good
         let (done, _) = tokio::join!(turn.call("echo__echo", say("two")), cards.answer(AlwaysAllowSession));
