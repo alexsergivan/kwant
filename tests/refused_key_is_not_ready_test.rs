@@ -368,7 +368,7 @@ async fn the_sidebars_answer_for_a_refused_key() {
     let account = json!({"engine": a["engine"], "kind": a["kind"], "enabled": a["enabled"], "has_key": a["has_key"],
         "signed_in": a["signed_in"], "account_label": a["account_label"], "last_error": a["last_error"]});
     let expected = json!({"engine": "claude", "kind": "api_key", "enabled": true, "has_key": true, "signed_in": true,
-        "account_label": null, "last_error": "auth"});
+        "account_label": "API key", "last_error": "auth"});
     assert_eq!(account, expected);
 }
 
