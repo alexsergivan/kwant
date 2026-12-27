@@ -710,7 +710,7 @@ const stripRow = async (g1, heartbeat, notNowTask = null) => {
 };
 const viewWord = (html) => /kws-beat-word[^>]*>([^<]*)</.exec(html)?.[1] ?? null;
 const missionText = (html) => text(/<li[^>]*data-goal-mission[\s\S]*?<\/li>/.exec(html)?.[0] ?? '');
-const CANCELLED = 'This was cancelled. Nothing is waiting. A new look starts if this recovers and breaks again.';
+const CANCELLED = 'The fix was cancelled. Nothing is waiting. If this recovers and breaks again, a bot looks into it.';
 
 test('A look or a fix that was cancelled says so, in the row and the open goal, never Not now', async () => {
   const g1 = settled('declined', null);
@@ -726,8 +726,8 @@ test('A look or a fix that was cancelled says so, in the row and the open goal, 
 
 test('A cancelled goal that is only watched now does not promise a new look', () => {
   const t = text(openView(settled('declined', null, { mode: 'watch' })));
-  assert.match(t, /This was cancelled\. Nothing is waiting\./);
-  assert.doesNotMatch(t, /new look|Not now/);
+  assert.match(t, /The fix was cancelled\. Nothing is waiting\./);
+  assert.doesNotMatch(t, /looks into it|Not now/);
 });
 
 test('guard: a real Not now keeps its words, also with an older fix task or from a server that sends no attempt', async () => {

@@ -403,7 +403,7 @@ const settledText = (g: Pick<Goal, 'mode'>, d: Extract<GoalDecision, { kind: 'de
   d.stopped
     ? `You stopped this.${d.stopped === 'retry' ? ' Press Try again on its task to start it again.' : ''}`
     : d.cancelled
-      ? `This was cancelled. Nothing is waiting.${g.mode === 'watch' ? '' : ' A new look starts if this recovers and breaks again.'}`
+      ? `The fix was cancelled. Nothing is waiting.${g.mode === 'watch' ? '' : ' If this recovers and breaks again, a bot looks into it.'}`
       : declinedText(d.at, now);
 
 /**
