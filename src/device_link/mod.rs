@@ -789,16 +789,20 @@ impl DeviceLinks {
         .await
     }
 
-    /// Gives a shared server to another space. `false` when it isn't one.
+    /// Gives a shared server to another space and ends what the old one's bots were doing with it.
+    /// `false` when it isn't one.
     pub async fn set_space(self: &Arc<Self>, server_id: &str, space_id: &str) -> Result<bool, DbError> {
         let (this, id, space) = (self.clone(), server_id.to_string(), space_id.to_string());
         to_the_end(async move {
             let _gate = this.gate.lock().await;
+            let Some(share) = this.db.device_share(&id).await? else { return Ok(false) };
             let Some(cleared) = this.db.move_device_share(&id, &space).await? else { return Ok(false) };
             this.forget_grants(&cleared).await;
-            if let Some(s) = this.db.device_share(&id).await? {
-                this.changed(&s.device_id);
+            // Saved first: a call that isn't in the link's list yet looks at the row once more
+            if let Some(link) = this.link(&share.device_id).filter(|_| share.space_id != space) {
+                link.stop_shares(|id| id == share.share_id);
             }
+            this.changed(&share.device_id);
             Ok(true)
         })
         .await

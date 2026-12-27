@@ -7,6 +7,7 @@ mod common;
 mod shared_row;
 
 use common::*;
+use kwnt::db::device_links::ShareInput;
 use kwnt::mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, UNANSWERED_TEXT};
 use kwnt::server::mcp_runtime::BrokerApprover;
 use serde_json::{json, Value};
@@ -406,4 +407,47 @@ async fn a_late_allow_for_a_mac_covers_one_step() {
     let before = waiting().await;
     assert_eq!(a.decide(step("one")).await, ApprovalOutcome::Unanswered);
     assert_eq!(waiting().await, before);
+}
+
+/// mac-link: a late Allow isn't for another program behind the server, nor for the same one the
+/// person removed and shared again. The bot is told to ask once more, and nothing is kept.
+#[tokio::test]
+async fn a_late_allow_for_a_mac_isnt_for_what_took_its_place() {
+    let env = setup().await;
+    let db = &env.state.db;
+    let first = shared_row::mac_shares(db, Some("notes")).await.unwrap();
+    db.set_kwant_approvals(&env.a, "off").await.unwrap();
+    let step = |text: &str| ToolApprovalRequest {
+        tool_name: "mcp__notes__add".into(),
+        server: "notes".into(),
+        tool: "add".into(),
+        ..request(&env, json!({"text": text}))
+    };
+    let share = |share_id: &str, fingerprint: &str| ShareInput {
+        share_id: share_id.into(),
+        name: "notes".into(),
+        space_id: None,
+        fingerprint: fingerprint.into(),
+        server_info: json!({"name": "notes"}),
+        tools: vec![json!({"name": "add", "inputSchema": {"type": "object"}})],
+    };
+    let a = approver(&env, Duration::from_millis(200));
+    for (mark, new) in [("LATE_NEW_PROGRAM", share("share-notes", "program-2")), ("LATE_SHARED_AGAIN", share("share-notes-2", "program-2"))] {
+        assert_eq!(a.decide(step(mark)).await, ApprovalOutcome::Unanswered, "{mark}");
+        let waiting = db.list_approvals(&kwnt::db::spaces::SpaceId::default_space(), Some("waiting"), Some(&env.a)).await.unwrap();
+        let ticket = waiting.iter().find(|c| c.parameters.contains(mark)).expect("a waiting card").id.clone();
+        if new.share_id != "share-notes" {
+            db.remove_device_share(&first).await.unwrap().expect("it was shared");
+        }
+        db.apply_device_shares("mac-1", "sign-in-1", &[new]).await.unwrap().expect("the Mac is linked");
+
+        let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{ticket}/resolve"), Some(json!({"decision": "always_allow"}))).await;
+        assert_eq!((s.as_u16(), &v["resumed"]), (200, &json!("new_turn")), "{mark}: {v}");
+        wait_for("the resumed turn", || async { !invocations_with(mark).is_empty() }).await;
+        let prompt = invocations_with(mark).pop().unwrap();
+        assert!(prompt.contains("The person allowed a tool call you asked for earlier"), "{mark}: {prompt}");
+        assert!(prompt.contains("the call never ran"), "{mark}: {prompt}");
+        wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+        assert_eq!(a.decide(step(&format!("{mark} next"))).await, ApprovalOutcome::Unanswered, "{mark}: it still asks");
+    }
 }
