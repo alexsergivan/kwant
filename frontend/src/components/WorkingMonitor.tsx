@@ -108,7 +108,8 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
     if (!btn.current || !list) return;
     const sheet = btn.current.closest(SHEET)?.getBoundingClientRect();
     // Its width without the cap, so it grows back when there is room again. offsetWidth: the opening animation
-    // doesn't change it.
+    // doesn't change it. The list is `transition-none`: under reduced motion look.css gives everything a 0.01ms
+    // transition, so this would still read the capped width, and the cap would switch on and off without end.
     const capped = list.style.maxWidth;
     list.style.maxWidth = '';
     const own = list.offsetWidth;
@@ -224,7 +225,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
           data-monitor-popover
           onKeyDown={onKey}
           style={shift || cap ? { right: shift ? -shift : undefined, maxWidth: cap || undefined } : undefined}
-          className="absolute right-0 top-full z-50 mt-2 w-[26rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-hairline-strong bg-surface-raised p-3 shadow-float focus:outline-none animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
+          className="absolute right-0 top-full z-50 mt-2 w-[26rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-hairline-strong bg-surface-raised p-3 shadow-float focus:outline-none transition-none animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
         >
           <div className="flex items-baseline justify-between px-1 pb-2">
             <h2 id={headId} className="text-ui font-semibold text-zinc-50">

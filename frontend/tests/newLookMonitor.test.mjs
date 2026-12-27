@@ -492,6 +492,13 @@ test('Running now: in a chat narrower than the list, the list narrows and both i
   try { assert.deepEqual(o.edges(), { left: 356, right: 684 }); } finally { o.done(); }
 });
 
+// Under reduced motion look.css gives everything a 0.01ms transition: without transition-none the list's own width is
+// still the capped one when it is read, so in a narrow chat the list jumps between two widths. No transitions run here.
+test('Running now: with reduced motion the narrowed list stands still (it has no transition)', async () => {
+  const o = await openInSheet({ left: 340, right: 700 }, 640);
+  try { assert.ok(o.list().classList.contains('transition-none')); } finally { o.done(); }
+});
+
 test('Running now: it follows the chat while open (the sidebar folds, the Panel opens), and gets its own width back', async () => {
   const watching = new Map();
   const had = globalThis.ResizeObserver;
