@@ -447,3 +447,101 @@ test('Running now: a phone that lays the page out after the resize event still g
     else delete globalThis.ResizeObserver;
   }
 });
+
+// ---- running-now-stays-in-the-panel: in a chat on desktop, the chat's sheet cuts off what crosses its edges ----
+// As above, with a sheet around the pill. The list's width also follows its inline max width, as in a browser.
+const openInSheet = async (sheet, pillRight) => {
+  const at = { ...sheet, pillRight };
+  const offset = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetWidth');
+  const rect = (left, right) => ({ x: left, y: 0, left, right, top: 0, bottom: 32, width: right - left, height: 32, toJSON() {} });
+  const widthOf = (el) => Math.min(416, parseFloat(el.style.maxWidth) || Infinity);
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return this.hasAttribute('data-monitor-popover') ? widthOf(this) : 0; } });
+  const rows = m.monitorRows(kwants, { wren: 'Working on #launch' }, {}, new Set(), [turn('wren')]);
+  const { host, done } = await mount(h('div', { 'data-main-sheet': '' }, h(m.WorkingMonitor, { rows, onOpen: noop, onStop: noop, now: () => T0 })));
+  const box = host.querySelector('[data-main-sheet]');
+  const pill = host.querySelector('[data-monitor-pill]');
+  box.getBoundingClientRect = () => rect(at.left, at.right);
+  pill.getBoundingClientRect = () => rect(at.pillRight - 180, at.pillRight);
+  await act(() => pill.click());
+  const list = () => host.querySelector('[data-monitor-popover]');
+  return {
+    box, pill, list,
+    edges: () => {
+      const right = at.pillRight - (parseFloat(list().style.right) || 0);
+      return { left: right - widthOf(list()), right };
+    },
+    layout: (next) => Object.assign(at, next),
+    done: () => {
+      done();
+      if (offset) Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', offset);
+      else delete window.HTMLElement.prototype.offsetWidth;
+    },
+  };
+};
+
+test('Running now: next to the sidebar the whole list is inside the chat, though the pill sits near its left edge', async () => {
+  const o = await openInSheet({ left: 340, right: 1432 }, 660);
+  try {
+    assert.deepEqual(o.edges(), { left: 356, right: 772 }, 'its own width, 16 px inside the chat');
+    assert.equal(o.list().style.maxWidth, '');
+  } finally { o.done(); }
+});
+
+test('Running now: in a chat narrower than the list, the list narrows and both its edges stay inside', async () => {
+  const o = await openInSheet({ left: 340, right: 700 }, 640);
+  try { assert.deepEqual(o.edges(), { left: 356, right: 684 }); } finally { o.done(); }
+});
+
+// Under reduced motion look.css gives everything a 0.01ms transition: without transition-none the list's own width is
+// still the capped one when it is read, so in a narrow chat the list jumps between two widths. No transitions run here.
+test('Running now: with reduced motion the narrowed list stands still (it has no transition)', async () => {
+  const o = await openInSheet({ left: 340, right: 700 }, 640);
+  try { assert.ok(o.list().classList.contains('transition-none')); } finally { o.done(); }
+});
+
+test('Running now: it follows the chat while open (the sidebar folds, the Panel opens), and gets its own width back', async () => {
+  const watching = new Map();
+  const had = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(cb) { watching.set(this, { cb, els: new Set() }); } observe(el) { watching.get(this).els.add(el); } unobserve() {} disconnect() { watching.delete(this); } };
+  const o = await openInSheet({ left: 340, right: 700 }, 640);
+  const resized = (next) => act(() => { o.layout(next); for (const [w, { cb, els }] of watching) if (els.has(o.box)) cb([], w); });
+  try {
+    await resized({ left: 8, right: 700, pillRight: 320 });
+    assert.deepEqual(o.edges(), { left: 24, right: 440 }, 'room again: its own width');
+    await resized({ left: 8, right: 360, pillRight: 320 });
+    assert.deepEqual(o.edges(), { left: 24, right: 344 }, 'less room: narrower');
+    await act(() => o.pill.click());
+    assert.equal(watching.size, 0, 'closing stops watching');
+  } finally {
+    o.done();
+    if (had) globalThis.ResizeObserver = had;
+    else delete globalThis.ResizeObserver;
+  }
+});
+
+test('guard: Running now in a wide chat stays lined up with the pill, with no inline position or width', async () => {
+  const o = await openInSheet({ left: 340, right: 1432 }, 1100);
+  try {
+    assert.equal(o.list().getAttribute('style') || '', '');
+    assert.deepEqual(o.edges(), { left: 684, right: 1100 });
+  } finally { o.done(); }
+});
+
+test('guard: Running now on a phone runs from 16 px to 16 px as before, with no inline width', async () => {
+  for (const [width, pillRight] of [[390, 290], [320, 220]]) {
+    const o = await openMonitorAt(width, pillRight);
+    try {
+      assert.deepEqual(o.edges(), { left: 16, right: width - 16 });
+      assert.equal(o.list().style.maxWidth, '');
+    } finally { o.done(); }
+  }
+});
+
+test('guard: the pill in a chat sits inside the sheet that cuts it off, the one the list measures', () => {
+  phoneNow = false;
+  const host = document.createElement('div');
+  host.innerHTML = chatHtml({ monitor: h('span', { 'data-test-pill': '' }) });
+  const sheet = host.querySelector('[data-test-pill]').closest('[data-main-sheet]');
+  assert.ok(sheet, 'the pill has a sheet around it');
+  assert.match(sheet.getAttribute('class'), /\boverflow-hidden\b/);
+});
