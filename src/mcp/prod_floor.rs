@@ -14,6 +14,7 @@
 use super::ToolApprovalRequest;
 use serde::Serialize;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// What kind of production step a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -138,6 +139,76 @@ pub struct DevCtx {
     /// Whether the code a deploy ships changes the database. `None`: kwant can't tell, so a
     /// deploy counts as having a migration (D9), except where nothing holds data.
     pub migration: Option<bool>,
+    /// Where the bot works on this computer, for a command its own shell runs here. `None`: can't
+    /// tell, so a delete is judged by the words of its whole path.
+    pub work: Option<WorkFolders>,
+}
+
+/// The folders a bot's work sits in, so a delete is judged by what it names *below* them: kwnt's
+/// own data folder is often called `/data`, which says nothing about a clone or a test folder in
+/// it. Paths are kept as their parts, canonical.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkFolders {
+    /// The bot's folder for the turn.
+    folder: Vec<String>,
+    /// The team's (or bot's) own folder and the space's shared `workspace`. Empty for a folder
+    /// kwnt didn't lay out: a data word in the path of a folder the person picked may mean it.
+    homes: Vec<Vec<String>>,
+    /// The space's `workspaces` and `bot-workspaces`, which hold one folder per team or bot.
+    holders: Vec<Vec<String>>,
+}
+
+impl WorkFolders {
+    /// The folders around `folder`, read from kwnt's layout (`<space>/workspaces/<team>/…`,
+    /// `<space>/bot-workspaces/<bot>/…`, `<space>/workspace/…`, and only a space kwnt made has a
+    /// `bot-workspaces`). `None` when the folder can't be resolved, and on Windows, where a
+    /// shell's paths aren't the system's.
+    pub fn around(folder: &Path) -> Option<WorkFolders> {
+        if cfg!(windows) {
+            return None;
+        }
+        let folder = folder.canonicalize().ok()?;
+        let parts = |p: &Path| -> Option<Vec<String>> { Some(p.to_str()?.split('/').filter(|x| !x.is_empty()).map(String::from).collect()) };
+        let mut work = WorkFolders { folder: parts(&folder)?, ..Default::default() };
+        // The outermost match: a bot can make folders of these names inside its own
+        let top = folder.ancestors().filter(|a| {
+            let named = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let holder = matches!(named, "workspaces" | "bot-workspaces") && *a != folder;
+            (holder || named == "workspace") && a.parent().is_some_and(|s| s.join("bot-workspaces").is_dir())
+        });
+        if let Some((top, space)) = top.last().and_then(|t| Some((t, t.parent()?))) {
+            let top = parts(top)?;
+            if top.last().is_some_and(|n| n != "workspace") {
+                work.homes.push(work.folder[..=top.len()].to_vec());
+            }
+            work.homes.push(parts(&space.join("workspace"))?);
+            work.holders = vec![parts(&space.join("workspaces"))?, parts(&space.join("bot-workspaces"))?];
+        }
+        Some(work)
+    }
+
+    /// `parts` is one of these folders, or holds one.
+    fn whole(&self, parts: &[&str]) -> bool {
+        // A folder right in a holder is a team's or a bot's; a hidden one isn't
+        let member = self.holders.iter().any(|h| below(parts, h).is_some_and(|r| r.len() == 1 && !r[0].starts_with('.')));
+        let holds = |f: &Vec<String>| f.len() >= parts.len() && f.iter().zip(parts).all(|(a, b)| a == b);
+        member || std::iter::once(&self.folder).chain(&self.homes).chain(&self.holders).any(holds)
+    }
+
+    /// `parts` is in the bot's folder, or anywhere in the space (kwnt's own database is there too).
+    fn in_space(&self, parts: &[&str]) -> bool {
+        below(parts, &self.folder).is_some() || self.holders.iter().any(|h| h.split_last().is_some_and(|(_, space)| below(parts, space).is_some()))
+    }
+
+    /// The part of `parts` below the work folder it is in.
+    fn inside<'a, 'b>(&self, parts: &'a [&'b str]) -> Option<&'a [&'b str]> {
+        self.homes.iter().chain(&self.holders).find_map(|f| below(parts, f))
+    }
+}
+
+/// The rest of `parts` below the folder `base`, when there is any.
+fn below<'a, 'b>(parts: &'a [&'b str], base: &[String]) -> Option<&'a [&'b str]> {
+    (parts.len() > base.len() && base.iter().zip(parts).all(|(a, b)| a == b)).then(|| &parts[base.len()..])
 }
 
 impl DevCtx {
@@ -300,16 +371,16 @@ fn mcp_reason(server: &str, tool: &str, args: &Value, ctx: &DevCtx) -> Option<Fl
         }
     }
     // SQL a database tool runs
-    let mut texts = Vec::new();
-    collect_strings(args, &mut texts, 0);
-    if let Some(why) = texts.iter().find_map(|t| destructive_sql(t)) {
+    if let Some(why) = sql_texts(tool, args).iter().find_map(|t| destructive_sql(t)) {
         add(Floor::new(FloorKind::Destructive, format!("{tool} runs {why}")).row("Data", "Can't be undone without a backup."));
     }
     // A shell an MCP server runs (a remote bash tool) is checked like Bash
+    // It may run on another machine, so nothing is known about its folders
+    let elsewhere = DevCtx { work: None, ..ctx.clone() };
     let tw = words(tool);
     if tw.iter().any(|x| matches!(x.as_str(), "bash" | "shell" | "exec" | "execute" | "command" | "terminal" | "run" | "ssh")) {
         for key in ["command", "cmd", "script"] {
-            if let Some(f) = args[key].as_str().and_then(|c| shell_reason(c, ctx)) {
+            if let Some(f) = args[key].as_str().and_then(|c| shell_reason(c, &elsewhere)) {
                 add(f);
             }
         }
@@ -358,7 +429,7 @@ fn github_reason(server: &str, tool: &str, args: &Value, ctx: &DevCtx, depth: us
     let w = words(name);
     let read = w.first().is_some_and(|f| READ_VERBS.contains(&f.as_str()));
     match name {
-        "push_files" | "commit_multiple_files" | "create_or_update_file" | "create_or_update_file_contents" | "delete_file" | "delete_a_file" if has_repo => {
+        n if has_repo && CONTENT_WRITES.contains(&n) => {
             if let Some(b) = branch_arg(&["branch"]) {
                 if ctx.is_protected(&b) {
                     let b = b.trim_start_matches("refs/heads/").to_string();
@@ -419,6 +490,34 @@ fn github_reason(server: &str, tool: &str, args: &Value, ctx: &DevCtx, depth: us
         _ => {}
     }
     best
+}
+
+/// The tools that write files to a git host (`GITHUB_` cut off, lower-cased).
+const CONTENT_WRITES: &[&str] = &["push_files", "commit_multiple_files", "create_or_update_file", "create_or_update_file_contents", "delete_file", "delete_a_file"];
+
+/// Whether `tool` only writes files to a repo on a git host.
+fn writes_content(tool: &str, args: &Value) -> bool {
+    let lower = tool.to_ascii_lowercase();
+    CONTENT_WRITES.contains(&lower.strip_prefix("github_").unwrap_or(&lower)) && args["owner"].is_string() && args["repo"].is_string()
+}
+
+/// The texts in a call that could be SQL it runs. Files written to a git host aren't: pushing one
+/// runs nothing, and a CSS class (`className="truncate …"`) would read as a statement. That goes
+/// for such a tool inside a multi-execute too; its other tools are still read.
+fn sql_texts(tool: &str, args: &Value) -> Vec<String> {
+    let mut texts = Vec::new();
+    if writes_content(tool, args) {
+        return texts;
+    }
+    let mut args = args.clone();
+    for t in args.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
+        let slugs: Vec<&str> = ["tool_slug", "slug"].iter().filter_map(|k| t[*k].as_str()).collect();
+        if !slugs.is_empty() && slugs.iter().all(|s| writes_content(s, &t["arguments"])) {
+            t["arguments"] = Value::Null;
+        }
+    }
+    collect_strings(&args, &mut texts, 0);
+    texts
 }
 
 fn collect_strings(v: &Value, out: &mut Vec<String>, depth: usize) {
@@ -603,7 +702,14 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         // `\git` skips aliases and still runs git
         let program = program.trim_start_matches('\\');
         let program = program.rsplit('/').next().unwrap_or(program).to_lowercase();
-        let args: Vec<String> = args.to_vec();
+        // A delete's paths are read as the shell reads them, a quoted one with a space included
+        let deletes = matches!(program.as_str(), "rm" | "shred" | "unlink");
+        let read = if deletes && depth == 0 && !over_ssh && !dir.in_quote { delete_words(command, at, &program) } else { None };
+        let place = read.as_ref().and_then(|(_, whole)| Some((ctx.work.as_ref()?, *whole && only_here(command))));
+        // `C:\app\data` without quotes loses its `\` in that reading, and another machine's shell may
+        // be PowerShell, which keeps it: such words are also read as written
+        let windows: Vec<&str> = args.iter().map(String::as_str).filter(|w| w.starts_with('-') || windows_path(w)).collect();
+        let args: Vec<String> = read.map_or_else(|| args.to_vec(), |(words, _)| words);
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         // A `cd` or a plain `mkdir` here, on this machine, moves or makes the working folder
         if !over_ssh && dir.follow(&program, &a, segment) {
@@ -616,6 +722,12 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         } else {
             a
         };
+        if deletes {
+            if let Some(f) = rm_reason(&program, &a, place).or_else(|| rm_reason(&program, &windows, None)) {
+                add(f);
+            }
+            continue;
+        }
         // Wrappers that run another command: classify what they run
         match program.as_str() {
             "ssh" => {
@@ -1182,7 +1294,6 @@ fn program_reason(program: &str, a: &[&str], ctx: &DevCtx, env_prod: bool, over_
             let script = if sub == "run" || sub == "run-script" { sub2 } else { sub };
             ship_name(script).then(|| ctx.deploy(format!("{program} runs the {script} script")))
         }
-        "rm" | "shred" | "unlink" => rm_reason(program, a),
         "truncate" => a.iter().any(|x| is_db_file(x)).then(|| destroy("truncate empties a database file".into())),
         "dd" => a.iter().any(|x| x.starts_with("of=/dev/")).then(|| destroy("dd writes over a disk".into())),
         p if p.starts_with("mkfs") => Some(destroy(format!("{p} formats a disk"))),
@@ -1276,14 +1387,22 @@ fn is_db_file(x: &str) -> bool {
     l.ends_with(".db") || l.ends_with(".sqlite") || l.ends_with(".sqlite3") || l.ends_with(".db-wal")
 }
 
-/// `rm -r` of a place that holds data, or of a database file.
-fn rm_reason(program: &str, a: &[&str]) -> Option<Floor> {
+/// `rm -r` of a place that holds data, or of a database file. `place` is the bot's work folders
+/// and whether the command can be trusted to delete just the paths it names, on this computer;
+/// `None` when it runs elsewhere or can't be read. Without that, only the words of a path count.
+fn rm_reason(program: &str, a: &[&str], place: Option<(&WorkFolders, bool)>) -> Option<Floor> {
     let recursive = a.iter().any(|x| {
         x.starts_with('-') && !x.starts_with("--") && (x.contains('r') || x.contains('R')) || *x == "--recursive"
     });
     let targets = positional(a);
     let destroy = |what: &str| Some(Floor::new(FloorKind::Destructive, format!("{program} deletes {what}")).row("Data", "Can't be undone without a backup."));
-    if let Some(t) = targets.iter().find(|t| is_db_file(t)) {
+    // In the bot's space a database file asks, also where the space is itself under /tmp
+    let test_file = |t: &str| {
+        place.is_some_and(|(work, sure)| {
+            sure && plain_parts(t).is_some_and(|p| tmp_depth(&p).is_some_and(|n| !work.in_space(&p) && !linked(&p, n)))
+        })
+    };
+    if let Some(t) = targets.iter().find(|t| is_db_file(t) && !test_file(t)) {
         return destroy(&format!("the database file {t}"));
     }
     if !recursive && program == "rm" {
@@ -1294,12 +1413,185 @@ fn rm_reason(program: &str, a: &[&str]) -> Option<Floor> {
         if matches!(t, "" | "/" | "/*" | "~" | "~/*" | "$HOME" | "${HOME}" | "*" | "./*" | "." | "..") {
             return destroy(&format!("everything in {}", if t.is_empty() { "/" } else { t }));
         }
-        let parts = words(t);
-        if parts.iter().any(|p| DATA_WORDS.contains(&p.as_str())) && !t.contains("node_modules") && !t.starts_with("/tmp") && !t.contains("target") {
+        if let Some((work, _)) = place {
+            if plain_parts(t.strip_suffix("/*").unwrap_or(t)).is_some_and(|p| work.whole(&p)) {
+                return destroy(&format!("everything in {t}"));
+            }
+        }
+        if looks_like_data(t, place) || place.is_some_and(|(work, _)| link_to_data(t, work)) {
             return destroy(&format!("{t}, which looks like data"));
         }
     }
     None
+}
+
+/// Whether the words of a path say it holds data. Inside a work folder only the part below that
+/// folder counts, when nothing on the way there is a link.
+fn looks_like_data(t: &str, place: Option<(&WorkFolders, bool)>) -> bool {
+    let plain = plain_parts(t);
+    let inside = place.zip(plain.as_deref()).and_then(|((work, sure), p)| {
+        let rest = work.inside(p)?;
+        (sure && !linked(p, p.len() - rest.len())).then(|| rest.join("/"))
+    });
+    let own = inside.is_some() || !t.starts_with('/') || place.zip(plain.as_deref()).is_some_and(|((work, _), p)| below(p, &work.folder).is_some());
+    let text = inside.as_deref().unwrap_or(t);
+    words(text).iter().any(|w| DATA_WORDS.contains(&w.as_str())) && !throwaway(text, own)
+}
+
+/// Installed packages, build output, or a path below `/tmp`: made again, not missed. `own`: the
+/// path is relative or in the bot's folder, where a `target` is a build's.
+fn throwaway(t: &str, own: bool) -> bool {
+    let parts: Vec<&str> = t.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    if parts.contains(&"..") {
+        return false;
+    }
+    let build = parts.iter().enumerate().any(|(i, p)| {
+        *p == "target" && (matches!(parts.get(i + 1), Some(&"debug" | &"release")) || (own && (i == 0 || i + 1 == parts.len())))
+    });
+    build || parts.contains(&"node_modules") || (t.starts_with('/') && tmp_depth(&parts).is_some())
+}
+
+/// How many parts of a path are the temporary folder's own, when the path is below it.
+fn tmp_depth(parts: &[&str]) -> Option<usize> {
+    match parts {
+        ["tmp", _, ..] => Some(1),
+        ["private", "tmp", _, ..] => Some(2),
+        _ => None,
+    }
+}
+
+/// The parts of an absolute path with nothing in it for the shell to expand and no `..`.
+fn plain_parts(t: &str) -> Option<Vec<&str>> {
+    if !t.starts_with('/') || t.contains(['$', '~', '*', '?', '[', '{', '`', '\\']) {
+        return None;
+    }
+    let parts: Vec<&str> = t.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    (!parts.contains(&"..")).then_some(parts)
+}
+
+/// Whether anything on the path after its first `known` parts is a link on this computer, or
+/// can't be looked at. A part that isn't there yet is no link.
+fn linked(parts: &[&str], known: usize) -> bool {
+    let at = |n: usize| PathBuf::from(format!("/{}", parts[..n].join("/")));
+    // `/tmp` itself may only be a link to `/private/tmp`, as on a Mac
+    let moved = tmp_depth(parts) == Some(known) && at(known).canonicalize().is_ok_and(|real| real != Path::new("/tmp") && real != Path::new("/private/tmp"));
+    moved
+        || (known + 1..=parts.len()).any(|n| match at(n).symlink_metadata() {
+            Ok(m) => m.file_type().is_symlink(),
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+        })
+}
+
+/// Whether a path in `/tmp` or a work folder goes through a link to something that looks like
+/// data, or to somewhere that can't be told.
+fn link_to_data(t: &str, work: &WorkFolders) -> bool {
+    let Some(parts) = plain_parts(t) else { return false };
+    let Some(known) = work.inside(&parts).map(|rest| parts.len() - rest.len()).or_else(|| tmp_depth(&parts)) else { return false };
+    if !linked(&parts, known) {
+        return false;
+    }
+    let real = PathBuf::from(format!("/{}", parts.join("/"))).canonicalize();
+    match real.as_ref().ok().and_then(|r| r.to_str()) {
+        Some(real) => is_db_file(real) || plain_parts(real).is_none_or(|p| work.whole(&p)) || looks_like_data(real, Some((work, true))),
+        None => true,
+    }
+}
+
+/// The words after `program` in the command that starts at `at`, read as the shell reads them,
+/// and whether that is all of it: a `(` or a backtick right after it can add to its last path.
+/// `None` when it can't be read (a quote that never closes, another command word).
+fn delete_words(command: &str, at: usize, program: &str) -> Option<(Vec<String>, bool)> {
+    let text = &command[at..];
+    let end = command_end(text)?;
+    let words = command_words(&text[..end]);
+    let i = command_word(&words)?;
+    let name = words[i].rsplit('/').next().unwrap_or("").to_lowercase();
+    (name == program).then(|| (words[i + 1..].to_vec(), !text[end..].starts_with(['(', '`'])))
+}
+
+/// All the words of one command: `shell_words` stops at the `&` of a `2>&1` and the `|` of a `>|`.
+fn command_words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let (more, n) = shell_words(&text[from..]);
+        words.extend(more.into_iter().filter(|w| !w.is_empty()));
+        from += n + 1;
+    }
+    words
+}
+
+/// Whether a word as written has a `\` right before a letter or digit, as in `C:\app` or
+/// `data\uploads`. Bash needs none there, and dropping it joins two names into one.
+fn windows_path(word: &str) -> bool {
+    word.split('\\').skip(1).any(|part| part.starts_with(char::is_alphanumeric))
+}
+
+/// Where the first command in `text` ends: a separator outside quotes that isn't escaped or part
+/// of a redirection (`2>&1`, `&>log`, `>|file`). `None` when a quote stays open.
+fn command_end(text: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut last = ' ';
+    let mut it = text.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        match (quote, c) {
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                it.next();
+            }
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '&') if matches!(last, '>' | '<') || it.peek().is_some_and(|(_, n)| *n == '>') => {}
+            (None, '|') if last == '>' => {}
+            (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`') => return Some(i),
+            _ => {}
+        }
+        last = c;
+    }
+    quote.is_none().then_some(text.len())
+}
+
+/// The index of the word that names the program, after assignments and wrappers.
+fn command_word(words: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        if w.contains('=') && !w.starts_with('-') {
+            i += 1;
+        } else if let Some(n) = wrapper_len(w, &words[i + 1..]) {
+            i += n;
+        } else {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Whether nothing in the command can make a path in it mean something else than it does on this
+/// computer now: no other machine or container, no link or mount, no file moved to a new name, no
+/// paths added by `xargs`, and no command word that can't be read.
+fn only_here(command: &str) -> bool {
+    const NOT_HERE: &[&str] = &[
+        "ssh", "sshpass", "autossh", "mosh", "plink", "docker", "docker-compose", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus", "multipass",
+        "vagrant", "limactl", "lima", "colima", "orb", "machinectl", "systemd-nspawn", "nsenter", "unshare", "chroot", "su", "runuser", "wsl", "adb",
+        "fly", "flyctl", "gcloud", "heroku", "railway", "aws", "ln", "link", "symlink", "mount", "bindfs", "mv", "rename", "xargs", "parallel",
+    ];
+    let odd = |w: &str| NOT_HERE.contains(&w.rsplit('/').next().unwrap_or(w).to_lowercase().as_str());
+    if command.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_'))).any(odd) {
+        return false;
+    }
+    let mut from = 0;
+    while from < command.len() {
+        let Some(end) = command_end(&command[from..]) else { return false };
+        let words = command_words(&command[from..from + end]);
+        // The same names spelled with quotes in them, and a command from a variable
+        if words.iter().any(|w| odd(w)) || command_word(&words).is_some_and(|i| words[i].contains('$')) {
+            return false;
+        }
+        from += end + 1;
+    }
+    true
 }
 
 /// `over_ssh`: run on another machine through `ssh`.
@@ -2845,6 +3137,260 @@ mod tests {
             assert!(!why.ends_with('.') && why.trim() == why && !why.contains("s3cret"), "{cmd}: {why:?}");
             assert!(cmd.split(|c: char| c.is_whitespace() || c == '/' || c == '.').any(|w| w == first), "{cmd}: doesn't start with the command: {why:?}");
             assert!(why.split_whitespace().any(|w| VERBS.contains(&w)), "{cmd}: no verb: {why:?}");
+        }
+    }
+
+    /// A bot in the team folder `team` of a server install, whose data folder is `/data`.
+    #[cfg(unix)]
+    fn at_work(team: &str) -> DevCtx {
+        let p = |x: &str| x.split('/').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
+        let folder = p(&format!("/data/workspaces/{team}"));
+        let work = WorkFolders { homes: vec![folder.clone(), p("/data/workspace")], holders: vec![p("/data/workspaces"), p("/data/bot-workspaces")], folder };
+        DevCtx { work: Some(work), ..ctx() }
+    }
+
+    /// The step that asked in each of these was a bot clearing its own test files.
+    #[cfg(unix)]
+    #[test]
+    fn a_bots_own_test_files_are_deleted_without_asking() {
+        let c = at_work("acme");
+        for cmd in [
+            "rm -f /tmp/site-check6/check.db",
+            "rm -f /tmp/shadow.db /tmp/shadow.db-wal",
+            "rm -rf /data/workspaces/acme/.e2e-shots",
+            "cd /data/workspaces/acme/web && rm -rf /data/workspaces/acme/.verify-main",
+            "rm -rf /data/workspaces/.x-mock.0Dzb",
+            "rm -rf /data/workspaces/.x-switch-check",
+            "rm -rf /data/workspaces/acme/web/dist/ 2>&1 | tail -3",
+            "OUT=$(date +%s); rm -rf /data/workspaces/acme/.e2e-shots",
+            "rm -rf /data/workspace/scratch",
+        ] {
+            assert_eq!(kind(cmd, &c), None, "{cmd}");
+        }
+        let c = at_work("Acme Studio");
+        for cmd in [
+            r#"rm -rf "/data/workspaces/Acme Studio/web-copy""#,
+            "rm -rf '/data/workspaces/Acme Studio/web-copy'",
+            r"rm -rf /data/workspaces/Acme\ Studio/web-copy",
+            r#"rm -rf "/data/workspaces/Acme Studio"/.verify-main && echo done"#,
+        ] {
+            assert_eq!(kind(cmd, &c), None, "{cmd}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_in_a_work_folder_still_asks() {
+        let c = at_work("acme");
+        for cmd in [
+            "rm -rf /data/workspaces/acme/uploads",
+            "rm -rf /data/workspaces/acme/web/storage",
+            "rm -rf /data/workspaces/acme/.verify-main /data/workspaces/acme/uploads",
+            "rm -f smoke.db",
+            "rm -f /data/workspaces/acme/smoke.db",
+            "rm -rf /data/other",
+            "rm -rf /srv/app/data",
+            "cd /data/workspaces/acme && rm -f app.db",
+        ] {
+            assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // The card names the whole path
+        let c = at_work("Acme Studio");
+        for cmd in [r#"rm -rf "/data/workspaces/Acme Studio/uploads""#, "rm -rf '/data/workspaces/Acme Studio/uploads'"] {
+            let why = shell_reason(cmd, &c).map(|f| f.why).unwrap_or_default();
+            assert!(why.contains("/data/workspaces/Acme Studio/uploads"), "{cmd}: {why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_work_folder_asks_as_everything_in_it() {
+        let c = at_work("acme");
+        for path in [
+            "/data/workspaces/acme",
+            "/data/workspaces/acme/",
+            "/data/workspaces/acme/*",
+            "/data/workspaces/./acme",
+            "/data/workspaces/globex",
+            "/data/bot-workspaces/b1",
+            "/data/workspaces",
+            "/data/workspaces/*",
+            "/data/workspace",
+            "/data",
+        ] {
+            let why = shell_reason(&format!("rm -rf {path}"), &c).map(|f| f.why).unwrap_or_default();
+            assert!(why.contains("everything in"), "{path}: {why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_read_whole_and_by_its_parts() {
+        for c in [ctx(), at_work("acme")] {
+            for cmd in [
+                "rm -rf /data/workspaces/acme/.verify-main \\\n  /data/workspaces/acme/uploads",
+                "rm -rf 2>&1 /data/workspaces/acme/uploads",
+                "rm -rf /data/workspaces/acme/web/target/uploads",
+                "rm -rf /tmp/../srv/data",
+                "rm -rf /srv/target/data",
+                "rm -rf node_modules/../data",
+            ] {
+                assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+            }
+            for cmd in ["rm -rf target/data", "rm -rf web/node_modules/data", "rm -rf /srv/app/target/release/data", "rm -rf /tmp/x/data"] {
+                assert_eq!(kind(cmd, &c), None, "{cmd}");
+            }
+        }
+    }
+
+    /// Anything the floor can't be sure of keeps the words of the whole path.
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_that_cant_be_placed_asks() {
+        let c = at_work("acme");
+        for cmd in [
+            "ssh host 'rm -rf /data/workspaces/x'",
+            "ssh host 'cd /srv && rm -rf /data/workspaces/acme/.verify-main'",
+            "ssh host rm -f /tmp/shadow.db",
+            "docker exec app rm -rf /tmp/x && rm -rf /data/workspaces/acme/.verify-main",
+            "bash -c 'rm -rf /data/workspaces/acme/.verify-main'",
+            "rm -rf /data/workspaces/acme/$DIR",
+            "rm -rf /data/workspaces/acme/$(cat x)",
+            "rm -rf /data/workspaces/acme/`cat x`",
+            "rm -rf /data/workspaces/acme/../globex/web",
+            "rm -rf /data/workspaces/acme/.verify*",
+            "rm -rf ~/data/web",
+            "rm -rf /data/workspaces/acme/{a,b}",
+            "echo web | xargs rm -rf /data/workspaces/acme/.verify-main",
+            "ln -s /data /data/workspaces/acme/x && rm -rf /data/workspaces/acme/x/web",
+            "l\"n\" -s /data /data/workspaces/acme/x && rm -rf /data/workspaces/acme/x/web",
+            "$L -s /data /data/workspaces/acme/x; rm -rf /data/workspaces/acme/x/web",
+            "mv app.db /tmp/x.db && rm -f /tmp/x.db",
+            "rm -f /tmp/../srv/app.db",
+            "rm -f /tmp/$X/app.db",
+            "rm -f /tmp/*.db",
+            "rm -f /tmpfiles/app.db",
+            "cd /tmp/x && rm -f app.db",
+        ] {
+            assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // The folder isn't known: today's rule
+        for cmd in ["rm -rf /data/workspaces/acme/.verify-main", "rm -f /tmp/shadow.db"] {
+            assert_eq!(kind(cmd, &ctx()), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // A tool that runs shell commands may run them on another machine
+        let r = req("hosting", "execute_command", json!({"command": "rm -rf /data/workspaces/acme/.verify-main"}));
+        assert_eq!(reason(&r, &c).map(|f| f.kind), Some(FloorKind::Destructive));
+    }
+
+    /// PowerShell's `rm` deletes too, and keeps the `\` that bash drops.
+    #[test]
+    fn a_windows_path_without_quotes_still_asks() {
+        let c = ctx();
+        for tool in ["execute_command", "run_powershell_command"] {
+            for cmd in [
+                r"rm -r C:\app\data",
+                r"rm -r -Force C:\inetpub\uploads",
+                r"rm -r D:\sites\shop\storage",
+                r"rm -r C:\temp\old D:\sites\shop\storage\",
+                r"rm -rf data\uploads",
+            ] {
+                let r = req("hosting", tool, json!({"command": cmd}));
+                assert_eq!(reason(&r, &c).map(|f| f.kind), Some(FloorKind::Destructive), "{tool}: {cmd}");
+            }
+            let r = req("hosting", tool, json!({"command": r"rm -r C:\app\dist"}));
+            assert_eq!(reason(&r, &c).map(|f| f.kind), None, "{tool}");
+        }
+        assert_eq!(kind(r"rm -rf data\uploads", &c), Some(FloorKind::Destructive));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_after_a_forced_redirect_still_asks() {
+        let c = at_work("acme");
+        for cmd in [
+            "rm -f /tmp/a.db >|x /srv/app.db",
+            "rm -f /tmp/a.db >| x /srv/app.db",
+            "rm -rf /data/workspaces/acme/.verify-main 2>|x /data/workspaces/acme/uploads",
+            ">|log l\"n\" -s /data /data/workspaces/acme/x && rm -rf /data/workspaces/acme/x/web",
+        ] {
+            assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // A real pipe still ends the command
+        for cmd in ["rm -rf web >|/tmp/log", "rm -rf web | tee data", "rm -rf web || ls data"] {
+            assert_eq!(kind(cmd, &c), None, "{cmd}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn work_folders_come_from_the_layout_and_links_ask() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("data");
+        let team = root.join("workspaces/Acme Studio");
+        for d in ["bot-workspaces/b1", "workspace", "workspaces/Acme Studio/clone/workspace", "workspaces/globex/uploads"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(team.join("copy")).unwrap();
+        let with = |folder: &Path| DevCtx { work: WorkFolders::around(folder), ..ctx() };
+        let asks = |cmd: &str, folder: &Path| kind(cmd, &with(folder)) == Some(FloorKind::Destructive);
+        let at = root.display();
+        // The same from the team's folder and from a clone in it, whatever folders the clone has
+        for folder in [team.clone(), team.join("clone"), team.join("clone/workspace")] {
+            assert!(!asks(&format!("rm -rf '{at}/workspaces/Acme Studio/copy'"), &folder), "{folder:?}");
+            for own in ["workspaces/Acme Studio", "workspaces/globex", "workspaces", "bot-workspaces/b1", "workspace", "workspaces/Acme Studio/uploads"] {
+                assert!(asks(&format!("rm -rf '{at}/{own}'"), &folder), "{own} from {folder:?}");
+            }
+            assert!(asks(&format!("rm -f '{at}/workspaces/Acme Studio/smoke.db'"), &folder));
+            assert!(asks(&format!("rm -f {at}/kwnt.db"), &folder));
+        }
+        // A link to data, on the way or as the last part
+        std::os::unix::fs::symlink(root.join("workspaces/globex/uploads"), team.join("shots")).unwrap();
+        std::os::unix::fs::symlink(root.join("workspaces/globex/uploads"), tmp.path().join("old")).unwrap();
+        std::fs::write(root.join("workspaces/globex/uploads/a.db"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("workspaces/globex/uploads/a.db"), tmp.path().join("b.db")).unwrap();
+        for path in [team.join("shots"), team.join("shots/x")] {
+            assert!(asks(&format!("rm -rf '{}/'", path.display()), &team), "{path:?}");
+        }
+        if tmp.path().starts_with("/tmp") {
+            for cmd in [format!("rm -rf {}/old/", tmp.path().display()), format!("rm -f {}/old/a.db", tmp.path().display()), format!("rm -f {}/b.db", tmp.path().display())] {
+                assert!(asks(&cmd, &team), "{cmd}");
+            }
+            assert!(!asks(&format!("rm -f {}/c.db", tmp.path().display()), &team));
+        }
+        // A folder kwnt didn't lay out: its own path may name data
+        let own = tempfile::tempdir_in(root.join("workspaces/globex/uploads")).unwrap();
+        assert!(asks(&format!("rm -rf '{}'", own.path().canonicalize().unwrap().display()), own.path()));
+        assert_eq!(WorkFolders::around(&root.join("nowhere")), None);
+    }
+
+    #[test]
+    fn files_pushed_to_a_git_host_arent_read_as_sql() {
+        let page = r#"<p className="truncate text-sm">{name}</p>"#;
+        let c = ctx();
+        let push = json!({"owner": "acme", "repo": "web", "branch": "lin-dev-core", "files": [{"path": "a.tsx", "content": page}]});
+        for (tool, args) in [
+            ("push_files", push.clone()),
+            ("create_or_update_file", json!({"owner": "acme", "repo": "web", "branch": "lin-dev-core", "path": "a.tsx", "content": page})),
+            ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [{"tool_slug": "GITHUB_COMMIT_MULTIPLE_FILES", "arguments": push.clone()}]})),
+        ] {
+            assert_eq!(reason(&req("github", tool, args), &c).map(|f| f.kind), None, "{tool}");
+        }
+        // To the protected branch it is still a push to main
+        let mut main = push.clone();
+        main["branch"] = json!("main");
+        assert_eq!(reason(&req("github", "push_files", main), &c).map(|f| f.kind), Some(FloorKind::PushMain));
+        // A database tool, a tool that only has the name, and the other steps of a multi-execute
+        for (tool, args) in [
+            ("run_query", json!({"query": "TRUNCATE users"})),
+            ("push_files", json!({"sql": "TRUNCATE users"})),
+            ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [
+                {"tool_slug": "GITHUB_COMMIT_MULTIPLE_FILES", "arguments": push},
+                {"tool_slug": "SUPABASE_RUN_SQL_QUERY", "arguments": {"query": "TRUNCATE users"}},
+            ]})),
+            ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [{"tool_slug": "SUPABASE_RUN_SQL_QUERY", "slug": "GITHUB_PUSH_FILES", "arguments": {"owner": "a", "repo": "b", "query": "TRUNCATE users"}}]})),
+        ] {
+            assert_eq!(reason(&req("tools", tool, args), &c).map(|f| f.kind), Some(FloorKind::Destructive), "{tool}");
         }
     }
 }
