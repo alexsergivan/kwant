@@ -621,3 +621,148 @@ async fn a_task_the_person_stopped_after_a_scroll_asks_nothing() {
         assert!(fixes(&shown).is_empty(), "AutoFix {autofix}: {shown}");
     }
 }
+
+// task-retry-asks-first: the person's own Retry and Unblock of such a task show what to check
+// first, when the app says it can ask (`?ask_first=1`).
+
+const ASKED: &str = "The last step of “Send the news” may already have gone through. See if it did before you run the task again.";
+const ASKED_UNREAD: &str = "Look at the last step of “Send the news”. It may already have gone through. kwant couldn't check that itself just now.";
+
+impl Board {
+    /// The person's `action` ("retry", "retry?ask_first=1", "unblock") on `task`.
+    async fn presses(&self, task: &str, action: &str) -> (StatusCode, Value) {
+        call(&self.env.app, "POST", &format!("/api/tasks/{task}/{action}"), None).await
+    }
+
+    /// `action` with `ask_first` gets `question` and moves nothing.
+    async fn asks(&self, task: &str, action: &str, question: &str) {
+        let before = self.now(task).await;
+        let (status, v) = self.presses(task, &format!("{action}?ask_first=1")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {v}");
+        assert_eq!((v["code"].as_str(), v["question"].as_str()), (Some("check_first"), Some(question)), "{action}: {v}");
+        assert_eq!(v["error"], format!("Check this first: {question}"), "{action}");
+        let now = self.now(task).await;
+        assert_eq!((now.state, now.attempts, now.updated_at), (before.state, before.attempts, before.updated_at), "{action}: the task stays as it was");
+    }
+
+    /// A task that failed after a send, or that its bot blocked after one.
+    async fn after_a_send(&self, ended: &str) -> String {
+        let t = self.task(0).await;
+        let turn = self.sends(&t).await;
+        if ended == "failed" {
+            self.lapses(&t).await;
+        } else {
+            self.blocks(&t, &turn).await;
+        }
+        assert_eq!(self.state(&t).await, ended);
+        t
+    }
+
+    async fn blocks(&self, task: &str, turn: &Turn) {
+        let (text, failed) = self.update(turn, json!({"task_id": task, "status": "blocked", "reason": "the page hangs"})).await;
+        assert!(!failed, "{text}");
+    }
+
+    /// A task that failed on its check on its last attempt, with nothing sent.
+    async fn fails_its_check(&self) -> String {
+        let state = &self.env.state;
+        let t = self.task(0).await;
+        state.db.exec_raw_for_test(&format!("UPDATE tasks SET attempts = max_attempts - 1 WHERE id = '{t}'")).await.unwrap();
+        let turn = self.run(&t, false).await;
+        self.update(&turn, json!({"task_id": t, "status": "review"})).await;
+        let check = NewCheck { task_id: t.clone(), kind: "command".into(), spec: json!({"command": "exit 1"}), required: true, approved: true, requested_by: "person".into(), approved_by: None };
+        let check = state.db.add_check(&check).await.unwrap();
+        state.db.finish_check(&check.id, "failed", Some("no news on the page"), "kwant", None).await.unwrap();
+        missions::evaluate(state, &t).await;
+        assert_eq!(self.state(&t).await, "failed");
+        t
+    }
+}
+
+#[tokio::test]
+async fn retry_and_unblock_ask_first_after_a_send_and_the_second_press_goes_through() {
+    for (ended, action) in [("failed", "retry"), ("blocked", "unblock"), ("blocked", "retry")] {
+        let b = board("off").await;
+        let t = b.after_a_send(ended).await;
+        b.asks(&t, action, ASKED).await;
+        // Not now, and pressed again later: asked again
+        b.asks(&t, action, ASKED).await;
+        b.waits_for_the_check(&t).await;
+        let (status, v) = b.presses(&t, action).await;
+        assert_eq!(status, StatusCode::OK, "{ended}, {action}: {v}");
+        assert_eq!((v["state"].as_str(), b.state(&t).await.as_str()), (Some("ready"), "ready"), "{ended}, {action}: {v}");
+        // Settled: nothing is left to ask about, only a state to refuse
+        let (status, v) = b.presses(&t, &format!("{action}?ask_first=1")).await;
+        assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("conflict")), "{ended}, {action}: {v}");
+    }
+}
+
+/// An app that can't ask gets no question.
+#[tokio::test]
+async fn without_ask_first_retry_and_unblock_go_through_at_once() {
+    for (ended, action) in [("failed", "retry"), ("failed", "retry?ask_first=0"), ("blocked", "unblock")] {
+        let b = board("off").await;
+        let t = b.after_a_send(ended).await;
+        let (status, v) = b.presses(&t, action).await;
+        assert_eq!((status, v["state"].as_str()), (StatusCode::OK, Some("ready")), "{action}: {v}");
+    }
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_task_that_sent_nothing_is_never_asked_about() {
+    let b = board("off").await;
+    let failed = b.fails_its_check().await;
+    let (status, v) = b.presses(&failed, "retry?ask_first=1").await;
+    assert_eq!((status, v["state"].as_str()), (StatusCode::OK, Some("ready")), "{v}");
+
+    let blocked = b.task(0).await;
+    let turn = b.run(&blocked, false).await;
+    b.blocks(&blocked, &turn).await;
+    for action in ["retry", "retry?ask_first=1"] {
+        let (status, v) = b.presses(&blocked, action).await;
+        assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("conflict")), "Retry is not for a task that is just blocked: {v}");
+        assert_eq!(b.state(&blocked).await, "blocked");
+    }
+    let (status, v) = b.presses(&blocked, "unblock?ask_first=1").await;
+    assert_eq!((status, v["state"].as_str()), (StatusCode::OK, Some("ready")), "{v}");
+}
+
+#[tokio::test]
+async fn retry_and_unblock_ask_too_while_the_last_step_cant_be_read() {
+    let b = board("off").await;
+    let db = &b.env.state.db;
+    let failed = b.fails_its_check().await;
+    let blocked = b.task(0).await;
+    let turn = b.run(&blocked, false).await;
+    b.blocks(&blocked, &turn).await;
+    // No text: reading it is an error
+    db.exec_raw_for_test("UPDATE agent_claims SET browser_step = X'FF'").await.unwrap();
+    b.asks(&failed, "retry", ASKED_UNREAD).await;
+    b.asks(&blocked, "unblock", ASKED_UNREAD).await;
+    // They looked: it goes on, still unread
+    let (status, v) = b.presses(&failed, "retry").await;
+    assert_eq!((status, v["state"].as_str()), (StatusCode::OK, Some("ready")), "{v}");
+    let (status, v) = b.presses(&blocked, "unblock").await;
+    assert_eq!((status, v["state"].as_str()), (StatusCode::OK, Some("ready")), "{v}");
+}
+
+/// The question isn't the key's answer: the same key asks, then goes through, once.
+#[tokio::test]
+async fn the_same_idempotency_key_asks_first_and_then_goes_through() {
+    let b = board("off").await;
+    let t = b.after_a_send("failed").await;
+    let press = |query: &'static str| {
+        let (app, uri) = (b.env.app.clone(), format!("/api/tasks/{t}/retry{query}"));
+        async move { call_with(&app, "POST", &uri, None, &[("idempotency-key", "retry-once")]).await }
+    };
+    for _ in 0..2 {
+        let (status, v) = press("?ask_first=1").await;
+        assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("check_first")), "{v}");
+        assert_eq!(b.state(&t).await, "failed");
+    }
+    let (status, v) = press("").await;
+    assert_eq!((status, v["state"].as_str()), (StatusCode::OK, Some("ready")), "{v}");
+    let (status, again) = press("").await;
+    assert_eq!((status, &again), (StatusCode::OK, &v), "the stored answer");
+}

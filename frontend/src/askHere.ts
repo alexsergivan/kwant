@@ -3,10 +3,12 @@
 // strip above the composer). Pure, so the node tests cover them without a DOM.
 import { awayTarget, type AwayItem } from './away';
 import { OUTAGE_STOPPED_HINT, stoppedByOutage } from './browserOutage';
+import { otherSenderLabel } from './agentConnections';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { parseInterruption, retryTargets, type RetryTarget } from './interruptions';
 import { isolationCard, parseIsolationFailed } from './isolationNotice';
+import { parseMetaObject } from './questions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
 import { plainError, plainLine, type PlainError } from './plainWords';
@@ -151,12 +153,18 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<A
   return failed(item) ? 'Failed' : 'Stuck';
 }
 
+/** Whether Retry waits for the person's own check: a step may already have gone out, and Retry would send it twice. */
+export const checkBeforeRetry = (item: Partial<Pick<AwayItem, 'check_question'>>, action: AskAction | null): boolean => action === 'retry' && item.check_question === true;
+
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold' | 'summary'>>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold' | 'summary' | 'check_question'>>, action: AskAction | null, bot: string, clearable = true): string {
   // The check comes before every other hint for a failed run, also when the browser outage stopped it.
   if (checkFirst(item)) {
     if (action === 'run_again') return `${CHECK_WHY} ${clearable ? 'If it went through, mark it handled. If not, run it again here.' : 'If it didn’t go through, run it again here.'}`;
     if (!action && clearable) return `${CHECK_WHY} If it went through, mark it handled. If not, press Run now on it in Routines.`;
+  }
+  if (checkBeforeRetry(item, action)) {
+    return clearable ? `If it went through, mark it handled. If not, Retry sends your last message to ${bot} again.` : `If it didn’t go through, Retry sends your last message to ${bot} again.`;
   }
   // BR-03 (design 02): the browser is back and kwant didn't resume the run; Run again can work now.
   if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
@@ -445,12 +453,18 @@ export function dropClosed<T extends { id: string }>(list: T[], id: string | nul
  * What the strip's Retry sends again for a stopped turn or a reply: the notice's
  * own Retry target when the notice is loaded (none when a step may already have gone out), else the
  * person's newest message in this chat, which is what Retry in the chat resends.
+ *
+ * `asksFirst`: the item asks the person to check a step (`check_question`), so the server asks before it sends
+ * anything. Its notice never has a target of its own; the person's newest message before it goes again. None once they
+ * wrote after it: that closed the item, so nothing would ask. A bot's message there doesn't close it.
  */
-export function resendTarget(messages: ChatMessage[], noticeId: string | null | undefined): RetryTarget | null {
-  if (noticeId && messages.some((m) => m.id === noticeId)) return retryTargets(messages).get(noticeId) ?? null;
-  for (let i = messages.length - 1; i >= 0; i--) {
+export function resendTarget(messages: ChatMessage[], noticeId: string | null | undefined, asksFirst = false): RetryTarget | null {
+  const at = noticeId ? messages.findIndex((m) => m.id === noticeId) : -1;
+  if (at >= 0 && !asksFirst) return retryTargets(messages).get(messages[at].id) ?? null;
+  if (at >= 0 && messages.slice(at + 1).some((m) => m.sender_role === 'user' && parseMetaObject(m.meta)?.sent_by_bot !== true)) return null;
+  for (let i = (at >= 0 ? at : messages.length) - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.sender_role !== 'user') continue;
+    if (m.sender_role !== 'user' || (at >= 0 && otherSenderLabel(m.meta))) continue;
     const attachments = parseAttachments(m.meta);
     if (m.text.trim() || attachments.length) return { text: m.text, attachments };
   }

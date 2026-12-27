@@ -105,7 +105,7 @@ test('Retry calls retryTask with the row task_id, then the row says Sent again',
   reply = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
   const { q, root } = await mountInbox();
   await click(q('[data-handoff-retry="d-venues"]'));
-  assert.deepEqual(calls.filter((c) => c.method === 'POST'), [{ url: '/api/tasks/t-venues/retry', method: 'POST' }]);
+  assert.deepEqual(calls.filter((c) => c.method === 'POST'), [{ url: '/api/tasks/t-venues/retry?ask_first=1', method: 'POST' }]);
   const b = q('[data-handoff-retry="d-venues"]');
   assert.equal(b.textContent.trim(), 'Sent again');
   assert.equal(b.disabled, true, 'not sent twice');
@@ -210,7 +210,7 @@ test('chat: the hand-off Retry reruns its task and sends no message', async () =
   const b = el.querySelector('[data-interrupted="failed"] button');
   assert.ok(b, 'Retry in the notice');
   await click(b);
-  assert.deepEqual(calls.filter((c) => c.method === 'POST').map((c) => c.url), ['/api/tasks/t-venues/retry']);
+  assert.deepEqual(calls.filter((c) => c.method === 'POST').map((c) => c.url), ['/api/tasks/t-venues/retry?ask_first=1']);
   assert.deepEqual(sent, [], 'the message is not sent again');
   assert.match(el.querySelector('[data-interrupted="failed"] button').textContent, /Sent again/);
   root.unmount();
