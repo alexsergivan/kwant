@@ -670,7 +670,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
             match (p.status.as_str(), &asked) {
                 ("completed", None) if !asked_in_reply => {
                     let result = clip(&result, WAITED_RESULT_CHARS);
-                    let task = clip(&format!("{}\n\n{who}'s result, which this task waited for:\n{result}", d.task), MAX_TASK_CHARS);
+                    let task = clip(&format!("{}{}{result}", d.task, waited_result(&who)), MAX_TASK_CHARS);
                     let own = match own_task_first(state, &d, &p).await {
                         Ok(own) => own,
                         Err(e) => {
@@ -766,6 +766,26 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
         }
     }
     released
+}
+
+/// What stands in a task before the result of `who` that it waited for.
+fn waited_result(who: &str) -> String {
+    format!("\n\n{who}'s result, which this task waited for:\n")
+}
+
+/// The tasks from `b`'s lead and chat that have the result of `b`'s bot `who` and are still parked,
+/// now behind an older task of their own bot (see [`own_task_first`]).
+async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec<Delegation> {
+    let parked = match state.db.list_parked_delegations().await {
+        Ok(parked) => parked,
+        Err(e) => {
+            tracing::warn!(delegation = %b.id, error = %e, "could not read which tasks still wait: the lead isn't told of them");
+            return Vec::new();
+        }
+    };
+    let result = waited_result(who);
+    let same_chat = |d: &Delegation| d.lead_kwant_id == b.lead_kwant_id && d.origin_context() == b.origin_context();
+    parked.into_iter().filter(|d| same_chat(d) && d.after_delegation_id.as_deref() != Some(b.id.as_str()) && d.task.contains(&result)).collect()
 }
 
 /// The older hand-off of `d`'s own bot, from the same lead and channel, that it was still on when it
@@ -1855,7 +1875,8 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
         .await
         .ok()?
         .into_iter()
-        // A task parked behind one that waits for the person isn't running: the lead reports
+        // A task parked behind one that waits for the person, or behind its own bot's older one
+        // (see `own_task_first`), isn't running: the lead reports
         // the rest now, and that task comes back with its own batch once it ran. One whose wait
         // just ended is on its way and counts as running: the report of the task it waited for
         // follows once it started or ended (33s)
@@ -2039,6 +2060,14 @@ async fn continue_lead(
             };
             results.push_str(&format!(
                 "(Not started yet: {} waits for {who}'s result on “{}”. {when}; don't hand it on again.)\n",
+                name_of(state, &parked.specialist_kwant_id).await,
+                parked.title
+            ));
+        }
+        for parked in waiting_with_result(state, b, &who).await {
+            results.push_str(&format!(
+                "(Not started yet: {} has {who}'s result for “{}” and first finishes an earlier task of its own. It starts by itself \
+                then; don't hand it on again.)\n",
                 name_of(state, &parked.specialist_kwant_id).await,
                 parked.title
             ));
