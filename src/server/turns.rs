@@ -274,10 +274,11 @@ impl TurnRegistry {
     /// kwant asked the person to check the step a turn of `kwant_id` in the job ended on. The bot's
     /// next step waits for them, so kwant starts none by itself; a harmless step's retry isn't one.
     pub fn mark_asked_to_check(&self, job_id: &str, kwant_id: &str) {
-        self.mark_followed_up(job_id, kwant_id);
         let mut inner = self.lock();
         if inner.jobs.contains_key(job_id) {
-            inner.asked_to_check.insert((job_id.to_string(), kwant_id.to_string()));
+            let key = (job_id.to_string(), kwant_id.to_string());
+            inner.followed_up.insert(key.clone());
+            inner.asked_to_check.insert(key);
         }
     }
 
@@ -1064,6 +1065,53 @@ mod tests {
         reg.mark_asked_to_check(&job.id, "b");
         reg.retry_dropped(&job.id, "b");
         assert!(reg.followed_up(&job.id, "b") && reg.asked_to_check(&job.id, "b"));
+    }
+
+    /// Whoever was asked to check is followed up too, also when a retry is dropped at that moment.
+    /// Two threads drop retries all the time: were the two marks set one after the other, a drop
+    /// would land between them long before the rounds are over.
+    #[test]
+    fn a_retry_dropped_while_the_person_is_asked_to_check_frees_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        let over = AtomicBool::new(false);
+        let freed = std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !over.load(Ordering::Relaxed) {
+                        reg.retry_dropped(&job.id, "a");
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            let freed = (0..100_000).find(|_| {
+                {
+                    let mut inner = reg.lock();
+                    inner.followed_up.clear();
+                    inner.asked_to_check.clear();
+                }
+                reg.mark_asked_to_check(&job.id, "a");
+                !reg.followed_up(&job.id, "a")
+            });
+            over.store(true, Ordering::Relaxed);
+            freed
+        });
+        assert_eq!(freed, None, "asked to check, but free to go on, in this round");
+        assert!(reg.asked_to_check(&job.id, "a"));
+    }
+
+    #[test]
+    fn a_job_that_ended_gets_neither_mark() {
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        let id = job.id.clone();
+        reg.mark_asked_to_check(&id, "a");
+        assert!(reg.followed_up(&id, "a") && reg.asked_to_check(&id, "a"));
+        drop(job);
+        assert!(!reg.followed_up(&id, "a") && !reg.asked_to_check(&id, "a"), "gone with the job");
+        reg.mark_asked_to_check(&id, "a");
+        assert!(!reg.followed_up(&id, "a") && !reg.asked_to_check(&id, "a"), "too late for a mark");
     }
 
     #[test]
