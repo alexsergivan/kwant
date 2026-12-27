@@ -31,6 +31,7 @@ import './styles/statusBar.css';
 import './styles/workPath.css';
 import './styles/messages.css';
 import './styles/plugins.css';
+import './styles/headerFit.css';
 
 watchAppearance();
 // "New" stickers wait until the space says which version this install started at (#1802).

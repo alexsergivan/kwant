@@ -3,6 +3,7 @@ import { Message } from './Message';
 import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
+import { useHeaderFit } from '../headerFit';
 import { useHosted } from '../hosted';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
 import { queuedText } from '../claudeVm';
@@ -1135,6 +1136,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     flushSync(() => setOverChat(v));
   };
   const headerRef = useRef<HTMLDivElement>(null);
+  useHeaderFit(headerRef);
   const columnRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const { byBot: budgetsByBot } = useBudgets();
@@ -3763,10 +3765,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // so a title alone was never seen); from sm up they keep their inline word.
   const headLabel = (wide: string, short: string = wide) => (
     <>
-      <span className="hidden sm:inline">{wide}</span>
+      <span className="hidden sm:inline" data-head-word="">{wide}</span>
       <span className="sm:hidden text-meta leading-3 font-medium" data-head-caption>{short}</span>
     </>
   );
+  // The chip's tooltip and name: it can be just its icon (headerFit.css step 1).
+  const repoWords = workspacePath ? `Team folder: ${workspacePath}` : `Team repo: ${repoUrl}`;
   const headPhone = 'max-sm:flex-col max-sm:gap-0.5 max-sm:h-11 max-sm:min-w-11 max-sm:px-1';
   return (
     <div
@@ -3804,11 +3808,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {home?.kind === 'bot' && home.bot && (
           <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={32} kwantId={home.bot.id} status={headWaits ? 'needs_you' : undefined} life="header" lineKind={headLine.kind} />
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1" data-head-title="">
           <h2
             className={`${phone ? (kbd ? 'text-body leading-5' : 'text-body leading-5') : 'text-ui'} font-semibold text-zinc-50 flex items-center gap-2 min-w-0`}
           >
-            <span className="truncate">{title}</span>
+            <span className="truncate" title={title} data-head-name="">{title}</span>
             {titleExtra}
           </h2>
           {kbd ? null : phone && threadLine ? (
@@ -3821,17 +3825,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               data={{ 'data-head-status': headLine.kind }}
             />
           ) : (
-            <p className={`${phone ? 'text-ui leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`}>{subtitle}</p>
+            <p className={`${phone ? 'text-ui leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`} title={subtitle}>{subtitle}</p>
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-3 shrink-0" data-head-actions="">
           {!phone && monitor}
           {/* Active Team Workspace Badge */}
           {(workspacePath || repoUrl) && (
             <div
               className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-mono text-zinc-300 bg-zinc-900 border border-zinc-700/60 max-w-[200px] truncate"
-              title={workspacePath ? `Team folder: ${workspacePath}` : `Team repo: ${repoUrl}`}
+              role="img"
+              aria-label={repoWords}
+              title={repoWords}
+              data-fit-repo=""
             >
               {workspacePath ? (
                 <Folder size={12} className="text-warn flex-shrink-0" />
@@ -3847,8 +3854,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           {teamMembers && teamMembers.length > 0 && (
-            <div className="flex items-center gap-0.5 sm:gap-2 sm:pl-3 sm:border-l border-zinc-800">
-              <div className="hidden sm:flex -space-x-2 items-center px-1 py-1 -my-0.5">
+            <div className="flex items-center gap-0.5 sm:gap-2 sm:pl-3 sm:border-l border-zinc-800" data-fit-team="">
+              <div className="hidden sm:flex -space-x-2 items-center px-1 py-1 -my-0.5" data-fit-faces="">
                 {teamMembers.map((member) => (
                   <div
                     key={member.id}
