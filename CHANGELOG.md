@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- In a team chat, a longer request that only one everyday word ties to a specialist, such as "do research, then build it", now goes to the team's lead (#3274)
+
 ## [Mac 0.12.44] - 2026-12-27
 
 kwant 0.12.44: buttons that stay in view under a long question, accounts without a key under Not used, waiting tasks that go on by themselves and critical review findings that reach you.
