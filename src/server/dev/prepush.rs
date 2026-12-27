@@ -874,7 +874,7 @@ fn note_for(row: &PrepushRow) -> Option<PassNote> {
         return None;
     }
     let card: Value = serde_json::from_str(row.card.as_deref()?).ok()?;
-    let notes: Vec<String> = [super::read_order::pass_note(&card), super::design::pass_note(&card), super::structure::pass_note(&card)].into_iter().flatten().collect();
+    let notes: Vec<String> = [super::design::pass_note(&card), super::structure::pass_note(&card)].into_iter().flatten().collect();
     (!notes.is_empty()).then(|| PassNote { card_id: row.id.clone(), text: notes.join("\n\n") })
 }
 

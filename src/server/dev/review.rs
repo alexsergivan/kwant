@@ -430,14 +430,14 @@ broken behaviour), none for style; an empty list is fine. `line` is a line numbe
         cut_note = cut.as_ref().map(|c| format!(" ({c})")).unwrap_or_default(),
         level = rules.level,
         reasons = fence_safe(&rules.reasons.join(", ")),
-        not_shown = super::read_order::not_shown_rule(&unread),
+        not_shown = "",
     );
     let p = match ticket {
         Some(t) => format!("{p}\n\n{}", ticket_prompt(t)),
         None => p,
     };
     let p = if facts.prior_answers.is_empty() { p } else { format!("{p}\n\n{}", prior_answers_prompt(&facts.prior_answers)) };
-    (p, LeftOut { cut, unread: super::read_order::card_json(facts.files.len(), &unread) })
+    (p, LeftOut { cut, unread: None })
 }
 
 /// The part of the pre-push review prompt that gives the reviewer a prior try's open findings the

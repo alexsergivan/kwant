@@ -363,7 +363,7 @@ pub(super) fn text_field(m: &serde_json::Map<String, Value>, key: &str, max: usi
 pub(super) fn diff_text(files: &[FileDiff]) -> (String, Vec<&FileDiff>) {
     let mut out = String::new();
     let mut unread = Vec::new();
-    for f in super::read_order::read_order(files).into_iter().map(|i| &files[i]) {
+    for f in files {
         let head = format!("--- {} ({}, +{} -{})\n", f.path, f.status, f.additions, f.deletions);
         let body = f.patch.as_deref().unwrap_or("(no text diff)\n");
         let no_patch = f.patch.is_none() && f.additions + f.deletions > 0;
@@ -377,7 +377,6 @@ pub(super) fn diff_text(files: &[FileDiff]) -> (String, Vec<&FileDiff>) {
             out.push('\n');
         }
     }
-    out.push_str(&super::read_order::not_shown(&unread));
     (out, unread)
 }
 

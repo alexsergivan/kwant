@@ -330,7 +330,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
   const fixing = typeof pick('fixing') === 'boolean' ? (pick('fixing') as boolean) : null;
   const held = status === 'blocked' || status === 'failed';
   const compared = comparedWith(pick('compared_with'));
-  const unread = unreadFiles(pick('unread'));
+  const unread = unreadFiles(null);
   return {
     id,
     space_id: str(raw.space_id, 120),

@@ -5,6 +5,8 @@
 //! config, then tests, then docs, then data, lock, snapshot, picture and generated files. Smaller
 //! patches go first within a kind, then by path, so the same diff is always cut the same way.
 
+#![allow(dead_code)]
+
 use super::facts::FileDiff;
 use super::generate::fence_safe;
 use super::review::one_line;

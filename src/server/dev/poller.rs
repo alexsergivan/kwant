@@ -675,7 +675,7 @@ async fn first_edits(h: &History<'_>, files: &[FileDiff], until: DateTime<Utc>) 
 pub fn cut_diffs(mut files: Vec<FileDiff>) -> (Vec<FileDiff>, Option<String>) {
     let mut left = DIFF_CHARS;
     let mut unread = 0;
-    for i in super::read_order::read_order(&files) {
+    for i in 0..files.len() {
         let Some(n) = files[i].patch.as_deref().map(|p| p.chars().count()) else { continue };
         if n <= left {
             left -= n;
