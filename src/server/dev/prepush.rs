@@ -31,7 +31,7 @@ use super::facts::{Author, CiState, DevFacts, FileDiff, Kind, KwantRef, Links};
 use super::git::{GitError, Repo};
 use super::scan::{self, Finding, State, Tile};
 use crate::db::dev_prepush::{
-    PrepushGrantRow, PrepushRow, BLOCKED, CHECKING, CLEAR, GRANT_OVERRIDE, GRANT_RETRY, NEEDS_YOU_TRIES, OVERRIDDEN, PREPUSH_FAILED, PUSHED, RETRIED, SUPERSEDED,
+    last_try, PrepushGrantRow, PrepushRow, BLOCKED, CHECKING, CLEAR, GRANT_OVERRIDE, GRANT_RETRY, NEEDS_YOU_TRIES, OVERRIDDEN, PREPUSH_FAILED, PUSHED, RETRIED, SUPERSEDED,
 };
 use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{prod_floor, PrepushGrant};
@@ -454,13 +454,13 @@ fn prepush_answer_trailers(message: &str, open_titles: &[&str]) -> Vec<(String, 
 
 /// This push's `Prepush-Answer:` trailers, matched against the open blockers of the try before it
 /// (none for a first try, or when nothing before it counts as one, per
-/// [`crate::db::Database::prepush_previous_try`]). A trailer that names no open blocker of that
+/// [`previous_try`]). A trailer that names no open blocker of that
 /// try is dropped: it answers nothing.
 async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) -> Vec<Answered> {
     if !message.contains("Prepush-Answer:") {
         return Vec::new();
     }
-    let Ok(Some(prev)) = state.db.prepush_previous_try(row).await else { return Vec::new() };
+    let Ok(Some(prev)) = previous_try(state, row).await else { return Vec::new() };
     let Some(prev_card) = prev.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()) else { return Vec::new() };
     let blockers = prev_card["blockers"].as_array().cloned().unwrap_or_default();
     let open: Vec<&Value> = blockers.iter().filter(|b| !is_failed_check(&prev_card, b)).collect();
@@ -651,6 +651,16 @@ pub fn repeated_findings(row: &PrepushRow) -> bool {
     row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["repeated_findings"] == json!(true))
 }
 
+/// [`deny_text`] for bot `kwant_id`, which may not be the one that made the card: only that one is
+/// told that it stopped.
+fn deny_text_to(kwant_id: &str, row: &PrepushRow) -> String {
+    let text = deny_text(row);
+    if kwant_id != row.kwant_id && stopped_without_push(row) {
+        return text.replacen(YOU_STOPPED, "kwant has already handed the push to the person.", 1);
+    }
+    text
+}
+
 /// What the bot is told while its push waits.
 pub fn deny_text(row: &PrepushRow) -> String {
     let text = deny_text_for(row);
@@ -678,6 +688,9 @@ const STOPPED_ASK: &str = "If the person asks you to fix it, fix every finding a
      Don't ask the person to push anyway or to override the card. If they ask you about it, say in this chat, finding by finding, what's \
      still open and why.";
 
+/// The first line for the bot that stopped ([`stopped_without_push`]).
+const YOU_STOPPED: &str = "You stopped without pushing a fix for it, so kwant has handed the push to the person.";
+
 /// What the bot does once kwant has handed `row`'s push to the person.
 fn handed_ask(row: &PrepushRow) -> &'static str {
     if stopped_without_push(row) {
@@ -692,7 +705,7 @@ fn handed_ask(row: &PrepushRow) -> &'static str {
 /// pushing a fix.
 fn handed_to_person(row: &PrepushRow) -> String {
     if stopped_without_push(row) {
-        "You stopped without pushing a fix for it, so kwant has handed the push to the person.".into()
+        YOU_STOPPED.into()
     } else if repeated_findings(row) && row.tries < NEEDS_YOU_TRIES {
         format!("Try {} found the same thing as the one before it, so kwant has handed the push to the person instead of trying again.", row.tries.max(1))
     } else if row.tries > NEEDS_YOU_TRIES {
@@ -1292,6 +1305,83 @@ async fn one_repo(state: &AppState, a: &str, b: &str) -> Option<bool> {
     there.then_some(false)
 }
 
+/// Whether the push of card `newer` takes over from card `older` (another card of a branch of that
+/// name): yes in one folder; in another checkout of the same repo only for the same bot, or when the
+/// newer commit contains the older one; never in another repo. `None` when kwant can't tell whether
+/// it is one repo ([`one_repo`]).
+async fn takes_over(state: &AppState, newer: &PrepushRow, older: &PrepushRow) -> Option<bool> {
+    if newer.folder == older.folder {
+        return Some(true);
+    }
+    match one_repo(state, &newer.folder, &older.folder).await {
+        Some(true) => Some(follows(state, newer, older).await),
+        other => other,
+    }
+}
+
+/// [`takes_over`] between two checkouts of one repo. A commit git can't find there isn't contained.
+async fn follows(state: &AppState, newer: &PrepushRow, older: &PrepushRow) -> bool {
+    if newer.created_at < older.created_at {
+        return false;
+    }
+    if newer.kwant_id == older.kwant_id {
+        return true;
+    }
+    let Ok(repo) = Repo::local(Path::new(&newer.folder), &state.config.data_dir).await else { return false };
+    repo.is_ancestor(&older.head_sha, &newer.head_sha).await.unwrap_or(false)
+}
+
+/// The cards made before `row` that it [`takes_over`] from, newest first: what its tries and its
+/// previous try are read from. A card of another checkout that is still checking says nothing yet.
+async fn cards_before(state: &AppState, row: &PrepushRow) -> Result<Vec<PrepushRow>, crate::db::DbError> {
+    let mut one: BTreeMap<String, bool> = BTreeMap::new();
+    let mut out = Vec::new();
+    for card in state.db.prepush_cards_before(&row.space_id, &row.folder, &row.branch, Some(&row.id)).await? {
+        if card.folder != row.folder {
+            if card.status == CHECKING {
+                continue;
+            }
+            let same = match one.get(&card.folder) {
+                Some(same) => *same,
+                None => one_repo(state, &row.folder, &card.folder).await == Some(true),
+            };
+            one.insert(card.folder.clone(), same);
+            if !same || !follows(state, row, &card).await {
+                continue;
+            }
+        }
+        out.push(card);
+    }
+    Ok(out)
+}
+
+/// The try before `row`'s, from any checkout of its repo ([`last_try`]). `None` for a first try.
+async fn previous_try(state: &AppState, row: &PrepushRow) -> Result<Option<PrepushRow>, crate::db::DbError> {
+    let cards = cards_before(state, row).await?;
+    Ok(last_try(&cards).map(|(card, _)| card.clone()))
+}
+
+/// The tries before card `row` when other checkouts of its repo count too, or `None` when only its
+/// own folder does: the count the database made is right then.
+async fn tries_elsewhere(state: &AppState, row: &PrepushRow) -> Result<Option<i64>, crate::db::DbError> {
+    let cards = cards_before(state, row).await?;
+    let elsewhere = cards.iter().any(|c| c.folder != row.folder);
+    Ok(elsewhere.then(|| last_try(&cards).map_or(0, |(_, tries)| tries)))
+}
+
+/// The card a push of commit `sha` already waits on in another checkout of the repo, so pushing it
+/// from here changes nothing about it. A card kwant couldn't check, or whose review it couldn't run,
+/// is no answer (this checkout gets its own check), and neither is one whose override was used.
+async fn waiting_elsewhere(state: &AppState, space_id: &str, key: &str, branch: &str, sha: &str) -> Option<PrepushRow> {
+    for card in state.db.prepush_cards_waiting(space_id, branch).await.ok()? {
+        let answers = card.head_sha == sha && card.folder != key && card.overridden_by.is_none() && !couldnt_run(&card) && !couldnt_check_row(&card);
+        if answers && one_repo(state, key, &card.folder).await == Some(true) {
+            return Some(card);
+        }
+    }
+    None
+}
+
 /// The push address of `origin` in `dir`, without a trailing `/` or `.git`.
 async fn push_address(state: &AppState, dir: &Path) -> Option<String> {
     let repo = Repo::local(dir, &state.config.data_dir).await.ok()?;
@@ -1346,14 +1436,17 @@ async fn gate_card(
             row = None;
             fresh_start = true;
         } else if r.status == SUPERSEDED {
+            if let Some(card) = waiting_elsewhere(state, space_id, &key, &branch, &sha).await {
+                return Err(deny_text_to(kwant_id, &card).into());
+            }
             // The bot pushes an older commit again: its card waits for the person again, and is
             // now the branch's one waiting card
             if let Some(again) = state.db.revive_superseded_prepush_card(&r.id).await.ok().flatten() {
                 notify(state, &again);
                 supersede_beside(state, &again).await;
-                return Err(deny_text(&again).into());
+                return Err(deny_text_to(kwant_id, &again).into());
             }
-            return Err(deny_text(r).into());
+            return Err(deny_text_to(kwant_id, r).into());
         } else if r.status == PUSHED && on_remote {
             // prepush-friction d: the override's one push went (kwant may have sent it itself, on
             // the person's press) and the remote has this commit: nothing more to send, so the
@@ -1371,6 +1464,11 @@ async fn gate_card(
     let row = match row {
         Some(r) => r,
         None => {
+            if !fresh_start {
+                if let Some(card) = waiting_elsewhere(state, space_id, &key, &branch, &sha).await {
+                    return Err(deny_text_to(kwant_id, &card).into());
+                }
+            }
             let made = state
                 .db
                 .insert_prepush_card(space_id, kwant_id, &key, &branch, &sha, CHECKING, None, fresh_start)
@@ -1378,6 +1476,7 @@ async fn gate_card(
                 .map_err(|e| format!("kwant couldn't save its pre-push card: {e}"))?;
             match made {
                 Some(r) => {
+                    let r = if fresh_start { r } else { count_elsewhere(state, r).await };
                     notify(state, &r);
                     supersede_beside(state, &r).await;
                     // The person's Retry follows the bot's push to its new card, for the card's story
@@ -1401,7 +1500,7 @@ async fn gate_card(
             let note = note_for(&row);
             Ok(Checked { id: row.id, status: row.status, branch, head_sha: sha, grant, note })
         }
-        _ => Err(Held { text: deny_text(&row), checking: (row.status == CHECKING).then(|| row.id.clone()) }),
+        _ => Err(Held { text: deny_text_to(kwant_id, &row), checking: (row.status == CHECKING).then(|| row.id.clone()) }),
     }
 }
 
@@ -1421,20 +1520,37 @@ async fn grant_for(state: &AppState, kwant_id: &str, card: &PrepushRow) -> Optio
     covers.then(|| PrepushGrant { id: row.id, kind: row.kind, pressed_card_id: row.card_id, card_id: card.id.clone() })
 }
 
-/// Makes the other waiting cards of `newer`'s branch `superseded` and tells open pages (0.9.7), in
-/// its folder and in every other checkout of its repo (held-push-card-stays-current).
+/// The new card `row`, its try counted over the repo's other checkouts too ([`tries_elsewhere`]).
+async fn count_elsewhere(state: &AppState, row: PrepushRow) -> PrepushRow {
+    let counted = match tries_elsewhere(state, &row).await {
+        Ok(Some(tries)) => state.db.set_prepush_tries(&row.id, tries + 1).await,
+        Ok(None) => return row,
+        Err(e) => Err(e),
+    };
+    match counted {
+        Ok(r) => r.unwrap_or(row),
+        Err(e) => {
+            tracing::warn!(card = %row.id, "dev: could not count the pre-push tries of other checkouts: {e}");
+            row
+        }
+    }
+}
+
+/// Makes the waiting cards that `newer` [`takes_over`] from `superseded` and tells open pages (0.9.7),
+/// in its folder and in the other checkouts of its repo (held-push-card-stays-current).
 async fn supersede_beside(state: &AppState, newer: &PrepushRow) {
-    let elsewhere = state.db.prepush_folders_waiting(newer).await.unwrap_or_else(|e| {
-        tracing::warn!(card = %newer.id, "dev: could not read the waiting pre-push cards of other folders: {e}");
+    let waiting = state.db.prepush_cards_waiting(&newer.space_id, &newer.branch).await.unwrap_or_else(|e| {
+        tracing::warn!(card = %newer.id, "dev: could not read the branch's waiting pre-push cards: {e}");
         Vec::new()
     });
-    for folder in std::iter::once(&newer.folder).chain(&elsewhere) {
-        if one_repo(state, &newer.folder, folder).await != Some(true) {
+    for card in waiting.iter().filter(|c| c.id != newer.id) {
+        if takes_over(state, newer, card).await != Some(true) {
             continue;
         }
-        match state.db.supersede_prepush_cards_beside(newer, folder).await {
-            Ok(rows) => rows.iter().for_each(|r| notify(state, r)),
-            Err(e) => tracing::warn!(card = %newer.id, "dev: could not supersede older pre-push cards: {e}"),
+        match state.db.supersede_prepush_card(&card.id, newer).await {
+            Ok(Some(r)) => notify(state, &r),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(card = %newer.id, "dev: could not supersede an older pre-push card: {e}"),
         }
     }
 }
@@ -1565,14 +1681,14 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
     }
     // review-runs-elsewhere A3: a check kwant couldn't run uses none of the bot's tries
     if card["check_couldnt_run"] == json!(true) || (status == PREPUSH_FAILED && couldnt_check(&card)) {
-        if let Err(e) = state.db.prepush_uncount_try(&row.id).await {
+        if let Err(e) = uncount_try(&state, &row).await {
             tracing::warn!(card = %row.id, "dev: could not give a pre-push try back: {e}");
         }
     }
     // Dec 14: two tries in a row with the same open findings hand the push to the person early,
     // rather than waiting for all NEEDS_YOU_TRIES (the bot is stuck, not making progress)
     if status == BLOCKED || status == PREPUSH_FAILED {
-        match state.db.prepush_previous_try(&row).await {
+        match previous_try(&state, &row).await {
             Ok(Some(prev)) => {
                 let prev_card: Value = prev.card.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
                 let (a, b) = (findings_signature(&prev_card), findings_signature(&card));
@@ -1599,6 +1715,16 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
         Ok(None) => {}
         Err(e) => tracing::warn!(card = %row.id, "dev: could not save a pre-push card: {e}"),
     }
+}
+
+/// Gives `row`'s try back: its `tries` is the bot's tries so far (at least 1), in this folder and in
+/// the repo's other checkouts.
+async fn uncount_try(state: &AppState, row: &PrepushRow) -> Result<(), crate::db::DbError> {
+    match tries_elsewhere(state, row).await? {
+        Some(tries) => state.db.set_prepush_tries(&row.id, tries.max(1).min(row.tries)).await?,
+        None => state.db.prepush_uncount_try(&row.id).await?,
+    };
+    Ok(())
 }
 
 /// How many turns kwant starts for one blocked card before the card waits for the person.
@@ -1655,16 +1781,16 @@ async fn follow_author(state: &AppState, row: &PrepushRow, origin: Option<crate:
 }
 
 /// Card `row` as it is now while it is still its bot's to clear, or `None`: settled, handed to the
-/// person, or its branch pushed again since. The same branch name in another repo is another push;
-/// one kwant can't compare ([`one_repo`]) may be the fix, so it counts.
+/// person, or followed by a push that [`takes_over`] from it. One kwant can't compare may be the fix,
+/// so it counts.
 async fn still_the_bots(state: &AppState, row: &PrepushRow) -> Result<Option<PrepushRow>, crate::db::DbError> {
     let Some(now) = state.db.prepush_card(&row.id).await? else { return Ok(None) };
     let held = (now.status == BLOCKED || now.status == PREPUSH_FAILED) && now.overridden_by.is_none() && !needs_you(&now);
     if !held {
         return Ok(None);
     }
-    for folder in state.db.prepush_folders_pushed_since(row).await? {
-        if one_repo(state, &row.folder, &folder).await != Some(false) {
+    for newer in state.db.prepush_cards_since(row).await? {
+        if takes_over(state, &newer, row).await != Some(false) {
             return Ok(None);
         }
     }
