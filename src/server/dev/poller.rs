@@ -670,29 +670,22 @@ async fn first_edits(h: &History<'_>, files: &[FileDiff], until: DateTime<Utc>) 
 }
 
 /// The changed files with their patches, cut so the patches add up to at most [`DIFF_CHARS`]: a
-/// patch that doesn't fit is dropped whole, and `cut` says how many files weren't read.
-pub fn cut_diffs(files: Vec<FileDiff>) -> (Vec<FileDiff>, Option<String>) {
+/// patch that doesn't fit is dropped whole, and `cut` says how many files weren't read. Room goes
+/// to code first ([`super::read_order`]); the list itself keeps its order.
+pub fn cut_diffs(mut files: Vec<FileDiff>) -> (Vec<FileDiff>, Option<String>) {
     let mut left = DIFF_CHARS;
     let mut unread = 0;
-    let out = files
-        .into_iter()
-        .map(|f| {
-            let patch = match f.patch {
-                Some(p) if p.chars().count() <= left => {
-                    left -= p.chars().count();
-                    Some(p)
-                }
-                Some(_) => {
-                    unread += 1;
-                    None
-                }
-                None => None,
-            };
-            FileDiff { patch, ..f }
-        })
-        .collect();
+    for i in super::read_order::read_order(&files) {
+        let Some(n) = files[i].patch.as_deref().map(|p| p.chars().count()) else { continue };
+        if n <= left {
+            left -= n;
+        } else {
+            files[i].patch = None;
+            unread += 1;
+        }
+    }
     let cut = (unread > 0).then(|| format!("diff cut, {unread} {} not read", if unread == 1 { "file" } else { "files" }));
-    (out, cut)
+    (files, cut)
 }
 
 /// The kwant bot that wrote a commit (D7): git author name `Lin` or `Lin (kwant bot)`, or an
@@ -884,9 +877,9 @@ mod tests {
     #[test]
     fn diffs_are_cut_at_sixty_thousand_characters() {
         let (files, cut) = cut_diffs(vec![file("a.rs", Some(40_000)), file("b.rs", Some(30_000)), file("c.rs", Some(20_000)), file("logo.png", None)]);
-        assert!(files[0].patch.is_some());
-        assert!(files[1].patch.is_none(), "40k + 30k is past 60k: b is dropped whole");
-        assert!(files[2].patch.is_some(), "a later smaller patch still fits");
+        assert!(files[0].patch.is_none(), "20k + 30k + 40k is past 60k: a, the biggest, is dropped whole");
+        assert!(files[1].patch.is_some());
+        assert!(files[2].patch.is_some(), "smaller patches go first");
         assert!(files[3].patch.is_none());
         assert_eq!(cut.as_deref(), Some("diff cut, 1 file not read"));
         let total: usize = files.iter().filter_map(|f| f.patch.as_ref()).map(|p| p.len()).sum();

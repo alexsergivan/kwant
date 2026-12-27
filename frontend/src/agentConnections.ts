@@ -253,6 +253,15 @@ export function lastUsed(iso: string | null, now = Date.now()): string {
   return shortDate(iso);
 }
 
+/** The later of a connection's last use and its calls, refused ones too, as the server counts. A time that can't be read is passed over. */
+export function usedAt(last: string | null, calls: Array<Pick<AgentCall, 'at'>>): string | null {
+  const time = (iso: string | null) => {
+    const t = iso ? Date.parse(iso) : NaN;
+    return Number.isNaN(t) ? -Infinity : t;
+  };
+  return calls.reduce((latest, c) => (time(c.at) > time(latest) ? c.at : latest), last);
+}
+
 const TOOL_LABELS: Record<string, string> = {
   list_bots: 'Looked up the bots',
   ask: 'Asked',

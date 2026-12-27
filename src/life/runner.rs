@@ -882,7 +882,12 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
             Ok(false) => continue,
             Err(e) => {
                 tracing::warn!("kwant Life: step {} of {id} refused: {e}", step.key);
-                return Ok(AfterYes::Stopped);
+                // SQLite refuses `doing` once the yes is cleared. A yes that still stands means a
+                // real error: the step didn't start, and the caller has to say so
+                return match db.life_moment(space, id).await? {
+                    Some(cur) if yes_stands(&cur, version) => Err(e.into()),
+                    _ => Ok(AfterYes::Stopped),
+                };
             }
         }
         let out = run_outward(db, deps, space, &m, step, row, &rows, &ctx).await?;

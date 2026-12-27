@@ -213,7 +213,7 @@ const AREA_WORDS: [(&str, &[&str]); 4] = [
 ];
 
 /// Images, video, fonts and other media: a file named `signin.webp` isn't sign-in code.
-fn is_media_path(path: &str) -> bool {
+pub(super) fn is_media_path(path: &str) -> bool {
     let name = file_name(path);
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp", "mp4", "webm", "mov", "mp3", "wav", "ogg", "woff", "woff2", "ttf", "otf", "pdf"].contains(&ext)
@@ -244,12 +244,12 @@ pub fn security_areas(files: &[FileDiff]) -> Vec<&'static str> {
     out
 }
 
-fn is_doc_path(path: &str) -> bool {
+pub(super) fn is_doc_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     p.starts_with("docs/") || p.contains("/docs/") || [".md", ".mdx", ".txt", ".rst", ".adoc"].iter().any(|e| p.ends_with(e))
 }
 
-fn file_name(path: &str) -> String {
+pub(super) fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
 }
 
@@ -303,7 +303,7 @@ pub fn is_build_config_path(path: &str) -> bool {
             || p.ends_with(".cargo/config"))
 }
 
-fn is_lockfile(path: &str) -> bool {
+pub(super) fn is_lockfile(path: &str) -> bool {
     let name = file_name(path);
     name.ends_with(".lock") || name.ends_with("-lock.json") || name.ends_with("-lock.yaml") || name == "go.sum" || name == "npm-shrinkwrap.json"
 }

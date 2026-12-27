@@ -388,9 +388,15 @@ fn tamper_finding(n: usize, f: &Flag) -> Value {
            "source": "tamper", "state": "open", "sent_at": null, "dismissed": null})
 }
 
-fn prompt(facts: &DevFacts, reviewer: &Kwant, rules: &Risk, flags: &[Flag], ticket: Option<&TicketCheck>) -> (String, Option<String>) {
-    let (diff, left_out) = diff_text(&facts.files);
-    let cut = cut_of(facts, left_out);
+/// What a review prompt left out: the card's `cut`, and its `unread` ([`super::read_order::card_json`]).
+struct LeftOut {
+    cut: Option<String>,
+    unread: Option<Value>,
+}
+
+fn prompt(facts: &DevFacts, reviewer: &Kwant, rules: &Risk, flags: &[Flag], ticket: Option<&TicketCheck>) -> (String, LeftOut) {
+    let (diff, unread) = diff_text(&facts.files);
+    let cut = cut_of(facts, unread.len());
     // Nothing from the PR or the task can close the <pr> or <task> fence
     let diff = fence_safe(&diff);
     let body = fence_safe(&facts.body.chars().take(BODY_CHARS).collect::<String>());
@@ -411,7 +417,7 @@ something asked for that the diff doesn't do (missing), or something the diff do
 \"findings\": [{{\"severity\": \"critical | high | medium | low\", \"title\": \"short\", \"file\": \"a path from the diff\", \
 \"line\": 12, \"detail\": \"what is wrong and why it matters\", \"fix\": \"the change you suggest\"}}]}}\n\
 1 to {MAX_ROWS} intent rows; at most {MAX_FINDINGS} findings, only real problems (bugs, missing checks, unsafe input, \
-broken behaviour), none for style; an empty list is fine. `line` is a line number in the PR's version of `file`.\n\n{DATA_RULES}",
+broken behaviour), none for style; an empty list is fine. `line` is a line number in the PR's version of `file`.\n\n{not_shown}{DATA_RULES}",
         name = reviewer.name,
         repo = facts.repo,
         // A pushed branch with no forge (G5) has no number
@@ -424,13 +430,14 @@ broken behaviour), none for style; an empty list is fine. `line` is a line numbe
         cut_note = cut.as_ref().map(|c| format!(" ({c})")).unwrap_or_default(),
         level = rules.level,
         reasons = fence_safe(&rules.reasons.join(", ")),
+        not_shown = super::read_order::not_shown_rule(&unread),
     );
     let p = match ticket {
         Some(t) => format!("{p}\n\n{}", ticket_prompt(t)),
         None => p,
     };
     let p = if facts.prior_answers.is_empty() { p } else { format!("{p}\n\n{}", prior_answers_prompt(&facts.prior_answers)) };
-    (p, cut)
+    (p, LeftOut { cut, unread: super::read_order::card_json(facts.files.len(), &unread) })
 }
 
 /// The part of the pre-push review prompt that gives the reviewer a prior try's open findings the
@@ -506,13 +513,13 @@ pub(super) async fn card_with_map<M: Model>(
     let mut reply = None;
     let mut ticket_rows: Vec<TicketRow> = Vec::new();
     let mut proposal = None;
-    let mut cut = facts.cut.clone();
+    let mut left_out = LeftOut { cut: facts.cut.clone(), unread: None };
     if let (Some(p), Some(model)) = (picked, model) {
         let (mut text, c) = prompt(facts, &p.bot, &rules, &flags, ticket);
         if let Some(view) = map {
             text = format!("{text}\n\n{}", map_cards::prompt(view, true));
         }
-        cut = c;
+        left_out = c;
         let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>, Option<Proposal>), String> {
             let reply = parse_reply(r, &paths)?;
             let rows = match ticket {
@@ -571,7 +578,11 @@ pub(super) async fn card_with_map<M: Model>(
     card.insert("tamper".into(), json!({"flags": flags, "unread": risk::unread_files(&facts.files)}));
     card.insert("security".into(), security);
     card.insert("findings".into(), Value::Array(findings));
-    card.insert("cut".into(), json!(cut));
+    card.insert("cut".into(), json!(left_out.cut));
+    // Only when the reviewer answered: a review that didn't run read nothing
+    if let (Some(u), Some(_)) = (left_out.unread, &reply) {
+        card.insert("unread".into(), u);
+    }
     card.insert("fresh_eyes".into(), fresh_eyes_label(facts, picked, reply.is_some(), ticket.is_some()));
     if picked.is_none() {
         card.insert("note".into(), json!(NO_REVIEWER));
@@ -1123,6 +1134,39 @@ mod tests {
         assert_eq!(c["tamper"]["unread"], json!(["tests/big_test.rs"]));
         assert!(c["risk"]["reasons"].as_array().unwrap().contains(&json!("Couldn't read 1 file (no diff available)")), "{}", c["risk"]);
         assert_ne!(c["risk"]["level"], "low");
+    }
+
+    /// A diff past the prompt's room: the reviewer hears which files they can't see, and the card
+    /// says how many were read. The review itself counts as it always did.
+    #[tokio::test]
+    async fn a_review_of_a_diff_too_long_to_show_names_what_it_didnt_read() {
+        let mut f = review_facts(290);
+        let big = |path: &str| FileDiff { path: path.into(), status: "added".into(), additions: 900, deletions: 0, patch: Some("+x\n".repeat(19_900)), previous_path: None };
+        f.files = vec![big("README.md"), big("src/one.luau"), big("tests/one_test.rs")];
+        let picked = choose(vec![bot("kw_demo_rigel", "Rigel", "codex")], &f.author).unwrap();
+        let clean = json!({"intent": {"asked": "a", "rows": [{"state": "ok", "text": "b"}]}, "findings": []}).to_string();
+        let mut m = Stub::new(vec![Ok(clean.clone())]);
+        let (status, c) = card(&f, Some(&picked), Some(&mut m)).await;
+        assert_eq!(status, READY);
+        assert_eq!(c["unread"], json!({"files": 3, "read": 1, "names": ["tests/one_test.rs", "README.md"], "code": 0, "tests": 1, "docs": 1, "data": 0}));
+        assert_eq!(c["cut"], "diff cut, 2 files not read");
+        let p = &m.prompts[0];
+        let fence = &p[p.find("<pr>").unwrap()..p.find("</pr>").unwrap()];
+        assert!(fence.contains("--- src/one.luau (") && fence.contains("\n- tests/one_test.rs (added, +900 -0)\n- README.md (added, "), "{}", &p[p.len() - 2_000..]);
+        assert!(p.contains("Don't call anything missing"));
+
+        // Everything fits: no list, no rule, nothing on the card
+        f.files.truncate(1);
+        let mut m = Stub::new(vec![Ok(clean)]);
+        let (_, c) = card(&f, Some(&picked), Some(&mut m)).await;
+        assert!(c.get("unread").is_none() && c["cut"].is_null(), "{c}");
+        assert!(!m.prompts[0].contains("Not shown") && !m.prompts[0].contains("not read"));
+
+        // A review that failed read nothing, so the card doesn't say it read some
+        f.files.push(big("src/one.luau"));
+        let mut m = Stub::new(vec![Err("boom".into()), Err("boom".into())]);
+        let (status, c) = card(&f, Some(&picked), Some(&mut m)).await;
+        assert!(status == FAILED && c.get("unread").is_none(), "{c}");
     }
 
     #[test]
