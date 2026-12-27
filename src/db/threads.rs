@@ -1065,7 +1065,7 @@ impl Database {
                 again.push(d);
             } else {
                 sqlx::query(
-                    "UPDATE delegations SET status = 'interrupted', error = 'kwnt stopped before the task finished', ended_at = ? WHERE id = ?",
+                    "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ?",
                 )
                 .bind(Utc::now())
                 .bind(&d.id)

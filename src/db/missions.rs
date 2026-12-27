@@ -491,7 +491,7 @@ impl Database {
         }
         // A restart stops every check that was running. One that was waiting goes back to
         // waiting in [`Database::migrate_waiting_checks`], once the table allows that status
-        sqlx::query("UPDATE outcome_checks SET status = 'error', output_excerpt = 'kwnt restarted while the check ran', finished_at = ? WHERE status = 'running' AND waiting_since IS NULL")
+        sqlx::query("UPDATE outcome_checks SET status = 'error', output_excerpt = 'kwant restarted while the check ran', finished_at = ? WHERE status = 'running' AND waiting_since IS NULL")
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
