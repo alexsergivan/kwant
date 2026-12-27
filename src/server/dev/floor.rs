@@ -46,6 +46,7 @@ pub async fn ctx_for_kwant(db: &Database, kwant_id: &str, at: Option<(&Path, &Pa
         prod_connections,
         head_branch: at.and_then(|(folder, cwd)| head_branch(folder, cwd)),
         migration: None,
+        work: at.and_then(|(folder, _)| prod_floor::WorkFolders::around(folder)),
     };
     Some((kwant.space_id, ctx))
 }
@@ -336,6 +337,33 @@ mod tests {
         let marked = vec!["mcp:srv_1".to_string(), "mcp:gone".into(), "composio:github".into(), "account:p1".into()];
         let names = prod_names(&marked, [("srv_1", "cloudflare"), ("srv_2", "notion")].into_iter());
         assert_eq!(names, ["cloudflare", "github"]);
+    }
+
+    /// The shell of a bot in a team folder: its own test folder goes without a question, the
+    /// team's uploads and the whole folder ask.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_delete_is_judged_from_the_bots_work_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(&tmp.path().join("db")).await.unwrap();
+        let space = crate::db::spaces::SpaceId::default_space();
+        let bot = serde_json::from_value(json!({
+            "name": "Demo", "title": "", "persona_prompt": "", "avatar_sprite": "a", "driver_type": "codex", "preferred_model": "m",
+        }))
+        .unwrap();
+        let id = db.create_kwant(&space, &bot).await.unwrap().id;
+        db.put_dev_mode(space.as_str(), true, "demo-org/demo-app", "main", None, None).await.unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("data");
+        let team = root.join("workspaces/Acme Studio");
+        std::fs::create_dir_all(&team).unwrap();
+        std::fs::create_dir_all(root.join("bot-workspaces")).unwrap();
+        for (below, asks) in [("/.e2e-shots", false), ("/uploads", true), ("", true)] {
+            let cmd = format!("rm -rf \"{}{below}\"", team.display());
+            assert_eq!(for_shell(&db, &id, &cmd, &team).await.is_some(), asks, "{cmd}");
+        }
+        // The whole folder is named with its space
+        let (floor, _) = for_shell(&db, &id, &format!("rm -rf '{}'", team.display()), &team).await.unwrap();
+        assert!(floor.why.contains("everything in") && floor.why.contains("Acme Studio"), "{}", floor.why);
     }
 
     #[test]

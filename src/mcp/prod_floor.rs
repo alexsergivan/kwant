@@ -14,6 +14,7 @@
 use super::ToolApprovalRequest;
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 
 /// What kind of production step a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -138,6 +139,23 @@ pub struct DevCtx {
     /// Whether the code a deploy ships changes the database. `None`: kwant can't tell, so a
     /// deploy counts as having a migration (D9), except where nothing holds data.
     pub migration: Option<bool>,
+    /// Red proof: here so the tests compile, read by nothing.
+    pub work: Option<WorkFolders>,
+}
+
+/// Red proof: here so the tests compile, read by nothing.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkFolders {
+    folder: Vec<String>,
+    homes: Vec<Vec<String>>,
+    holders: Vec<Vec<String>>,
+}
+
+impl WorkFolders {
+    pub fn around(_folder: &Path) -> Option<WorkFolders> {
+        None
+    }
 }
 
 impl DevCtx {
@@ -2845,6 +2863,201 @@ mod tests {
             assert!(!why.ends_with('.') && why.trim() == why && !why.contains("s3cret"), "{cmd}: {why:?}");
             assert!(cmd.split(|c: char| c.is_whitespace() || c == '/' || c == '.').any(|w| w == first), "{cmd}: doesn't start with the command: {why:?}");
             assert!(why.split_whitespace().any(|w| VERBS.contains(&w)), "{cmd}: no verb: {why:?}");
+        }
+    }
+
+    /// A bot in the team folder `team` of a server install, whose data folder is `/data`.
+    #[cfg(unix)]
+    fn at_work(team: &str) -> DevCtx {
+        let p = |x: &str| x.split('/').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
+        let folder = p(&format!("/data/workspaces/{team}"));
+        let work = WorkFolders { homes: vec![folder.clone(), p("/data/workspace")], holders: vec![p("/data/workspaces"), p("/data/bot-workspaces")], folder };
+        DevCtx { work: Some(work), ..ctx() }
+    }
+
+    /// The step that asked in each of these was a bot clearing its own test files.
+    #[cfg(unix)]
+    #[test]
+    fn a_bots_own_test_files_are_deleted_without_asking() {
+        let c = at_work("acme");
+        for cmd in [
+            "rm -f /tmp/site-check6/check.db",
+            "rm -f /tmp/shadow.db /tmp/shadow.db-wal",
+            "rm -rf /data/workspaces/acme/.e2e-shots",
+            "cd /data/workspaces/acme/web && rm -rf /data/workspaces/acme/.verify-main",
+            "rm -rf /data/workspaces/.x-mock.0Dzb",
+            "rm -rf /data/workspaces/.x-switch-check",
+            "rm -rf /data/workspaces/acme/web/dist/ 2>&1 | tail -3",
+            "OUT=$(date +%s); rm -rf /data/workspaces/acme/.e2e-shots",
+            "rm -rf /data/workspace/scratch",
+        ] {
+            assert_eq!(kind(cmd, &c), None, "{cmd}");
+        }
+        let c = at_work("Acme Studio");
+        for cmd in [
+            r#"rm -rf "/data/workspaces/Acme Studio/web-copy""#,
+            "rm -rf '/data/workspaces/Acme Studio/web-copy'",
+            r"rm -rf /data/workspaces/Acme\ Studio/web-copy",
+            r#"rm -rf "/data/workspaces/Acme Studio"/.verify-main && echo done"#,
+        ] {
+            assert_eq!(kind(cmd, &c), None, "{cmd}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_in_a_work_folder_still_asks() {
+        let c = at_work("acme");
+        for cmd in [
+            "rm -rf /data/workspaces/acme/uploads",
+            "rm -rf /data/workspaces/acme/web/storage",
+            "rm -rf /data/workspaces/acme/.verify-main /data/workspaces/acme/uploads",
+            "rm -f smoke.db",
+            "rm -f /data/workspaces/acme/smoke.db",
+            "rm -rf /data/other",
+            "rm -rf /srv/app/data",
+            "cd /data/workspaces/acme && rm -f app.db",
+        ] {
+            assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // The card names the whole path
+        let c = at_work("Acme Studio");
+        for cmd in [r#"rm -rf "/data/workspaces/Acme Studio/uploads""#, "rm -rf '/data/workspaces/Acme Studio/uploads'"] {
+            let why = shell_reason(cmd, &c).map(|f| f.why).unwrap_or_default();
+            assert!(why.contains("/data/workspaces/Acme Studio/uploads"), "{cmd}: {why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_work_folder_asks_as_everything_in_it() {
+        let c = at_work("acme");
+        for path in [
+            "/data/workspaces/acme",
+            "/data/workspaces/acme/",
+            "/data/workspaces/acme/*",
+            "/data/workspaces/./acme",
+            "/data/workspaces/globex",
+            "/data/bot-workspaces/b1",
+            "/data/workspaces",
+            "/data/workspaces/*",
+            "/data/workspace",
+            "/data",
+        ] {
+            let why = shell_reason(&format!("rm -rf {path}"), &c).map(|f| f.why).unwrap_or_default();
+            assert!(why.contains("everything in"), "{path}: {why}");
+        }
+    }
+
+    /// Anything the floor can't be sure of keeps the words of the whole path.
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_that_cant_be_placed_asks() {
+        let c = at_work("acme");
+        for cmd in [
+            "ssh host 'rm -rf /data/workspaces/x'",
+            "ssh host 'cd /srv && rm -rf /data/workspaces/acme/.verify-main'",
+            "ssh host rm -f /tmp/shadow.db",
+            "docker exec app rm -rf /tmp/x && rm -rf /data/workspaces/acme/.verify-main",
+            "bash -c 'rm -rf /data/workspaces/acme/.verify-main'",
+            "rm -rf /data/workspaces/acme/$DIR",
+            "rm -rf /data/workspaces/acme/$(cat x)",
+            "rm -rf /data/workspaces/acme/`cat x`",
+            "rm -rf /data/workspaces/acme/../globex/web",
+            "rm -rf /data/workspaces/acme/.verify*",
+            "rm -rf ~/data/web",
+            "rm -rf /data/workspaces/acme/{a,b}",
+            "echo web | xargs rm -rf /data/workspaces/acme/.verify-main",
+            "ln -s /data /data/workspaces/acme/x && rm -rf /data/workspaces/acme/x/web",
+            "l\"n\" -s /data /data/workspaces/acme/x && rm -rf /data/workspaces/acme/x/web",
+            "$L -s /data /data/workspaces/acme/x; rm -rf /data/workspaces/acme/x/web",
+            "mv app.db /tmp/x.db && rm -f /tmp/x.db",
+            "rm -f /tmp/../srv/app.db",
+            "rm -f /tmp/$X/app.db",
+            "rm -f /tmp/*.db",
+            "rm -f /tmpfiles/app.db",
+            "cd /tmp/x && rm -f app.db",
+        ] {
+            assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // The folder isn't known: today's rule
+        for cmd in ["rm -rf /data/workspaces/acme/.verify-main", "rm -f /tmp/shadow.db"] {
+            assert_eq!(kind(cmd, &ctx()), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // A tool that runs shell commands may run them on another machine
+        let r = req("hosting", "execute_command", json!({"command": "rm -rf /data/workspaces/acme/.verify-main"}));
+        assert_eq!(reason(&r, &c).map(|f| f.kind), Some(FloorKind::Destructive));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn work_folders_come_from_the_layout_and_links_ask() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("data");
+        let team = root.join("workspaces/Acme Studio");
+        for d in ["bot-workspaces/b1", "workspace", "workspaces/Acme Studio/clone/workspace", "workspaces/globex/uploads"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(team.join("copy")).unwrap();
+        let with = |folder: &Path| DevCtx { work: WorkFolders::around(folder), ..ctx() };
+        let asks = |cmd: &str, folder: &Path| kind(cmd, &with(folder)) == Some(FloorKind::Destructive);
+        let at = root.display();
+        // The same from the team's folder and from a clone in it, whatever folders the clone has
+        for folder in [team.clone(), team.join("clone"), team.join("clone/workspace")] {
+            assert!(!asks(&format!("rm -rf '{at}/workspaces/Acme Studio/copy'"), &folder), "{folder:?}");
+            for own in ["workspaces/Acme Studio", "workspaces/globex", "workspaces", "bot-workspaces/b1", "workspace", "workspaces/Acme Studio/uploads"] {
+                assert!(asks(&format!("rm -rf '{at}/{own}'"), &folder), "{own} from {folder:?}");
+            }
+            assert!(asks(&format!("rm -f '{at}/workspaces/Acme Studio/smoke.db'"), &folder));
+            assert!(asks(&format!("rm -f {at}/kwnt.db"), &folder));
+        }
+        // A link to data, on the way or as the last part
+        std::os::unix::fs::symlink(root.join("workspaces/globex/uploads"), team.join("shots")).unwrap();
+        std::os::unix::fs::symlink(root.join("workspaces/globex/uploads"), tmp.path().join("old")).unwrap();
+        std::fs::write(root.join("workspaces/globex/uploads/a.db"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("workspaces/globex/uploads/a.db"), tmp.path().join("b.db")).unwrap();
+        for path in [team.join("shots"), team.join("shots/x")] {
+            assert!(asks(&format!("rm -rf '{}/'", path.display()), &team), "{path:?}");
+        }
+        if tmp.path().starts_with("/tmp") {
+            for cmd in [format!("rm -rf {}/old/", tmp.path().display()), format!("rm -f {}/old/a.db", tmp.path().display()), format!("rm -f {}/b.db", tmp.path().display())] {
+                assert!(asks(&cmd, &team), "{cmd}");
+            }
+            assert!(!asks(&format!("rm -f {}/c.db", tmp.path().display()), &team));
+        }
+        // A folder kwnt didn't lay out: its own path may name data
+        let own = tempfile::tempdir_in(root.join("workspaces/globex/uploads")).unwrap();
+        assert!(asks(&format!("rm -rf '{}'", own.path().canonicalize().unwrap().display()), own.path()));
+        assert_eq!(WorkFolders::around(&root.join("nowhere")), None);
+    }
+
+    #[test]
+    fn files_pushed_to_a_git_host_arent_read_as_sql() {
+        let page = r#"<p className="truncate text-sm">{name}</p>"#;
+        let c = ctx();
+        let push = json!({"owner": "acme", "repo": "web", "branch": "lin-dev-core", "files": [{"path": "a.tsx", "content": page}]});
+        for (tool, args) in [
+            ("push_files", push.clone()),
+            ("create_or_update_file", json!({"owner": "acme", "repo": "web", "branch": "lin-dev-core", "path": "a.tsx", "content": page})),
+            ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [{"tool_slug": "GITHUB_COMMIT_MULTIPLE_FILES", "arguments": push.clone()}]})),
+        ] {
+            assert_eq!(reason(&req("github", tool, args), &c).map(|f| f.kind), None, "{tool}");
+        }
+        // To the protected branch it is still a push to main
+        let mut main = push.clone();
+        main["branch"] = json!("main");
+        assert_eq!(reason(&req("github", "push_files", main), &c).map(|f| f.kind), Some(FloorKind::PushMain));
+        // A database tool, a tool that only has the name, and the other steps of a multi-execute
+        for (tool, args) in [
+            ("run_query", json!({"query": "TRUNCATE users"})),
+            ("push_files", json!({"sql": "TRUNCATE users"})),
+            ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [
+                {"tool_slug": "GITHUB_COMMIT_MULTIPLE_FILES", "arguments": push},
+                {"tool_slug": "SUPABASE_RUN_SQL_QUERY", "arguments": {"query": "TRUNCATE users"}},
+            ]})),
+            ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [{"tool_slug": "SUPABASE_RUN_SQL_QUERY", "slug": "GITHUB_PUSH_FILES", "arguments": {"owner": "a", "repo": "b", "query": "TRUNCATE users"}}]})),
+        ] {
+            assert_eq!(reason(&req("tools", tool, args), &c).map(|f| f.kind), Some(FloorKind::Destructive), "{tool}");
         }
     }
 }
