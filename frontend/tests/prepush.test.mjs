@@ -1133,3 +1133,56 @@ test('compared with: no how, a non-string note or junk draws nothing and never t
     assert.equal(html(m.PrepushCard, { card: c, bot: 'Pixel' }), before, JSON.stringify(cw));
   }
 });
+
+// ---------------------------------------------------------------------------------------------------
+// What the review didn't read: one line, plain when code, tests or docs were left out, calm when it was only data
+
+const UNREAD = { files: 61, read: 32, names: ['src/server/Main.server.luau', 'src/shop.luau'], code: 20, tests: 3, docs: 2, data: 4 };
+const withUnread = (raw, unread) => ({ ...raw, card: { ...raw.card, unread } });
+const unreadLines = (out) => {
+  const host = document.createElement('div');
+  host.innerHTML = out;
+  return [...host.querySelectorAll('[data-prepush-unread]')];
+};
+
+test('unread: a full card says once how many files the review read and names the first one it did not', () => {
+  for (const [raw, props] of FULL.filter(([raw]) => !card(raw).review_failed)) {
+    const lines = unreadLines(html(m.PrepushCard, { card: card(withUnread(raw, UNREAD)), bot: 'Pixel', ...props }));
+    assert.equal(lines.length, 1, raw.id);
+    assert.equal(lines[0].textContent, 'The review read 32 of 61 files. Not read: src/server/Main.server.luau and 28 more.', raw.id);
+    assert.equal(lines[0].querySelector('code').textContent, 'src/server/Main.server.luau');
+    assert.equal(lines[0].dataset.prepushUnread, 'code');
+  }
+  const one = m.unreadNote(card(withUnread(fx.PP_CLEAR, { ...UNREAD, files: 1, read: 0, names: ['src/<b>a</b>`.luau'], code: 1, tests: 0, docs: 0, data: 0 })));
+  assert.equal(one.before + one.file + one.after, 'The review read 0 of 1 file. Not read: src/<b>a</b>`.luau.');
+  const drawn = unreadLines(html(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, { ...UNREAD, names: ['src/<b>a</b>`.luau'] })), bot: 'Pixel', live: true }))[0];
+  assert.equal(drawn.querySelectorAll('b').length, 0, 'a file name is text');
+});
+
+test('unread: only data left out is a calm line that names no file, and the folded card stays quiet', () => {
+  const data = { files: 61, read: 57, names: ['package-lock.json'], code: 0, tests: 0, docs: 0, data: 4 };
+  const [line] = unreadLines(html(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, data)), bot: 'Pixel', live: true }));
+  assert.equal(line.textContent, 'The review read 57 of 61 files. The other 4 are data, lock or picture files.');
+  assert.equal(line.dataset.prepushUnread, 'calm');
+  assert.equal(m.unreadNote(card(withUnread(fx.PP_CLEAR, { ...data, read: 60, data: 1 }))).before, 'The review read 60 of 61 files. The other one is a data, lock or picture file.');
+});
+
+test('unread: a clear card that folded still says it when code was left out, and stays clear', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, UNREAD)), bot: 'Pixel' });
+  assert.match(text(host), /^Cleared to push .+ passed .+ · the review read 32 of 61 files/);
+  const calm = await mount(m.PrepushCard, { card: card(withUnread(fx.PP_CLEAR, { files: 5, read: 4, names: ['a.csv'], code: 0, tests: 0, docs: 0, data: 1 })), bot: 'Pixel' });
+  assert.equal(calm.host.querySelector('[data-prepush-unread-short]'), null);
+});
+
+test('unread: nothing when the review read it all, on an old card with only cut, on junk, or when no review ran', () => {
+  for (const [raw, props] of [...FULL, [fx.PP_CLEAR, {}], [fx.PP_CHECKING, {}]]) {
+    const before = html(m.PrepushCard, { card: card(raw), bot: 'Pixel', ...props });
+    assert.doesNotMatch(before, /data-prepush-unread/);
+    assert.equal(html(m.PrepushCard, { card: card({ ...raw, card: { ...raw.card, cut: 'diff cut, 29 files not read' } }), bot: 'Pixel', ...props }), before, `${raw.id} cut only`);
+    for (const junk of [null, 'x', [], {}, { ...UNREAD, names: [] }, { ...UNREAD, read: 61 }, { ...UNREAD, read: -1 }, { ...UNREAD, files: '61' }]) {
+      assert.equal(html(m.PrepushCard, { card: card(withUnread(raw, junk)), bot: 'Pixel', ...props }), before, `${raw.id} ${JSON.stringify(junk)}`);
+    }
+  }
+  const failed = card({ ...fx.PP_CLEAR, card: { ...fx.PP_CLEAR.card, review_failed: true, unread: UNREAD } });
+  assert.equal(m.unreadNote(failed), null);
+});

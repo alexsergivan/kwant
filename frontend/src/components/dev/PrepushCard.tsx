@@ -33,6 +33,7 @@ import {
   canOverride,
   clearedParts,
   comparedNote,
+  unreadNote,
   foldLine,
   foldable,
   footer,
@@ -579,6 +580,13 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
               {p.before}
               <code className="dv-sha dv-sha-wrap">{p.branch}</code>
               {p.after}
+              {/* A folded card still says it when code, tests or docs weren't read. */}
+              {card.unread && unreadNote(card)?.calm === false && (
+                <span data-prepush-unread-short>
+                  {' '}
+                  · the review read {card.unread.read} of {card.unread.files} files
+                </span>
+              )}
             </>
           );
         })()}
@@ -622,6 +630,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   const moved = !form && phase === 'P1' ? elsewhereWhy(card) : null;
   // prepush-card-says-how-compared: the server's one sentence when it couldn't compare against the merge base
   const compared = comparedNote(card);
+  const unread = unreadNote(card);
   const anyway = (cls: string) =>
     onOverride && (
       <button type="button" className={cls} disabled={busy !== null} ref={opener} onClick={openForm}>
@@ -673,6 +682,13 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           {compared && (
             <p data-prepush-compared={compared.how} className="mt-1 text-meta text-zinc-400 [overflow-wrap:anywhere]">
               {withCode(compared.note)}
+            </p>
+          )}
+          {unread && (
+            <p data-prepush-unread={unread.calm ? 'calm' : 'code'} className={`mt-1 text-meta [overflow-wrap:anywhere] ${unread.calm ? 'text-zinc-400' : 'text-zinc-200'}`}>
+              {unread.before}
+              {unread.file && <code className="dv-sha dv-sha-wrap">{unread.file}</code>}
+              {unread.after}
             </p>
           )}
         </div>

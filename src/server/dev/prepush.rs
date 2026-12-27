@@ -867,14 +867,14 @@ pub fn deliver_note(note: &PassNote) -> Option<String> {
     seen.insert(note.card_id.clone()).then(|| note.text.clone())
 }
 
-/// The design note for a push going on `row` (a `clear` or `overridden` card), unless the bot got
-/// it already.
+/// The notes (files the review didn't read, design, structure) for a push going on `row` (a
+/// `clear` or `overridden` card), unless the bot got them already.
 fn note_for(row: &PrepushRow) -> Option<PassNote> {
     if NOTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&row.id) {
         return None;
     }
     let card: Value = serde_json::from_str(row.card.as_deref()?).ok()?;
-    let notes: Vec<String> = [super::design::pass_note(&card), super::structure::pass_note(&card)].into_iter().flatten().collect();
+    let notes: Vec<String> = [super::read_order::pass_note(&card), super::design::pass_note(&card), super::structure::pass_note(&card)].into_iter().flatten().collect();
     (!notes.is_empty()).then(|| PassNote { card_id: row.id.clone(), text: notes.join("\n\n") })
 }
 
@@ -4480,6 +4480,32 @@ mod tests {
         assert!(!note.text.contains("b`x"), "a name can't close the backticks: {}", note.text);
         assert_eq!(deliver_note(&note).as_deref(), Some(note.text.as_str()));
         assert_eq!(note_for(&r), None);
+    }
+
+    /// Code the review didn't read: said once, with a design note when there is one, and never a
+    /// reason to hold the push. Docs and data alone say nothing.
+    #[test]
+    fn the_unread_note_goes_once_per_card_with_the_design_note_and_holds_nothing() {
+        let unread = |code: u64, docs: u64| json!({"files": 61, "read": 61 - code - docs, "names": ["src/main.luau", "src/shop.luau"], "code": code, "tests": 0, "docs": docs, "data": 0});
+        let new_row = |c: Value| {
+            let mut r = row(CLEAR, Some(c));
+            r.id = format!("pp_note_{}", uuid::Uuid::new_v4().simple());
+            r
+        };
+        let mut sec = pass();
+        sec["design"] = json!({"state": "hit", "count": 1});
+        let mut c = card(json!([design_finding(4, "54")]), sec);
+        c["unread"] = unread(2, 27);
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        let r = new_row(c);
+        let note = note_for(&r).expect("a note");
+        assert!(note.text.contains("read 32 of 61 files, and didn't read 2 code or test files: `src/main.luau` and `src/shop.luau`."), "{}", note.text);
+        assert!(note.text.contains("design check found 1"), "{}", note.text);
+        assert_eq!(deliver_note(&note).as_deref(), Some(note.text.as_str()));
+        assert_eq!((deliver_note(&note), note_for(&r)), (None, None));
+        let mut c = card(json!([]), pass());
+        c["unread"] = unread(0, 3);
+        assert_eq!(note_for(&new_row(c)), None);
     }
 
     #[test]
