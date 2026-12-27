@@ -20,15 +20,17 @@ const m = await loadBundled(`
 `);
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
 
+// What History says until 0.12.45.
 const WAITS = [
   'Claude is signed out, so this routine is waiting. It runs once you sign in again.',
   'The Claude account "Work" is signed out, so this routine is waiting. It runs once you sign in again.',
   'The Claude key on this computer no longer works, so this routine is waiting. It runs once you update the key.',
 ];
-// The ending these sentences get next.
-const WAITS_NEXT = [
-  'Claude is signed out, so this routine is waiting. It will run when you sign in again.',
-  'The Claude key on this computer no longer works, so this routine is waiting. It will run when you update the key.',
+// What it says since: the notice has a sentence of its own.
+const WAITED = [
+  'Claude was signed out, so this run waited for you to sign in again.',
+  'The Claude account "Work" was signed out, so this run waited for you to sign in again.',
+  'The Claude key on this computer no longer worked, so this run waited for you to update it.',
 ];
 const SPENT = "spend_stopped: today's spending stop is reached (used 17k of 10k tokens)";
 const EARLY = '2026-12-24T08:00:00Z';
@@ -57,6 +59,14 @@ test('two routines with one name: a waiting notice takes the one that waits, new
   for (const list of [[failed, waiting, spent], [spent, waiting, failed]]) assert.equal(pick('Routine "Report" is waiting', list), 'rt-waiting');
   const newer = routine('rt-newer', 'Report', { ...waits, last_error: WAITS[2], last_run_at: LATE });
   assert.equal(pick('Routine "Report" is waiting', [waiting, newer]), 'rt-newer');
+});
+
+test('two routines with one name: also when History has today’s words', () => {
+  for (const last_error of WAITED) {
+    const waiting = routine('rt-waiting', 'Report', { ...waits, last_error, last_run_at: EARLY });
+    const spent = routine('rt-spent', 'Report', { last_status: 'skipped', last_error: SPENT, last_run_at: LATE });
+    assert.equal(pick('Routine "Report" is waiting', [spent, waiting]), 'rt-waiting');
+  }
 });
 
 test('two routines with one name: a failed notice still takes the one that failed', () => {
@@ -140,8 +150,8 @@ test('App hands the focus mode on to Routines', () => {
   assert.ok(call.includes('focusRoutine: (id, mode) => setRoutineFocus({ id, mode, nonce: Date.now() })'), call);
 });
 
-test('History: the reason of a waiting run is grey, with today’s ending and the next one', () => {
-  for (const error of [...WAITS, ...WAITS_NEXT]) {
+test('History: the reason of a waiting run is grey, in the old words and in today’s', () => {
+  for (const error of [...WAITS, ...WAITED]) {
     assert.deepEqual(m.routineRunNote({ status: 'skipped', error }), { text: error, quiet: true });
     const html = m.renderToStaticMarkup(m.React.createElement(m.RunRow, { routine: routine('rt-1', 'Report'), run: { id: 'run-1', routine_id: 'rt-1', trigger: 'schedule', status: 'skipped', error, started_at: LATE, finished_at: LATE } }));
     const cls = /<span class="(basis-full min-w-0 [^"]*)">/.exec(html)?.[1] ?? '';
@@ -157,6 +167,7 @@ test('History: any other reason keeps its colour', () => {
   red('skipped', 'the previous run was still going');
   // The sentence alone isn't enough: a run that failed stays red.
   red('error', WAITS[0]);
+  red('error', WAITED[0]);
 });
 
 test('the notice’s tone: news for a waiting routine, bad for a failed one, news for the rest', () => {

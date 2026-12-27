@@ -5,7 +5,7 @@
 //! Only a run that hasn't started is ever held, so nothing a run did can happen twice. Runs started
 //! by hand, by a web call or by new mail aren't held: they answer as before.
 
-use super::continuity::{notify, Notification};
+use super::continuity::{notify_routine, Notification};
 use super::{profile_turn, AppState};
 use crate::db::continuity::{RoutineRow, RoutineRun};
 use crate::db::models::LlmProfile;
@@ -15,6 +15,12 @@ use std::collections::{HashMap, HashSet};
 
 /// The History note of the one late run.
 pub const LATE_NOTE: &str = "Ran late: it was waiting for an account that works.";
+
+/// What a held routine waits for, in its held row, `RoutineView::waiting_for` and its notice.
+pub const FOR_SIGN_IN: &str = "sign_in";
+pub const FOR_KEY: &str = "key";
+/// Held by a kwant that didn't keep what for. Only the API says it; the row stays empty.
+pub const FOR_UNKNOWN: &str = "unknown";
 
 /// The schedule of a routine that runs only once, for its held row: by the time it is held, the
 /// scheduler has already turned such a routine off, so `enabled` no longer says it is wanted.
@@ -32,22 +38,58 @@ pub fn still_wanted(routine: &RoutineRow, held: Option<&str>) -> bool {
     }
 }
 
-/// Why a held routine waits, for its History row and its notice.
+/// What each of `routines` waits for ([`FOR_SIGN_IN`], [`FOR_KEY`] or [`FOR_UNKNOWN`]), by routine id.
+/// One that doesn't wait, or isn't wanted any more, isn't in it. One query, however many there are.
+pub async fn waiting(state: &AppState, routines: &[RoutineRow]) -> HashMap<String, &'static str> {
+    let held = state.db.sign_in_held_routines().await.unwrap_or_default();
+    let held: HashMap<String, _> = held.into_iter().map(|(id, once, waits_for)| (id, (once, waits_for))).collect();
+    let waits = |r: &RoutineRow| {
+        let (once, waits_for) = held.get(&r.id)?;
+        still_wanted(r, once.as_deref()).then(|| match waits_for.as_deref() {
+            Some(FOR_SIGN_IN) => FOR_SIGN_IN,
+            Some(FOR_KEY) => FOR_KEY,
+            _ => FOR_UNKNOWN,
+        })
+    };
+    routines.iter().filter_map(|r| Some((r.id.clone(), waits(r)?))).collect()
+}
+
+/// The account a sentence starts with: "Claude" for this computer's own sign-in.
+fn signed_out_account(p: &LlmProfile) -> String {
+    let label = profile_turn::engine_label(p);
+    if p.kind == "system" { label } else { format!("The {label} account \"{}\"", p.name) }
+}
+
+/// The key a sentence starts with, e.g. "The Claude key on this computer".
+fn dead_key(p: &LlmProfile) -> String {
+    let (_, meta) = profile_turn::signed_out_notice("", p, true);
+    let line = meta["line"].as_str().unwrap_or_default();
+    line.trim_end_matches('.').trim_end_matches(" no longer works").to_string()
+}
+
+/// Why a held routine waits, for its notice.
 pub fn waiting_text(p: &LlmProfile, keyed: bool) -> String {
     if keyed {
-        let (_, meta) = profile_turn::signed_out_notice("", p, true);
-        let line = meta["line"].as_str().unwrap_or_default().trim_end_matches('.');
-        return format!("{line}, so this routine is waiting. It runs once you update the key.");
+        return format!("{} no longer works, so this routine is waiting. It will run when you update the key.", dead_key(p));
     }
-    let label = profile_turn::engine_label(p);
-    let who = if p.kind == "system" { label } else { format!("The {label} account \"{}\"", p.name) };
-    format!("{who} is signed out, so this routine is waiting. It runs once you sign in again.")
+    format!("{} is signed out, so this routine is waiting. It will run when you sign in again.", signed_out_account(p))
+}
+
+/// The same for its History row, which is still read after the late run. The app knows such a row
+/// by these words (`isWaitingRun`, frontend/src/spendStop.ts).
+pub fn waited_text(p: &LlmProfile, keyed: bool) -> String {
+    if keyed {
+        return format!("{} no longer worked, so this run waited for you to update it.", dead_key(p));
+    }
+    format!("{} was signed out, so this run waited for you to sign in again.", signed_out_account(p))
 }
 
 /// Why `routine` can't start now: nothing in its space can run a turn and signing in again fixes it.
 /// The cheap questions come first, as every scheduled run waits for the answer: while an account is
 /// known to work, or no sign-in was lost, nothing is checked that [`profile_turn::can_run`] would.
-async fn lost(state: &AppState, routine: &RoutineRow) -> Option<String> {
+///
+/// The answer is the account, and whether its key is what no longer works.
+async fn lost(state: &AppState, routine: &RoutineRow) -> Option<(Box<LlmProfile>, bool)> {
     let kwant = state.db.get_kwant(&routine.kwant_id).await.ok().flatten()?;
     let space = SpaceId::new(&kwant.space_id);
     if profile_turn::pinned_to_custom(state, &kwant.preferred_model) || profile_turn::finish_first_checks(state, &space).await {
@@ -55,7 +97,7 @@ async fn lost(state: &AppState, routine: &RoutineRow) -> Option<String> {
     }
     profile_turn::lost_sign_in(state, &space).await?;
     match profile_turn::can_run(state, &space, &kwant.preferred_model).await {
-        Err(profile_turn::Stuck::SignedOut(account, keyed)) => Some(waiting_text(&account, keyed)),
+        Err(profile_turn::Stuck::SignedOut(account, keyed)) => Some((account, keyed)),
         _ => None,
     }
 }
@@ -63,8 +105,9 @@ async fn lost(state: &AppState, routine: &RoutineRow) -> Option<String> {
 /// Holds a scheduled run that nothing can run now. `None`: not held, it starts. `Some(None)`: it
 /// was held already, so this time adds nothing.
 pub(super) async fn hold(state: &AppState, routine: &RoutineRow) -> Option<Option<RoutineRun>> {
-    let why = lost(state, routine).await?;
-    match state.db.hold_sign_in_routine(&routine.id, one_time(routine)).await {
+    let (account, keyed) = lost(state, routine).await?;
+    let waits_for = if keyed { FOR_KEY } else { FOR_SIGN_IN };
+    match state.db.hold_sign_in_routine(&routine.id, one_time(routine), waits_for).await {
         Ok(true) => {}
         Ok(false) => return Some(None),
         Err(e) => {
@@ -73,13 +116,13 @@ pub(super) async fn hold(state: &AppState, routine: &RoutineRow) -> Option<Optio
             return None;
         }
     }
-    let run = state.db.start_routine_run(&routine.id, "schedule", "skipped", Some(&why)).await.ok();
+    let run = state.db.start_routine_run(&routine.id, "schedule", "skipped", Some(&waited_text(&account, keyed))).await.ok();
     let kwant_name = state.db.get_kwant(&routine.kwant_id).await.ok().flatten().map(|k| k.name).unwrap_or_default();
     let thread_id = match &routine.thread_id {
         Some(t) => state.db.get_thread(t).await.ok().flatten().map(|t| t.id),
         None => None,
     };
-    notify(
+    notify_routine(
         state,
         Notification {
             kind: "routine_failed",
@@ -87,10 +130,12 @@ pub(super) async fn hold(state: &AppState, routine: &RoutineRow) -> Option<Optio
             kwant_name,
             channel_id: routine.channel_id.clone(),
             title: format!("Routine \"{}\" is waiting", routine.name),
-            body: why,
+            body: waiting_text(&account, keyed),
             thread_id,
             card_id: None,
         },
+        &routine.id,
+        Some(waits_for),
     )
     .await;
     Some(run)
@@ -105,7 +150,7 @@ pub async fn release_due(state: &AppState) {
     }
     let mut checked = HashSet::new();
     let mut can_run: HashMap<(String, String), bool> = HashMap::new();
-    for (id, once) in held {
+    for (id, once, _) in held {
         // A database that can't be read decides nothing: the routine waits for the next pass
         let Ok(routine) = state.db.get_routine(&id).await else { continue };
         let Some(routine) = routine else {
@@ -170,15 +215,39 @@ mod tests {
     fn the_waiting_sentence_names_the_account_and_what_to_do() {
         assert_eq!(
             waiting_text(&account("system", "This machine"), false),
-            "Claude is signed out, so this routine is waiting. It runs once you sign in again."
+            "Claude is signed out, so this routine is waiting. It will run when you sign in again."
         );
         assert_eq!(
             waiting_text(&account("cli_home", "Work"), false),
-            "The Claude account \"Work\" is signed out, so this routine is waiting. It runs once you sign in again."
+            "The Claude account \"Work\" is signed out, so this routine is waiting. It will run when you sign in again."
         );
         assert_eq!(
             waiting_text(&account("system", "This machine"), true),
-            "The Claude key on this computer no longer works, so this routine is waiting. It runs once you update the key."
+            "The Claude key on this computer no longer works, so this routine is waiting. It will run when you update the key."
+        );
+        assert_eq!(
+            waiting_text(&account("api_key", "Work"), true),
+            "The key for the Claude account \"Work\" no longer works, so this routine is waiting. It will run when you update the key."
+        );
+    }
+
+    #[test]
+    fn the_history_sentence_says_what_the_run_waited_for() {
+        assert_eq!(
+            waited_text(&account("system", "This machine"), false),
+            "Claude was signed out, so this run waited for you to sign in again."
+        );
+        assert_eq!(
+            waited_text(&account("cli_home", "Work"), false),
+            "The Claude account \"Work\" was signed out, so this run waited for you to sign in again."
+        );
+        assert_eq!(
+            waited_text(&account("system", "This machine"), true),
+            "The Claude key on this computer no longer worked, so this run waited for you to update it."
+        );
+        assert_eq!(
+            waited_text(&account("api_key", "Work"), true),
+            "The key for the Claude account \"Work\" no longer worked, so this run waited for you to update it."
         );
     }
 }
