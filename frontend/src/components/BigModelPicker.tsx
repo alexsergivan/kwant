@@ -2,9 +2,9 @@
 // Opened from the composer's Model chip. "Auto" on top, then one group per provider and "On this machine".
 // Every fact is the catalog's (modelCatalog.ts); a blank cell means kwant has no data and never guesses.
 // Picking does what ModelPicker does: the bot's preferred_model (and, for Custom API, its account).
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Brain, Check, Cloud, Eye, Laptop, Search, Sparkles, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Brain, Check, Cloud, Eye, Laptop, Search, Sparkles, Wrench, X } from 'lucide-react';
 import { useEscapeLayer } from '../escape';
 import { useFocusAfterRender } from '../focusAfterRender';
 import type { Profile } from '../profiles';
@@ -16,6 +16,7 @@ import {
   contextPages,
   filterRows,
   groupRows,
+  noKeyLine,
   offeredRows,
   priceCell,
   rowFor,
@@ -46,6 +47,14 @@ export interface BigModelPickerProps {
 }
 
 const AUTO_KEY = 'auto';
+
+/** The same words and look as the line in a bot's settings (ModelPicker). */
+const NoKey: React.FC<{ row: PickerRow; id?: string }> = ({ row, id }) => (
+  <p id={id} className="flex items-start gap-1.5 text-meta text-warn" data-name="model-no-key">
+    <AlertTriangle size={12} className="mt-px shrink-0" aria-hidden="true" />
+    {noKeyLine(row.noKey ?? '', row.modelId)}
+  </p>
+);
 
 const Ability: React.FC<{ on: boolean | null; icon: React.ReactNode; label: string }> = ({ on, icon, label }) =>
   on ? (
@@ -78,6 +87,7 @@ const FILTER_CHIPS: Array<{ key: keyof Omit<Filters, 'where'>; label: string; ic
 
 export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, value, profileId, rows, hasCatalog, phone, onPick, onClose }) => {
   const rootRef = useRef<HTMLDivElement>(null);
+  const whyId = useId();
   const searchRef = useRef<HTMLInputElement>(null);
   const focusAfter = useFocusAfterRender();
   const [query, setQuery] = useState('');
@@ -134,6 +144,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
         </p>
         <p className="text-meta text-muted">{[sel.group, sel.where === 'local' ? 'local' : sel.where === 'cloud' ? 'cloud' : ''].filter(Boolean).join(' · ')}</p>
       </div>
+      {sel.noKey && <NoKey row={sel} />}
       {(sel.abilities.vision || sel.abilities.tools || sel.abilities.reasoning) && (
         <div className="flex flex-wrap gap-1.5">
           {FILTER_CHIPS.filter((c) => sel.abilities[c.key]).map((c) => (
@@ -287,6 +298,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
                         type="button"
                         role="radio"
                         aria-checked={on}
+                        aria-describedby={on && r.noKey ? whyId : undefined}
                         aria-label={`${r.name}, ${r.line}${facts ? `, ${facts}` : ''}${r.ready ? '' : ", can't run now"}`}
                         onClick={() => setPicked(r.key)}
                         onDoubleClick={() => {
@@ -343,6 +355,13 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
             </aside>
           )}
         </div>
+
+        {/* A phone, and a window too narrow for the details beside the list, reads it here. Always the row's description. */}
+        {sel?.noKey && (
+          <div className={`px-5 py-3 border-t border-hairline ${phone ? '' : 'lg:hidden'}`}>
+            <NoKey row={sel} id={whyId} />
+          </div>
+        )}
 
         <footer className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-hairline">
           <p className="flex-1 min-w-[14rem] text-meta text-muted">

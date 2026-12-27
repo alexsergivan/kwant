@@ -263,6 +263,7 @@ pub async fn tick(state: &AppState) {
 /// [`tick`] at a given time, so the cooldown and the day windows can be tested.
 pub async fn tick_at(state: &AppState, now: i64) {
     settle_links(state, now).await;
+    settle_leftovers(state).await;
     settle_rechecks(state, now).await;
     sweep_orphans(state, now).await;
     open_remediations(state, now).await;
@@ -377,16 +378,26 @@ async fn withdraw(state: &AppState, link: &GoalLink, others: bool, unchecked: bo
 }
 
 /// The goal is being deleted: its open restore mission and that mission's unfinished tasks are
-/// cancelled, so deleting a goal to stop the noise leaves nothing running or waiting. Nothing is
-/// removed: the mission, its tasks and their history stay on the board, as cancelled. A mission
-/// another open goal still shares is left for that goal. When it can't be read whether one does, it
-/// is withdrawn: no later tick would do it, and nothing may go on with no goal to show it. Call
-/// before the goal's rows go.
+/// cancelled, so deleting a goal to stop the noise leaves nothing running or waiting. So is what an
+/// earlier incident left waiting for the person ([`Leftovers`]). Nothing is removed: the mission,
+/// its tasks and their history stay on the board, as cancelled. A mission another open goal still
+/// shares is left for that goal, and a task the person is to check for any goal that shares it.
+/// When it can't be read whether one does, it is withdrawn: no later tick would do it, and nothing
+/// may go on with no goal to show it. Call before the goal's rows go.
 pub async fn withdraw_for_delete(state: &AppState, goal_id: &str) {
-    for link in state.db.goal_links(goal_id, 50).await.unwrap_or_default().into_iter().filter(|l| l.closed_at.is_none()) {
-        let shared = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.goal_id != goal_id && l.closed_at.is_none());
-        if !shared {
-            withdraw(state, &link, false, true).await;
+    let mut links = state.db.goal_links(goal_id, 50).await.unwrap_or_default();
+    links.retain(|l| l.closed_at.is_none());
+    links.extend(state.db.leftover_goal_links(Some(goal_id)).await.unwrap_or_default());
+    for link in links {
+        let mut mates = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default();
+        mates.retain(|l| l.goal_id != goal_id);
+        if link.closed_at.is_some() {
+            if mates.is_empty() {
+                withdraw(state, &link, false, true).await;
+            }
+        } else if !mates.iter().any(|l| l.closed_at.is_none()) {
+            let unchecked = !mates.iter().any(|l| l.outcome.as_deref() == Some("not_needed"));
+            withdraw(state, &link, false, unchecked).await;
         }
     }
 }
@@ -423,6 +434,98 @@ async fn report_rel(state: &AppState, task_id: &str) -> Option<String> {
 
 fn fix_running(t: &Task) -> bool {
     matches!(t.state.as_str(), "working" | "review" | "needs_you") || (t.state == "ready" && t.held_at.is_none())
+}
+
+/// What the attempts of a goal's earlier incidents still do. The goal was met again, so they are
+/// closed, but a task whose last step the person is to check stays, and its mission with it.
+#[derive(Default)]
+struct Leftovers {
+    /// One still waits for the person's check.
+    asks: bool,
+    /// The missions of those the person put back: queued, running or under review.
+    running: Vec<String>,
+}
+
+/// What one such attempt still does. A task that ended in any other way, also one the person
+/// stopped, belongs to the incident that is over.
+enum Leftover {
+    Asks,
+    Runs,
+    Over,
+}
+
+async fn leftover_of(state: &AppState, link: &GoalLink) -> Result<Leftover, DbError> {
+    let mut runs = false;
+    for id in [&link.investigate_task_id, &link.fix_task_id] {
+        if id.is_empty() {
+            continue;
+        }
+        let Some(t) = state.db.get_task(id).await? else { continue };
+        if missions::check_first(state, &t).await? {
+            return Ok(Leftover::Asks);
+        }
+        // One that ran before and is in the backlog was put back; a fix still there never started
+        runs |= fix_running(&t) || t.state == "backlog" && t.attempts > 0;
+    }
+    Ok(if runs { Leftover::Runs } else { Leftover::Over })
+}
+
+async fn leftovers(state: &AppState, goal_id: &str) -> Result<Leftovers, DbError> {
+    let mut left = Leftovers::default();
+    for link in state.db.leftover_goal_links(Some(goal_id)).await? {
+        match leftover_of(state, &link).await? {
+            Leftover::Asks => left.asks = true,
+            Leftover::Runs => left.running.push(link.mission_id),
+            Leftover::Over => {}
+        }
+    }
+    Ok(left)
+}
+
+/// Ends what earlier incidents left once it no longer waits for the person or runs, and takes back
+/// `check_first` from a goal that waited for it: with no open attempt, [`settle_links`] doesn't see
+/// that goal. What can't be read stays as it is for the next tick.
+async fn settle_leftovers(state: &AppState) {
+    for link in state.db.leftover_goal_links(None).await.unwrap_or_default() {
+        if matches!(leftover_of(state, &link).await, Ok(Leftover::Over)) {
+            let _ = end_leftover(state, &link).await;
+        }
+    }
+    for goal in state.db.goals_checking_an_earlier_task().await.unwrap_or_default() {
+        match leftovers(state, &goal.id).await {
+            Ok(l) if l.asks => {}
+            Ok(_) => {
+                let _ = state.db.set_goal_status(&goal.id, "not_met", "", &["needs_you"], None).await;
+            }
+            Err(e) => tracing::warn!(error = %e, goal = %goal.id, "goal remediation: the task it waits for can't be read now"),
+        }
+    }
+}
+
+/// Cancels what is unfinished of a leftover's look and fix, then its mission, unless that has a
+/// task that is neither verified nor cancelled (one added later, say). An open attempt on the same
+/// mission settles it itself.
+async fn end_leftover(state: &AppState, link: &GoalLink) -> Result<(), DbError> {
+    if state.db.links_of_mission(&link.mission_id).await?.iter().any(|l| l.closed_at.is_none()) {
+        return Ok(());
+    }
+    for id in [&link.investigate_task_id, &link.fix_task_id] {
+        if id.is_empty() {
+            continue;
+        }
+        let Some(t) = state.db.get_task(id).await? else { continue };
+        // Moves only from the state just read: one put back meanwhile goes on
+        let unfinished = matches!(t.state.as_str(), "blocked" | "failed" | "backlog") || t.state == "ready" && t.held_at.is_some();
+        if unfinished && !missions::check_first(state, &t).await? {
+            let change = TaskChange { reason: Some("the goal's remediation was withdrawn".into()), ..TaskChange::default() };
+            let _ = missions::transition(state, &t.id, &t.state, "cancelled", Actor::Kwant, "kwant", change).await;
+        }
+    }
+    let over = state.db.mission_counts(&link.mission_id).await?.iter().all(|(s, _)| matches!(s.as_str(), "verified" | "cancelled"));
+    if over && state.db.set_mission_status(&link.mission_id, "active", "cancelled", Some("kwant")).await? {
+        missions::emit_mission(state, &link.mission_id).await;
+    }
+    Ok(())
 }
 
 /// An open link's goal, tasks and mission, why they are the person's now, if they are, and whether
@@ -706,6 +809,7 @@ struct Due {
     fixes_today: i64,
     spent: i64,
     last_closed: Option<i64>,
+    left: Leftovers,
 }
 
 /// Reads all of it or nothing: a failed read must never count as "no attempt yet" or "nothing spent".
@@ -721,6 +825,7 @@ async fn read_due(state: &AppState, goal: &Goal, now: i64) -> Result<Due, DbErro
         fixes_today: db.attempts_since(&goal.id, now - DAY_MS).await?,
         spent: db.goal_spent_tokens(&goal.id).await?,
         last_closed: db.last_link_closed_at(&goal.id).await?,
+        left: leftovers(state, &goal.id).await?,
     })
 }
 
@@ -753,6 +858,12 @@ async fn open_remediations(state: &AppState, now: i64) {
         });
         if let Some(reason) = reason {
             let _ = state.db.set_goal_status(&g.id, "needs_you", reason, &[], None).await;
+            continue;
+        }
+        // An earlier incident's task still waits for their check: the goal waits with it. The task
+        // itself already asks them, so no notice goes out
+        if due.left.asks {
+            let _ = state.db.set_goal_status(&g.id, "needs_you", "check_first", &crate::server::goals::INCIDENT, None).await;
             continue;
         }
         keyed.push((g, due));
@@ -799,6 +910,12 @@ async fn open_remediations(state: &AppState, now: i64) {
     for (goal, due) in keyed {
         let Due { incident_at, attempts, spent, .. } = due;
         let last_failed = due.last.is_some_and(|l| l.outcome.as_deref() == Some("failed"));
+        let key = incident_key(state, &goal);
+        // An earlier incident's task runs again: nothing opens beside it. Another goal's open
+        // attempt on that same mission is waited for or joined as any other
+        if !due.left.running.iter().all(|m| holders.get(&key).is_some_and(|h| h.mission_id == *m)) {
+            continue;
+        }
         match gate(attempts, due.fixes_today, goal.max_fixes_per_day, goal.budget_tokens, spent, due.last_closed, now) {
             Gate::Wait => continue,
             Gate::Stop(reason) => {
@@ -807,7 +924,6 @@ async fn open_remediations(state: &AppState, now: i64) {
             }
             Gate::Go => {}
         }
-        let key = incident_key(state, &goal);
         // The folder's open remediation can't be read now: look on the next tick
         if unread.contains(&key) || unread_spaces.contains(goal.space_id.as_str()) {
             continue;
@@ -1177,7 +1293,10 @@ async fn do_always_fix(state: &AppState, id: &str) -> Result<serde_json::Value, 
                 let _ = state.db.add_goal_event(id, "fix_approved", "person", &json!({"task_id": link.fix_task_id, "mission_id": link.mission_id, "via": "always_fix"})).await;
             }
             missions::emit_task_id(state, &link.fix_task_id).await;
-            let _ = state.db.set_goal_status(id, "fixing", "", &[], None).await;
+            // One that waits for the person starts nothing yet: the goal goes on saying so
+            if matches!(waits_for_person(state, &link).await, Ok(false)) {
+                let _ = state.db.set_goal_status(id, "fixing", "", &[], None).await;
+            }
             state.scheduler_wake.notify_one();
         }
     }

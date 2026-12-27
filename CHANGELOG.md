@@ -8,6 +8,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.44] - 2026-12-27
+
+kwant 0.12.44: buttons that stay in view under a long question, accounts without a key under Not used, waiting tasks that go on by themselves and critical review findings that reach you.
+
+### Changed
+- When a push is too long for its review to read whole, the review reads code first, then tests, docs and data. The push card says how many files it read, and your bot is told which code it didn't read (#3118)
+
+### Fixed
+- Only your own Stop in a chat keeps a routine or a goal's step from being tried again (#3063)
+- In Settings, an account that needs an API key and has none now sits under "Not used" with Add key, instead of among the accounts your bots use (#3068)
+- A task that waits for a teammate's result goes on by itself once everything it needs can be read again, without a restart. If that takes more than a few minutes, the chat says so once, and a task that waits for one that no longer exists ends with the reason (#3071)
+- When kwant can't look up a bot's hand-offs for a moment, a team lead isn't pushed on while its team may still be working or a question is open, and its job isn't listed as done in the Inbox too early. If a task can't be handed over in that moment, whoever sent it hears so and can try again (#3078)
+- A routine that comes due after kwant's own check found your AI account signed out now waits too, and runs after you sign in again. Before, it waited only after a reply had already failed. (#3085)
+- When a bot asks you to check whether a step already went out, Retry above the message box is no longer the filled button, and the line under the question says when to mark it handled and when to retry (#3086)
+- When a bot was cut off at a step that may already have gone out, Retry above the message box asks you to check it first, then sends your message again if you say so; it used to say "Couldn't retry" (#3089)
+- When a bot's question above the message box is long, only its text scrolls: who it is from and the buttons stay in view, also after an error (#3098)
+- On a Framework team that never stops for you, a critical finding left after the last review round now reaches you in more of the ways a reviewer writes its count, like "critical: 1" or "one critical". Spec Kit's last check also says how many of the tasks it added are critical, so kwant asks you about those too (#3091)
+- Hiding of secrets in chats and records is more thorough (#3100)
+- When you pick a model, an account that needs an API key and has none no longer offers its models. Add the key and they come back. A bot already set to one of them says in its settings that the key is missing, and the Custom API card says "No key" instead of "Ready" when that is its only account (#3096)
+- A notice title sent to a webhook is now also plain text that any app can show when a name in it has a curly apostrophe or a long dash, such as "Ann's list needs you", unless something else in it isn't plain, like emoji or non-English letters. It then has ' or - where the app shows the other sign, so if you filter webhook titles on that sign, look for the plain one too (#3106)
+- On a task, Retry, Try again and Unblock ask you to check its last step first when a bot stopped in the middle of it, the same as Retry in a chat (#3103)
+- The Running now list opens inside the chat, also next to the sidebar or with the Panel open, and gets narrower when the chat is narrow (#3114)
+- When you approve a bot's `git push origin main`, kwant sends it with your connected GitHub account. Before, it failed on a server whose git has no login of its own. If you chose Always allow for pushes to main, they now go through without a question (#3113)
+- In Settings, a coding agent's row shows the right "Last used" time once you open its Recent activity. Before, it could still say "Never" for one that had just been used (#3126)
+- When an old session ends just as you sign in again, kwant opens or offers Try again instead of showing an empty sign-in form. Pressing Continue while a sign-in link still waits for its answer shows one "hasn't answered yet" sentence, not two (#3131)
+- On a phone, the play icon on a routine's Run now button is its full size again. On very narrow phones, a routine's four buttons show only their words (#3133)
+- A chat's name gets more room in the header when the window is narrow or the Panel is open: the buttons, the repo and "N working" get shorter first (#3122)
+- When a bot stops without pushing a fix for a push kwant held, kwant asks it again, at most twice. Then the card says the bot stopped and the push waits for you. The card also catches up when you come back to the window (#3110, #3108)
+
 ## [Mac 0.12.43] - 2026-12-26
 
 kwant 0.12.43: a sign-in form that keeps your place, a sign-in page that says when it gets no answer and Draw and Start that name the account that needs you.

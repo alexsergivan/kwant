@@ -140,6 +140,17 @@ impl Database {
         Ok(sqlx::query_as(&format!("{LINK_SELECT} WHERE goal_id = ? ORDER BY id DESC LIMIT ?")).bind(goal_id).bind(limit).fetch_all(&self.pool).await?)
     }
 
+    /// Closed links whose goal was met again while their mission is still active, oldest first: of
+    /// one goal, or of every goal.
+    pub async fn leftover_goal_links(&self, goal_id: Option<&str>) -> Result<Vec<GoalLink>, DbError> {
+        Ok(sqlx::query_as(&format!(
+            "{LINK_SELECT} WHERE outcome = 'not_needed' AND (?1 IS NULL OR goal_id = ?1) AND mission_id IN (SELECT id FROM missions WHERE status = 'active') ORDER BY id"
+        ))
+        .bind(goal_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Every goal's link to the mission (open or closed), oldest first.
     pub async fn links_of_mission(&self, mission_id: &str) -> Result<Vec<GoalLink>, DbError> {
         Ok(sqlx::query_as(&format!("{LINK_SELECT} WHERE mission_id = ? ORDER BY id")).bind(mission_id).fetch_all(&self.pool).await?)

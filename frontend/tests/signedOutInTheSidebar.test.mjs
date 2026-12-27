@@ -176,7 +176,9 @@ test('one lost and one working: the "signed in" line, no bar', async () => {
 });
 
 test('a refused key: its own words, for a key account and for a key saved on this computer', async () => {
-  const keyed = await open([engine('claude', 'not_installed'), engine('anthropic_api', 'not_installed', { kind: 'api' })], [account('prf_key', { name: 'Work', kind: 'api_key', last_error: 'auth' })]);
+  // The server's own answer after a refusal; `the_sidebars_answer_for_a_refused_key` in tests/refused_key_is_not_ready_test.rs holds it to this.
+  const refused = engine('anthropic_api', 'not_installed', { name: 'Anthropic API', kind: 'api', detail: 'No API key: add one in Settings', ready: false, uses: null });
+  const keyed = await open([engine('claude', 'not_installed'), refused], [account('prf_key', { name: 'Work', kind: 'api_key', has_key: true, signed_in: true, account_label: 'API key', last_error: 'auth' })]);
   assert.equal(line(keyed.host), KEY_REFUSED);
   assert.equal(bar(keyed.host), false);
   unmount();

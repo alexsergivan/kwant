@@ -1,6 +1,7 @@
 title: OpenClaw vs Hermes Agent vs kwant: self-hosted AI agents
 description: A fair look at OpenClaw, Hermes Agent and kwant, three self-hosted AI agents. What each is built for, where each is the better pick, and how they install.
 date: 2026-11-01
+updated: 2026-12-27
 tags: openclaw, hermes-agent, kwant, self-hosted, comparison, ai-agents
 slug: openclaw-vs-hermes-agent-vs-kwant
 card: OpenClaw, Hermes Agent or kwant: which one for what?
@@ -9,7 +10,7 @@ draft: no
 
 OpenClaw and Hermes Agent are the two names that come up most when people look for a self-hosted AI agent. kwant, the open-source AI agent team we build at kwant.si, is a much smaller project. This post compares the three using what each project says about itself, and it says plainly where OpenClaw or Hermes Agent is the better pick. We are one of the three, so treat our own paragraphs with that in mind, and check the linked sources.
 
-Every fact about OpenClaw and Hermes Agent below comes from their own repositories and docs, read on November 1, 2026. Star counts and latest versions are from GitHub on the same day.
+Every fact about OpenClaw and Hermes Agent below comes from their own repositories and docs, read on November 1, 2026. The kwant facts were updated on December 27, 2026. We do not use GitHub star counts here, because they change fast and do not show whether a tool fits your setup.
 
 ## The short answer
 
@@ -19,35 +20,33 @@ Every fact about OpenClaw and Hermes Agent below comes from their own repositori
 
 ## What each one is
 
-**OpenClaw** describes itself as "an open-source AI assistant that runs on your own computer and meets you in the channels you already use: Discord, iMessage, Slack, Teams, Telegram, WhatsApp, and 20+ more, plus native apps for macOS, iOS, Android, Windows, and Linux." One Gateway is the local control plane, and it can run as a personal assistant on a laptop or as a shared team deployment. Models and agent harnesses (Claude, Codex, local models) are plugins you can swap. The project is developed in the open by the OpenClaw Foundation, an independent 501(c)(3), under the MIT licence. Latest release v2026.10.9 (October 29, 2026); 393,569 stars on GitHub. ([source](https://github.com/openclaw/openclaw), as of Nov 1, 2026)
+**OpenClaw** describes itself as "an open-source AI assistant that runs on your own computer and meets you in the channels you already use: Discord, iMessage, Slack, Teams, Telegram, WhatsApp, and 20+ more, plus native apps for macOS, iOS, Android, Windows, and Linux." One Gateway is the local control plane, and it can run as a personal assistant on a laptop or as a shared team deployment. Models and agent harnesses (Claude, Codex, local models) are plugins you can swap. The project is developed in the open by the OpenClaw Foundation, an independent 501(c)(3), under the MIT licence. ([source](https://github.com/openclaw/openclaw), as of Nov 1, 2026)
 
-**Hermes Agent** describes itself as "the self-improving AI agent built by Nous Research", with a built-in learning loop: it creates skills from experience, improves them during use, and searches its own past conversations. It has a built-in cron scheduler with delivery to any platform, can spawn subagents, and offers six built-in terminal backends (local, Docker, SSH, Modal, Daytona and Vercel Sandbox). It works with many model providers, including Nous Portal and OpenRouter. It installs on Linux, macOS, native Windows and Android (Termux), and there is also a Hermes Desktop app. MIT licence. Latest release v0.22.5 (October 23, 2026); 259,223 stars. ([source](https://github.com/NousResearch/hermes-agent), as of Nov 1, 2026)
+**Hermes Agent** describes itself as "the self-improving AI agent built by Nous Research", with a built-in learning loop: it creates skills from experience, improves them during use, and searches its own past conversations. It has a built-in cron scheduler with delivery to any platform, can spawn subagents, and offers six built-in terminal backends (local, Docker, SSH, Modal, Daytona and Vercel Sandbox). It works with many model providers, including Nous Portal and OpenRouter. It installs on Linux, macOS, native Windows and Android (Termux), and there is also a Hermes Desktop app. MIT licence. ([source](https://github.com/NousResearch/hermes-agent), as of Nov 1, 2026)
 
-**kwant** is an open-source (AGPL-3.0, with a commercial option) self-hosted team of AI bots in one binary. Bots share channels and teams and hand work to each other with @mentions. It runs on your laptop, a VPS or Docker, and has a Mac app and a web app that works on a phone. Latest release: Mac app 0.6.0 (November 1, 2026); 16 stars on GitHub. ([kwant.si](https://kwant.si/), [GitHub](https://github.com/alexsergivan/kwant), as of Nov 1, 2026)
+**kwant** is an open-source (AGPL-3.0, with a commercial option) self-hosted team of AI bots in one Rust binary of about 50 MB, with shared chats and approvals, so you can check work before it is done. Use the web app or the Mac app, the Linux app (beta) or the Windows app (beta), or run it on a server with Docker. Agents can use your Claude, Codex or Grok accounts, an API key, or a local model. Recent changes are in the [changelog](https://kwant.si/changelog).
 
 ## Comparison table
 
 ```compare
-caption: As each project describes itself, checked November 1, 2026
+caption: As each project describes itself. OpenClaw and Hermes Agent checked November 1, 2026, kwant updated December 27, 2026
 | | OpenClaw | Hermes Agent | kwant |
 | --- | --- | --- | --- |
 | Built around | One assistant reached through chat channels | One self-improving agent with a learning loop | A team of bots with leads and hand-offs |
-| How you talk to it | Messaging channels (Discord, iMessage, Slack, Teams, Telegram, WhatsApp and 20+ more), Control UI, CLI, TUI | TUI, Hermes Desktop, and one gateway for Telegram, Discord, Slack, WhatsApp, Signal and email | Web app, Mac app |
+| How you talk to it | Messaging channels (Discord, iMessage, Slack, Teams, Telegram, WhatsApp and 20+ more), Control UI, CLI, TUI | TUI, Hermes Desktop, and one gateway for Telegram, Discord, Slack, WhatsApp, Signal and email | Web app, Mac app, Linux app, Windows app |
 | From your phone | Native iOS and Android apps, or any of its chat channels | Its chat channels; Termux install on Android | The web app, in the phone's browser |
-| Where it runs | Your computer (macOS, Linux, Windows); one Gateway can serve a team | Local, Docker, SSH, Modal, Daytona or Vercel Sandbox backends | Laptop, VPS or Docker; Mac app |
+| Where it runs | Your computer (macOS, Linux, Windows); one Gateway can serve a team | Local, Docker, SSH, Modal, Daytona or Vercel Sandbox backends | Mac, Linux, Windows, a server or VPS, Docker, Kubernetes (Helm) |
 | Models | Swappable Claude, Codex or local models | Many providers (Nous Portal, OpenRouter, OpenAI, your own endpoint) | Claude, Codex or Grok CLI logins, API keys, local Ollama, or any OpenAI-compatible server |
 | Scheduling | Built-in scheduler ("Automations") that can deliver to a chat channel or webhook | Built-in cron scheduler with delivery to any platform | Routines and cron rules, on your own machine |
 | Approvals and safety | Exec approvals with allowlists; tools run on the host for the main session unless you configure sandboxing | Dangerous-command approval (manual, smart or off) and container isolation | Three approval modes (ask, smart, off); payments always ask; optional Flight School tiers |
 | Licence | MIT | MIT | AGPL-3.0, commercial option |
-| Latest release (Nov 1, 2026) | v2026.10.9 | v0.22.5 | Mac 0.6.0 |
-| GitHub stars (Nov 1, 2026) | 393,569 | 259,223 | 16 |
 ```
 
 ## Pick OpenClaw if…
 
 - You want to message your agent from WhatsApp, iMessage, Telegram or Slack. kwant's interface is its own web and Mac apps, so it isn't the pick for that.
 - You want native apps on macOS, iOS, Android, Windows and Linux. kwant's desktop app is for Mac and Linux, with a Windows beta since 0.7.7.
-- You want a very large community around the project. By GitHub stars, OpenClaw is far larger than kwant (393,569 against 16), and that is a real advantage for help, plugins and examples.
+- You want a very large community around the project. OpenClaw has a much larger community than kwant, and that is a real advantage for help, plugins and examples.
 
 Check the [OpenClaw security guide](https://docs.openclaw.ai/gateway/security) before you connect other people: the README notes that tools run on the host for the main session unless you configure sandboxing.
 
@@ -74,7 +73,7 @@ kwant's own docs are direct about limits: its middle approval mode "guards again
 
 - **OpenClaw:** `curl -fsSL https://openclaw.ai/install.sh | bash` on macOS, Linux or WSL2, or `iwr -useb https://openclaw.ai/install.ps1 | iex` in Windows PowerShell. The installer provides Node.js if needed. If you already manage Node (24.22.1+ or 26.12.1+), `npm install -g openclaw@latest --allow-scripts=openclaw` (leave out the last flag on npm 11.15 and earlier). ([source](https://github.com/openclaw/openclaw), as of Nov 1, 2026)
 - **Hermes Agent:** `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash` on Linux, macOS or WSL2, or `iex (irm https://hermes-agent.nousresearch.com/install.ps1)` in Windows PowerShell. Android has its own Termux guide. ([source](https://github.com/NousResearch/hermes-agent), as of Nov 1, 2026)
-- **kwant:** download the Mac app (a universal .dmg, signed ad hoc and not notarized by Apple, so macOS asks you to click Open Anyway the first time), or on a server use Docker Compose or build the binary. The binary build needs Rust and Node on the build machine; the machine that runs it needs no Node.js. See the [install guide](https://kwant.si/docs/install).
+- **kwant:** download the Mac app (a universal .dmg, signed ad hoc and not notarized by Apple, so macOS asks you to click Open Anyway the first time). There is a Linux app (beta) and a Windows app (beta). The Windows installer is not code-signed yet, so SmartScreen warns the first time. On a Linux server, install with `curl -fsSL https://kwant.si/install.sh | sh`. You can also use Docker Compose or the Helm chart for Kubernetes. See the [install guide](https://kwant.si/docs/install).
 
 ## What we haven't compared
 

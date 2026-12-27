@@ -113,3 +113,39 @@ export function approvalScrollAction(s: { waiting: number; following: boolean; b
   if (s.waiting === 0 || s.buttonsVisible) return 'none';
   return 'notify';
 }
+
+/**
+ * isolation-notice-once: which cards stand in for the "needs you" strip, and the room (px) the composer keeps under the
+ * chat. The strip comes and goes with a card's Retry while the person scrolls, so the room must not follow the strip:
+ * the chat would jump, and the card would move back out of (or into) view. The room is always the one the composer needs
+ * at the very bottom of the chat, wherever the reader is: without the strip when the card shows in full down there, with
+ * it when newer messages push the card off the top. Pure: the answer depends on the place in the chat alone.
+ * Tops and bottoms are from the top of the scroller; `composer` is its height without the strip.
+ */
+export function roomForCards(s: {
+  scroll: { scrollTop: number; scrollHeight: number; clientHeight: number };
+  /** The bottom padding the chat has now, and what of it stays clear above the composer. */
+  padding: number;
+  clear: number;
+  composer: number;
+  /** The strip's height at the bottom of the chat, when it has something to show there. */
+  strip: number;
+  /** Every ask in the strip is on one of `cards`, so without them there is no strip. */
+  onlyCards: boolean;
+  cards: Array<{ id: string; top: number; bottom: number }>;
+  following: boolean;
+}): { room: number; atBottom: string[]; onScreen: string[] } {
+  const { scrollTop, scrollHeight, clientHeight } = s.scroll;
+  const fit = (room: number, up: number) =>
+    s.cards.filter((c) => fullyVisible({ top: c.top - up, bottom: c.bottom - up }, { top: 0, bottom: clientHeight - room })).map((c) => c.id);
+  const fitAtBottom = (room: number) => fit(room, Math.max(0, scrollHeight - s.padding + room + s.clear - clientHeight) - scrollTop);
+  let room = s.composer + (s.onlyCards ? 0 : s.strip);
+  let atBottom = fitAtBottom(room);
+  if (s.onlyCards && atBottom.length < s.cards.length) {
+    room = s.composer + s.strip;
+    atBottom = fitAtBottom(room);
+  }
+  // Following the chat, the reader is at the bottom or on the way there.
+  const onScreen = fit(room, 0);
+  return { room, atBottom, onScreen: s.following ? s.cards.map((c) => c.id).filter((id) => atBottom.includes(id) || onScreen.includes(id)) : onScreen };
+}
