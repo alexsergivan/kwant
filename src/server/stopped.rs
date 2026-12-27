@@ -233,6 +233,33 @@ mod tests {
         assert!(title(&one, 120).ends_with('…'));
     }
 
+    /// check-sentence-ends-cleanly: the question is kept from "Check whether" on, also when the bot's
+    /// name has a full stop in it, and what follows an earlier clip's "…" is a sentence too.
+    #[test]
+    fn a_long_title_keeps_the_whole_question_of_a_dr_ann_and_after_a_clip() {
+        let question = "Check whether it went out, then tell Dr. Ann in the chat whether to do it again.";
+        let why = "Dr. Ann's reply was cut off when kwant restarted, in the middle of sending a message on Slack";
+        for end in [".", "…"] {
+            let t = title(&format!("{why}{end} {question}"), 120);
+            assert!(t.chars().count() <= 120 && t.starts_with("Dr. Ann's reply") && t.ends_with(&format!("… {question}")), "{t}");
+        }
+        let action = "Retry in the chat sends your message again.";
+        let t = title(&format!("{why}… {action}"), 120);
+        assert!(t.chars().count() <= 120 && t.ends_with(&format!("… {action}")), "{t}");
+    }
+
+    /// Guard: "…" inside a sentence doesn't end it, and a question too long for a title is clipped
+    /// as before.
+    #[test]
+    fn other_long_titles_are_clipped_as_before() {
+        let inside = format!("Loading the page… then nothing came back {}", "for a long time ".repeat(8));
+        let t = title(&inside, 120);
+        assert!(t.starts_with("Loading the page… then nothing") && t.ends_with('…') && t.chars().count() <= 120, "{t}");
+        let name = "N".repeat(40);
+        let t = title(&format!("{name} stopped. Check whether it went out, then tell {name} in the chat whether to do it again."), 120);
+        assert!(t.starts_with(&format!("{name} stopped. Check whether it went out")) && t.ends_with('…') && t.chars().count() == 120, "{t}");
+    }
+
     #[test]
     fn only_a_persons_own_chat_gets_an_item() {
         assert!(for_turn(0, false, false, false, false, false));
