@@ -191,16 +191,15 @@ impl Database {
     }
 
     /// Card `newer` was made (or made waiting again) for its branch: every other `blocked` or
-    /// `failed` card of the same `(space, folder, branch)` with another commit becomes
+    /// `failed` card of the branch in `folder` (its own, or another checkout of its repo) becomes
     /// `superseded` by it (0.9.7). The cards it changed, to notify.
-    pub async fn supersede_prepush_cards_beside(&self, newer: &PrepushRow) -> Result<Vec<PrepushRow>, DbError> {
+    pub async fn supersede_prepush_cards_beside(&self, newer: &PrepushRow, folder: &str) -> Result<Vec<PrepushRow>, DbError> {
         let ids: Vec<(String,)> = sqlx::query_as(
-            "SELECT id FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? AND head_sha != ? AND id != ? AND status IN ('blocked', 'failed')",
+            "SELECT id FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? AND id != ? AND status IN ('blocked', 'failed')",
         )
         .bind(&newer.space_id)
-        .bind(&newer.folder)
+        .bind(folder)
         .bind(&newer.branch)
-        .bind(&newer.head_sha)
         .bind(&newer.id)
         .fetch_all(&self.pool)
         .await?;
@@ -572,33 +571,44 @@ impl Database {
         self.prepush_card(id).await
     }
 
-    /// Whether anyone pushed `row`'s branch again since: a newer card on it in the space, from any
-    /// folder and whatever came of it.
-    pub async fn prepush_pushed_since(&self, row: &PrepushRow) -> Result<bool, DbError> {
-        let newer: Option<(String,)> =
-            sqlx::query_as("SELECT id FROM dev_prepush_cards WHERE space_id = ? AND branch = ? AND id != ? AND created_at >= ? LIMIT 1")
-                .bind(&row.space_id)
-                .bind(&row.branch)
-                .bind(&row.id)
-                .bind(row.created_at)
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(newer.is_some())
+    /// The folders a branch named as `row`'s was pushed from since, whatever came of it. The caller
+    /// checks which of them are `row`'s repo.
+    pub async fn prepush_folders_pushed_since(&self, row: &PrepushRow) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar("SELECT DISTINCT folder FROM dev_prepush_cards WHERE space_id = ? AND branch = ? AND id != ? AND created_at >= ?")
+            .bind(&row.space_id)
+            .bind(&row.branch)
+            .bind(&row.id)
+            .bind(row.created_at)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// The other folders with a `blocked` or `failed` card of a branch named as `newer`'s. The
+    /// caller checks which of them are `newer`'s repo.
+    pub async fn prepush_folders_waiting(&self, newer: &PrepushRow) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar("SELECT DISTINCT folder FROM dev_prepush_cards WHERE space_id = ? AND branch = ? AND folder != ? AND status IN ('blocked', 'failed')")
+            .bind(&newer.space_id)
+            .bind(&newer.branch)
+            .bind(&newer.folder)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// Marks a `blocked` or `failed` card as one whose bot stopped without pushing a fix
     /// (`stopped_without_push` in its card JSON), so it waits for the person: the card, or `None`
-    /// when it was settled, or its branch pushed again, in the meantime (nothing changed).
+    /// when it was settled, or its branch pushed again from its folder, in the meantime (nothing
+    /// changed).
     pub async fn mark_prepush_stopped(&self, row: &PrepushRow) -> Result<Option<PrepushRow>, DbError> {
         let r = sqlx::query(
             "UPDATE dev_prepush_cards
              SET card = json_set(CASE WHEN json_valid(card) THEN card ELSE '{}' END, '$.stopped_without_push', json('true')), updated_at = ?
              WHERE id = ? AND status IN ('blocked', 'failed') AND overridden_by IS NULL
-               AND NOT EXISTS (SELECT 1 FROM dev_prepush_cards n WHERE n.space_id = ? AND n.branch = ? AND n.id != ? AND n.created_at >= ?)",
+               AND NOT EXISTS (SELECT 1 FROM dev_prepush_cards n WHERE n.space_id = ? AND n.folder = ? AND n.branch = ? AND n.id != ? AND n.created_at >= ?)",
         )
         .bind(now_ms())
         .bind(&row.id)
         .bind(&row.space_id)
+        .bind(&row.folder)
         .bind(&row.branch)
         .bind(&row.id)
         .bind(row.created_at)

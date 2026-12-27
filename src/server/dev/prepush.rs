@@ -1275,6 +1275,23 @@ pub async fn same_repo(state: &AppState, a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the cards of folders `a` and `b` are of one repo ([`same_repo`]), or `None` when kwant
+/// can't tell: a GitHub tool's card (`mcp:`) has no folder, and a removed worktree is gone.
+async fn one_repo(state: &AppState, a: &str, b: &str) -> Option<bool> {
+    if a == b {
+        return Some(true);
+    }
+    if a.starts_with("mcp:") || b.starts_with("mcp:") {
+        return None;
+    }
+    let (a, b) = (Path::new(a), Path::new(b));
+    if same_repo(state, a, b).await {
+        return Some(true);
+    }
+    let there = Repo::local(a, &state.config.data_dir).await.is_ok() && Repo::local(b, &state.config.data_dir).await.is_ok();
+    there.then_some(false)
+}
+
 /// The push address of `origin` in `dir`, without a trailing `/` or `.git`.
 async fn push_address(state: &AppState, dir: &Path) -> Option<String> {
     let repo = Repo::local(dir, &state.config.data_dir).await.ok()?;
@@ -1404,11 +1421,21 @@ async fn grant_for(state: &AppState, kwant_id: &str, card: &PrepushRow) -> Optio
     covers.then(|| PrepushGrant { id: row.id, kind: row.kind, pressed_card_id: row.card_id, card_id: card.id.clone() })
 }
 
-/// Makes the other waiting cards of `newer`'s branch `superseded` and tells open pages (0.9.7).
+/// Makes the other waiting cards of `newer`'s branch `superseded` and tells open pages (0.9.7), in
+/// its folder and in every other checkout of its repo (held-push-card-stays-current).
 async fn supersede_beside(state: &AppState, newer: &PrepushRow) {
-    match state.db.supersede_prepush_cards_beside(newer).await {
-        Ok(rows) => rows.iter().for_each(|r| notify(state, r)),
-        Err(e) => tracing::warn!(card = %newer.id, "dev: could not supersede older pre-push cards: {e}"),
+    let elsewhere = state.db.prepush_folders_waiting(newer).await.unwrap_or_else(|e| {
+        tracing::warn!(card = %newer.id, "dev: could not read the waiting pre-push cards of other folders: {e}");
+        Vec::new()
+    });
+    for folder in std::iter::once(&newer.folder).chain(&elsewhere) {
+        if one_repo(state, &newer.folder, folder).await != Some(true) {
+            continue;
+        }
+        match state.db.supersede_prepush_cards_beside(newer, folder).await {
+            Ok(rows) => rows.iter().for_each(|r| notify(state, r)),
+            Err(e) => tracing::warn!(card = %newer.id, "dev: could not supersede older pre-push cards: {e}"),
+        }
     }
 }
 
@@ -1628,11 +1655,20 @@ async fn follow_author(state: &AppState, row: &PrepushRow, origin: Option<crate:
 }
 
 /// Card `row` as it is now while it is still its bot's to clear, or `None`: settled, handed to the
-/// person, or its branch pushed again since.
+/// person, or its branch pushed again since. The same branch name in another repo is another push;
+/// one kwant can't compare ([`one_repo`]) may be the fix, so it counts.
 async fn still_the_bots(state: &AppState, row: &PrepushRow) -> Result<Option<PrepushRow>, crate::db::DbError> {
     let Some(now) = state.db.prepush_card(&row.id).await? else { return Ok(None) };
     let held = (now.status == BLOCKED || now.status == PREPUSH_FAILED) && now.overridden_by.is_none() && !needs_you(&now);
-    Ok((held && !state.db.prepush_pushed_since(row).await?).then_some(now))
+    if !held {
+        return Ok(None);
+    }
+    for folder in state.db.prepush_folders_pushed_since(row).await? {
+        if one_repo(state, &row.folder, &folder).await != Some(false) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(now))
 }
 
 /// Returns once the bot that pushed `row` has nothing under way that could still push the fix.
