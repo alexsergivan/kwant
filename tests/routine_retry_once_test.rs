@@ -30,14 +30,20 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 /// `DIES` waits a moment (so AutoFix has linked the retry before it ends), then exits with no
-/// output: a model that died. Anything else is a plain answer.
+/// output: a model that died. `STAYS` works until it is stopped, so it can't die before a Stop gets
+/// to it; only the first run does ([`running_turn`] clears the file below), a later one dies.
+/// Anything else is a plain answer. The first two leave their process id in the file the prompt
+/// names in `STARTED[…]` (see [`Env::routine`]), renamed into place so it is never half written.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
 esac
 for a; do last="$a"; done
+file=$(printf '%s\n' "$last" | sed -n 's/.*STARTED\[\([^]]*\)].*/\1/p' | head -n 1)
+started() { echo $$ > "$file.new" && mv "$file.new" "$file"; }
 case "$last" in
-  *DIES*) sleep 1; exit 3 ;;
+  *STAYS*) [ -e "$file" ] || { started; exec sleep 300; }; sleep 1; exit 3 ;;
+  *DIES*) started; sleep 1; exit 3 ;;
   *) printf '%s\n' '{"type":"result","is_error":false,"num_turns":1,"result":"answer"}' ;;
 esac
 "#;
@@ -82,7 +88,7 @@ struct Env {
     rx: tokio::sync::broadcast::Receiver<RuntimeEvent>,
     stop: CancellationToken,
     kwant_id: String,
-    _tmp: tempfile::TempDir,
+    tmp: tempfile::TempDir,
 }
 
 impl Drop for Env {
@@ -127,7 +133,7 @@ async fn setup() -> Env {
     let rx = state.event_sender.subscribe();
     let stop = CancellationToken::new();
     missions::listener::spawn(state.clone(), stop.clone());
-    Env { app, state, rx, stop, kwant_id, _tmp: tmp }
+    Env { app, state, rx, stop, kwant_id, tmp }
 }
 
 /// What the person was told while a routine ran: its notices and its chat lines.
@@ -138,7 +144,14 @@ struct Told {
 }
 
 impl Env {
+    /// Where the fake claude says it started. In this test's own folder: the tests of this file
+    /// share the fake claude and can run at the same time, and another test's must not count.
+    fn cli_started(&self) -> PathBuf {
+        self.tmp.path().join("cli-started")
+    }
+
     async fn routine(&self, instructions: &str) -> String {
+        let instructions = format!("{instructions} STARTED[{}]", self.cli_started().display());
         let r = ok(
             &self.app,
             "POST",
@@ -288,17 +301,43 @@ async fn a_routine_whose_model_dies_after_a_harmless_busy_step_is_still_retried_
     assert!(runs.iter().all(|r| !r.error.clone().unwrap_or_default().contains("busy")), "{runs:?}");
 }
 
-/// Runs the routine (Run now) and waits until its turn is working; returns the turn's id.
+/// Runs the routine (Run now) and waits until its turn is working and its claude has started;
+/// returns the turn's id. "running" alone is too early for a Stop: one that lands before the claude
+/// starts ends the turn at once, rightly without a word about a step it can't have made yet.
 async fn running_turn(env: &Env, id: &str) -> String {
+    // One an earlier run left says nothing about this one
+    let _ = std::fs::remove_file(env.cli_started());
     let (s, run) = call(&env.app, "POST", &format!("/api/routines/{id}/run"), None).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{run}");
+    let mut turn = None;
     for _ in 0..800 {
-        if let Some(t) = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.kwant_id && t.state == "running") {
-            return t.turn_id;
+        turn = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.kwant_id && t.state == "running");
+        if turn.is_some() {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("the routine's turn never started");
+    let turn = turn.expect("the routine's turn never started").turn_id;
+    for _ in 0..800 {
+        if env.cli_started().exists() {
+            return turn;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the routine's claude never started");
+}
+
+/// The claude [`running_turn`] saw start is gone: the Stop ended it, nothing is left behind.
+async fn the_cli_is_gone(env: &Env) {
+    let pid = std::fs::read_to_string(env.cli_started()).unwrap();
+    for _ in 0..800 {
+        let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap();
+        if !alive.success() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("claude ({}) is still running after the Stop", pid.trim());
 }
 
 /// stopped-task-stays-stopped: with AutoFix on or off, a routine run the person stopped (Stop's
@@ -307,10 +346,11 @@ async fn running_turn(env: &Env, id: &str) -> String {
 async fn a_routine_you_stop_stays_stopped(mode: &str, body: fn(&str, &str) -> Value) {
     let mut env = setup().await;
     env.state.db.set_setting(missions::autofix::SETTING, mode).await.unwrap();
-    let id = env.routine("DIES summarise yesterday.").await;
+    let id = env.routine("STAYS summarise yesterday.").await;
     let turn = running_turn(&env, &id).await;
     let stopped = ok(&env.app, "POST", "/api/chat/cancel", Some(body(&env.kwant_id, &turn))).await;
     assert_eq!(stopped["cancelled"], 1, "{stopped}");
+    the_cli_is_gone(&env).await;
     let told = env.told_until_runs_end(&id, 1).await;
 
     let runs = env.runs(&id).await;
@@ -368,7 +408,7 @@ async fn a_routine_you_stop_stays_stopped_with_autofix_off() {
 #[tokio::test]
 async fn a_lost_routine_run_is_still_retried() {
     let mut env = setup().await;
-    let id = env.routine("DIES summarise yesterday.").await;
+    let id = env.routine("STAYS summarise yesterday.").await;
     let turn = running_turn(&env, &id).await;
     assert_eq!(env.state.turns.cancel_lost(&turn), 1);
     env.told_until_runs_end(&id, 2).await;
@@ -390,11 +430,12 @@ async fn in_a_thread(env: &Env, routine: &str) -> String {
 #[tokio::test]
 async fn a_routine_you_stop_in_its_thread_stays_stopped() {
     let mut env = setup().await;
-    let id = env.routine("DIES summarise yesterday.").await;
+    let id = env.routine("STAYS summarise yesterday.").await;
     let thread = in_a_thread(&env, &id).await;
     running_turn(&env, &id).await;
     let stopped = ok(&env.app, "POST", &format!("/api/threads/{thread}/cancel"), None).await;
     assert_eq!(stopped["cancelled"], 1, "the run's turn is the thread's: {stopped}");
+    the_cli_is_gone(&env).await;
     let told = env.told_until_runs_end(&id, 1).await;
 
     let runs = env.runs(&id).await;
@@ -440,6 +481,7 @@ where
     }
     let stopped = stop(env.app.clone(), turn.clone()).await;
     assert!(stopped["cancelled"].as_u64() >= Some(1), "{stopped}");
+    the_cli_is_gone(env).await;
     let told = env.told_until_runs_end(id, 1).await;
 
     let runs = env.runs(id).await;
@@ -467,7 +509,7 @@ fn says_to_check_the_send(error: &str) {
 #[tokio::test]
 async fn a_routine_you_stop_after_a_busy_send_says_to_check_it() {
     let mut env = setup().await;
-    let id = env.routine("DIES post the digest.").await;
+    let id = env.routine("STAYS post the digest.").await;
     let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), false, stop_the_turn).await;
     says_to_check_the_send(&error);
 }
@@ -476,7 +518,7 @@ async fn a_routine_you_stop_after_a_busy_send_says_to_check_it() {
 #[tokio::test]
 async fn a_routine_you_stop_in_its_thread_after_a_busy_send_says_to_check_it() {
     let mut env = setup().await;
-    let id = env.routine("DIES post the digest.").await;
+    let id = env.routine("STAYS post the digest.").await;
     let thread = in_a_thread(&env, &id).await;
     let stop = |app: Router, _| async move { ok(&app, "POST", &format!("/api/threads/{thread}/cancel"), None).await };
     let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), false, stop).await;
@@ -487,7 +529,7 @@ async fn a_routine_you_stop_in_its_thread_after_a_busy_send_says_to_check_it() {
 #[tokio::test]
 async fn a_routine_stopped_with_everything_after_a_busy_send_says_to_check_it() {
     let mut env = setup().await;
-    let id = env.routine("DIES post the digest.").await;
+    let id = env.routine("STAYS post the digest.").await;
     let stop = |app: Router, _| async move { ok(&app, "POST", "/api/chat/cancel", None).await };
     let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), false, stop).await;
     says_to_check_the_send(&error);
@@ -497,7 +539,7 @@ async fn a_routine_stopped_with_everything_after_a_busy_send_says_to_check_it() 
 #[tokio::test]
 async fn a_routine_you_stop_after_a_harmless_busy_step_says_only_that() {
     let mut env = setup().await;
-    let id = env.routine("DIES read the digest.").await;
+    let id = env.routine("STAYS read the digest.").await;
     let error = stopped_after_a_step(&mut env, &id, json!({"action": "scroll"}), false, stop_the_turn).await;
     assert_eq!(error, "stopped by the user");
 }
@@ -506,7 +548,7 @@ async fn a_routine_you_stop_after_a_harmless_busy_step_says_only_that() {
 #[tokio::test]
 async fn a_routine_you_stop_after_an_answered_send_says_only_that() {
     let mut env = setup().await;
-    let id = env.routine("DIES post the digest.").await;
+    let id = env.routine("STAYS post the digest.").await;
     let error = stopped_after_a_step(&mut env, &id, json!({"action": "click", "name": "Send"}), true, stop_the_turn).await;
     assert_eq!(error, "stopped by the user");
 }
