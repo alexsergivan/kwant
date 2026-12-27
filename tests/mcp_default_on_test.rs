@@ -1,5 +1,8 @@
 //! MCP servers are on for every kwant by default; a kwant opts out per server.
 
+#[path = "common/shared_row.rs"]
+mod shared_row;
+
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -168,4 +171,26 @@ async fn deleting_a_server_removes_its_opt_outs() {
     for k in &kwants {
         assert_eq!(turn_servers(&state, &k.id).await, vec!["notion"]);
     }
+}
+
+/// mac-link: a server shared from a Mac is on for every bot too, for as long as it is switched on
+/// there, and a bot can have it off.
+#[tokio::test]
+async fn a_macs_server_is_on_for_every_bot_while_it_is_shared() {
+    let (state, _app, _tmp) = env().await;
+    let db = &state.db;
+    let kwants = db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap();
+    let (a, b) = (kwants[0].id.clone(), kwants[1].id.clone());
+    let id = shared_row::mac_shares(db, Some("notes")).await.unwrap();
+    assert_eq!(turn_servers(&state, &a).await, vec!["notes"], "its Mac isn't online: a call says so");
+    db.set_kwant_mcp_servers(&a, &[]).await.unwrap();
+    assert!(turn_servers(&state, &a).await.is_empty());
+    assert_eq!(turn_servers(&state, &b).await, vec!["notes"]);
+
+    // Switched off on the Mac, and on again
+    shared_row::mac_shares(db, None).await;
+    assert!(turn_servers(&state, &b).await.is_empty());
+    assert_eq!(shared_row::mac_shares(db, Some("notes")).await, Some(id));
+    assert_eq!(turn_servers(&state, &b).await, vec!["notes"]);
+    assert!(turn_servers(&state, &a).await.is_empty(), "still off for this one");
 }

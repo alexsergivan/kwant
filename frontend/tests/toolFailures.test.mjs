@@ -117,3 +117,14 @@ test('34g: a line whose connection was deleted ends in a grey "Removed.", not "I
   assert.match(gone, /lucide-unplug/);
   assert.match(gone, /^<div[^>]*text-zinc-400/);
 });
+
+test('mac-link: a Mac that was away is a line without a button, and says when it works again', () => {
+  const line = { connection: 'echo', key: 'device:d1', cause: 'device_offline', needs_you: false, fix: null };
+  const away = m.parseToolFailureMeta(meta({ ...line, line: 'Ben couldn’t use echo: Studio Mac is offline. Open kwant on it.' }));
+  assert.equal(away.cause, 'device_offline');
+  const html = ui.line({ meta: away, onFix: () => {} });
+  assert.match(html, /Studio Mac is offline\. Open kwant on it\./);
+  assert.doesNotMatch(html, /<button/);
+  const back = m.parseToolFailureMeta(meta({ ...line, line: 'Ben couldn’t use echo: Studio Mac was offline.', resolved_at: '2026-12-27T10:00:00Z' }));
+  assert.match(ui.line({ meta: back, onFix: () => {} }), /Studio Mac was offline\.[\s\S]*It works again\./);
+});
