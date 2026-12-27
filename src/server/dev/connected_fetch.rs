@@ -464,6 +464,7 @@ mod tests {
             "cd \"my app && git fetch origin main",
             "cd \"../my app\" && git fetch origin main",
             "cd \"/tmp\" && git fetch origin main",
+            "cd \"my app\"\u{a0} && git fetch origin main",
         ] {
             assert_eq!(parse(c, t.path()), None, "{c}");
         }

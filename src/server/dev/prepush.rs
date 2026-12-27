@@ -4676,6 +4676,7 @@ mod friction_tests {
             "cd 'my \"app'".to_string(),
             "cd \"my\\ app\"".to_string(),
             "cd \"my app".to_string(),
+            "cd \"my app\"\u{a0}".to_string(),
         ] {
             let cmd = format!("{cd} && git push origin feat/x");
             assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
