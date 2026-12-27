@@ -35,7 +35,7 @@ use tower::ServiceExt;
 /// How the note in the lead's turn begins.
 const NOTE: &str = "[What the person wrote to your teammates]";
 
-const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
+const FAKE_CLAUDE: &str = r####"#!/usr/bin/env python3
 import json, os, re, sys, time
 args = sys.argv[1:]
 if args and args[0] == "auth":
@@ -56,7 +56,7 @@ for _ in range(600):
 say = re.findall(r"SAY:([a-z]+)", asked)
 print(json.dumps({"type": "result", "is_error": False, "num_turns": 1,
     "result": "teammate says " + say[-1] if say else "noted"}))
-"#;
+"####;
 
 fn prompts_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
