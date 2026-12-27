@@ -1761,6 +1761,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_hidden_with_a_value_still_holds_the_command_together() {
+        for (text, want) in [
+            // the opening one
+            ("mysql --token `cat a | head` -ptulip8", "mysql --token [redacted] a | head` -p[redacted]"),
+            ("mysql --token $(cat a | head) -p tulip8 -u bob", "mysql --token [redacted] a | head) -p [redacted] -u bob"),
+            ("redis-cli --token ${A:-a ; b} -a tulip8", "redis-cli --token [redacted] ; b} -a [redacted]"),
+            ("mysql --token `https://bob:tulip7@h/x | head` -ptulip8", "mysql --token [redacted]]@h/x | head` -p[redacted]"),
+            // the closing one, alone or behind an escaped or a stray one
+            ("mysql -u `cat a | grep token=` -ptulip8", "mysql -u `cat a | grep token=[redacted] -p[redacted]"),
+            ("mysql api key: `cat a | grep token=tulip7` -ptulip8", "mysql api key: `cat a | grep token=[redacted] -p[redacted]"),
+            ("mysql -u `echo \\`cat a | grep token=tulip7\\`` -ptulip8", "mysql -u `echo \\`cat a | grep token=[redacted] -p[redacted]"),
+            ("mysql -h it`s `cat a | grep token=tulip7` -ptulip8", "mysql -h it`s `cat a | grep token=[redacted] -p[redacted]"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+        // here the separator does end the command
+        for (text, want) in [
+            ("mysql --token $(cat a) db && ssh -p 2222 $(cat b)", "mysql --token [redacted] a) db && ssh -p 2222 $(cat b)"),
+            ("mysql --token `cat a | head` && mkdir -p out", "mysql --token [redacted] a | head` && mkdir -p out"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+        }
+    }
+
+    #[test]
     fn masking_twice_changes_nothing() {
         // eval 10: a stored (masked) excerpt was masked again and showed `[redacted]]`
         for text in [
