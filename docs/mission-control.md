@@ -934,6 +934,7 @@ message in the channel with meta
 
 ```json
 {"kind": "handoff_capped", "lead": "<lead id>", "waiting": ["<name>"], "waiting_ids": ["<id>"],
+ "waits_for": {"<id>": "<hand-off id>"},
  "sent": 64, "text": "<the lead's reply>", "user_prompt": "<the person's message>", "resumed": false}
 ```
 
@@ -941,7 +942,10 @@ and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Co
 "continue" to carry on." It works like the `budget_paused` notice: `POST
 /api/chains/:message_id/continue` (person only; 409 once continued, 410 if the lead is gone), or the
 person typing "continue" while it's the newest bot message. Continuing sets `resumed` true and hands
-only the waiting teammates the lead's reply, with a fresh allowance.
+only the waiting teammates the lead's reply, with a fresh allowance. `waits_for` says which hand-off
+from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
+then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
+wait. A notice from an older version has no `waits_for`.
 
 ## 17. Performance Market (Phase D1, report-only)
 
