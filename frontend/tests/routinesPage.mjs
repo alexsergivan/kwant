@@ -20,11 +20,12 @@ const q = new URLSearchParams(location.search), noop = () => {};
 localStorage.setItem('kwant_theme', q.get('theme'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
 window.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
-createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen flex text-zinc-100 overflow-hidden font-sans"><RoutinesPage kwants={[{ id: 'k1', name: 'Ann' }]} channels={[]} focus={{ id: 'hint', mode: 'pause', nonce: 1 }} phone={innerWidth < 640} onBack={noop} /></div>);
+createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen flex transition-none text-zinc-100 overflow-hidden font-sans"><RoutinesPage kwants={[{ id: 'k1', name: 'Ann' }]} channels={[]} focus={{ id: 'hint', mode: 'pause', nonce: 1 }} phone={innerWidth < 640} onBack={noop} /></div>);
 `;
 
-/** The page's script and stylesheet: src/ bundled, and the real Tailwind build of every sheet main.tsx loads. */
-export async function buildPage() {
+/** The page's script and stylesheet: src/ bundled, and the real Tailwind build of every sheet main.tsx loads. `entry` is
+ *  the script that draws the page. */
+export async function buildPage(entry = ENTRY) {
   const stubs = { name: 'routines-page', setup(b) {
     b.onResolve({ filter: /^virtual:kwant-whatsnew$/ }, (a) => ({ path: a.path, namespace: 'whatsnew' }));
     b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(), loader: 'js' }));
@@ -35,7 +36,7 @@ export async function buildPage() {
   const tailwind = promisify(execFile)(process.execPath, [`${root}node_modules/tailwindcss/lib/cli.js`, '-i', '-'], { cwd: root, maxBuffer: 1 << 26 });
   tailwind.child.stdin.end(sheets.join('\n'));
   const [js, css] = await Promise.all([
-    build({ stdin: { contents: ENTRY, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
+    build({ stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
       define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
     tailwind.then((r) => r.stdout),
   ]);
