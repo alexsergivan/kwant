@@ -56,10 +56,10 @@ export const ROUTINES = [
   routine('hint', 'Sum up the week'),
 ];
 
-export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', scale = 1 }) {
+export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', scale = 1, touch = false }) {
   const fonts = `${root}src/assets/fonts/`;
   const html = readFileSync(`${root}index.html`, 'utf8').replace(/<script type="module"[^>]*><\/script>/, '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>');
-  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, hasTouch: touch, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
   const page = await context.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
@@ -68,7 +68,7 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (path === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: js });
-    if (path === '/app.css') return route.fulfill({ contentType: 'text/css', body: css });
+    if (path === '/app.css') return route.fulfill({ contentType: 'text/css', body: `${css}\n*, ::before, ::after { transition: none !important; }` }); // a width read right after a change is the final one
     if (path === '/api/routines') return json(ROUTINES);
     if (/^\/api\/routines\/[^/]+\/run$/.test(path)) return json({ id: 'run1', status: 'skipped' });
     if (/^\/api\/routines\/[^/]+\/runs$/.test(path)) return json([]);
@@ -82,6 +82,21 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
   await page.getByText('Turn the switch off to pause it.').waitFor();
   await page.evaluate(() => document.fonts.ready);
   return page;
+}
+
+/** The add box, in px: the room its text has, how wide that text is, and where the box, the text and Enter are. */
+export async function readAddBox(page) {
+  return page.evaluate(async () => {
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+    const form = document.querySelector('[data-routine-add-row]'), input = form.querySelector('input'), style = getComputedStyle(input), text = document.createElement('span');
+    text.textContent = input.placeholder;
+    Object.assign(text.style, { position: 'fixed', whiteSpace: 'pre', fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, letterSpacing: style.letterSpacing });
+    document.body.append(text);
+    const width = text.getBoundingClientRect().width, left = form.getBoundingClientRect().left;
+    text.remove();
+    return { text: input.placeholder, name: input.getAttribute('aria-label'), width, room: input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      boxes: [form, input, form.querySelector('button')].map((e) => e.getBoundingClientRect()).map((b) => [b.left - left, b.width, b.height].map(Math.round)) };
+  });
 }
 
 /** Every row's four buttons, in px: where they are, how much room their words have, and the icons that show. */
