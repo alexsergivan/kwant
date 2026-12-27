@@ -2,6 +2,8 @@
 //! Full turns on the fake claude, which prints the tool calls and results each test gives it.
 
 mod common;
+#[path = "common/fake_mac.rs"]
+mod fake_mac;
 
 use axum::http::StatusCode;
 use common::*;
@@ -205,4 +207,44 @@ async fn servers_that_did_not_start_say_so() {
     let items = waiting(&env).await;
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0]["connection"], "GitHub");
+}
+
+/// mac-link: an offline Mac is one line per turn, whatever the bot tried there, and the line says
+/// so once the Mac is back. A tool's own error on the Mac is the bot's business.
+#[tokio::test]
+async fn an_offline_mac_is_one_line_a_turn_that_closes_when_it_is_back() {
+    let env = setup().await;
+    kwnt::server::tool_failures::spawn_device_lines(env.state.clone(), Default::default());
+    let bot = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let (mut mac, work, id) = fake_mac::echo_linked_to(&env.state, env.app.clone()).await;
+    let device = mac.device_id.clone();
+
+    let own = "echo on Studio Mac couldn't finish this step: HTTP 401 Unauthorized";
+    turn(&env, "tfmac0", &call("tfmac0_1", "mcp__echo__echo", Some(own))).await;
+    assert!(failure_lines(&env).await.is_empty(), "{:?}", failure_lines(&env).await);
+
+    work.cut();
+    wait_for("the Mac to be offline", || async { !env.state.device_links.online(&id).await.unwrap() }).await;
+    let offline = "Studio Mac is offline, so echo can't be used right now. It didn't run. Ask them to open kwant on that Mac.";
+    let tried: Vec<Value> = ["tfmac1_1", "tfmac1_2"].iter().flat_map(|step| call(step, "mcp__echo__echo", Some(offline))).collect();
+    turn(&env, "tfmac1", &tried).await;
+    let lines = failure_lines(&env).await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (m, v) = &lines[0];
+    assert_eq!(m.text, format!("{bot} couldn’t use echo: Studio Mac is offline. Open kwant on it."));
+    assert_eq!((&v["cause"], &v["key"], &v["needs_you"]), (&json!("device_offline"), &json!(format!("device:{device}")), &json!(false)));
+    assert!(v["resolved_at"].is_null() && v["fix"].is_null(), "{v}");
+    assert_eq!((&v["device"]["server_id"], &v["device"]["why"]), (&json!(id), &json!("offline")));
+
+    // Still offline in the next turn: said again there
+    turn(&env, "tfmac2", &call("tfmac2_1", "mcp__echo__echo", Some(offline))).await;
+    assert_eq!(failure_lines(&env).await.len(), 2);
+
+    // Back: both lines say so, and nothing starts by itself
+    let base = format!("http://127.0.0.1:{}", env.state.config.port);
+    let client = kwnt::server::signin::Client { browser: "kwant on Mac".into(), ip: "203.0.113.9".into() };
+    let cookie = env.state.api_token.signin.create_session(kwnt::server::signin::Via::Device, &client);
+    let _back = mac.link(&base, &cookie).await.unwrap();
+    wait_for("the lines to close", || async { failure_lines(&env).await.iter().all(|(_, v)| !v["resolved_at"].is_null()) }).await;
+    assert!(env.state.turns.active_turns().is_empty());
 }

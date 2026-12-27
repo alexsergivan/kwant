@@ -3,6 +3,8 @@
 //! without another card. A late Deny just closes it.
 
 mod common;
+#[path = "common/shared_row.rs"]
+mod shared_row;
 
 use common::*;
 use kwnt::mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, UNANSWERED_TEXT};
@@ -365,4 +367,36 @@ async fn an_unanswered_call_is_saved_as_unanswered_in_the_chat() {
         .await
         .unwrap();
     assert_eq!(waiting.len(), 1, "the card stays open");
+}
+
+/// mac-link: a late Allow for a step on the person's Mac covers that one step, also for a bot
+/// whose approvals are off.
+#[tokio::test]
+async fn a_late_allow_for_a_mac_covers_one_step() {
+    let env = setup().await;
+    shared_row::mac_shares(&env.state.db, Some("notes")).await.unwrap();
+    env.state.db.set_kwant_approvals(&env.a, "off").await.unwrap();
+    let step = |text: &str| ToolApprovalRequest {
+        tool_name: "mcp__notes__add".into(),
+        server: "notes".into(),
+        tool: "add".into(),
+        ..request(&env, json!({"text": text}))
+    };
+    let a = approver(&env, Duration::from_millis(200));
+    assert_eq!(a.decide(step("LATE_MAC_MARK")).await, ApprovalOutcome::Unanswered, "asks with approvals off");
+    let waiting = env.state.db.list_approvals(&kwnt::db::spaces::SpaceId::default_space(), Some("waiting"), Some(&env.a)).await.unwrap();
+    let ticket = waiting.first().expect("a waiting card").id.clone();
+    let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{ticket}/resolve"), Some(json!({"decision": "allow_once"}))).await;
+    assert_eq!((s.as_u16(), &v["resumed"]), (200, &json!("new_turn")), "{v}");
+    wait_for("the resumed turn", || async { !invocations_with("LATE_MAC_MARK").is_empty() }).await;
+    // The stub's turn ends without the step, and its Allow goes with it
+    wait_reply(&env, &env.a, "answer none").await;
+    wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+    let mark = json!({"text": "LATE_MAC_MARK"});
+    wait_for("the unused Allow to be dropped", || async { !env.state.broker.drop_grant(&env.a, &env.a, "mcp__notes__add", &mark).await }).await;
+
+    env.state.broker.grant_once(&env.a, &env.a, "mcp__notes__add", &json!({"text": "one"})).await;
+    assert_eq!(a.decide(step("another")).await, ApprovalOutcome::Unanswered, "not what was allowed");
+    assert_eq!(a.decide(step("one")).await, ApprovalOutcome::Allowed);
+    assert_eq!(a.decide(step("one")).await, ApprovalOutcome::Unanswered, "once");
 }

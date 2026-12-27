@@ -2,6 +2,9 @@
 //! space and channels, each change shown as a card the person can undo; and everything that stays
 //! with the person (secrets, sign-ins, approvals, MCP installs, the computer, other spaces).
 
+#[path = "common/shared_row.rs"]
+mod shared_row;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -875,4 +878,31 @@ async fn computer_choice_is_person_only() {
         .body(Body::from(json!({"mode": "mars"}).to_string()))
         .unwrap();
     assert_eq!(e.app.clone().oneshot(req).await.unwrap().status(), StatusCode::BAD_REQUEST, "past the guard, into the handler");
+}
+
+/// mac-link: a bot that saves another's tool servers leaves what the person's Mac shares as it was,
+/// unless it names it; and Undo gives back what was there.
+#[tokio::test]
+async fn a_bots_list_of_tool_servers_leaves_the_macs_alone_unless_it_names_them() {
+    let e = setup().await;
+    let token = turn(&e, "t-mac-tools").await;
+    let notes = tool_server(&e, "notes").await;
+    let desk = shared_row::mac_shares(&e.state.db, Some("desk")).await.unwrap();
+    let id = chef(&e).await;
+    let on = || async { e.state.db.get_kwant_mcp_server_ids(&id).await.unwrap() };
+    assert_eq!(on().await, vec![desk.clone(), notes.clone()], "by name");
+
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "mcp_servers": []})).await;
+    assert_eq!(on().await, vec![desk.clone()], "left out isn't switched off");
+    undo_last(&e).await;
+    assert_eq!(on().await, vec![desk.clone(), notes.clone()]);
+
+    // The person switched it off: a list without it doesn't switch it on, one with it does
+    e.state.db.set_kwant_mcp_servers(&id, std::slice::from_ref(&notes)).await.unwrap();
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "mcp_servers": []})).await;
+    assert!(on().await.is_empty());
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "mcp_servers": ["desk"]})).await;
+    assert_eq!(on().await, vec![desk]);
+    undo_last(&e).await;
+    assert!(on().await.is_empty());
 }

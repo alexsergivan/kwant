@@ -2,6 +2,9 @@
 //! Always accept. A proposal creates nothing; only the person decides; decisions and the policy
 //! are remembered per space and shown to the space's bots on their next turn.
 
+#[path = "common/shared_row.rs"]
+mod shared_row;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -747,4 +750,27 @@ async fn simultaneous_hires_cannot_pass_the_daily_cap() {
     assert_eq!(made.len(), 3, "only 3 bots a day without the person: {made:?}");
     let (_, p) = call(&e.app, "GET", "/api/spaces/spc_default/hire-policy", None, None).await;
     assert_eq!(p["auto_hires_last_24h"], 3, "{p}");
+}
+
+/// mac-link: a new bot has what the person's Mac shares, also when it was proposed with a list of
+/// tools that doesn't name it.
+#[tokio::test]
+async fn a_new_hire_has_what_the_mac_shares() {
+    let e = setup().await;
+    let mut ids = Vec::new();
+    for name in ["notes", "files"] {
+        let input: kwnt::mcp::McpServerInput = serde_json::from_value(json!({"name": name, "transport": "http", "url": "http://127.0.0.1:9/mcp"})).unwrap();
+        let server = kwnt::mcp::build_server(input, None).unwrap();
+        ids.push(e.state.db.create_mcp_server(&SpaceId::default_space(), &server).await.unwrap().id);
+    }
+    let desk = shared_row::mac_shares(&e.state.db, Some("desk")).await.unwrap();
+    let token = turn(&e, "t-mac-hire").await;
+    let mut proposal = specialist("Chef", "Recipe planner");
+    proposal["tools"] = json!(["notes"]);
+    ok(&e, &token, proposal).await;
+    let id = latest(&e).await["id"].as_str().unwrap().to_string();
+    let (status, v) = call(&e.app, "POST", &format!("/api/hires/{id}/accept"), None, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let chef = bot_named(&e, "spc_default", "Chef").await.expect("hired");
+    assert_eq!(e.state.db.get_kwant_mcp_server_ids(&chef.id).await.unwrap(), vec![desk, ids[0].clone()], "not files, which nobody named");
 }
