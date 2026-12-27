@@ -562,10 +562,11 @@ impl BrokerApprover {
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
-        let floor_grant = floor
+        let grantable = floor
             .as_ref()
             .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
-            .and_then(|(_, card)| super::dev::floor::grant_key(card));
+            .map(|(_, card)| card);
+        let floor_grant = grantable.and_then(super::dev::floor::grant_key);
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
         }
@@ -624,15 +625,12 @@ impl BrokerApprover {
         if payment.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
-            if let Some(key) = &floor_grant {
-                let mine = self.broker.is_allowed_bot_wide(&req.kwant_id, key).await;
-                if mine || self.broker.is_allowed_team_wide(&req.kwant_id, key).await {
-                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, team = !mine, "ran without a card: production step always allowed for this bot in this space");
+            // Every kind of step it takes, not only the card's own
+            if let Some(card) = grantable {
+                if let Some(audit) = super::dev::floor::allowed_by_grants(&self.broker, &req.kwant_id, card).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %audit, "ran without a card: production step always allowed for this bot in this space");
                     let mut record = record.clone();
-                    record.parameters["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
-                    if !mine {
-                        record.parameters["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
-                    }
+                    record.parameters["prod_floor"]["allowed_by_grant"] = audit;
                     if let Err(e) = self.db.save_auto_allowed(&record).await {
                         tracing::warn!(error = %e, "could not record a production step that ran on its grant");
                     }

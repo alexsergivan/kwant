@@ -6,6 +6,7 @@
 //! plain **Allow** while no backup is fresh, so the person's "Allow without a backup" is explicit
 //! and recorded ([`record_without_backup`]).
 
+use crate::broker::PermissionBroker;
 use crate::db::Database;
 use crate::mcp::prod_floor::{self, DevCtx, Floor, WorkFolders};
 use crate::mcp::risk_key::RiskKey;
@@ -204,10 +205,15 @@ fn worktree_head(root: &Dir, folder: &Path, at: &[OsString], text: &str) -> Opti
     gitfile::read(&root.open_dir(&joined(&stack)).ok()?, "HEAD", gitfile::REF_MAX)
 }
 
-/// The card's `prod_floor` object: `{kind, why, blast, needs_backup, space_id, space_name, backup}`.
+/// The card's `prod_floor` object: `{kind, why, blast, also, needs_backup, space_id, space_name,
+/// backup}`. Each step in `also` has a row "Also" in `blast`, with its own card's sentence
+/// and a period.
 /// `space_name` (0.12.14, null when the space has none) names the space on the card's Always allow.
 pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx) -> Value {
     let mut v = serde_json::to_value(floor).unwrap_or_else(|_| json!({}));
+    if let Some(rows) = v["blast"].as_array_mut() {
+        rows.extend(floor.also.iter().map(|s| json!(["Also", format!("{}.", s.why)])));
+    }
     v["space_id"] = json!(space_id);
     let name = db.get_space(&crate::db::spaces::SpaceId::new(space_id)).await.ok().flatten().map(|s| s.name);
     v["space_name"] = json!(name.filter(|n| !n.trim().is_empty()));
@@ -291,11 +297,49 @@ pub fn may_skip_backup(floor: &Value) -> bool {
 
 /// The bot-wide "Always allow" a floor card offers: one floor kind in one space, for the card's
 /// bot (the grant store keys on the bot). Target `<space_id>:<kind>`, such as
-/// `spc_1:destructive`. None without a space or a known kind.
+/// `spc_1:destructive`. None without a space or a known kind, and on a card about more than one
+/// kind of step.
 pub fn grant_key(floor: &Value) -> Option<RiskKey> {
+    let mut keys = grant_keys(floor)?;
+    keys.pop().filter(|_| keys.is_empty())
+}
+
+/// The grants that together cover every step of a floor card, one per kind. None when a kind or
+/// the space can't be read, or the card doesn't say whether it has other steps (made before
+/// 0.12.45).
+fn grant_keys(floor: &Value) -> Option<Vec<RiskKey>> {
     let space = floor["space_id"].as_str().filter(|s| !s.is_empty() && !s.contains(':'))?;
-    let kind = floor["kind"].as_str().filter(|k| prod_floor::FLOOR_KINDS.contains(k))?;
-    RiskKey::new(crate::mcp::risk_key::PROD_FLOOR, &format!("{space}:{kind}"))
+    let mut keys: Vec<RiskKey> = Vec::new();
+    for step in std::iter::once(floor).chain(floor["also"].as_array()?) {
+        let kind = step["kind"].as_str().filter(|k| prod_floor::FLOOR_KINDS.contains(k))?;
+        let key = RiskKey::new(crate::mcp::risk_key::PROD_FLOOR, &format!("{space}:{kind}"))?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Some(keys)
+}
+
+/// Whether the person's Always allow, for this bot or its team, covers every kind of step on this
+/// floor card: the audit the step keeps when it runs without one ([`grant_audit`], with the other
+/// kinds' in `also`). None when any kind isn't covered.
+pub async fn allowed_by_grants(broker: &PermissionBroker, kwant_id: &str, floor: &Value) -> Option<Value> {
+    let mut audits = Vec::new();
+    for key in grant_keys(floor)? {
+        let mut audit = grant_audit(&key);
+        if !broker.is_allowed_bot_wide(kwant_id, &key).await {
+            if !broker.is_allowed_team_wide(kwant_id, &key).await {
+                return None;
+            }
+            audit["scope"] = json!("team");
+        }
+        audits.push(audit);
+    }
+    let mut first = (!audits.is_empty()).then(|| audits.remove(0))?;
+    if !audits.is_empty() {
+        first["also"] = json!(audits);
+    }
+    Some(first)
 }
 
 /// The audit a step that ran on its floor grant keeps (`prod_floor.allowed_by_grant`), with no card.
