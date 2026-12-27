@@ -191,17 +191,29 @@ pub async fn brief_account_out(state: &AppState, bot: &crate::db::models::Kwant,
     let other = |p: &LlmProfile| bound.as_deref() != Some(p.id.as_str());
     mine.sort_by(|(a, ..), (b, ..)| (other(a), a.priority, a.created_at, &a.id).cmp(&(other(b), b.priority, b.created_at, &b.id)));
     if !failover {
-        mine.truncate(1);
-        mine.retain(|(p, ..)| bound.is_none() || !other(p));
+        // Kept on one account: only that one. Else a turn uses the first of whichever engine it gets
+        let mut seen = HashSet::new();
+        mine.retain(|(p, ..)| if bound.is_some() { !other(p) } else { seen.insert(p.engine.as_str()) });
     }
     if mine.iter().any(|(.., works)| *works) {
         return None;
     }
-    let lost = lost_sign_in(state, &space).await.map(|(p, _)| p.id);
-    let (p, keyed, _) = mine.into_iter().find(|(p, ..)| limited(p).is_some() || refused(p) || lost.as_ref() == Some(&p.id))?;
-    let Some(until) = limited(p) else { return Some(signed_out_notice(&bot.name, p, keyed).0) };
-    let failure = ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() };
-    Some(give_up_notice(&bot.name, p, &failure, 1, &crate::zombie::settings::local_tz(&state.db).await))
+    let refusals = state.db.refused_sign_ins().await.unwrap_or_default();
+    for (p, keyed, _) in mine {
+        // This machine is one login for every space: out of usage in one, it is out here too
+        let host_limit = || {
+            let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
+            state.engines.quota_until(if keyed { api } else { cli }).filter(|_| p.kind == "system")
+        };
+        if let Some(until) = limited(p).or_else(host_limit) {
+            let failure = ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() };
+            return Some(give_up_notice(&bot.name, p, &failure, 1, &crate::zombie::settings::local_tz(&state.db).await));
+        }
+        if sign_in_lost(state, p, keyed, &refusals, true).await.is_some() {
+            return Some(signed_out_notice(&bot.name, p, keyed).0);
+        }
+    }
+    None
 }
 
 /// Engines whose This machine profile is off in `space`. A turn on one of them never falls back
@@ -720,6 +732,55 @@ pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool
     }))
 }
 
+/// How an account's sign-in was lost.
+enum SignInLost {
+    /// A turn was refused as signed out or with a bad key: the place in the list of refusals, 0 the newest.
+    Refused(usize),
+    /// It worked before, and kwnt's own check now finds it signed out.
+    Found,
+}
+
+/// Whether the sign-in (or, `keyed`, the key) of the account `p` was lost. `None` when it wasn't: it
+/// never worked, it is signed in again, or its engine was turned off or uninstalled since, which
+/// signing in wouldn't fix. `refused`: [`crate::db::Database::refused_sign_ins`]. `find`: also tell
+/// one that only the check found; that can read through the saved messages, so ask only when it matters.
+async fn sign_in_lost(state: &AppState, p: &LlmProfile, keyed: bool, refused: &[String], find: bool) -> Option<SignInLost> {
+    let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
+    if !state.engines.is_enabled(if keyed { api } else { cli }) {
+        return None;
+    }
+    let refused_at = |ids: &[String]| refused.iter().position(|id| ids.contains(id)).map(SignInLost::Refused);
+    let mut own = vec![p.id.clone()];
+    if keyed {
+        return refused_at(&own);
+    }
+    let system = p.kind == "system";
+    // The computer's own sign-in is judged by the engine's check, newer than the account's
+    // right after a sign-in
+    let signed_in = match state.engines.status(cli) {
+        EngineStatus::NotInstalled => return None,
+        EngineStatus::Ready if system => Some(true),
+        EngineStatus::SignedOut if system => Some(false),
+        _ if system => None,
+        _ => state.profiles.clear_answer(&p.id),
+    };
+    match signed_in {
+        Some(true) => return None,
+        // No clear answer: only this account's own refusal counts
+        None => return refused_at(&own),
+        Some(false) => {}
+    }
+    if system {
+        own = state.db.system_profile_ids(&p.engine).await.unwrap_or(own);
+    }
+    if let Some(lost) = refused_at(&own) {
+        return Some(lost);
+    }
+    let seen = || if system { state.engines.was_ready(cli) } else { state.profiles.was_signed_in(&p.id) };
+    let worked = find && (seen() || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(false));
+    worked.then_some(SignInLost::Found)
+}
+
 /// The account to name when nothing in `space` can run a turn because a sign-in was lost: an
 /// enabled account whose last turn was refused as signed out or with a bad key, the newest first,
 /// else one that worked before and that kwnt's own check now finds signed out. With it, whether it
@@ -736,47 +797,11 @@ pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfi
     let mut newest: Option<(usize, (LlmProfile, bool))> = None;
     let mut found = None;
     for p in profiles.into_iter().filter(|p| p.enabled) {
-        let Some(family) = Engine::parse(&p.engine) else { continue };
         let keyed = matches!(p.kind.as_str(), "api_key" | "custom_api") || with_key.contains(&p.id);
-        let (cli, api) = EngineId::of_family(family);
-        if !state.engines.is_enabled(if keyed { api } else { cli }) {
-            continue;
-        }
-        let refused_at = |ids: &[String]| refused.iter().position(|id| ids.contains(id));
-        let mut own = vec![p.id.clone()];
-        let mut at = refused_at(&own);
-        if !keyed {
-            let status = state.engines.status(cli);
-            let system = p.kind == "system";
-            // The computer's own sign-in is judged by the engine's check, newer than the account's
-            // right after a sign-in
-            let signed_in = match status {
-                EngineStatus::NotInstalled => continue,
-                EngineStatus::Ready if system => Some(true),
-                EngineStatus::SignedOut if system => Some(false),
-                _ if system => None,
-                _ => state.profiles.clear_answer(&p.id),
-            };
-            match signed_in {
-                Some(true) => continue,
-                // No clear answer: only this account's own refusal counts
-                None => {}
-                Some(false) => {
-                    if system {
-                        own = state.db.system_profile_ids(&p.engine).await.unwrap_or(own);
-                        at = refused_at(&own);
-                    }
-                    if at.is_none() && found.is_none() {
-                        let seen = if system { state.engines.was_ready(cli) } else { state.profiles.was_signed_in(&p.id) };
-                        if seen || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(false) {
-                            found = Some((p.clone(), keyed));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(at) = at.filter(|at| newest.as_ref().is_none_or(|(n, _)| at < n)) {
-            newest = Some((at, (p, keyed)));
+        match sign_in_lost(state, &p, keyed, &refused, found.is_none()).await {
+            Some(SignInLost::Refused(at)) if newest.as_ref().is_none_or(|(n, _)| at < *n) => newest = Some((at, (p, keyed))),
+            Some(SignInLost::Found) => found = Some((p, keyed)),
+            _ => {}
         }
     }
     newest.map(|(_, account)| account).or(found)
