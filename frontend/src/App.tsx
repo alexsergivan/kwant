@@ -103,7 +103,7 @@ import { TodayPage } from './components/life/TodayPage';
 import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
 import { lifeApi } from './life/settings';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
-import { approvalAction, grantOf } from './components/ModernApprovalCard';
+import { approvalAction, deviceOf, grantOf } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
 import type { AgentFormData } from './components/NewAgentModal';
 import { NewTeamModal } from './components/NewTeamModal';
@@ -2883,9 +2883,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           // A late Allow resumes the bot; an Always allow on a card with a grant saved it bot-wide (lighter approvals part 2).
           const bot = typeof card?.details.kwant_name === 'string' ? card.details.kwant_name : null;
           // #1712: the reply has no grant_saved; the card's own always_allow says what was saved.
-          const saved = decision === 'always_allow' && card ? grantOf(card) : null;
-          const text = lateAnswerText(await res.json().catch(() => null), bot, saved);
-          if (text) pushToast(card?.waiting ? 'Card answered' : 'Always allowed', text);
+          // mac-link: not for a server on a Mac. What was allowed there may have changed since, and then nothing is saved.
+          const onMac = !!card && !!deviceOf(card);
+          const saved = decision === 'always_allow' && card && !onMac ? grantOf(card) : null;
+          const reply = await res.json().catch(() => null);
+          const text = lateAnswerText(reply, bot, saved);
+          if (text) pushToast(card?.waiting || (onMac && !reply?.grant_saved) ? 'Card answered' : 'Always allowed', text);
         }
         refreshAwayCount(300);
       } else if (res.status === 401) {

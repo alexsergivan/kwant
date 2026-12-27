@@ -45,9 +45,14 @@ const share = (id, name, over = {}) => ({ server_id: id, name, state: 'ready', p
 let online = true;
 let shares = [];
 let macReads = 0;
+/** What the server says to an answered card. */
+let answer = {};
+const answered = [];
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 g.fetch = g.window.fetch = async (url, init) => {
   const { pathname } = new URL(String(url), 'http://localhost');
+  const card = /^\/api\/approvals\/([^/]+)\/resolve$/.exec(pathname)?.[1];
+  if (card) return answered.push([card, JSON.parse(init.body).decision]), json({ ticket_id: card, resolved: true, status: 'always_allowed', ...answer });
   if (init?.method && init.method !== 'GET') return json({});
   if (pathname === '/api/spaces') return json([SPACE]);
   if (pathname === '/api/kwants') return json([bot('k1', 'Ann'), bot('k2', 'Ben')]);
@@ -90,6 +95,8 @@ afterEach(() => {
   leave();
   online = true;
   shares = [share('r1', 'Roblox_Studio')];
+  answer = {};
+  answered.length = 0;
 });
 shares = [share('r1', 'Roblox_Studio')];
 
@@ -192,4 +199,52 @@ test('S3 live: a waiting card follows the Mac while it is open', async () => {
   say('device_link_changed', { device_id: 'd1' });
   await until('Allow once again', () => !allow().hasAttribute('aria-disabled'));
   assert.equal(!!host.querySelector('[data-approval-mac-offline]'), false);
+});
+
+// What the server puts on a live card (`mcp_runtime.rs`): `device_mark` is for the server alone.
+const GRANT = { kind: 'app_tool', target: 'mcp__Roblox_Studio__start_playtest', label: 'using Roblox Studio: start playtest' };
+const MARK = 'c0ffee5eed';
+const asks = (id, details = {}) => say('ApprovalRequired', { id, tool_name: 'mcp__Roblox_Studio__start_playtest', details: { source: 'mcp', server: 'Roblox_Studio', tool: 'start_playtest', arguments: {}, kwant_id: 'k1', kwant_name: 'Ann', device: { id: 'd1', label: 'Oleks’s Mac', online: true }, device_mark: MARK, grant: GRANT, ...details } });
+const always = () => [...document.querySelectorAll('button')].find((b) => /^Always allow/.test(b.getAttribute('aria-label') ?? text(b)));
+const toasts = () => text(document.querySelector('[data-toast-host]'));
+const inAnnsChat = async () => {
+  start('/s/spc_default/b/k1');
+  await until('the live connection', () => [...streams].some((s) => s.onmessage));
+};
+const press = async (id) => {
+  const b = await until('Always allow', always);
+  m.flushSync(() => b.click());
+  await until('the answer', () => answered.some(([card]) => card === id));
+  await until('the card to go', () => !always());
+};
+
+test('S3 answer: the Mac’s server changed while its card waited, so nothing was saved and the page doesn’t say it was', async () => {
+  await inAnnsChat();
+  asks('a1');
+  answer = { resumed: 'new_turn' };
+  await press('a1');
+  await until('what happens next', () => /Card answered\s*Allowed. Ann is picking the work back up\./.test(toasts()));
+  assert.doesNotMatch(toasts(), /won’t ask again/);
+  // The bot asks again: the same words, another card
+  asks('a2');
+  await until('the new card', always);
+  answer = {};
+  await press('a2');
+  await wait(30);
+  assert.deepEqual(answered, [['a1', 'always_allow'], ['a2', 'always_allow']]);
+  assert.doesNotMatch(toasts(), /won’t ask again/);
+});
+
+test('S3 answer: an Always allow the server did save is still said, and a server that isn’t on a Mac is as before', async () => {
+  await inAnnsChat();
+  asks('a1');
+  assert.doesNotMatch(document.body.innerHTML, new RegExp(MARK));
+  answer = { grant_saved: GRANT };
+  await press('a1');
+  await until('the promise', () => /Ann won’t ask again before using start playtest/.test(toasts()));
+  // No Mac: a reply without `grant_saved` still goes by what the card offered
+  answer = {};
+  asks('a3', { server: 'github', tool: 'create_issue', device: undefined, device_mark: undefined, grant: { kind: 'app_tool', target: 'mcp__github__create_issue', label: 'using GitHub: create issue' } });
+  await press('a3');
+  await until('the promise', () => /Ann won’t ask again before opening an issue on GitHub/.test(toasts()));
 });
