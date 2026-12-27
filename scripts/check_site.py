@@ -13,6 +13,9 @@
   - docs/frameworks.html gives each Framework's version, steps, roles, file folders and stops as packs/methods/<id>/
     has them, and no role of its own
 
+It also warns, and never fails, about app pictures on evergreen pages (not the changelog or blog) that were last
+changed over 30 days ago.
+
 Run `python3 scripts/check_site.py` after build_site.py (`--drafts` after `build_site.py --drafts`, to check drafts too).
 """
 import datetime
@@ -22,7 +25,9 @@ import json
 import pathlib
 import re
 import struct
+import subprocess
 import sys
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -434,6 +439,47 @@ def check_frameworks(errors):
     check_framework_stops(errors, text, methods)
 
 
+PICTURE_MAX_AGE_DAYS = 30
+
+
+def picture_age_warnings(root=ROOT, now=None):
+    """App pictures go stale quietly, so name the old ones on evergreen pages. A warning, never a failure."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+    try:
+        # A shallow clone dates every file at its oldest commit, which would call old pictures fresh.
+        if git("rev-parse", "--is-shallow-repository").strip() == "true":
+            return ["picture age not checked: this is a shallow clone"]
+        log = git("log", "--format=%x00%ct", "--name-only", "HEAD", "--", "site/assets/media")
+    except (OSError, subprocess.CalledProcessError):
+        return ["picture age not checked: no git history here"]
+    changed = {}
+    for commit in log.split("\0")[1:]:
+        when, *files = commit.split()
+        for f in files:
+            name = f.rsplit("/", 1)[-1]
+            changed[name] = max(changed.get(name, 0), int(when))
+    site = pathlib.Path(root) / "site"
+    newest = {}
+    for page in site.rglob("*.html"):
+        rel = page.relative_to(site).as_posix()
+        if rel == "changelog.html" or rel.startswith(("blog/", "tg/")):
+            continue  # they keep the pictures of their day
+        for f in re.findall(r"assets/media/([A-Za-z0-9._-]+)", page.read_text(encoding="utf-8")):
+            name = re.sub(r"(-poster)?(-\d{3,4})?\.(webp|png|jpe?g|mp4)$", "", f)
+            if name == f or name.startswith("open-anyway-") or f not in changed:
+                continue  # not a picture, macOS's own screen, or not committed yet
+            # One re-shot size or poster means the picture was re-shot.
+            newest[name] = max(newest.get(name, 0), changed[f])
+    now = time.time() if now is None else now
+    ages = sorted(((int((now - when) // 86400), name) for name, when in newest.items()), key=lambda a: (-a[0], a[1]))
+    old = [f"{name} ({days}d)" for days, name in ages if days > PICTURE_MAX_AGE_DAYS]
+    if not old:
+        return []
+    return [f"{len(old)} of {len(newest)} pictures on evergreen pages are over {PICTURE_MAX_AGE_DAYS} days old: {', '.join(old)}"]
+
+
 def main():
     drafts = "--drafts" in sys.argv[1:]
     errors = []
@@ -521,7 +567,7 @@ def main():
     # before the site PR lands. The release script runs site_release_gate.py strictly.
     import site_release_gate
 
-    for gap in site_release_gate.gaps():
+    for gap in site_release_gate.gaps() + picture_age_warnings():
         print("WARN", gap)
     for e in errors:
         print("FAIL", e)
