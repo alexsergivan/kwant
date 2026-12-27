@@ -251,6 +251,8 @@ pub struct AppState {
     pub moves: Arc<space_move_relay::Moves>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// What the last goal remediation tick couldn't read, so it is logged once and not every tick.
+    pub goals_unread: Arc<goals_remediation::Unread>,
 }
 
 impl AppState {
@@ -336,6 +338,7 @@ impl AppState {
             pocket,
             moves: Arc::default(),
             ready: Arc::default(),
+            goals_unread: Arc::default(),
         }
     }
 
