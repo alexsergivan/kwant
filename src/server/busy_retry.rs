@@ -32,10 +32,14 @@
 //! number says nothing by its arguments, so the control is read from the page before the click
 //! ([`Step::reads`]).
 //!
+//! Enter says nothing by its arguments either, so what has focus is read before it is pressed, and
+//! so is Space, which presses a focused button ([`Step::lands_on`]).
+//!
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
 //! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
 //! answered, with the page read after it, settles it. See [`Ended`] for every way a step ends.
 
+use crate::mcp::payment_floor::{submit_key, PageSignals};
 use crate::sandbox::{BrowserError, ClickTarget};
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -177,8 +181,9 @@ pub struct Step {
     pub tool: String,
     pub args: String,
     /// A browser click on a control that says it sends
-    /// ([`super::restart_resume::says_it_sends`]): it may reach outside, whatever its arguments
-    /// say. Only this yes or no is kept, never what the page wrote on the control.
+    /// ([`super::restart_resume::says_it_sends`]), or an Enter that may send ([`key_sends`]): it
+    /// may reach outside, whatever its arguments say. Only this yes or no is kept, never what the
+    /// page wrote on the control.
     pub sends: bool,
 }
 
@@ -192,6 +197,12 @@ impl Step {
     /// read may be sending: the person is asked if the click then gets no answer.
     pub(super) fn reads(&mut self, label: Option<&str>) {
         self.sends = label.is_none_or(super::restart_resume::says_it_sends);
+    }
+
+    /// Takes in what the page showed right before a key that can send ([`sending_key`]). A page
+    /// that can't be read may be sending, as for a click by number.
+    pub(super) fn lands_on(&mut self, key: &str, page: Option<&PageSignals>) {
+        self.sends = page.is_none_or(|page| key_sends(key, page));
     }
 
     fn is_outward(&self) -> bool {
@@ -225,6 +236,39 @@ pub(super) fn clicked_number(tool: &str, args: &Value) -> Option<u32> {
     match clicked(tool, args)? {
         ClickTarget::Ref(n) => Some(n),
         ClickTarget::Text(_) => None,
+    }
+}
+
+/// The key a `browser_act` presses, when it can send something: Enter or Space. Chrome takes a lone
+/// line break typed into a one-line field for Enter; a line break in or after other text sends nothing.
+pub(super) fn sending_key(tool: &str, args: &Value) -> Option<&'static str> {
+    if tool != super::continuity::BROWSER_ACT {
+        return None;
+    }
+    match args["action"].as_str()? {
+        "key" => submit_key(args["key"].as_str()),
+        "type" if args["text"] == "\n" => Some("Enter"),
+        _ => None,
+    }
+}
+
+/// Whether `key` (Enter or Space) may send something, by what has focus. On a button or a link it
+/// is a click, so what that reads decides. Enter in a one-line field of a form presses the form's
+/// button, so its name decides too. In any other text box or editor Enter may send, except where it
+/// searches, filters or picks from a list. A name nobody can read may be a sending one.
+fn key_sends(key: &str, page: &PageSignals) -> bool {
+    let Some(on) = &page.target else { return false };
+    let says = |name: &String| super::restart_resume::says_it_sends(name);
+    let unreadable = |name: &String| !name.chars().any(char::is_alphanumeric);
+    if !on.takes_text && (on.kind == "button" || on.kind == "link") {
+        return unreadable(&on.label) || says(&on.label);
+    }
+    if key != "Enter" || on.enter_looks_up {
+        return false;
+    }
+    match on.enter_presses.first() {
+        Some(pressed) => unreadable(pressed) || on.enter_presses.iter().any(says),
+        None => on.takes_text,
     }
 }
 
@@ -791,6 +835,75 @@ mod tests {
         ] {
             assert_eq!(clicked_number("browser_act", &args), number, "{args}");
         }
+    }
+
+    /// What has focus: a text box unless `kind` says otherwise.
+    fn focus(kind: &str, label: &str, looks_up: bool, presses: &[&str]) -> PageSignals {
+        let on = json!({"kind": kind, "label": label, "takes_text": kind == "field", "enter_looks_up": looks_up, "enter_presses": presses});
+        serde_json::from_value(json!({"target": on})).unwrap()
+    }
+
+    #[test]
+    fn enter_may_send_by_what_has_focus_and_space_only_on_a_button_or_link() {
+        // what has focus, whether Enter may send, whether Space may
+        for (what, on, enter, space) in [
+            ("a sending button", focus("button", "Send", false, &[]), true, true),
+            ("a sending link", focus("link", "Post reply", false, &[]), true, true),
+            ("another button", focus("button", "Next page", false, &["Send"]), false, false),
+            ("a button without a name", focus("button", "", false, &[]), true, true),
+            ("a button that is only a sign", focus("button", "\u{27a4}", false, &[]), true, true),
+            ("a message box", focus("field", "Message", false, &[]), true, false),
+            ("a one-line field whose button sends", focus("field", "Subject", false, &["Attach", "Send"]), true, false),
+            ("a one-line field whose button has no name", focus("field", "Reply", false, &[""]), true, false),
+            ("a sign-in field", focus("field", "Password", false, &["Sign in"]), false, false),
+            ("a search field", focus("field", "Search", true, &[]), false, false),
+            ("a search field in a form that also sends", focus("field", "Search", true, &["Send"]), false, false),
+            ("a checkbox", focus("other", "Remember me", false, &[]), false, false),
+            ("another site's frame", focus("other", "", false, &[""]), true, false),
+            ("nothing", PageSignals::default(), false, false),
+        ] {
+            assert_eq!(key_sends("Enter", &on), enter, "Enter on {what}");
+            assert_eq!(key_sends("Space", &on), space, "Space on {what}");
+        }
+    }
+
+    #[test]
+    fn a_key_goes_by_what_has_focus_and_a_page_nobody_could_read_may_be_sending() {
+        let enter = json!({"action": "key", "key": "Enter"});
+        let mut step = act(enter.clone());
+        assert!(matches!(decide(&step, 0), Exit::Retry { .. }), "its arguments say nothing");
+        for (page, asks) in [(Some(focus("field", "Message", false, &[])), true), (Some(focus("field", "Search", true, &[])), false), (None, true)] {
+            step.lands_on("Enter", page.as_ref());
+            assert_eq!(decide(&step, 0) == Exit::Outward, asks, "{page:?}");
+        }
+        assert_eq!(step.args, enter.to_string(), "nothing of the page is kept");
+    }
+
+    #[test]
+    fn only_enter_space_and_a_lone_line_break_are_looked_at() {
+        for (args, key) in [
+            (enter_like("Enter"), Some("Enter")),
+            (enter_like("Return"), Some("Enter")),
+            (json!({"action": "key"}), Some("Enter")),
+            (enter_like(" "), Some("Space")),
+            (enter_like("Tab"), None),
+            (enter_like("Escape"), None),
+            (enter_like("ArrowDown"), None),
+            (enter_like("a"), None),
+            (json!({"action": "type", "text": "\n"}), Some("Enter")),
+            (json!({"action": "type", "text": "hello\n"}), None),
+            (json!({"action": "type", "text": "one\ntwo"}), None),
+            (json!({"action": "type"}), None),
+            (json!({"action": "click", "text": "Enter"}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(sending_key("browser_act", &args), key, "{args}");
+        }
+        assert_eq!(sending_key("browser_page", &enter_like("Enter")), None);
+    }
+
+    fn enter_like(key: &str) -> Value {
+        json!({"action": "key", "key": key})
     }
 
     #[test]

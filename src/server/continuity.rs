@@ -1420,7 +1420,7 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     }
 }
 
-/// How long the control of a click by number is read for, before the click.
+/// How long the control of a click by number, or what a key lands on, is read for before the step.
 const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// [`call_browser_tool`] once no step holds the page.
@@ -1459,6 +1459,16 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
             Err(_) => None,
         };
         step.reads(label.as_deref());
+    }
+    // Nor does Enter: what has focus, or the field that typing clicks first, is read the way the
+    // payment check reads it
+    if let Some(key) = super::busy_retry::sending_key(name, args).filter(|_| !reader.is_empty()) {
+        let field = crate::sandbox::ClickTarget::from_args(&json!({"ref": args["ref"]})).filter(|_| args["action"] == "type");
+        let page = match &opened {
+            Ok(ctrl) => tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(field.as_ref())).await.ok().and_then(Result::ok),
+            Err(_) => None,
+        };
+        step.lands_on(key, page.and_then(|page| serde_json::from_value(page).ok()).as_ref());
     }
     drop(opened);
     super::busy_retry::step_starts(&state.db, &reader, &step).await;
