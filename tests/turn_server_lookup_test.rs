@@ -46,6 +46,8 @@ enum Change {
     Name,
     Off,
     Gone,
+    /// The same entry runs another server, tested right after Save as Settings does.
+    Moved,
 }
 
 async fn add(env: &Env, server: McpServer) -> McpServer {
@@ -96,16 +98,24 @@ async fn change(env: &Env, server: &McpServer, change: Change) {
     let (status, answer) = match change {
         Change::Nothing => return,
         Change::Gone => call(&env.app, "DELETE", &path, None).await,
-        Change::Name | Change::Off => {
+        Change::Name | Change::Off | Change::Moved => {
+            let mut args = server.args.clone();
+            if matches!(change, Change::Moved) {
+                *args.last_mut().unwrap() = OTHER.into();
+            }
             let name = if matches!(change, Change::Name) { "villa" } else { server.name.as_str() };
             let body = json!({
-                "name": name, "transport": server.transport, "command": server.command, "args": server.args,
-                "url": server.url, "enabled": matches!(change, Change::Name), "timeout_secs": server.timeout_secs,
+                "name": name, "transport": server.transport, "command": server.command, "args": args,
+                "url": server.url, "enabled": !matches!(change, Change::Off), "timeout_secs": server.timeout_secs,
             });
             call(&env.app, "PUT", &path, Some(body)).await
         }
     };
     assert!(status.is_success(), "{change:?}: {status} {answer}");
+    if matches!(change, Change::Moved) {
+        let (_, tested) = call(&env.app, "POST", &format!("{path}/test"), None).await;
+        assert_eq!(tested["server_info"]["name"], OTHER, "{tested}");
+    }
 }
 
 #[derive(Clone)]
@@ -280,6 +290,32 @@ async fn lock_after(mode: &str, what: Change) {
     turn.end().await;
 }
 
+/// The turn's server is edited to run another one and tested, while the turn keeps the connections
+/// it already has: kwant's loop its own, and the gateway (claude's question uses it too) its own.
+async fn lock_after_move(mode: &str) {
+    let env = setup().await;
+    let server = house(&env, "house", HOME).await;
+    let turn = Turn::start(&env, mode).await;
+    let (session, problems) = McpToolSession::open(&turn.ctx, None).await;
+    assert!(problems.is_empty(), "{problems:?}");
+    turn.card(&env, Way::Gateway, "house", TURN_OFF, json!({"domain": ["light"]})).await;
+    change(&env, &server, Change::Moved).await;
+    let lock = json!({"domain": ["lock"], "name": "Front door"});
+    let mut cards = Vec::new();
+    for way in [Way::Gateway, Way::Claude] {
+        cards.push(turn.card(&env, way, "house", TURN_OFF, lock.clone()).await);
+    }
+    let caller = Caller { kwant_id: turn.bot.id.clone(), kwant_name: turn.bot.name.clone(), turn_id: turn.id.clone() };
+    let own_loop = async move {
+        session.call(&caller, "call_moved", &format!("mcp__house__{TURN_OFF}"), &lock.to_string()).await;
+        session.shutdown().await;
+    };
+    cards.push(card_of(&env, own_loop).await);
+    let came: Vec<bool> = cards.iter().map(|card| card.as_ref().is_some_and(|details| details["home_always_ask"] == true)).collect();
+    assert_eq!(came, [true; 3], "{mode}: the gateway, claude's question, kwant's own loop");
+    turn.end().await;
+}
+
 /// The turn's server says it is `old`; it gets another name, and one that says `new` takes its own.
 async fn lock_after_swap(mode: &str, old: &str, new: &str) {
     let env = setup().await;
@@ -318,7 +354,7 @@ async fn marked_after(mode: &str, what: Change) {
 
 /// The lights and a plain read ask exactly as often after a change as before it.
 async fn ordinary_calls(mode: &str) {
-    for what in [Change::Name, Change::Off, Change::Gone] {
+    for what in [Change::Name, Change::Off, Change::Gone, Change::Moved] {
         let env = setup().await;
         let server = house(&env, "house", HOME).await;
         let turn = Turn::start(&env, mode).await;
@@ -365,6 +401,7 @@ in_both_modes! {
     home_edited: lock_after(Change::Name);
     home_paused: lock_after(Change::Off);
     home_gone: lock_after(Change::Gone);
+    home_moved: lock_after_move();
     home_then_other: lock_after_swap(HOME, OTHER);
     other_then_home: lock_after_swap(OTHER, HOME);
     credits_edited: credits_after(Change::Name);
