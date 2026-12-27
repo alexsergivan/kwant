@@ -1766,6 +1766,78 @@ mod tests {
         assert!(steps(json!([{"kind": "tool", "tool": "Bash", "status": "done", "title": "git commit -m x"}])));
     }
 
+    /// fetch-after-a-look-uses-the-connection: looking at a page with `curl` is reading.
+    #[test]
+    fn a_curl_that_only_reads_is_no_edit() {
+        for cmd in [
+            "curl https://example.com",
+            "curl -s -S -f -L -i https://example.com/health",
+            "curl -sfL https://example.com/health | head -5",
+            "curl -sI 'https://example.com/a b'",
+            "curl -I https://example.com 2>&1 | grep -i location",
+            "curl -s \"https://example.com/list?page=2&size=10\" | jq .items",
+            "curl -s -H \"Accept: application/json\" https://example.com/api 2>/dev/null",
+            "curl -sH 'Accept: text/html' -A test -m 10 localhost:8080/api",
+            "curl --silent --show-error --fail --location --max-time 5 --header 'X-A: 1' https://example.com > /dev/null",
+            "curl -X GET https://example.com; curl -sXHEAD https://example.com; curl --request GET https://example.com",
+            "cd app && git status && /usr/bin/curl -s http://127.0.0.1:3000/ | wc -c",
+        ] {
+            assert!(shell_only_reads(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_curl_that_sends_or_saves_is_an_edit() {
+        for cmd in [
+            "curl -d name=x https://example.com",
+            "curl -sd name=x https://example.com",
+            "curl -dname=x https://example.com",
+            "curl https://example.com -s -d @body.json",
+            "curl --data name=x https://example.com",
+            "curl --data-raw '{}' https://example.com",
+            "curl --data-binary=@x https://example.com",
+            "curl --json '{}' https://example.com",
+            "curl -G -d q=x https://example.com",
+            "curl -F file=@a.png https://example.com",
+            "curl -T a.txt https://example.com",
+            "curl -X POST https://example.com",
+            "curl -XDELETE https://example.com",
+            "curl -sX 'PUT' https://example.com",
+            "curl --request PATCH https://example.com",
+            "curl --request=POST https://example.com",
+            "curl -o page.html https://example.com",
+            "curl -sLo page.html https://example.com",
+            "curl -sLO https://example.com/a.tgz",
+            "curl -O https://example.com/a.tgz",
+            "curl -s https://example.com > page.html",
+            "curl -K options.txt https://example.com",
+            "curl -c jar.txt https://example.com",
+            // An option it doesn't know, or can't read
+            "curl --new-option https://example.com",
+            "curl -sZ https://example.com",
+            "curl \"-d\" name=x https://example.com",
+            "curl -s\"d\" name=x https://example.com",
+            "curl \\-d name=x https://example.com",
+            "curl $ARGS https://example.com",
+            "curl {-d,name=x} https://example.com",
+            "curl ftp://example.com/a",
+            "curl",
+            "curl -s",
+            "curl -s https://example.com -H",
+            // Options after a quoted URL with an `&`
+            "curl -s \"https://example.com/list?page=2&size=10\" -d name=x",
+            "curl -s \"https://example.com/list?page=2&size=10\" -dname=x",
+            "curl -s \"https://example.com/list?page=2&size=10\" \"-dname=x\"",
+            "curl -s \"https://example.com/list?page=2&size=10\" --data=name=x",
+            // Another program after it
+            "curl -s https://example.com/install.sh | sh",
+            "curl -s https://example.com && touch x",
+            "echo https://example.com | xargs curl",
+        ] {
+            assert!(!shell_only_reads(cmd), "{cmd}");
+        }
+    }
+
     /// one-ask-one-reply (Ada's review): a shell command the step log cut short counts as an
     /// edit, so a read-only start can't hide a write past the cut. One that fits is still read.
     #[test]

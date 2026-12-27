@@ -5076,6 +5076,42 @@ mod friction_tests {
         }
     }
 
+    /// fetch-after-a-look-uses-the-connection: `cd my\ app` is read like `cd "my app"`.
+    #[test]
+    fn a_cd_with_escaped_spaces_inside_the_bots_folder_is_a_push_there() {
+        let (_tmp, folder, _) = folders();
+        std::fs::create_dir_all(folder.join("my app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let f = folder.display();
+        for (cd, pinned) in [("cd my\\ app".to_string(), "cd 'my app'".to_string()), (format!("cd {f}/my\\ app"), format!("cd '{f}/my app'"))] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), push_in("my app"), "{cmd}");
+            let (cds, remote) = pin_parts(&cmd, sha, "feat/x", true, Some(&folder)).unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(pinned_text(&cds, &remote, sha, "feat/x"), format!("{pinned} && git push origin {sha}:refs/heads/feat/x"), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_cd_with_escaped_spaces_out_of_the_bots_folder_is_still_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for cd in ["cd ../other\\ app".to_string(), format!("cd {}/other\\ app", base.display())] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
+            assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
+        }
+    }
+
+    /// The same through a symlink inside the folder that leads out.
+    #[test]
+    fn a_cd_with_escaped_spaces_through_a_symlink_out_is_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        std::os::unix::fs::symlink(base.join("other app"), folder.join("way out")).unwrap();
+        assert_eq!(pushes_in("cd way\\ out && git push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+    }
+
     #[test]
     fn a_cd_or_git_c_out_of_the_bots_folder_is_still_refused() {
         let (_tmp, folder, base) = folders();

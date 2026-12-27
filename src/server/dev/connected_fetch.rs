@@ -478,6 +478,139 @@ mod tests {
         }
     }
 
+    /// fetch-after-a-look-uses-the-connection: the shapes bots write, with made-up folders.
+    #[test]
+    fn a_fetch_after_a_look_is_read() {
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my app")).unwrap();
+        let abs = t.path().canonicalize().unwrap().join("my app").display().to_string();
+        for (before, fetch, quiet, rest) in [
+            (format!("cd \"{abs}\" && git status -sb &&"), "git fetch origin main 2>&1 | tail -2", false, Some("; ls; git branch -r")),
+            (format!("cd \"{abs}\"; ls;"), "git fetch origin main 2>&1 | tail -2", false, Some("; git log --oneline -3 origin/main")),
+            (format!("cd {}; ls -a; ls sub 2>/dev/null; git remote -v;", abs.replace(' ', "\\ ")), "git fetch origin main 2>&1 | tail -2", false, Some("; git log -1")),
+            (format!("cd \"{abs}\" && ls;"), "git fetch -q origin main", true, None),
+            (format!("cd \"{abs}\"; ls;"), "git fetch origin main -q", true, Some("; git log --oneline -3; cat 'a && b'")),
+        ] {
+            let c = format!("{before} {fetch}{}", rest.unwrap_or(""));
+            let got = parse(&c, t.path()).unwrap_or_else(|| panic!("{c}"));
+            assert_eq!((got.cd.clone(), got.rest.as_deref()), (Some(PathBuf::from("my app")), rest), "{c}");
+            assert_eq!(bare(Some(got)), f("my app", "origin", &["main"], false, quiet, false), "{c}");
+        }
+    }
+
+    #[test]
+    fn every_look_on_the_list_may_stand_before_the_fetch() {
+        let t = folder();
+        for look in [
+            "ls",
+            "ls -la app",
+            "pwd",
+            "date",
+            "date -u",
+            "git status",
+            "git status --short",
+            "git remote -v",
+            "git branch",
+            "git branch -vv",
+            "git branch --show-current",
+            "git log --oneline -5",
+            "git log origin/main..HEAD",
+            "ls nope 2>/dev/null",
+            "ls nope 2>&1",
+            "git log --oneline | head -5",
+            "git status 2>&1 | tail -n 3",
+            "ls; git status",
+            "sleep 1; ls && git branch",
+        ] {
+            for join in ["&&", ";"] {
+                let c = format!("{look} {join} git fetch origin main");
+                assert_eq!(parse(&c, t.path()), f("", "origin", &["main"], false, false, false), "{c}");
+            }
+        }
+        // Around a `cd` too, when the shell gets there whatever the look says
+        for c in ["ls; cd app && git fetch origin main", "cd app; ls && git -C . fetch origin main", "cd app && ls && git pull --ff-only origin main"] {
+            assert_eq!(parse(c, t.path()).unwrap_or_else(|| panic!("{c}")).dir, PathBuf::from("app"), "{c}");
+        }
+    }
+
+    #[test]
+    fn anything_but_a_look_before_the_fetch_runs_as_written() {
+        let t = folder();
+        for before in [
+            // The two live shapes that stay out
+            "find / -maxdepth 6 \\( -name a.txt -o -name b.txt \\) -type f 2>/dev/null;",
+            "cd app\nls\ngit status\n",
+            // Quotes, `$`, backticks, globs, parentheses, newlines, `||`, a background `&`
+            "ls \"app\";",
+            "ls 'app';",
+            "ls $HOME;",
+            "ls `pwd`;",
+            "ls *.md;",
+            "ls ~;",
+            "(ls);",
+            "ls $(pwd);",
+            "ls app\\ x;",
+            "ls\n",
+            "ls ||",
+            "ls || true;",
+            "ls &",
+            "ls & sleep 1;",
+            "ls\u{a0}app;",
+            // Another redirect or pipe
+            "ls > out.txt;",
+            "ls >/dev/null;",
+            "ls 2> err.txt;",
+            "ls < in.txt;",
+            "ls | cat;",
+            "ls | head -3 | tail -1;",
+            "ls | tail -f;",
+            "ls | head -3 2>&1;",
+            // A command that can change something, or isn't on the list
+            "touch x;",
+            "env ls;",
+            "X=1 ls;",
+            "! ls;",
+            "date 12271508;",
+            "git branch new;",
+            "git branch -D old;",
+            "git branch -m old new;",
+            "git remote set-url origin app;",
+            "git remote -v update;",
+            "git remote;",
+            "git log --output out.txt;",
+            "git log --outp out.txt;",
+            "git -C app status;",
+            "git checkout main;",
+            "git stash;",
+            "ls;;",
+            "ls && &&",
+            // Where the fetch runs would depend on the look
+            "ls nope && cd app;",
+            "git status && cd \"app\";",
+        ] {
+            for fetch in ["git fetch origin main", "git pull --ff-only origin main"] {
+                let c = format!("{before} {fetch}");
+                assert_eq!(parse(&c, t.path()), None, "{c}");
+            }
+        }
+        assert_eq!(parse("ls; git status", t.path()), None, "no fetch");
+    }
+
+    /// A folder with a space, each space escaped ([`crate::server::dev::prepush::quoted_cd`]).
+    #[test]
+    fn a_cd_with_escaped_spaces_is_followed() {
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my big app")).unwrap();
+        let c = "cd my\\ big\\ app && git fetch origin main";
+        let got = parse(c, t.path()).unwrap_or_else(|| panic!("{c}"));
+        assert_eq!(got.cd, Some(PathBuf::from("my big app")));
+        assert_eq!(bare(Some(got)), f("my big app", "origin", &["main"], false, false, false));
+        for cd in ["cd my\\ big app", "cd my\\ $APP", "cd my\\  app", "cd my\\\\ app", "cd my\\\tapp", "cd \"my\\ app\"", "cd my\\ *", "cd ../my\\ app", "cd -\\ app", "cd my\\ app\\"] {
+            let c = format!("{cd} && git fetch origin main");
+            assert_eq!(parse(&c, t.path()), None, "{c}");
+        }
+    }
+
     #[test]
     fn any_other_shape_runs_as_written() {
         let t = folder();
