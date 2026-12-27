@@ -916,39 +916,53 @@ async fn one_asker_or_none_gets_no_extra_turn() {
     assert!(prompts_of("Ld9").is_empty(), "nobody asked: the lead isn't woken");
 }
 
-/// Two teammates asked, but from the lead's reply to their results on, `table` can't be read: that isn't
+/// Two teammates in a chain asked, but from the last one's reply on, `table` can't be read: that isn't
 /// "nothing else is open", so nobody posts one list, and the question card stays as it is.
 async fn no_list_when_unread(tag: &str, table: &str) {
     let env = setup().await;
-    let names = ["Ld", "Hub", "As", "Bs"].map(|n| format!("{n}{tag}"));
-    let [ld, hub, asks, bsks] = names.each_ref().map(String::as_str);
-    let (channel, ids) = team(&env, &format!("f5-{tag}"), &[ld, hub, asks, bsks]).await;
-    let release = release_file(&format!("f5-{tag}"));
+    let names = ["Ld", "Hub", "As", "Bs", "Ex"].map(|n| format!("{n}{tag}"));
+    let [ld, hub, asks, bsks, extra] = names.each_ref().map(String::as_str);
+    let (channel, ids) = team(&env, &format!("f5-{tag}"), &[ld, hub, asks, bsks, extra]).await;
+    let (release, extra_release) = (release_file(&format!("f5-{tag}")), release_file(&format!("f5-{tag}-extra")));
     behave(hub, &format!("Splitting it. @{asks} please check the dates. @{bsks} please check the venues."));
-    behave(&format!("{hub}.resume"), "Both checks are back.");
     behave(asks, "Dates look tight.\nWhich month do you prefer?");
     behave(bsks, &format!("WAIT:{}\nVenues found.\nWhat budget should I use?", release.display()));
+    behave(extra, &format!("WAIT:{}\nThe caterer is free.", extra_release.display()));
     say_in(&env, &channel, &format!("@{hub} plan the offsite")).await;
     wait_for("the last teammate's turn", || async { !prompts_of(bsks).is_empty() }).await;
     let place = kwnt::db::questions::QuestionPlace { kwant_id: ids[1].clone(), channel_id: Some(channel.clone()), ..Default::default() };
     let card = env.state.db.create_question(&place, "Which city?", &[]).await.unwrap();
-    let (column, id) = match table {
-        "questions" => ("answer", card.id.clone()),
-        _ => ("error", delegation_to(&env, &ids[1], &ids[3]).await.unwrap().id),
+    let (column, id) = if table == "questions" {
+        ("answer", card.id.clone())
+    } else {
+        // The lead's hand-off for the same request still runs: a list now would be too early
+        let task = json!({"lead_kwant_id": ids[0], "specialist_kwant_id": ids[4], "task": "Call the caterer.", "channel_id": channel, "continue_lead": false});
+        let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
+        assert!(s.is_success(), "{s} {v}");
+        wait_for("the hand-off to run", || async { !prompts_of(extra).is_empty() }).await;
+        ("error", delegation_to(&env, &ids[0], &ids[4]).await.unwrap().id)
     };
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
-    let garble = format!(
-        "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.channel_id = '{channel}' AND NEW.text = 'Both checks are back.' \
-         BEGIN UPDATE {table} SET {column} = x'ff' WHERE id = '{id}'; END"
-    );
-    sqlx::query(&garble).execute(&pool).await.unwrap();
+    on_db(
+        &env,
+        &format!(
+            "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.channel_id = '{channel}' AND NEW.sender_id = '{bsks}' AND NEW.text LIKE 'Venues found.%' \
+             BEGIN UPDATE {table} SET {column} = x'ff' WHERE id = '{id}'; END"
+        ),
+    )
+    .await;
     std::fs::write(&release, "").unwrap();
-    wait_for("the reply to the results", || async { messages(&env, &channel).await.iter().any(|m| m.text == "Both checks are back.") }).await;
+    wait_for("the last teammate's reply", || async { messages(&env, &channel).await.iter().any(|m| m.sender_id == bsks) }).await;
     // The hand-offs can't be read for `settle` before they are mended
     wait_for("the chat's job to end", || async { !env.state.turns.has_job(&channel) }).await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
     sqlx::query("DROP TRIGGER garble").execute(&pool).await.unwrap();
     let mended = sqlx::query(&format!("UPDATE {table} SET {column} = NULL WHERE {column} = x'ff'")).execute(&pool).await.unwrap();
     assert_eq!(mended.rows_affected(), 1, "the {table} couldn't be read until now");
+    pool.close().await;
+    if table != "questions" {
+        assert!(delegation_to(&env, &ids[0], &ids[4]).await.unwrap().is_open(), "the hand-off ran all along");
+    }
+    std::fs::write(&extra_release, "").unwrap();
     settle(&env, &channel).await;
 
     assert!(prompts_of(ld).iter().all(|p| !p.contains("as one numbered list")), "no list without the {table}");
