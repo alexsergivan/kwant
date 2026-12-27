@@ -575,3 +575,208 @@ test('That one more check says "not signed in" too: the form, and no further che
   assert.equal(checks.length, 3);
   assert.ok(box());
 });
+
+// ---- Continue while an opened link's 15 seconds still run
+
+const INCOMPLETE = 'The link is incomplete. Copy the whole link, or sign in another way below.';
+const ENDED = 'Your session ended. Sign in again to continue.';
+/** Opens a link in the tab that is already there. */
+async function openLink(link) {
+  const n = sent.length;
+  hash(link);
+  event('hashchange');
+  await until('the link’s request', () => sent.length === n + 1);
+}
+/** The form, a link opened in it, and Continue pressed with the token before the link's 15 seconds are over. */
+async function linkThenContinue(t) {
+  await loadForm(t);
+  await openLink('kl1.abc');
+  await send('the-token');
+}
+
+test('Continue before the link’s 15 seconds are over, no answer to either: one sentence, and a late no to the link says nothing', async (t) => {
+  await linkThenContinue(t);
+  await pass15();
+  await asked(2);
+  assert.equal(said(top()), null);
+  assert.equal(said(under()), TOKEN);
+  checks[1].answer(signedOut());
+  await settle();
+  assert.equal(said(top()), null, 'nor does the check bring it');
+  sent[0].answer(USED());
+  await settle();
+  assert.equal(said(top()), null);
+  assert.equal(said(under()), TOKEN);
+});
+
+test('Continue before the link’s 15 seconds are over: the link’s late yes still opens the app, and it was sent once (guard)', async (t) => {
+  await linkThenContinue(t);
+  await pass15();
+  await asked(2);
+  checks[1].answer(signedOut());
+  await settle();
+  assert.ok(!sent[0].signal?.aborted, 'the request goes on');
+  sent[0].answer(YES());
+  await asked(3);
+  checks[2].answer(signedIn());
+  await appOpen();
+  assert.deepEqual(sent.map((s) => s.token), ['kl1.abc', 'the-token']);
+});
+
+test('Continue before the link’s 15 seconds are over: the check at 15 seconds still opens the app for a signed-in browser (guard)', async (t) => {
+  await linkThenContinue(t);
+  await pass15();
+  await asked(2);
+  checks[1].answer(signedIn());
+  await appOpen();
+});
+
+test('Continue, then a no to the link within its 15 seconds: red on top (guard)', async (t) => {
+  await linkThenContinue(t);
+  sent[0].answer(USED());
+  await until('the refusal', () => said(top()) === SPENT);
+  assert.ok(red(top()));
+});
+
+test('A link opened after Continue speaks for itself (guard)', async (t) => {
+  await loadForm(t);
+  await send('the-token');
+  await openLink('kl1.abc');
+  await pass15();
+  assert.equal(said(top()), LINK);
+  assert.equal(said(under()), TOKEN);
+});
+
+// ---- which sentence goes, and which late answer still counts
+
+test('A late yes whose check says "not signed in": the link did answer, so its sentence is gone (guard)', async (t) => {
+  await lateLink(t);
+  sent[0].answer(YES());
+  await asked(2);
+  assert.equal(said(top()), null);
+  checks[1].answer(signedOut());
+  await settle();
+  assert.equal(said(top()), null);
+  assert.ok(box());
+});
+
+test('A late no to a link leaves what a newer, incomplete link said (guard)', async (t) => {
+  await lateLink(t);
+  dom.window.history.replaceState(null, '', '/#kwnt_token=');
+  event('hashchange');
+  await until('the newer link’s sentence', () => said(top()) === INCOMPLETE);
+  sent[0].answer(USED());
+  await settle();
+  assert.equal(said(top()), INCOMPLETE);
+});
+
+test('Two links without an answer: a late no to the older one says nothing, one to the newer one does (guard)', async (t) => {
+  await lateLink(t);
+  await openLink('kl1.newer');
+  await pass15();
+  sent[0].answer(USED());
+  await settle();
+  assert.equal(said(top()), LINK);
+  sent[1].answer(USED());
+  await until('the refusal', () => said(top()) === SPENT);
+});
+
+test('A link’s sentence doesn’t come back once the app was open (guard)', async (t) => {
+  await load(t, { link: 'kl1.abc' });
+  await pass15();
+  await asked(1);
+  checks[0].answer(signedIn());
+  await appOpen();
+  event('online');
+  await asked(2);
+  checks[1].answer(signedOut());
+  await form();
+  assert.equal(said(top()), null);
+});
+
+test('Continue twice, the check after the first yes fails: the second yes opens the app from the start screen (guard)', async (t) => {
+  await loadForm(t);
+  await send('the-token');
+  await pass15();
+  click('Continue');
+  await until('the second request', () => sent.length === 2);
+  sent[0].answer(YES());
+  await asked(2);
+  checks[1].fail(new TypeError('Load failed'));
+  await until('the start screen', () => text().includes(NO_ANSWER));
+  sent[1].answer(YES());
+  await asked(3);
+  checks[2].answer(signedIn());
+  await appOpen();
+});
+
+test('React’s second effect run in development: only the page that is there hears that the connection was lost (guard)', async (t) => {
+  await load(t, { link: 'kl1.abc', strict: true });
+  await pass15();
+  await asked(1);
+  checks[0].answer(signedOut());
+  await form();
+  sent[0].fail(new TypeError('Load failed'));
+  await settle();
+  assert.equal(said(top()), LINK);
+  assert.equal(checks.length, 1);
+});
+
+// ---- the live connection says "signed out"
+
+/** The open app. */
+async function loadApp(t) {
+  await load(t);
+  checks[0].answer(signedIn());
+  await appOpen();
+}
+/** The live connection says "signed out": the form comes. */
+async function signedOutLive() {
+  event('kwnt:signed-out');
+  await form();
+  assert.equal(said(top()), ENDED);
+}
+
+test('"Signed out" while a check from before a sign-in runs: one more check, and the app opens', async (t) => {
+  await loadApp(t);
+  event('online');
+  await asked(2);
+  await openLink('kl1.abc');
+  sent[0].answer(YES());
+  await settle();
+  assert.equal(checks.length, 2, 'the older check still runs');
+  await signedOutLive();
+  checks[1].answer(signedOut());
+  await asked(3);
+  checks[2].answer(signedIn());
+  await appOpen();
+});
+
+test('"Signed out" while the check after a sign-in runs, and that check fails: the start screen with Try again, not an empty form', async (t) => {
+  await loadApp(t);
+  await openLink('kl1.abc');
+  sent[0].answer(YES());
+  await asked(2);
+  await signedOutLive();
+  checks[1].fail(new TypeError('Load failed'));
+  await until('the start screen', () => text().includes(NO_ANSWER));
+  assert.ok(button('Try again'));
+});
+
+test('"Signed out" with no check running ends an earlier sign-in: a check that fails later leaves the form (guard)', async (t) => {
+  await loadApp(t);
+  await openLink('kl1.abc');
+  sent[0].answer(YES());
+  await asked(2);
+  checks[1].fail(new TypeError('Load failed'));
+  await settle();
+  assert.ok(text().includes('The app'), 'the open app stays');
+  await signedOutLive();
+  paste('half a tok');
+  event('online');
+  await asked(3);
+  checks[2].fail(new TypeError('Load failed'));
+  await settle();
+  assert.equal(box()?.value, 'half a tok');
+  assert.equal(said(top()), ENDED);
+});
