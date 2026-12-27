@@ -748,6 +748,9 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     };
     // the last words of `head` with their byte offsets; a held key is held from its word start
     let trimmed = head.trim_end();
+    if let Some(at) = bearer_pending(head, next) {
+        return Some(at);
+    }
     let mut words = trimmed.split_whitespace().rev().map(|w| (w.as_ptr() as usize - head.as_ptr() as usize, w));
     let next_word = next.split_whitespace().next().unwrap_or("");
     if let Some((at, last)) = words.next() {
@@ -794,6 +797,29 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Where a bare `Bearer` in `head` starts whose value, also one behind a label (`Bearer token: …`),
+/// reaches into `next`. Only the part of `head` that can still be held is read.
+fn bearer_pending(head: &str, next: &str) -> Option<usize> {
+    use crate::profiles::classify::words_after_bearer;
+    let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
+    // `next` starts a word of its own
+    let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
+    let text = format!("{}{gap}{}", &head[from..], next.trim_start());
+    let next_at = head.len() - from + gap.len();
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let lower = text[..next_at].to_ascii_lowercase();
+    lower.match_indices("bearer").find_map(|(at, word)| {
+        let end = at + word.len();
+        if (at > 0 && is_name(lower.as_bytes()[at - 1])) || is_name(lower.as_bytes()[end]) {
+            return None;
+        }
+        let value_end = words_after_bearer(&text, end)?.last()?.1;
+        // held from the start of its word, so `secret=(Bearer` is not cut in two
+        let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+        (value_end >= next_at).then_some(from + start)
+    })
 }
 
 enum Field {
@@ -1516,8 +1542,34 @@ mod tests {
             ("I send Bearer abc.def now and more", "I send Bearer [redacted] now and more"),
             ("I send Bearer abc.def. Then more", "I send Bearer [redacted] Then more"),
             ("I send Bearer abc123. Then more", "I send Bearer [redacted] Then more"),
-            ("A Bearer token: Bearer tulip7 and more", "A Bearer [redacted] Bearer [redacted] and more"),
+            ("A Bearer token: Bearer tulip7 and more", "A Bearer token: Bearer [redacted] and more"),
             ("I send Authorization: Bearer abc. Then more", "I send Authorization: Bearer [redacted] Then more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// bearer-label-hides-its-value: wherever the text is cut, a label after `Bearer` goes out with
+    /// the value behind it hidden, as it is saved.
+    #[test]
+    fn a_label_after_bearer_hides_its_value_live_and_saved() {
+        assert_eq!(value_pending("A Bearer token:", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Bearer value :", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Bearer", "value : tulip7"), Some(2));
+        assert_eq!(value_pending("A Bearer token: tulip7", "now and"), None);
+        for (text, want) in [
+            ("A Bearer token: tulip7 now and more", "A Bearer token: [redacted] now and more"),
+            ("A Bearer value: tulip7 now and more", "A Bearer [redacted] [redacted] now and more"),
+            ("A Bearer value : tulip7 now and more", "A Bearer value : [redacted] now and more"),
+            ("A Bearer token = tulip7 now and more", "A Bearer token = [redacted] now and more"),
+            ("A Bearer value : Bearer tulip now and more", "A Bearer value : Bearer [redacted] now and more"),
+            ("A Bearer value: \"tulip7 x y z\" now and more", "A Bearer [redacted] \"[redacted]\" now and more"),
+            ("A Bearer token:\n\n```\ntulip7\n```\nnow and more", "A Bearer token:\n\n```\n[redacted]\n```\nnow and more"),
+            ("A Bearer tulip7: no access and more", "A Bearer [redacted] [redacted] access and more"),
+            ("A Bearer value: token=tulip7&sig=tulip8 now and more", "A Bearer [redacted] [redacted] now and more"),
         ] {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {
