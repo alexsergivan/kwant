@@ -688,6 +688,153 @@ test('A look or a fix you stopped is a quiet line, not a request: Failing, no Fi
   assert.deepEqual([line('look'), line('fix')], ['You stopped the look into it', 'You stopped the fix']);
 });
 
+// What a goal says once its work was stopped, cancelled or put off. The server's shapes: a real Not now keeps the
+// attempt open (`open_mission` is sent), a cancel closes it (`open_mission: null`); both are needs_you / declined.
+const openMission = (over = {}) => ({ id: 'm1', title: 'Restore: The site stays up', status: 'active', attempt: 1, opened_at: minsAgo(20), run_task_id: null, ...over });
+const settled = (reason, open, over = {}) => goal({ id: 'g1', status: 'needs_you', status_reason: reason, checks: [failedCheck()], open_mission: open, ...over });
+const FIX_LAST = [
+  { id: 'b1', kind: 'checked', actor: 'kwant', detail: { verdict: 'not_met' }, created_at: minsAgo(30) },
+  { id: 'b2', kind: 'fix_opened', actor: 'kwant', detail: { task_title: 'Fix it' }, created_at: minsAgo(20) },
+];
+const FAIL_LAST = [...FIX_LAST].reverse().map((e, i) => ({ ...e, created_at: minsAgo(30 - i * 10) }));
+const openView = (g1, { events = [], missions = [], notNowTask = null } = {}) => b.detailHtml({ detail: b.parseGoalDetail({ goal: g1, checks: g1.checks, events, fix_tasks: [], missions }), names, now: NOW, notNowTask });
+const stripRow = async (g1, heartbeat, notNowTask = null) => {
+  localStorage.removeItem('kwnt.goals.notnow');
+  if (notNowTask) localStorage.setItem('kwnt.goals.notnow', JSON.stringify({ g1: notNowTask }));
+  const m = await mount(b.GoalsStrip, { names, now: NOW, api: incidentApi([g1]), initial: { goals: [{ ...g1, heartbeat }] } });
+  const li = m.q('[data-goal="g1"]');
+  const out = { status: li.dataset.status, word: li.querySelector('.kws-beat-word')?.textContent ?? null, line: li.querySelector('[data-goal-line]')?.textContent ?? '', text: li.textContent, fixIt: !!li.querySelector('[data-goal-fix]') };
+  m.done();
+  localStorage.removeItem('kwnt.goals.notnow');
+  return out;
+};
+const viewWord = (html) => /kws-beat-word[^>]*>([^<]*)</.exec(html)?.[1] ?? null;
+const missionText = (html) => text(/<li[^>]*data-goal-mission[\s\S]*?<\/li>/.exec(html)?.[0] ?? '');
+const CANCELLED = 'This was cancelled. Nothing is waiting. A new look starts if this recovers and breaks again.';
+
+test('A look or a fix that was cancelled says so, in the row and the open goal, never Not now', async () => {
+  const g1 = settled('declined', null);
+  const d = b.goalDecision(g1, [], NOW);
+  assert.deepEqual([d.kind, d.taskId, b.displayStatus(g1, [], NOW)], ['declined', null, 'not_met'], 'still not a request');
+  const row = await stripRow(g1, FAIL_LAST);
+  assert.equal(row.line, CANCELLED);
+  assert.ok(!row.fixIt, 'no button, as before');
+  const html = openView(g1, { missions: [openMission({ status: 'cancelled', closed_at: minsAgo(5), outcome: 'cancelled' })] });
+  assert.ok(text(html).includes(CANCELLED));
+  assert.doesNotMatch(row.text + text(html), /Not now|fix waits/);
+});
+
+test('A cancelled goal that is only watched now does not promise a new look', () => {
+  const t = text(openView(settled('declined', null, { mode: 'watch' })));
+  assert.match(t, /This was cancelled\. Nothing is waiting\./);
+  assert.doesNotMatch(t, /new look|Not now/);
+});
+
+test('guard: a real Not now keeps its words, also with an older fix task or from a server that sends no attempt', async () => {
+  const said = b.declinedText(minsAgo(10), NOW);
+  assert.match(said, /^You chose Not now .+\. The fix waits; it’s dropped if this recovers\.$/);
+  const row = await stripRow(settled('declined', openMission({ run_task_id: 't_run' })), FAIL_LAST);
+  assert.equal(row.line, said);
+  assert.ok(row.fixIt, 'the quiet Fix it stays');
+  assert.ok(text(openView(settled('declined', openMission({ run_task_id: 't_run' })))).includes(said));
+  const older = settled('declined', null, { open_fix_task: { id: 't1', title: 'Fix it', state: 'ready', held: true } });
+  assert.ok(text(openView(older)).includes(said), 'a held fix task still waits');
+  const { open_mission: _none, ...bare } = { id: 'g1', space_id: 's1', title: 'The site stays up', status: 'needs_you', status_reason: 'declined', mode: 'suggest', interval_minutes: 60, created_at: minsAgo(600), updated_at: minsAgo(10), checks: [failedCheck()] };
+  const early = b.parseGoal(bare);
+  const li = b.rowHtml({ goal: { ...early, status: 'not_met', raw_status: 'needs_you' }, names, now: NOW, decision: b.goalDecision(early, [], NOW) });
+  assert.ok(text(li).includes(said), 'a row that says nothing about the attempt doesn’t claim it was cancelled');
+});
+
+for (const [name, make, notNowTask] of [
+  ['a real Not now', () => settled('declined', openMission({ run_task_id: 't_run' })), null],
+  ['a Not now said only on this device', () => goal({ id: 'g1', status: 'needs_you', status_reason: 'fix_ready', checks: [failedCheck()], open_mission: openMission({ run_task_id: 't_run' }) }), 't_run'],
+  ['stopped work', () => settled('stopped', openMission()), null],
+  ['cancelled work', () => settled('declined', null), null],
+]) {
+  test(`The word next to the squares is Failing for ${name}, also when the last square is a fix`, async () => {
+    for (const beats of [FAIL_LAST, FIX_LAST]) {
+      const row = await stripRow(make(), beats, notNowTask);
+      assert.deepEqual([row.status, row.word], ['not_met', 'Failing'], `row, last square ${beats.at(-1).kind}`);
+      assert.equal(viewWord(openView(make(), { events: beats, notNowTask })), 'Failing', `open goal, last square ${beats.at(-1).kind}`);
+    }
+  });
+}
+
+test('guard: a running fix still reads Fixing, and a goal that waits for the person has no word', async () => {
+  const running = goal({ id: 'g1', status: 'not_met', mode: 'fix', checks: [failedCheck()], open_mission: openMission() });
+  for (const beats of [FAIL_LAST, FIX_LAST]) {
+    assert.equal((await stripRow(running, beats)).word, 'Fixing');
+    assert.equal(viewWord(openView(running, { events: beats })), 'Fixing');
+    // The fix waits for an OK, or a fix that may have sent something waits for a look first: the badge says Needs you.
+    for (const [reason, task] of [['fix_ready', 't_run'], ['check_first', null]]) {
+      const g1 = settled(reason, openMission({ run_task_id: task }));
+      const row = await stripRow(g1, beats);
+      assert.deepEqual([row.status, row.word], ['needs_you', null], reason);
+      assert.equal(viewWord(openView(g1, { events: beats })), null, reason);
+      assert.doesNotMatch(row.text, /Fixing/, reason);
+    }
+  }
+});
+
+test('The open goal says Stopped or Not now for work that waits, never Active', () => {
+  const line = (g1, m, notNowTask = null) => missionText(openView(g1, { missions: [m], notNowTask }));
+  const title = 'Restore: The site stays up';
+  assert.equal(line(settled('stopped', openMission()), openMission()), `${title} · Stopped`);
+  assert.equal(line(settled('stopped', openMission({ attempt: 2 })), openMission({ attempt: 2 })), `${title} · Stopped · attempt 2`);
+  const held = openMission({ run_task_id: 't_run' });
+  assert.equal(line(settled('declined', held), held), `${title} · Not now`);
+  // Said only on this device, the server still has the fix ready: the line doesn't ask for an OK beside "Not now".
+  assert.equal(line(settled('fix_ready', held), held, 't_run'), `${title} · Not now`);
+});
+
+test('A closed attempt says once that it was cancelled or stopped, never Active while another goal still uses it', () => {
+  const line = (over) => missionText(openView(settled('declined', null), { missions: [openMission({ closed_at: minsAgo(5), ...over })] }));
+  const title = 'Restore: The site stays up';
+  assert.equal(line({ status: 'cancelled', outcome: 'cancelled' }), `${title} · Cancelled`);
+  assert.equal(line({ status: 'active', outcome: 'cancelled' }), `${title} · Cancelled`);
+  assert.equal(line({ status: 'cancelled', outcome: 'stopped', attempt: 2 }), `${title} · Stopped · attempt 2`);
+});
+
+test('guard: a running fix, a fix that waits for an OK and other closed attempts keep their line', () => {
+  const line = (g1, m) => missionText(openView(g1, { missions: [m] }));
+  const title = 'Restore: The site stays up';
+  const running = goal({ id: 'g1', status: 'fixing', mode: 'fix', checks: [failedCheck()], open_mission: openMission() });
+  assert.equal(line(running, openMission()), `${title} · Active`);
+  const held = openMission({ run_task_id: 't_run' });
+  assert.equal(line(settled('fix_ready', held), held), `${title} · Active · fix ready, waiting for your OK`);
+  assert.equal(line(running, openMission({ status: 'done', closed_at: minsAgo(5), outcome: 'verified' })), `${title} · Done · verified`);
+  assert.equal(line(running, openMission({ status: 'cancelled', closed_at: minsAgo(5), outcome: 'failed' })), `${title} · Cancelled · failed`);
+});
+
+test('guard: the row of stopped, cancelled or Not now work never shows its mission line', async () => {
+  for (const g1 of [settled('stopped', openMission()), settled('declined', null), settled('declined', openMission({ run_task_id: 't_run' }))])
+    assert.doesNotMatch((await stripRow(g1, FAIL_LAST)).text, /Restore:|Active/);
+});
+
+test('A new look is not taken for the older attempt that gave up or reported', () => {
+  const held = openMission({ id: 'm2', attempt: 2, opened_at: minsAgo(3), run_task_id: 't_run' });
+  const g1 = goal({ id: 'g1', status: 'not_met', checks: [failedCheck()], open_mission: held });
+  const old = (detail) => [{ id: 'e1', kind: 'investigated', actor: 'kwant', detail: { mission_id: 'm1', attempt: 1, ...detail }, created_at: minsAgo(14) }];
+  for (const events of [old({ failed: true, summary: 'it ended' }), old({ summary: 'An older cause.' })]) {
+    assert.equal(b.diagnosisPhase(g1, events, NOW), 'looking');
+    assert.equal(b.displayStatus(g1, events, NOW), b.displayStatus(g1, [], NOW), 'the same badge with and without its history');
+    const t = text(openView(g1, { events }).replace(/<ol[\s\S]*?<\/ol>/g, ''));
+    assert.match(t, /Cody is looking into it/);
+    assert.doesNotMatch(t, /couldn’t finish|An older cause/);
+  }
+});
+
+test('guard: this attempt’s own look, one that names no attempt, and the 30 minutes still count', () => {
+  const held = openMission({ id: 'm2', attempt: 2, opened_at: minsAgo(3), run_task_id: 't_run' });
+  const g1 = goal({ id: 'g1', status: 'not_met', checks: [failedCheck()], open_mission: held });
+  const ev = (detail) => [{ id: 'e1', kind: 'investigated', actor: 'kwant', detail, created_at: minsAgo(1) }];
+  assert.equal(b.diagnosisPhase(g1, ev({ mission_id: 'm2', failed: true }), NOW), 'failed');
+  assert.equal(b.diagnosisPhase(g1, ev({ mission_id: 'm2', summary: 'The disk is full.' }), NOW), 'ready');
+  assert.equal(b.diagnosisPhase(g1, ev({ failed: true }), NOW), 'failed');
+  const late = goal({ id: 'g1', status: 'not_met', checks: [failedCheck()], open_mission: { ...held, opened_at: minsAgo(31) } });
+  assert.equal(b.diagnosisPhase(late, [], NOW), 'failed');
+});
+
 test('D1: on a server without the route, Not now only hides it here; any other error undoes the hide and says so', async () => {
   used();
   const g1 = incident();
