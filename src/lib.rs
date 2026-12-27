@@ -4,6 +4,7 @@ pub mod broker;
 pub mod clock;
 pub mod config;
 pub mod db;
+pub mod device_link;
 pub mod doctor;
 pub mod documents;
 pub mod drivers;

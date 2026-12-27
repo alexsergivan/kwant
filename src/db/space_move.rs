@@ -699,7 +699,7 @@ impl Database {
                 format!("thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))")
             } else if has("team_id") {
                 "team_id IN (SELECT id FROM teams WHERE space_id = ?1)".to_string()
-            } else if has("server_id") && table.starts_with("mcp_") {
+            } else if has("server_id") && (table.starts_with("mcp_") || table == "device_shares") {
                 "server_id IN (SELECT id FROM mcp_servers WHERE space_id = ?1)".to_string()
             } else if has("profile_id") {
                 "profile_id IN (SELECT id FROM llm_profiles WHERE space_id = ?1)".to_string()
@@ -745,6 +745,10 @@ impl Database {
         }
         if self.table_exists("mcp_servers").await? {
             for m in self.list_mcp_servers(space).await? {
+                // mac-link: shared from a Mac that is linked to this kwant, not to the new one
+                if m.is_device() {
+                    continue;
+                }
                 for (kind, map) in [("connection setting", &m.env), ("connection header", &m.headers)] {
                     out.covers.extend(map.keys().map(|k| KeyName { kind: kind.into(), name: format!("{}: {k}", m.name) }));
                 }
@@ -916,7 +920,7 @@ impl Database {
                 owned.push(format!("DELETE FROM {table} WHERE profile_id IN ({PROFILES})"));
             }
         }
-        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts", "mcp_servers"] {
+        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts", "device_shares", "mcp_servers"] {
             if self.table_exists(table).await? {
                 owned.push(if table == "mcp_servers" {
                     "DELETE FROM mcp_servers WHERE space_id = ?1".into()
@@ -1198,7 +1202,8 @@ async fn write_sealed_keys(
                 .map_err(|_| "a bot's account couldn't be set")?;
         }
     }
-    for c in &keys.connections {
+    // An archive never carries a Mac's servers; one that claims to is not believed
+    for c in keys.connections.iter().filter(|c| c.transport != super::device_links::DEVICE_TRANSPORT) {
         sqlx::query(
             "INSERT INTO mcp_servers (id, name, transport, command, args, url, env, headers, enabled, timeout_secs, space_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

@@ -269,6 +269,13 @@ impl SignIn {
         Some(id)
     }
 
+    /// Whether the session with this id still holds. For something that outlives the request it
+    /// came with (a linked Mac) and doesn't keep the cookie's secret.
+    pub fn session_live(&self, id: &str) -> bool {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.iter().any(|s| s.id == id && s.expires_at > Utc::now())
+    }
+
     /// Live sessions, newest first.
     pub fn sessions(&self) -> Vec<Session> {
         let now = Utc::now();

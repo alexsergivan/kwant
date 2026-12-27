@@ -1208,10 +1208,14 @@ impl Ctx<'_> {
 
     // Bots
 
+    async fn tool_servers(&self) -> Vec<crate::db::models::McpServer> {
+        self.db().list_mcp_servers(&self.space).await.unwrap_or_default()
+    }
+
     async fn bot_list(&self) -> ToolResult {
         let bots = self.db().kwant_views(&self.space).await.unwrap_or_default();
         let profiles = self.db().list_profiles(&self.space).await.unwrap_or_default();
-        let servers = self.db().list_mcp_servers(&self.space).await.unwrap_or_default();
+        let servers = self.tool_servers().await;
         let mut out = String::from("Bots in your space:\n");
         for v in &bots {
             let k = &v.kwant;
@@ -1476,7 +1480,7 @@ impl Ctx<'_> {
         let mcp_ids = match args.get("mcp_servers") {
             None | Some(Value::Null) => None,
             Some(Value::Array(list)) => {
-                let servers = self.db().list_mcp_servers(&self.space).await.unwrap_or_default();
+                let servers = self.tool_servers().await;
                 let mut ids = Vec::new();
                 for item in list {
                     let r = item.as_str().unwrap_or("").trim();
@@ -1559,7 +1563,7 @@ impl Ctx<'_> {
             Err(e) => return fail(format!("The bot was not changed: {e}")),
         }
         if let Some(ids) = &mcp_ids {
-            if self.db().set_kwant_mcp_servers(&target.id, ids).await.is_err() {
+            if self.db().set_kwant_mcp_servers_for_bot(&target.id, ids).await.is_err() {
                 return fail("The bot was changed, but its tool servers could not be set.");
             }
         }
@@ -2284,9 +2288,17 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
             )
             .await?;
             if edited("mcp_server_ids") {
-                let ids: Vec<String> = serde_json::from_value(before["mcp_server_ids"].clone()).unwrap_or_default();
-                let installed: Vec<String> = state.db.list_mcp_servers(&space).await.unwrap_or_default().into_iter().map(|s| s.id).collect();
-                let ids: Vec<String> = ids.into_iter().filter(|i| installed.contains(i)).collect();
+                let list = |card: &Value| -> Vec<String> { serde_json::from_value(card["mcp_server_ids"].clone()).unwrap_or_default() };
+                let (was, made) = (list(&before), list(&after));
+                let on = state.db.get_kwant_mcp_server_ids(&target).await.unwrap_or_default();
+                let servers = state.db.list_mcp_servers(&space).await.unwrap_or_default();
+                // One shared from a Mac goes back only where the change switched it: it may have been
+                // shared, or switched by the person, since
+                let back = |s: &crate::db::models::McpServer| match s.is_device() && was.contains(&s.id) == made.contains(&s.id) {
+                    true => on.contains(&s.id),
+                    false => was.contains(&s.id),
+                };
+                let ids: Vec<String> = servers.iter().filter(|s| back(s)).map(|s| s.id.clone()).collect();
                 state.db.set_kwant_mcp_servers(&target, &ids).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
             }
         }

@@ -106,6 +106,7 @@ fn ctx(url: &str, approver: Arc<dyn ToolApprover>, max: usize) -> McpTurnContext
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     }
 }
 
