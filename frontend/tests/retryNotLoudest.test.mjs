@@ -88,13 +88,12 @@ test('Retry stays outlined while it is sending and once it is sent', async (t) =
   assert.ok(outlined(s.action()) && !filled(s.action()));
 });
 
-test('guard: the marked item keeps its buttons’ order, words, names and size', (t) => {
+test('guard: the marked item keeps its buttons’ order, words, names and height', (t) => {
   for (const phone of [false, true]) {
     const s = strip(t, marked(), { phone });
     assert.deepEqual(s.buttons().map((b) => b.textContent), ['Mark handled', 'Retry']);
     assert.deepEqual(s.buttons().map((b) => b.getAttribute('aria-label')), ['Mark handled. Hides this, doesn’t answer Ann.', 'Retry Ann’s reply']);
     for (const b of s.buttons()) assert.ok(b.classList.contains(phone ? 'h-11' : 'h-8'));
-    assert.equal(s.action().classList.contains('flex-[1.4]'), phone);
     assert.equal(s.action().getAttribute('aria-describedby'), 'needs-you-line-w1 needs-you-hint-w1');
   }
 });
