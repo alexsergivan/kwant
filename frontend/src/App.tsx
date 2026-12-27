@@ -4859,8 +4859,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           {elsewhere[0].state === 'queued' ? 'Waiting to work on ' : browserTurns.has(elsewhere[0].turn_id) ? 'Needs you in the browser in ' : toolsTurns.has(elsewhere[0].turn_id) ? 'Needs you in Tools in ' : awaitingTurns.has(elsewhere[0].turn_id) ? 'Asked you a question in ' : 'Working on '}
           {describeContext(elsewhere[0].context_id, elsewhere[0].kwant_id)}
           </>}
+          {/* Inside the text that shortens, so in a narrow header "+1 more" goes before "Working". The space is for screen readers. */}
+          {elsewhere.length > 1 && <>{' '}<span className="ml-0.5 text-sky-300/80">+{elsewhere.length - 1} more</span></>}
         </span>
-        {elsewhere.length > 1 && <span className="shrink-0 text-sky-300/80">+{elsewhere.length - 1} more</span>}
       </button>
     ) : null;
   const pendingSkillCounts = pendingByKwant(pendingSkills);
