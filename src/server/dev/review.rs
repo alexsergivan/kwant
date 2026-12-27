@@ -1258,7 +1258,7 @@ mod tests {
         let rigel = bot("kw_demo_rigel", "Rigel", "codex");
         let flags = tamper::check(&f.files);
         let rules = risk::assess(&Inputs { files: &f.files, first_edit_files: &f.first_edit_files, tamper: &flags, ..Default::default() });
-        let (p, _) = prompt(&f, &rigel, &rules, &flags, None);
+        let (p, _) = prompt(&f, &rigel, &rules, &flags, None, DIFF_CHARS);
         // The fence's own tags; the rules text that names them is left out
         let lower = p[..p.find(DATA_RULES).unwrap()].to_lowercase();
         assert_eq!((lower.matches("</pr>").count(), lower.matches("</task>").count(), lower.matches("<pr>").count()), (1, 1, 1), "{p}");
