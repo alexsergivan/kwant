@@ -688,7 +688,7 @@ async fn an_answer_on_the_card_that_wasnt_saved_can_be_given_again() {
     let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
     let q = env.state.db.create_question(&place, "Which photo is the cover?", &["Beach".into(), "Forest".into()]).await.unwrap();
     let uri = format!("/api/questions/{}/answer", q.id);
-    let line = "kwant couldn't save it. Try again.";
+    let line = "kwant couldn't save it. Try again";
 
     run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
     let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
