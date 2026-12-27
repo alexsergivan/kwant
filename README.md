@@ -36,12 +36,10 @@ curl -fsSL https://kwant.si/install.sh | sh
   <a href="#license"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <a href="#contributors"><img src="https://img.shields.io/github/all-contributors/alexsergivan/kwant?color=5c3fd0" alt="All Contributors"></a>
   <br>
-  <sub>Free and open source. A ⭐ helps others find kwant.</sub>
+  <sub>Free and open source. No telemetry, no sign-up. A ⭐ helps others find kwant.</sub>
 </p>
 
 <p align="center"><b>kwant has no token.</b> Official X account is <a href="https://x.com/kwantbot">@kwantbot</a>.</p>
-
-<p align="center"><sub>One ~50 MB download, a single Rust binary with the web app inside. No telemetry, no sign-up.</sub></p>
 
 ---
 
@@ -50,36 +48,36 @@ curl -fsSL https://kwant.si/install.sh | sh
 **A team, and “done” means checked.** The lead bot hands the job to the bot that fits and checks the answer. A task turns **Verified** only after a check by kwant, a teammate or you, and the card keeps the receipt. [Mission board](docs/mission-control.md)
 
 <p align="center">
-  <img src="docs/media/team-hand-off.webp" width="410" alt="A chat with Ann, the lead bot. A card says the Slow checkout job is delegated to Ben, and Ben finished. Ann writes: I've asked Ben to find out why and fix it. I'll check the answer. Below, the result from Ben is marked Checked by Ann, Passed, and says the card step waited before every try.">
-  <img src="docs/media/verified.webp" width="410" alt="A task marked Verified, 1 of 1. It shows what done looks like, that Ben owns it, and an evidence receipt: teammate review passed, checked by Ann.">
+  <img src="docs/media/team-hand-off.webp" width="410" vspace="4" alt="A chat with Ann, the lead bot. A card says the Slow checkout job is delegated to Ben, and Ben finished. Ann writes: I've asked Ben to find out why and fix it. I'll check the answer. Below, the result from Ben is marked Checked by Ann, Passed, and says the card step waited before every try.">
+  <img src="docs/media/verified.webp" width="410" vspace="4" alt="A task marked Verified, 1 of 1. It shows what done looks like, that Ben owns it, and an evidence receipt: teammate review passed, checked by Ann.">
 </p>
 
 **Code is checked, and risky steps ask.** Before a push, kwant looks for secrets, made-up packages and weakened tests, and a second bot reviews the change. For a risky step you see the exact command. **Payments always ask.** [Dev mode](docs/dev-mode.md) · [Approvals](docs/approvals.md)
 
 <p align="center">
-  <img src="docs/media/pre-push.webp" width="410" alt="A card titled Before Ben pushes, marked Fixing. Secrets, new packages, risk rules and a fresh-eyes review by another bot are fine. The tests row is red: 1 test removed, skipped or weakened.">
-  <img src="docs/media/approval.webp" width="410" alt="An Approval needed card: Ben wants to run a command, Deploy the shop to production, with the exact command npm run deploy and its folder. The buttons are Say why, Deny, Always allow for Ben and Allow once.">
+  <img src="docs/media/pre-push.webp" width="410" vspace="4" alt="A card titled Before Ben pushes, marked Fixing. Secrets, new packages, risk rules and a fresh-eyes review by another bot are fine. The tests row is red: 1 test removed, skipped or weakened.">
+  <img src="docs/media/approval.webp" width="410" vspace="4" alt="An Approval needed card: Ben wants to run a command, Deploy the shop to production, with the exact command npm run deploy and its folder. The buttons are Say why, Deny, Always allow for Ben and Allow once.">
 </p>
 
 **One list of what needs you, also on your phone.** Ordinary work runs without stopping. What only you can decide waits in **Needs you**, and you can answer from your phone. [Phone](https://kwant.si/docs/phone)
 
 <p align="center">
-  <img src="docs/media/needs-you.webp" width="410" alt="The Needs you page. Two items wait on the left. The open one, Speed up the search box, says Ann couldn't time it on the full 10,000-product catalogue, with the buttons Looks good and Ask Ann to redo.">
-  <img src="docs/media/phone.webp" width="410" alt="Two phone screens: Ben's approval card with the command npm run deploy and a large Allow once button, and the Needs you list.">
+  <img src="docs/media/needs-you.webp" width="410" vspace="4" alt="The Needs you page. Two items wait on the left. The open one, Speed up the search box, says Ann couldn't time it on the full 10,000-product catalogue, with the buttons Looks good and Ask Ann to redo.">
+  <img src="docs/media/phone.webp" width="410" vspace="4" alt="Two phone screens: Ben's approval card with the command npm run deploy and a large Allow once button, and the Needs you list.">
 </p>
 
 **Ask once, and it runs.** Say “every morning” and a bot sets up a routine, with Undo. Ask for a quiz or a sign-up sheet and guests join by QR code, with no account. [Routines](https://kwant.si/docs/routines) · [Pocket apps](https://kwant.si/pocket-apps)
 
 <p align="center">
-  <img src="docs/media/routine.webp" width="410" alt="Ann set up a routine, Overnight error check, every day at 7:00 AM UTC, posting in the direct chat, with the buttons Undo, Edit and Pause.">
-  <img src="docs/media/pocket-app.webp" width="410" alt="A live pocket app, Friday 90s Quiz, with a QR code and a link for guests, and the buttons Open the remote, Big screen, See questions and End quiz.">
+  <img src="docs/media/routine.webp" width="410" vspace="4" alt="Ann set up a routine, Overnight error check, every day at 7:00 AM UTC, posting in the direct chat, with the buttons Undo, Edit and Pause.">
+  <img src="docs/media/pocket-app.webp" width="410" vspace="4" alt="A live pocket app, Friday 90s Quiz, with a QR code and a link for guests, and the buttons Open the remote, Big screen, See questions and End quiz.">
 </p>
 
 **Your spaces, your accounts.** Keep work and home apart, each with its own bots. Use the Claude, Codex or Grok logins you have, API keys, or your own model server. When one runs out, the next takes over. [Spaces](https://kwant.si/docs/spaces) · [Accounts](docs/llm-profiles.md)
 
 <p align="center">
-  <img src="docs/media/spaces.webp" width="410" alt="The rail with five spaces, one with a badge for 1 item waiting. The Trailhead space is open on its general channel, where a bot posted last week's digest.">
-  <img src="docs/media/accounts.webp" width="410" alt="The AI accounts of a space: Claude is used first and Codex takes over if it runs out. Both are ready.">
+  <img src="docs/media/spaces.webp" width="410" vspace="4" alt="The rail with five spaces, one with a badge for 1 item waiting. The Trailhead space is open on its general channel, where a bot posted last week's digest.">
+  <img src="docs/media/accounts.webp" width="410" vspace="4" alt="The AI accounts of a space: Claude is used first and Codex takes over if it runs out. Both are ready.">
 </p>
 
 **Private by default.** kwant sends nothing to us, and its interface loads nothing from other servers. Your messages go only to the AI providers and services you add. On first start it downloads the [Laya](#laya-model-router) router from PyPI and Hugging Face (`--no-laya` turns that off).
@@ -156,7 +154,7 @@ Every change is on [kwant.si/changelog](https://kwant.si/changelog) and in the [
 
 ## Self-hosting on a VPS
 
-On Linux (x86_64 or arm64, glibc 2.35+), one line installs kwant, keeps it running and prints a one-time sign-in link. Run it again to update:
+On Linux (x86_64 or arm64, glibc 2.35+), one line installs kwant (one ~50 MB binary with the web app inside), keeps it running and prints a one-time sign-in link. Run it again to update:
 
 ```sh
 curl -fsSL https://kwant.si/install.sh | sh
