@@ -47,37 +47,44 @@ curl -fsSL https://kwant.si/install.sh | sh
 
 ## Why kwant
 
-- **A team, not a chat tab.** Each bot has its own role, voice and model. Bots hand work to each other with an @mention, and in a channel the bot that fits answers and says why.
-- **"Done" means checked.** A task turns **Verified** only after a check by kwant, a review by a teammate, or you. The card keeps the receipt. [Mission board](docs/mission-control.md)
-- **Code is checked before it leaves.** Before a bot pushes, kwant looks for secrets, made-up packages and weakened tests, and a bot that didn't write the change reviews it. [Dev mode](docs/dev-mode.md)
-- **Risky steps ask first.** You see the exact command and pick *Allow once*, *Always allow* or *Deny*, also from your phone. Ordinary work runs without stopping, and **payments always ask**, in every mode. [Approvals](docs/approvals.md)
-- **Your accounts, with a backup.** Use the Claude, Codex or Grok logins you have, API keys, or your own model server. When one runs out of usage, the next takes over and the chat says so. [Accounts](docs/llm-profiles.md)
-- **Private by default.** kwant sends nothing to us, and its interface loads nothing from other servers. Your messages go only to the AI providers and services you add. On first start it downloads the [Laya](#laya-model-router) router from PyPI and Hugging Face (`--no-laya` turns that off).
+**A team, and “done” means checked.** The lead bot hands the job to the bot that fits and checks the answer. A task turns **Verified** only after a check by kwant, a teammate or you, and the card keeps the receipt. [Mission board](docs/mission-control.md)
 
-Also here: spaces, routines, pocket apps, web facts with exact quotes, loose ends, memory and skills, MCP tools and a browser for the bots. See them all on [kwant.si/features](https://kwant.si/features).
+<p align="center">
+  <img src="docs/media/team-hand-off.webp" width="410" alt="A chat with Ann, the lead bot. A card says the Slow checkout job is delegated to Ben, and Ben finished. Ann writes: I've asked Ben to find out why and fix it. I'll check the answer. Below, the result from Ben is marked Checked by Ann, Passed, and says the card step waited before every try.">
+  <img src="docs/media/verified.webp" width="410" alt="A task marked Verified, 1 of 1. It shows what done looks like, that Ben owns it, and an evidence receipt: teammate review passed, checked by Ann.">
+</p>
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/media/team-hand-off.webp" alt="A chat with Ann, the lead bot. A card says the Slow checkout job is delegated to Ben, and Ben finished. Ann writes: I've asked Ben to find out why and fix it. I'll check the answer. Below, the result from Ben is marked Checked by Ann, Passed, and says the card step waited before every try."><br><sub><b>Hand-off</b>: the lead gives the job to Ben, then checks the answer.</sub></td>
-    <td width="50%" valign="top"><img src="docs/media/verified.webp" alt="A task marked Verified, 1 of 1. It shows what done looks like, that Ben owns it, and an evidence receipt: teammate review passed, checked by Ann."><br><sub><b>Verified</b>: a check passed, and the receipt says which one.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/media/pre-push.webp" alt="A card titled Before Ben pushes, marked Fixing. Secrets, new packages, risk rules and a fresh-eyes review by another bot are fine. The tests row is red: 1 test removed, skipped or weakened."><br><sub><b>Before a push</b>: secrets, made-up packages, weakened tests and a second bot's review.</sub></td>
-    <td width="50%" valign="top"><img src="docs/media/approval.webp" alt="An Approval needed card: Ben wants to run a command, Deploy the shop to production, with the exact command npm run deploy and its folder. The buttons are Say why, Deny, Always allow for Ben and Allow once."><br><sub><b>Approval</b>: the exact command, and your answer.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/media/needs-you.webp" alt="The Needs you page. Two items wait on the left. The open one, Speed up the search box, says Ann couldn't time it on the full 10,000-product catalogue, with the buttons Looks good and Ask Ann to redo."><br><sub><b>Needs you</b>: one list of what only you can decide.</sub></td>
-    <td width="50%" valign="top"><img src="docs/media/phone.webp" alt="Two phone screens: Ben's approval card with the command npm run deploy and a large Allow once button, and the Needs you list."><br><sub><b>On your phone</b>: the same bots, approvals and list.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/media/routine.webp" alt="Ann set up a routine, Overnight error check, every day at 7:00 AM UTC, posting in the direct chat, with the buttons Undo, Edit and Pause."><br><sub><b>Routines</b>: ask for “every morning” and get one, with Undo.</sub></td>
-    <td width="50%" valign="top"><img src="docs/media/pocket-app.webp" alt="A live pocket app, Friday 90s Quiz, with a QR code and a link for guests, and the buttons Open the remote, Big screen, See questions and End quiz."><br><sub><b>Pocket apps</b>: a quiz your bot runs live. Guests scan and play.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/media/spaces.webp" alt="The rail with five spaces, one with a badge for 1 item waiting. The Trailhead space is open on its general channel, where a bot posted last week's digest."><br><sub><b>Spaces</b>: work, a side project and home, kept apart.</sub></td>
-    <td width="50%" valign="top"><img src="docs/media/accounts.webp" alt="The AI accounts of a space: Claude is used first and Codex takes over if it runs out. Both are ready."><br><sub><b>Accounts</b>: when one runs out, the next takes over.</sub></td>
-  </tr>
-</table>
+**Code is checked, and risky steps ask.** Before a push, kwant looks for secrets, made-up packages and weakened tests, and a second bot reviews the change. For a risky step you see the exact command. **Payments always ask.** [Dev mode](docs/dev-mode.md) · [Approvals](docs/approvals.md)
+
+<p align="center">
+  <img src="docs/media/pre-push.webp" width="410" alt="A card titled Before Ben pushes, marked Fixing. Secrets, new packages, risk rules and a fresh-eyes review by another bot are fine. The tests row is red: 1 test removed, skipped or weakened.">
+  <img src="docs/media/approval.webp" width="410" alt="An Approval needed card: Ben wants to run a command, Deploy the shop to production, with the exact command npm run deploy and its folder. The buttons are Say why, Deny, Always allow for Ben and Allow once.">
+</p>
+
+**One list of what needs you, also on your phone.** Ordinary work runs without stopping. What only you can decide waits in **Needs you**, and you can answer from your phone. [Phone](https://kwant.si/docs/phone)
+
+<p align="center">
+  <img src="docs/media/needs-you.webp" width="410" alt="The Needs you page. Two items wait on the left. The open one, Speed up the search box, says Ann couldn't time it on the full 10,000-product catalogue, with the buttons Looks good and Ask Ann to redo.">
+  <img src="docs/media/phone.webp" width="410" alt="Two phone screens: Ben's approval card with the command npm run deploy and a large Allow once button, and the Needs you list.">
+</p>
+
+**Ask once, and it runs.** Say “every morning” and a bot sets up a routine, with Undo. Ask for a quiz or a sign-up sheet and guests join by QR code, with no account. [Routines](https://kwant.si/docs/routines) · [Pocket apps](https://kwant.si/pocket-apps)
+
+<p align="center">
+  <img src="docs/media/routine.webp" width="410" alt="Ann set up a routine, Overnight error check, every day at 7:00 AM UTC, posting in the direct chat, with the buttons Undo, Edit and Pause.">
+  <img src="docs/media/pocket-app.webp" width="410" alt="A live pocket app, Friday 90s Quiz, with a QR code and a link for guests, and the buttons Open the remote, Big screen, See questions and End quiz.">
+</p>
+
+**Your spaces, your accounts.** Keep work and home apart, each with its own bots. Use the Claude, Codex or Grok logins you have, API keys, or your own model server. When one runs out, the next takes over. [Spaces](https://kwant.si/docs/spaces) · [Accounts](docs/llm-profiles.md)
+
+<p align="center">
+  <img src="docs/media/spaces.webp" width="410" alt="The rail with five spaces, one with a badge for 1 item waiting. The Trailhead space is open on its general channel, where a bot posted last week's digest.">
+  <img src="docs/media/accounts.webp" width="410" alt="The AI accounts of a space: Claude is used first and Codex takes over if it runs out. Both are ready.">
+</p>
+
+**Private by default.** kwant sends nothing to us, and its interface loads nothing from other servers. Your messages go only to the AI providers and services you add. On first start it downloads the [Laya](#laya-model-router) router from PyPI and Hugging Face (`--no-laya` turns that off).
+
+Also here: web facts with exact quotes, loose ends, memory and skills, MCP tools and a browser for the bots. See it all on [kwant.si/features](https://kwant.si/features).
 
 <sub>Pictures are from kwant 0.12.44, in a demo space with sample data.</sub>
 
