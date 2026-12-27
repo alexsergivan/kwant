@@ -17,7 +17,7 @@ pub fn claude_config_with(ctx: &McpTurnContext, helper: Option<HeaderHelper<'_>>
     let mut servers = Map::new();
     for s in &ctx.servers {
         let managed = ctx.sign_ins.as_ref().is_some_and(|i| i.manages(&s.id));
-        let command = helper.filter(|_| managed).and_then(|h| h.command(&s.id));
+        let command = helper.filter(|_| managed && ctx.servers.is_empty()).and_then(|h| h.command(&s.id));
         let entry = if s.transport != "http" {
             json!({"type": "stdio", "command": s.command, "args": s.args, "env": s.env})
         } else if let Some(command) = command {

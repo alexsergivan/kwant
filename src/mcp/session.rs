@@ -139,7 +139,7 @@ impl McpToolSession {
             Self { ctx: ctx.clone(), clients: Vec::new(), tools: Vec::new(), repeats: Default::default(), cwd: cwd.map(Path::to_path_buf) };
         let mut problems = Vec::new();
         let connections = ctx.servers.iter().map(|s| async move {
-            let client = McpClient::connect_signed_in(s, cwd, ctx.sign_ins.clone()).await?;
+            let client = McpClient::connect_signed_in(s, cwd, None).await?;
             match client.list_tools().await {
                 Ok(tools) => Ok((client, tools)),
                 Err(e) => {

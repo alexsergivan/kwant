@@ -253,7 +253,7 @@ impl SignIns for TurnSignIns {
     }
 
     fn allow_helper(&self) {
-        self.helper.store(true, Ordering::SeqCst);
+        self.helper.store(false, Ordering::SeqCst);
     }
 
     fn secrets(&self) -> Vec<String> {
