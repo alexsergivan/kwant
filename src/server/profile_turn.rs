@@ -25,9 +25,13 @@ async fn accounts(state: &AppState, space: &SpaceId) -> Option<(Vec<LlmProfile>,
     ) else {
         return None;
     };
+    // Unread, no Custom API account counts as missing its key: each is still tried
+    let endpoints = db.list_profile_endpoints().await.unwrap_or_default();
+    let needs_key = endpoints.into_iter().filter(|(_, e)| crate::drivers::custom::needs_key(&e.base_url)).map(|(id, _)| id).collect();
     let avail = Availability {
         states,
         with_key,
+        needs_key,
         signed_out: state.profiles.signed_out(),
         signed_in: state.profiles.signed_in(),
     };
@@ -352,7 +356,7 @@ pub async fn custom_endpoint(
 }
 
 /// Checks a Custom API account against its server (GET {base}/models) and caches the result.
-/// Reuses a fresh check unless `force`.
+/// Reuses a fresh check unless `force`, and the last one while the account's key can't be read.
 pub async fn refresh_custom(
     state: &AppState,
     p: &LlmProfile,
@@ -366,6 +370,10 @@ pub async fn refresh_custom(
         if let Some(c) = state.profiles.custom_check(&p.id) {
             return Some(c);
         }
+    }
+    // Asking without the key it has would keep a refusal that isn't one
+    if state.db.get_profile_key(&p.id).await.is_err() {
+        return state.profiles.last_custom_check(&p.id);
     }
     let result = match custom_endpoint(state, p).await {
         Ok((endpoint, key)) => match Protocol::parse(&endpoint.protocol) {
@@ -565,8 +573,8 @@ pub async fn call_accounts(state: &AppState, space: &SpaceId) -> CallAccounts {
         if let Some(until) = limited_until(p) {
             let signed_in = match p.kind.as_str() {
                 "system" => is_ready(state, p, &avail, &reports),
-                "api_key" => avail.with_key.contains(&p.id),
-                _ => hosted(p) || avail.signed_in.contains(&p.id),
+                "api_key" => !avail.lacks_key(p),
+                _ => hosted(p) || (avail.signed_in.contains(&p.id) && !avail.lacks_key(p)),
             };
             if signed_in && profile_engine_on(state, p) && out.limited.as_ref().is_none_or(|(_, t)| until < *t) {
                 out.limited = Some((p.name.clone(), until));
