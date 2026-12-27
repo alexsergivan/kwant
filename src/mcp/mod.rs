@@ -564,28 +564,6 @@ pub fn said_why_detail(reason: &str) -> String {
 tokio::task_local! {
     /// 29o: where [`tell_deny_reason`] leaves the person's reason for [`hear_deny_reason`].
     static DENY_REASON: Arc<Mutex<Option<String>>>;
-    /// mac-link: where [`tell_device_mark`] leaves the mark for [`hear_device_mark`].
-    static DEVICE_MARK: Arc<Mutex<Option<String>>>;
-}
-
-/// mac-link: runs `decide` and hears which server on the person's Mac it decided about, by its
-/// mark (`DeviceShare::mark`). The call then goes to that one only (`device::ToCall::mark`). `None`
-/// when no approver looked at such a server.
-pub async fn hear_device_mark<F: std::future::Future>(decide: F) -> (F::Output, Option<String>) {
-    let slot = Arc::new(Mutex::new(None));
-    let decided = DEVICE_MARK.scope(slot.clone(), decide).await;
-    let mark = slot.lock().ok().and_then(|mut s| s.take());
-    (decided, mark)
-}
-
-/// mac-link: hands the mark of the server a decision is about to the caller waiting in
-/// [`hear_device_mark`]. A decision made again tells the newer one: the last counts.
-pub fn tell_device_mark(mark: String) {
-    let _ = DEVICE_MARK.try_with(|slot| {
-        if let Ok(mut s) = slot.lock() {
-            *s = Some(mark);
-        }
-    });
 }
 
 /// 29o: runs `decide` (an approver's [`ToolApprover::decide`] or

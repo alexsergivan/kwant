@@ -553,27 +553,19 @@ impl McpClient {
     }
 
     /// Whether a call can reach the server now, asked before anyone is asked to allow it. Only a
-    /// server shared from a Mac can say no; the others find out when they are called. Gives such a
-    /// server's mark, for [`Self::call_allowed`].
-    pub async fn ready(&self) -> Result<Option<String>, McpError> {
+    /// server shared from a Mac can say no; the others find out when they are called.
+    pub async fn ready(&self) -> Result<(), McpError> {
         match &self.transport {
             Transport::Device(d) => {
                 let ready = d.access.calls.ready(&self.server_id, &self.server_name, &d.access.caller.kwant_id).await;
-                ready.map(Some).map_err(McpError::Device)
+                ready.map(|_| ()).map_err(McpError::Device)
             }
-            Transport::Stdio(_) | Transport::Http(_) => Ok(None),
+            Transport::Stdio(_) | Transport::Http(_) => Ok(()),
         }
     }
 
     /// One call to a server shared from a Mac. Every way out drops the call, which cancels it there.
-    async fn device_call(
-        &self,
-        d: &DeviceConn,
-        name: &str,
-        arguments: &Value,
-        mark: Option<&str>,
-        cancel: Option<Cancel<'_>>,
-    ) -> Result<Value, McpError> {
+    async fn device_call(&self, d: &DeviceConn, name: &str, arguments: &Value, cancel: Option<Cancel<'_>>) -> Result<Value, McpError> {
         let stop = d.stop.lock().unwrap().clone();
         let cancelled = async {
             match cancel {
@@ -588,7 +580,6 @@ impl McpClient {
             arguments,
             timeout: self.timeout,
             caller: &d.access.caller,
-            mark,
         };
         tokio::select! {
             biased;
@@ -652,14 +643,7 @@ impl McpClient {
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, McpError> {
-        self.call(name, arguments, None, None).await
-    }
-
-    /// [`Self::call_tool`] for a call that was allowed for the server with this `mark`
-    /// ([`Self::ready`]). Only a server shared from a Mac has one: another one in its place by now
-    /// doesn't get the call.
-    pub async fn call_allowed(&self, name: &str, arguments: Value, mark: Option<&str>) -> Result<ToolCallResult, McpError> {
-        self.call(name, arguments, mark, None).await
+        self.call(name, arguments, None).await
     }
 
     /// [`Self::call_tool`] that ends with [`McpError::Cancelled`] once `cancel` completes with a
@@ -677,13 +661,13 @@ impl McpClient {
         cancel: impl Future<Output = String> + Send,
     ) -> Result<ToolCallResult, McpError> {
         let cancel = std::pin::pin!(cancel);
-        self.call(name, arguments, None, Some(cancel)).await
+        self.call(name, arguments, Some(cancel)).await
     }
 
-    async fn call(&self, name: &str, arguments: Value, mark: Option<&str>, cancel: Option<Cancel<'_>>) -> Result<ToolCallResult, McpError> {
+    async fn call(&self, name: &str, arguments: Value, cancel: Option<Cancel<'_>>) -> Result<ToolCallResult, McpError> {
         let args = if arguments.is_object() { arguments } else { json!({}) };
         let result = match &self.transport {
-            Transport::Device(d) => self.device_call(d, name, &args, mark, cancel).await?,
+            Transport::Device(d) => self.device_call(d, name, &args, cancel).await?,
             Transport::Stdio(_) | Transport::Http(_) => self.send("tools/call", json!({"name": name, "arguments": args}), true, cancel).await?,
         };
         Ok(ToolCallResult {
