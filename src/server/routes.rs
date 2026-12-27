@@ -6533,6 +6533,10 @@ async fn show_sent(state: &AppState, saved: &Message) {
     let mut m = state.db.get_message(&saved.id).await.ok().flatten().unwrap_or_else(|| saved.clone());
     state.db.attach_chat_fields(std::slice::from_mut(&mut m)).await;
     let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or_default() });
+    #[cfg(feature = "test-seams")]
+    if let Some(chat) = m.channel_id.as_deref().or(m.thread_id.as_deref()).or(m.direct_kwant_id.as_deref()) {
+        super::delegation::pause_point(chat).await;
+    }
 }
 
 /// The chat a channel or 1:1 send's turn runs in, as its turn's origin names it
