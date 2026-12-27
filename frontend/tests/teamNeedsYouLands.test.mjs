@@ -185,9 +185,9 @@ let opened = [];
 
 test('needsElsewhere: who waits and on what; a member whose row’s item is here is left out', () => {
   const e = m.needsElsewhere(m.waitingMembers(attention([pubAsk, linAsk]), team.member_kwants), []);
-  assert.deepEqual(m.elsewhereWords(e), { who: 'PublishPrep', text: 'Asked you a question', more: 1 });
+  assert.deepEqual(m.elsewhereWords(e), { who: 'PublishPrep', text: 'Asked you a question', more: 1, openLabel: 'Open: PublishPrep · Asked you a question' });
   const one = m.needsElsewhere(m.waitingMembers(attention([linAsk]), team.member_kwants), []);
-  assert.deepEqual(m.elsewhereWords(one), { who: 'Lin', text: 'Asked you a question', more: 0 });
+  assert.deepEqual(m.elsewhereWords(one), { who: 'Lin', text: 'Asked you a question', more: 0, openLabel: 'Open: Lin · Asked you a question' });
   assert.deepEqual(m.elsewhereWords({ ...one, row: { ...one.row, needs: undefined, line: undefined } }), { text: 'Lin needs you in its chat', more: 0 }, 'no text of its own');
   assert.equal(m.needsElsewhere(m.waitingMembers(attention([linAsk]), team.member_kwants), [linAsk]), null, 'Lin asks in this chat: no line');
   const step = m.needsElsewhere(m.waitingMembers(attention([]).map((a) => a), team.member_kwants), []);
@@ -215,7 +215,7 @@ test('strip: the quiet line shows while PublishPrep waits in its thread, and goe
     assert.equal(l.firstElementChild.getAttribute('aria-hidden'), 'true', 'the face is decoration; the line says the name');
     const open = l.querySelector('[data-elsewhere-open]');
     assert.equal(open.tagName, 'BUTTON');
-    assert.equal(open.getAttribute('aria-label'), 'Open PublishPrep’s ask');
+    assert.equal(open.getAttribute('aria-label'), 'Open: PublishPrep · Asked you a question');
     click(open);
     assert.deepEqual(opened, ['pub']);
     assert.doesNotMatch(l.className, /warn|bad|amber/, 'quiet, not a second alarm');

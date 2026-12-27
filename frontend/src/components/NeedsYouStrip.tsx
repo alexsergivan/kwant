@@ -64,6 +64,7 @@ export interface NeedsYouStripProps {
    * team-needs-you-lands: a team chat's member who needs you somewhere else (its thread, its 1:1): one quiet line,
    * "PublishPrep · Sign in to the store · Open", that opens that ask. Gone once the ask closes (null). `text` is cut
    * with "…" when the line is full; `who` (a team chat has several bots) and `more` (others waiting elsewhere) stay.
+   * A phone has two rows beside its 44 px Open: `who` and `more`, then `text`.
    */
   elsewhere?: { kwantId: string; name: string; avatar?: string; who?: string; text: string; more?: number; onOpen: () => void; openLabel?: string; calm?: boolean } | null;
   /** Tests: the clock's "now", and how long a sent action waits before its button comes back. */
@@ -235,8 +236,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   );
 
   const focusAfterRender = useFocusAfterRender();
-  // Quiet: no amber box, no hand. The member's face, one line, and Open (44 px on a phone). The tooltip has all of it.
+  // Quiet: no amber box, no hand. The member's face, one line (up to two rows on a phone, where Open is 44 px), and
+  // Open. The tooltip has all of it.
   const moreElsewhere = elsewhere?.more ? `, and ${elsewhere.more} more elsewhere` : '';
+  const moreShort = moreElsewhere && <span data-elsewhere-more className="shrink-0 whitespace-pre">{`${elsewhere?.who ? ' ' : ''}+${elsewhere?.more} more`}</span>;
   const away = elsewhere ? (
     <div
       data-needs-elsewhere={elsewhere.kwantId}
@@ -247,15 +250,30 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
       <span aria-hidden="true" className="shrink-0 inline-flex">
         <ModernAvatar role={elsewhere.avatar} name={elsewhere.name} kwantId={elsewhere.kwantId} size={20} status={elsewhere.calm ? 'available' : 'needs_you'} modelBadge={false} />
       </span>
-      <p data-elsewhere-line title={`${elsewhere.who ? `${elsewhere.who} · ` : ''}${elsewhere.text}${moreElsewhere}`} className="flex-1 min-w-0 flex text-meta text-zinc-300">
-        {elsewhere.who && (
+      <p data-elsewhere-line title={`${elsewhere.who ? `${elsewhere.who} · ` : ''}${elsewhere.text}${moreElsewhere}`} className={`flex-1 min-w-0 text-meta text-zinc-300 ${phone ? '' : 'flex'}`}>
+        {phone ? (
           <>
-            <span data-elsewhere-who className="shrink-0 max-w-[45%] truncate">{elsewhere.who}</span>
-            <span className="shrink-0 whitespace-pre"> · </span>
+            {elsewhere.who && (
+              <span className="flex">
+                <span data-elsewhere-who className="min-w-0 truncate">{elsewhere.who}</span>
+                {moreShort}
+              </span>
+            )}
+            <span data-elsewhere-text className={elsewhere.who || moreElsewhere ? 'block truncate' : 'line-clamp-2 [overflow-wrap:anywhere]'}>{elsewhere.text}</span>
+            {!elsewhere.who && moreShort && <span className="flex">{moreShort}</span>}
+          </>
+        ) : (
+          <>
+            {elsewhere.who && (
+              <>
+                <span data-elsewhere-who className="shrink-0 max-w-[45%] truncate">{elsewhere.who}</span>
+                <span className="shrink-0 whitespace-pre"> · </span>
+              </>
+            )}
+            <span data-elsewhere-text className="min-w-0 truncate">{elsewhere.text}</span>
+            {moreElsewhere && <span data-elsewhere-more className="shrink-0 whitespace-pre">{moreElsewhere}</span>}
           </>
         )}
-        <span data-elsewhere-text className="min-w-0 truncate">{elsewhere.text}</span>
-        {moreElsewhere && <span data-elsewhere-more className="shrink-0 whitespace-pre">{phone ? ` +${elsewhere.more} more` : moreElsewhere}</span>}
       </p>
       <button
         type="button"

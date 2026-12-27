@@ -5832,7 +5832,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           name: teamWaitsElsewhere.row.kwant.name,
           avatar: teamWaitsElsewhere.row.kwant.avatar_sprite,
           ...teamWords,
-          openLabel: teamWords.who && `Open: ${teamWords.who} · ${teamWords.text}`,
           onOpen: () => {
             playSfx('click');
             openAttention(teamWaitsElsewhere.row);

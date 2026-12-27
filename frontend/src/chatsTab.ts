@@ -325,11 +325,15 @@ export function needsElsewhere<K extends { id: string }>(
 }
 
 /** The team line's words, in the parts NeedsYouStrip draws: who, then the row's own text, then how many more wait
- *  elsewhere. Without a text of its own: "PublishPrep needs you in its thread". */
-export function elsewhereWords<K extends { name: string }>(e: NeedsElsewhere<K>): { who?: string; text: string; more: number } {
+ *  elsewhere, and Open's name. No `who` when the text already starts with it ("Ben's reply was cut off"), and no full
+ *  stop at the end, since the count follows. Without a text of its own: "PublishPrep needs you in its thread". */
+export function elsewhereWords<K extends { name: string }>(e: NeedsElsewhere<K>): { who?: string; text: string; more: number; openLabel?: string } {
   const who = e.row.kwant.name;
-  const text = rowText(e.row);
-  return text ? { who, text, more: e.more } : { text: `${who} needs you ${e.where}`, more: e.more };
+  const text = rowText(e.row)?.replace(/([^.])\.$/, '$1');
+  if (!text) return { text: `${who} needs you ${e.where}`, more: e.more };
+  // "Ben needs…" and "Ben's reply…" name Ben; "Benedict…" doesn't.
+  if (text.startsWith(who) && /^(?:$|[ '’])/.test(text.slice(who.length))) return { text, more: e.more, openLabel: `Open: ${text}` };
+  return { who, text, more: e.more, openLabel: `Open: ${who} · ${text}` };
 }
 
 /** bot-row-followups: a bot's newest finished item not read before its chat opened (`since`, the time that chat was last
