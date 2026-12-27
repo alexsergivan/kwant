@@ -573,6 +573,12 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
                 {card.grant?.kind === 'override'
                   ? " · your Push anyway was the OK, so it didn't ask again."
                   : " · your retry was the OK, so it didn't ask again."}
+                {card.unread && unreadNote(card)?.calm === false && (
+                  <span data-prepush-unread-short>
+                    {' '}
+                    The review read {card.unread.read} of {card.unread.files} {card.unread.files === 1 ? 'file' : 'files'}.
+                  </span>
+                )}
               </span>
             );
           return (
@@ -584,7 +590,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
               {card.unread && unreadNote(card)?.calm === false && (
                 <span data-prepush-unread-short>
                   {' '}
-                  · the review read {card.unread.read} of {card.unread.files} files
+                  · the review read {card.unread.read} of {card.unread.files} {card.unread.files === 1 ? 'file' : 'files'}
                 </span>
               )}
             </>
