@@ -15,6 +15,7 @@ import {
   askKind,
   bandLine,
   canClear,
+  checkBeforeRetry,
   retryRoute,
   failPlain,
   MARK_HANDLED,
@@ -422,7 +423,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
           aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
           aria-describedby={`${lineId} ${hintId}`}
           onClick={() => void act()}
-          className={`kw-btn-primary ${btnH} ${phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
+          // Neither button is filled until the person has checked: Retry could send it a second time.
+          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
         >
           {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
           {label}
