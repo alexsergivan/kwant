@@ -89,7 +89,7 @@ async fn a_shared_tool_asks_first_whatever_the_bots_approvals() {
     for mode in ["ask", "smart", "off"] {
         let bot = env.bot(&format!("Bot {mode}"), mode).await;
         let turn = env.turn(&bot).await;
-        let mut cards = env.cards();
+        let mut cards = env.cards_in(&format!("the round with approvals \"{mode}\""));
         let before = work.seen().len();
 
         // Even a tool that only reads
@@ -114,15 +114,54 @@ async fn a_shared_tool_asks_first_whatever_the_bots_approvals() {
         assert_eq!(turn.call("echo__echo", say("six")).await.text, "six", "{mode}: the next turn too");
         cards.none(mode);
 
-        // For that tool only, and a No is a No
+        // For that tool only. Asked by claude as well, and that Allow isn't for the next call
         let ran = work.seen().len();
+        let (may, _) = tokio::join!(turn.may("echo__add", sum(1, 2)), cards.answer(AllowOnce));
+        assert!(may, "{mode}");
         let (done, _) = tokio::join!(turn.call("echo__add", sum(1, 2)), cards.answer(Deny));
         assert_eq!(done.status, "denied", "{mode}: {}", done.text);
-        // Asked by claude as well
-        let (may, _) = tokio::join!(turn.may("echo__add", sum(1, 2)), cards.answer(Deny));
-        assert!(!may, "{mode}");
-        assert_eq!(work.seen().len(), ran, "{mode}");
+        // A no stays a no for that tool in this chat, whatever the numbers: nobody is asked again
+        assert_eq!(turn.call("echo__add", sum(3, 4)).await.status, "denied", "{mode}");
+        assert!(!turn.may("echo__add", sum(5, 6)).await, "{mode}");
+        cards.none(mode);
+        assert_eq!(work.seen().len(), ran, "{mode}: nothing ran on the Mac");
     }
+}
+
+#[tokio::test]
+async fn allow_once_on_a_mac_is_for_one_call_not_for_the_file() {
+    let env = env().await;
+    let (_mac, work, id) = env.mac_with_echo(&[]).await;
+    let turn = env.turn(&env.bot("Ada", "ask").await).await;
+    let (gateway, claude) = (turn.gateway().await, turn.claude("echo").await);
+    let mut cards = env.cards();
+    let write = |text: &str| json!({ "path": "/Users/ada/notes.md", "text": text });
+
+    // The same file each time: other content asks, and so does the same content again
+    for text in ["one", "two", "two"] {
+        let (done, card) = tokio::join!(turn.call("echo__echo", write(text)), cards.answer(AllowOnce));
+        assert_eq!(done.text, text);
+        assert_eq!(card.details["arguments"], write(text), "the card shows what would be written");
+    }
+    let (done, _) = tokio::join!(told(&gateway, "echo__echo", write("three")), cards.answer(AllowOnce));
+    assert_eq!(done, "three");
+    let (done, _) = tokio::join!(told(&claude, "echo", write("four")), cards.answer(AllowOnce));
+    assert_eq!(done, "four");
+
+    // A server that follows the bot: one Allow covers the file for the rest of the turn, as for any other server
+    env.follows_the_bot(&id).await;
+    let (done, _) = tokio::join!(turn.call("echo__echo", write("five")), cards.answer(AllowOnce));
+    assert_eq!(done.text, "five");
+    assert_eq!(turn.call("echo__echo", write("six")).await.text, "six");
+    cards.none("allowed earlier in this turn");
+
+    // Back to asking first: what was allowed until then doesn't count
+    let (status, body) = env.person("PUT", &format!("/api/device-link/shares/{id}"), Some(json!({ "approval": "ask" }))).await;
+    assert_eq!(status, 200, "{body}");
+    let ran = work.seen().len();
+    let (done, _) = tokio::join!(turn.call("echo__echo", write("seven")), cards.answer(Deny));
+    assert_eq!(done.status, "denied", "{}", done.text);
+    assert_eq!(work.seen().len(), ran);
 }
 
 #[tokio::test]
@@ -165,21 +204,27 @@ async fn claude_cant_reach_a_shared_tool_past_the_card() {
         assert!(env.state.broker.resolve(&card.id, AllowOnce).await);
     });
     assert_eq!(done, "3");
-    let (denied, _) = tokio::join!(claude.call_tool("add", sum(1, 2)), cards.answer(Deny));
-    assert!(denied.unwrap().is_error, "asked again");
-    assert_eq!(work.seen().len(), 1);
+    let (done, _) = tokio::join!(told(&claude, "add", sum(1, 2)), cards.answer(AllowOnce));
+    assert_eq!(done, "3", "asked again for the same call");
+    assert_eq!(work.seen().len(), 2);
 
     // Asked first, as claude does: that one call goes through, once
     let (may, _) = tokio::join!(turn.may("echo__add", sum(2, 2)), cards.answer(AllowOnce));
     assert!(may);
     // Another input isn't what the person allowed, and leaves the pass where it is
-    let (other, _) = tokio::join!(claude.call_tool("add", sum(2, 3)), cards.answer(Deny));
-    assert!(other.unwrap().is_error);
+    let (other, _) = tokio::join!(told(&claude, "add", sum(2, 3)), cards.answer(AllowOnce));
+    assert_eq!(other, "5");
     assert_eq!(told(&claude, "add", sum(2, 2)).await, "4");
     cards.none("the call that was allowed");
     let (again, _) = tokio::join!(claude.call_tool("add", sum(2, 2)), cards.answer(Deny));
     assert!(again.unwrap().is_error, "a pass works once");
-    assert_eq!(work.seen().len(), 2);
+
+    // A no stays a no: that tool is refused without a card, asked first or not, and gives no pass
+    assert!(claude.call_tool("add", sum(3, 3)).await.unwrap().is_error);
+    assert!(!turn.may("echo__add", sum(3, 3)).await);
+    assert!(claude.call_tool("add", sum(3, 3)).await.unwrap().is_error);
+    cards.none("after a no");
+    assert_eq!(work.seen().len(), 4, "nothing ran after the no");
 
     // The endpoint is the running turn's, for its own servers
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });

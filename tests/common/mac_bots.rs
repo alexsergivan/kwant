@@ -35,6 +35,8 @@ use kwnt::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::panic::Location;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tempfile::{tempdir, TempDir};
@@ -203,7 +205,12 @@ impl Env {
     }
 
     pub fn cards(&self) -> Cards {
-        Cards { state: self.state.clone(), events: self.state.event_sender.subscribe() }
+        self.cards_in("this test")
+    }
+
+    /// [`Self::cards`], for a test that goes round several times: `round` is named when none comes.
+    pub fn cards_in(&self, round: &str) -> Cards {
+        Cards { state: self.state.clone(), events: self.state.event_sender.subscribe(), round: round.into() }
     }
 
     /// The calls the server noted, oldest first, once there are `n` of them.
@@ -325,10 +332,17 @@ pub struct Card {
 pub struct Cards {
     state: AppState,
     events: broadcast::Receiver<RuntimeEvent>,
+    round: String,
 }
 
 impl Cards {
-    pub async fn next(&mut self) -> Card {
+    /// Waits for the next card. When none comes, the failure names the line of the test that waited.
+    #[track_caller]
+    pub fn next(&mut self) -> impl Future<Output = Card> + '_ {
+        self.next_at(Location::caller())
+    }
+
+    async fn next_at(&mut self, asked: &'static Location<'static>) -> Card {
         let next = async {
             loop {
                 if let RuntimeEvent::ApprovalRequired { id, tool_name, details, .. } = self.events.recv().await.unwrap().unscoped() {
@@ -336,14 +350,27 @@ impl Cards {
                 }
             }
         };
-        tokio::time::timeout(PATIENCE, next).await.expect("a card comes up")
+        match tokio::time::timeout(PATIENCE, next).await {
+            Ok(card) => card,
+            Err(_) => panic!("no card came up in {} ({}): the one waited for at {asked}", self.round, self.none_because().await),
+        }
+    }
+
+    /// What kwant last decided about a call instead of asking.
+    async fn none_because(&self) -> String {
+        let all = self.state.db.list_approvals(&SpaceId::default_space(), None, None).await.unwrap_or_default();
+        all.iter().map(|a| format!("{} {}", a.tool_name, a.status)).collect::<Vec<_>>().join(", ")
     }
 
     /// Waits for the next card and answers it.
-    pub async fn answer(&mut self, decision: ApprovalDecision) -> Card {
-        let card = self.next().await;
-        assert!(self.state.broker.resolve(&card.id, decision).await, "the card was still open");
-        card
+    #[track_caller]
+    pub fn answer(&mut self, decision: ApprovalDecision) -> impl Future<Output = Card> + '_ {
+        let asked = Location::caller();
+        async move {
+            let card = self.next_at(asked).await;
+            assert!(self.state.broker.resolve(&card.id, decision).await, "the card of {asked} was still open");
+            card
+        }
     }
 
     /// No card came up since the last look.

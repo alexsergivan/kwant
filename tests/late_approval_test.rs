@@ -399,4 +399,11 @@ async fn a_late_allow_for_a_mac_covers_one_step() {
     assert_eq!(a.decide(step("another")).await, ApprovalOutcome::Unanswered, "not what was allowed");
     assert_eq!(a.decide(step("one")).await, ApprovalOutcome::Allowed);
     assert_eq!(a.decide(step("one")).await, ApprovalOutcome::Unanswered, "once");
+
+    // While that card waits, the same step raises no second one
+    let space = kwnt::db::spaces::SpaceId::default_space();
+    let waiting = || async { env.state.db.list_approvals(&space, Some("waiting"), Some(&env.a)).await.unwrap().len() };
+    let before = waiting().await;
+    assert_eq!(a.decide(step("one")).await, ApprovalOutcome::Unanswered);
+    assert_eq!(waiting().await, before);
 }
