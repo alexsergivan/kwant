@@ -187,6 +187,83 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     assert.equal(await page.locator('[data-needs-elsewhere]').getByRole('button', { name: /^Open\b.*\S/ }).count(), 1);
   });
 
+  // strip-holds-still-near-the-end, part 2: a line in a row of its own takes room, and where there is hardly any the
+  // card's buttons come first.
+  /** Which of the ask's own buttons can be pressed: nothing covers them, at their top or at their bottom. */
+  const pressable = (page, name) => page.locator('[data-approval-card]').getByRole('button', { name, exact: true }).evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
+  /** A phone with a touch screen, its box tapped: the keyboard takes the lower part of the screen. */
+  const typing = async (t, width, height) => {
+    const page = await openApp({ newContext: (o) => browser.newContext({ ...o, hasTouch: true, isMobile: true }) }, built, { chat: 'art', width, height: 667, api: app(APPROVAL) });
+    t.after(() => page.context().close());
+    await page.locator('[data-needs-you-strip]').waitFor({ state: 'attached' });
+    await look(page);
+    await page.locator('textarea').tap();
+    await page.setViewportSize({ width, height });
+    await page.locator('[data-keyboard-mode="on"]').waitFor({ state: 'attached' });
+    return page;
+  };
+
+  // At 360x370 the card is taller than the room, with or without the line: Allow once is partly under the header.
+  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 370, 'Deny']])
+    test(`${width}x${height}, the phone’s keyboard is open: the line leaves its room to the card, and is back when it closes`, async (t) => {
+      const page = await typing(t, width, height);
+      const seen = await look(page);
+      assert.deepEqual([seen.slot, seen.strip, seen.line, seen.height], ['aside', false, null, 0]);
+      assert.ok(await pressable(page, button), `${button} can be pressed`);
+      await page.locator('textarea').evaluate((e) => e.blur());
+      await page.setViewportSize({ width, height: 667 });
+      const after = await look(page);
+      assert.equal(after.slot, 'aside');
+      assert.ok(after.line, 'the line is back');
+    });
+
+  // The press takes the focus from the box, which closes the keyboard; the line must not come back under the finger.
+  for (const [how, press] of [
+    ['a tap', (page, deny) => deny.tap()],
+    ['a slow press', async (page, deny) => { const b = await deny.boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down(); await look(page); await page.mouse.up(); }],
+  ])
+    test(`guard: ${how} on Deny with the keyboard open lands, though the keyboard closes and the line comes back`, async (t) => {
+      const page = await typing(t, 375, 400);
+      await look(page);
+      assert.ok(await pressable(page, 'Deny'), 'Deny can be pressed');
+      await page.evaluate(() => {
+        window.__tapped = [];
+        document.addEventListener('click', (e) => window.__tapped.push(e.target.closest('button')?.textContent.trim() ?? e.target.tagName), true);
+      });
+      await press(page, page.locator('[data-approval-card]').getByRole('button', { name: 'Deny', exact: true }));
+      await page.locator('[data-keyboard-mode="on"]').waitFor({ state: 'detached' });
+      assert.deepEqual(await page.evaluate(() => window.__tapped), ['Deny']);
+    });
+
+  for (const c of ['an approval here, an older one in a thread', 'a held push here, a question in a thread'])
+    test(`568x320, a very low window: ${c}: the line goes with the strip`, async (t) => {
+      const page = await open(t, { width: 568, height: 320, api: app(CASES[c]) });
+      const seen = await look(page);
+      assert.deepEqual([seen.slot, seen.strip, seen.line, seen.height], ['aside', false, null, 0]);
+    });
+
+  for (const [width, height] of [[667, 375], [740, 360], [1440, 340]])
+    test(`${width}x${height}, a low window with room for it: the line stays`, async (t) => {
+      const page = await open(t, { width, height, api: app(APPROVAL) });
+      const seen = await look(page);
+      assert.deepEqual([seen.slot, seen.strip], ['aside', false]);
+      assert.ok(seen.line);
+    });
+
+  test('focus on the line’s Open goes to the box when the window gets very low and the line goes', async (t) => {
+    const page = await open(t, { width: 740, height: 360, api: app(APPROVAL) });
+    await look(page);
+    await page.keyboard.press('Tab');
+    await page.locator('[data-elsewhere-open]').focus();
+    assert.equal(await focused(page), 'the line');
+    await page.setViewportSize({ width: 740, height: 320 });
+    assert.equal((await look(page)).line, null);
+    assert.equal(await focused(page), 'the box');
+  });
+
   test('a team chat: one member’s approval is here, another member waits elsewhere, and the line stays', async (t) => {
     const waiting = [approval('a4', 'lead', 'ls maps', 1200, { direct_kwant_id: 'lead' }), approval('a3', 'art', 'ls art/signs', 60, { channel_id: 'studio' })];
     const page = await open(t, { width: 1440, height: 900, chat: 'studio', api: world('studio', waiting) });
