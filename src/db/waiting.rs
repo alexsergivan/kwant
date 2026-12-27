@@ -787,6 +787,38 @@ mod tests {
         assert!(since(last.created_at).await.unwrap(), "so does Dismiss");
     }
 
+    /// A stopped item of `bot`'s in chat "c1" whose notice has this meta.
+    async fn stopped_with(db: &Database, bot: &str, meta: serde_json::Value) -> WaitingItem {
+        use crate::db::models::{MessageExtra, NewMessage};
+        let note = NewMessage {
+            channel_id: Some("c1".into()),
+            direct_kwant_id: None,
+            sender_role: "system".into(),
+            sender_id: "kwnt".into(),
+            text: "It stopped".into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        let note = db.insert_message_with(&note, &MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap();
+        db.add_stopped(bot, Some("c1"), None, None, Some(&note.id), "It stopped", None).await.unwrap().0
+    }
+
+    /// nudge-counts-every-check-question: a check a restart asked for counts as one a busy browser
+    /// did; a reply the restart cut off in a harmless step doesn't.
+    #[tokio::test]
+    async fn the_last_settled_check_may_be_a_restarts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let plain = stopped_with(&db, "k1", serde_json::json!({"kind": "turn_interrupted"})).await;
+        db.dismiss_attention(&plain.id, None).await.unwrap();
+        assert_eq!(db.last_settled("c1", "browser_busy_stopped", Utc::now()).await.unwrap(), None);
+        let check = stopped_with(&db, "k2", serde_json::json!({"kind": "turn_interrupted", "outward_step": "browser_act"})).await;
+        db.dismiss_attention(&check.id, None).await.unwrap();
+        assert!(db.last_settled("c1", "browser_busy_stopped", Utc::now()).await.unwrap().is_some());
+        assert_eq!(db.last_settled("c2", "browser_busy_stopped", Utc::now()).await.unwrap(), None, "another chat");
+    }
+
     async fn bot(db: &Database, id: &str) {
         sqlx::query("INSERT INTO kwants (id, name, title, persona_prompt, avatar_sprite, space_id) VALUES (?, ?, 't', 'p', 'a', 'spc_default')")
             .bind(id)
