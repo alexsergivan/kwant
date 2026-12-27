@@ -52,7 +52,9 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
   const [button, focusBack] = useRetryFocus();
   const headingId = `intr-${messageId}`;
   const canRetry = !!retry && !!onRetry;
-  const account = onFixAccount ? interruption.account : undefined;
+  // The bot went on with the kept message: nothing is wrong or left to fix here any more
+  const done = interruption.kept === 'ran';
+  const account = onFixAccount && !done ? interruption.account : undefined;
 
   const run = () => {
     if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState).then(focusBack);
@@ -63,11 +65,15 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
       data-message-id={messageId}
       data-interrupted={interruption.kind}
       aria-labelledby={headingId}
-      className={`w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
+      className={`w-full max-w-5xl rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'} ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p id={headingId} className="flex items-start gap-2 min-w-0 flex-1 basis-56 text-ui text-warn break-words">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+        <p id={headingId} className={`flex items-start gap-2 min-w-0 flex-1 basis-56 text-ui break-words ${done ? 'text-zinc-400' : 'text-warn'}`}>
+          {done ? (
+            <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+          )}
           <span className="min-w-0 whitespace-pre-line">
             {interruptionText(interruption)}
             {canRetry && !account && state !== 'sent' && <span className="text-warn/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}

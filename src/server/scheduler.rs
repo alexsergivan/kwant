@@ -1654,6 +1654,8 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
         super::routes::load_turn_limits(&state).await;
         hb.step(Step::StartupInterruptOpen);
         super::delegation::interrupt_open(&state).await;
+        // A kept message that was about to be answered when kwant stopped waits again
+        let _ = state.db.keep_unstarted_messages().await;
         hb.step(Step::StartupRescheduleAll);
         reschedule_all(&state, Utc::now()).await;
         let mut sleep_watch = SleepWatch::new();
@@ -1670,6 +1672,8 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
             // Routines that came due while the sign-in was lost run once an account works again
             hb.step(Step::SignInRelease);
             super::sign_in_hold::release_due(&state).await;
+            // ...and so do the person's messages that met it
+            super::kept_messages::release_due(&state, Utc::now()).await;
             hb.step(Step::Parked);
             super::parked::run_due(&state, Utc::now()).await;
             // 0.9.5: an approval card nobody answered in time tells its chat, with Retry

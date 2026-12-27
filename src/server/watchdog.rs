@@ -1365,6 +1365,23 @@ mod tests {
         assert!(real_secret(text, &mask(text), &mask).is_some());
     }
 
+    /// bearer-label-hides-its-value: a value behind a label raises like one right after `Bearer`.
+    #[test]
+    fn a_key_behind_a_label_after_bearer_raises() {
+        for text in [
+            "The lamp list is now sent with a Bearer token: tulip7.",
+            "The lamp list is now sent with a Bearer value: tulip7.",
+            "The lamp list is now sent with a Bearer value = tulip7.",
+            "The lamp list is now sent with a Bearer token: Bearer tulip7.",
+            "The lamp list is now sent with a Bearer token:\n\ntulip7",
+        ] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+        let text = "Send it with a Bearer token: <token>";
+        assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
+    }
+
     #[test]
     fn short_numbers_are_not_keys() {
         for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {

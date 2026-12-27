@@ -39,6 +39,14 @@ export const approvalLine = (tool?: string | null): string => {
 };
 
 /**
+ * check-question-row-says-check: the question in an item that asks the person to check whether a step went out
+ * ("Check whether it went out, then tell Ann …"). The server's sentence explains first and asks last, too late for a
+ * row. Undefined for any other item, or when its sentence asks nothing like it (an older or reworded server).
+ */
+export const checkLine = (item: Pick<AwayItem, 'check_question' | 'summary'>): string | undefined =>
+  item.check_question ? /(?:^|[.!?]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1] : undefined;
+
+/**
  * Bots that need you, oldest ask first (S1: by how long the ask has waited, whatever its kind), one row
  * each. The line names the thing that blocks the bot hardest (an approval, then something to check first,
  * then any other question or stop, then a browser step), and the oldest one when two block it the same. The
@@ -64,8 +72,9 @@ export function needsYouRows(waiting: AwayItem[], openSteps: Record<string, numb
     if (item.kind === 'approval') put({ kwant_id: item.kwant_id, line: approvalLine(item.tool_name), item });
     else if (item.kind === 'question') put({ kwant_id: item.kwant_id, line: item.prepush_hold ? 'Push on hold' : 'Asked you a question', item });
     // 0.9.5: work that stopped and waits on the person, in its own words ("Ben needs you to sign in to …")
+    // An item to check first says its question; the tooltip and the strip have the whole sentence (askLine).
     // errors-said-once B3: a hold its pre-push card shows is named, never the bot's own sentence (card id, engine text).
-    else if (item.kind === 'stopped') put({ kwant_id: item.kwant_id, line: item.prepush_hold ? 'Push on hold' : item.title || 'Stopped: needs you to carry on', item });
+    else if (item.kind === 'stopped') put({ kwant_id: item.kwant_id, line: item.prepush_hold ? 'Push on hold' : checkLine(item) || item.title || 'Stopped: needs you to carry on', item });
   }
   // 0.9.55: a bot whose open steps are all Tools fixes needs you in Tools, not the browser (Rigel N3)
   for (const [id, n] of Object.entries(openSteps)) if (n > 0) put({ kwant_id: id, line: (toolsSteps[id] ?? 0) >= n ? 'Needs you in Tools' : 'Needs you in the browser' });
@@ -318,9 +327,18 @@ export function unreadFinished(finished: AwayItem[], kwantId: string, since: num
   return best;
 }
 
+/** Whether what a bot's row is about is already in the strip of the chat on screen (`asks`): the row's own item, by id.
+ *  Another item of the bot's there doesn't count, or the item the row names would be out of reach. A browser step alone
+ *  has no item, so any ask of the bot's in the strip counts for it. */
+export function rowInStrip<K extends { id: string }>(row: AttentionRow<K> | undefined, asks: readonly Pick<AwayItem, 'id' | 'kwant_id'>[]): boolean {
+  if (!row) return false;
+  const own = row.needs?.item ?? row.item;
+  return asks.some((a) => (own ? a.id === own.id : a.kwant_id === row.kwant.id));
+}
+
 /** What the bot's own chat offers in its one quiet line (NeedsYouStrip `elsewhere`), so a row click never leaves an item
  *  out of reach. Ranks 1–3 with an item, a review or an ask; nothing when that ask is already in this chat's strip
- *  (`inStrip`). Otherwise the finished item it had when the chat opened (rank 4, read once open): "Finished: <title>". */
+ *  (`inStrip`, from `rowInStrip`). Otherwise the finished item it had when the chat opened (rank 4, read once open): "Finished: <title>". */
 export type ChatWaits<K> = { kind: 'attention'; row: AttentionRow<K>; calm: boolean } | { kind: 'finished'; item: AwayItem; calm: true };
 export function chatWaits<K extends { id: string }>(
   row: AttentionRow<K> | undefined,

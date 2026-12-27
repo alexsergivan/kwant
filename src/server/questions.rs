@@ -36,6 +36,8 @@ pub enum Reply {
 pub struct QuestionHub {
     waiters: Mutex<HashMap<String, oneshot::Sender<Reply>>>,
     wait_ms: AtomicU64,
+    /// Threads with a question whose answer is on its way to its bot, and how many (see [`Answering`]).
+    answering: Mutex<HashMap<String, usize>>,
 }
 
 impl Default for QuestionHub {
@@ -44,6 +46,7 @@ impl Default for QuestionHub {
             waiters: Mutex::default(),
             // Shorter than the CLIs' tool timeout (approval timeout + 30 s), so the tool answers first
             wait_ms: AtomicU64::new((crate::mcp::APPROVAL_TIMEOUT_SECS - 10) * 1000),
+            answering: Mutex::default(),
         }
     }
 }
@@ -71,6 +74,44 @@ impl QuestionHub {
     /// Whether a live turn is waiting on this question.
     pub fn is_waiting(&self, id: &str) -> bool {
         self.waiters.lock().unwrap().contains_key(id)
+    }
+
+    fn answering(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
+        self.answering.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
+        *self.answering().entry(thread_id.to_string()).or_default() += 1;
+        Answering { hub: self, thread_id: thread_id.to_string() }
+    }
+
+    /// Whether an answer to a question asked in this thread is on its way to its bot: the question
+    /// may be closed already, but the turn with the answer hasn't begun.
+    pub fn is_being_answered(&self, thread_id: &str) -> bool {
+        self.answering().contains_key(thread_id)
+    }
+}
+
+/// Holds a thread as being answered while it lives. Taken before the question closes and dropped once
+/// the turn with the answer has its own job, or when that turn can't begin, whatever the reason. In
+/// between, the answer is saved and a yes may let a held push go, which can take minutes: without
+/// this, nothing of the hand-off would seem to run, and a task that waits for its result would start
+/// with the old one (see [`super::delegation::follow_ups`]). Not a job of the thread: a Stop would
+/// count it as stopped, and the turn would begin all the same.
+struct Answering<'a> {
+    hub: &'a QuestionHub,
+    thread_id: String,
+}
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        let mut held = self.hub.answering();
+        if let Some(n) = held.get_mut(&self.thread_id) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.thread_id);
+            }
+        }
     }
 }
 
@@ -468,12 +509,17 @@ pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str
 pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Option<(Question, bool)> {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
+    // One that can't be read stays open: closed, its answer would reach nobody
+    let asked = state.db.get_question(id).await.ok().flatten()?;
+    // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
+    let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
     let q = close_via(state, id, "answered", Some(&text), via, None).await?;
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
     if let Some(via) = via {
         meta["source"] = json!(via);
     }
     save_message(state, &q, "user", "user", whole.to_string(), meta).await;
+    super::delegation::pause_point(&q.id).await;
     let told = with_release(state, &q, &text, whole, person).await;
     let live = match state.questions.take(&q.id) {
         Some(tx) => tx.send(Reply::Answer(told.clone())).is_ok(),
@@ -569,6 +615,7 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         let mut opts = TurnOpts::default();
         opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
         follow.apply(&mut opts);
+        opts.persons_answer = follow.is_own();
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
         if follow.is_theirs() {
@@ -1000,6 +1047,19 @@ pub fn clip_at_word(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_is_being_answered_until_its_last_answer_is_through() {
+        let hub = QuestionHub::default();
+        let one = hub.hold_answer("thread-1");
+        let two = hub.hold_answer("thread-1");
+        assert!(hub.is_being_answered("thread-1") && !hub.is_being_answered("thread-2"));
+        drop(one);
+        assert!(hub.is_being_answered("thread-1"), "the other answer is still on its way");
+        drop(two);
+        assert!(!hub.is_being_answered("thread-1"));
+        assert!(hub.answering().is_empty(), "nothing is left behind");
+    }
 
     #[test]
     fn a_question_push_carries_the_question_and_its_choices() {
