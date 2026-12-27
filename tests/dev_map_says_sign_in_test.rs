@@ -20,7 +20,11 @@ use kwnt::{
         engines::{EngineId, DISABLED_SETTING, HOST_OFF_MESSAGE, NO_ENGINE_MESSAGE},
         RuntimeEvent,
     },
-    profiles::{FailClass, ProfileStatus, ProviderFailure},
+    profiles::{
+        usage::{AccountUsage, UsageReading},
+        FailClass, ProfileStatus, ProviderFailure,
+    },
+    router::LayaRouter,
     server::engine_routes,
 };
 use serde_json::{json, Value};
@@ -35,7 +39,10 @@ async fn only_claude() -> Env {
 }
 
 async fn only(on: &[EngineId]) -> Env {
-    let env = setup().await;
+    turned_on(setup().await, on).await
+}
+
+async fn turned_on(env: Env, on: &[EngineId]) -> Env {
     let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
     env.state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
     engine_routes::load_disabled(&env.state).await;
@@ -329,4 +336,130 @@ async fn an_account_that_never_worked_is_not_named() {
     host_signed_out(&env);
     env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
     assert_eq!(draw(&env, "you/app").await, OTHER_ENGINE);
+}
+
+// -- signed-out-asks-per-account: each account is asked on its own --------------------------------
+
+/// Claude, Codex and a signed-in Grok account, with a lead on Auto that has no account of its own
+/// and doesn't go on to other accounts. The router sends every turn to Grok, so the drawing never
+/// starts, whichever of the others work. This machine is last in the list.
+async fn auto_picks_grok() -> Env {
+    let answer = json!({"answers": {"model_selection": {"choice": "grok", "confidence": 0.9}, "effort_level": {"choice": "medium"}}});
+    let router = axum::Router::new().route("/v1/systemone", axum::routing::post(move || async move { axum::Json(answer) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let env = turned_on(setup_with(|state| state.router = LayaRouter::new(url)).await, &[EngineId::Claude, EngineId::Codex, EngineId::Grok]).await;
+    add_account(&env, "grok", "Spare", 50, true).await;
+    for id in [SYSTEM, "prf_system_codex"] {
+        let (s, v) = call(&env.app, "PATCH", &format!("/api/profiles/{id}"), Some(json!({"priority": 90}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    put_lead_on(&env, "auto").await;
+    env.state.db.set_kwant_binding(&env.a, Some(None), Some(false)).await.unwrap();
+    env
+}
+
+/// An account with its own login whose last turn was refused `hours` ago; answers its id.
+async fn add_refused(env: &Env, engine: &str, name: &str, priority: i64, hours: i64) -> String {
+    let id = add_account(env, engine, name, priority, false).await;
+    refused(env, &id, hours).await;
+    id
+}
+
+/// A turn on this account was refused `hours` ago.
+async fn refused(env: &Env, id: &str, hours: i64) {
+    env.state.db.record_profile_failure(id, "auth", None).await.unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    let set = "UPDATE llm_profile_state SET updated_at = datetime(?) WHERE profile_id = ?";
+    sqlx::query(set).bind(Utc::now() - Span::hours(hours)).bind(id).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// What the map says about an added account that was signed out.
+fn sign_in_to(account: &str) -> String {
+    format!("The sign-in for the {account} no longer works. Sign in again in Settings › This space › Apps & accounts.")
+}
+
+/// Codex is out and first in the list, but Claude works: the lead's engine is what to change.
+#[tokio::test]
+async fn a_working_claude_below_a_lost_codex_means_change_the_engine() {
+    let env = auto_picks_grok().await;
+    add_refused(&env, "codex", "Second", 1, 1).await;
+    add_account(&env, "claude", "Work", 2, true).await;
+    assert_eq!(draw(&env, "you/app").await, OTHER_ENGINE);
+}
+
+/// Guard: with Claude out as well, the first of the two in the list is named.
+#[tokio::test]
+async fn with_both_out_and_no_account_of_its_own_the_first_in_the_list_is_named() {
+    let env = auto_picks_grok().await;
+    add_refused(&env, "codex", "Second", 1, 2).await;
+    add_refused(&env, "claude", "Work", 2, 1).await;
+    assert_eq!(draw(&env, "you/app").await, sign_in_to("Codex account \"Second\""));
+}
+
+/// Guard: a second Claude account that works is no help to a lead that uses only the first.
+#[tokio::test]
+async fn a_working_second_account_of_the_engine_does_not_hide_the_first() {
+    let env = auto_picks_grok().await;
+    add_refused(&env, "claude", "Work", 1, 1).await;
+    add_account(&env, "claude", "Home", 2, true).await;
+    add_refused(&env, "codex", "Second", 3, 2).await;
+    assert_eq!(draw(&env, "you/app").await, sign_in_to("Claude account \"Work\""));
+}
+
+/// A Codex account that never worked is first in the list: the Claude one that did is named.
+#[tokio::test]
+async fn a_codex_that_never_worked_does_not_hide_a_lost_claude() {
+    let env = auto_picks_grok().await;
+    add_account(&env, "codex", "Second", 1, false).await;
+    add_refused(&env, "claude", "Work", 2, 1).await;
+    assert_eq!(draw(&env, "you/app").await, sign_in_to("Claude account \"Work\""));
+}
+
+/// This machine ran out of usage in a turn of another space: it is out here too.
+#[tokio::test]
+async fn this_machine_out_of_usage_in_another_space_is_named() {
+    let env = auto_picks_grok().await;
+    let until = Utc::now() + Span::hours(2);
+    let side = side_space(&env).await;
+    env.state.db.record_profile_failure(&side, "quota", Some(until)).await.unwrap();
+    env.state.engines.record_failure(EngineId::Claude, &ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() });
+    let why = draw(&env, "you/app").await;
+    assert!(why.starts_with("Claude on this computer is out of usage until "), "{why}");
+}
+
+/// Another space where This machine is on; answers its Claude row there.
+async fn side_space(env: &Env) -> String {
+    let (s, v) = call(&env.app, "POST", "/api/spaces", Some(json!({"name": "Side", "this_machine_enabled": true}))).await;
+    assert!(s.is_success(), "{v}");
+    let id = format!("{SYSTEM}_{}", v["id"].as_str().unwrap());
+    assert!(env.state.db.get_profile(&id).await.unwrap().is_some(), "This machine in the other space: {id}");
+    id
+}
+
+/// Only kwant's own check found Claude signed out, and a Grok account was refused in a turn: the
+/// refusal is the one the space's chats name, but a drawing never runs on Grok.
+#[tokio::test]
+async fn a_claude_found_signed_out_is_named_beside_a_refused_grok() {
+    let env = claude_and_grok().await;
+    let reading = AccountUsage::new(UsageReading::default(), "check", Utc::now());
+    env.state.db.record_profile_usage(SYSTEM, &reading).await.unwrap();
+    host_signed_out(&env);
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
+    add_refused(&env, "grok", "Old", 60, 0).await;
+    assert_eq!(draw(&env, "you/app").await, SIGN_IN_AGAIN);
+}
+
+/// This machine was refused in another space only, before a Grok account here was.
+#[tokio::test]
+async fn a_claude_refused_in_another_space_is_named_beside_a_refused_grok() {
+    let env = claude_and_grok().await;
+    let side = side_space(&env).await;
+    host_signed_out(&env);
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
+    refused(&env, &side, 2).await;
+    add_refused(&env, "grok", "Old", 60, 1).await;
+    assert_eq!(draw(&env, "you/app").await, SIGN_IN_AGAIN);
 }
