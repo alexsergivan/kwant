@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- A push from another folder asks the same questions as one from the bot's own folder (#3144)
+
 ## [Mac 0.12.43] - 2026-12-26
 
 kwant 0.12.43: a sign-in form that keeps your place, a sign-in page that says when it gets no answer and Draw and Start that name the account that needs you.

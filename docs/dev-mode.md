@@ -556,7 +556,7 @@ deploy can cost a site.
   A `git checkout` or `git switch` earlier in the same command is followed: `git switch main &&
   git push` asks. `git checkout x` could restore a file `x`, so unless `x` is protected the branch
   then counts as unknown, and a bare push after it asks. A `cd other-repo && git push` is judged by
-  the first repo's branch. A bare `git push` from a
+  the branch checked out in `other-repo`. A bare `git push` from a
   detached head, or from a folder that isn't a repo, counts as a push to a protected branch.
 
 ## The pre-push card (0.8.0)
