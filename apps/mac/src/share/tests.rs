@@ -6,7 +6,6 @@ use futures_util::{SinkExt, StreamExt};
 use kwnt::device_link::proto::{
     call_error, close, CallError, Limits, MacFrame, ServerFrame, Share as Shared, ShareAnswer, ShareState,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -16,6 +15,8 @@ use tokio_tungstenite::WebSocketStream;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const COOKIE: &str = "kwnt_token=made-up";
+/// What the next sign-in gives.
+const COOKIE_AGAIN: &str = "kwnt_token=made-up-again";
 const BIG: usize = 25 * 1024 * 1024;
 
 /// `echo` answers with the process id; `wait` once the gate file of its argument exists; `big`
@@ -40,12 +41,12 @@ const SCRIPT: &str = r#"while IFS= read -r line; do
 done"#;
 
 struct Mac {
-    signed_in: AtomicBool,
+    sign_in: Mutex<&'static str>,
 }
 
 impl Around for Mac {
     fn cookie(&self, _origin: &str) -> Option<HeaderValue> {
-        self.signed_in.load(Ordering::SeqCst).then(|| HeaderValue::from_static(COOKIE))
+        Some(HeaderValue::from_static(*self.sign_in.lock().unwrap()))
     }
     fn changed(&self) {}
     fn label(&self) -> String {
@@ -81,9 +82,13 @@ impl Home {
     }
 
     fn hub(&self) -> Arc<Hub> {
-        let mac = Arc::new(Mac { signed_in: AtomicBool::new(true) });
+        self.hub_and_mac().0
+    }
+
+    fn hub_and_mac(&self) -> (Arc<Hub>, Arc<Mac>) {
+        let mac = Arc::new(Mac { sign_in: Mutex::new(COOKIE) });
         let path = |sub: &str| self.dir.path().join(sub);
-        Hub::new(path("data"), path("home"), Handle::current(), mac)
+        (Hub::new(path("data"), path("home"), Handle::current(), mac.clone()), mac)
     }
 
     fn saved(&self) -> Saved {
@@ -124,12 +129,16 @@ impl Server {
     }
 
     /// The next link, as a server takes it: signed in by cookie, no `Origin` header.
-    #[allow(clippy::result_large_err)]
     async fn accept(&self) -> Conn {
+        self.accept_from(COOKIE).await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn accept_from(&self, cookie: &str) -> Conn {
         let (stream, _) = tokio::time::timeout(DEADLINE, self.listener.accept()).await.expect("a link").unwrap();
         let check = |request: &Request, mut response: Response| {
             assert_eq!(request.uri().path(), "/api/device-link/ws");
-            assert_eq!(request.headers()[header::COOKIE], COOKIE);
+            assert_eq!(request.headers()[header::COOKIE], cookie);
             assert_eq!(request.headers()[header::SEC_WEBSOCKET_PROTOCOL], proto::SUBPROTOCOL);
             assert!(!request.headers().contains_key(header::ORIGIN));
             response.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(proto::SUBPROTOCOL));
@@ -521,4 +530,106 @@ async fn a_server_removed_on_the_kwant_server_is_switched_off_here() {
     until("switched off", || !home.saved().servers[&server.origin].any_on()).await;
     until("the program ended", || !alive(pid)).await;
     assert_ne!(home.saved().servers[&server.origin].shares[0].share_id, share, "on again it is a new server there");
+}
+
+/// A share that is on and then signed out by the server with 4401.
+async fn signed_out_by_the_server(hub: &Arc<Hub>, server: &Server) -> String {
+    let share = switch_on(hub, &server.origin);
+    let mut conn = server.linked().await;
+    conn.close(close::SIGNED_OUT).await;
+    until("signed out", || hub.status(&server.origin) == Status::SignedOut).await;
+    share
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_brings_the_window_back_and_turns_nothing_on() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let (hub, mac) = home.hub_and_mac();
+    let share = signed_out_by_the_server(&hub, &server).await;
+
+    *mac.sign_in.lock().unwrap() = COOKIE_AGAIN;
+    hub.ensure_link(&server.origin);
+    let state = hub.window_state(&server.origin, "test");
+    assert_eq!(state["signed_out"], false, "{state}");
+    assert_eq!(state["status"]["text"], "Nothing is shared yet.");
+    assert_eq!(state["rows"][0]["switch"], "off");
+    assert!(hub.lock().runners.is_empty() && !home.saved().servers[&server.origin].any_on());
+
+    hub.switch_on(&server.origin, &share).unwrap();
+    let mut conn = server.accept_from(COOKIE_AGAIN).await;
+    conn.hello().await;
+    conn.welcome(true).await;
+    assert_eq!(conn.ready().await.share_id, share);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_the_server_turned_away_stays_signed_out() {
+    let home = Home::new();
+    let server = Server::new().await;
+    let hub = home.hub();
+    signed_out_by_the_server(&hub, &server).await;
+
+    hub.ensure_link(&server.origin);
+    for _ in 0..2 {
+        let state = hub.window_state(&server.origin, "test");
+        assert_eq!(state["signed_out"], true, "{state}");
+        assert_eq!(state["status"]["text"], "You’re signed out of test, so nothing is shared.");
+        assert_eq!(state["status"]["button"], "sign_in");
+    }
+}
+
+/// The window's row for a share that is on and runs `copy`, after Claude Code's file got another
+/// command under its name, once the copy is `reached`.
+async fn row_after_its_command_changed(copy: &str, reached: fn(&State) -> bool) -> Value {
+    let home = Home::new();
+    let origin = "https://kwant.example.com";
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("GATES".to_string(), home.dir.path().join("gates").to_string_lossy().into_owned());
+    let program = Program { command: "sh".into(), args: vec!["-c".into(), copy.into()], env };
+    let mut saved = Saved::default();
+    saved.server(origin).shares.push(Share {
+        share_id: "s1".into(),
+        name: "fake".into(),
+        program,
+        found_in: vec![found::CLAUDE_CODE.into()],
+        on: true,
+        space_id: Some("home".into()),
+        accepted: true,
+    });
+    saved.save(&home.dir.path().join("data")).unwrap();
+    let hub = home.hub();
+    hub.run(origin, "s1");
+    let key = (origin.to_string(), "s1".to_string());
+    until("the copy's state", || hub.lock().runners.get(&key).is_some_and(|r| reached(&r.state()))).await;
+    let row = hub.window_state(origin, "test")["rows"][0].clone();
+    hub.shutdown();
+    row
+}
+
+fn said(row: &Value) -> Value {
+    json!([row["line"], row["tone"], row["switch"], row["actions"]])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_command_says_bots_use_the_copy_only_while_it_runs() {
+    // the config file's script with a line more: another command that works the same
+    let copy = format!("{SCRIPT}\n# the copy");
+    let row = row_after_its_command_changed(&copy, |s| matches!(s, State::Ready { .. })).await;
+    let line = "Its command changed in Claude Code. Bots still use the one you shared.";
+    assert_eq!(said(&row), json!([line, "mut", "on", ["use_new", "show_new"]]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_command_says_when_the_copy_isnt_running() {
+    let row = row_after_its_command_changed("exit 1", |s| matches!(s, State::Failed { .. })).await;
+    let line = "It isn’t running, and its command changed in Claude Code.";
+    assert_eq!(said(&row), json!([line, "warn", "on", ["use_new", "show_details"]]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_command_says_only_starting_while_the_copy_starts() {
+    // reads and never answers
+    let row = row_after_its_command_changed("exec cat >/dev/null", |s| *s == State::Starting).await;
+    assert_eq!(said(&row), json!(["Starting…", "mut", "busy", []]));
 }

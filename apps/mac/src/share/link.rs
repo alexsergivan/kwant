@@ -79,6 +79,8 @@ pub(super) async fn run(hub: Arc<Hub>, origin: String, kick: Arc<Notify>) {
             let (around, origin) = (hub.around.clone(), origin.clone());
             tokio::task::spawn_blocking(move || around.cookie(&origin)).await.ok().flatten()
         };
+        // kept before the server can turn it away
+        hub.lock().links.entry(origin.clone()).or_default().sign_in = cookie.clone();
         let Some(cookie) = cookie else {
             hub.set_status(&origin, Status::SignedOut);
             pause(NO_COOKIE_AGAIN, &kick).await;

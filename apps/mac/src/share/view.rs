@@ -155,11 +155,19 @@ fn say(inner: &Inner, origin: &str, host: &str, label: &str, signed_in: bool) ->
             json!({"dot": "warn", "text": "This kwant is too old to share with this server. Your choices are kept.", "button": "update"})
         }
         _ if !any_on => line("mut", "Nothing is shared yet.".into()),
-        Status::ServerTooOld => line("mut", format!("{host} is too old to share with. Your choices are kept.")),
+        Status::ServerTooOld => {
+            line("mut", format!("kwant on {host} needs an update before you can share with it. Your choices are kept."))
+        }
         Status::Unreachable => {
             line("mut", format!("Can’t reach {host}. Your choices are kept and start working when it’s back."))
         }
-        Status::Replaced => line("mut", format!("Another copy of kwant on this Mac is sharing with {host}.")),
+        Status::Replaced => line(
+            "mut",
+            format!(
+                "Another copy of kwant on this Mac is sharing with {host}, so this one isn’t. Quit the other copy, \
+                 then open this one again."
+            ),
+        ),
         Status::Connected => line("ok", format!("Connected. The server calls this Mac “{label}”.")),
         _ => line("mut", "Connecting…".into()),
     }
@@ -190,12 +198,16 @@ pub(super) fn window(inner: &Inner, origin: &str, host: &str, label: &str, signe
                     switch = "busy";
                     pick = true;
                     "Which space gets it?".to_string()
-                } else if let Some((_, from)) = &row.newer {
-                    acts = vec!["use_new", "show_new"];
-                    format!("Its command changed in {}. Bots still use the one you shared.", and(from))
                 } else {
-                    match runner {
-                        Some(State::Ready { tools, .. }) => {
+                    // where the config file now has another command than the shared copy
+                    let changed = row.newer.as_ref().map(|(_, from)| and(from));
+                    match (runner, changed) {
+                        // "bots still use it" is only true of a copy that runs
+                        (Some(State::Ready { .. }), Some(from)) => {
+                            acts = vec!["use_new", "show_new"];
+                            format!("Its command changed in {from}. Bots still use the one you shared.")
+                        }
+                        (Some(State::Ready { tools, .. }), None) => {
                             if link.is_some_and(|l| l.ids.contains_key(&row.id)) {
                                 acts.push("choose_bots");
                             }
@@ -212,7 +224,12 @@ pub(super) fn window(inner: &Inner, origin: &str, host: &str, label: &str, signe
                                 n => format!("On{space}, {n} tools"),
                             }
                         }
-                        Some(State::Failed { .. }) => {
+                        (Some(State::Failed { .. }), Some(from)) => {
+                            tone = "warn";
+                            acts = vec!["use_new", "show_details"];
+                            format!("It isn’t running, and its command changed in {from}.")
+                        }
+                        (Some(State::Failed { .. }), None) => {
                             tone = "warn";
                             acts = vec!["show_details", "show_command"];
                             "It isn’t running. kwant keeps trying.".to_string()

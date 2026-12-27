@@ -87,8 +87,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   <ul class="list" id="list" hidden></ul>
   <div class="empty" id="empty" hidden>
     <svg viewBox="0 0 7 7" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="5" height="1"/><rect x="1" y="2" width="1" height="1"/><rect x="5" y="2" width="1" height="1"/><rect x="1" y="3" width="1" height="1"/><rect x="5" y="3" width="1" height="1"/><rect x="1" y="4" width="5" height="1"/><rect x="0" y="5" width="7" height="1"/></svg>
-    <h3>No MCP servers found on this Mac</h3>
-    <p>kwant looked in Claude Code, Claude Desktop, Cursor and Codex. If you know the command that starts one, add it.</p>
+    <h3>Nothing to share found on this Mac</h3>
+    <p>kwant looks in Claude Code, Claude Desktop, Cursor and Codex for MCP servers that run on this Mac. They let AI use an app, like Roblox Studio or Blender. If you know the command that starts one, add it.</p>
     <div class="r"><button type="button" class="btn go" id="add-first">Add by command</button><button type="button" class="btn" id="again-empty">Look again</button></div>
   </div>
   <div class="foot" id="foot" hidden><button type="button" class="btn" id="add-open">Add by command</button></div>
@@ -220,7 +220,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       li.appendChild(el('code', 'cmd', row.command));
       if (row.uses) li.appendChild(el('p', 'under', row.uses));
     }
-    if (newer[at] && row.new_command) li.appendChild(el('code', 'cmd', row.new_command));
+    if (newer[at] && row.actions.indexOf('show_new') >= 0) li.appendChild(el('code', 'cmd', row.new_command));
     if (details[at] !== undefined && row.actions.indexOf('show_details') >= 0) li.appendChild(el('code', 'cmd', details[at]));
 
     if (row.pick_space) {

@@ -66,6 +66,8 @@ pub enum Status {
 #[derive(Debug, Clone, Default)]
 struct Link {
     status: Status,
+    /// The sign-in the link last went out with: `SignedOut` is about that one.
+    sign_in: Option<HeaderValue>,
     spaces: Vec<SpaceRef>,
     /// Why the server didn't take a share (`refused`), by share id.
     refused: HashMap<String, String>,
@@ -75,6 +77,17 @@ struct Link {
     sent: HashMap<String, HashSet<String>>,
     /// The server's own id for a share: what its pages know it by.
     ids: HashMap<String, String>,
+}
+
+impl Link {
+    /// Signed in again since the server turned this Mac away: signed out no longer holds, and
+    /// nothing turns itself back on. The old sign-in can still be there just after, and doesn't
+    /// count.
+    fn signed_in_with(&mut self, now: &HeaderValue) {
+        if self.status == Status::SignedOut && self.sign_in.as_ref() != Some(now) {
+            self.status = Status::Idle;
+        }
+    }
 }
 
 /// Why a running call is being dropped.
@@ -466,10 +479,13 @@ impl Hub {
     /// the main thread.
     pub fn window_state(&self, origin: &str, host: &str) -> Value {
         let found = found::look(&self.home);
-        let signed_in = self.around.cookie(origin).is_some();
+        let sign_in = self.around.cookie(origin);
         let label = self.around.label();
-        let inner = self.lock();
-        view::window(&inner, origin, host, &label, signed_in, &found)
+        let mut inner = self.lock();
+        if let (Some(link), Some(sign_in)) = (inner.links.get_mut(origin), &sign_in) {
+            link.signed_in_with(sign_in);
+        }
+        view::window(&inner, origin, host, &label, sign_in.is_some(), &found)
     }
 
     /// The server's own id for a share, once it has taken it: "Choose bots" opens it there.
