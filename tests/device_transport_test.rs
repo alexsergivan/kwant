@@ -17,7 +17,7 @@ use kwnt::{
 };
 use mac_bots::{
     env,
-    fake_mac::{in_frames, AtWork, FakeMac, PATIENCE},
+    fake_mac::{echo_on_the_mac, in_frames, AtWork, FakeMac, PATIENCE},
     logs, Card, Cards, Env, Turn, KWNT,
 };
 use serde_json::{json, Value};
@@ -248,10 +248,16 @@ const WAYS: [&str; 3] = ["kwant", "gateway", "claude"];
 
 /// Calls "echo" on the turn's server "echo" and gives what the bot reads.
 async fn echo_by(way: &str, turn: &Turn, text: &str) -> String {
+    echo_on("echo", way, turn, text).await
+}
+
+/// [`echo_by`] on the turn's server `server`.
+async fn echo_on(server: &str, way: &str, turn: &Turn, text: &str) -> String {
+    let tool = format!("{server}__echo");
     match way {
-        "kwant" => turn.call("echo__echo", say(text)).await.text,
-        "gateway" => told(&turn.gateway().await, "echo__echo", say(text)).await,
-        _ => told(&turn.claude("echo").await, "echo", say(text)).await,
+        "kwant" => turn.call(&tool, say(text)).await.text,
+        "gateway" => told(&turn.gateway().await, &tool, say(text)).await,
+        _ => told(&turn.claude(server).await, "echo", say(text)).await,
     }
 }
 
@@ -501,6 +507,13 @@ async fn always_allow_is_kept_only_for_the_name_its_card_had() {
         assert_eq!(work.seen().len(), ran + 1, "{way}");
         assert_eq!(kept(&env, &bot).await, json!([]), "{way}: nothing for whatever is called echo next");
         turn.end().await;
+
+        // Nor for the server under its new name
+        let turn = env.turn(&bot).await;
+        let (done, _) = tokio::join!(echo_on("paper", way, &turn, "next"), allow_first(&env, &mut cards, &work, way));
+        assert_eq!(done, "next", "{way}");
+        cards.none(way);
+        turn.end().await;
         rename(&env, &id, "echo").await;
     }
 
@@ -518,6 +531,211 @@ async fn always_allow_is_kept_only_for_the_name_its_card_had() {
         assert_eq!(echo_by(way, &turn, "again").await, "again", "{way}");
     }
     cards.none("always allowed");
+}
+
+#[tokio::test]
+async fn in_a_team_chat_always_allow_is_kept_for_an_unchanged_server_only() {
+    let env = env().await;
+    let (mac, work, id) = env.mac_with_echo(&[]).await;
+    let other = another_space(&env).await;
+    let (ada, bo) = (env.bot("Ada", "ask").await, env.bot("Bo", "ask").await);
+    let chat = env.team("Crew", &[&ada, &bo]).await;
+    let mut programs = 0;
+    for way in WAYS {
+        for change in ["program", "space", "name"] {
+            let what = format!("another {change}, by {way}");
+            let turn = env.turn_at(&ada, &chat, TurnApprovalOpts::default()).await;
+            let mut cards = env.cards_in(&what);
+            let (done, _) = tokio::join!(echo_by(way, &turn, "hi"), async {
+                let card = cards.next().await;
+                assert_eq!(card.details["grant_team"]["name"], "Crew", "{what}: {}", card.details);
+                match change {
+                    "program" => {
+                        programs += 1;
+                        new_program(&env, &mac, &work, &id, programs).await;
+                    }
+                    "space" => move_to(&env, &id, &other).await,
+                    _ => rename(&env, &id, "paper").await,
+                }
+                let reply = press(&env, &card, &AlwaysAllowSession, &what).await;
+                assert_eq!(reply["grant_saved"], Value::Null, "{what}: {reply}");
+                if change == "program" {
+                    allow_first(&env, &mut cards, &work, &what).await;
+                }
+            });
+            if change == "space" {
+                assert!(done.contains(NOT_SHARED), "{what}: {done}");
+            } else {
+                assert_eq!(done, "hi", "{what}");
+            }
+            // Looked at before the server is back, which clears its name again
+            for bot in [&ada, &bo] {
+                assert_eq!(kept(&env, bot).await, json!([]), "{what}: nothing for {} or the team", bot.name);
+            }
+            turn.end().await;
+
+            // Each of the team is asked again
+            if change == "space" {
+                move_to(&env, &id, &SpaceId::default_space()).await;
+            }
+            let server = if change == "name" { "paper" } else { "echo" };
+            for bot in [&ada, &bo] {
+                let turn = env.turn_at(bot, &chat, TurnApprovalOpts::default()).await;
+                let (done, _) = tokio::join!(echo_on(server, way, &turn, "next"), allow_first(&env, &mut cards, &work, &what));
+                assert_eq!(done, "next", "{what}: {}", bot.name);
+                turn.end().await;
+            }
+            cards.none(&what);
+            if change == "name" {
+                rename(&env, &id, "echo").await;
+            }
+        }
+    }
+
+    // Nothing changed while the card was open: kept for the whole team, and the reply says so
+    let turn = env.turn_at(&ada, &chat, TurnApprovalOpts::default()).await;
+    let mut cards = env.cards_in("an unchanged server");
+    let (done, _) = tokio::join!(echo_by("kwant", &turn, "hi"), async {
+        let card = cards.next().await;
+        let reply = press(&env, &card, &AlwaysAllowSession, "unchanged").await;
+        assert_eq!(reply["grant_saved"]["team"]["name"], "Crew", "{reply}");
+    });
+    assert_eq!(done, "hi");
+    turn.end().await;
+    for bot in [&ada, &bo] {
+        let kept = kept(&env, bot).await;
+        assert_eq!((kept.as_array().map(Vec::len), &kept[0]["scope"]), (Some(1), &json!("team")), "{}: {kept}", bot.name);
+        let turn = env.turn_at(bot, &chat, TurnApprovalOpts::default()).await;
+        for way in WAYS {
+            assert_eq!(echo_by(way, &turn, "again").await, "again", "{} by {way}", bot.name);
+        }
+        turn.end().await;
+    }
+    cards.none("always allowed in the team");
+}
+
+#[tokio::test]
+async fn an_answer_about_another_server_isnt_for_a_macs_that_has_its_name_now() {
+    for decision in [AllowOnce, AlwaysAllowSession] {
+        the_name_goes_to_a_mac_while_the_card_is_open(true, &decision).await;
+    }
+}
+
+/// The same when only the waiting call hears the answer.
+#[tokio::test]
+async fn a_waiting_call_keeps_nothing_for_a_macs_server_that_took_the_name() {
+    the_name_goes_to_a_mac_while_the_card_is_open(false, &AlwaysAllowSession).await;
+}
+
+#[tokio::test]
+async fn always_allow_for_a_server_that_isnt_on_a_mac_is_kept_as_before() {
+    let env = env().await;
+    let bot = env.bot("Ada", "ask").await;
+    env.state.db.create_mcp_server(&SpaceId::default_space(), &echo_on_the_mac(KWNT)).await.unwrap();
+    let turn = env.turn(&bot).await;
+    let mut cards = env.cards();
+    let (done, _) = tokio::join!(echo_by("kwant", &turn, "hi"), async {
+        let card = cards.next().await;
+        let reply = press(&env, &card, &AlwaysAllowSession, "kwant's own").await;
+        assert!(reply["grant_saved"].is_object(), "{reply}");
+    });
+    assert_eq!(done, "hi");
+    assert_eq!(kept(&env, &bot).await.as_array().map(Vec::len), Some(1));
+    for way in ["kwant", "gateway"] {
+        assert_eq!(echo_by(way, &turn, "again").await, "again", "{way}");
+    }
+    cards.none("always allowed");
+}
+
+/// An Allow on a card about kwant's own "echo", which is removed while the card is open; then a Mac
+/// shares an "echo".
+async fn the_name_goes_to_a_mac_while_the_card_is_open(in_the_app: bool, decision: &ApprovalDecision) {
+    // "question" is claude's own, before it calls
+    for way in ["kwant", "gateway", "question"] {
+        let what = format!("{decision:?} by {way}, in the app: {in_the_app}");
+        let env = env().await;
+        let bot = env.bot("Ada", "ask").await;
+        let space = SpaceId::default_space();
+        // The same echo server, but kwant's own
+        let own = env.state.db.create_mcp_server(&space, &echo_on_the_mac(KWNT)).await.unwrap();
+        let mut mac = FakeMac::new("Studio Mac");
+        mac.share_echo(KWNT, "echo").await;
+
+        let turn = env.turn(&bot).await;
+        let mut cards = env.cards_in(&what);
+        let step = || async {
+            match way {
+                "question" => turn.may("echo__echo", say("hi")).await.to_string(),
+                _ => echo_by(way, &turn, "hi").await,
+            }
+        };
+        let refused = |done: &str| if way == "question" { done == "false" } else { done.contains("the person's OK doesn't cover this call. It didn't run.") };
+        let (done, work) = tokio::join!(step(), async {
+            let card = cards.next().await;
+            assert_eq!(card.details["device"], Value::Null, "{what}");
+            // It is removed, and the Mac's takes its name
+            env.state.db.delete_mcp_server(&own.id).await.unwrap();
+            let (work, linked) = env.link(&mut mac, &[]).await;
+            linked.only();
+            if in_the_app {
+                let reply = press(&env, &card, decision, &what).await;
+                assert_eq!(reply["grant_saved"], Value::Null, "{what}: {reply}");
+            } else {
+                assert!(env.state.broker.resolve(&card.id, decision.clone()).await, "{what}");
+            }
+            work
+        });
+        assert!(refused(&done), "{what}: {done}");
+        // This turn has only the first server: trying again doesn't ask about the Mac's
+        let again = step().await;
+        assert!(refused(&again), "{what}: {again}");
+        cards.none(&what);
+        assert_eq!(work.seen().len(), 0, "{what}: nothing ran on the Mac");
+        assert_eq!(kept(&env, &bot).await, json!([]), "{what}");
+        turn.end().await;
+
+        let turn = env.turn(&bot).await;
+        let (done, _) = tokio::join!(echo_by("kwant", &turn, "next"), allow_first(&env, &mut cards, &work, &what));
+        assert_eq!(done, "next", "{what}");
+        cards.none(&what);
+        turn.end().await;
+    }
+}
+
+#[tokio::test]
+async fn an_allow_isnt_for_a_program_the_mac_comes_back_with() {
+    let env = env().await;
+    let (mut mac, mut work, _) = env.mac_with_echo(&[]).await;
+    let bot = env.bot("Ada", "ask").await;
+    for way in WAYS {
+        let turn = env.turn(&bot).await;
+        let mut cards = env.cards_in(way);
+        let (done, back) = tokio::join!(echo_by(way, &turn, "hi"), async {
+            let card = cards.next().await;
+            work.cut();
+            env.until_linked(0).await;
+            assert!(env.state.broker.resolve(&card.id, AlwaysAllowSession).await, "{way}");
+            // Only the waiting call can keep it, after its own look at the server: from here on it
+            // waits for the Mac
+            let start = Instant::now();
+            while kept(&env, &bot).await == json!([]) {
+                assert!(start.elapsed() < PATIENCE, "{way}: the answer is taken");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            mac.switches[0].share.fingerprint = format!("after-{way}");
+            env.link(&mut mac, &[]).await.0
+        });
+        work = back;
+        assert!(done.contains("It didn't run. Try again in a moment."), "{way}: {done}");
+        assert_eq!(work.seen().len(), 0, "{way}: nothing ran");
+        assert_eq!(kept(&env, &bot).await, json!([]), "{way}");
+
+        // Trying again asks
+        let (done, _) = tokio::join!(echo_by(way, &turn, "again"), allow_first(&env, &mut cards, &work, way));
+        assert_eq!(done, "again", "{way}");
+        cards.none(way);
+        turn.end().await;
+    }
 }
 
 // 4

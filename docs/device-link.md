@@ -115,8 +115,9 @@ A share:
    that left less than a minute ago gets 5 seconds to come back first.
 3. The person is asked, unless the server follows the bot's own setting. "Allow once" is for this one call, and
    an answer is for the program its card was about. See [approvals.md](approvals.md).
-4. `call` is sent once. The Mac keeps the clock for the tool, `timeout_secs` (60 unless the person changes it),
-   and answers `timeout` when it runs out. While it works it sends `working`.
+4. `call` is sent once, and only to the program the answer was about. The Mac keeps the clock for the tool,
+   `timeout_secs` (60 unless the person changes it), and answers `timeout` when it runs out. While it works it
+   sends `working`.
 5. The call ends with its result, or when the link ends, when nothing was heard of it for 45 seconds, after 30
    minutes, when the bot's turn ends or is stopped, or when the server is given to another space. From the 45
    seconds on, the Mac gets `cancel`.

@@ -300,6 +300,10 @@ impl DeviceLinks {
         let (share, link) = self.reach(call.server_id, call.server_name, &call.caller.kwant_id).await?;
         log.row.device_id = share.device_id.clone();
         let fail = |why| CallFail::new(why, &share.name, &share.label);
+        // Allowed for another program, or another share, than the one that is there now
+        if call.mark.is_some_and(|allowed| allowed != share.mark()) {
+            return Err(fail(Why::Busy));
+        }
         if serde_json::to_string(call.arguments).map_or(true, |a| a.len() > proto::MAX_ARGUMENTS_BYTES) {
             return Err(fail(Why::InputTooLarge));
         }

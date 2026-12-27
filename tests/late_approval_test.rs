@@ -451,3 +451,41 @@ async fn a_late_allow_for_a_mac_isnt_for_what_took_its_place() {
         assert_eq!(a.decide(step(&format!("{mark} next"))).await, ApprovalOutcome::Unanswered, "{mark}: it still asks");
     }
 }
+
+/// mac-link: a late answer to a card about another server isn't for one on the person's Mac that has
+/// its name by now. While no Mac has the name it counts as ever.
+#[tokio::test]
+async fn a_late_answer_about_another_server_isnt_for_a_macs_with_its_name() {
+    let env = setup().await;
+    let db = &env.state.db;
+    db.set_kwant_approvals(&env.a, "ask").await.unwrap();
+    let step = |server: &str, text: &str| ToolApprovalRequest {
+        tool_name: format!("mcp__{server}__add"),
+        server: server.into(),
+        tool: "add".into(),
+        ..request(&env, json!({"text": text}))
+    };
+    let a = approver(&env, Duration::from_millis(200));
+    for (server, mark, decision, on_the_mac) in [
+        ("notes", "LATE_NAME_ONCE", "allow_once", true),
+        ("plans", "LATE_NAME_ALWAYS", "always_allow", true),
+        ("files", "LATE_NAME_FREE", "always_allow", false),
+    ] {
+        assert_eq!(a.decide(step(server, mark)).await, ApprovalOutcome::Unanswered, "{mark}");
+        let waiting = db.list_approvals(&kwnt::db::spaces::SpaceId::default_space(), Some("waiting"), Some(&env.a)).await.unwrap();
+        let ticket = waiting.iter().find(|c| c.parameters.contains(mark)).expect("a waiting card").id.clone();
+        if on_the_mac {
+            shared_row::mac_shares(db, Some(server)).await.expect("it is shared");
+        }
+
+        let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{ticket}/resolve"), Some(json!({"decision": decision}))).await;
+        assert_eq!((s.as_u16(), &v["resumed"]), (200, &json!("new_turn")), "{mark}: {v}");
+        assert_eq!(v["grant_saved"].is_null(), on_the_mac, "{mark}: {v}");
+        wait_for("the resumed turn", || async { !invocations_with(mark).is_empty() }).await;
+        let prompt = invocations_with(mark).pop().unwrap();
+        assert_eq!(prompt.contains("the call never ran"), on_the_mac, "{mark}: {prompt}");
+        wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+        let next = if on_the_mac { ApprovalOutcome::Unanswered } else { ApprovalOutcome::Allowed };
+        assert_eq!(a.decide(step(server, &format!("{mark} next"))).await, next, "{mark}");
+    }
+}

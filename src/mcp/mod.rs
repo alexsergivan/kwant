@@ -524,6 +524,9 @@ pub enum ApprovalOutcome {
     /// 27b: the person already declined a call of this kind in this chat ([`declined`]), so it was
     /// refused with no card. Recorded as `denied`.
     DeclinedBefore,
+    /// mac-link: the person allowed it, but a server on their Mac has the name of the card's server
+    /// by now, so their answer isn't used. Recorded as `error`: nobody said no.
+    ServerReplaced,
 }
 
 /// What the bot is told when the person refused a call: that, and [`NOT_ANOTHER_WAY_TEXT`].
@@ -564,6 +567,28 @@ pub fn said_why_detail(reason: &str) -> String {
 tokio::task_local! {
     /// 29o: where [`tell_deny_reason`] leaves the person's reason for [`hear_deny_reason`].
     static DENY_REASON: Arc<Mutex<Option<String>>>;
+    /// mac-link: where [`tell_device_mark`] leaves the mark for [`hear_device_mark`].
+    static DEVICE_MARK: Arc<Mutex<Option<String>>>;
+}
+
+/// mac-link: runs `decide` and hears which server on the person's Mac it decided about, by its
+/// mark (`DeviceShare::mark`). The call then goes to that one only (`device::ToCall::mark`). `None`
+/// when no approver looked at such a server.
+pub async fn hear_device_mark<F: std::future::Future>(decide: F) -> (F::Output, Option<String>) {
+    let slot = Arc::new(Mutex::new(None));
+    let decided = DEVICE_MARK.scope(slot.clone(), decide).await;
+    let mark = slot.lock().ok().and_then(|mut s| s.take());
+    (decided, mark)
+}
+
+/// mac-link: hands the mark of the server a decision is about to the caller waiting in
+/// [`hear_device_mark`]. A decision made again tells the newer one: the last counts.
+pub fn tell_device_mark(mark: String) {
+    let _ = DEVICE_MARK.try_with(|slot| {
+        if let Ok(mut s) = slot.lock() {
+            *s = Some(mark);
+        }
+    });
 }
 
 /// 29o: runs `decide` (an approver's [`ToolApprover::decide`] or
@@ -600,6 +625,12 @@ pub const DECLINED_BEFORE_TEXT: &str = "The person already said no to a call lik
 Don't try it again or another way. In your reply, say what you couldn't do; if the person still wants it, they can say so in this chat and you can try again.";
 /// 27b: the step detail of a call refused as [`ApprovalOutcome::DeclinedBefore`].
 pub const DECLINED_BEFORE_STEP_DETAIL: &str = "You said no to a call like this earlier in this chat; kwant didn't ask again";
+/// mac-link: what the bot is told when a call wasn't run because its server was replaced
+/// ([`ApprovalOutcome::ServerReplaced`]). This turn still has the old one, so it doesn't try again.
+pub const SERVER_REPLACED_TEXT: &str = "Another server has this server's name now, so the person's OK doesn't cover this call. It didn't run. \
+Don't make it again in this turn. In your reply, say what you couldn't do; if the person still wants it, they can say so in this chat and you will have the new server then.";
+/// mac-link: the step detail of a call refused as [`ApprovalOutcome::ServerReplaced`].
+pub const SERVER_REPLACED_STEP_DETAIL: &str = "Another server has this server's name now, so kwant didn't use your OK";
 /// What the bot is told when nobody answered the card in time.
 pub const UNANSWERED_TEXT: &str = "No one has answered the approval card for this step within 2 minutes, so it is waiting and did not run. \
 The card stays open: if the person allows it later, you will be started again to make this same call and continue. \
@@ -668,6 +699,7 @@ impl ApprovalOutcome {
             ApprovalOutcome::Unanswered => UNANSWERED_TEXT,
             ApprovalOutcome::Rehearsed => REHEARSED_TEXT,
             ApprovalOutcome::DeclinedBefore => DECLINED_BEFORE_TEXT,
+            ApprovalOutcome::ServerReplaced => SERVER_REPLACED_TEXT,
             _ => DENIED_TEXT,
         }
     }
@@ -687,6 +719,7 @@ impl ApprovalOutcome {
             ApprovalOutcome::Allowed => "allowed",
             ApprovalOutcome::Denied | ApprovalOutcome::DeclinedBefore => "denied",
             ApprovalOutcome::Unanswered => "unanswered",
+            ApprovalOutcome::ServerReplaced => "error",
             ApprovalOutcome::Rehearsed => "rehearsed",
         }
     }
@@ -998,6 +1031,14 @@ If what they said points to another way, you may try that; it will ask them agai
         assert_eq!(ApprovalOutcome::DeclinedBefore.record_status(), "denied");
         assert!(!ApprovalOutcome::DeclinedBefore.allowed());
         assert!(missed_status("denied") && !reminds("denied"));
+    }
+
+    /// mac-link: a call whose server was replaced is an error, not the person's no.
+    #[test]
+    fn a_replaced_server_isnt_told_as_a_no() {
+        let out = ApprovalOutcome::ServerReplaced;
+        assert_eq!((out.allowed(), out.record_status(), out.refusal_text()), (false, "error", SERVER_REPLACED_TEXT));
+        assert!(!SERVER_REPLACED_TEXT.contains("denied") && SERVER_REPLACED_TEXT.contains("It didn't run."));
     }
 
     fn input(json: Value) -> McpServerInput {
