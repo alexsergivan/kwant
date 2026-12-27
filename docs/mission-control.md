@@ -1036,8 +1036,8 @@ The challenger's prompt has the task's acceptance, **the owner's result**, its e
 The result is the routine run's reply or the hand-off's result message; otherwise the reply of the turn
 that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
 or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
-mission line and a card are passed over, and a turn that was stopped, failed, went silent or said
-nothing leaves none. A mission task its runner did never uses the chat: that turn saves no reply there.
+mission line and a card are passed over, and a turn that was stopped, failed, went silent, hit a limit
+or said nothing leaves none. A mission task its runner did never uses the chat: that turn saves no reply there.
 With no reply, it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at
 most 3000 characters. With none, the prompt says no result was saved.
 
