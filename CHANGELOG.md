@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- When you write in the thread of a task one bot handed to another, the bot that handed it on now reads your words and the teammate's answer in its next turn, so its plan no longer goes against what you just said (#3279)
+
 ## [Mac 0.12.44] - 2026-12-27
 
 kwant 0.12.44: buttons that stay in view under a long question, accounts without a key under Not used, waiting tasks that go on by themselves and critical review findings that reach you.
