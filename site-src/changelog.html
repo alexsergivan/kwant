@@ -27,6 +27,45 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01243" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.43</p>
+      <h2>A sign-in form that keeps your place, and a sign-in page that says when it gets no answer</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="keep-your-place-at-sign-in">Keep your place at sign-in</h3>
+        <p>When kwant doesn't answer for a moment while you sign in, the form stays open with what you pasted and the code you're waiting on.</p>
+      </div>
+      <div class="frame">{{shot:v01243-keep-your-place-at-sign-in|kwant's sign-in form, still open while kwant doesn't answer. The pasted sign-in link is still in the box, shown as dots, and a red line below it says "Could not reach the server."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="know-when-sign-in-is-stuck">Know when sign-in is stuck</h3>
+        <p>When kwant doesn't answer a sign-in link for 15 seconds, the page says so. You can try again or sign in another way, and a late answer still signs you in.</p>
+      </div>
+      <div class="frame">{{shot:v01243-know-when-sign-in-is-stuck|kwant's sign-in form. Under the pasted sign-in link, shown as dots, an amber line says "kwant hasn’t answered this sign-in link yet. It may be used up, because each link works once. Make a new one, or sign in another way."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="which-account-needs-you">See which account needs you</h3>
+        <p>Press Draw again on a project map, or Start again on a Jira ticket, and kwant names the account that is signed out or out of usage.</p>
+      </div>
+      <div class="frame">{{shot:v01243-which-account-needs-you|The Map tab of a space's Dev desk. A red banner says "Couldn’t draw the map: The sign-in for the Claude account "Studio" no longer works. Sign in again in Settings › This space › Apps & accounts. The last map is shown." beside a Try again button. The last map of demo-app is below it.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01243">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>A message you send while signed out is kept for a day, and its bot answers once you sign in again.</li><li>In light mode, the words on amber buttons and notes are easier to read, also under the mouse.</li><li>When a bot needs you in another chat, the line that takes you there also shows if something else waits here.</li><li>Retry shows a bot's open question first when it asked you to check something before going on.</li><li>When a bot was cut off while sending something, its row in the sidebar starts with what to check.</li><li>With Reduce motion on, a bot's row in the sidebar stays readable when it starts to wait for you.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>An account whose API key was refused now says Key rejected, with a Replace key button.</li><li>When you remove your last API key, the chat asks you to add an account instead of blaming the old key.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>When one message asks four teammates who wait for each other, all four start in the right order.</li><li>When a code review still finds something after three rounds, the team fixes it or asks you.</li><li>A routine that waits for you to sign in isn't shown in red as failed, and Open routine takes you to it.</li><li>When a routine stops after a browser step, its row in Routines says what to check first.</li><li>A routine you stop by hand now says when there is something to check before you run it again.</li><li>Bots are more careful after a browser click that didn't get an answer.</li><li>Tidier hiding of passwords and keys in the line that says why a bot's task stopped.</li><li>Fewer false key warnings when a bot writes an ordinary sentence with the word Bearer in it.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>When a space moves to another computer, its budget notices and tool lists keep their details.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01242" class="fgroup">
   <div class="wrap">
     <div class="section-head">

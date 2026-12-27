@@ -8,6 +8,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.43] - 2026-12-26
+
+kwant 0.12.43: a sign-in form that keeps your place, a sign-in page that says when it gets no answer and Draw and Start that name the account that needs you.
+
+### Fixed
+- Tidier hiding of secrets in failure lines (#3012)
+- The watchdog warns less often about an ordinary sentence that mentions a Bearer header (#3018)
+- kwant is more careful after a browser click that didn't get an answer (#2927)
+- Pressing Draw on a project map, or Start on a Jira ticket, a second time now names the account that is signed out or out of usage (#3024)
+- When kwant doesn't answer for a moment while you sign in, the sign-in form stays with what you pasted and the code you're waiting on, instead of going back to the start screen. A sign-in link that was refused in that tab now says so on the form (#3026)
+- When a routine stops after a browser step, its row in Routines now says what to check before you run it again, also with History closed (#3028)
+- When a bot has asked you to check whether a step already went out, Retry on something that failed later shows you that question first, with Send again and Not now (#3022)
+- With Reduce motion on, a bot's row in the sidebar no longer goes blank for a moment when it starts to wait for you (#3038)
+- When kwant doesn't answer a sign-in link or Continue for 15 seconds, the page says so, and you can try again or sign in another way. A late answer still signs you in, and without a connection the form says so in every browser (#3041)
+- A routine run you stop right after a send says to check whether it went through (#3036)
+- In Settings, an account whose API key was refused now says "Key rejected" and offers Replace key, instead of asking you to sign in (#3050)
+- When a Framework's code review still finds something after three rounds, the team fixes it once more and carries on, or asks you to pick "Fix it" or "Don't fix it" (#3033)
+- When a team lead's message hands work to four teammates who wait for each other, all four are asked, and each starts after the one it waits for. Before, one could be left out, or get the result of an older task (#3044)
+- In light mode, the words on amber buttons and in amber notes are darker and easier to read, also under the mouse (#3046)
+- After a space moves to another computer, budget notices, suggested connections and tool lists keep their details, and a chat there asks you to add an account when that computer has never had a sign-in (#3049)
+- When a bot needs you in another chat, the line that takes you there now also shows when something else from that bot waits in the chat you are in (#3058)
+- When you remove an account's API key and no other account can answer, the chat asks you to add an account instead of saying that the key stopped working. A new API key for this computer also clears the "Needs sign-in" that its old key left in a bot's account list (#3057)
+- A routine that waits for you to sign in again no longer looks like a failed one: its notice and its reason in History aren't red, and "Open routine" goes to that routine. With several spaces, "Open routine" now also finds a routine that failed (#3062)
+- A message you send while kwant is signed out of its AI account is no longer lost: it is kept for a day, and the bot answers it by itself when you sign in again. If you write in that chat again first, the bot answers your new message instead (#3055)
+- When a bot was cut off while sending something and asks you to check, its row in the sidebar starts with what to check, and the note in its chat shows the whole explanation (#3064)
+- A Docker image built with `KWNT_CLIS` no longer prints a Codex PATH warning, and a CLI that hangs stops the build after a minute (#3045)
+- A task that waits for a teammate's result keeps waiting when the result, the teammate's open question or a bot can't be read; it used to start without the result or end (#3061)
+
 ## [Mac 0.12.42] - 2026-12-26
 
 kwant 0.12.42: a heads-up before a Claude sign-in ends, a sidebar that says what a bot waits for and an app that stays open when you change networks.

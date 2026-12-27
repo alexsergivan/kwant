@@ -4,7 +4,7 @@
 // on an engine that's off drop out last, as in the server's plan (src/server/profile_turn.rs).
 
 import { EngineInfo, FAMILIES, FAMILY_OF, Family, isUsable } from './engines';
-import { Profile, accountRoutable, activeLimit, cardOf, isThirdPartyLabel } from './profiles';
+import { Profile, accountRoutable, activeLimit, cardOf, isThirdPartyLabel, lacksKey } from './profiles';
 
 /** Turns try at most this many accounts (MAX_ATTEMPTS on the server). */
 const MAX_TRIES = 3;
@@ -67,11 +67,14 @@ export function tryOrder(profiles: Profile[], family: Family, now = Date.now()):
   return order.slice(0, MAX_TRIES);
 }
 
-/** Why a turn's first account may not run, or null when it was ready on its last check. */
-function startNote(p: Profile, now: number): string | null {
+const NO_KEY = 'It has no key and nothing else is ready, so bots will stop and say so.';
+
+/** Why a turn's first account may not run, or null when it was ready on its last check. `alone`: no account follows it. */
+function startNote(p: Profile, now: number, alone: boolean): string | null {
   if (activeLimit(p.limited_until, now)) return 'It’s out of usage and nothing else is ready, so bots will stop and say so.';
+  if (p.kind === 'custom_api' && alone && lacksKey(p)) return NO_KEY;
   if (p.kind === 'custom_api') return p.custom?.status && p.custom.status !== 'ready' ? 'Its server didn’t answer the last check and nothing else is ready, so bots will stop and say so.' : null;
-  if (p.kind === 'api_key') return p.has_key ? null : 'It has no key and nothing else is ready, so bots will stop and say so.';
+  if (p.kind === 'api_key') return p.has_key ? null : NO_KEY;
   if (p.signed_in === false) return 'It needs sign-in and nothing else is ready, so bots will stop and say so.';
   if (p.signed_in === null && p.kind !== 'system') return 'Its sign-in hasn’t been checked yet. Bots try it anyway.';
   return null;
@@ -104,7 +107,7 @@ export function routeSummary(engines: EngineInfo[], profiles: Profile[] | null, 
       engine = ready[0];
       account = { name: engine.uses?.label ?? (engine.kind === 'local' ? 'This computer' : engine.kind === 'api' ? 'API key in Settings' : hostName), detail: null, otherProvider: false };
     }
-    const note = start ? startNote(start, now) : null;
+    const note = start ? startNote(start, now, route.length === 1) : null;
     const then = route.slice(1).map(accountName);
     const hostOff = !!host && !host.enabled;
     const fallback = hostOff && engine.kind === 'cli' && mine.some((p) => p.kind !== 'system')

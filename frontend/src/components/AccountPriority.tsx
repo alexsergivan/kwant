@@ -290,7 +290,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         </p>
         <p className="mt-0.5 text-meta text-zinc-500 break-words">
           {p.kind === 'system' ? 'On this computer' : p.name} ·{' '}
-          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : reason === 'key_refused' ? priorityStatus(p, engineOf(p), now).label : 'Not installed'}
+          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : reason === 'needs_key' ? priorityStatus(p, engineOf(p), now).label : 'Not installed'}
           {usedLine(p, 'off') && <span> · {usedLine(p, 'off')}</span>}
         </p>
       </div>
@@ -305,7 +305,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         >
           Turn on<span className="sr-only"> {nameOf(p)}</span>
         </button>
-      ) : reason === 'signed_out' || reason === 'key_refused' ? (
+      ) : reason === 'signed_out' || reason === 'needs_key' ? (
         <button
           type="button"
           className={usedLine(p, 'off') ? `${smallBtn} border-warn/40 bg-warn/10 text-warn hover:bg-warn/20` : linkBtn}

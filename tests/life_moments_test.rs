@@ -527,6 +527,50 @@ async fn prune_drops_old_moments_and_keeps_receipts_180_days() {
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_receipts WHERE id = 'r-200'").await, 0);
 }
 
+/// Runs `work` while another connection is writing, and lets go once `work` answers or has waited
+/// a while. Work that reads before it writes has to wait for the lock; SQLite's own wait doesn't
+/// cover it.
+async fn while_another_writes<T>(pool: &Pool<Sqlite>, work: impl std::future::Future<Output = T>) -> T {
+    let other = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    tokio::pin!(work);
+    let early = tokio::select! {
+        out = &mut work => Some(out),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(1500)) => None,
+    };
+    other.rollback().await.unwrap();
+    match early {
+        Some(out) => out,
+        None => work.await,
+    }
+}
+
+#[tokio::test]
+async fn a_move_waits_for_another_write() {
+    let (db, pool, _tmp) = setup().await;
+    let m = db.life_ingest_signal(&space(), dentist("cal-home", &[])).await.unwrap().moment_id.unwrap();
+    let moved = while_another_writes(&pool, db.life_apply(&space(), &m, Event::LeadReached)).await;
+    assert_eq!(moved.expect("a move while something else writes"), Ok(State::Preparing));
+}
+
+#[tokio::test]
+async fn a_new_signal_waits_for_another_write() {
+    let (db, pool, _tmp) = setup().await;
+    let got = while_another_writes(&pool, db.life_ingest_signal(&space(), dentist("cal-home", &[]))).await;
+    assert!(got.expect("a signal while something else writes").created);
+}
+
+#[tokio::test]
+async fn prune_waits_for_another_write() {
+    let (db, pool, _tmp) = setup().await;
+    let now = kwnt::clock::now();
+    let mut old = hotel("<old@hotel>", "Rome", "Casa Vecchia");
+    old.moment.starts_at = now - Duration::days(45);
+    old.moment.ends_at = Some(now - Duration::days(40));
+    db.life_ingest_signal(&space(), old).await.unwrap();
+    let pruned = while_another_writes(&pool, db.life_prune(&space(), now)).await;
+    assert_eq!(pruned.expect("a prune while something else writes").moments, 1);
+}
+
 #[tokio::test]
 async fn a_fact_without_a_quote_is_refused() {
     let (db, pool, _tmp) = setup().await;

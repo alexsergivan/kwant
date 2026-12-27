@@ -152,12 +152,18 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<A
   return failed(item) ? 'Failed' : 'Stuck';
 }
 
+/** Whether Retry waits for the person's own check: a step may already have gone out, and Retry would send it twice. */
+export const checkBeforeRetry = (item: Partial<Pick<AwayItem, 'check_question'>>, action: AskAction | null): boolean => action === 'retry' && item.check_question === true;
+
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold' | 'summary'>>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold' | 'summary' | 'check_question'>>, action: AskAction | null, bot: string, clearable = true): string {
   // The check comes before every other hint for a failed run, also when the browser outage stopped it.
   if (checkFirst(item)) {
     if (action === 'run_again') return `${CHECK_WHY} ${clearable ? 'If it went through, mark it handled. If not, run it again here.' : 'If it didn’t go through, run it again here.'}`;
     if (!action && clearable) return `${CHECK_WHY} If it went through, mark it handled. If not, press Run now on it in Routines.`;
+  }
+  if (checkBeforeRetry(item, action)) {
+    return clearable ? `If it went through, mark it handled. If not, Retry sends your last message to ${bot} again.` : `If it didn’t go through, Retry sends your last message to ${bot} again.`;
   }
   // BR-03 (design 02): the browser is back and kwant didn't resume the run; Run again can work now.
   if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
