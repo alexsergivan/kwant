@@ -1638,6 +1638,76 @@ mod tests {
         }
     }
 
+    /// authorization-label-hides-its-value: a key padded with one `=` is no label, so what follows it
+    /// stays readable, once cleaned and when `scrub_text` runs after it.
+    #[test]
+    fn a_padded_key_after_an_authorization_scheme_is_no_label() {
+        let (basic, bearer) = ("dHVsaXA6dHVsaXA3OTE=", "dHVsaXA3dHVsaXA4dHVsaXA5dHVsaXAxdHVsaXAyMTI=");
+        assert_eq!((basic.len(), bearer.len()), (20, 44));
+        for (text, want) in [
+            (
+                "curl -H \"Authorization: Basic {K}\" https://api.example.com/v1/items -d x=1",
+                "curl -H \"Authorization: Basic [redacted]\" https://api.example.com/v1/items -d x=1",
+            ),
+            ("GET /v1 Authorization: Basic {K} status=401 took 12ms", "GET /v1 Authorization: Basic [redacted] status=401 took 12ms"),
+            (
+                "Authorization: Basic {K}\nHost: api.example.com\nAccept: text/html",
+                "Authorization: Basic [redacted]\nHost: api.example.com\nAccept: text/html",
+            ),
+            ("Authorization: Basic {K}\n\nThe server answered 401.", "Authorization: Basic [redacted]\n\nThe server answered 401."),
+            ("I sent `Authorization: Basic {K}` and got 401.", "I sent `Authorization: Basic [redacted]` and got 401."),
+            // the account's name before the key
+            ("Authorization: SharedKey reports:{K}\nHost: example.com", "Authorization: SharedKey [redacted]\nHost: example.com"),
+        ] {
+            for key in [basic, bearer] {
+                for scheme in ["Basic", "Bearer"] {
+                    let (text, want) = (text.replace("Basic", scheme).replace("{K}", key), want.replace("Basic", scheme));
+                    let once = mask_credentials(&text);
+                    assert_eq!(once, want, "{text}");
+                    assert_eq!(crate::import::scrub::scrub_text(&once).0, want, "cleaned twice: {text}");
+                }
+            }
+        }
+    }
+
+    /// authorization-label-hides-its-value: a placeholder before a colon is no label either.
+    #[test]
+    fn a_placeholder_after_an_authorization_scheme_is_no_label() {
+        for (text, want) in [
+            (
+                "Set the header `Authorization: Bearer $TOKEN`:\nrestart the app after that.",
+                "Set the header `Authorization: Bearer [redacted]`:\nrestart the app after that.",
+            ),
+            (
+                "Send it as `Authorization: Bearer <token>`:\n\n```bash\ncurl https://api.example.com\n```",
+                "Send it as `Authorization: Bearer [redacted]`:\n\n```bash\ncurl https://api.example.com\n```",
+            ),
+            (
+                "Every call needs `Authorization: Bearer <key>`:\n- **Lists** come back as JSON",
+                "Every call needs `Authorization: Bearer [redacted]`:\n- **Lists** come back as JSON",
+            ),
+            (
+                "With `Authorization: Basic <base64>`: the server answers 200.",
+                "With `Authorization: Basic [redacted]`: the server answers 200.",
+            ),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    /// bearer-label-hides-its-value: both rules are for `Authorization` only, a bare `Bearer` hides as before.
+    #[test]
+    fn a_bare_bearer_hides_what_follows_a_padded_key_as_before() {
+        for (text, want) in [
+            ("Bearer dHVsaXA6dHVsaXA3OTE= tulip8 b", "Bearer [redacted] [redacted] b"),
+            ("Bearer <token>: tulip8 b", "Bearer [redacted] [redacted] b"),
+            ("Bearer $TOKEN: tulip8 b", "Bearer [redacted] [redacted] b"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+        }
+    }
+
     /// authorization-label-hides-its-value: the same for what is glued on in quotes, once cleaned and
     /// when `scrub_text` runs after it.
     #[test]

@@ -1398,6 +1398,19 @@ mod tests {
         assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
     }
 
+    /// authorization-label-hides-its-value: a placeholder before a colon raises nothing.
+    #[test]
+    fn a_placeholder_after_an_authorization_scheme_stays_quiet() {
+        for text in [
+            "Set the header `Authorization: Bearer $TOKEN`:\nrestart the app after that.",
+            "Send it as `Authorization: Bearer <token>`:\n\n```bash\ncurl https://api.example.com\n```",
+            "Every call needs `Authorization: Bearer <key>`:\n- **Lists** come back as JSON",
+            "With `Authorization: Basic <base64>`: the server answers 200.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+    }
+
     #[test]
     fn short_numbers_are_not_keys() {
         for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {

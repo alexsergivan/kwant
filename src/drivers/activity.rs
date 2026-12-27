@@ -1610,6 +1610,32 @@ mod tests {
         }
     }
 
+    /// authorization-label-hides-its-value: what follows a padded key or a placeholder there stays readable.
+    #[test]
+    fn what_follows_a_key_or_placeholder_after_an_authorization_scheme_stays_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: Basic {K} status=401 took 12ms", "A Authorization: Basic [redacted] status=401 took 12ms"),
+            ("A Authorization: Basic {K}\nHost: example.com", "A Authorization: Basic [redacted]\nHost: example.com"),
+            ("A Authorization: Basic {K}\n\nThe server said no.", "A Authorization: Basic [redacted]\n\nThe server said no."),
+            (
+                "curl -H \"Authorization: Basic {K}\" https://example.com/v1",
+                "curl -H \"Authorization: Basic [redacted]\" https://example.com/v1",
+            ),
+            ("Set `Authorization: Basic $TOKEN`:\nrestart the app.", "Set `Authorization: Basic [redacted]`:\nrestart the app."),
+            ("Set `Authorization: Basic <token>`: then go on.", "Set `Authorization: Basic [redacted]`: then go on."),
+        ] {
+            for key in ["dHVsaXA6dHVsaXA3OTE=", "dHVsaXA3dHVsaXA4dHVsaXA5dHVsaXAxdHVsaXAyMTI="] {
+                for scheme in ["Basic", "Bearer"] {
+                    let (text, want) = (text.replace("Basic", scheme).replace("{K}", key), want.replace("Basic", scheme));
+                    assert_eq!(redact(&text, &[]), want);
+                    for live in streamed_every_way(&text) {
+                        assert_eq!(live, want, "{text}");
+                    }
+                }
+            }
+        }
+    }
+
     /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
     /// step's title, and a tool step carries the engine's id for its call, so a saved reply's
     /// Details open the recorded call inside the step instead of listing it a second time.
