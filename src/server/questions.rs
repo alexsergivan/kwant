@@ -573,12 +573,34 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     (live, note)
 }
 
+/// The turn with the person's answer to `q` couldn't begin, and nothing tries it again: says so where
+/// `q` was asked, and what the person can do. Every path that gives up on an answer calls this once.
+/// `why` is for the log only. It doesn't say that nothing happened: a yes may have let a push go.
+pub(super) async fn say_not_started(state: &AppState, q: &Question, why: &str) {
+    tracing::warn!(question = %q.id, kwant = %q.kwant_id, why, "the turn with the person's answer couldn't begin");
+    let text = match state.db.asker_name(&q.kwant_id).await {
+        Ok(Some(name)) if q.channel_id.is_some() => {
+            format!("{name} couldn't start on your answer. Please write it here again, starting with @{name}.")
+        }
+        Ok(Some(name)) => format!("{name} couldn't start on your answer. Please write it here again."),
+        // Its own chats went with it; in a channel, somebody else can take it
+        Ok(None) if q.channel_id.is_some() => {
+            "Nobody starts on your answer: the bot that asked was removed. Please write it here again for another bot.".into()
+        }
+        Ok(None) => return,
+        Err(_) => "The bot that asked couldn't start on your answer. Please write it here again.".into(),
+    };
+    save_message(state, q, "system", "kwnt", text, json!({"kind": "answer_not_started", "question_id": q.id})).await;
+}
+
 /// A late answer: a new turn in the question's chat, queued like any other turn. In an ended
 /// delegation's thread the result also goes back to the lead (see
 /// [`super::delegation::resume_after_answer`]).
 async fn resume(state: &AppState, q: &Question, answer: &str) {
-    let Ok(Some(kwant)) = state.db.get_kwant(&q.kwant_id).await else {
-        return;
+    let kwant = match state.db.get_kwant(&q.kwant_id).await {
+        Ok(Some(k)) => k,
+        Ok(None) => return say_not_started(state, q, "the bot no longer exists").await,
+        Err(e) => return say_not_started(state, q, &e.to_string()).await,
     };
     let delegation = match &q.thread_id {
         Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
@@ -590,7 +612,7 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
     );
     // The specialist of an ended delegation asked it: its new result goes back to the lead
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == q.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &q.id, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &q.id, Some(q), prompt.clone()).await {
             return;
         }
     }
@@ -599,8 +621,9 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
     let in_chat = q.thread_id.is_none();
     let chain = in_chat && super::keep_going::card_has(state, q, super::keep_going::ASK_KEY).await;
     let job = state.turns.start_job([q.context_id(), q.id.clone()]);
-    let Ok(scope) = scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await else {
-        return;
+    let scope = match scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await {
+        Ok(s) => s,
+        Err(why) => return say_not_started(state, q, &why).await,
     };
     let answer = answer.to_string();
     // A card kwant made for the lead has no turn: its own id says whose it is (`keep_going::ask_card`)
