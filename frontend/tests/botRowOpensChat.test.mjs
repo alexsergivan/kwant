@@ -108,12 +108,12 @@ test('rank 1 still says Waiting for you', () => {
   } finally { s.done(); }
 });
 
-test('waitsText: the chat\'s one line, calm for a result, plain for a real wait', () => {
+test('waitsText: the chat\'s one line has the row\'s own text', () => {
   const r = rows([ask('pub')], [review('studio', 'to_review', WORKED), review('yue', 'waiting_on_you', 'Ship it?')]);
   const of = (id) => r.find((a) => a.kwant.id === id);
-  assert.equal(m.waitsText(of('studio')), 'A result is ready to review');
-  assert.equal(m.waitsText(of('yue')), 'YuEResearcher’s work waits for your review');
-  assert.equal(m.waitsText(of('pub')), 'PublishPrep needs you in its chat');
+  assert.equal(m.waitsText(of('studio')), `To review: ${WORKED}`);
+  assert.equal(m.waitsText(of('yue')), 'Needs you: Ship it?');
+  assert.equal(m.waitsText(of('pub')), of('pub').line);
 });
 
 test('the chat strip: one quiet line with Open; a result to review shows no waiting ring', () => {
