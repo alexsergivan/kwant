@@ -103,7 +103,7 @@ impl Floor {
     /// The stronger of two findings; rows of both are kept.
     /// A migration deploy stays a guess only when every migration in it is one: a known one wins,
     /// with its own Database row.
-    fn merge(self, other: Floor) -> Floor {
+    pub(crate) fn merge(self, other: Floor) -> Floor {
         let (mut keep, extra) = if other.kind.rank() > self.kind.rank() { (other, self) } else { (self, other) };
         if keep.migration == Some(Migration::Guess) && extra.migration == Some(Migration::Yes) {
             keep.migration = Some(Migration::Yes);
@@ -212,7 +212,7 @@ fn below<'a, 'b>(parts: &'a [&'b str], base: &[String]) -> Option<&'a [&'b str]>
 }
 
 impl DevCtx {
-    fn is_protected(&self, branch: &str) -> bool {
+    pub(crate) fn is_protected(&self, branch: &str) -> bool {
         let b = branch.strip_prefix("refs/heads/").unwrap_or(branch);
         b == self.branch || PROTECTED.contains(&b) || self.protected.iter().any(|p| p == b) || b.starts_with("release/")
     }
@@ -673,6 +673,11 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
             .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
             .filter(|w| !w.is_empty())
             .collect();
+        // A `git` with a quoted text in its options or before it, or after a `{`, is read as the
+        // shell reads it too
+        if let Some(f) = quoted_git_reason(command, segment, &cur, &vars) {
+            add(f);
+        }
         // Env assignments, and wrappers that run the rest of the line (with their own flags)
         let mut i = 0;
         let mut env_prod = false;
@@ -1652,12 +1657,180 @@ fn docker_reason(program: &str, a: &[&str], ctx: &DevCtx, over_ssh: bool) -> Opt
     })
 }
 
+/// git's options before its subcommand that take the next word as their value.
+pub(crate) const GIT_TAKES: &[&str] = &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"];
+
+/// Where a shell command is cut into segments, quoted or not.
+const CUTS: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
+
+/// A folder in quotes that means itself to the shell: letters, digits, spaces and `-_./@+` only.
+pub(crate) fn plain_folder(path: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '/' | '@' | '+');
+    !path.trim().is_empty() && !path.starts_with('-') && path.chars().all(plain)
+}
+
+/// Whether `text` has the word `push` in it.
+pub(crate) fn says_push(text: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).any(|w| w == "push")
+}
+
+/// The options between `git` and its subcommand, a quoted value read whole ([`git_options`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct GitOptions {
+    pub words: Vec<String>,
+    /// Where the subcommand starts in the text.
+    pub rest: usize,
+    /// A value has a space in it, or is empty: a split on spaces reads it another way.
+    pub spaced: bool,
+    /// A `-C` folder kwant can't read whole (`"my $APP"`, `"a & b"`).
+    pub odd_folder: bool,
+    /// A quote left open, or an escaped space or quote: where the options end can't be told.
+    pub unsure: bool,
+}
+
+/// Reads git's options from `text`, what follows the word `git` to the end of the command.
+pub(crate) fn git_options(text: &str) -> GitOptions {
+    let mut o = GitOptions::default();
+    let mut takes: Option<bool> = None; // the last word takes a value (true: `-C`'s folder)
+    loop {
+        let at = o.rest + (text[o.rest..].len() - text[o.rest..].trim_start_matches([' ', '\t']).len());
+        let (len, open, escape) = git_word(&text[at..]);
+        let raw = &text[at..at + len];
+        let bare = raw.trim_matches(['\'', '"']);
+        if len == 0 || (takes.is_none() && !bare.starts_with('-')) {
+            o.rest = at;
+            return o;
+        }
+        if open || escape {
+            o.rest = at;
+            o.unsure = true;
+            return o;
+        }
+        o.rest = at + len;
+        o.spaced |= raw.contains(char::is_whitespace) || bare.is_empty();
+        if takes == Some(true) {
+            let quoted = ['"', '\''].iter().find_map(|q| raw.strip_prefix(*q)?.strip_suffix(*q));
+            let inner = quoted.unwrap_or(raw);
+            o.odd_folder |= inner.is_empty() || inner.contains(['"', '\'']) || (inner.contains(char::is_whitespace) && !(quoted.is_some() && plain_folder(inner)));
+            o.words.push(inner.to_string());
+        } else {
+            o.words.push(bare.to_string());
+        }
+        takes = match takes {
+            None if GIT_TAKES.contains(&bare) => Some(bare == "-C"),
+            _ => None,
+        };
+    }
+}
+
+/// The shell word `text` starts with: its length, whether a quote in it stays open, and whether it
+/// escapes a space or a quote. A quote that closes one opened before `text` ends the word
+/// (`--version'` of `sh -c 'git --version'`).
+fn git_word(text: &str) -> (usize, bool, bool) {
+    let mut quote: Option<(char, usize)> = None;
+    let mut escape = false;
+    let mut it = text.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        match quote {
+            Some((q, _)) if c == q => quote = None,
+            _ if c == '\\' && it.peek().is_some_and(|(_, n)| n.is_whitespace() || matches!(n, '"' | '\'')) && quote.is_none_or(|(q, _)| q == '"') => {
+                escape = true;
+                it.next();
+            }
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') => quote = Some((c, i)),
+            None if matches!(c, ' ' | '\t') || CUTS.contains(&c) => return (i, false, escape),
+            None => {}
+        }
+    }
+    match quote {
+        Some((_, i)) if i > 0 && text[i + 1..].chars().next().is_none_or(|n| n.is_whitespace() || CUTS.contains(&n)) => (i, false, escape),
+        q => (text.len(), q.is_some(), escape),
+    }
+}
+
+/// The shell's own words that a command can follow (`{ git push; }`, `! git push`).
+const SHELL_WORDS: [&str; 10] = ["{", "!", "if", "then", "elif", "else", "while", "until", "do", "coproc"];
+
+/// Whether `git` is the command that runs after `before`, and `before` has something the words of
+/// [`shell_reason_at`] don't show: a space in the quoted value of a variable or a wrapper
+/// (`NAME="My Bot"`, `env -C "my app"`), or one of [`SHELL_WORDS`]. Inside an open quote
+/// (`sh -c "NAME='My Bot' `) the text in it is read.
+fn runs_git_after(before: &str) -> bool {
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<(char, usize)> = None;
+    let mut it = before.char_indices();
+    while let Some((i, c)) = it.next() {
+        match quote {
+            Some((q, _)) if c == q => quote = None,
+            _ if c == '\\' && quote.is_none_or(|(q, _)| q == '"') => word.get_or_insert_default().extend(it.next().map(|(_, n)| n)),
+            Some(_) => word.get_or_insert_default().push(c),
+            None if matches!(c, '"' | '\'') => {
+                quote = Some((c, i));
+                word.get_or_insert_default();
+            }
+            None if matches!(c, ' ' | '\t') => words.extend(word.take()),
+            None => word.get_or_insert_default().push(c),
+        }
+    }
+    if let Some((q, i)) = quote {
+        let inner = &before[i + 1..];
+        return if q == '"' { runs_git_after(&inner.replace("\\\"", "\"")) } else { runs_git_after(inner) };
+    }
+    words.extend(word);
+    let mut i = 0;
+    let mut shell = false;
+    while let Some(w) = words.get(i) {
+        if w.contains('=') && !w.starts_with('-') {
+            i += 1;
+        } else if let Some(n) = wrapper_len(w.trim_start_matches('\\'), &words[i + 1..]) {
+            i += n;
+        } else if SHELL_WORDS.contains(&w.as_str()) || w == "function" {
+            shell = true;
+            i += if w == "function" { 2 } else { 1 };
+        } else {
+            return false;
+        }
+    }
+    shell || words.iter().any(|w| w.is_empty() || w.contains(char::is_whitespace))
+}
+
+/// [`git_reason`] for the first `git` in `segment` (a slice of `command`) when a quoted text with a
+/// space stands in its options or before it, or a shell word before it ([`runs_git_after`]). `None`
+/// for any other `git`. Options that can't be read count as a push of an unknown branch when the
+/// command goes on to say `push`.
+fn quoted_git_reason(command: &str, segment: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let word = |w: &str| w.trim_matches(['\'', '"']).trim_start_matches('\\').to_string();
+    let git = segment.split_whitespace().find(|w| word(w).rsplit('/').next().is_some_and(|name| name == "git"))?;
+    let start = git.as_ptr() as usize - segment.as_ptr() as usize;
+    let text = &command[segment.as_ptr() as usize - command.as_ptr() as usize + start + git.len()..];
+    let o = git_options(text);
+    let unknown = || git_reason(&["push"], &DevCtx { head_branch: None, ..ctx.clone() }, vars);
+    if o.unsure {
+        return says_push(&text[o.rest..]).then(unknown).flatten();
+    }
+    if !o.spaced && !o.odd_folder && !runs_git_after(&segment[..start]) {
+        return None;
+    }
+    let rest = text[o.rest..].split(CUTS).next().unwrap_or_default();
+    let words: Vec<String> = o.words.into_iter().chain(rest.split_whitespace().map(word).filter(|w| !w.is_empty())).collect();
+    let found = git_reason(&words.iter().map(String::as_str).collect::<Vec<_>>(), ctx, vars);
+    if o.odd_folder && rest.split_whitespace().next().map(word).as_deref() == Some("push") {
+        return match (found, unknown()) {
+            (Some(a), Some(b)) => Some(a.merge(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    found
+}
+
 /// `git push` to a protected branch, a force-push, a ref deletion, a tag or a deploy remote.
 fn git_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
     // Global options before the subcommand: -C dir, -c k=v
     let mut i = 0;
     while i < a.len() && a[i].starts_with('-') {
-        i += if matches!(a[i], "-C" | "-c" | "--git-dir" | "--work-tree") { 2 } else { 1 };
+        i += if GIT_TAKES.contains(&a[i]) { 2 } else { 1 };
     }
     if a.get(i) == Some(&"ftp") {
         return git_ftp_reason("git ftp", &a[i + 1..], ctx, vars);
@@ -2203,6 +2376,56 @@ mod tests {
         for (cmd, want) in table {
             assert_eq!(kind(cmd, &c), *want, "{cmd}");
         }
+    }
+
+    #[test]
+    fn a_quoted_text_before_push_is_read_whole() {
+        use FloorKind::*;
+        let c = ctx();
+        let table: &[(&str, Option<FloorKind>)] = &[
+            ("git -C \"my app\" push origin main", Some(PushMain)),
+            ("git -C 'my app' push origin main", Some(PushMain)),
+            ("git -C \"my app\" push --force origin main", Some(ForcePush)),
+            ("cd web && git -C 'my app' push origin HEAD:main", Some(PushMain)),
+            ("bash -c 'git -C \"my app\" push origin main'", Some(PushMain)),
+            ("git -c user.name=\"My Bot\" push origin main", Some(PushMain)),
+            ("NAME=\"My Bot\" git push origin main", Some(PushMain)),
+            ("env -C \"my app\" git push origin main", Some(PushMain)),
+            ("git --namespace x push origin main", Some(PushMain)),
+            ("{ git push origin main; }", Some(PushMain)),
+            ("if git push origin main; then echo sent; fi", Some(PushMain)),
+            // A folder that can't be read whole could be any repo
+            ("git -C \"my app push origin feat/x", Some(PushMain)),
+            ("git -C 'my app push origin feat/x", Some(PushMain)),
+            ("git -C my\\ app push origin feat/x", Some(PushMain)),
+            ("git -C \"my $APP\" push origin feat/x", Some(PushMain)),
+            // Another branch, or no push
+            ("git -C \"my app\" push origin feat/x", None),
+            ("git -C 'my app' push", None),
+            ("{ git push origin feat/x; }", None),
+            ("git -C \"my app\" status", None),
+            ("git -C \"my app\" commit -m 'push it to main'", None),
+            ("git -C \"my app status", None),
+            ("NAME=\"My Bot\" git commit -m 'push it'", None),
+        ];
+        for (cmd, want) in table {
+            assert_eq!(kind(cmd, &c), *want, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn git_options_end_at_the_subcommand() {
+        let read = |text: &str| {
+            let o = git_options(text);
+            (o.words.join("|"), text[o.rest..].to_string(), o.odd_folder, o.unsure)
+        };
+        let ok = |words: &str, rest: &str| (words.to_string(), rest.to_string(), false, false);
+        assert_eq!(read(" push origin main"), ok("", "push origin main"));
+        assert_eq!(read(" -C \"my app\" push"), ok("-C|my app", "push"));
+        assert_eq!(read(" -C 'my app' -c a.b=c --no-pager push; ls"), ok("-C|my app|-c|a.b=c|--no-pager", "push; ls"));
+        assert_eq!(read(" --version' && ls"), ok("--version", "' && ls"), "the quote was opened before `git`");
+        assert!(read(" -C \"\" push").2 && read(" -C \"a & b\" push").2 && read(" -C my\" \"app push").2);
+        assert!(read(" -C \"my app push").3 && read(" -C my\\ app push").3 && read(" -c a.b=\"x \\\" y\" push").3);
     }
 
     #[test]
