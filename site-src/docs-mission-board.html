@@ -40,7 +40,7 @@ card_art: avatar:tech_lead
 </ul>
 <p>A bot can't verify its own work. A check a bot adds to its own task waits for your OK before it counts, so "the file I just wrote exists" isn't enough.</p>
 <figure>
-  <div class="frame">{{shot:v3-task-receipt|A verified task's panel: the owner, cost, acceptance, and an evidence receipt listing each check with its result and the attached report file.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v3-task-receipt|A verified task's panel, Weekly load-test report: its kind of work and Flight School tier, then an evidence receipt listing each check with its result (a teammate review and a file check passed, an optional second review couldn't run) and the attached report files.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Each task has a receipt: every check, its result and the evidence attached. "Not checked" means nothing has run yet.</figcaption>
 </figure>
 <p>Optional checks are shown but never hold a task back. A Verified task with an optional check still waiting says "Check passed" and "1 optional check waiting".</p>
@@ -92,12 +92,12 @@ card_art: avatar:tech_lead
 <h3 id="bot-budget">Monthly budget per bot</h3>
 <p>Since 0.9.5, each bot can also have its own limit for the month: open the bot's settings, then <strong>Usage › Monthly budget</strong>. <strong>Tokens per month</strong> counts fresh tokens, not cache reads. <strong>Dollars per month</strong> counts every AI with a known price: the cost it reports, or the list price for a bot on an API key. Leave both empty for no budget.</p>
 <figure>
-  <div class="frame">{{shot:v095-bot-budget-card|Ben's Monthly budget in his settings: an amber bar at 1.7M of 2M fresh tokens in November, '83% used. At 100% it finishes what it's doing and starts nothing new until December 1.', Tokens per month 2000000 and Dollars per month No limit, with Save budget and Clear limits.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v095-bot-budget-card|Ben's Monthly budget in his settings: an amber bar at 1.7M of 2M tokens in December, '83% used. At 100% it finishes what it's doing and starts nothing new until January 1.', Tokens per month 2000000 and Dollars per month No limit, with Save budget and Clear limits.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>One bot's budget, at 83% of its token limit.</figcaption>
 </figure>
 <p>At 80% the bot's sidebar row gets a small amber meter, its chat gets a note, and the Inbox gets a Needs you item. At 100% the bot finishes what it's doing and starts nothing new until you raise the limit, continue, or the month ends. Its chat says "Paused: monthly budget reached" with <strong>Raise the limit</strong> and <strong>Continue this month</strong>, and a message you send meanwhile waits until it can start again. <strong>Settings → All spaces → Usage</strong> lists every bot's budget in this space.</p>
 <figure>
-  <div class="phone">{{shot:phone-v095-budget-paused|Ann's chat on a phone: a note that Ann stopped at its monthly budget, Ann's product copy for the Ridgeline 2P tent, a waiting request for a shorter newsletter version, and above the message box 'Paused: monthly budget reached', 2M of 2M fresh tokens in November, with Raise the limit and Continue this month.|300px}}</div>
+  <div class="phone">{{shot:phone-v095-budget-paused|Ann's chat on a phone: a note that Ann stopped at its monthly budget, Ann's product copy for the Ridgeline 2P tent, a waiting request for a shorter newsletter version, and above the message box 'Paused: monthly budget reached', 2M of 2M tokens in December, with Raise the limit and Continue this month.|300px}}</div>
   <figcaption>A paused bot on a phone. Your message goes through once it can start again.</figcaption>
 </figure>
 
@@ -109,7 +109,7 @@ card_art: avatar:tech_lead
 <h2 id="checkpoints">Checkpoints and restore</h2>
 <p>kwant takes a checkpoint of a task's folder before and after each run, and whenever you ask for one. From the task's panel you can preview a checkpoint and restore it.</p>
 <figure>
-  <div class="frame">{{shot:v3-checkpoints|A task's checkpoints, before and after each run, and the restore preview: back to before a run, two files that change, store/listing.md and store/whats-new.md, each marked Remove, with Restore, Restore and run again, and Never mind.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v3-checkpoints|A task's checkpoints and the restore preview: back to before a run, two files that change, store/listing.md and store/whats-new.md, each marked Remove, a warning that kwant can't undo possible side effects, so check them yourself, and the buttons Restore, Restore and run again, and Never mind.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>The preview shows exactly which files change before you restore.</figcaption>
 </figure>
 <ul>
@@ -144,7 +144,7 @@ card_art: avatar:tech_lead
 <h2 id="insights">Insights: verified results and their cost</h2>
 <p>New in 0.6. At the top of the board, under the week's numbers, kwant shows two measures:</p>
 <figure>
-  <div class="frame">{{shot:v6-board|The top of the Mission board: Live now, then the week's numbers (7 verified, 0 false successes, 0 board tasks waiting on you, 1 h blocked, 578 tokens per verified, 0 fixed by AutoFix), verified per active week as a bar chart, and cost per verified result, Not reported because none of the 6 settled tasks reported a cost. Below, Facts and Goals, then the task columns.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v6-board|The top of the Mission board: Live now, then the week's numbers (7 verified, 0 said done but check failed, 0 waiting on you, 1 h blocked, 595 AI use per verified task, 0 fixed by AutoFix), verified per active week as a bar chart, and cost per verified result, $0.05: $0.34 over 7 settled tasks this week, failed runs included. Below, Facts and Goals, then the task columns.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Verified results per week, and what each one cost.</figcaption>
 </figure>
 <ul>
