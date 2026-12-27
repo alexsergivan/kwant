@@ -195,7 +195,7 @@ async fn a_chats_hand_offs_are_read_without_the_other_chats() {
     assert_eq!(ids(db.list_delegations_from(&env.a, Some(&env.a), 50).await.unwrap()), [nowhere.id.clone(), own.id.clone()]);
     assert_eq!(ids(db.list_delegations_from(&env.a, Some(&env.a), 1).await.unwrap()), [nowhere.id]);
     assert_eq!(ids(db.list_delegations_from(&own.thread_id, None, 50).await.unwrap()), [other_lead.id, theirs.id.clone()]);
-    assert_eq!(ids(db.list_delegations_from(&own.thread_id, Some(&env.a), 50).await.unwrap()), [theirs.id.clone()]);
+    assert_eq!(ids(db.list_delegations_from(&own.thread_id, Some(&env.a), 50).await.unwrap()), std::slice::from_ref(&theirs.id));
 
     for d in [&own, &theirs] {
         db.set_delegation_lead_turn(&d.id, "ulread-turn").await.unwrap();
