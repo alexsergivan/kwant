@@ -3057,12 +3057,12 @@ async fn g_s_49_cancelled_by_you_the_goal_moves_on() {
         ticks_past_the_cooldown(&e).await;
         assert_still_checks(&e, &g.id, &l, &id).await;
         cancel(&e, &l, &id, by_mission).await;
-        // today's cooldown still holds
-        tick_at(&e.state, now()).await;
-        assert_eq!(attempts(&e, &g.id).await, 1, "{what}, by mission: {by_mission}");
-        assert_eq!(status(&e, &g.id).await.0, "not_met", "{what}, by mission: {by_mission}: nothing to check any more");
-        tick_at(&e.state, now() + 11 * MIN).await;
-        assert_moved_on(&e, &g.id, &l).await;
+        // the first attempt of a new incident waits for no cooldown, and it is the only one
+        for later in [0, 11 * MIN] {
+            tick_at(&e.state, now() + later).await;
+            assert_ne!(status(&e, &g.id).await.0, "needs_you", "{what}, by mission: {by_mission}: nothing to check any more");
+            assert_moved_on(&e, &g.id, &l).await;
+        }
     }
 }
 
@@ -3330,10 +3330,17 @@ async fn g_s_60_a_goal_that_breaks_again_after_a_plain_failure_opens_its_next_at
     let g = goal(&e, "Site is up", "suggest").await;
     let l = failed_once(&e, &g, now()).await;
     flip(&e, &g.id).await;
+    // a new incident: its first attempt opens at once
     tick_at(&e.state, now()).await;
-    assert_eq!(attempts(&e, &g.id).await, 1, "the cooldown holds");
-    tick_at(&e.state, now() + 11 * MIN).await;
     assert_moved_on(&e, &g.id, &l).await;
+    // when that one fails too, the cooldown holds inside this incident
+    fail(&e, &open_link(&e, &g.id).await.investigate_task_id).await;
+    let t = now();
+    tick_at(&e.state, t).await;
+    tick_at(&e.state, t + 9 * MIN).await;
+    assert_eq!(attempts(&e, &g.id).await, 2, "the cooldown holds");
+    tick_at(&e.state, t + 11 * MIN).await;
+    assert_eq!(open_link(&e, &g.id).await.attempt, 2);
 }
 
 #[tokio::test]
