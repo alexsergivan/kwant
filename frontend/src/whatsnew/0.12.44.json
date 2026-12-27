@@ -1,0 +1,101 @@
+{
+  "version": "0.12.44",
+  "date": "2026-12-27",
+  "highlights": [
+    {
+      "id": "buttons-stay-in-view",
+      "title": "Buttons that stay in view",
+      "icon": "phone",
+      "text": "When a bot's question above the message box is long, only its text scrolls. Who it's from and the buttons stay in view, on a small phone too.",
+      "image": "buttons-stay-in-view.webp",
+      "open": null
+    },
+    {
+      "id": "spot-accounts-without-a-key",
+      "title": "Spot accounts without a key",
+      "icon": "model",
+      "text": "In Settings, an account that needs an API key and has none sits under Not used, with Add key right on it. With a key it goes back to its old place.",
+      "image": "spot-accounts-without-a-key.webp",
+      "open": null
+    },
+    {
+      "id": "waiting-tasks-go-on",
+      "title": "Waiting tasks go on by themselves",
+      "icon": "waiting",
+      "text": "A task that waits for a teammate's result goes on once everything it needs can be read again, without a restart. If that takes more than a few minutes, the chat says so.",
+      "image": "waiting-tasks-go-on.webp",
+      "open": null
+    },
+    {
+      "id": "critical-findings-reach-you",
+      "title": "Critical findings reach you",
+      "icon": "approval",
+      "text": "On a Framework team that never stops for you, kwant asks you about a critical finding left after the last review, also when it's written like \"critical: 1\".",
+      "image": "critical-findings-reach-you.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "The Running now list opens inside the chat, also next to the sidebar and when the Panel is open.",
+      "area": "chat"
+    },
+    {
+      "text": "A chat's name gets more room at the top when the window is narrow or the Panel is open.",
+      "area": "chat"
+    },
+    {
+      "text": "When you pick a model, an account that needs an API key and has none is left out until you add the key.",
+      "area": "models"
+    },
+    {
+      "text": "In Settings, a coding agent's Last used time is right once you open its Recent activity.",
+      "area": "bots"
+    },
+    {
+      "text": "When you approve a bot's git push origin main, kwant sends it with your connected GitHub account.",
+      "area": "bots"
+    },
+    {
+      "text": "When a bot stops without fixing a push kwant held, the card says so and the push waits for you.",
+      "area": "bots"
+    },
+    {
+      "text": "When a push is too long to review whole, kwant reads the code first and says how many files it read.",
+      "area": "bots"
+    },
+    {
+      "text": "A routine that comes due while your AI account is signed out waits, and runs after you sign in.",
+      "area": "bots"
+    },
+    {
+      "text": "Retry in a chat or on a task asks you to check first when a bot stopped in the middle of a step.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot asks you to check a step first, the line under the question says when to retry.",
+      "area": "chat"
+    },
+    {
+      "text": "On a phone, the play icon on a routine's Run now button is its full size again.",
+      "area": "bots"
+    },
+    {
+      "text": "When an old session ends just as you sign in again, kwant opens or offers Try again, not an empty form.",
+      "area": "chat"
+    },
+    {
+      "text": "A team lead isn't pushed on while kwant can't check whether its team is still working.",
+      "area": "bots"
+    },
+    {
+      "text": "Only your own Stop in a chat keeps a routine or a goal's step from being tried again.",
+      "area": "bots"
+    },
+    {
+      "text": "Webhook notice titles can use plain ' and - for curly apostrophes and long dashes, so check your filters.",
+      "area": "chat"
+    }
+  ],
+  "more": 1
+}

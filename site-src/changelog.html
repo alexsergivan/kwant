@@ -27,6 +27,51 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01244" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.44</p>
+      <h2>Buttons that stay in view while you read a long question, and accounts without a key under Not used</h2>
+    </div>
+    <div class="row phone-grid">
+      <div class="row-copy">
+        <h3 id="buttons-stay-in-view">Buttons that stay in view</h3>
+        <p>When a bot's question above the message box is long, only its text scrolls. Who it's from and the buttons stay in view, on a small phone too.</p>
+      </div>
+      <div class="phone"><a class="zoom" href="{{root}}assets/media/phone-v01244-buttons-stay-in-view-780.webp" data-caption="A chat with the bot Ben on a small phone. Above the message box a strip says &quot;Ben needs you&quot;, with a long question about a shop window whose text fades out at the bottom. The buttons Mark handled and Answer Ben are in view under it."><img src="{{root}}assets/media/phone-v01244-buttons-stay-in-view-390.webp" srcset="{{root}}assets/media/phone-v01244-buttons-stay-in-view-390.webp 390w, {{root}}assets/media/phone-v01244-buttons-stay-in-view-780.webp 780w" sizes="300px" width="390" height="675" loading="lazy" decoding="async" alt="A chat with the bot Ben on a small phone. Above the message box a strip says &quot;Ben needs you&quot;, with a long question about a shop window whose text fades out at the bottom. The buttons Mark handled and Answer Ben are in view under it."></a></div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="spot-accounts-without-a-key">Spot accounts without a key</h3>
+        <p>In Settings, an account that needs an API key and has none sits under Not used, with Add key right on it. With a key it goes back to its old place.</p>
+      </div>
+      <div class="frame">{{shot:v01244-spot-accounts-without-a-key|The Apps & accounts page in kwant's Settings. Claude, under Used first, and Codex, under If it runs out, both say Ready. Under Not used, the Claude API key account "Workshop" says "No key" and has an Add key button.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="waiting-tasks-go-on">Waiting tasks go on by themselves</h3>
+        <p>A task that waits for a teammate's result goes on once everything it needs can be read again, without a restart. If that takes more than a few minutes, the chat says so.</p>
+      </div>
+      <div class="frame">{{shot:v01244-waiting-tasks-go-on|A team chat in kwant. Ben finished counting the tents, and under Ann's reply a line says "Cody hasn't started “Write the sale page” yet: it waits for Ben's result, and kwant couldn't read everything it needs to start it. kwant keeps trying by itself."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="critical-findings-reach-you">Critical findings reach you</h3>
+        <p>On a Framework team that never stops for you, kwant asks you about a critical finding left after the last review, also when it's written like "critical: 1".</p>
+      </div>
+      <div class="frame">{{shot:v01244-critical-findings-reach-you|A team chat in kwant with a card from Ann: "Code review still found 1 critical and 1 important thing to fix in “add a gift notes page”". It says the build went back 3 times already, and has the buttons Fix it and Don’t fix it.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01244">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>The Running now list opens inside the chat, also next to the sidebar and when the Panel is open.</li><li>A chat's name gets more room at the top when the window is narrow or the Panel is open.</li><li>Retry in a chat or on a task asks you to check first when a bot stopped in the middle of a step.</li><li>When a bot asks you to check a step first, the line under the question says when to retry.</li><li>When an old session ends just as you sign in again, kwant opens or offers Try again, not an empty form.</li><li>Webhook notice titles can use plain ' and - for curly apostrophes and long dashes, so check your filters.</li><li>kwant is more thorough about hiding secrets in chats and in its own records.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>When you pick a model, an account that needs an API key and has none is left out until you add the key.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>In Settings, a coding agent's Last used time is right once you open its Recent activity.</li><li>When you approve a bot's git push origin main, kwant sends it with your connected GitHub account.</li><li>When a bot stops without fixing a push kwant held, the card says so and the push waits for you.</li><li>When a push is too long to review whole, kwant reads the code first and says how many files it read.</li><li>A routine that comes due while your AI account is signed out waits, and runs after you sign in.</li><li>On a phone, the play icon on a routine's Run now button is its full size again.</li><li>A team lead isn't pushed on while kwant can't check whether its team is still working.</li><li>Only your own Stop in a chat keeps a routine or a goal's step from being tried again.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01243" class="fgroup">
   <div class="wrap">
     <div class="section-head">
