@@ -234,7 +234,7 @@ fn busy_steps() -> &'static Mutex<HashMap<String, Step>> {
 }
 
 /// Steps that may reach outside and that the browser hasn't answered yet, by turn. Only read for a
-/// turn the person stopped ([`leave_stopped`]): nobody waits for that answer any more.
+/// turn that was stopped ([`leave_stopped`]): nobody waits for that answer any more.
 fn running_sends() -> &'static Mutex<HashMap<String, Step>> {
     static SENDS: OnceLock<Mutex<HashMap<String, Step>>> = OnceLock::new();
     SENDS.get_or_init(Default::default)
@@ -558,7 +558,7 @@ impl Slot {
     }
 }
 
-/// For a turn that failed (its engine, its model or a usage limit; one the person stopped goes by
+/// For a turn that failed (its engine, its model or a usage limit; one that was stopped goes by
 /// [`leave_stopped`], and only for a routine's run):
 /// leaves its last busy step in `slot` only when that step may reach outside, since the send may
 /// have gone out. After any other busy step the failure is reported as it is.
@@ -568,8 +568,8 @@ pub(super) fn leave_outward(turn_id: &str, slot: &Slot) {
     }
 }
 
-/// [`leave_outward`] for a routine run's turn the person stopped: a step that may reach outside and
-/// was still running then counts too, since its answer never came.
+/// [`leave_outward`] for a routine run's turn that was stopped, by the person or a bot: a step that
+/// may reach outside and was still running then counts too, since its answer never came.
 pub(super) fn leave_stopped(turn_id: &str, slot: &Slot) {
     let running = running_sends().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned();
     // `take_outward` in any case: nothing stays noted for the ended turn
@@ -635,11 +635,11 @@ pub(super) fn saved_failure(record: &str) -> String {
     unwatched_failure(&Step { tool, args, sends }, &Exit::Outward)
 }
 
-/// The error of a routine run the person stopped, when `error` says its last step may have gone out
-/// ([`gave_up`]): that same sentence, with the Stop as the reason.
-pub(super) fn stopped_failure(error: &str) -> Option<String> {
+/// The error of a routine run that was stopped, when `error` says its last step may have gone out
+/// ([`gave_up`]): that same sentence, with `why` (whose Stop it was) as the reason.
+pub(super) fn stopped_failure(error: &str, why: &str) -> Option<String> {
     let (check, _) = error.split_once(OUTWARD_END).filter(|_| gave_up(error) == Some(Exit::Outward))?;
-    Some(format!("{check}{OUTWARD_END}: {}", crate::db::autofix::STOPPED_SUMMARY))
+    Some(format!("{check}{OUTWARD_END}: {why}"))
 }
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
@@ -1119,11 +1119,13 @@ mod tests {
     fn a_stopped_runs_error_keeps_what_to_check_with_the_stop_as_the_reason() {
         let check = unwatched_failure(&act(json!({"action": "click", "name": "Send"})), &Exit::Outward);
         for error in [check.clone(), format!("{check}: stopped by the user"), format!("{check}: API Error: 500")] {
-            assert_eq!(stopped_failure(&error), Some(format!("{check}: stopped by the user")), "{error}");
+            for why in ["stopped by the user", "the run was stopped"] {
+                assert_eq!(stopped_failure(&error, why), Some(format!("{check}: {why}")), "{error}");
+            }
         }
         let busy = unwatched_failure(&act(json!({"action": "scroll"})), &Exit::Exhausted);
         for error in ["stopped by the user", "stopped", "Check whether it went through before running it again", busy.as_str()] {
-            assert_eq!(stopped_failure(error), None, "{error}");
+            assert_eq!(stopped_failure(error, "stopped by the user"), None, "{error}");
         }
     }
 

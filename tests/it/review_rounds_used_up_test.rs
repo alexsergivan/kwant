@@ -379,3 +379,122 @@ async fn a_last_step_that_waits_on_its_card_keeps_the_change_open() {
     assert_eq!(t.turns_on(&["Build", "Code review"]), [0, 1]);
     t.all_done().await;
 }
+
+/// critical-counts-however-written: out of rounds in `never`, `said` leaves something critical open,
+/// or may: the card asks, with `open` in its words, and "Fix it" fixes.
+async fn never_asks_about(tag: &'static str, framework: &str, said: &str, open: &str) {
+    let spec_kit = framework == "spec-kit";
+    let (review, steps) = if spec_kit { ("converge", ["Implement", "Converge"]) } else { ("review", ["Build", "Code review"]) };
+    let reply = format!("Looked at every change {tag}.\n{said}");
+    let t = on_the_last_review(tag, framework, "never", review, &[&reply, "Looking at it now."]).await;
+    t.review(&format!("Looked at every change {tag}.")).await;
+    assert_eq!(t.turns_on(&steps), [0, 1], "{said}: it waits for the person");
+    let (card, words, choices) = t.card().await;
+    assert!(words.contains(&format!("{} still found {open} to fix in “add a search page”", steps[1])), "{said}: {words}");
+    assert_eq!(choices, ["Fix it", "Don’t fix it"]);
+    t.answer(&card, json!({"choice": 0})).await;
+    t.until("Looking at it now.").await;
+    assert_eq!(t.turns_on(&steps), [1, 1]);
+}
+
+/// The other half: nothing critical is open, so the Build gets its last fix and nobody is asked.
+async fn never_fixes_without_asking(tag: &'static str, framework: &str, said: &str) {
+    let spec_kit = framework == "spec-kit";
+    let (review, steps) = if spec_kit { ("converge", ["Implement", "Converge"]) } else { ("review", ["Build", "Code review"]) };
+    let t = on_the_last_review(tag, framework, "never", review, &[said, "Looking at it now."]).await;
+    t.review("Looking at it now.").await;
+    t.no_card_was_asked().await;
+    assert_eq!((t.turns_on(&steps), t.prompts(LAST_FIX).len()), (vec![1, 1], 1), "{said}");
+}
+
+/// Spec Kit's closing line says how many of its tasks are critical, and they count once.
+#[tokio::test]
+async fn never_asks_about_spec_kits_critical_tasks() {
+    never_asks_about("rruskcrit", "spec-kit", "Done: 5 tasks appended to specs/001-search/tasks.md (2 critical)", "5 things").await;
+}
+
+#[tokio::test]
+async fn never_asks_when_spec_kit_names_critical_without_a_number() {
+    never_asks_about("rruskdoubt", "spec-kit", "Done: 5 tasks appended to specs/001-search/tasks.md, critical ones first", "things").await;
+}
+
+#[tokio::test]
+async fn never_takes_no_critical_from_a_spec_kit_folders_name() {
+    never_fixes_without_asking("rruskname", "spec-kit", "Done: 3 tasks appended to specs/003-critical-alerts/tasks.md (0 critical)").await;
+}
+
+/// Spec Kit is told to write that number.
+#[test]
+fn spec_kit_is_told_to_count_its_critical_tasks() {
+    let text = include_str!("../../packs/methods/spec-kit/stages/converge.md");
+    assert!(text.contains("`Done: converged` or `Done: <n> tasks appended to specs/<folder>/tasks.md (<n> critical)`"), "{text}");
+}
+
+#[tokio::test]
+async fn never_asks_about_a_critical_counted_after_its_word() {
+    never_asks_about("rruafter", "superpowers", "Done: reviewed b, critical: 1, important: 2", "1 critical and 2 important things").await;
+}
+
+#[tokio::test]
+async fn never_asks_about_a_critical_with_words_around_its_number() {
+    never_asks_about("rrunew", "superpowers", "Done: reviewed b, 1 new critical, 2 important", "1 critical and 2 important things").await;
+    never_asks_about("rruone", "superpowers", "Done: reviewed b, one critical, 2 important", "1 critical and 2 important things").await;
+}
+
+#[tokio::test]
+async fn never_asks_when_only_the_verdict_names_a_critical() {
+    never_asks_about("rruverdict", "superpowers", "1 critical: anyone can read the notes. Ready after the fixes.\nDone: reviewed b", "things").await;
+}
+
+/// The review that passed with two important findings open.
+#[tokio::test]
+async fn never_fixes_what_is_counted_after_critical_zero() {
+    never_fixes_without_asking("rruzero", "superpowers", "Done: reviewed b, critical: 0, important: 2, minor: 3").await;
+}
+
+/// A clean review of a branch whose name reads like a count goes on to Finish.
+#[tokio::test]
+async fn never_takes_no_finding_from_a_branchs_name() {
+    let clean = "All good now.\nDone: reviewed 12-high-contrast, 0 critical, 0 important, 1 minor";
+    let t = on_the_last_review("rrubranch", "superpowers", "never", "review", &[clean, FINISHED]).await;
+    t.review("Branch is ready.").await;
+    t.no_card_was_asked().await;
+    assert_eq!(t.turns_on(&STEPS), [0, 1, 1]);
+    t.all_done().await;
+}
+
+/// Two answers at once on the card: one counts, and one turn follows it.
+#[tokio::test]
+async fn of_two_answers_at_once_one_counts() {
+    let t = on_the_last_review("rrutwo", "superpowers", "never", "review", &[ONE_CRITICAL, "Looking at it now."]).await;
+    t.review("Anyone can read the notes.").await;
+    let (card, ..) = t.card().await;
+    let path = format!("/api/questions/{card}/answer");
+    let (a, b) = tokio::join!(
+        call(&t.env.app, "POST", &path, Some(json!({"choice": 0}))),
+        call(&t.env.app, "POST", &path, Some(json!({"choice": 1}))),
+    );
+    let won = [&a, &b].iter().filter(|r| r.0.is_success()).count();
+    assert_eq!(won, 1, "{a:?} {b:?}");
+    t.until("Looking at it now.").await;
+    let turns = t.turns_on(&STEPS);
+    let want = if a.0.is_success() { [1, 1, 0] } else { [0, 1, 1] };
+    assert_eq!(turns, want, "the one that counted does what it says");
+}
+
+/// The answer to the card arrives while another turn of the chat runs, and the change's title reads
+/// like an approval: it lets the review go, and isn't also the yes that finishes the step after it.
+#[tokio::test]
+async fn an_answer_to_the_card_finishes_no_other_step() {
+    let t = on_the_last_review("rruonce", "superpowers", "never", "review", &[ONE_CRITICAL, "The notes are tidy.", FINISHED]).await;
+    let sql = format!("UPDATE framework_changes SET title = 'approve button for orders' WHERE change_id = '{}'", t.change);
+    t.env.state.db.exec_raw_for_test(&sql).await.unwrap();
+    t.review("Anyone can read the notes.").await;
+    let (card, ..) = t.card().await;
+    t.say("@Cid tidy the notes SLEEPONCE:rruonce:4000 REPLYSEQ:rruonce").await;
+    wait_for("Cid's turn", || async { !t.prompts("SLEEPONCE:rruonce").is_empty() }).await;
+    assert!(t.env.state.db.close_question(&card, "answered", Some("ok, don’t fix it")).await.unwrap());
+    t.until("Branch is ready.").await;
+    assert_eq!(t.turns_on(&STEPS), [0, 1, 1], "Finish gets its own turn");
+    t.all_done().await;
+}

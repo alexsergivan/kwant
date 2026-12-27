@@ -48,6 +48,8 @@ import { isFactNeedsYou } from '../truthLedger';
 import { RisksSection } from './RisksSection';
 import { AuditWaiting, Risk, RiskResolution, TaskRisks, auditCardPlace, auditLive, auditWaiting, openRiskCounts, riskBadgeText, riskResolvedText } from '../auditor';
 import { awayApi } from '../away';
+import { NOT_NOW, rerunTask } from '../checkFirst';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { verdictShort } from '../api/inbox';
 import { inboxNav, openReview, reviewForTask, useInbox } from '../inboxStore';
 import { playSfx } from '../audio/chiptune';
@@ -56,7 +58,6 @@ import {
   ACTION_LABELS,
   BoardTeam,
   BoardTurn,
-  DEFAULT_SEND_BACK,
   GroupBy,
   LiveBot,
   QUICK_LABELS,
@@ -156,8 +157,10 @@ import {
   formatTokens,
   measuresView,
   groupByColumn,
+  cardActionsText,
   missionStatusLabel,
   missionsApi,
+  sendCardActions,
   onMission,
   priorityLabel,
   safeHttps,
@@ -3197,6 +3200,7 @@ export const MissionBoardPage: React.FC<{
   openIdRef.current = openId;
 
   const failMsg = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
+  const focusAfterRender = useFocusAfterRender();
 
   // Never blocks the board; a server without the Auditor answers 404 and shows no badges.
   const loadRiskCounts = useCallback(() => {
@@ -3400,11 +3404,19 @@ export const MissionBoardPage: React.FC<{
 
   const act = async (a: TaskAction, reason?: string) => {
     if (!openId) return;
+    const pressed = document.activeElement as HTMLElement | null;
+    const shown = detailNotice;
     setBusy(true);
     setDetailNotice(null);
     try {
-      const t = await missionsApi.act(openId, a, reason);
+      const starts = a === 'retry' || a === 'unblock';
+      const t = starts ? await rerunTask((askFirst) => missionsApi.act(openId, a, reason, false, askFirst)) : await missionsApi.act(openId, a, reason);
       if (!alive.current) return;
+      if (t === NOT_NOW) {
+        setDetailNotice(shown);
+        focusAfterRender(() => (document.activeElement === document.body ? pressed : null));
+        return;
+      }
       setTasks((list) => (list ? upsertTask(list, t) : list));
       setDetailNotice({ text: ACTION_DONE[a], error: false });
       playSfx(a === 'verify' ? 'coin' : 'click');
@@ -3469,6 +3481,13 @@ export const MissionBoardPage: React.FC<{
     try {
       const t = await missionsApi.continueWithLimit(taskId, budget);
       if (!alive.current) return;
+      if (t === NOT_NOW) {
+        // The limit was saved before the question, so say so
+        (fromCard ? setNotice : setDetailNotice)({ text: `${limitDone(budget)} The task is still blocked.`, error: false });
+        load();
+        if (openIdRef.current === taskId) await loadDetail(taskId);
+        return;
+      }
       setTasks((list) => (list ? upsertTask(list, t) : list));
       const text = `${budget > 0 ? `Its limit is now ${formatTokens(budget)} tokens` : 'Limit removed'}. “${t.title}” is back in Ready.`;
       if (fromCard) setNotice({ text, error: false });
@@ -3782,23 +3801,14 @@ export const MissionBoardPage: React.FC<{
   useEffect(() => flushOnPageLeave(() => commitPending(true)), [commitPending]);
 
   const runCardActions = useCallback(async (list: Task[], a: QuickAction, note: string | undefined, leaving: boolean) => {
-    let failed = 0;
-    let lastError = '';
-    const one = async (t: Task) => {
-      try {
-        const next = await missionsApi.act(t.id, a, a === 'reject' ? note?.trim() || DEFAULT_SEND_BACK : undefined, leaving);
-        if (alive.current) setTasks((l) => (l ? (next.state === 'cancelled' ? l.filter((x) => x.id !== next.id) : upsertTask(l, next)) : l));
-      } catch (e) {
-        failed++;
-        lastError = failMsg(e);
-        if (e instanceof MissionError && e.status === 401 && alive.current) setNeedsToken(true);
-      }
-    };
-    // A closing page won't wait for one request to finish before the next starts, so all go at once.
-    if (leaving) await Promise.all(list.map(one));
-    else for (const t of list) await one(t);
+    const sent = await sendCardActions(list, a, note, {
+      leaving,
+      onTask: (next) => alive.current && setTasks((l) => (l ? (next.state === 'cancelled' ? l.filter((x) => x.id !== next.id) : upsertTask(l, next)) : l)),
+    });
     if (!alive.current) return;
-    if (failed) setNotice({ text: list.length === 1 ? `Couldn’t do that: ${lastError}` : `${failed} of ${list.length} didn’t go through: ${lastError}`, error: true });
+    if (sent.errors.some((e) => e instanceof MissionError && e.status === 401)) setNeedsToken(true);
+    const said = cardActionsText(sent, list);
+    if (said) setNotice({ text: said, error: true });
     else if (a === 'verify') playSfx('coin');
     missionsApi.insights().then((i) => alive.current && setInsights(i), () => {});
   }, []);

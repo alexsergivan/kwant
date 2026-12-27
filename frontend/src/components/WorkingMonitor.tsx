@@ -31,6 +31,8 @@ const PILL_FACES = 3;
 export const STOP_RETRY_MS = 10_000;
 /** The room kept beside the open list: half of the 2rem its max width leaves free. */
 const EDGE = 16;
+/** The chat's sheet (ChatView), which clips what is inside it. */
+const SHEET = '[data-main-sheet]';
 /** What a row's Stop is tied to: its turn, so a bot's next turn gets a fresh Stop. */
 const stopKey = (r: { turn: { turn_id: string } | null }) => r.turn?.turn_id ?? '';
 
@@ -50,6 +52,8 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
   // How far the open list moves right of the pill's edge to stay on screen. On a phone + and search sit to the pill's
   // right, so a list lined up with the pill ran off the left edge and cut off the faces and names.
   const [shift, setShift] = useState(0);
+  // The list's widest size when the chat sheet is narrower than the list; 0 leaves its own width.
+  const [cap, setCap] = useState(0);
   const n = rows.length;
 
   for (const r of rows) if (!firstSeen.current.has(r.kwant.id)) firstSeen.current.set(r.kwant.id, now());
@@ -97,11 +101,24 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
     };
   }, [open]);
 
-  // offsetWidth: the opening animation doesn't change it.
+  // In a chat on desktop the list sits inside the chat's sheet, which cuts off whatever crosses its edges (next to the
+  // sidebar, the faces and names). Elsewhere, as on the phone's lists, the window is the edge.
   const place = () => {
-    if (!btn.current || !pop.current) return;
-    const left = btn.current.getBoundingClientRect().right - pop.current.offsetWidth;
-    setShift(Math.max(0, Math.ceil(EDGE - left)));
+    const list = pop.current;
+    if (!btn.current || !list) return;
+    const sheet = btn.current.closest(SHEET)?.getBoundingClientRect();
+    // Its width without the cap, so it grows back when there is room again. offsetWidth: the opening animation
+    // doesn't change it. The list is `transition-none`: under reduced motion look.css gives everything a 0.01ms
+    // transition, so this would still read the capped width, and the cap would switch on and off without end.
+    const capped = list.style.maxWidth;
+    list.style.maxWidth = '';
+    const own = list.offsetWidth;
+    list.style.maxWidth = capped;
+    const room = sheet ? Math.floor(sheet.width - 2 * EDGE) : own;
+    const width = Math.min(own, room);
+    const left = btn.current.getBoundingClientRect().right - width;
+    setCap(width < own ? width : 0);
+    setShift(Math.max(0, Math.ceil((sheet?.left ?? 0) + EDGE - left)));
   };
   // Before paint, so the list never shows in the wrong place first; again on each tick, in case the pill moved.
   useLayoutEffect(() => {
@@ -113,6 +130,9 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
     // A phone fires resize a frame before it lays the page out at the new width: the list's own size says when it has.
     const seen = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
     if (pop.current) seen?.observe(pop.current);
+    // The sheet changes size without a window resize when the sidebar folds or the Panel opens.
+    const sheet = btn.current?.closest(SHEET);
+    if (sheet) seen?.observe(sheet);
     return () => {
       window.removeEventListener('resize', place);
       seen?.disconnect();
@@ -204,8 +224,8 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
           tabIndex={-1}
           data-monitor-popover
           onKeyDown={onKey}
-          style={shift ? { right: -shift } : undefined}
-          className="absolute right-0 top-full z-50 mt-2 w-[26rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-hairline-strong bg-surface-raised p-3 shadow-float focus:outline-none animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
+          style={shift || cap ? { right: shift ? -shift : undefined, maxWidth: cap || undefined } : undefined}
+          className="absolute right-0 top-full z-50 mt-2 w-[26rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-hairline-strong bg-surface-raised p-3 shadow-float focus:outline-none transition-none animate-[t-rise_140ms_ease-out] motion-reduce:animate-none"
         >
           <div className="flex items-baseline justify-between px-1 pb-2">
             <h2 id={headId} className="text-ui font-semibold text-zinc-50">
