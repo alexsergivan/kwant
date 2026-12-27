@@ -329,14 +329,20 @@ export interface AccountState {
 /** An account with a key of its own to replace, not a sign-in. */
 export const runsOnOwnKey = (p: Pick<Profile, 'kind'>): boolean => p.kind === 'api_key' || p.kind === 'custom_api';
 
-/** Its last turn was refused and it runs on a key. Removing the key leaves the refusal on the server, so it can have none. */
-function refusedKeyState(p: Profile): AccountState {
+/** It has no key and can't run without one: any API key account, and a custom server only when it is known to want one
+ * (its own check said so, or it's a service like OpenRouter). Many custom servers need no key. */
+const lacksKey = (p: Profile): boolean =>
+  !p.has_key && (p.kind === 'api_key' || p.custom?.status === 'key_rejected' || customKeyRequired(p.custom?.base_url ?? ''));
+
+/** What's wrong with an own-key account's key, or null when nothing is known to be. A missing key counts with or without
+ * an old refusal: newer servers forget the refusal when the key is removed, older ones still send it. */
+function ownKeyState(p: Profile): AccountState | null {
   // The server's own words when its check says the same: they tell a refused key from a missing one.
   const said = p.custom?.status === 'key_rejected' ? p.custom.detail : null;
+  if (lacksKey(p)) return { label: 'No key', tone: 'warn', detail: said ?? 'Add a key to use it' };
+  if (p.last_error !== 'auth') return null;
   if (p.has_key) return { label: 'Key rejected', tone: 'error', detail: said ?? 'The key no longer works. Replace it.' };
-  // Many custom servers need no key, so only ask for one when this server is known to want it.
-  const wantsKey = !p.custom || p.custom.status === 'key_rejected' || customKeyRequired(p.custom.base_url);
-  return { label: 'No key', tone: 'warn', detail: said ?? (wantsKey ? 'Add a key to use it' : 'The server refused the last request. Add a key if it needs one.') };
+  return { label: 'No key', tone: 'warn', detail: 'The server refused the last request. Add a key if it needs one.' };
 }
 
 /** The state of an added account (This machine's comes from its engine's check; see accountStatus). */
@@ -344,12 +350,11 @@ export function accountState(p: Profile, now = Date.now()): AccountState {
   if (!p.enabled) return { label: 'Off', tone: 'muted', detail: 'Bots skip this account' };
   const limit = activeLimit(p.limited_until, now);
   if (limit) return { label: 'Out of usage', tone: 'warn', detail: `Back ${formatUntil(limit, now)}` };
-  if (p.last_error === 'auth') {
-    return runsOnOwnKey(p) ? refusedKeyState(p) : { label: 'Needs sign-in', tone: 'error', detail: 'Its login stopped working. Sign in again.' };
-  }
+  const key = runsOnOwnKey(p) ? ownKeyState(p) : null;
+  if (key) return key;
+  if (p.last_error === 'auth') return { label: 'Needs sign-in', tone: 'error', detail: 'Its login stopped working. Sign in again.' };
   if (p.kind === 'custom_api') return customState(p.custom ?? null);
   if (p.kind === 'api_key') {
-    if (!p.has_key) return { label: 'No key', tone: 'warn', detail: 'Add a key to use it' };
     // Saved while the provider couldn't be reached: not green, and nothing for the person to do yet.
     if (p.last_error === 'unchecked') return { label: 'Not checked', tone: 'muted', detail: 'Saved; the key couldn’t be checked yet' };
     return { label: 'Ready', tone: 'ok', detail: 'Key saved' };
