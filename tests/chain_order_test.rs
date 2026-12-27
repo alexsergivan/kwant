@@ -915,3 +915,53 @@ async fn one_asker_or_none_gets_no_extra_turn() {
     settle(&env, &channel).await;
     assert!(prompts_of("Ld9").is_empty(), "nobody asked: the lead isn't woken");
 }
+
+/// Two teammates asked, but from the lead's reply to their results on, `table` can't be read: that isn't
+/// "nothing else is open", so nobody posts one list, and the question card stays as it is.
+async fn no_list_when_unread(tag: &str, table: &str) {
+    let env = setup().await;
+    let names = ["Ld", "Hub", "As", "Bs"].map(|n| format!("{n}{tag}"));
+    let [ld, hub, asks, bsks] = names.each_ref().map(String::as_str);
+    let (channel, ids) = team(&env, &format!("f5-{tag}"), &[ld, hub, asks, bsks]).await;
+    let release = release_file(&format!("f5-{tag}"));
+    behave(hub, &format!("Splitting it. @{asks} please check the dates. @{bsks} please check the venues."));
+    behave(&format!("{hub}.resume"), "Both checks are back.");
+    behave(asks, "Dates look tight.\nWhich month do you prefer?");
+    behave(bsks, &format!("WAIT:{}\nVenues found.\nWhat budget should I use?", release.display()));
+    say_in(&env, &channel, &format!("@{hub} plan the offsite")).await;
+    wait_for("the last teammate's turn", || async { !prompts_of(bsks).is_empty() }).await;
+    let place = kwnt::db::questions::QuestionPlace { kwant_id: ids[1].clone(), channel_id: Some(channel.clone()), ..Default::default() };
+    let card = env.state.db.create_question(&place, "Which city?", &[]).await.unwrap();
+    let (column, id) = match table {
+        "questions" => ("answer", card.id.clone()),
+        _ => ("error", delegation_to(&env, &ids[1], &ids[3]).await.unwrap().id),
+    };
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    let garble = format!(
+        "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.channel_id = '{channel}' AND NEW.text = 'Both checks are back.' \
+         BEGIN UPDATE {table} SET {column} = x'ff' WHERE id = '{id}'; END"
+    );
+    sqlx::query(&garble).execute(&pool).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+    wait_for("the reply to the results", || async { messages(&env, &channel).await.iter().any(|m| m.text == "Both checks are back.") }).await;
+    // The hand-offs can't be read for `settle` before they are mended
+    wait_for("the chat's job to end", || async { !env.state.turns.has_job(&channel) }).await;
+    sqlx::query("DROP TRIGGER garble").execute(&pool).await.unwrap();
+    let mended = sqlx::query(&format!("UPDATE {table} SET {column} = NULL WHERE {column} = x'ff'")).execute(&pool).await.unwrap();
+    assert_eq!(mended.rows_affected(), 1, "the {table} couldn't be read until now");
+    settle(&env, &channel).await;
+
+    assert!(prompts_of(ld).iter().all(|p| !p.contains("as one numbered list")), "no list without the {table}");
+    assert!(messages(&env, &channel).await.iter().all(|m| meta(m).get("consolidated_into").is_none()), "no question links to a list");
+    assert_eq!(env.state.db.get_question(&card.id).await.unwrap().unwrap().status, "open", "the card stays open");
+}
+
+#[tokio::test]
+async fn no_combined_list_when_the_questions_cant_be_read() {
+    no_list_when_unread("31", "questions").await;
+}
+
+#[tokio::test]
+async fn no_combined_list_when_the_hand_offs_cant_be_read() {
+    no_list_when_unread("32", "delegations").await;
+}

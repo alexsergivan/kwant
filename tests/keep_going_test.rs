@@ -1134,6 +1134,32 @@ async fn an_unread_question_in_a_hand_offs_thread_means_no_keep_going_turn() {
     settled(&env).await;
 }
 
+/// The chat's messages can't be read around the lead's results turn: that isn't "nothing written", so
+/// no keep-going turn (it would quote nothing of what the person asked) and no card.
+#[tokio::test]
+async fn unread_messages_mean_no_keep_going_turn() {
+    let env = setup().await;
+    let release = env.file("checked");
+    env.queue("res", &["Part 1 looks fine."]);
+    person_asks(&env, "Check part 1.").await;
+    let id = hand_off(&env, &format!("Check part 1 SPECHOLD:{}", release.display()), true).await;
+    wait_for("part 1 to run", || async { env.state.db.get_delegation(&id).await.unwrap().is_some_and(|d| d.status == "running") }).await;
+    let asked = messages(&env).await.iter().find(|m| m.sender_role == "user").unwrap().id.clone();
+    on_db(&env, &format!("UPDATE messages SET reasoning_content = x'ff' WHERE id = '{asked}'")).await;
+    assert!(env.state.db.list_messages(&env.channel, 100).await.is_err(), "the messages can't be read");
+    std::fs::write(&release, "go").unwrap();
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    wait_for("the lead's chain to rest", || async { !env.state.turns.has_job(&env.channel) }).await;
+    assert!(open_questions(&env).await.is_empty(), "no card");
+
+    mend(&env, ("messages", "reasoning_content")).await;
+    settled(&env).await;
+    // Such a turn's prompt would name no script, so it is counted by its reply
+    let msgs = messages(&env).await;
+    let replies: Vec<&str> = lead_replies(&env, &msgs).iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(replies, ["ok", "Part 1 looks fine."], "no keep-going turn after the results turn");
+}
+
 /// A bot hands work on with the tool in its own chat and ends that turn with `Done: …`, and its
 /// hand-offs can't be read when the reply is saved: it gets no Done mark.
 #[tokio::test]
