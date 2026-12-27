@@ -12,7 +12,7 @@
 //!   the status's code ([`status_code`]); every other field stays as it is.
 //!
 //! Everything else passes through untouched: the MCP transport endpoints ([`mcp_transport`]:
-//! `/api/mcp/agents`, `/api/mcp/gateway…`, `/api/mcp/permission/…`, `/api/mcp/self`, whose
+//! `/api/mcp/agents`, `/api/mcp/gateway…`, `/api/mcp/device/…`, `/api/mcp/permission/…`, `/api/mcp/self`, whose
 //! unauthenticated answer is a bare 401), success responses, bodies that already have a
 //! `code`, JSON that isn't `{error: "…"}` (JSON-RPC answers included), any other content type
 //! (downloads, HTML, event streams), and bodies that may be larger than [`MAX_BODY`] or have no
@@ -183,6 +183,7 @@ fn reshape(status: StatusCode, kind: &Kind, bytes: &[u8]) -> Option<Value> {
 fn mcp_transport(path: &str) -> bool {
     path == super::agents_connect::ENDPOINT
         || path.starts_with("/api/mcp/gateway")
+        || path.starts_with("/api/mcp/device/")
         || path.starts_with("/api/mcp/permission/")
         || path == "/api/mcp/self"
 }

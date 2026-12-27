@@ -1,5 +1,7 @@
 //! MCP server registry and per-kwant assignment endpoints. Contract: docs/mcp-api.md.
 
+use super::auth::is_signed_in;
+use super::device_link::only_signed_in;
 use super::spaces::Scope;
 use super::{mcp_oauth::{self, TokenUse}, AppState};
 use crate::db::spaces::SpaceId;
@@ -7,7 +9,7 @@ use crate::db::{models::McpServer, DbError};
 use crate::mcp::{self, McpClient, McpError, McpServerInput, McpServerView};
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use serde::Deserialize;
@@ -51,8 +53,11 @@ pub(super) async fn view(state: &AppState, server: &McpServer) -> McpServerView 
     view
 }
 
-pub async fn list_servers(State(state): State<AppState>, Scope(space): Scope) -> ApiResult<Vec<McpServerView>> {
-    let servers = state.db.list_mcp_servers(&space).await.map_err(db_err)?;
+/// The space's servers. Those shared from a Mac are listed for the signed-in person only.
+pub async fn list_servers(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope) -> ApiResult<Vec<McpServerView>> {
+    let mut servers = state.db.list_mcp_servers(&space).await.map_err(db_err)?;
+    let person = is_signed_in(&state, &headers);
+    servers.retain(|s| person || !s.is_device());
     let mut statuses = mcp_oauth::statuses(&state).await;
     let mut opt_outs = opt_outs(&state, &space).await;
     let mut views: Vec<McpServerView> = servers
@@ -67,9 +72,14 @@ pub async fn list_servers(State(state): State<AppState>, Scope(space): Scope) ->
     Ok(Json(views))
 }
 
-pub async fn get_server(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<McpServerView> {
+pub async fn get_server(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<McpServerView> {
     match state.db.get_mcp_server(&id).await.map_err(db_err)? {
-        Some(s) => Ok(Json(view(&state, &s).await)),
+        Some(s) => {
+            if s.is_device() {
+                only_signed_in(&state, &headers)?;
+            }
+            Ok(Json(view(&state, &s).await))
+        }
         None => Err(err(StatusCode::NOT_FOUND, "MCP server not found")),
     }
 }
@@ -103,6 +113,7 @@ pub async fn create_server(
 
 pub async fn update_server(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<McpServerInput>,
 ) -> ApiResult<McpServerView> {
@@ -112,6 +123,9 @@ pub async fn update_server(
         .await
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "MCP server not found"))?;
+    if existing.is_device() {
+        only_signed_in(&state, &headers)?;
+    }
     let server = mcp::build_server(input, Some(&existing)).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     // Only a new name is checked, so a case-only pair saved before this rule can still be edited and switched
     if server.name != existing.name {
@@ -140,7 +154,10 @@ pub async fn update_server(
     }
 }
 
-pub async fn delete_server(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn delete_server(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Value> {
+    if state.db.get_mcp_server(&id).await.map_err(db_err)?.is_some_and(|s| s.is_device()) {
+        only_signed_in(&state, &headers)?;
+    }
     // One shared from a Mac also takes its "Always allow" answers with it, and its Mac is told
     let deleted = state.device_links.forget_share(&id).await.map_err(db_err)? || state.db.delete_mcp_server(&id).await.map_err(db_err)?;
     if deleted {
@@ -174,13 +191,16 @@ async fn try_list(server: &McpServer, cwd: &std::path::Path) -> Result<(Value, V
 
 /// Connects with the stored config (and sign-in), lists the tools and disconnects. Errors are
 /// redacted. A 401 without a usable sign-in answers `auth_required: true`.
-pub async fn test_server(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn test_server(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Value> {
     let stored = state
         .db
         .get_mcp_server(&id)
         .await
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "MCP server not found"))?;
+    if stored.is_device() {
+        only_signed_in(&state, &headers)?;
+    }
     Ok(Json(run_test(&state, &stored).await))
 }
 
@@ -268,11 +288,21 @@ pub(super) async fn run_test(state: &AppState, stored: &McpServer) -> Value {
     outcome
 }
 
-pub async fn get_kwant_servers(State(state): State<AppState>, Path(kwant_id): Path<String>) -> ApiResult<Value> {
-    if state.db.get_kwant(&kwant_id).await.map_err(db_err)?.is_none() {
-        return Err(err(StatusCode::NOT_FOUND, "bot not found"));
+/// The kwant's servers, without the ones shared from a Mac unless the signed-in person asks.
+async fn kwant_server_ids(state: &AppState, space: &SpaceId, kwant_id: &str, person: bool) -> Result<Vec<String>, ApiError> {
+    let mut ids = state.db.get_kwant_mcp_server_ids(kwant_id).await.map_err(db_err)?;
+    if !person {
+        let servers = state.db.list_mcp_servers(space).await.map_err(db_err)?;
+        ids.retain(|id| !servers.iter().any(|s| &s.id == id && s.is_device()));
     }
-    let ids = state.db.get_kwant_mcp_server_ids(&kwant_id).await.map_err(db_err)?;
+    Ok(ids)
+}
+
+pub async fn get_kwant_servers(State(state): State<AppState>, headers: HeaderMap, Path(kwant_id): Path<String>) -> ApiResult<Value> {
+    let Some(space) = state.db.space_of_kwant(&kwant_id).await.map_err(db_err)? else {
+        return Err(err(StatusCode::NOT_FOUND, "bot not found"));
+    };
+    let ids = kwant_server_ids(&state, &space, &kwant_id, is_signed_in(&state, &headers)).await?;
     Ok(Json(json!({ "server_ids": ids })))
 }
 
@@ -281,8 +311,10 @@ pub struct AssignServers {
     pub server_ids: Vec<String>,
 }
 
+/// Saves the kwant's servers. Only the signed-in person switches one shared from a Mac.
 pub async fn set_kwant_servers(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(kwant_id): Path<String>,
     Json(body): Json<AssignServers>,
 ) -> ApiResult<Value> {
@@ -290,12 +322,21 @@ pub async fn set_kwant_servers(
         return Err(err(StatusCode::NOT_FOUND, "bot not found"));
     };
     // Only servers in the kwant's own space can be assigned to it
-    let known: Vec<String> = state.db.list_mcp_servers(&space).await.map_err(db_err)?.into_iter().map(|s| s.id).collect();
-    if let Some(unknown) = body.server_ids.iter().find(|id| !known.contains(id)) {
-        return Err(err(StatusCode::BAD_REQUEST, format!("unknown MCP server id '{unknown}'")));
+    let known = state.db.list_mcp_servers(&space).await.map_err(db_err)?;
+    let person = is_signed_in(&state, &headers);
+    for id in &body.server_ids {
+        match known.iter().find(|s| &s.id == id) {
+            None => return Err(err(StatusCode::BAD_REQUEST, format!("unknown MCP server id '{id}'"))),
+            Some(s) if s.is_device() && !person => only_signed_in(&state, &headers)?,
+            Some(_) => {}
+        }
     }
-    state.db.set_kwant_mcp_servers(&kwant_id, &body.server_ids).await.map_err(db_err)?;
-    let ids = state.db.get_kwant_mcp_server_ids(&kwant_id).await.map_err(db_err)?;
+    if person {
+        state.db.set_kwant_mcp_servers(&kwant_id, &body.server_ids).await.map_err(db_err)?;
+    } else {
+        state.db.set_kwant_mcp_servers_for_bot(&kwant_id, &body.server_ids).await.map_err(db_err)?;
+    }
+    let ids = kwant_server_ids(&state, &space, &kwant_id, person).await?;
     Ok(Json(json!({ "server_ids": ids })))
 }
 

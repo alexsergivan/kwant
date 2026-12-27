@@ -12,6 +12,10 @@
 //! - when only the person can fix it (a sign-in or a reconnect), the bot shows as "needs you"
 //!   (`bot_status`'s `needs_sign_in`) and the line is listed in `GET /api/waiting` until a later
 //!   call through that connection works, or [`NEEDS_YOU_DAYS`] pass.
+//! - mac-link: a server shared from a Mac fails with the Mac, so its connection is the Mac: one
+//!   line per Mac per turn, at once, in [`crate::device_link::words`]' words, closed when the
+//!   server can be used again ([`device_moved`]). A tool's own error there gets no line, whatever
+//!   it says: the server isn't one the person signs in to here.
 //!
 //! No new store: a failure is the activity step's `failed` status
 //! ([`crate::drivers::activity::failed_reason`]), a server that didn't start is the problem
@@ -20,12 +24,14 @@
 
 use super::AppState;
 use crate::db::models::{McpServer, Message, MessageExtra, NewMessage};
+use crate::device_link::words::{readable, CallFail, Why};
 use crate::drivers::events::RuntimeEvent;
 use chrono::{DateTime, Duration as Span, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 pub const KIND: &str = crate::db::tool_failures::KIND;
 pub use crate::mcp::UNAVAILABLE_PREFIX;
@@ -49,6 +55,8 @@ pub enum Cause {
     NotStarted,
     /// The server stopped responding mid-turn.
     Down,
+    /// The Mac that shares the server is offline, or stopped sharing or running it.
+    DeviceOffline,
 }
 
 impl Cause {
@@ -58,6 +66,7 @@ impl Cause {
             Cause::Reconnect => "reconnect",
             Cause::NotStarted => "not_started",
             Cause::Down => "down",
+            Cause::DeviceOffline => "device_offline",
         }
     }
 
@@ -71,7 +80,7 @@ impl Cause {
         match self {
             Cause::SignIn => "Sign in again",
             Cause::Reconnect => "Connect again",
-            Cause::NotStarted | Cause::Down => "Check it",
+            Cause::NotStarted | Cause::Down | Cause::DeviceOffline => "Check it",
         }
     }
 }
@@ -82,11 +91,13 @@ pub struct Server {
     pub id: String,
     pub name: String,
     pub composio: bool,
+    /// Shared from a Mac.
+    pub device: bool,
 }
 
 impl Server {
     pub fn of(s: &McpServer) -> Self {
-        Self { id: s.id.clone(), name: s.name.clone(), composio: super::connections::is_composio(s) }
+        Self { id: s.id.clone(), name: s.name.clone(), composio: super::connections::is_composio(s), device: s.is_device() }
     }
 }
 
@@ -94,10 +105,18 @@ impl Server {
 /// the server to fix it in (none for kwant's own tools).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Connection {
-    /// `mcp:<server id>`, `composio:<toolkit>` or `kwnt`.
+    /// `mcp:<server id>`, `composio:<toolkit>`, `device:<device id>` or `kwnt`.
     pub key: String,
     pub label: String,
     pub server_id: Option<String>,
+}
+
+/// The shared server a failed call was for, and what happened to the call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceFailure {
+    pub device_id: String,
+    pub server_id: String,
+    pub fail: CallFail,
 }
 
 /// A failed connection: what the line says.
@@ -109,6 +128,8 @@ pub struct Failure {
     pub tool: Option<String>,
     /// The reason it gave, redacted and cut.
     pub detail: Option<String>,
+    /// For [`Cause::DeviceOffline`].
+    pub device: Option<Box<DeviceFailure>>,
 }
 
 fn is_own(server: &str) -> bool {
@@ -285,6 +306,9 @@ pub fn classify(name: &str, args: &Value, why: &str, servers: &[Server]) -> Opti
     // 29n: every driver's reason is judged on the same first 600 chars the live step shows, so a
     // "401" or "unauthorized" deep in a long tool error isn't called a connection problem
     let why = &crate::mcp::truncate_text(why, crate::drivers::activity::LIVE_ERROR_MAX);
+    if device_server(name, servers).is_some() {
+        return None;
+    }
     let conn = connection_of(name, args, servers)?;
     let cause = cause_of(&conn, why)?;
     Some(Failure {
@@ -292,7 +316,32 @@ pub fn classify(name: &str, args: &Value, why: &str, servers: &[Server]) -> Opti
         cause,
         tool: Some(cut(&super::tool_notes::tool_name(name), 80)),
         detail: Some(cut(why.trim(), MAX_DETAIL)).filter(|d| !d.is_empty()),
+        device: None,
     })
+}
+
+/// The server shared from a Mac that a tool belongs to.
+fn device_server<'a>(name: &str, servers: &'a [Server]) -> Option<&'a Server> {
+    let (server, _) = crate::mcp::split_tool_name(name)?;
+    servers.iter().find(|s| s.name == server && s.device)
+}
+
+/// A failed call of a shared server's tool, when it failed for the Mac's sake.
+fn device_failure(name: &str, why: Why, server: &Server, device_id: &str, mac: &str) -> Option<Failure> {
+    let fail = CallFail::new(why, &server.name, mac);
+    // Only what the person is told about
+    fail.line("")?;
+    Some(Failure {
+        conn: Connection { key: device_key(device_id), label: readable(&server.name), server_id: None },
+        cause: Cause::DeviceOffline,
+        tool: Some(cut(&super::tool_notes::tool_name(name), 80)),
+        detail: None,
+        device: Some(Box::new(DeviceFailure { device_id: device_id.to_string(), server_id: server.id.clone(), fail })),
+    })
+}
+
+fn device_key(device_id: &str) -> String {
+    format!("device:{device_id}")
 }
 
 /// A server the turn couldn't reach at the start (`"<server>: <why>"`), as a failure.
@@ -307,7 +356,7 @@ pub fn not_started(problem: &str, servers: &[Server]) -> Option<Failure> {
     };
     let lower = why.to_lowercase();
     let cause = if conn.server_id.is_some() && sign_in_text(&lower) { Cause::SignIn } else { Cause::NotStarted };
-    Some(Failure { conn, cause, tool: None, detail: Some(cut(why.trim(), MAX_DETAIL)).filter(|d| !d.is_empty()) })
+    Some(Failure { conn, cause, tool: None, detail: Some(cut(why.trim(), MAX_DETAIL)).filter(|d| !d.is_empty()), device: None })
 }
 
 fn cut(s: &str, max: usize) -> String {
@@ -317,6 +366,9 @@ fn cut(s: &str, max: usize) -> String {
 /// The line's words, without the fix link.
 pub fn line(f: &Failure, bot: &str) -> String {
     let c = &f.conn.label;
+    if let Some(line) = f.device.as_ref().and_then(|d| d.fail.line(bot)) {
+        return line;
+    }
     match f.cause {
         Cause::SignIn => {
             format!("{c} stopped working for {bot}: it needs you to sign in again.")
@@ -325,7 +377,7 @@ pub fn line(f: &Failure, bot: &str) -> String {
             format!("{c} stopped working for {bot}: it needs to be connected again.")
         }
         Cause::NotStarted => format!("{c} didn't start for {bot}, so its tools weren't available."),
-        Cause::Down => format!("{c} stopped responding for {bot}."),
+        Cause::Down | Cause::DeviceOffline => format!("{c} stopped responding for {bot}."),
     }
 }
 
@@ -356,6 +408,10 @@ pub fn meta(f: &Failure, kwant_id: &str, bot: &str, turn_id: &str) -> Value {
         .server_id
         .as_ref()
         .map(|id| json!({"label": f.cause.fix_label(), "opens": "connections", "connection_id": format!("mcp:{id}")}));
+    // What the line says once the server can be used again; null when it stays as it is
+    let device = f.device.as_ref().map(|d| {
+        json!({"id": d.device_id, "server_id": d.server_id, "why": d.fail.why.as_str(), "line_back": d.fail.line_when_back(bot)})
+    });
     json!({
         "kind": KIND,
         "kwant_id": kwant_id,
@@ -369,6 +425,7 @@ pub fn meta(f: &Failure, kwant_id: &str, bot: &str, turn_id: &str) -> Value {
         "line": line(f, bot),
         "needs_you": f.cause.needs_you(),
         "fix": fix,
+        "device": device,
         "resolved_at": null,
     })
 }
@@ -403,7 +460,8 @@ impl Watch {
         if self.posted.contains(&key) {
             return Next::Nothing;
         }
-        if self.pending.remove(&key).is_some() || f.cause == Cause::NotStarted {
+        // No retry brings a Mac back within the turn's grace, and its words already say what to do
+        if self.pending.remove(&key).is_some() || matches!(f.cause, Cause::NotStarted | Cause::DeviceOffline) {
             self.posted.insert(key);
             return Next::Post(f);
         }
@@ -598,10 +656,21 @@ impl TurnWatch {
             }
             Some(why) => {
                 let why = crate::drivers::activity::redact(why, &self.secrets);
-                if let Some(f) = classify(name, args, &why, &self.servers) {
+                if let Some(server) = device_server(name, &self.servers) {
+                    self.device_call_failed(name, &why, server).await;
+                } else if let Some(f) = classify(name, args, &why, &self.servers) {
                     self.failed(f).await;
                 }
             }
+        }
+    }
+
+    async fn device_call_failed(self: &Arc<Self>, name: &str, why: &str, server: &Server) {
+        let Some(why) = Why::read(why) else { return };
+        // Removed since: nothing is left to open or turn on
+        let Ok(Some(share)) = self.state.db.device_share(&server.id).await else { return };
+        if let Some(f) = device_failure(name, why, server, &share.device_id, &share.label) {
+            self.failed(f).await;
         }
     }
 
@@ -652,6 +721,10 @@ impl TurnWatch {
 
     async fn post(&self, f: Failure) {
         post_line(&self.state, &self.place, &self.kwant_id, &self.kwant_name, &self.turn_id, &f).await;
+        if let Some(d) = &f.device {
+            // The Mac may have come back before the line was there to close
+            device_moved(&self.state, Some(&d.device_id)).await;
+        }
     }
 }
 
@@ -819,12 +892,9 @@ pub async fn resolve_connection(state: &AppState, key: &str, how: Closed) -> Vec
     };
     let mut closed = Vec::new();
     for (mut m, v) in lines_to_close(&lines, key, how, Utc::now()) {
-        if state.db.set_message_meta(&m.id, &v).await.is_err() {
+        if !save_closed(state, &mut m, &v).await {
             continue;
         }
-        m.meta = Some(v.to_string());
-        // The same message again: clients put the new meta in place ("It works again." / "Removed.")
-        let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or(Value::Null) });
         if v["needs_you"] == true {
             let item = json!({
                 "id": m.id,
@@ -847,6 +917,65 @@ pub async fn resolve_connection(state: &AppState, key: &str, how: Closed) -> Vec
         Closed::Fixed => stopped_chats(&closed),
         Closed::Removed => Vec::new(),
     }
+}
+
+/// Saves a line's new meta and sends the same message again: clients put the new meta in place
+/// ("It works again." / "Removed.").
+async fn save_closed(state: &AppState, m: &mut Message, v: &Value) -> bool {
+    if state.db.set_message_meta(&m.id, v).await.is_err() {
+        return false;
+    }
+    m.meta = Some(v.to_string());
+    let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&*m).unwrap_or(Value::Null) });
+    true
+}
+
+/// mac-link: something changed on a Mac (any Mac: `None`). Its open lines whose server can be used
+/// again say so, and the ones whose server was removed here say that. Nothing carries on by
+/// itself: the bot told the person what it couldn't do.
+pub async fn device_moved(state: &AppState, device_id: Option<&str>) {
+    let Ok(lines) = state.db.list_tool_failure_lines().await else { return };
+    let now = Utc::now();
+    let key = device_id.map(device_key);
+    for mut m in lines {
+        let Some(mut v) = meta_of(&m) else { continue };
+        let recent = m.created_at.is_some_and(|at| at >= now - Span::days(NEEDS_YOU_DAYS));
+        let theirs = v["cause"] == Cause::DeviceOffline.as_str() && key.as_ref().is_none_or(|k| v["key"] == k.as_str());
+        let (Some(server_id), Some(back)) = (v["device"]["server_id"].as_str(), v["device"]["line_back"].as_str()) else { continue };
+        if !recent || !theirs || !v["resolved_at"].is_null() {
+            continue;
+        }
+        let (server_id, back) = (server_id.to_string(), back.to_string());
+        match state.db.device_share(&server_id).await {
+            Ok(None) => v["removed"] = json!(true),
+            Ok(Some(_)) if state.device_links.online(&server_id).await.unwrap_or(false) => v["line"] = json!(back),
+            _ => continue,
+        }
+        v["resolved_at"] = json!(now);
+        save_closed(state, &mut m, &v).await;
+    }
+}
+
+/// Closes the lines about Macs as the Macs come back, until `shutdown`.
+pub fn spawn_device_lines(state: AppState, shutdown: CancellationToken) {
+    let mut rx = state.event_sender.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let event = tokio::select! {
+                _ = shutdown.cancelled() => return,
+                event = rx.recv() => event,
+            };
+            match event {
+                Ok(event) => {
+                    if let RuntimeEvent::DeviceLinkChanged { device_id } = event.unscoped() {
+                        device_moved(&state, Some(device_id)).await;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => device_moved(&state, None).await,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
 }
 
 /// A name for the first line of a prompt: one line, no brackets of its own (a server's name or a

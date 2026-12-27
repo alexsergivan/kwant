@@ -624,6 +624,7 @@ pub fn create_router(state: AppState) -> Router {
             post(mcp_runtime::permission_hook_endpoint).layer(axum::extract::DefaultBodyLimit::max(mcp_runtime::HOOK_BODY_LIMIT)),
         )
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
+        .route("/api/mcp/device/:server_id", post(mcp_runtime::device_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))
         // 0.7.4: connected coding agents (the endpoint checks its own `kag_` token)

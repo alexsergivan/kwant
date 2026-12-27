@@ -8,6 +8,7 @@ pub mod client;
 pub mod composio;
 pub mod covers;
 pub mod declined;
+pub mod device;
 pub mod echo_server;
 pub mod fetch_risk;
 pub mod home_floor;
@@ -752,6 +753,8 @@ pub struct McpTurnContext {
     /// turn's chat ([`media::MediaSink`]). `None` (no chat to post into): the model is told a
     /// file came back but couldn't be saved.
     pub media: Option<Arc<dyn media::MediaSink>>,
+    /// mac-link: how the turn reaches the servers shared from the person's Macs. `None`: not at all.
+    pub devices: Option<device::DeviceAccess>,
 }
 
 /// Where an agent CLI reaches this turn's MCP gateway. The token is sent as a bearer token.
@@ -765,6 +768,12 @@ impl GatewayAccess {
     /// The gateway's grok naming mode (`POST /api/mcp/gateway/grok`): no `__` in tool names.
     pub fn grok_url(&self) -> String {
         format!("{}/grok", self.url.trim_end_matches('/'))
+    }
+
+    /// Where claude reaches one server shared from a Mac (`POST /api/mcp/device/:server_id`).
+    pub fn device_url(&self, server_id: &str) -> String {
+        let gateway = self.url.trim_end_matches('/');
+        format!("{}/device/{server_id}", gateway.strip_suffix("/gateway").unwrap_or(gateway))
     }
 }
 

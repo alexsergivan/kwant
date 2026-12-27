@@ -13,12 +13,12 @@ use crate::mcp::McpTool;
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::{FromRow, Sqlite, Transaction};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// `mcp_servers.transport` of a server shared from a Mac.
 pub const DEVICE_TRANSPORT: &str = "device";
 
-const TABLES: [&str; 4] = [
+const TABLES: [&str; 5] = [
     "CREATE TABLE IF NOT EXISTS linked_devices (
         id TEXT PRIMARY KEY,
         label TEXT NOT NULL,
@@ -45,6 +45,14 @@ const TABLES: [&str; 4] = [
         share_id TEXT NOT NULL,
         PRIMARY KEY (device_id, share_id)
     )",
+    // The space a share was last in, kept when that space and the server's row are gone: the share
+    // must not turn up with another space's bots because of it
+    "CREATE TABLE IF NOT EXISTS device_share_spaces (
+        device_id TEXT NOT NULL,
+        share_id TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        PRIMARY KEY (device_id, share_id)
+    )",
     "CREATE TABLE IF NOT EXISTS device_call_log (
         id TEXT PRIMARY KEY,
         at TEXT NOT NULL,
@@ -66,6 +74,10 @@ const SERVER_GONE: &str = "CREATE TRIGGER IF NOT EXISTS device_shares_server_gon
 /// The tables that hold something under a server's id.
 const SERVER_TABLES: [&str; 6] =
     ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts", "device_shares"];
+
+/// How much of the call log is kept.
+const CALL_LOG_DAYS: i64 = 30;
+const CALL_LOG_ROWS: i64 = 5_000;
 
 /// The longest name made for a share before a number is added; the whole stays under the 48
 /// characters a server name may have.
@@ -230,8 +242,24 @@ async fn servers_of(tx: &mut Transaction<'_, Sqlite>, device_id: &str) -> Result
         .await
 }
 
+/// Forgets what the Mac's earlier shares were: which were removed here and which space they had.
 async fn forget_removed(tx: &mut Transaction<'_, Sqlite>, device_id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM device_shares_removed WHERE device_id = ?").bind(device_id).execute(&mut **tx).await?;
+    for table in ["device_shares_removed", "device_share_spaces"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE device_id = ?")).bind(device_id).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+async fn note_space(tx: &mut Transaction<'_, Sqlite>, device_id: &str, share_id: &str, space_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO device_share_spaces (device_id, share_id, space_id) VALUES (?, ?, ?) \
+         ON CONFLICT(device_id, share_id) DO UPDATE SET space_id = excluded.space_id",
+    )
+    .bind(device_id)
+    .bind(share_id)
+    .bind(space_id)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -319,6 +347,15 @@ impl Database {
         Ok(sqlx::query_as(&format!("{SHARES} WHERE d.server_id = ?")).bind(server_id).fetch_optional(&self.pool).await?)
     }
 
+    /// The shared server bots of `kwant_id`'s space call `name`. `None` when that server isn't one.
+    pub async fn device_share_for_kwant(&self, kwant_id: &str, name: &str) -> Result<Option<DeviceShare>, DbError> {
+        Ok(sqlx::query_as(&format!("{SHARES} WHERE s.name = ? AND s.space_id = (SELECT space_id FROM kwants WHERE id = ?)"))
+            .bind(name)
+            .bind(kwant_id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     /// What the shared server said it is and its tools, as the Mac last sent them.
     pub async fn device_share_tools(&self, server_id: &str) -> Result<Option<(Value, Vec<McpTool>)>, DbError> {
         let row: Option<(String, String)> = sqlx::query_as("SELECT server_info, tools_json FROM device_shares WHERE server_id = ?")
@@ -347,6 +384,27 @@ impl Database {
             .await?
             .into_iter()
             .collect();
+        // The space a share had whose server is gone with it. It waits there until the person
+        // switches the share off on the Mac, which makes the next time a new choice.
+        let mut had_space: HashMap<String, String> = HashMap::new();
+        for (share_id, space) in sqlx::query_as::<_, (String, String)>("SELECT share_id, space_id FROM device_share_spaces WHERE device_id = ?")
+            .bind(device_id)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            if list.iter().any(|s| s.share_id == share_id) {
+                had_space.insert(share_id, space);
+            } else {
+                sqlx::query(
+                    "DELETE FROM device_share_spaces WHERE device_id = ?1 AND share_id = ?2 \
+                     AND NOT EXISTS (SELECT 1 FROM device_shares WHERE device_id = ?1 AND share_id = ?2)",
+                )
+                .bind(device_id)
+                .bind(&share_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         let mut out = AppliedShares::default();
         let mut kept: HashSet<String> = HashSet::new();
         for share in list {
@@ -365,7 +423,7 @@ impl Database {
             .await?;
             let space = match &row {
                 Some((_, _, space, _)) => Some(space.clone()),
-                None => share.space_id.clone().or_else(|| spaces.first().cloned()),
+                None => had_space.get(&share_id).or(share.space_id.as_ref()).or(spaces.first()).cloned(),
             };
             let Some(space_id) = space.filter(|s| spaces.contains(s)) else {
                 out.shares.push(SavedShare::NoSpace { share_id });
@@ -430,6 +488,7 @@ impl Database {
             .bind(Utc::now())
             .execute(&mut *tx)
             .await?;
+            note_space(&mut tx, device_id, &share_id, &space_id).await?;
             kept.insert(share_id.clone());
             out.shares.push(SavedShare::Kept { share_id, server_id, name, space_id });
         }
@@ -501,12 +560,13 @@ impl Database {
     /// server.
     pub async fn move_device_share(&self, server_id: &str, space_id: &str) -> Result<Option<Vec<ClearedGrants>>, DbError> {
         let mut tx = self.begin_write().await?;
-        let row: Option<(String, String)> =
-            sqlx::query_as("SELECT s.name, s.space_id FROM device_shares d JOIN mcp_servers s ON s.id = d.server_id WHERE d.server_id = ?")
-                .bind(server_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some((name, from)) = row else { return Ok(None) };
+        let row: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT s.name, s.space_id, d.device_id, d.share_id FROM device_shares d JOIN mcp_servers s ON s.id = d.server_id WHERE d.server_id = ?",
+        )
+        .bind(server_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((name, from, device_id, share_id)) = row else { return Ok(None) };
         if from == space_id {
             return Ok(Some(Vec::new()));
         }
@@ -525,6 +585,7 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE device_shares SET approval = 'ask' WHERE server_id = ?").bind(server_id).execute(&mut *tx).await?;
+        note_space(&mut tx, &device_id, &share_id, space_id).await?;
         tx.commit().await?;
         Ok(Some(cleared))
     }
@@ -542,6 +603,37 @@ impl Database {
         }
         tx.commit().await?;
         Ok(cleared)
+    }
+
+    /// Saves one ended call and drops what is too old or too many.
+    pub async fn log_device_call(&self, call: &DeviceCall) -> Result<(), DbError> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO device_call_log (id, at, device_id, server_name, tool, kwant_id, turn_id, outcome, ms, bytes) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&call.id)
+        .bind(&call.at)
+        .bind(&call.device_id)
+        .bind(&call.server_name)
+        .bind(&call.tool)
+        .bind(&call.kwant_id)
+        .bind(&call.turn_id)
+        .bind(&call.outcome)
+        .bind(call.ms)
+        .bind(call.bytes)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM device_call_log WHERE at < ?")
+            .bind((Utc::now() - chrono::Duration::days(CALL_LOG_DAYS)).to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM device_call_log WHERE rowid NOT IN (SELECT rowid FROM device_call_log ORDER BY at DESC, id LIMIT ?)")
+            .bind(CALL_LOG_ROWS)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The last 100 calls of a shared server, newest first; of every one without an id.

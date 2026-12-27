@@ -339,6 +339,7 @@ fn mcp_ctx(dir: &Path) -> McpTurnContext {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     }
 }
 

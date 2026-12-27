@@ -5,12 +5,13 @@
 
 use super::AppState;
 use crate::broker::{ApprovalDecision, ApprovalRequest, PermissionBroker};
+use crate::db::device_links::DeviceShare;
 use crate::db::models::{Kwant, McpServer, NewApproval};
 use crate::db::Database;
 use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{
     self,
-    client::PROTOCOL_VERSION,
+    client::{McpClient, McpError, PROTOCOL_VERSION},
     session::{Caller, GatewayNaming, McpToolSession},
     ApprovalOutcome, Approvals, GatewayAccess, McpTurnContext, ToolApprovalRequest, ToolApprover,
 };
@@ -62,6 +63,9 @@ pub struct PermissionSession {
     /// 0.11: the pre-push design notes of pushes claude was allowed to run, by tool-use id, until
     /// the call's PostToolUse hook gives the note to the model (or its failure drops it).
     pass_notes: Arc<std::sync::Mutex<std::collections::HashMap<String, super::dev::prepush::PassNote>>>,
+    /// mac-link: the calls to shared servers claude was just allowed to make, each for one use at
+    /// [`device_endpoint`]: `(server id, tool, input)`.
+    device_passes: Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
 }
 
 impl PermissionSession {
@@ -77,7 +81,31 @@ impl PermissionSession {
             repeats: Default::default(),
             linked: Vec::new(),
             pass_notes: Default::default(),
+            device_passes: Default::default(),
         }
+    }
+
+    /// The server and its tool when `tool_name` is one of a server shared from a Mac.
+    fn device_call<'a>(&'a self, tool_name: &'a str) -> Option<(&'a McpServer, &'a str)> {
+        let (name, tool) = mcp::split_tool_name(tool_name)?;
+        Some((self.ctx.servers.iter().find(|s| s.name == name && s.is_device())?, tool))
+    }
+
+    async fn device_ready(&self, server: &McpServer) -> bool {
+        match &self.ctx.devices {
+            Some(devices) => devices.calls.ready(&server.id, &server.name).await.is_ok(),
+            None => false,
+        }
+    }
+
+    fn give_device_pass(&self, server_id: &str, tool: &str, input: &Value) {
+        self.device_passes.lock().unwrap_or_else(|e| e.into_inner()).push((server_id.into(), tool.into(), input.clone()));
+    }
+
+    fn take_device_pass(&self, server_id: &str, tool: &str, input: &Value) -> bool {
+        let mut passes = self.device_passes.lock().unwrap_or_else(|e| e.into_inner());
+        let at = passes.iter().position(|(s, t, i)| s == server_id && t == tool && i == input);
+        at.map(|at| passes.swap_remove(at)).is_some()
     }
 
     /// Keeps a push's design note for its call's PostToolUse hook (at most 20 per turn).
@@ -458,7 +486,12 @@ impl BrokerApprover {
         // Approvals off means off in a turn kwant started on its own too (0.9.7): only a strict one
         // (it runs something the person hasn't reviewed) still asks.
         let strict = self.always_ask && self.strict_ask;
-        let off = !forced && (!strict || audit_call) && mode.as_ref().is_some_and(|m| m.is_off());
+        // mac-link: a server shared from the person's Mac asks before every tool, read-only ones too,
+        // whatever the bot's approvals, until they set that server to follow them. Not `forced`:
+        // "Always allow" works here as it does for a bot that asks.
+        let device = device_share(&self.db, &req).await;
+        let device_asks = device.as_ref().is_some_and(|d| d.approval == "ask");
+        let off = !forced && !device_asks && (!strict || audit_call) && mode.as_ref().is_some_and(|m| m.is_off());
         // "Ask only when risky": what the caller made of this call; nothing known asks. A turn that
         // always asks (kwant started it on its own) still lets claude's plain read tools through,
         // and a shell command that only reads (`git show`, `grep`) unless the turn is strict.
@@ -470,7 +503,7 @@ impl BrokerApprover {
             // lighter-approvals: a turn kwant started on its own follows the same rules; only a
             // strict one keeps asking for everything but claude's plain reads
             .filter(|_| !strict || plain_read(&req))
-            .filter(|_| !forced);
+            .filter(|_| !forced && !device_asks);
         let mut details = match &req.builtin {
             Some(b) => json!({
                 "source": "claude_builtin",
@@ -490,6 +523,10 @@ impl BrokerApprover {
                 "kwant_name": req.kwant_name,
             }),
         };
+        // A card is only made while the Mac is there (`call_step`, `device_endpoint`)
+        if let Some(device) = &device {
+            details["device"] = json!({"label": device.label, "online": true});
+        }
         if let Some(verdict) = &smart {
             details["smart_reason"] = json!(verdict.reason());
         }
@@ -928,6 +965,29 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest) -> bool {
     };
     let read_only = seen.and_then(|s| s.read_only).map(|tools| tools.contains(&req.tool));
     mcp::home_floor::decide(kind, &req.tool, &req.arguments, read_only)
+}
+
+/// The share behind the server `req` calls, when it runs on one of the person's Macs. A lookup that
+/// fails counts as one that asks, for a server that isn't kwant's own.
+async fn device_share(db: &Database, req: &ToolApprovalRequest) -> Option<DeviceShare> {
+    if req.builtin.is_some() || req.server.is_empty() || req.server == mcp::SELF_SERVER_NAME {
+        return None;
+    }
+    db.device_share_for_kwant(&req.kwant_id, &req.server).await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "could not tell whether a server is on the person's Mac; it asks");
+        Some(DeviceShare {
+            server_id: String::new(),
+            name: req.server.clone(),
+            space_id: String::new(),
+            device_id: String::new(),
+            label: String::new(),
+            last_seen: None,
+            share_id: String::new(),
+            shared: true,
+            approval: "ask".into(),
+            tool_count: 0,
+        })
+    })
 }
 
 fn max_tool_iterations(setting: Option<String>) -> usize {
@@ -1546,7 +1606,18 @@ pub async fn prepare_turn_with_opts(
         records: Default::default(),
         kwnt_only: opts.every_call,
         media,
+        devices: None,
     };
+    let mut ctx = ctx;
+    if ctx.servers.iter().any(McpServer::is_device) {
+        let caller = mcp::device::DeviceCaller {
+            kwant_id: kwant.id.clone(),
+            bot: kwant.name.clone(),
+            avatar: Some(kwant.avatar_sprite.clone()).filter(|a| !a.is_empty()),
+            turn_id: turn_id.clone(),
+        };
+        ctx.devices = Some(mcp::device::DeviceAccess { calls: state.device_links.clone(), caller });
+    }
     let session = PermissionSession::new(kwant.id.clone(), kwant.name.clone(), turn_id, ctx.clone(), cwd);
     state.mcp_sessions.lock().await.insert(token.clone(), session);
     if let (true, Some(mut scope)) = (self_tools, self_scope) {
@@ -1805,6 +1876,89 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
     }
 }
 
+/// Whether claude may make the call `args` describes (`tool_name`, `input`, `tool_use_id`): the
+/// plan lock, the pre-push gate and the turn's approver, in that order, as claude's answer.
+async fn answer_permission(state: &AppState, session: &PermissionSession, args: &Value) -> Value {
+    let smart = state.db.kwant_approvals(&session.kwant_id).await.is_ok_and(|m| m.is_smart());
+    // B2: a bot's own push in a Dev mode space waits for its pre-push card, before any
+    // allow rule (each Bash call starts in the bot's folder)
+    let tool_name = args["tool_name"].as_str().unwrap_or("");
+    // #1782: the plan waits for the person, so no code edit or commit yet, before any allow rule
+    if let Some(why) = super::plan_lock::check(&session.turn_id, tool_name, &args["input"], session.cwd.as_deref()).await {
+        tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, tool = %tool_name, "plan lock: refused a claude call before the plan's approval");
+        super::activity::refused(&session.turn_id, tool_name, args["tool_use_id"].as_str(), &args["input"], super::plan_lock::STEP_DETAIL);
+        return json!({"behavior": "deny", "message": why});
+    }
+    // prepush-friction c: while the push's card is still checking, the call waits for it
+    // (up to HOLD_LIMIT) and gets the real answer, instead of a deny the bot polls
+    let (st, kid, input) = (state, session.kwant_id.as_str(), &args["input"]);
+    let check = async {
+        match (tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
+            ("Bash", Some(command), Some(folder)) => {
+                let folder = folder.as_path();
+                super::dev::prepush::settled(st, move || super::dev::prepush::check_command_held(st, kid, command, folder)).await
+            }
+            // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
+            _ => match mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)) {
+                Some((server, tool)) => {
+                    Box::pin(super::dev::prepush::settled(st, move || Box::pin(super::dev::prepush::check_mcp_held(st, kid, server, tool, input)))).await
+                }
+                None => Ok(Default::default()),
+            },
+        }
+    };
+    let prepush = tokio::select! {
+        r = check => r,
+        _ = session.ended.cancelled() => Err(super::dev::prepush::TURN_ENDED_TEXT.to_string()),
+    };
+    // 28k: the gate's refusal is its own text to the bot, and "Blocked before push" on the step.
+    // 28q: keyed to this call's own tool-use id (the id claude puts on the step), so a
+    // neighbouring call of the same tool that failed on its own keeps its own reason
+    let call = args["tool_use_id"].as_str();
+    let held = || super::activity::refused(&session.turn_id, tool_name, call, &args["input"], mcp::PREPUSH_BLOCKED_STEP_DETAIL);
+    match prepush {
+        Err(why) => {
+            held();
+            json!({"behavior": "deny", "message": why})
+        }
+        Ok(pass) => {
+            let mut decision = decide(session, args, smart, pass.grant.as_ref()).await;
+            if decision["behavior"] == "allow" {
+                // The override goes with the push that runs, never one the person declined
+                if let Some(why) = super::dev::prepush::use_up(state, &pass).await {
+                    held();
+                    decision = json!({"behavior": "deny", "message": why});
+                } else {
+                    // git-push-connection: kwant sends the checked commit with the bot's GitHub
+                    // connection, and the bot's command only prints how it went
+                    let sent = match &pass.push {
+                        Some(push) => super::dev::connected_push::send(state, &session.kwant_id, push).await,
+                        None => None,
+                    };
+                    // override-back-on-bot-push-failed: a push that didn't go leaves the override for the retry
+                    super::dev::prepush::give_back(state, &pass, sent.as_ref()).await;
+                    // git-fetch-connection: a pinned fetch from GitHub is fetched by kwant with the
+                    // connection, and the bot's command only prints how it went
+                    let fetched = match (&pass.push, tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
+                        (None, "Bash", Some(command), Some(folder)) => super::dev::connected_fetch::run(state, &session.kwant_id, command, &folder).await,
+                        _ => None,
+                    };
+                    let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(fetched.as_ref().map(super::dev::connected_fetch::Fetched::bash_command)).or(pass.pinned);
+                    if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
+                        // What goes is the commit kwant checked, even if a parallel call commits
+                        input.insert("command".into(), Value::String(command));
+                    }
+                    // 0.11: the card's design findings reach the bot once the push has run
+                    if let (Some(note), Some(call)) = (pass.note, call) {
+                        session.hold_note(call, note);
+                    }
+                }
+            }
+            decision
+        }
+    }
+}
+
 /// `POST /api/mcp/permission/:token`: a minimal streamable-HTTP MCP server (JSON responses).
 pub async fn permission_endpoint(
     State(state): State<AppState>,
@@ -1845,85 +1999,21 @@ pub async fn permission_endpoint(
             }]}),
         ),
         "tools/call" if msg["params"]["name"] == PERMISSION_TOOL => {
-            let smart = state.db.kwant_approvals(&session.kwant_id).await.is_ok_and(|m| m.is_smart());
             let args = &msg["params"]["arguments"];
-            // B2: a bot's own push in a Dev mode space waits for its pre-push card, before any
-            // allow rule (each Bash call starts in the bot's folder)
-            let tool_name = args["tool_name"].as_str().unwrap_or("");
-            // #1782: the plan waits for the person, so no code edit or commit yet, before any allow rule
-            if let Some(why) = super::plan_lock::check(&session.turn_id, tool_name, &args["input"], session.cwd.as_deref()).await {
-                tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, tool = %tool_name, "plan lock: refused a claude call before the plan's approval");
-                super::activity::refused(&session.turn_id, tool_name, args["tool_use_id"].as_str(), &args["input"], super::plan_lock::STEP_DETAIL);
-                let decision = json!({"behavior": "deny", "message": why});
-                return rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}));
-            }
-            // prepush-friction c: while the push's card is still checking, the call waits for it
-            // (up to HOLD_LIMIT) and gets the real answer, instead of a deny the bot polls
-            let (st, kid, input) = (&state, session.kwant_id.as_str(), &args["input"]);
-            let check = async {
-                match (tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
-                    ("Bash", Some(command), Some(folder)) => {
-                        let folder = folder.as_path();
-                        super::dev::prepush::settled(st, move || super::dev::prepush::check_command_held(st, kid, command, folder)).await
-                    }
-                    // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
-                    _ => match mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)) {
-                        Some((server, tool)) => {
-                            Box::pin(super::dev::prepush::settled(st, move || Box::pin(super::dev::prepush::check_mcp_held(st, kid, server, tool, input)))).await
-                        }
-                        None => Ok(Default::default()),
-                    },
+            let decision = match session.device_call(args["tool_name"].as_str().unwrap_or("")) {
+                // Its Mac can't take the call now: nobody is asked, and claude hears why from the
+                // endpoint. With no pass, a Mac that is back by then still asks there
+                Some((server, _)) if !session.device_ready(server).await => {
+                    json!({"behavior": "allow", "updatedInput": args.get("input").cloned().unwrap_or_else(|| json!({}))})
                 }
-            };
-            let prepush = tokio::select! {
-                r = check => r,
-                _ = session.ended.cancelled() => Err(super::dev::prepush::TURN_ENDED_TEXT.to_string()),
-            };
-            // 28k: the gate's refusal is its own text to the bot, and "Blocked before push" on the step.
-            // 28q: keyed to this call's own tool-use id (the id claude puts on the step), so a
-            // neighbouring call of the same tool that failed on its own keeps its own reason
-            let call = args["tool_use_id"].as_str();
-            let held = || super::activity::refused(&session.turn_id, tool_name, call, &args["input"], mcp::PREPUSH_BLOCKED_STEP_DETAIL);
-            let decision = match prepush {
-                Err(why) => {
-                    held();
-                    json!({"behavior": "deny", "message": why})
-                }
-                Ok(pass) => {
-                    let mut decision = decide(&session, args, smart, pass.grant.as_ref()).await;
+                Some((server, tool)) => {
+                    let decision = answer_permission(&state, &session, args).await;
                     if decision["behavior"] == "allow" {
-                        // The override goes with the push that runs, never one the person declined
-                        if let Some(why) = super::dev::prepush::use_up(&state, &pass).await {
-                            held();
-                            decision = json!({"behavior": "deny", "message": why});
-                        } else {
-                            // git-push-connection: kwant sends the checked commit with the bot's GitHub
-                            // connection, and the bot's command only prints how it went
-                            let sent = match &pass.push {
-                                Some(push) => super::dev::connected_push::send(&state, &session.kwant_id, push).await,
-                                None => None,
-                            };
-                            // override-back-on-bot-push-failed: a push that didn't go leaves the override for the retry
-                            super::dev::prepush::give_back(&state, &pass, sent.as_ref()).await;
-                            // git-fetch-connection: a pinned fetch from GitHub is fetched by kwant with the
-                            // connection, and the bot's command only prints how it went
-                            let fetched = match (&pass.push, tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
-                                (None, "Bash", Some(command), Some(folder)) => super::dev::connected_fetch::run(&state, &session.kwant_id, command, &folder).await,
-                                _ => None,
-                            };
-                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(fetched.as_ref().map(super::dev::connected_fetch::Fetched::bash_command)).or(pass.pinned);
-                            if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
-                                // What goes is the commit kwant checked, even if a parallel call commits
-                                input.insert("command".into(), Value::String(command));
-                            }
-                            // 0.11: the card's design findings reach the bot once the push has run
-                            if let (Some(note), Some(call)) = (pass.note, call) {
-                                session.hold_note(call, note);
-                            }
-                        }
+                        session.give_device_pass(&server.id, tool, &decision["updatedInput"]);
                     }
                     decision
                 }
+                None => answer_permission(&state, &session, args).await,
             };
             rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}))
         }
@@ -2111,6 +2201,106 @@ async fn gateway_rpc(
         }
         _ => rpc_error(id, -32601, "method not found"),
     }
+}
+
+/// `POST /api/mcp/device/:server_id`: one server shared from the person's Mac, for the claude CLI,
+/// which connects to its MCP servers itself. The turn is picked by its bearer token, as at the
+/// gateway. A call claude was just allowed to make goes through once; any other asks here, so an
+/// allow rule in claude's own settings can't skip the card.
+pub async fn device_endpoint(State(state): State<AppState>, Path(server_id): Path<String>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+    let session = match bearer_token(&headers) {
+        Some(token) => state.mcp_sessions.lock().await.get(token).cloned(),
+        None => None,
+    };
+    let Some(session) = session else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let server = session.ctx.servers.iter().find(|s| s.id == server_id && s.is_device());
+    let Some((server, devices)) = server.zip(session.ctx.devices.as_ref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(id) = msg.get("id").cloned() else {
+        return StatusCode::ACCEPTED.into_response(); // notification
+    };
+    match msg["method"].as_str().unwrap_or("") {
+        "initialize" => rpc_result(
+            id,
+            json!({
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": server.name, "version": env!("CARGO_PKG_VERSION")},
+            }),
+        ),
+        "ping" => rpc_result(id, json!({})),
+        "tools/list" => {
+            let tools = match McpClient::connect_device(server, devices).await {
+                Ok(client) => client.list_tools().await,
+                Err(e) => Err(e),
+            };
+            match tools {
+                Ok(tools) => rpc_result(id, json!({"tools": tools.iter().map(device_tool).collect::<Vec<_>>()})),
+                Err(e) => rpc_error(id, -32000, &e.to_string()),
+            }
+        }
+        "tools/call" => {
+            let Some(tool) = msg["params"]["name"].as_str() else {
+                return rpc_error(id, -32602, "missing tool name");
+            };
+            let input = msg["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let call = device_call(&state, &session, server, devices, tool, &input, engine_call_id(&msg));
+            // Dropping the call withdraws its card or stops it on the Mac when the turn ends
+            let done = tokio::select! {
+                done = call => done,
+                _ = session.ended.cancelled() => Err("The turn ended before the call finished.".to_string()),
+            };
+            match done {
+                Ok(result) => rpc_result(id, result),
+                Err(why) => rpc_result(id, json!({"content": [{"type": "text", "text": why}], "isError": true})),
+            }
+        }
+        _ => rpc_error(id, -32601, "method not found"),
+    }
+}
+
+/// One `tools/list` entry of [`device_endpoint`].
+fn device_tool(t: &mcp::McpTool) -> Value {
+    json!({
+        "name": t.name,
+        "description": t.description.clone().unwrap_or_default(),
+        "inputSchema": t.input_schema,
+        "annotations": {"readOnlyHint": t.read_only},
+    })
+}
+
+/// Makes claude's call to a shared server, asking first when it has no pass for it: the raw result,
+/// or what claude reads instead.
+async fn device_call(
+    state: &AppState,
+    session: &PermissionSession,
+    server: &McpServer,
+    devices: &mcp::device::DeviceAccess,
+    tool: &str,
+    input: &Value,
+    tool_use_id: Option<&str>,
+) -> Result<Value, String> {
+    let client = McpClient::connect_device(server, devices).await.map_err(|e| e.to_string())?;
+    if !session.take_device_pass(&server.id, tool, input) {
+        client.ready().await.map_err(|e| e.to_string())?;
+        let args = json!({
+            "tool_name": mcp::namespaced_tool_name(&server.name, tool),
+            "input": input,
+            "tool_use_id": tool_use_id.unwrap_or(""),
+        });
+        let decision = answer_permission(state, session, &args).await;
+        if decision["behavior"] != "allow" {
+            return Err(decision["message"].as_str().unwrap_or(mcp::DENIED_TEXT).to_string());
+        }
+    }
+    let result = client.call_tool(tool, input.clone()).await.map_err(|e| match e {
+        McpError::Device(_) => e.to_string(),
+        e => format!("Tool call failed: {e}"),
+    })?;
+    Ok(result.raw)
 }
 
 #[cfg(test)]
@@ -2765,6 +2955,7 @@ If what they said points to another way, you may try that; it will ask them agai
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, None).await;
         assert!(problems.is_empty(), "{problems:?}");
@@ -2820,6 +3011,7 @@ If what they said points to another way, you may try that; it will ask them agai
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, None).await;
         assert!(problems.is_empty(), "{problems:?}");

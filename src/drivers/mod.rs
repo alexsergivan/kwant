@@ -1395,7 +1395,7 @@ pub(crate) mod tests {
     /// meta `server::tool_failures::post_line` saves.
     pub(crate) fn failure_line(bot: &str) -> crate::db::models::Message {
         use crate::server::tool_failures::{meta, not_started, text, Server};
-        let github = Server { id: "s1".into(), name: "github".into(), composio: false };
+        let github = Server { id: "s1".into(), name: "github".into(), composio: false, device: false };
         let f = not_started("github: could not start: ENOENT", &[github]).unwrap();
         let mut m = said("kwant", &text(&f, bot));
         m.sender_id = bot.into();
@@ -1692,6 +1692,7 @@ pub(crate) mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         });
         i
     }

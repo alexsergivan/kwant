@@ -255,6 +255,7 @@ async fn only_the_cookie_of_a_live_sign_in_links_a_mac() {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     };
     let turn = "turn-token-of-a-running-bot";
     env.state.mcp_sessions.lock().await.insert(turn.into(), PermissionSession::new("k1".into(), "Ada".into(), "t1".into(), ctx, None));

@@ -26,6 +26,15 @@ fn err(status: StatusCode, message: &str) -> ApiError {
     (status, Json(json!({ "error": message })))
 }
 
+/// Refuses a change to a server shared from a Mac that the signed-in person didn't ask for.
+pub(super) fn only_signed_in(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if auth::is_signed_in(state, headers) {
+        return Ok(());
+    }
+    let why = "only you can change what your Mac shares: sign in to kwant first";
+    Err((StatusCode::FORBIDDEN, Json(json!({ "error": why, "person_only": true, "code": "person_only" }))))
+}
+
 /// `GET /api/device-link/ws`: a Mac links. Stricter than the other person-only routes, also from
 /// this computer: only the cookie of a live sign-in opens it, never the API token or a bot's, so
 /// signing that Mac out always ends it. No web page can (it would send `Origin`), and nothing
@@ -69,7 +78,8 @@ pub async fn devices(State(state): State<AppState>) -> Result<Json<Vec<DeviceSta
 }
 
 /// `DELETE /api/device-link/devices/:id`: forgets a Mac and everything it shared. It stays signed in.
-pub async fn remove_device(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn remove_device(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    only_signed_in(&state, &headers)?;
     match state.device_links.remove_device(&id).await.map_err(db_err)? {
         true => Ok(Json(json!({ "status": "removed" }))),
         false => Err(err(StatusCode::NOT_FOUND, "no such Mac")),
@@ -96,9 +106,11 @@ pub struct ShareChange {
 /// comes first: it sets the server back to asking, and an `approval` sent with it is for there.
 pub async fn update_share(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Result<Json<ShareChange>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    only_signed_in(&state, &headers)?;
     let Json(change) = body.map_err(|_| err(StatusCode::BAD_REQUEST, "send approval (\"ask\" or \"bot\") or space_id"))?;
     if change.approval.is_none() && change.space_id.is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "send approval (\"ask\" or \"bot\") or space_id"));
