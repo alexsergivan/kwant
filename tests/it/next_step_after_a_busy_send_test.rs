@@ -719,17 +719,19 @@ async fn a_restarts_check_the_person_dealt_with_does_not_hold_the_team() {
 }
 
 /// A restart asked the person to check a step of the Brief. Then the Analyst's turn on a hand-off's
-/// result finishes the Brief.
+/// result finishes the Brief. The writer's task quotes the person's request, so the writer takes a
+/// planned answer too.
 async fn brief_done_beside_a_restarts_check(tag: &'static str) -> Team {
     let who = [LEAD, ("Rita", "Research Analyst"), BUILDER, ("Cid", "Technical Writer")];
     let brief = format!("Brief drafted.\n{BRIEF_DONE}");
-    let t = team(tag, "bmad", None, &who, &["Here is a first outline.", &brief, "Requirements drafted for your read."]).await;
+    let plan = ["Here is a first outline.", "The links are fine.", &brief, "Requirements drafted for your read."];
+    let t = team(tag, "bmad", None, &who, &plan).await;
     t.say("@Rita add a search page").await;
     wait_for("the outline", || async { t.said("a first outline").await }).await;
     t.over().await;
     cut_off(&t, send(), true).await;
     let body = json!({"lead_kwant_id": t.bots[1], "specialist_kwant_id": t.bots[3], "channel_id": t.chat,
-        "title": "Check the links", "task": format!("Check the links. REPLYTAG:{tag}links")});
+        "title": "Check the links", "task": "Check the links."});
     post(&t.env, "/api/delegations", body).await;
     wait_for("Rita's turn on the result", || async { t.said("Brief drafted.").await }).await;
     t.over().await;
