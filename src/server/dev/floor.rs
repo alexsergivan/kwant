@@ -215,10 +215,23 @@ pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx)
 
 /// The floor for a tool call (an MCP tool, or one of claude's own), with its payload.
 pub async fn for_call(db: &Database, req: &ToolApprovalRequest) -> Option<(Floor, Value)> {
+    for_turn_call(db, req, None).await
+}
+
+/// [`for_call`] for a call to the turn's server with this id: its production mark is found by the
+/// id, and counts under the name the turn knows the server by.
+pub async fn for_turn_call(db: &Database, req: &ToolApprovalRequest, server_id: Option<&str>) -> Option<(Floor, Value)> {
     // The call's folder is the turn's own folder, set by the host (`PermissionSession::cwd`),
     // never one the bot names, so it is the bot folder too
     let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(Path::new);
-    let (space_id, ctx) = ctx_for_kwant(db, &req.kwant_id, cwd.map(|c| (c, c))).await?;
+    let (space_id, mut ctx) = ctx_for_kwant(db, &req.kwant_id, cwd.map(|c| (c, c))).await?;
+    if let Some(id) = server_id {
+        let marked = db.prod_connections(&space_id).await.unwrap_or_default();
+        let known = ctx.prod_connections.iter().any(|name| name.eq_ignore_ascii_case(&req.server));
+        if !known && marked.iter().any(|m| m.strip_prefix("mcp:") == Some(id)) {
+            ctx.prod_connections.push(req.server.clone());
+        }
+    }
     let floor = prod_floor::reason(req, &ctx)?;
     let p = payload(db, &space_id, &floor, &ctx).await;
     Some((floor, p))
