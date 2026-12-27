@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::{api, copy, db, emit_status, pairing, runner, text, AppState, Out, Runner, Status};
 use crate::broker::ApprovalDecision;
+use crate::db::models::Kwant;
 use crate::db::spaces::SpaceId;
 use crate::db::telegram::{TelegramAsk, TelegramLink};
 use crate::drivers::events::RuntimeEvent;
@@ -1118,6 +1119,11 @@ async fn sweep_replies(state: &AppState, runner: &Runner, link: &TelegramLink, n
     let Ok(Some(general)) = state.db.general_channel(&SpaceId::new(runner.space.clone())).await else { return };
     let cursor_id = link.reply_cursor_id.clone().unwrap_or_default();
     let msgs = state.db.telegram_channel_since(&general.id, at, &cursor_id, 20).await.unwrap_or_default();
+    let bots = if msgs.iter().any(|m| m.sender_role == "kwant") {
+        state.db.list_kwants(&SpaceId::new(runner.space.clone())).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for m in msgs {
         let created = m.created_at.unwrap_or(now);
         let _ = state.db.telegram_set_cursor(&runner.space, created, &m.id).await;
@@ -1130,7 +1136,7 @@ async fn sweep_replies(state: &AppState, runner: &Runner, link: &TelegramLink, n
                 return;
             }
             "kwant" if !m.text.trim().is_empty() => {
-                let who = kwant_name(state, &m.sender_id).await;
+                let who = sender_name(&bots, &m.sender_id);
                 let header = format!("<b>{}</b> · #{}", text::escape(&who), text::escape(&general.name));
                 let parts = text::message_parts(Some(&header), &m.text);
                 runner.enqueue(chat, Out::Send { parts, markup: None, reply_to: None, ask_id: None, message_id: Some(m.id.clone()) });
@@ -1178,6 +1184,17 @@ fn clip(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Who a saved bot message is from, among the space's `bots`: replies are saved under the bot's
+/// name, some lines under its id. A name no single bot has is shown as saved (that bot is gone, or
+/// two share it); a raw id never is.
+fn sender_name(bots: &[Kwant], sender_id: &str) -> String {
+    match crate::router::sticky::speaker(bots, sender_id) {
+        Some(k) => k.name.clone(),
+        None if sender_id.trim().is_empty() || uuid::Uuid::parse_str(sender_id).is_ok() => "A bot".into(),
+        None => sender_id.to_string(),
+    }
 }
 
 async fn kwant_name(state: &AppState, id: &str) -> String {

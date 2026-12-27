@@ -1997,8 +1997,8 @@ pub(super) struct Relay<'a> {
 /// doesn't hand it more, and the lead's same line again isn't sent ([`STILL_ON_IT`]).
 /// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
 /// the channel says "database error" for each teammate asked.
-/// `resumed`: the person pressed Continue on such a notice: only these teammates are handed the
-/// work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
+/// `resumed`: the person pressed Continue on such a notice: only the teammates it held back are
+/// handed the work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
 /// see [`super::mention_push`]).
 pub(super) async fn delegate_mentions(
     scope: &TurnScope,
@@ -2006,7 +2006,7 @@ pub(super) async fn delegate_mentions(
     text: &str,
     user_prompt: &str,
     just_reported: &[String],
-    resumed: Option<&[String]>,
+    resumed: Option<&super::budget::HeldBack>,
     relay: Option<&Relay<'_>>,
 ) -> Vec<String> {
     let Some(cid) = scope.channel_id.clone() else { return Vec::new() };
@@ -2062,7 +2062,7 @@ pub(super) async fn delegate_mentions(
     let mut wait_on: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for &i in &found.targets {
         let k = &scope.teammates[i];
-        if not_a_handoff(&k.id) || targets.iter().any(|t| t.id == k.id) || resumed.is_some_and(|ids| !ids.contains(&k.id)) {
+        if not_a_handoff(&k.id) || targets.iter().any(|t| t.id == k.id) || resumed.is_some_and(|r| !r.waiting.contains(&k.id)) {
             continue;
         }
         if relay.is_some() && crate::router::only_credited(text, &k.name) {
@@ -2123,7 +2123,7 @@ pub(super) async fn delegate_mentions(
     // 2026-10-30: five "@Frontend, please …" lines made one card)
     let line_task = |line: &str| {
         format!(
-            "{task}\n\nYour task is this line of {lead}'s message only:\n{line}\n{lead} sent each line that mentions you as a \
+            "{task}{LINE_TASK}{lead}'s message only:\n{line}\n{lead} sent each line that mentions you as a \
             task of its own, so the other lines are not part of this one.",
             lead = lead.name,
         )
@@ -2173,28 +2173,39 @@ pub(super) async fn delegate_mentions(
             }
             continue;
         }
-        // Waits for its own earlier task still open here, else for a teammate started here, or
-        // for one still on an earlier task from this chat
-        let after = match (wait_on.get(&specialist.id), after_of.get(&specialist.id)) {
-            (Some(own), _) => Some(own.clone()),
-            (None, Some(p)) => {
-                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
-                let asked = targets_mentioned(&found.targets, scope, p);
-                // Asked in this message and refused: an older task it is still on isn't the one meant,
-                // unless that is why it was refused, or the message only credited it
-                let refused = asked && skipped.iter().any(|(n, why)| *n == name && why != STILL_ON_IT && why != CREDIT_ONLY);
-                let earlier = || mine.iter().find(|d| !refused && d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
-                match started.get(p).cloned().or_else(earlier) {
-                    Some(id) => Some(id),
-                    None if asked => {
-                        skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
+        // Waits for a teammate started here, or before the pause this carries on from, or for one
+        // still on an earlier task from this chat; else for its own earlier task still open here.
+        // With both, its own is waited for once the teammate's result is in (delegation.rs `release`)
+        let own = wait_on.get(&specialist.id).cloned();
+        let mut before_the_pause = false;
+        let mut awaited = None;
+        if let Some(p) = after_of.get(&specialist.id) {
+            awaited = started.get(p).cloned();
+            if let (None, Some(id)) = (&awaited, resumed.and_then(|r| r.waits_for(&specialist.id))) {
+                match scope.state.db.get_delegation(id).await {
+                    Ok(d) => awaited = d.map(|d| d.id),
+                    Err(why) => {
+                        tracing::warn!(delegation = %id, specialist = %specialist.id, "what a held-back task waits for can't be read, so it isn't sent: {why}");
+                        skipped.push((specialist.name.clone(), "database error".to_string()));
                         continue;
                     }
-                    None => None,
                 }
+                before_the_pause = awaited.is_some();
             }
-            (None, None) => None,
-        };
+            let asked = targets_mentioned(&found.targets, scope, p);
+            let refused = asked && (refused_here(scope, &skipped, p) || resumed.is_some_and(|r| r.wasnt_sent(p, &specialist.id)));
+            if awaited.is_none() && !refused {
+                awaited = still_on(&mine, p);
+            }
+            if awaited.is_none() && asked && own.is_none() {
+                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
+                continue;
+            }
+        }
+        // One that ended meanwhile would be nothing to wait for, and then neither would its own task
+        let ended_counts = before_the_pause || (awaited.is_some() && own.is_some());
+        let after = awaited.or(own);
         let req = super::delegation::StartRequest {
             lead: lead.clone(),
             specialist: specialist.clone(),
@@ -2211,7 +2222,7 @@ pub(super) async fn delegate_mentions(
             relayed_from: relay.map(|r| r.source.id.clone()),
             lead_turn: None,
         };
-        match super::delegation::create(&scope.state, req).await {
+        match super::delegation::create_after(&scope.state, req, ended_counts).await {
             Ok(c) => {
                 started.insert(specialist.id.clone(), c.delegation.id.clone());
                 asked_now.push((specialist.id.clone(), key));
@@ -2230,11 +2241,42 @@ pub(super) async fn delegate_mentions(
     for c in created {
         c.start(&scope.state).await;
     }
+    // Whom each held-back one waits for is settled now, while this request's hand-offs are known: by
+    // the time the person presses Continue, that one may have finished
+    let mut waits_for = std::collections::HashMap::new();
+    for c in &capped {
+        let Some(p) = after_of.get(&c.id) else { continue };
+        let asked = targets_mentioned(&found.targets, scope, p);
+        let held_too = capped.iter().any(|k| &k.id == p);
+        let finished = || this_request.iter().rev().find(|d| &d.specialist_kwant_id == p && (asked || d.status == "completed")).map(|d| d.id.clone());
+        let id = match started.get(p).map(String::as_str).or_else(|| resumed.and_then(|r| r.waits_for(&c.id))) {
+            Some(id) => Some(id.to_string()),
+            // It gets its own task on Continue, or it was refused: an older one isn't the one meant
+            None if held_too || (asked && refused_here(scope, &skipped, p)) => None,
+            None => still_on(&mine, p).or_else(finished),
+        };
+        if let Some(id) = id {
+            waits_for.insert(c.id.clone(), id);
+        }
+    }
     report_skipped(scope, skipped).await;
     if !capped.is_empty() {
-        super::budget::pause_capped(scope, lead, &capped, this_request.len() + sent, text, user_prompt).await;
+        super::budget::pause_capped(scope, lead, &capped, &waits_for, this_request.len() + sent, text, user_prompt).await;
     }
     ids
+}
+
+/// Whether teammate `id`, asked in this message, was refused: an older task it is still on isn't the
+/// one another teammate is to wait for then, unless that is why it was refused, or the message only
+/// credited it.
+fn refused_here(scope: &TurnScope, skipped: &[(String, String)], id: &str) -> bool {
+    let name = scope.teammates.iter().find(|k| k.id == id).map(|k| k.name.as_str());
+    skipped.iter().any(|(n, why)| Some(n.as_str()) == name && why != STILL_ON_IT && why != CREDIT_ONLY)
+}
+
+/// The newest hand-off among `mine` (newest first) teammate `id` is still on.
+fn still_on(mine: &[crate::db::threads::Delegation], id: &str) -> Option<String> {
+    mine.iter().find(|d| d.is_open() && d.specialist_kwant_id == id).map(|d| d.id.clone())
 }
 
 /// When the current request's hand-offs are counted from: the later of the person's last message
@@ -2255,6 +2297,15 @@ fn request_start(messages: &[crate::db::models::Message]) -> Option<chrono::Date
     user.max(resumed).or_else(|| messages.first().and_then(|m| m.created_at))
 }
 
+/// Starts what a teammate given one line of several reads after the message they are all from.
+const LINE_TASK: &str = "\n\nYour task is this line of ";
+
+/// Whether hand-off task `other` is another line of the message `task` is a line of: those run side
+/// by side.
+pub(super) fn lines_of_one_message(task: &str, other: &str) -> bool {
+    task.rfind(LINE_TASK).is_some_and(|at| other.starts_with(&task[..at + LINE_TASK.len()]))
+}
+
 /// What a hand-off asks of `name`, normalised (trimmed, lowercased, whitespace collapsed), for the
 /// exact-repeat guard: the line it was given when it was sent one line of several, else the lines
 /// that @mention it in what the lead (or a relaying teammate) said, after the last "mentioned you".
@@ -2262,8 +2313,7 @@ fn request_start(messages: &[crate::db::models::Message]) -> Option<chrono::Date
 /// there, so it grows each round. The same lead line asked twice matches; a reworded one doesn't.
 /// Earlier hand-offs that ended `failed` are not compared, so an identical retry goes out.
 pub fn repeat_key(task: &str, name: &str) -> String {
-    const LINE: &str = "\n\nYour task is this line of ";
-    let asked = match task.rfind(LINE).and_then(|at| task[at..].split_once("only:\n")) {
+    let asked = match task.rfind(LINE_TASK).and_then(|at| task[at..].split_once("only:\n")) {
         Some((_, rest)) => rest.lines().next().unwrap_or_default().to_string(),
         None => {
             let said = task.rfind(" mentioned you").map_or(task, |at| &task[at..]);
@@ -5679,6 +5729,9 @@ async fn send_chat_routed(
     mut payload: SendChatPayload,
     from_person: bool,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    // Until this returns: by then its turn has a job, if it gets one (see `kept_messages::moved_on`)
+    let message_id = payload.message_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+    let _arriving = state.turns.arriving(message_id);
     let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
@@ -6545,6 +6598,10 @@ async fn show_sent(state: &AppState, saved: &Message) {
     let mut m = state.db.get_message(&saved.id).await.ok().flatten().unwrap_or_else(|| saved.clone());
     state.db.attach_chat_fields(std::slice::from_mut(&mut m)).await;
     let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or_default() });
+    #[cfg(feature = "test-seams")]
+    if let Some(chat) = m.channel_id.as_deref().or(m.thread_id.as_deref()).or(m.direct_kwant_id.as_deref()) {
+        super::delegation::pause_point(chat).await;
+    }
 }
 
 /// The chat a channel or 1:1 send's turn runs in, as its turn's origin names it

@@ -36,6 +36,11 @@ import type { PlainError } from '../plainWords';
 export interface NeedsYouStripProps {
   /** The open asks in this chat, oldest first (`asksHere`). Nothing shows when empty. */
   asks: AwayItem[];
+  /**
+   * isolation-notice-once: messages whose card on screen already says an ask and has its Retry. Those asks aren't
+   * repeated here; they are still open, so nothing is announced as closed.
+   */
+  onCards?: string[];
   /** Runs Retry, Continue, Ask again or Open the browser step. A throw shows its message as the reason. */
   onAction: (item: AwayItem, action: AskAction) => Promise<unknown> | void;
   /**
@@ -64,9 +69,11 @@ export interface NeedsYouStripProps {
   waitTurn?: { bot: string; rail?: RailStep[]; stopLabel?: string; onStop?: () => void };
   /**
    * team-needs-you-lands: a team chat's member who needs you somewhere else (its thread, its 1:1): one quiet line,
-   * "PublishPrep needs you in its thread · Open", that opens that ask. Gone once the ask closes (null).
+   * "PublishPrep · Sign in to the store · Open", that opens that ask. Gone once the ask closes (null). `text` is cut
+   * with "…" when the line is full; `who` (a team chat has several bots) and `more` (others waiting elsewhere) stay.
+   * A phone has two rows beside its 44 px Open: `who` and `more`, then `text`.
    */
-  elsewhere?: { kwantId: string; name: string; avatar?: string; text: string; onOpen: () => void; openLabel?: string; calm?: boolean } | null;
+  elsewhere?: { kwantId: string; name: string; avatar?: string; who?: string; text: string; more?: number; onOpen: () => void; openLabel?: string; calm?: boolean } | null;
   /** Tests: the clock's "now", and how long a sent action waits before its button comes back. */
   now?: number;
   sentWaitMs?: number;
@@ -183,7 +190,8 @@ const StripText: React.FC<{
  * through several. It reads the Needs-you list, not the messages, so it shows even when the ask's message
  * isn't loaded, and it goes in the same render as the sidebar row once the list drops the item.
  */
-export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
+export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCards, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
+  const asks = onCards?.length ? open.filter((a) => !(a.kind === 'stopped' && a.message_id && onCards.includes(a.message_id))) : open;
   const [index, setIndex] = useState(0);
   const shownId = useRef<string | null>(null);
   // The action can be sending while "Mark handled" stays pressable; clearing stops both.
@@ -205,6 +213,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const sentTimer = useRef<number | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const hadFocus = useRef(false);
+  const hadKeyFocus = useRef(false);
   const [narrow, setNarrow] = useState(false);
   const [whole, setWhole] = useState(false);
 
@@ -232,11 +241,14 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
     }
     if (!before.length) return;
     // The strip is going: focus that was in it goes to the composer, never to the page body.
+    // Gone to its card on screen (still open): only keyboard focus does, a tap must not raise the phone's keyboard, and
+    // nothing fades, as when the strip steps aside for an approval's card.
+    const toCard = open.length > 0;
     if (hadFocus.current) {
       hadFocus.current = false;
-      focusComposer();
+      if (!toCard || hadKeyFocus.current) focusComposer();
     }
-    if (!motionOk()) return;
+    if (toCard || !motionOk()) return;
     setGhost(before);
     stopGhostTimer();
     ghostTimer.current = window.setTimeout(() => {
@@ -274,7 +286,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
 
   // A keyboard open lands on the strip, so a screen reader reads the ask and Tab reaches its button.
   useEffect(() => {
-    if (focusKey) sectionRef.current?.focus();
+    if (!focusKey) return;
+    if (sectionRef.current) sectionRef.current.focus();
+    else if (open.length) focusComposer(); // its card is on screen, right above
   }, [focusKey]);
 
   // Under 640 px of composer the buttons drop below the hint (design.md §2).
@@ -290,10 +304,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const [said, setSaid] = useState('');
   const saidAt = useRef(0);
   const cleared = useRef(false);
-  const seen = useRef<{ here?: string; ids: Set<string> }>({ here: hereKey, ids: new Set(asks.map((a) => a.id)) });
+  const seen = useRef<{ here?: string; ids: Set<string> }>({ here: hereKey, ids: new Set(open.map((a) => a.id)) });
   useEffect(() => {
     const was = seen.current;
-    const ids = new Set(asks.map((a) => a.id));
+    const ids = new Set(open.map((a) => a.id));
     seen.current = { here: hereKey, ids };
     if (was.here !== hereKey) return;
     const say = (text: string, always = false) => {
@@ -307,12 +321,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
       return say('Marked handled.', true);
     }
     if (!ids.size && was.ids.size) return say('Nothing needs you here now.');
-    const fresh = asks.find((a) => !was.ids.has(a.id));
+    const fresh = open.find((a) => !was.ids.has(a.id));
     if (fresh) {
       const act = askAction(fresh);
       say(`${fresh.kwant_name} needs you: ${act === 'reply' || act === 'check' ? actionName(act, fresh.kwant_name) : act ? ACTION_LABEL[act] : canClear(fresh) ? MARK_HANDLED : `write to ${fresh.kwant_name}`}`);
     }
-  }, [asks, hereKey]);
+  }, [open, hereKey]);
   const live = (
     <span className="sr-only" aria-live="polite" data-needs-you-live>
       {said}
@@ -320,19 +334,44 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   );
 
   const focusAfterRender = useFocusAfterRender();
-  // Quiet: no amber box, no hand. The member's face, one line, and Open (44 px on a phone).
+  // Quiet: no amber box, no hand. The member's face, one line (up to two rows on a phone, where Open is 44 px), and
+  // Open. The tooltip has all of it.
+  const moreElsewhere = elsewhere?.more ? `, and ${elsewhere.more} more elsewhere` : '';
+  const moreShort = moreElsewhere && <span data-elsewhere-more className="shrink-0 whitespace-pre">{`${elsewhere?.who ? ' ' : ''}+${elsewhere?.more} more`}</span>;
   const away = elsewhere ? (
     <div
       data-needs-elsewhere={elsewhere.kwantId}
       data-elsewhere-calm={elsewhere.calm ? '' : undefined}
       className="max-w-chat mx-auto mb-2 flex items-center gap-2 min-w-0 rounded-lg border border-hairline bg-surface-main px-2.5 py-1.5"
     >
-      {/* The line names the bot; the face is decoration, so a screen reader reads the name once */}
+      {/* The line or the chat's header names the bot; the face is decoration, so a screen reader reads the name once */}
       <span aria-hidden="true" className="shrink-0 inline-flex">
         <ModernAvatar role={elsewhere.avatar} name={elsewhere.name} kwantId={elsewhere.kwantId} size={20} status={elsewhere.calm ? 'available' : 'needs_you'} modelBadge={false} />
       </span>
-      <p data-elsewhere-line className="flex-1 min-w-0 text-meta text-zinc-300 break-words">
-        {elsewhere.text}
+      <p data-elsewhere-line title={`${elsewhere.who ? `${elsewhere.who} · ` : ''}${elsewhere.text}${moreElsewhere}`} className={`flex-1 min-w-0 text-meta text-zinc-300 ${phone ? '' : 'flex'}`}>
+        {phone ? (
+          <>
+            {elsewhere.who && (
+              <span className="flex">
+                <span data-elsewhere-who className="min-w-0 truncate">{elsewhere.who}</span>
+                {moreShort}
+              </span>
+            )}
+            <span data-elsewhere-text className={elsewhere.who || moreElsewhere ? 'block truncate' : 'line-clamp-2 [overflow-wrap:anywhere]'}>{elsewhere.text}</span>
+            {!elsewhere.who && moreShort && <span className="flex">{moreShort}</span>}
+          </>
+        ) : (
+          <>
+            {elsewhere.who && (
+              <>
+                <span data-elsewhere-who className="shrink-0 max-w-[45%] truncate">{elsewhere.who}</span>
+                <span className="shrink-0 whitespace-pre"> · </span>
+              </>
+            )}
+            <span data-elsewhere-text className="min-w-0 truncate">{elsewhere.text}</span>
+            {moreElsewhere && <span data-elsewhere-more className="shrink-0 whitespace-pre">{moreElsewhere}</span>}
+          </>
+        )}
       </p>
       <button
         type="button"
@@ -531,7 +570,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         data-action={action ?? 'none'}
         data-strip-state={clearing ? 'clearing' : busyAct ? 'busy' : gone ? 'gone' : error ? 'error' : skipped ? 'skipped' : started ? 'started' : sent ? 'sent' : 'idle'}
         aria-labelledby={headId}
-        onFocus={() => (hadFocus.current = true)}
+        onFocus={(e) => {
+          hadFocus.current = true;
+          hadKeyFocus.current = (e.target as HTMLElement).matches(':focus-visible');
+        }}
         onBlur={(e) => {
           if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
         }}

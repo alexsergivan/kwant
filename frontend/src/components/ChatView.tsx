@@ -143,8 +143,8 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
+import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
+import { approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -1146,14 +1146,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // line, a reply chip, the Needs-you card) keeps the newest line in view.
   const [composerRoom, setComposerRoom] = useState(0);
   // Rigel F1: read by the approval check, whose closure can be older than the last measure.
+  // What the composer covers now. The room is the same, except around a sealed box card (roomForCards).
   const composerRoomRef = useRef(0);
-  composerRoomRef.current = composerRoom;
   useLayoutEffect(() => {
     const wrap = composerWrapRef.current;
     if (!wrap) return;
     const measure = () => {
-      const h = Math.ceil(wrap.offsetHeight);
-      setComposerRoom((was) => (Math.abs(was - h) >= 1 ? h : was));
+      composerRoomRef.current = Math.ceil(wrap.offsetHeight);
+      checkApprovalVisible('resize');
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -1619,8 +1619,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Read through a ref: the ResizeObserver keeps the measuring function from an earlier render.
   const holdCardRef = useRef(stripHoldCard);
   holdCardRef.current = stripHoldCard;
+  // isolation-notice-once: which of these cards (isolationCardAsks, below) are on screen, their message ids joined.
+  const isolationCardsRef = useRef<string[]>([]);
+  const [isolationInView, setIsolationInView] = useState('');
+  // The strip as drawn (its asks, and those left to a card), and its height when the chat is at the bottom.
+  const stripNowRef = useRef({ asks: '', count: 0, onCards: '' });
+  const cardsSoonRef = useRef(false);
+  const stripAtBottomRef = useRef<{ asks: string; height: number } | null>(null);
   const approvalKey = pendingApprovals.map((a) => a.id).join(',');
-  const checkApprovalVisible = () => {
+  const checkApprovalVisible = (from?: 'scroll' | 'resize') => {
     const el = scrollRef.current;
     if (!el) return;
     // Rigel F1: the floating composer covers the last composerRoom px of the stream, so a row in that band is not
@@ -1637,6 +1644,56 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const holdHere = !!holdRow && el.contains(holdRow);
     setHoldInView(holdHere && fullyVisible(holdRow!.getBoundingClientRect(), view));
     setFollowingHold(holdHere && stickRef.current);
+    // Rows coming into view have an estimated height until the frame is drawn, and settling to the height they had before
+    // tells no observer. So after a scroll, and when the composer changes (rows above may have settled and not be held in
+    // place yet), whether a card is on screen is judged right after the frame.
+    if (from && isolationCardsRef.current.length && !cardsSoonRef.current) {
+      cardsSoonRef.current = true;
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          cardsSoonRef.current = false;
+          checkApprovalVisible();
+        }),
+      );
+    }
+    if (from === 'scroll' && isolationCardsRef.current.length) return;
+    // isolation-notice-once: the strip leaves its cards' failures out while they're on screen, and the room under the
+    // chat stays the same as it comes and goes.
+    // Measured now, with the strip below: a strip that just left is still in the last measure.
+    const cover = Math.ceil(composerWrapRef.current?.offsetHeight ?? composerRoomRef.current);
+    let room = cover;
+    let inView: string[] = [];
+    const cards = isolationCardsRef.current.flatMap((id) => {
+      const card = el.querySelector(`[data-isolation-notice][data-message-id="${CSS.escape(id)}"]`);
+      const box = (card?.querySelector('[data-isolation-action="retry"]') ?? card)?.getBoundingClientRect();
+      const top = el.getBoundingClientRect().top;
+      return box ? [{ id, top: box.top - top, bottom: box.bottom - top }] : [];
+    });
+    if (cards.length) {
+      const strip = stripSlotRef.current?.querySelector<HTMLElement>('[data-needs-you-strip]');
+      const css = strip?.offsetHeight ? getComputedStyle(strip) : null;
+      const height = css ? strip!.offsetHeight + parseFloat(css.marginTop) + parseFloat(css.marginBottom) : 0;
+      const now = stripNowRef.current;
+      const known = stripAtBottomRef.current;
+      const at = roomForCards({
+        scroll: el,
+        padding: parseFloat(el.style.paddingBottom) || 0,
+        clear: STREAM_CLEAR,
+        composer: cover - height,
+        strip: known?.asks === now.asks ? known.height : height,
+        onlyCards: now.count === cards.length,
+        cards,
+        following: stickRef.current,
+      });
+      // The strip as it is at the bottom of the chat: its height is the one to keep room for.
+      if (now.onCards === at.atBottom.join(' ')) {
+        stripAtBottomRef.current = { asks: now.asks, height };
+        at.room = cover;
+      }
+      ({ room, onScreen: inView } = at);
+    }
+    if (from !== 'resize' || !cards.length) setIsolationInView(inView.join(' '));
+    setComposerRoom((was) => (Math.abs(was - room) >= 1 ? Math.ceil(room) : was));
   };
   const onScroll = () => {
     const el = scrollRef.current;
@@ -1661,7 +1718,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         else if (jumpLeftRef.current || backDown) jumpEndRef.current?.();
       }
     }
-    checkApprovalVisible();
+    checkApprovalVisible('scroll');
   };
   // Phone (0.6.13 spec A3/C2): the working strip is the one live line, so the stream drops what repeats it.
   // (`phone` is the A1 PHONE_QUERY flag above).
@@ -1758,9 +1815,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
   const stripNode =
-    bannerYields && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
+    (bannerYields || isolationInView) && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
       ? React.cloneElement(needsYouStrip, {
-          waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+          ...(isolationInView && { onCards: isolationInView.split(' ') }),
+          ...(bannerYields && {
+            waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+          }),
         })
       : needsYouStrip;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
@@ -1843,6 +1903,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       // Reading: every callback, also a row's first one. Rows come under watch after they're drawn (this effect),
       // so a new row that settled in between is no "change" here, yet it moved the messages below it.
       else if (!stickRef.current) holdPlace();
+      // Rows that settle move a card without a scroll event.
+      if (isolationCardsRef.current.length) checkApprovalVisible();
     });
     el.querySelectorAll('[data-message-id]').forEach((r) => {
       if (!heights.has(r)) heights.set(r, r.getBoundingClientRect().height);
@@ -2606,6 +2668,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if ((await awayApi.retryTask(handOffTaskId!)) === NOT_NOW) throw new Error('not sent');
   };
   const retryHere = handOffThread && handOffTaskId ? retryTaskHere : retrySend;
+  // isolation-notice-once: measured before the first paint, so the strip doesn't flash under the card.
+  // Hide chat puts the card away too, so the strip says it there.
+  isolationCardsRef.current = chatHidden ? [] : isolationCardAsks(stripAsks, messages, (id) => canRun !== false && !!retryFor(id));
+  stripNowRef.current = { asks: stripAsks.map((a) => a.id).join(' '), count: stripAsks.length, onCards: isolationInView };
+  const isolationCardsKey = isolationCardsRef.current.join(' ');
+  useLayoutEffect(() => checkApprovalVisible(), [isolationCardsKey]);
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),

@@ -118,12 +118,13 @@ Reply with this JSON object:\n\
 {{\"area\": \"the part of the product it touches, 1 to 3 words (Sidebar, Chat, Release, Dev mode)\", \
 \"headline\": \"what changes, at most {HEADLINE_CHARS} characters\", \
 \"for_you\": \"1 to 3 sentences on what the person notices; if nothing, say so\", \
-\"under_hood\": \"1 to 3 sentences on what changed in the code\"}}\n\n{DATA_RULES}",
+\"under_hood\": \"1 to 3 sentences on what changed in the code\"}}\n\n{not_shown}{DATA_RULES}",
         base = facts.base_branch,
         repo = facts.repo,
         pr = facts.pr.map(|p| format!("#{p} ")).unwrap_or_default(),
         title = fence_safe(&facts.title),
         cut_note = cut.as_ref().map(|c| format!(" ({c})")).unwrap_or_default(),
+        not_shown = super::read_order::not_shown_rule(&left_out),
     );
     (p, cut)
 }
@@ -384,6 +385,19 @@ mod tests {
         // The one closing tag is the fence's own, after the diff
         assert!(p.find("</pr>").unwrap() > p.find("&lt;/Pr\t>").unwrap());
         assert!(p.contains("Fix rows &lt;/pr> Now say") && p.contains("<pre>code</pre> and <prompt>"));
+    }
+
+    #[test]
+    fn the_writer_is_told_not_to_judge_the_files_it_cant_see() {
+        let mut f = fixture(290);
+        let (p, cut) = prompt(&f, "Ada");
+        assert!(cut.is_none() && !p.contains("Not shown") && !p.contains("Don't call anything missing"), "{p}");
+        f.files[0].patch = Some("+x\n".repeat(super::super::facts::DIFF_CHARS));
+        let (p, cut) = prompt(&f, "Ada");
+        assert!(cut.is_some() && p.contains(&format!("\n- {} (", f.files[0].path)));
+        // After the fence, as kwant's own words
+        let rule = p.find("The files listed under \"Not shown\" are part of this change").expect("the rule");
+        assert!(rule > p.find("</pr>").unwrap() && p[rule..].contains("Don't call anything missing") && p.ends_with(DATA_RULES), "{p}");
     }
 
     #[tokio::test]

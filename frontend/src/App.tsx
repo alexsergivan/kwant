@@ -211,7 +211,7 @@ import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, rowInStrip, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereWords, rowText, waitsText, chatWaits, rowInStrip, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
 import { loadOpenedAt, saveOpenedAt } from './openedAt';
 import { attentionStatus, cardLines, headStatusLine, liveLineHides } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
@@ -2535,9 +2535,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onReach: (answered) => {
         link.reach(answered);
         if (!answered) return;
-        dropped = true; // when the stream opens, the chat is read once more
+        dropped = true; // when the stream is live, the chat is read once more
         void withoutLive.read();
       },
+      held: () => link.waiting(),
     });
 
     return () => {
@@ -5777,14 +5778,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     refreshAwayCount(300);
   };
   // team-needs-you-lands: in a team chat, a member who needs you elsewhere (its thread, its 1:1) gets one quiet line
-  // in the strip, since that ask never shows here. The oldest first; it goes once the ask closes.
+  // in the strip, since that ask never shows here. The oldest first; it goes once the ask closes. Another ask of that
+  // member's in this strip doesn't count (rowInStrip), or the one its row names would be out of reach.
   const stripTeam = isChannel && page === 'chat' ? currentTeam : null;
   const teamWaitsElsewhere = stripTeam
-    ? needsElsewhere(waitingMembers(attention, memberIdsOf(stripTeam)), new Set(asks.map((a) => a.kwant_id)), (id) => {
+    ? needsElsewhere(waitingMembers(attention, memberIdsOf(stripTeam)), asks, (id) => {
         const st = latestOpenStep(humanSteps, id);
         return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
       })
     : null;
+  const teamWords = teamWaitsElsewhere && elsewhereWords(teamWaitsElsewhere);
   // bot-row-opens-chat: a bot's row always opens its chat, so the chat carries the one click to what the bot waits on
   // when that isn't already on screen here: a review (Needs you page), an ask in a thread or another chat, a browser
   // step, or a stuck run's item. When the row's own item is in this chat's strip, it is left to the strip (rowInStrip).
@@ -5805,6 +5808,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       ? unreadFinished(awayDone?.finished ?? [], botWaits.kwant.id, chatOpenedFrom.since, chatOpenedFrom.until)
       : undefined;
   const chatWait = chatWaits(botWaits, { inStrip: rowInStrip(botWaits, asks), finished: openedFinished });
+  const waitsOwnText = chatWait?.kind === 'attention' ? rowText(chatWait.row) : undefined;
   const waitsHere =
     botWaits && chatWait
       ? {
@@ -5819,14 +5823,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                   const st = latestOpenStep(humanSteps, id);
                   return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
                 }),
+          // The line may be cut with "…", so Open's name has the whole text.
           openLabel:
             chatWait.kind === 'finished'
-              ? `Open what ${botWaits.kwant.name} finished`
-              : chatWait.row.rank === 3
-                ? `Open ${botWaits.kwant.name}’s result`
-                : chatWait.row.review && !chatWait.row.needs
-                  ? `Open ${botWaits.kwant.name}’s review`
-                  : undefined,
+              ? `Open what ${botWaits.kwant.name} finished${chatWait.item.title ? `: ${chatWait.item.title}` : ''}`
+              : waitsOwnText
+                ? `Open: ${waitsOwnText}`
+                : chatWait.row.rank === 3
+                  ? `Open ${botWaits.kwant.name}’s result`
+                  : chatWait.row.review && !chatWait.row.needs
+                    ? `Open ${botWaits.kwant.name}’s review`
+                    : undefined,
           calm: chatWait.calm,
           onOpen: () => {
             playSfx('click');
@@ -5842,11 +5849,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <NeedsYouStrip
       elsewhere={
         waitsHere ??
-        (teamWaitsElsewhere && {
+        (teamWaitsElsewhere && teamWords && {
           kwantId: teamWaitsElsewhere.row.kwant.id,
           name: teamWaitsElsewhere.row.kwant.name,
           avatar: teamWaitsElsewhere.row.kwant.avatar_sprite,
-          text: elsewhereText(teamWaitsElsewhere.row.kwant.name, teamWaitsElsewhere),
+          ...teamWords,
           onOpen: () => {
             playSfx('click');
             openAttention(teamWaitsElsewhere.row);

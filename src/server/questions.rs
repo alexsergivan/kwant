@@ -567,6 +567,8 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
     let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
     let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None).await.map_err(not_saved)? else { return Ok(None) };
+    // The same for a message kept in this chat: the answer decides nothing about it yet
+    let _arriving = state.turns.arriving(&q.id);
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
     if let Some(via) = via {
         meta["source"] = json!(via);

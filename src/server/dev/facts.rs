@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 /// Most diff characters kept across a card's files (plan D8).
 pub const DIFF_CHARS: usize = 60_000;
+/// Most diff characters in a pre-push review's prompt, when the reviewer's model is known to have
+/// room for them ([`super::review_room`]); else [`DIFF_CHARS`].
+pub const BIG_DIFF_CHARS: usize = 240_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

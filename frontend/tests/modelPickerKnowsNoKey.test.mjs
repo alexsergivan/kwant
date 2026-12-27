@@ -79,10 +79,10 @@ const readSmall = (host) => {
 /** The chat's big picker, over the server's list or (no list) the engines'. Each space's list is read once. */
 let spaces = 0;
 const offer = (p, id) => ({ engine: 'custom_api', engine_kind: 'api', ready: p.custom.status === 'ready', account_id: p.id, account: p.name, id, label: id, known: false });
-const big = async ({ value = 'auto', profileId = null, profiles, engines, listed = true }) => {
+const big = async ({ value = 'auto', profileId = null, profiles, engines, listed = true, phone = false }) => {
   catalog = listed ? { models: [{ engine: 'claude', engine_kind: 'cli', ready: true, id: 'opus', label: 'Opus', provider: 'anthropic', name: 'Claude Opus 5.5' }, ...profiles.flatMap((p) => p.custom.models.map((x) => offer(p, x.id)))] } : null;
   const spaceId = `space-${spaces++}`;
-  const el = (list) => h(m.ModelPickerPanel, { open: true, botName: 'Ann', value, profileId, profiles: list, fallbackRows: m.engineRows(engines, list), spaceId, phone: false, onPick: noop, onClose: noop });
+  const el = (list) => h(m.ModelPickerPanel, { open: true, botName: 'Ann', value, profileId, profiles: list, fallbackRows: m.engineRows(engines, list), spaceId, phone, onPick: noop, onClose: noop });
   const view = await mount(el(profiles));
   const dialog = () => document.querySelector('[data-name="big-model-picker"]');
   const read = () => ({
@@ -90,7 +90,7 @@ const big = async ({ value = 'auto', profileId = null, profiles, engines, listed
     chosen: text(dialog().querySelector('[role="radio"][aria-checked="true"][data-model-row]')),
     header: text(dialog().querySelector('header p')),
   });
-  return { ...view, read, renderWith: (list) => view.render(el(list)) };
+  return { ...view, read, dialog, renderWith: (list) => view.render(el(list)) };
 };
 
 const panel = async (engines, profiles) => {
@@ -201,7 +201,7 @@ test('with a key its models come back without a reload', async () => {
 test('its AI’s card says No key when it is the only account, and never names it', async () => {
   const only = await panel([claude, customEngine(router())], [router()]);
   assert.notEqual(only.status, 'ready');
-  assert.equal(only.summary, 'No key yet · Add a key below to use it');
+  assert.equal(only.summary, 'Add a key below to use it');
   assert.doesNotMatch(only.words, /No server|Ready/);
   const both = await panel([claude, customEngine(router())], [router(), home]);
   assert.equal(both.status, 'ready');
@@ -217,7 +217,111 @@ test('alone in the route it gets the no-key sentence; with another account after
   assert.deepEqual([row([router(), home]).account.name, row([router(), home]).then, row([router(), home]).note], ['Spare models', ['Home server'], null]);
 });
 
+// ---- picker-says-no-key-everywhere: must fail without that change ----
+
+const customOption = (host) => readSmall(host).ais.find((x) => x.startsWith('Custom API'));
+
+test('pinned to an account that Custom API doesn’t name: its option names no account', async () => {
+  const engines = [claude, customEngine(router())];
+  const optionFor = async (value, profiles, pin) => customOption((await mount(small(value, profiles, engines, pin))).host);
+  assert.equal(await optionFor('custom', [router(), home], 'router'), 'Custom API');
+  assert.equal(await optionFor('custom:spare-large', [router(), home], 'router'), 'Custom API');
+  // Also when it is off or doesn't answer, and when a ready account has the same name.
+  assert.equal(await optionFor('custom', [router({ has_key: true, enabled: false }), home], 'router'), 'Custom API');
+  assert.equal(await optionFor('custom', [router({ has_key: true }, { status: 'unreachable' }), home], 'router'), 'Custom API');
+  assert.equal(await optionFor('custom', [router({ name: 'Home server' }), home], 'router'), 'Custom API');
+});
+
+/** Where the chat's picker says that the key is missing: beside the details, and in the strip that describes the chosen row. */
+const saidInChat = (dialog) => {
+  const row = dialog.querySelector('[aria-label="Models"] [role="radio"][aria-checked="true"]');
+  const strip = document.getElementById(row.getAttribute('aria-describedby') ?? 'none');
+  return { details: text(dialog.querySelector('[data-name="model-detail"] [data-name="model-no-key"]')), strip: text(strip), all: dialog.querySelectorAll('[data-name="model-no-key"]') };
+};
+
+test('the chat’s picker says why the bot’s own model can’t run, in the same words as the bot’s settings', async () => {
+  const engines = [claude, customEngine(router())];
+  for (const [listed, pin] of [[true, 'router'], [false, 'router'], [true, null]]) {
+    const at = `listed ${listed}, pinned ${pin}`;
+    const chat = await big({ value: 'custom:spare-large', profileId: pin, profiles: [router(), home], engines, listed });
+    const said = saidInChat(chat.dialog());
+    assert.deepEqual([said.details, said.strip, said.all.length], [NO_KEY.words, NO_KEY.words, 2], at);
+    for (const line of said.all) assert.ok(line.matches('p.text-warn') && line.querySelector('svg[aria-hidden="true"]'), at);
+    // Never both at once: the strip steps aside as soon as the details have room.
+    assert.ok(said.all[1].closest('.lg\\:hidden') && said.all[0].closest('aside.hidden.lg\\:block'), at);
+    // Another row: the line goes with the pick it belongs to.
+    m.flushSync(() => chat.dialog().querySelector('[data-model-row="claude:opus"]').click());
+    assert.deepEqual([saidInChat(chat.dialog()).all.length, saidInChat(chat.dialog()).strip], [0, ''], at);
+    chat.done();
+  }
+  // A phone has no details beside the list: the strip alone, always shown.
+  const phone = await big({ value: 'custom:spare-large', profileId: 'router', profiles: [router(), home], engines, phone: true });
+  const said = saidInChat(phone.dialog());
+  assert.deepEqual([said.strip, said.all.length, !!said.all[0]?.closest('.lg\\:hidden')], [NO_KEY.words, 1, false]);
+  await phone.renderWith([router({ has_key: true }), home]);
+  assert.equal(saidInChat(phone.dialog()).all.length, 0);
+});
+
+test('pinned to the account without a key and no model chosen: the settings say the key is missing', async () => {
+  const { host } = await mount(small('custom', [router(), home], [claude, customEngine(router())], 'router'));
+  const line = host.querySelector('[role="status"]');
+  const selects = [...host.querySelectorAll('select')];
+  assert.equal(text(line), 'Spare models has no key. Add a key, or pick another account.');
+  assert.ok(line.matches('p.text-warn') && line.querySelector('svg'));
+  assert.deepEqual(selects.map((s) => s.getAttribute('aria-describedby')), [line.id, line.id]);
+  // Neither box is what's wrong here.
+  assert.deepEqual(selects.map((s) => s.classList.contains('border-warn/60')), [false, false]);
+});
+
+test('the AI box turns amber when its AI can’t run, and stays grey otherwise', async () => {
+  const border = async (value, profiles, pin) => {
+    const { host } = await mount(small(value, profiles, [claude, customEngine(profiles[0])], pin));
+    return [...host.querySelector('select').classList].filter((c) => /^border-(warn|zinc)/.test(c));
+  };
+  assert.deepEqual(await border('custom:spare-large', [router()], 'router'), ['border-warn/60']);
+  assert.deepEqual(await border('codex', [home], null), ['border-warn/60']);
+  assert.deepEqual(await border('custom:spare-large', [router(), home], 'router'), ['border-zinc-800']);
+  assert.deepEqual(await border('claude', [home], null), ['border-zinc-800']);
+});
+
 // ---- guards: pass with and without the change ----
+
+test('guard: Custom API still names every ready account when the bot isn’t pinned to another one', async () => {
+  const keyed = router({ has_key: true });
+  const own = { id: 'work', engine: 'claude', name: 'Work', kind: 'cli_home', enabled: true, is_default: false, priority: 5, has_key: false, signed_in: true };
+  for (const pin of [null, 'router', 'my-server', 'work']) {
+    const { host } = await mount(small('custom', [own, keyed, home], [claude, customEngine(keyed)], pin));
+    assert.equal(customOption(host), 'Custom API · Spare models, Home server', `pinned ${pin}`);
+  }
+});
+
+test('guard: a model that can’t run for another reason gets no words about a key in the chat’s picker', async () => {
+  const none = async (o, chosen) => {
+    const chat = await big({ value: 'custom:spare-large', ...o });
+    assert.match(chat.read().chosen, chosen);
+    assert.doesNotMatch(text(chat.dialog()), /has no key/);
+    assert.equal(chat.dialog().querySelector('[aria-describedby]'), null);
+    chat.done();
+  };
+  const cantRun = /^spare-large\s?Can't run now · /;
+  // It has its key, but its server doesn't answer.
+  const silent = router({ has_key: true }, { status: 'unreachable' });
+  await none({ profileId: 'router', profiles: [silent, home], engines: [claude, customEngine(home)] }, cantRun);
+  // Pinned to another account: a key for this one wouldn't help.
+  await none({ profileId: 'my-server', profiles: [router(), home], engines: [claude, customEngine(home)] }, cantRun);
+  // Off: the missing key isn't what stops the bot.
+  await none({ profileId: 'router', profiles: [router({ enabled: false }), home], engines: [claude, customEngine(home)] }, /^spare-large/);
+});
+
+test('guard: no model chosen, and no line about a key when the account has one, none is pinned or the box says it', async () => {
+  const hint = async (profiles, pin, value = 'custom') => readSmall((await mount(small(value, profiles, [claude, customEngine(profiles[0])], pin))).host).hint;
+  assert.equal(await hint([router({ has_key: true }), home], 'router'), '');
+  assert.equal(await hint([router(), home], null), '');
+  assert.equal(await hint([router({ enabled: false }), home], 'router'), '');
+  assert.equal(await hint([router(), home], 'router', 'auto'), '');
+  assert.match(await hint([router()], 'router'), /^Custom API can't run right now/);
+  assert.doesNotMatch(await hint([router()], 'router'), /has no key/);
+});
 
 test('guard: a server that needs no key stays offered and counted', async () => {
   assert.deepEqual(m.readyCustomAccounts([home]).map((p) => p.id), ['my-server']);
