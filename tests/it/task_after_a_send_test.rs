@@ -693,7 +693,7 @@ async fn retry_and_unblock_ask_first_after_a_send_and_the_second_press_goes_thro
         assert_eq!((v["state"].as_str(), b.state(&t).await.as_str()), (Some("ready"), "ready"), "{ended}, {action}: {v}");
         // Settled: nothing is left to ask about, only a state to refuse
         let (status, v) = b.presses(&t, &format!("{action}?ask_first=1")).await;
-        assert_eq!((status, v["code"].is_null()), (StatusCode::CONFLICT, true), "{ended}, {action}: {v}");
+        assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("conflict")), "{ended}, {action}: {v}");
     }
 }
 
@@ -721,7 +721,7 @@ async fn a_task_that_sent_nothing_is_never_asked_about() {
     b.blocks(&blocked, &turn).await;
     for action in ["retry", "retry?ask_first=1"] {
         let (status, v) = b.presses(&blocked, action).await;
-        assert_eq!((status, v["code"].is_null()), (StatusCode::CONFLICT, true), "Retry is not for a task that is just blocked: {v}");
+        assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("conflict")), "Retry is not for a task that is just blocked: {v}");
         assert_eq!(b.state(&blocked).await, "blocked");
     }
     let (status, v) = b.presses(&blocked, "unblock?ask_first=1").await;
