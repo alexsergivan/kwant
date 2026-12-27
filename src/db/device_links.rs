@@ -12,6 +12,7 @@ use super::{Database, DbError};
 use crate::mcp::McpTool;
 use chrono::Utc;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Sqlite, Transaction};
 use std::collections::{HashMap, HashSet};
 
@@ -109,6 +110,20 @@ pub struct DeviceShare {
     /// "ask" or "bot" (as the bot's own setting).
     pub approval: String,
     pub tool_count: i64,
+    /// What the Mac said its program is, see [`Self::mark`].
+    pub fingerprint: String,
+}
+
+impl DeviceShare {
+    /// Stands for this server with the program it has now: another one, or the same thing shared
+    /// anew, has another mark. It says nothing about either, so a card can carry it.
+    pub fn mark(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(self.server_id.as_bytes());
+        h.update([0u8]);
+        h.update(self.fingerprint.as_bytes());
+        h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// "Always allow" answers that were deleted: everything under one server name, for these bots.
@@ -268,7 +283,7 @@ async fn device_in(tx: &mut Transaction<'_, Sqlite>, device_id: &str) -> Result<
 }
 
 const SHARES: &str = "SELECT d.server_id, s.name, s.space_id, d.device_id, COALESCE(l.label, '') AS label, l.last_seen, d.share_id, \
-    d.shared, d.approval, json_array_length(d.tools_json) AS tool_count \
+    d.shared, d.approval, json_array_length(d.tools_json) AS tool_count, d.fingerprint \
     FROM device_shares d JOIN mcp_servers s ON s.id = d.server_id LEFT JOIN linked_devices l ON l.id = d.device_id";
 
 /// The spaces a shared server can be in, the first one first.
@@ -345,6 +360,12 @@ impl Database {
 
     pub async fn device_share(&self, server_id: &str) -> Result<Option<DeviceShare>, DbError> {
         Ok(sqlx::query_as(&format!("{SHARES} WHERE d.server_id = ?")).bind(server_id).fetch_optional(&self.pool).await?)
+    }
+
+    /// Whether the bot is in the space `share` was read in: a turn that started before a move still
+    /// has the server on its list.
+    pub async fn share_is_for(&self, share: &DeviceShare, kwant_id: &str) -> Result<bool, DbError> {
+        Ok(self.space_of_kwant(kwant_id).await?.is_some_and(|space| space.as_str() == share.space_id))
     }
 
     /// The shared server bots of `kwant_id`'s space call `name`. `None` when that server isn't one.

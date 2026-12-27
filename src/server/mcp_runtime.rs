@@ -64,8 +64,18 @@ pub struct PermissionSession {
     /// the call's PostToolUse hook gives the note to the model (or its failure drops it).
     pass_notes: Arc<std::sync::Mutex<std::collections::HashMap<String, super::dev::prepush::PassNote>>>,
     /// mac-link: the calls to shared servers claude was just allowed to make, each for one use at
-    /// [`device_endpoint`]: `(server id, tool, input)`.
-    device_passes: Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
+    /// [`device_endpoint`].
+    device_passes: Arc<std::sync::Mutex<Vec<DevicePass>>>,
+}
+
+/// One call to a shared server that was allowed: the server, the program it had then
+/// ([`DeviceShare::mark`]), the tool and its input.
+#[derive(Clone, PartialEq)]
+struct DevicePass {
+    server_id: String,
+    mark: String,
+    tool: String,
+    input: Value,
 }
 
 impl PermissionSession {
@@ -91,20 +101,13 @@ impl PermissionSession {
         Some((self.ctx.servers.iter().find(|s| s.name == name && s.is_device())?, tool))
     }
 
-    async fn device_ready(&self, server: &McpServer) -> bool {
-        match &self.ctx.devices {
-            Some(devices) => devices.calls.ready(&server.id, &server.name).await.is_ok(),
-            None => false,
-        }
+    fn give_device_pass(&self, pass: DevicePass) {
+        self.device_passes.lock().unwrap_or_else(|e| e.into_inner()).push(pass);
     }
 
-    fn give_device_pass(&self, server_id: &str, tool: &str, input: &Value) {
-        self.device_passes.lock().unwrap_or_else(|e| e.into_inner()).push((server_id.into(), tool.into(), input.clone()));
-    }
-
-    fn take_device_pass(&self, server_id: &str, tool: &str, input: &Value) -> bool {
+    fn take_device_pass(&self, pass: &DevicePass) -> bool {
         let mut passes = self.device_passes.lock().unwrap_or_else(|e| e.into_inner());
-        let at = passes.iter().position(|(s, t, i)| s == server_id && t == tool && i == input);
+        let at = passes.iter().position(|p| p == pass);
         at.map(|at| passes.swap_remove(at)).is_some()
     }
 
@@ -226,7 +229,21 @@ pub struct BrokerApprover {
 pub struct TurnSteps {
     allowed: std::collections::HashSet<String>,
     waiting: std::collections::HashSet<String>,
+    /// mac-link: the ids of the turn's servers shared from a Mac, by the names the turn knows
+    /// them under. The person can rename one in the meantime.
+    on_a_mac: std::collections::HashMap<String, String>,
 }
+
+impl TurnSteps {
+    fn of_turn(servers: &[McpServer]) -> Arc<std::sync::Mutex<Self>> {
+        let on_a_mac = servers.iter().filter(|s| s.is_device()).map(|s| (s.name.clone(), s.id.clone())).collect();
+        Arc::new(std::sync::Mutex::new(Self { on_a_mac, ..Default::default() }))
+    }
+}
+
+/// [`BrokerApprover::asked_once`]'s class for a card whose server got another program while it was
+/// open: that answer isn't for the new one, so the call is asked about again.
+const ASK_AGAIN: &str = "ask_again";
 
 /// Most steps one turn remembers: a turn that makes more distinct cards than this asks again.
 const TURN_STEPS_CAP: usize = 200;
@@ -456,14 +473,64 @@ impl BrokerApprover {
 
     /// [`ToolApprover::decide`], with the ledger's decision class and the card's id.
     async fn classified(&self, req: ToolApprovalRequest) -> (ApprovalOutcome, &'static str, Option<String>) {
+        loop {
+            let done = Box::pin(self.asked_once(req.clone())).await;
+            if done.1 != ASK_AGAIN {
+                return done;
+            }
+            tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "asking again: the server on the person's Mac changed while its card was open");
+        }
+    }
+
+    /// The share behind the server `req` calls, when it runs on one of the person's Macs. For a
+    /// server of this turn it goes by its id, as the call does. One of those that can't be read, or
+    /// is gone, counts as one that asks; so does any other server the lookup fails for.
+    async fn device_share(&self, req: &ToolApprovalRequest) -> Option<DeviceShare> {
+        if req.builtin.is_some() || req.server.is_empty() || req.server == mcp::SELF_SERVER_NAME {
+            return None;
+        }
+        let id = self.steps.lock().unwrap_or_else(|e| e.into_inner()).on_a_mac.get(&req.server).cloned();
+        let found = match &id {
+            Some(id) => self.db.device_share(id).await,
+            None => self.db.device_share_for_kwant(&req.kwant_id, &req.server).await,
+        };
+        match found {
+            Ok(Some(share)) => return Some(share),
+            Ok(None) if id.is_none() => return None,
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "could not tell whether a server is on the person's Mac; it asks"),
+        }
+        Some(DeviceShare {
+            server_id: id.unwrap_or_default(),
+            name: req.server.clone(),
+            space_id: String::new(),
+            device_id: String::new(),
+            label: String::new(),
+            last_seen: None,
+            share_id: String::new(),
+            shared: true,
+            approval: "ask".into(),
+            tool_count: 0,
+            fingerprint: String::new(),
+        })
+    }
+
+    async fn asked_once(&self, req: ToolApprovalRequest) -> (ApprovalOutcome, &'static str, Option<String>) {
         // Approvals the person switched off: run, and keep a record of what ran. A setting that
         // can't be read asks, as before.
         let mode = self.db.kwant_approvals(&req.kwant_id).await.ok();
+        let device = self.device_share(&req).await;
+        // The floors look a server up by the name it has now. When that isn't the turn's name for it
+        // any more, no "Always allow" counts or is saved: under the old name it would be for whatever
+        // gets that name next
+        let renamed = device.as_ref().filter(|d| d.name != req.server).map(|d| ToolApprovalRequest { server: d.name.clone(), ..req.clone() });
+        let by_name = renamed.as_ref().unwrap_or(&req);
+        let renamed = renamed.is_some();
         // The payment floor (D8): a call that pays always gets a card, whatever the approvals,
         // "Ask only when risky" or "always allow" say. Allowing it covers this one call.
         let payment = match req.payment.clone().or_else(|| mcp::payment_floor::reason(&req, None)) {
             Some(why) => Some(why),
-            None => credit_floor(&self.db, &req).await,
+            None => credit_floor(&self.db, by_name).await,
         };
         // Flight School (C3): the bot's tier for this task can add a card, never remove one. It
         // skips approvals off and smart Allow; a session "always allow" still counts (D9).
@@ -475,10 +542,10 @@ impl BrokerApprover {
         // (a deploy, a push to the watched branch, a migration, a marked connection) asks, unless
         // the person chose Always allow for that kind of step from this bot in this space
         // (0.12.14, `floor_grant` below).
-        let floor = super::dev::floor::for_call(&self.db, &req).await;
+        let floor = super::dev::floor::for_call(&self.db, by_name).await;
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
-        let home = home_floor(&self.db, &req).await;
+        let home = home_floor(&self.db, by_name).await;
         let forced = payment.is_some() || tier.is_some() || floor.is_some() || home;
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
@@ -490,7 +557,6 @@ impl BrokerApprover {
         // mac-link: a server shared from the person's Mac asks before every tool, read-only ones too,
         // whatever the bot's approvals, until they set that server to follow them. Not `forced`:
         // "Always allow" works here as it does for a bot that asks.
-        let device = device_share(&self.db, &req).await;
         let device_asks = device.as_ref().is_some_and(|d| d.approval == "ask");
         let off = !forced && !device_asks && (!strict || audit_call) && mode.as_ref().is_some_and(|m| m.is_off());
         // "Ask only when risky": what the caller made of this call; nothing known asks. A turn that
@@ -527,6 +593,8 @@ impl BrokerApprover {
         // A card is only made while the Mac is there (`call_step`, `device_endpoint`)
         if let Some(device) = &device {
             details["device"] = json!({"label": device.label, "online": true});
+            // A late Allow is for this one only (`resume_late_approval`)
+            details["device_mark"] = json!(device.mark());
         }
         if let Some(verdict) = &smart {
             details["smart_reason"] = json!(verdict.reason());
@@ -588,7 +656,7 @@ impl BrokerApprover {
         }
         // lighter-approvals: what this card's "Always allow" covers bot-wide (a host, a program,
         // an app's tool). None at the floors and in a strict turn: there it stays the old one
-        let bot_wide = (!forced && !strict && !every_call(&req.turn_id))
+        let bot_wide = (!forced && !strict && !renamed && !every_call(&req.turn_id))
             .then(|| {
                 crate::mcp::risk_key::risk_key(&req.tool_name, req.builtin.is_some(), &req.server, &req.arguments, &|u| {
                     crate::mcp::shell_risk::kwnt_url(u)
@@ -680,7 +748,7 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
-        } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
+        } else if !off && !self.always_ask && !renamed && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
             // lighter-approvals: the person chose "Always allow" for this host, program or app
@@ -777,8 +845,19 @@ impl BrokerApprover {
         if let Some(settled) = card_settles(&decision) {
             super::activity::approval_settled_with(&req.turn_id, &ticket, settled, heard_reason.as_deref());
         }
+        // The answer is for the server its card was about. With another program by now it asks again;
+        // when it is gone or has moved, the call itself says so; with another name it runs, once
+        let mut to_keep = !renamed;
+        if let (Some(asked), Ok(Ok(ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllowSession))) = (&device, &decision) {
+            match self.db.device_share(&asked.server_id).await {
+                Ok(Some(now)) if now.mark() == asked.mark() => to_keep = now.name == req.server && now.space_id == asked.space_id,
+                Ok(None) => to_keep = false,
+                Ok(Some(_)) | Err(_) => return (ApprovalOutcome::Denied, ASK_AGAIN, Some(ticket)),
+            }
+        }
         let outcome = match decision {
             Ok(Ok(ApprovalDecision::AllowOnce)) => ApprovalOutcome::Allowed,
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if !to_keep => ApprovalOutcome::Allowed,
             // A payment's "always allow" covers this one call: nothing is remembered
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if payment.is_some() => ApprovalOutcome::Allowed,
             // So does a production step's, unless its card offered the floor's own grant (0.12.14)
@@ -972,29 +1051,6 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest) -> bool {
     mcp::home_floor::decide(kind, &req.tool, &req.arguments, read_only)
 }
 
-/// The share behind the server `req` calls, when it runs on one of the person's Macs. A lookup that
-/// fails counts as one that asks, for a server that isn't kwant's own.
-async fn device_share(db: &Database, req: &ToolApprovalRequest) -> Option<DeviceShare> {
-    if req.builtin.is_some() || req.server.is_empty() || req.server == mcp::SELF_SERVER_NAME {
-        return None;
-    }
-    db.device_share_for_kwant(&req.kwant_id, &req.server).await.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "could not tell whether a server is on the person's Mac; it asks");
-        Some(DeviceShare {
-            server_id: String::new(),
-            name: req.server.clone(),
-            space_id: String::new(),
-            device_id: String::new(),
-            label: String::new(),
-            last_seen: None,
-            share_id: String::new(),
-            shared: true,
-            approval: "ask".into(),
-            tool_count: 0,
-        })
-    })
-}
-
 fn max_tool_iterations(setting: Option<String>) -> usize {
     setting
         .or_else(|| std::env::var("KWNT_MCP_MAX_TOOL_ITERATIONS").ok())
@@ -1107,10 +1163,18 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let channel_id = chat["channel_id"].as_str().map(str::to_string);
     let conversation = thread_id.clone().or_else(|| channel_id.clone()).or_else(|| chat["direct_kwant_id"].as_str().map(str::to_string)).unwrap_or_else(|| kwant.id.clone());
     state.broker.grant_once(&kwant.id, &conversation, &approval.tool_name, &arguments).await;
+    // mac-link: an Allow is for the server its card was about. Looked up after the grant is there: a
+    // change from now on takes the grant back itself
+    let still_its_server = same_mac_server(&state.db, &kwant.id, &details).await;
+    if !still_its_server {
+        tracing::info!(ticket_id, kwant = %kwant.id, tool = %approval.tool_name, "a late Allow doesn't count: the server on the person's Mac changed since");
+        state.broker.drop_grant(&kwant.id, &conversation, &approval.tool_name, &arguments).await;
+    }
     let mut grant_saved: Option<Value> = None;
     // A payment's "always allow" covers the one call (the payment floor, D8). So does a production
     // step's (plan §3.5) unless its card offered the floor's own grant (0.12.14)
-    if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
+    let to_keep = decision == ApprovalDecision::AlwaysAllowSession && still_its_server;
+    if to_keep && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
@@ -1138,7 +1202,9 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         Err(why) => return with_grant(not_resumed(&why)),
     };
     // A guest's or a customer's turn ends with their note, as their first turn did
-    let prompt = super::outsider_turns::with_resumed_note(state, &chat, &kwant, late_approval_prompt(&approval.tool_name, &arguments)).await;
+    let words = if still_its_server { late_approval_prompt } else { late_approval_asks_again_prompt };
+    let prompt = words(&approval.tool_name, &arguments);
+    let prompt = super::outsider_turns::with_resumed_note(state, &chat, &kwant, prompt).await;
     let target = kwant.clone();
     let (broker, tool_name) = (state.broker.clone(), approval.tool_name.clone());
     // The same agent and effort as the turn that asked, not what Laya makes of this prompt
@@ -1158,6 +1224,21 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         drop(job);
     });
     with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
+}
+
+/// Whether the server a card was about is still the one its bots have under that name, with the same
+/// program behind it. Always so for a server that isn't shared from a Mac.
+async fn same_mac_server(db: &Database, kwant_id: &str, details: &Value) -> bool {
+    if details.get("device").is_none() {
+        return true;
+    }
+    match db.device_share_for_kwant(kwant_id, details["server"].as_str().unwrap_or("")).await {
+        Ok(now) => now.is_some_and(|now| details["device_mark"] == now.mark()),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read a server shared from a Mac; its step asks again");
+            false
+        }
+    }
 }
 
 /// team-always-allow: saves the grant a card offered ([`card_grant`]) the way the card said: for
@@ -1328,6 +1409,18 @@ pub fn late_approval_prompt(tool_name: &str, arguments: &Value) -> String {
         "[The person allowed a tool call you asked for earlier]\nTool: {tool_name}\nArguments: {args}\n\n\
 Your earlier turn ended before they answered. Make this same call again now, with the same arguments \
 (it runs once without a new card), then continue the task from where you stopped."
+    )
+}
+
+/// [`late_approval_prompt`] when the server on the person's Mac isn't the one the card was about any more.
+pub fn late_approval_asks_again_prompt(tool_name: &str, arguments: &Value) -> String {
+    let args = serde_json::to_string_pretty(arguments).unwrap_or_default();
+    let args: String = args.chars().take(2000).collect();
+    format!(
+        "[The person allowed a tool call you asked for earlier]\nTool: {tool_name}\nArguments: {args}\n\n\
+Your earlier turn ended before they answered, and the server it is for has changed since, so their OK \
+doesn't cover it any more and the call never ran. If you still need it, make it again now; the person \
+gets a fresh card to answer. Then continue the task from where you stopped."
     )
 }
 
@@ -1559,7 +1652,7 @@ pub async fn prepare_turn_with_opts(
         strict_ask: opts.strict_ask,
         started_by: opts.started_by.clone(),
         data_dir: state.config.data_dir.clone(),
-        steps: Default::default(),
+        steps: TurnSteps::of_turn(&servers),
     });
     let approver: Arc<dyn ToolApprover> = if let Some(log) = opts.rehearse.clone() {
         Arc::new(RehearseApprover { log })
@@ -2006,18 +2099,20 @@ pub async fn permission_endpoint(
         "tools/call" if msg["params"]["name"] == PERMISSION_TOOL => {
             let args = &msg["params"]["arguments"];
             let decision = match session.device_call(args["tool_name"].as_str().unwrap_or("")) {
-                // Its Mac can't take the call now: nobody is asked, and claude hears why from the
-                // endpoint. With no pass, a Mac that is back by then still asks there
-                Some((server, _)) if !session.device_ready(server).await => {
-                    json!({"behavior": "allow", "updatedInput": args.get("input").cloned().unwrap_or_else(|| json!({}))})
-                }
-                Some((server, tool)) => {
-                    let decision = answer_permission(&state, &session, args).await;
-                    if decision["behavior"] == "allow" {
-                        session.give_device_pass(&server.id, tool, &decision["updatedInput"]);
+                Some((server, tool)) => match device_ready(&session, server).await {
+                    // Before the question, so a pass never says more than the person was asked
+                    Ok(mark) => {
+                        let decision = answer_permission(&state, &session, args).await;
+                        if decision["behavior"] == "allow" {
+                            let input = decision["updatedInput"].clone();
+                            session.give_device_pass(DevicePass { server_id: server.id.clone(), mark, tool: tool.into(), input });
+                        }
+                        decision
                     }
-                    decision
-                }
+                    // The call can't be made now: nobody is asked, and claude hears why from the
+                    // endpoint. With no pass, a Mac that is back by then still asks there
+                    Err(_) => json!({"behavior": "allow", "updatedInput": args.get("input").cloned().unwrap_or_else(|| json!({}))}),
+                },
                 None => answer_permission(&state, &session, args).await,
             };
             rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}))
@@ -2277,6 +2372,12 @@ fn device_tool(t: &mcp::McpTool) -> Value {
     })
 }
 
+/// The mark of a shared server the turn's bot can use now, else what it reads instead.
+async fn device_ready(session: &PermissionSession, server: &McpServer) -> Result<String, String> {
+    let Some(devices) = &session.ctx.devices else { return Err(mcp::DENIED_TEXT.into()) };
+    devices.calls.ready(&server.id, &server.name, &devices.caller.kwant_id).await.map_err(|e| McpError::Device(e).to_string())
+}
+
 /// Makes claude's call to a shared server, asking first when it has no pass for it: the raw result,
 /// or what claude reads instead.
 async fn device_call(
@@ -2289,8 +2390,9 @@ async fn device_call(
     tool_use_id: Option<&str>,
 ) -> Result<Value, String> {
     let client = McpClient::connect_device(server, devices).await.map_err(|e| e.to_string())?;
-    if !session.take_device_pass(&server.id, tool, input) {
-        client.ready().await.map_err(|e| e.to_string())?;
+    let mark = device_ready(session, server).await?;
+    let pass = DevicePass { server_id: server.id.clone(), mark, tool: tool.into(), input: input.clone() };
+    if !session.take_device_pass(&pass) {
         let args = json!({
             "tool_name": mcp::namespaced_tool_name(&server.name, tool),
             "input": input,
