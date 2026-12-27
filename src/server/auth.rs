@@ -827,8 +827,6 @@ pub async fn delete_session(State(state): State<AppState>, headers: HeaderMap) -
         state.api_token.signin.revoke_secret(secret);
         if let Some(id) = id {
             state.push.drop_session(&id);
-            // After the session is gone, so a Mac linking right now can't slip in between
-            state.device_links.drop_session(&id).await;
         }
     }
     let mut resp = StatusCode::NO_CONTENT.into_response();
@@ -976,8 +974,6 @@ pub async fn revoke_session(State(state): State<AppState>, axum::extract::Path(i
     // A signed-out phone stops getting notifications too
     state.push.drop_session(&id);
     let revoked = state.api_token.signin.revoke(&id);
-    // A signed-out Mac's link closes and what it shared goes, now that it can't come back
-    state.device_links.drop_session(&id).await;
     if revoked {
         StatusCode::NO_CONTENT.into_response()
     } else {
