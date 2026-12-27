@@ -207,7 +207,7 @@ import {
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
-import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, RetryStopped, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, rowInStrip, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
@@ -5733,8 +5733,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           const { waiting } = await awayApi.get();
           target = resendTarget(messagesCacheRef.current[openCtx] ?? messages, item.message_id, asksFirst);
           // Their message closes the item too, so this reason goes first.
-          if (!target) throw new Error('You’ve written in this chat since, so your earlier message wasn’t sent again.');
-          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new Error('This is already handled, so your message wasn’t sent again.');
+          if (!target) throw new RetryStopped('You’ve written in this chat since, so your earlier message wasn’t sent again.');
+          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new RetryStopped('This is already handled, so your message wasn’t sent again.');
         }
         let notNow = false;
         const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });
