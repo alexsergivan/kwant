@@ -237,6 +237,15 @@ pub fn clean_title(text: &str) -> String {
     out
 }
 
+/// Whether the ended hand-off `p` waits for the person: its teammate has a question or a step open in
+/// the hand-off's own thread. Binds one value: when a CAPTCHA step was asked at the earliest to still
+/// count. Older ones are over, also when nothing could close them (see
+/// [`crate::server::delegation::captchas_since`]).
+const WAITS_FOR_THE_PERSON: &str = "(EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' \
+     AND q.kwant_id = p.specialist_kwant_id AND q.thread_id = p.thread_id) \
+     OR EXISTS (SELECT 1 FROM human_steps h WHERE h.status = 'open' \
+     AND h.kwant_id = p.specialist_kwant_id AND h.thread_id = p.thread_id AND (h.kind != 'captcha' OR h.created_at >= ?)))";
+
 impl Database {
     /// Additive: thread and meta columns on messages, and the two tables. An old binary never
     /// shows thread messages (they have no channel or direct chat) and ignores the rest.
@@ -887,15 +896,16 @@ impl Database {
     }
 
     /// What parked delegations still wait for although it has ended or is gone: its id, and its thread
-    /// unless it is gone. Without a completed one whose teammate has a question open there: that waits
-    /// for the person. Reads no more than it needs, so a row that can't be read is listed too.
-    pub async fn list_ended_waits(&self) -> Result<Vec<(String, Option<String>)>, DbError> {
-        Ok(sqlx::query_as(
+    /// unless it is gone. Without a completed one whose teammate has a question or a step open there: that
+    /// waits for the person ([`WAITS_FOR_THE_PERSON`]). Reads no more than it needs, so a row that can't
+    /// be read is listed too.
+    pub async fn list_ended_waits(&self, captchas_since: DateTime<Utc>) -> Result<Vec<(String, Option<String>)>, DbError> {
+        Ok(sqlx::query_as(&format!(
             "SELECT DISTINCT d.after_delegation_id, p.thread_id FROM delegations d LEFT JOIN delegations p ON p.id = d.after_delegation_id \
              WHERE d.status = 'queued' AND d.after_delegation_id IS NOT NULL AND (p.id IS NULL OR (p.status NOT IN ('queued', 'running') \
-               AND NOT (p.status = 'completed' AND EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' \
-                 AND q.kwant_id = p.specialist_kwant_id AND q.thread_id = p.thread_id))))",
-        )
+               AND NOT (p.status = 'completed' AND {WAITS_FOR_THE_PERSON})))",
+        ))
+        .bind(captchas_since)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -989,23 +999,24 @@ impl Database {
         .await?)
     }
 
-    /// The parked delegations from `new`'s lead and chat that wait for the person's answer to a question
-    /// of `new`'s specialist: what they are parked behind is an earlier hand-off to it that completed with
-    /// that question still open in its thread. Oldest first, without `new` itself.
-    pub async fn list_waiting_for_an_answer_to(&self, new: &Delegation) -> Result<Vec<Delegation>, DbError> {
-        Ok(sqlx::query_as::<_, Delegation>(
+    /// The parked delegations from `new`'s lead and chat that wait for the person's answer to `new`'s
+    /// specialist, or for a step it asked them for: what they are parked behind is an earlier hand-off to
+    /// it that completed with that still open in its thread ([`WAITS_FOR_THE_PERSON`]). Oldest first,
+    /// without `new` itself.
+    pub async fn list_waiting_for_an_answer_to(&self, new: &Delegation, captchas_since: DateTime<Utc>) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!(
             "SELECT d.* FROM delegations d JOIN delegations p ON p.id = d.after_delegation_id \
              WHERE d.status = 'queued' AND d.id != ? AND d.lead_kwant_id = ? \
              AND COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id) = ? \
              AND p.id != ? AND p.specialist_kwant_id = ? AND p.status = 'completed' \
-             AND EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' AND q.kwant_id = p.specialist_kwant_id AND q.thread_id = p.thread_id) \
-             ORDER BY d.created_at, d.rowid",
-        )
+             AND {WAITS_FOR_THE_PERSON} ORDER BY d.created_at, d.rowid",
+        ))
         .bind(&new.id)
         .bind(&new.lead_kwant_id)
         .bind(new.origin_context())
         .bind(&new.id)
         .bind(&new.specialist_kwant_id)
+        .bind(captchas_since)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1229,7 +1240,7 @@ mod tests {
 
         let found = |new: Delegation| {
             let db = &db;
-            async move { db.list_waiting_for_an_answer_to(&new).await.unwrap().into_iter().map(|d| d.id).collect::<Vec<_>>() }
+            async move { db.list_waiting_for_an_answer_to(&new, Utc::now()).await.unwrap().into_iter().map(|d| d.id).collect::<Vec<_>>() }
         };
         let new = db.create_delegation(&task("lead", "an", Some("c1"))).await.unwrap().1;
         assert_eq!(found(new.clone()).await, [one.id.clone(), two.id.clone()], "oldest first");
