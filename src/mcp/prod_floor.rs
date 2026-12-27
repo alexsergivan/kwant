@@ -1510,7 +1510,7 @@ fn runs_git_after(before: &str) -> bool {
 /// command goes on to say `push`.
 fn quoted_git_reason(command: &str, segment: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
     let word = |w: &str| w.trim_matches(['\'', '"']).trim_start_matches('\\').to_string();
-    let git = segment.split_whitespace().find(|w| word(w).rsplit('/').next() == Some("git"))?;
+    let git = segment.split_whitespace().find(|w| word(w).rsplit('/').next().is_some_and(|name| name == "git"))?;
     let start = git.as_ptr() as usize - segment.as_ptr() as usize;
     let text = &command[segment.as_ptr() as usize - command.as_ptr() as usize + start + git.len()..];
     let o = git_options(text);

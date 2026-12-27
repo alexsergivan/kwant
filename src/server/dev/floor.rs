@@ -236,7 +236,7 @@ pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<
         quoted_cd(s).is_some() || matches!(w.as_slice(), ["cd", d] if !d.starts_with('-') && !d.contains(['"', '\'']))
     });
     let one = steps.iter().all(|s| !s.contains('&')) && command.split_whitespace().filter(|w| w.contains("push")).count() == 1;
-    let git = steps.last().is_some_and(|s| s.split_whitespace().next() == Some("git"));
+    let git = steps.last().is_some_and(|s| s.split_whitespace().next().is_some_and(|w| w == "git"));
     (heads, cds && one && git && command.chars().all(plain))
 }
 

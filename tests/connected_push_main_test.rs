@@ -555,6 +555,8 @@ async fn a_push_is_judged_where_it_runs() {
         let (answer, card) = w.answered(command, "deny", || {}).await;
         assert_eq!(card["prod_floor"]["kind"], "push_main", "{command}: {card}");
         assert_eq!(answer["behavior"], "deny", "{command}: {answer}");
+        // As when the person writes again: else their no covers the next `git push` here, with no card
+        state.broker.declined.clear(bot, bot);
 
         let pass = prepush::check_command(state, bot, command, &w.folder).await.unwrap();
         let mut cards = state.event_sender.subscribe();
