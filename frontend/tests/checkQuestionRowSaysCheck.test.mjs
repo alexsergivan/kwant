@@ -30,14 +30,18 @@ const ASKS_OUT = (n) => `Check whether it went out, then tell ${n} in the chat w
 const ASKS_THROUGH = (n) => `Check whether it went through, then tell ${n} in the chat whether to do it again.`;
 const STOP = "Ann's reply was cut off when kwant restarted. Retry in the chat sends your message again.";
 
-/** `stopped::title` (src/server/stopped.rs) at its 120 characters: the last sentence whole, what comes before clipped. */
+/** `stopped::title` (src/server/stopped.rs): the question, else the last sentence, whole; what comes before clipped. */
 function title(line, max = 120) {
   if (line.length <= max) return line;
-  const i = line.replace(/\.+$/, '').lastIndexOf('. ');
-  const room = max - line.slice(i + 2).length - 2;
-  if (i >= 0 && room >= 24) return `${line.slice(0, i).slice(0, room).trimEnd()}… ${line.slice(i + 2)}`;
+  const last = line.replace(/\.+$/, '').lastIndexOf('. ');
+  for (const start of [line.search(/(?<=[.!?…] )Check whether /), last < 0 ? -1 : last + 2]) {
+    const room = max - line.slice(start).length - 2;
+    if (start > 0 && room >= 24) return `${line.slice(0, start).replace(/[.!?…]* $/, '').slice(0, room).trimEnd()}… ${line.slice(start)}`;
+  }
   return `${line.slice(0, max - 1).trimEnd()}…`;
 }
+/** What `stopped::ask` keeps of a sentence: at most 320 characters, cut before the question. */
+const kept = (line) => title(line, 320);
 
 const at = (min) => new Date(Date.parse('2026-12-26T12:00:00Z') - min * 60_000).toISOString();
 const bot = (name) => ({ id: 'ann', name, title: 'Writer', persona_prompt: '', avatar_sprite: 'fox', driver_type: 'claude', preferred_model: '' });
@@ -76,6 +80,33 @@ test('the question is found with a full stop, an apostrophe or many words in the
   for (const n of ['Dr. Ann', "O'Neil", 'St. John’s Press Desk', 'Newsletter and Release Notes Writer for the Whole Team']) {
     assert.equal(line(check(RESTART(n))), ASKS_OUT(n));
     assert.equal(line(check(BUSY(n))), ASKS_THROUGH(n));
+  }
+});
+
+// The longest name a bot can have (40 characters), one with a full stop in it, and a long tool name
+const LONG_NAMES = ['Newsletter and Release Notes Desk Writer', 'Dr. Ann of the Newsletter and Notes Desk'];
+const LONG = (n) => [
+  [kept(RESTART(n).replace('sending a message on Slack', 'using send the monthly newsletter to every subscriber of the list (customer-newsletter-service)')), ASKS_OUT(n)],
+  [kept(BUSY(n).replace('browser_act', 'mcp__customer-newsletter-service__send_the_monthly_newsletter')), ASKS_THROUGH(n)],
+];
+
+test('the question is found after "…", where the server cut a long explanation', () => {
+  for (const n of LONG_NAMES) {
+    for (const [sentence, asks] of LONG(n)) {
+      assert.ok(sentence.length <= 320 && sentence.endsWith(`… ${asks}`), sentence);
+      assert.equal(line(check(sentence)), asks);
+      assert.equal(detail(row(check(sentence), { name: n })), asks);
+    }
+  }
+});
+
+test('the strip and the tooltip have all that is left of a cut sentence', () => {
+  for (const n of LONG_NAMES) {
+    for (const [sentence] of LONG(n)) {
+      const it = check(sentence);
+      assert.equal(m.bandLine(it, m.askAction(it)), sentence);
+      assert.ok(row(it, { name: n }).querySelector('[data-pin-tip]').textContent.endsWith(sentence));
+    }
   }
 });
 
