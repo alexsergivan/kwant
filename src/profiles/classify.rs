@@ -554,6 +554,16 @@ pub(crate) fn scheme_end(text: &str, at: usize) -> Option<usize> {
     (end > at && text[end..].starts_with(' ') && !value.is_empty()).then_some(end)
 }
 
+/// The words the scheme of an `Authorization` value hides that ends at `end`: like those after a bare
+/// `Bearer` ([`words_after_bearer`]), but a padded key or a placeholder is never a label.
+pub(crate) fn words_after_scheme(text: &str, end: usize) -> Option<Vec<(usize, usize)>> {
+    let first = text.len() - text[end..].trim_start_matches(' ').len();
+    if first < text.len() && is_key_or_placeholder(text, first) {
+        return Some(vec![word_range(text, first)]);
+    }
+    words_after_bearer(text, end)
+}
+
 /// The words a bare `Bearer` ending at `end` hides, as `(from, to)`, or `None` when it hides none
 /// (nothing after it, or prose). Usually that is one word, the key. When it is a label
 /// (`Bearer token: …`, `Bearer value = …`), the value behind it comes after it, and so on while that
@@ -697,6 +707,30 @@ fn value_after_label(text: &str, at: usize) -> Option<usize> {
 /// Where a value that starts at `at` without a quote ends: at whitespace or punctuation.
 fn value_end(text: &str, at: usize) -> usize {
     text[at..].find(|c: char| c.is_whitespace() || ",;&)]}\"'".contains(c)).map_or(text.len(), |e| at + e)
+}
+
+/// Whether the word at `at`, right after an `Authorization` scheme, is a key or stands in for one, so it
+/// is no label although a `:` or `=` ends it: a key padded with one `=` (`dXNlcjpwYXNzMQ=`, also behind
+/// an account's name, `reports:dXNl…`), or a placeholder before a sentence's colon (`<token>`, `$TOKEN`,
+/// or `[redacted]` when the text is cleaned a second time).
+/// Not asked after a bare `Bearer`.
+fn is_key_or_placeholder(text: &str, at: usize) -> bool {
+    let value = text[at..].trim_start_matches(['"', '\'', '`', '*']);
+    if value.starts_with(['<', '$']) || value.starts_with("[redacted]") {
+        return true;
+    }
+    let word = &value[..value_end(value, 0)];
+    let word = word.trim_end_matches(['`', '*']);
+    let word = &word[word.rfind(':').map_or(0, |c| c + 1)..];
+    let Some(name) = word.strip_suffix('=') else {
+        return false;
+    };
+    // base64 comes in groups of four; an all lowercase word or a listed key name is a label
+    word.len() >= 12
+        && word.len() % 4 == 0
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))
+        && name.bytes().any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && !is_credential_key(&name.to_ascii_lowercase())
 }
 
 /// A label's name without what is written around it: `"token":` is `token`.
@@ -853,7 +887,8 @@ pub fn mask_credentials(text: &str) -> String {
         }
         // `Bearer token: …`: the label's name stays readable
         let mut listed = false;
-        if let Some(end) = scheme.filter(|_| value_after_label(text, j).is_some()) {
+        let no_label = name != "bearer" && scheme.is_some() && is_key_or_placeholder(text, j);
+        if let Some(end) = scheme.filter(|_| !no_label && value_after_label(text, j).is_some()) {
             // the values behind a label, unless an earlier scheme word led to them already
             if start >= labelled {
                 let words = words_after_bearer(text, end).unwrap_or_default();
