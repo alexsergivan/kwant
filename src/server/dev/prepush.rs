@@ -2236,7 +2236,12 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
     };
     // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
     let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
-    let model_for = |p: &super::review::Picked| super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap());
+    let tier = crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await);
+    let accounts = super::review_room::accounts(state, &row.space_id).await;
+    let model_for = |p: &super::review::Picked| {
+        let room = super::review_room::room(&state.engines, accounts.as_deref(), &p.bot.preferred_model, tier);
+        super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap()).with_room(room)
+    };
     let (status, mut card) = super::review::card_on_first_that_runs(&facts, &cands, model_for, None).await;
     card["kind"] = json!("prepush");
     card["head_sha"] = json!(row.head_sha);
@@ -2431,7 +2436,7 @@ async fn build_mcp(state: &AppState, row: &PrepushRow, write: &McpWrite, base: &
                 let lines = text.lines().count() as u64;
                 let mut patch = format!("@@ -0,0 +1,{lines} @@\n");
                 for l in text.lines() {
-                    if patch.len() > super::facts::DIFF_CHARS {
+                    if patch.len() > super::facts::BIG_DIFF_CHARS {
                         break;
                     }
                     patch.push('+');
