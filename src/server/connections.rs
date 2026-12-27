@@ -8,6 +8,7 @@
 
 use super::loose_ends_owner::{self, OwnerSettings};
 use super::mcp_suggest::refuse_agent_tokens;
+use super::profile_turn::{starts, Starts};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::models::{Kwant, McpServer};
@@ -193,12 +194,15 @@ async fn mcp_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]) ->
 
 /// Bots that run on an account: those whose turns on its engine start there. A bot on "auto"
 /// may run on any engine, a pinned one only on its own; on that engine the bot's bound account
-/// comes first, else the engine's default (`preference_order`, as a turn picks it).
+/// comes first, else the engine's default (`preference_order`, as a turn picks it). A bot on "auto"
+/// that may change accounts isn't listed at one without its key while a later one can run it; out of
+/// usage, it stays. `starts`: `None` when that can't be read, and nothing is passed over.
 fn account_users<'a>(
     profile: &crate::db::models::LlmProfile,
     profiles: &[crate::db::models::LlmProfile],
     kwants: &'a [Kwant],
     bindings: &HashMap<String, (Option<String>, bool)>,
+    starts: Option<&Starts>,
 ) -> Vec<&'a Kwant> {
     let Some(engine) = Engine::parse(&profile.engine) else {
         return Vec::new();
@@ -210,8 +214,14 @@ fn account_users<'a>(
             Some(family) => family == engine.as_str(),
         })
         .filter(|k| {
-            let bound = bindings.get(&k.id).and_then(|(p, _)| p.as_deref());
-            crate::profiles::preference_order(profiles, engine, bound).first().is_some_and(|p| p.id == profile.id)
+            let (bound, failover) = bindings.get(&k.id).map_or((None, true), |(p, f)| (p.as_deref(), *f));
+            let moves = failover && crate::router::parse_pin(&k.preferred_model).family.is_none();
+            let order = crate::profiles::preference_order(profiles, engine, bound);
+            let first = order.first();
+            let instead = starts
+                .filter(|s| moves && first.is_some_and(|p| s.keyless.contains(&p.id)))
+                .and_then(|s| order.iter().find(|p| s.ready.contains(&p.id)));
+            instead.or(first).is_some_and(|p| p.id == profile.id)
         })
         .collect()
 }
@@ -219,10 +229,14 @@ fn account_users<'a>(
 async fn account_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]) -> Vec<Connection> {
     let profiles = state.db.list_profiles(space).await.unwrap_or_default();
     let bindings = state.db.list_kwant_bindings(space).await.unwrap_or_default();
-    let users: HashMap<String, Vec<UsedBy>> =
-        profiles.iter().map(|p| (p.id.clone(), used(&account_users(p, &profiles, kwants, &bindings)))).collect();
-    super::profile_routes::views(state, profiles)
-        .await
+    let views = super::profile_routes::views(state, profiles.clone()).await;
+    // After the views: they run the sign-in checks this goes by
+    let starts = starts(state, space, &profiles).await;
+    let users: HashMap<String, Vec<UsedBy>> = profiles
+        .iter()
+        .map(|p| (p.id.clone(), used(&account_users(p, &profiles, kwants, &bindings, starts.as_ref()))))
+        .collect();
+    views
         .into_iter()
         .map(|p| {
             let custom_status = p.custom.as_ref().and_then(|c| c.status);
