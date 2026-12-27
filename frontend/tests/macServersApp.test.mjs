@@ -235,16 +235,32 @@ test('S3 answer: the Mac’s server changed while its card waited, so nothing wa
   assert.doesNotMatch(toasts(), /won’t ask again/);
 });
 
-test('S3 answer: an Always allow the server did save is still said, and a server that isn’t on a Mac is as before', async () => {
+// A card about a server that isn't on a Mac, as the server sends it: without `device`.
+const GITHUB = { server: 'github', tool: 'create_issue', device: undefined, device_mark: undefined, grant: { kind: 'app_tool', target: 'mcp__github__create_issue', label: 'using GitHub: create issue' } };
+
+test('S3 answer: a server on a Mac took the name of the card’s server, so nothing was saved and the page doesn’t say it was', async () => {
+  await inAnnsChat();
+  asks('a1', GITHUB);
+  answer = { resumed: 'new_turn' };
+  await press('a1');
+  await until('what happens next', () => /Card answered\s*Allowed. Ann is picking the work back up\./.test(toasts()));
+  asks('a2', GITHUB);
+  answer = {};
+  await press('a2');
+  await wait(30);
+  assert.deepEqual(answered, [['a1', 'always_allow'], ['a2', 'always_allow']]);
+  assert.doesNotMatch(toasts(), /won’t ask again|Always allowed/);
+});
+
+test('S3 answer: an Always allow the server did save is still said, on a Mac or not', async () => {
   await inAnnsChat();
   asks('a1');
   assert.doesNotMatch(document.body.innerHTML, new RegExp(MARK));
   answer = { grant_saved: GRANT };
   await press('a1');
-  await until('the promise', () => /Ann won’t ask again before using start playtest/.test(toasts()));
-  // No Mac: a reply without `grant_saved` still goes by what the card offered
-  answer = {};
-  asks('a3', { server: 'github', tool: 'create_issue', device: undefined, device_mark: undefined, grant: { kind: 'app_tool', target: 'mcp__github__create_issue', label: 'using GitHub: create issue' } });
+  await until('the promise', () => /Always allowed\s*Ann won’t ask again before using start playtest/.test(toasts()));
+  asks('a3', GITHUB);
+  answer = { grant_saved: GITHUB.grant };
   await press('a3');
   await until('the promise', () => /Ann won’t ask again before opening an issue on GitHub/.test(toasts()));
 });
