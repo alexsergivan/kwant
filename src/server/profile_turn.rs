@@ -1394,6 +1394,90 @@ mod tests {
         assert_eq!(uses(readiness(&api, &profiles, &keyed, now())), (true, Some("Team key".into())));
     }
 
+    /// `base` with `id`'s last turn stored as `error`, limited until `until`.
+    fn last_error(mut base: Availability, id: &str, error: &str, until: Option<DateTime<Utc>>) -> Availability {
+        let state = LlmProfileState { profile_id: id.into(), limited_until: until, last_error: Some(error.into()) };
+        base.states.insert(id.into(), state);
+        base
+    }
+
+    /// This machine without a key of its own and two accounts with one each, "Work" before "Spare".
+    fn two_keys() -> (EngineReport, Vec<LlmProfile>) {
+        let api = report(EngineId::AnthropicApi, true, EngineStatus::NotInstalled);
+        let profiles = vec![
+            profile("prf_system_claude", "This machine", "system", 0, false),
+            profile("p_work", "Work", "api_key", 10, true),
+            profile("p_spare", "Spare", "api_key", 20, false),
+        ];
+        (api, profiles)
+    }
+
+    fn keyed() -> Availability {
+        Availability { with_key: HashSet::from(["p_work".to_string(), "p_spare".to_string()]), ..Default::default() }
+    }
+
+    #[test]
+    fn an_account_whose_key_was_refused_is_not_ready() {
+        let (api, profiles) = two_keys();
+        let alone = &profiles[..2];
+        assert_eq!(uses(readiness(&api, alone, &keyed(), now())), (true, Some("Work".into())));
+        let refused = last_error(keyed(), "p_work", "auth", None);
+        assert_eq!(readiness(&api, alone, &refused, now()), (false, None));
+        // Out of usage too, before and after the reset
+        for until in [now() + Duration::hours(1), now() - Duration::minutes(1)] {
+            let both = last_error(keyed(), "p_work", "auth", Some(until));
+            assert_eq!(readiness(&api, alone, &both, now()), (false, None), "{until}");
+        }
+    }
+
+    #[test]
+    fn a_working_account_is_named_instead_of_one_whose_key_was_refused() {
+        let (api, profiles) = two_keys();
+        let refused = last_error(keyed(), "p_work", "auth", None);
+        assert_eq!(uses(readiness(&api, &profiles, &refused, now())), (true, Some("Spare".into())));
+        // This machine's own key
+        let host = report(EngineId::AnthropicApi, true, EngineStatus::Ready);
+        assert_eq!(uses(readiness(&host, &profiles[..2], &refused, now())), (true, Some("This machine".into())));
+    }
+
+    #[test]
+    fn a_key_that_was_not_refused_is_as_ready_as_before() {
+        let (api, profiles) = two_keys();
+        let later = Some(now() + Duration::hours(1));
+        for (error, until) in [("quota", None), ("quota", later), ("unchecked", None), ("transient", None)] {
+            let avail = last_error(keyed(), "p_work", error, until);
+            assert_eq!(uses(readiness(&api, &profiles[..2], &avail, now())), (true, Some("Work".into())), "{error} {until:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_counts_only_for_an_account_that_runs_on_a_key() {
+        // This machine is judged by its engine's check, a sign-in or a Custom API account by its own
+        let host = report(EngineId::Claude, true, EngineStatus::Ready);
+        let refused = last_error(Availability::default(), "prf_system_claude", "auth", None);
+        assert_eq!(uses(readiness(&host, &alex()[..1], &refused, now())), (true, Some("This machine".into())));
+        let r = report(EngineId::Claude, true, EngineStatus::SignedOut);
+        let refused = last_error(signed_in(&["p_personal"]), "p_personal", "auth", None);
+        assert_eq!(uses(readiness(&r, &alex(), &refused, now())), (true, Some("Personal".into())));
+        let mut custom = profile("p_custom", "My gateway", "custom_api", 10, true);
+        custom.engine = "custom".into();
+        let r = report(EngineId::CustomApi, true, EngineStatus::NotInstalled);
+        let refused = last_error(signed_in(&["p_custom"]), "p_custom", "auth", None);
+        assert_eq!(uses(readiness(&r, &[custom], &refused, now())), (true, Some("My gateway".into())));
+    }
+
+    #[test]
+    fn a_turn_still_tries_a_key_that_was_refused() {
+        // Only what the person sees changes: nothing but a turn finds out that the key works again
+        let (_, profiles) = two_keys();
+        let refused = last_error(keyed(), "p_work", "auth", None);
+        let work = &profiles[1];
+        assert!(refused.usable(work, now()) && refused.signed_in_ignoring_limit(work));
+        assert!(refused.admits(work, now(), SignInBar::NotSignedOut) && refused.admits(work, now(), SignInBar::SignedIn));
+        let order = failover_order(&profiles[1..], Engine::Claude, None, true, &refused, now());
+        assert_eq!(order.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Work", "Spare"]);
+    }
+
     #[test]
     fn a_free_account_is_named_before_a_limited_one() {
         let r = report(EngineId::Claude, true, EngineStatus::SignedOut);
