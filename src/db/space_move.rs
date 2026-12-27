@@ -392,6 +392,9 @@ const SECRET_MIN: usize = 8;
 /// `password: [removed key]` for another secret.
 const HELD: &str = "<\u{E000}>";
 
+/// The same for a key that held the letters `aws` or `secret`: they still count for what comes after it.
+const HELD_AWS: &str = "<\u{E000}aws";
+
 /// A name whose value is a password even as a bare number. Never a count: those end in `tokens`.
 fn numeric_password(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
@@ -415,18 +418,24 @@ fn key_lines(text: &str) -> bool {
     })
 }
 
-/// Whether `text` has a word that makes a bare AWS key after it a secret.
-fn hints_at_aws(text: &str) -> bool {
+/// How far back a mention of AWS still makes a bare 40-character key a secret.
+const AWS_NEAR: usize = 80;
+
+/// How often `text` mentions AWS or a secret.
+fn aws_mentions(text: &str) -> usize {
     let t = text.to_ascii_lowercase();
-    t.contains("aws") || t.contains("secret")
+    t.matches("aws").count() + t.matches("secret").count()
 }
 
 /// Scrubs parsed JSON one string at a time, so what is removed never takes a number, a quote or the
 /// next field with it.
 #[derive(Default)]
 struct JsonScrub {
-    /// The end of what came before the current string: a bare AWS key only shows by its neighbour.
-    before: String,
+    /// Bytes since AWS or a secret was last mentioned: a bare AWS key only shows by its neighbour.
+    /// Strings that were hidden aren't counted.
+    since_aws: Option<usize>,
+    /// The last few bytes before the current string: a mention may go on from one string to the next.
+    tail: String,
     removed: usize,
     /// Fields under a secret name were dropped, however many.
     dropped: bool,
@@ -482,6 +491,7 @@ impl JsonScrub {
     fn string(&mut self, name: Option<&str>, secret: bool, s: &str) -> String {
         let key_line = self.follow_key(name, s);
         if key_line || (secret && s.len() >= SECRET_MIN) {
+            self.pass(s, true);
             return self.hide(s);
         }
         self.text(name, s)
@@ -501,15 +511,27 @@ impl JsonScrub {
         line && !s.trim().is_empty()
     }
 
-    /// Hides a whole string. If it mentioned AWS, what comes after it still counts as next to that.
+    /// Hides a whole string.
     fn hide(&mut self, s: &str) -> String {
         if s != REDACTED {
             self.removed += 1;
         }
-        if hints_at_aws(s) {
-            self.before.push_str("aws");
-        }
         REDACTED.into()
+    }
+
+    /// Notes what `s` means for the strings after it: whether AWS was mentioned, and how far back.
+    fn pass(&mut self, s: &str, hidden: bool) {
+        let room = if hidden { 0 } else { s.len() };
+        let text = std::mem::take(&mut self.tail) + &s.to_ascii_lowercase();
+        let here = ["aws", "secret"].iter().filter_map(|w| text.rfind(w)).max();
+        let here = here.map(|at| if hidden { 0 } else { text.len() - at });
+        self.since_aws = here.into_iter().chain(self.since_aws.map(|n| n + room)).min();
+        // One byte less than "secret"
+        let mut cut = text.len().saturating_sub(5);
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        self.tail = text[cut..].to_string();
     }
 
     /// One string, looked at twice: as it is written in the JSON, after its own key (`"pwd":"…"`),
@@ -517,7 +539,7 @@ impl JsonScrub {
     fn text(&mut self, name: Option<&str>, s: &str) -> String {
         let quoted = |s: &str| Value::from(s).to_string();
         let written = quoted(&s.replace(REDACTED, HELD));
-        let near = if hints_at_aws(&self.before) { "aws " } else { "" };
+        let near = if self.since_aws.is_some_and(|n| n <= AWS_NEAR) { "aws " } else { "" };
 
         let head = format!("{near}{}\"", name.map(|n| quoted(n) + ":").unwrap_or_default());
         // The space ends a value that has no quotes of its own; it may still take the closing quote
@@ -527,22 +549,14 @@ impl JsonScrub {
             let body = seen.strip_prefix(&head).map(|b| b.strip_suffix("\" ").unwrap_or(b.trim_end()));
             said = body
                 .and_then(|b| serde_json::from_str::<String>(&format!("\"{b}\"")).ok())
-                .map_or(HELD.to_string(), |b| b.replace(REDACTED, HELD));
+                .unwrap_or_else(|| REDACTED.into());
+            let held = if aws_mentions(&said) < aws_mentions(s) { HELD_AWS } else { HELD };
+            said = said.replace(REDACTED, held);
         }
         let (said, more) = scrub_value(&said);
         self.removed += n + more;
-        let clean = if n + more == 0 { s.to_string() } else { said.replace(HELD, REDACTED) };
-        // What was removed takes no room here, so it never pushes an earlier mention of AWS out of sight
-        if n + more == 0 {
-            self.before.push_str(&clean);
-        } else if hints_at_aws(s) || hints_at_aws(&clean) {
-            self.before.push_str("aws");
-        }
-        let mut cut = self.before.len().saturating_sub(80);
-        while !self.before.is_char_boundary(cut) {
-            cut += 1;
-        }
-        self.before.drain(..cut);
+        let clean = if n + more == 0 { s.to_string() } else { said.replace(HELD, REDACTED).replace(HELD_AWS, REDACTED) };
+        self.pass(s, n + more > 0);
         clean
     }
 }
@@ -1608,6 +1622,19 @@ mod tests {
         becomes(
             serde_json::json!([{"t": begin}, {"t": "aws"}, {"t": line}, aws]),
             serde_json::json!([{"t": HIDDEN}, {"t": HIDDEN}, {"t": line}, HIDDEN]),
+            3,
+        );
+        becomes(
+            serde_json::json!({"password": {"a": "what I saw", "s": 5000, "title": aws}}),
+            serde_json::json!({"password": {"a": HIDDEN, "s": 5000, "title": HIDDEN}}),
+            2,
+        );
+        // A key can hold the letters by chance, and what lies between may be dropped
+        let chance = "wJalrXUtnFEMIK7MDENGAwSRfiCYEXAMPLEKEY12";
+        let long = "words ".repeat(12);
+        becomes(
+            serde_json::json!(["aws", serde_json::json!([chance, {"password": long}, aws]).to_string()]),
+            serde_json::json!(["aws", serde_json::json!([HIDDEN, {}, HIDDEN]).to_string()]),
             3,
         );
         let five = |w: &str| serde_json::json!({"tokens": [w, w, w, w, w]}).to_string();
