@@ -1034,9 +1034,10 @@ task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
 The result is the routine run's reply or the hand-off's result message; otherwise the owner's latest
-reply in the task's chat since the task began. The owner's last two `task_update` notes are added.
-It is quoted as data, secrets masked, at most 3000 characters. With none, the prompt says no result
-was saved.
+reply in the task's chat since the task began. Only a real reply counts: a stop, a failed turn, a
+turn waiting for a usage limit, a shared file's line, a mission line and a card don't. With no reply,
+it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at most 3000
+characters. With none, the prompt says no result was saved.
 
 1. The challenger calls `audit_challenge {audit_id, risks: [{risk, evidence, evidence_ids?}]}` once:
    at most 5 risks, each with evidence (≤1000 chars); `evidence_ids` must be ids of the task's evidence. An empty list

@@ -96,6 +96,8 @@ struct Inner {
     holds: HashMap<String, Hold>,
     /// [`HOLD_LIMIT`] unless a test shortened it.
     hold_limit: Option<Duration>,
+    /// [`REPLY_WAIT`] unless a test shortened it.
+    reply_wait: Option<Duration>,
     /// The pictures of a running turn, by turn id (see [`TurnRegistry::note_screenshot`]).
     pictures: HashMap<String, TurnPictures>,
     /// Why each bot has its status, its held sends and recent client message ids (H4/H3).
@@ -142,6 +144,10 @@ pub struct TurnPictures {
 /// past it they go to the lead anyway. kwnt sets no limit on a turn's length; one waiting on the
 /// person's answer ends within 5 minutes.
 pub const HOLD_LIMIT: Duration = Duration::from_secs(600);
+
+/// How long the check of a task waits at most for the turn that handed it in to end: that turn's
+/// reply is saved only then (see `missions::auditor::drive`).
+pub const REPLY_WAIT: Duration = Duration::from_secs(120);
 
 /// A lead's turn that started hand-offs with the `delegate` tool.
 enum Hold {
@@ -667,6 +673,16 @@ impl TurnRegistry {
     /// Shortens the hold limit (tests).
     pub fn set_hold_limit(&self, limit: Duration) {
         self.lock().hold_limit = Some(limit);
+    }
+
+    /// How long a check waits for the owner's reply (see [`REPLY_WAIT`]).
+    pub fn reply_wait(&self) -> Duration {
+        self.lock().reply_wait.unwrap_or(REPLY_WAIT)
+    }
+
+    /// Shortens that wait (tests).
+    pub fn set_reply_wait(&self, limit: Duration) {
+        self.lock().reply_wait = Some(limit);
     }
 
     /// Notes the fresh tokens a running turn used so far, as its engine reports them.
