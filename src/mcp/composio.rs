@@ -259,7 +259,7 @@ fn connect_error(e: McpError) -> ComposioError {
             return ComposioError::Upstream(200, clip(&message, 200));
         }
         McpError::Startup { message, .. } | McpError::Transport(message) | McpError::Spawn(message) => message,
-        McpError::Timeout(..) | McpError::Closed => return ComposioError::Unreachable,
+        McpError::Timeout(..) | McpError::Closed | McpError::Cancelled(_) => return ComposioError::Unreachable,
     };
     match http_status(&message) {
         Some(401 | 403) => ComposioError::KeyRefused,
