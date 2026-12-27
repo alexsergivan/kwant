@@ -32,7 +32,7 @@ use super::facts::{Author, CiState, DevFacts, FileDiff, Kind, KwantRef, Links};
 use super::git::{GitError, Repo};
 use super::scan::{self, Finding, State, Tile};
 use crate::db::dev_prepush::{
-    PrepushGrantRow, PrepushRow, BLOCKED, CHECKING, CLEAR, GRANT_OVERRIDE, GRANT_RETRY, NEEDS_YOU_TRIES, OVERRIDDEN, PREPUSH_FAILED, PUSHED, RETRIED, SUPERSEDED,
+    last_try, PrepushGrantRow, PrepushRow, BLOCKED, CHECKING, CLEAR, GRANT_OVERRIDE, GRANT_RETRY, NEEDS_YOU_TRIES, OVERRIDDEN, PREPUSH_FAILED, PUSHED, RETRIED, SUPERSEDED,
 };
 use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{prod_floor, PrepushGrant};
@@ -475,13 +475,13 @@ fn prepush_answer_trailers(message: &str, open_titles: &[&str]) -> Vec<(String, 
 
 /// This push's `Prepush-Answer:` trailers, matched against the open blockers of the try before it
 /// (none for a first try, or when nothing before it counts as one, per
-/// [`crate::db::Database::prepush_previous_try`]). A trailer that names no open blocker of that
+/// [`previous_try`]). A trailer that names no open blocker of that
 /// try is dropped: it answers nothing.
 async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) -> Vec<Answered> {
     if !message.contains("Prepush-Answer:") {
         return Vec::new();
     }
-    let Ok(Some(prev)) = state.db.prepush_previous_try(row).await else { return Vec::new() };
+    let Ok(Some(prev)) = previous_try(state, row).await else { return Vec::new() };
     let Some(prev_card) = prev.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()) else { return Vec::new() };
     let blockers = prev_card["blockers"].as_array().cloned().unwrap_or_default();
     let open: Vec<&Value> = blockers.iter().filter(|b| !is_failed_check(&prev_card, b)).collect();
@@ -651,11 +651,18 @@ pub fn couldnt_check_row(row: &PrepushRow) -> bool {
 pub const RECHECK_MS: i64 = 10 * 60 * 1000;
 
 /// Whether card `row` waits for the person: blocked or failed, and either out of the bot's tries,
-/// held on a check kwant couldn't run, or stuck on the same findings two tries in a row. The
+/// held on a check kwant couldn't run, stuck on the same findings two tries in a row, or left by a
+/// bot that stopped without pushing a fix ([`follow_author`]). The
 /// card's `needs_you` and the Inbox badge both use it, and the Inbox lists the card as one "Needs
 /// you" row from that flag (the card stays the one place its problem is said).
 pub fn needs_you(row: &PrepushRow) -> bool {
-    (row.status == BLOCKED || row.status == PREPUSH_FAILED) && (row.tries >= NEEDS_YOU_TRIES || couldnt_run(row) || repeated_findings(row) || couldnt_check_row(row))
+    (row.status == BLOCKED || row.status == PREPUSH_FAILED) && (row.tries >= NEEDS_YOU_TRIES || couldnt_run(row) || repeated_findings(row) || couldnt_check_row(row) || stopped_without_push(row))
+}
+
+/// Whether the bot stopped without pushing a fix, though kwant resumed it for this card
+/// ([`follow_author`]): nobody is on it any more, so it waits for the person.
+pub fn stopped_without_push(row: &PrepushRow) -> bool {
+    row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["stopped_without_push"] == json!(true))
 }
 
 /// Whether this try's open findings are the same as the try before it's (Dec 14: kwant stops
@@ -663,6 +670,16 @@ pub fn needs_you(row: &PrepushRow) -> bool {
 /// findings, rather than waiting for all [`NEEDS_YOU_TRIES`]). Set on the card by [`check`].
 pub fn repeated_findings(row: &PrepushRow) -> bool {
     row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["repeated_findings"] == json!(true))
+}
+
+/// [`deny_text`] for bot `kwant_id`, which may not be the one that made the card: only that one is
+/// told that it stopped.
+fn deny_text_to(kwant_id: &str, row: &PrepushRow) -> String {
+    let text = deny_text(row);
+    if kwant_id != row.kwant_id && stopped_without_push(row) {
+        return text.replacen(YOU_STOPPED, "kwant has already handed the push to the person.", 1);
+    }
+    text
 }
 
 /// What the bot is told while its push waits.
@@ -686,10 +703,31 @@ const LAST_TRY_ASK: &str = "Don't commit or push again for these findings: kwant
      and what its reviewer said about each. Don't ask the person to push anyway or to override the card. If they ask you about it, say in \
      this chat, finding by finding, what's still open and why.";
 
+/// [`LAST_TRY_ASK`] for a push handed over because the bot stopped ([`stopped_without_push`]): the
+/// card tells the person they can ask the bot to fix it, so the bot may when they do.
+const STOPPED_ASK: &str = "If the person asks you to fix it, fix every finding above in code and push again (a new commit gets a new check). \
+     Don't ask the person to push anyway or to override the card. If they ask you about it, say in this chat, finding by finding, what's \
+     still open and why.";
+
+/// The first line for the bot that stopped ([`stopped_without_push`]).
+const YOU_STOPPED: &str = "You stopped without pushing a fix for it, so kwant has handed the push to the person.";
+
+/// What the bot does once kwant has handed `row`'s push to the person.
+fn handed_ask(row: &PrepushRow) -> &'static str {
+    if stopped_without_push(row) {
+        STOPPED_ASK
+    } else {
+        LAST_TRY_ASK
+    }
+}
+
 /// "Try N of 5: kwant has handed the push to the person" (tries used up), or the same sentence for
-/// a hand-off because two tries in a row found the same thing.
+/// a hand-off because two tries in a row found the same thing, or because the bot stopped without
+/// pushing a fix.
 fn handed_to_person(row: &PrepushRow) -> String {
-    if repeated_findings(row) && row.tries < NEEDS_YOU_TRIES {
+    if stopped_without_push(row) {
+        YOU_STOPPED.into()
+    } else if repeated_findings(row) && row.tries < NEEDS_YOU_TRIES {
         format!("Try {} found the same thing as the one before it, so kwant has handed the push to the person instead of trying again.", row.tries.max(1))
     } else if row.tries > NEEDS_YOU_TRIES {
         format!("Try {}, and the limit is {NEEDS_YOU_TRIES} tries: kwant has already handed the push to the person.", row.tries)
@@ -707,7 +745,7 @@ fn pushed_again_text(row: &PrepushRow) -> String {
          the card is blocked again until the person overrides it again"
     );
     if needs_you(row) {
-        format!("{head}. {}\n{LAST_TRY_ASK}", handed_to_person(row))
+        format!("{head}. {}\n{}", handed_to_person(row), handed_ask(row))
     } else {
         format!("{head} (or a new commit gets a new check).")
     }
@@ -809,9 +847,10 @@ fn deny_text_for(row: &PrepushRow) -> String {
             }
             if needs_you(row) {
                 format!(
-                    "kwant's pre-push check blocked this push of {branch} (card {id}). Nothing was pushed. {}\n{}\n{LAST_TRY_ASK} {AS_DATA}",
+                    "kwant's pre-push check blocked this push of {branch} (card {id}). Nothing was pushed. {}\n{}\n{} {AS_DATA}",
                     handed_to_person(row),
-                    lines.join("\n")
+                    lines.join("\n"),
+                    handed_ask(row)
                 )
             } else {
                 format!(
@@ -1307,6 +1346,100 @@ pub async fn same_repo(state: &AppState, a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the cards of folders `a` and `b` are of one repo ([`same_repo`]), or `None` when kwant
+/// can't tell: a GitHub tool's card (`mcp:`) has no folder, and a removed worktree is gone.
+async fn one_repo(state: &AppState, a: &str, b: &str) -> Option<bool> {
+    if a == b {
+        return Some(true);
+    }
+    if a.starts_with("mcp:") || b.starts_with("mcp:") {
+        return None;
+    }
+    let (a, b) = (Path::new(a), Path::new(b));
+    if same_repo(state, a, b).await {
+        return Some(true);
+    }
+    let there = Repo::local(a, &state.config.data_dir).await.is_ok() && Repo::local(b, &state.config.data_dir).await.is_ok();
+    there.then_some(false)
+}
+
+/// Whether the push of card `newer` takes over from card `older` (another card of a branch of that
+/// name): yes in one folder; in another checkout of the same repo only for the same bot, or when the
+/// newer commit contains the older one; never in another repo. `None` when kwant can't tell whether
+/// it is one repo ([`one_repo`]).
+async fn takes_over(state: &AppState, newer: &PrepushRow, older: &PrepushRow) -> Option<bool> {
+    if newer.folder == older.folder {
+        return Some(true);
+    }
+    match one_repo(state, &newer.folder, &older.folder).await {
+        Some(true) => Some(follows(state, newer, older).await),
+        other => other,
+    }
+}
+
+/// [`takes_over`] between two checkouts of one repo. A commit git can't find there isn't contained.
+async fn follows(state: &AppState, newer: &PrepushRow, older: &PrepushRow) -> bool {
+    if newer.created_at < older.created_at {
+        return false;
+    }
+    if newer.kwant_id == older.kwant_id {
+        return true;
+    }
+    let Ok(repo) = Repo::local(Path::new(&newer.folder), &state.config.data_dir).await else { return false };
+    repo.is_ancestor(&older.head_sha, &newer.head_sha).await.unwrap_or(false)
+}
+
+/// The cards made before `row` that it [`takes_over`] from, newest first: what its tries and its
+/// previous try are read from. A card of another checkout that is still checking says nothing yet.
+async fn cards_before(state: &AppState, row: &PrepushRow) -> Result<Vec<PrepushRow>, crate::db::DbError> {
+    let mut one: BTreeMap<String, bool> = BTreeMap::new();
+    let mut out = Vec::new();
+    for card in state.db.prepush_cards_before(&row.space_id, &row.folder, &row.branch, Some(&row.id)).await? {
+        if card.folder != row.folder {
+            if card.status == CHECKING {
+                continue;
+            }
+            let same = match one.get(&card.folder) {
+                Some(same) => *same,
+                None => one_repo(state, &row.folder, &card.folder).await == Some(true),
+            };
+            one.insert(card.folder.clone(), same);
+            if !same || !follows(state, row, &card).await {
+                continue;
+            }
+        }
+        out.push(card);
+    }
+    Ok(out)
+}
+
+/// The try before `row`'s, from any checkout of its repo ([`last_try`]). `None` for a first try.
+async fn previous_try(state: &AppState, row: &PrepushRow) -> Result<Option<PrepushRow>, crate::db::DbError> {
+    let cards = cards_before(state, row).await?;
+    Ok(last_try(&cards).map(|(card, _)| card.clone()))
+}
+
+/// The tries before card `row` when other checkouts of its repo count too, or `None` when only its
+/// own folder does: the count the database made is right then.
+async fn tries_elsewhere(state: &AppState, row: &PrepushRow) -> Result<Option<i64>, crate::db::DbError> {
+    let cards = cards_before(state, row).await?;
+    let elsewhere = cards.iter().any(|c| c.folder != row.folder);
+    Ok(elsewhere.then(|| last_try(&cards).map_or(0, |(_, tries)| tries)))
+}
+
+/// The card a push of commit `sha` already waits on in another checkout of the repo, so pushing it
+/// from here changes nothing about it. A card kwant couldn't check, or whose review it couldn't run,
+/// is no answer (this checkout gets its own check), and neither is one whose override was used.
+async fn waiting_elsewhere(state: &AppState, space_id: &str, key: &str, branch: &str, sha: &str) -> Option<PrepushRow> {
+    for card in state.db.prepush_cards_waiting(space_id, branch).await.ok()? {
+        let answers = card.head_sha == sha && card.folder != key && card.overridden_by.is_none() && !couldnt_run(&card) && !couldnt_check_row(&card);
+        if answers && one_repo(state, key, &card.folder).await == Some(true) {
+            return Some(card);
+        }
+    }
+    None
+}
+
 /// The push address of `origin` in `dir`, without a trailing `/` or `.git`.
 async fn push_address(state: &AppState, dir: &Path) -> Option<String> {
     let repo = Repo::local(dir, &state.config.data_dir).await.ok()?;
@@ -1361,14 +1494,17 @@ async fn gate_card(
             row = None;
             fresh_start = true;
         } else if r.status == SUPERSEDED {
+            if let Some(card) = waiting_elsewhere(state, space_id, &key, &branch, &sha).await {
+                return Err(deny_text_to(kwant_id, &card).into());
+            }
             // The bot pushes an older commit again: its card waits for the person again, and is
             // now the branch's one waiting card
             if let Some(again) = state.db.revive_superseded_prepush_card(&r.id).await.ok().flatten() {
                 notify(state, &again);
                 supersede_beside(state, &again).await;
-                return Err(deny_text(&again).into());
+                return Err(deny_text_to(kwant_id, &again).into());
             }
-            return Err(deny_text(r).into());
+            return Err(deny_text_to(kwant_id, r).into());
         } else if r.status == PUSHED && on_remote {
             // prepush-friction d: the override's one push went (kwant may have sent it itself, on
             // the person's press) and the remote has this commit: nothing more to send, so the
@@ -1386,6 +1522,11 @@ async fn gate_card(
     let row = match row {
         Some(r) => r,
         None => {
+            if !fresh_start {
+                if let Some(card) = waiting_elsewhere(state, space_id, &key, &branch, &sha).await {
+                    return Err(deny_text_to(kwant_id, &card).into());
+                }
+            }
             let made = state
                 .db
                 .insert_prepush_card(space_id, kwant_id, &key, &branch, &sha, CHECKING, None, fresh_start)
@@ -1393,6 +1534,7 @@ async fn gate_card(
                 .map_err(|e| format!("kwant couldn't save its pre-push card: {e}"))?;
             match made {
                 Some(r) => {
+                    let r = if fresh_start { r } else { count_elsewhere(state, r).await };
                     notify(state, &r);
                     supersede_beside(state, &r).await;
                     // The person's Retry follows the bot's push to its new card, for the card's story
@@ -1416,7 +1558,7 @@ async fn gate_card(
             let note = note_for(&row);
             Ok(Checked { id: row.id, status: row.status, branch, head_sha: sha, grant, note })
         }
-        _ => Err(Held { text: deny_text(&row), checking: (row.status == CHECKING).then(|| row.id.clone()) }),
+        _ => Err(Held { text: deny_text_to(kwant_id, &row), checking: (row.status == CHECKING).then(|| row.id.clone()) }),
     }
 }
 
@@ -1436,11 +1578,38 @@ async fn grant_for(state: &AppState, kwant_id: &str, card: &PrepushRow) -> Optio
     covers.then(|| PrepushGrant { id: row.id, kind: row.kind, pressed_card_id: row.card_id, card_id: card.id.clone() })
 }
 
-/// Makes the other waiting cards of `newer`'s branch `superseded` and tells open pages (0.9.7).
+/// The new card `row`, its try counted over the repo's other checkouts too ([`tries_elsewhere`]).
+async fn count_elsewhere(state: &AppState, row: PrepushRow) -> PrepushRow {
+    let counted = match tries_elsewhere(state, &row).await {
+        Ok(Some(tries)) => state.db.set_prepush_tries(&row.id, tries + 1).await,
+        Ok(None) => return row,
+        Err(e) => Err(e),
+    };
+    match counted {
+        Ok(r) => r.unwrap_or(row),
+        Err(e) => {
+            tracing::warn!(card = %row.id, "dev: could not count the pre-push tries of other checkouts: {e}");
+            row
+        }
+    }
+}
+
+/// Makes the waiting cards that `newer` [`takes_over`] from `superseded` and tells open pages (0.9.7),
+/// in its folder and in the other checkouts of its repo (held-push-card-stays-current).
 async fn supersede_beside(state: &AppState, newer: &PrepushRow) {
-    match state.db.supersede_prepush_cards_beside(newer).await {
-        Ok(rows) => rows.iter().for_each(|r| notify(state, r)),
-        Err(e) => tracing::warn!(card = %newer.id, "dev: could not supersede older pre-push cards: {e}"),
+    let waiting = state.db.prepush_cards_waiting(&newer.space_id, &newer.branch).await.unwrap_or_else(|e| {
+        tracing::warn!(card = %newer.id, "dev: could not read the branch's waiting pre-push cards: {e}");
+        Vec::new()
+    });
+    for card in waiting.iter().filter(|c| c.id != newer.id) {
+        if takes_over(state, newer, card).await != Some(true) {
+            continue;
+        }
+        match state.db.supersede_prepush_card(&card.id, newer).await {
+            Ok(Some(r)) => notify(state, &r),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(card = %newer.id, "dev: could not supersede an older pre-push card: {e}"),
+        }
     }
 }
 
@@ -1546,7 +1715,7 @@ fn couldnt_run_window() -> Duration {
 /// trying again up to [`COULDNT_RUN_RETRIES`] times over about [`couldnt_run_window`], in case
 /// another reviewer becomes available here, before the person ever sees this card. `origin` is
 /// the turn that made this push (captured by [`gate_card`] before spawning this), so a blocked
-/// card can resume it once ([`resume_author`]), rather than waiting for the person to notice.
+/// card can resume it ([`follow_author`]), rather than waiting for the person to notice.
 pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, origin: Option<crate::server::turns::ActiveTurn>) {
     let started = std::time::Instant::now();
     let mut outcome = attempt(&state, &row, &src, &base, CHECK_TIMEOUT).await;
@@ -1570,14 +1739,14 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
     }
     // review-runs-elsewhere A3: a check kwant couldn't run uses none of the bot's tries
     if card["check_couldnt_run"] == json!(true) || (status == PREPUSH_FAILED && couldnt_check(&card)) {
-        if let Err(e) = state.db.prepush_uncount_try(&row.id).await {
+        if let Err(e) = uncount_try(&state, &row).await {
             tracing::warn!(card = %row.id, "dev: could not give a pre-push try back: {e}");
         }
     }
     // Dec 14: two tries in a row with the same open findings hand the push to the person early,
     // rather than waiting for all NEEDS_YOU_TRIES (the bot is stuck, not making progress)
     if status == BLOCKED || status == PREPUSH_FAILED {
-        match state.db.prepush_previous_try(&row).await {
+        match previous_try(&state, &row).await {
             Ok(Some(prev)) => {
                 let prev_card: Value = prev.card.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
                 let (a, b) = (findings_signature(&prev_card), findings_signature(&card));
@@ -1593,7 +1762,7 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
         Ok(Some(r)) => {
             notify(&state, &r);
             if (status == BLOCKED || status == PREPUSH_FAILED) && !needs_you(&r) {
-                resume_author(&state, &r, origin).await;
+                follow_author(&state, &r, origin).await;
             }
             // prepush-wait-closes-with-card: the branch's push is clear, so the bot no longer
             // waits on the person over its pre-push card
@@ -1606,33 +1775,145 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
     }
 }
 
+/// Gives `row`'s try back: its `tries` is the bot's tries so far (at least 1), in this folder and in
+/// the repo's other checkouts.
+async fn uncount_try(state: &AppState, row: &PrepushRow) -> Result<(), crate::db::DbError> {
+    match tries_elsewhere(state, row).await? {
+        Some(tries) => state.db.set_prepush_tries(&row.id, tries.max(1).min(row.tries)).await?,
+        None => state.db.prepush_uncount_try(&row.id).await?,
+    };
+    Ok(())
+}
+
+/// How many turns kwant starts for one blocked card before the card waits for the person.
+const MAX_RESUMES: u32 = 2;
+/// How often [`follow_author`] looks whether the bot is still at work.
+const FOLLOW_POLL: Duration = Duration::from_secs(2);
+
 /// Dec 14, prepush-bots-fix step 3 (Oleks, angry, at a bot's card asking him to push anyway):
 /// every pre-push blocker is the bots' own job to clear, so once `row`'s card is blocked and the
-/// turn that pushed it has since ended (a push is a tool call inside a turn; that turn usually
-/// ends normally long before this check, which runs in the background, is done), kwant resumes
-/// that bot's turn itself, once, with what to fix — the person never has to notice or say "try
-/// again." Still running (`has_turn`), or no turn found (a person's own push, say): left alone,
-/// since that turn (or the person) can still see the card on its own.
-async fn resume_author(state: &AppState, row: &PrepushRow, origin: Option<crate::server::turns::ActiveTurn>) {
+/// turn that pushed it has ended (a push is a tool call inside a turn; that turn usually ends
+/// normally long before this check, which runs in the background, is done), kwant resumes that bot's
+/// turn itself with what to fix: the person never has to notice or say "try again." A turn still
+/// running is left alone until it ends, since it can see the card on its own.
+///
+/// held-push-card-stays-current: a turn can also end without a new push, and then nobody was on the
+/// push while its card still said the bot is fixing it. So kwant looks again when the bot is done,
+/// and resumes it at most [`MAX_RESUMES`] times for one card; after that, or once the person stops
+/// the bot, the card waits for the person ([`stopped_without_push`]). A new push of the branch ends
+/// this at once (its own card has its own), and so does the person settling the card. A person's
+/// own push has no `origin`: nothing is resumed or marked.
+async fn follow_author(state: &AppState, row: &PrepushRow, origin: Option<crate::server::turns::ActiveTurn>) {
     let Some(origin) = origin else { return };
-    if state.turns.has_turn(&origin.turn_id) {
-        return;
+    let mut ended_without_push = state.turns.has_turn(&origin.turn_id);
+    let mut stopped = false;
+    if ended_without_push {
+        until_idle(state, row, &origin).await;
+        stopped = state.turns.board(|b| b.marks.get(&origin.kwant_id).and_then(|m| m.last_outcome)) == Some("cancelled");
     }
-    let Ok(Some(kwant)) = state.db.get_kwant(&origin.kwant_id).await else { return };
-    let (channel_id, thread_id) = match &origin.thread_id {
+    let mut resumes = 0;
+    loop {
+        let now = match still_the_bots(state, row).await {
+            Ok(Some(now)) => now,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(card = %row.id, "dev: could not read a blocked pre-push card, trying again: {e}");
+                tokio::time::sleep(RETRY_PAUSE).await;
+                continue;
+            }
+        };
+        if stopped || resumes == MAX_RESUMES {
+            break;
+        }
+        resumes += 1;
+        let Some(turn) = resume_author(state, &now, &origin, ended_without_push, resumes == MAX_RESUMES).await else { break };
+        ended_without_push = true;
+        until_idle(state, row, &origin).await;
+        stopped = turn.is_cancelled();
+    }
+    match state.db.mark_prepush_stopped(row).await {
+        Ok(Some(r)) => notify(state, &r),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(card = %row.id, "dev: could not hand a pre-push card to the person: {e}"),
+    }
+}
+
+/// Card `row` as it is now while it is still its bot's to clear, or `None`: settled, handed to the
+/// person, or followed by a push that [`takes_over`] from it. One kwant can't compare may be the fix,
+/// so it counts.
+async fn still_the_bots(state: &AppState, row: &PrepushRow) -> Result<Option<PrepushRow>, crate::db::DbError> {
+    let Some(now) = state.db.prepush_card(&row.id).await? else { return Ok(None) };
+    let held = (now.status == BLOCKED || now.status == PREPUSH_FAILED) && now.overridden_by.is_none() && !needs_you(&now);
+    if !held {
+        return Ok(None);
+    }
+    for newer in state.db.prepush_cards_since(row).await? {
+        if takes_over(state, &newer, row).await != Some(false) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(now))
+}
+
+/// Returns once the bot that pushed `row` has nothing under way that could still push the fix.
+async fn until_idle(state: &AppState, row: &PrepushRow, origin: &crate::server::turns::ActiveTurn) {
+    loop {
+        tokio::time::sleep(FOLLOW_POLL).await;
+        if !still_at_work(state, row, origin).await {
+            return;
+        }
+    }
+}
+
+/// Whether the bot may still be on `row`'s push: a turn kwant started for the card, any turn of the
+/// bot or work in the chat it pushed from, a turn there parked for later (a usage limit), or a task
+/// it handed on since the push.
+async fn still_at_work(state: &AppState, row: &PrepushRow, origin: &crate::server::turns::ActiveTurn) -> bool {
+    if state.turns.has_job(&row.id) || state.turns.has_job(&origin.context_id) || state.turns.active_turns().iter().any(|t| t.kwant_id == origin.kwant_id) {
+        return true;
+    }
+    let (channel_id, thread_id) = chat_of(origin);
+    if state.db.parked_waiting_in(&origin.kwant_id, channel_id.as_deref(), thread_id.as_deref()).await.unwrap_or(false) {
+        return true;
+    }
+    let handed_on = state.db.list_delegations(Some(&origin.kwant_id), None, 100).await.unwrap_or_default();
+    handed_on.iter().any(|d| d.is_open() && d.created_at.timestamp_millis() >= row.created_at)
+}
+
+/// The channel and thread a turn ran in; neither in the bot's direct chat.
+fn chat_of(turn: &crate::server::turns::ActiveTurn) -> (Option<String>, Option<String>) {
+    match &turn.thread_id {
         Some(t) => (None, Some(t.clone())),
-        None if origin.context_id == origin.kwant_id => (None, None),
-        None => (Some(origin.context_id.clone()), None),
+        None if turn.context_id == turn.kwant_id => (None, None),
+        None => (Some(turn.context_id.clone()), None),
+    }
+}
+
+/// Starts a new turn of the bot that pushed `row`, in the chat it pushed from, with what is still
+/// open. `ended_without_push`: a turn that knew about the card ended without a new push; `last`:
+/// kwant starts no other turn for this card. The turn's stop token, or `None` when it couldn't start.
+async fn resume_author(
+    state: &AppState,
+    row: &PrepushRow,
+    origin: &crate::server::turns::ActiveTurn,
+    ended_without_push: bool,
+    last: bool,
+) -> Option<tokio_util::sync::CancellationToken> {
+    let kwant = state.db.get_kwant(&origin.kwant_id).await.ok().flatten()?;
+    let (channel_id, thread_id) = chat_of(origin);
+    let (branch, id) = (&row.branch, &row.id);
+    let why = if ended_without_push {
+        format!("You ended your turn without a new push of {branch}, and its pre-push card {id} is still blocked, so this is a new turn")
+    } else {
+        format!("Your turn had already ended when kwant finished checking your push of {branch} (card {id}), so this is a new turn")
     };
-    let prompt = format!(
-        "[Your turn had already ended when kwant finished checking your push of {} (card {}), so this is a new turn]\n{}",
-        row.branch,
-        row.id,
-        deny_text(row)
-    );
+    let after = if last { ". It is the last one kwant starts for this card: without a new push, the card waits for the person" } else { "" };
+    let prompt = format!("[{why}{after}]\n{}", deny_text(row));
     let job = state.turns.start_job([origin.context_id.clone(), row.id.clone()]);
-    let Ok(scope) = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await else { return };
+    let scope = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await.ok()?;
+    let turn = job.token.clone();
     crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false);
+    Some(turn)
 }
 
 /// What a card checks: the commits in a repo kwant can read, or the files a GitHub tool sends.
@@ -2371,6 +2652,9 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
         "auto_retried": card.as_ref().is_some_and(|c| c["auto_retried"] == json!(true)),
         // prepush-no-history: kwant couldn't check this push at all, and won't on its own
         "couldnt_check": couldnt_check_row(row),
+        // held-push-card-stays-current: the bot stopped without pushing a fix, so the card waits
+        // for the person and says so
+        "stopped_without_push": needs_you(row) && stopped_without_push(row),
         "last_override": row.overridden_by.as_ref().filter(|_| row.status != OVERRIDDEN && row.status != PUSHED).map(|by| json!({"by": by, "reason": row.override_reason, "at": row.overridden_at})),
         "card": card,
         // 0.9.7: the person's Retry or Override grant on this card, and the card that replaced a
@@ -4607,6 +4891,30 @@ mod tests {
         assert!(!stripped.contains("override"), "no ask to override: {t}");
         assert!(!stripped.contains("push anyway"), "no ask to push anyway: {t}");
         assert!(!stripped.contains("ask the person"), "no other ask of the person left over: {t}");
+    }
+
+    /// held-push-card-stays-current: a card its bot stopped on without pushing a fix waits for the
+    /// person at any try, says so in one flag, and tells the bot it may fix it when they ask.
+    #[test]
+    fn a_push_its_bot_stopped_on_waits_for_the_person_and_says_so() {
+        let c = json!({"blockers": [{"source": "review", "severity": "high", "title": "count() ignores the widgets"}]});
+        let v = card_json(&row(BLOCKED, Some(c.clone())), None);
+        assert_eq!((&v["needs_you"], &v["fixing"], &v["stopped_without_push"]), (&json!(false), &json!(true), &json!(false)), "{v}");
+
+        let mut left = c;
+        left["stopped_without_push"] = json!(true);
+        for status in [BLOCKED, PREPUSH_FAILED] {
+            let v = card_json(&row(status, Some(left.clone())), None);
+            assert_eq!((&v["needs_you"], &v["fixing"], &v["stopped_without_push"]), (&json!(true), &json!(false), &json!(true)), "{v}");
+        }
+        let t = deny_text(&row(BLOCKED, Some(left.clone())));
+        assert!(t.contains("You stopped without pushing a fix for it, so kwant has handed the push to the person."), "{t}");
+        assert!(t.contains("If the person asks you to fix it, fix every finding above in code and push again"), "{t}");
+        assert!(!t.contains("Don't commit or push again"), "the person may ask for the fix: {t}");
+        assert_never_asks_for_override_or_push_anyway(&t);
+        // Once the card is settled, it waits no more and says it no more
+        let v = card_json(&row(OVERRIDDEN, Some(left)), None);
+        assert_eq!((&v["needs_you"], &v["stopped_without_push"]), (&json!(false), &json!(false)), "{v}");
     }
 
     #[test]

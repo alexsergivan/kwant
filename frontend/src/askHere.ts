@@ -542,17 +542,17 @@ export const markHandledHint = (bot: string, push = false): string => `Hides thi
  */
 export const stripOwnsRetry = (asks: readonly AwayItem[]): boolean => asks.some((a) => askAction(a) === 'run_again');
 
-type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'> & Partial<Pick<PrepushCard, 'fixing'>>;
+type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'> & Partial<Pick<PrepushCard, 'fixing' | 'stopped_without_push'>>;
 
 /**
  * What the held card is doing, from its phase. prepush-bots-fix (Oleks, Dec 14): the card has no "try again" or "run the
  * checks again" any more. `fixing`: the bot owns it (P3, or P7 while kwant re-runs a check); `stuck`: kwant handed it
- * to the person (P4). The hint never asks the person to push anyway or to have the bot try again.
+ * to the person (P4); `stopped`: handed over because the bot stopped without pushing a fix. The hint never asks the person to push anyway or to have the bot try again.
  */
-export type HoldChoices = 'fixing' | 'stuck' | null;
+export type HoldChoices = 'fixing' | 'stuck' | 'stopped' | null;
 export const holdChoices = (c: HoldCard): HoldChoices => {
   const p = phaseOf(c as PrepushCard);
-  if (p === 'P4') return 'stuck';
+  if (p === 'P4') return c.stopped_without_push ? 'stopped' : 'stuck';
   if (p === 'P3' || p === 'P7') return 'fixing';
   return null;
 };
@@ -563,7 +563,9 @@ export const holdHint = (choices: HoldChoices, bot: string): string =>
     ? `${bot.trim() || 'The bot'} is fixing it, and the checks run again by themselves. Nothing to do here.`
     : choices === 'stuck'
       ? 'The bots couldn’t clear it. Its check card says what is stuck.'
-      : 'See it on its check card.';
+      : choices === 'stopped'
+        ? `${bot.trim() || 'The bot'} stopped without pushing a fix. Its check card says what’s still open.`
+        : 'See it on its check card.';
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

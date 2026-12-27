@@ -144,6 +144,11 @@ export interface PrepushCard {
    * on its own. The server's `couldnt_check`; false on an older server.
    */
   couldnt_check: boolean;
+  /**
+   * held-push-card-stays-current: the bot stopped without pushing a fix, though kwant resumed it, so the push waits for
+   * the person. Absent when it didn't, or on an older server.
+   */
+  stopped_without_push?: boolean;
   /** The checks ran past their time limit (the inner card's `timed_out`): that commit is never checked again. */
   timed_out: boolean;
   /** Every reviewer kwant tried, when the server sends them (review-runs-elsewhere A2). */
@@ -357,6 +362,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     reviewer: rv && str(rv.name, 80) ? { name: str(rv.name, 80)!, engine: str(rv.engine, 40), model: str(rv.model, 80) } : null,
     review_failed: inner?.review_failed === true,
     couldnt_check: raw.couldnt_check === true,
+    ...(raw.stopped_without_push === true && held ? { stopped_without_push: true } : {}),
     timed_out: inner?.timed_out === true,
     review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
     review_reason: inner ? noRerunAsk(str(inner.review_reason, 160)) : null,
@@ -727,6 +733,8 @@ export function footer(c: PrepushCard, bot: string): string {
       // prepush-no-history M1 (Mira's copy.md): no bot tried anything on a push kwant couldn't check, so it says who
       // starts the re-check instead of "the bots stopped trying".
       if (c.couldnt_check) return couldntCheckLine(c, bot);
+      // held-push-card-stays-current: nobody is on it, so it says how to get it going again. It never asks for the override.
+      if (c.stopped_without_push) return `The push waits for you: tell ${bot} here to fix it and push again. It’s also in your Inbox.`;
       // prepush-bots-fix: only after kwant handed it off. No "try again": the lines above say what is stuck.
       return `The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.`;
     case 'P6':
@@ -750,6 +758,7 @@ export function footer(c: PrepushCard, bot: string): string {
 }
 
 export function needsYouLead(c: PrepushCard, bot: string): string {
+  if (c.stopped_without_push) return `${bot} stopped without pushing a fix.`;
   const n = openCount(c);
   const t = c.try_no ?? c.tries;
   if (n === 0)
