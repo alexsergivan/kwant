@@ -36,6 +36,7 @@ pub mod spend_stop;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;
+pub mod thread_words;
 pub mod run_cost;
 pub mod scheduler;
 pub mod scheduler_heartbeat;

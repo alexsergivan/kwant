@@ -4169,6 +4169,10 @@ async fn run_kwant_turn_inner(
         if let Some(note) = super::reactions::feedback_note(&db, &context_id, &target_kwant.name).await {
             final_prompt.push_str(&note);
         }
+        // What the person told a teammate in a hand-off's thread. Boxed: this turn's future is large
+        let hears = super::thread_words::hears(&opts, stage_message.as_ref());
+        let (words, words_told) = Box::pin(super::thread_words::note(state, target_kwant, tag, hears)).await;
+        final_prompt.push_str(&words);
         // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
         // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
         let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
@@ -5466,6 +5470,7 @@ async fn run_kwant_turn_inner(
                 // 15 s: a covered site may test its MCP server first (bounded at 6 s)
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(15), probe).await;
             }
+            Box::pin(super::thread_words::told(state, &words_told)).await;
             return Ok(reply_text);
         }
         let why = match driver_result {
@@ -6487,10 +6492,8 @@ async fn send_to_thread(
     if super::spaces::ensure_active(&state, &SpaceId::new(&kwant.space_id)).await.is_err() {
         return Err(StatusCode::CONFLICT);
     }
-    let depth = match state.db.delegation_for_thread(&thread.id).await.ok().flatten() {
-        Some(d) => d.depth,
-        None => 0,
-    };
+    let hand_off = state.db.delegation_for_thread(&thread.id).await.ok().flatten();
+    let depth = hand_off.as_ref().map_or(0, |d| d.depth);
     let user_msg = NewMessage {
         channel_id: None,
         direct_kwant_id: None,
@@ -6528,6 +6531,9 @@ async fn send_to_thread(
     }
 
     let job = state.turns.start_job([saved.id.clone(), thread.id.clone()]);
+    if hand_off.is_some() {
+        super::thread_words::sent(&state, &saved).await;
+    }
     let scope = scope_for(&state, &kwant, None, Some(thread.id.clone()), &job, depth).await.map_err(|_| StatusCode::NOT_FOUND)?;
     let mut opts = TurnOpts {
         nav_prompt: Some(payload.prompt.clone()),
@@ -6540,6 +6546,7 @@ async fn send_to_thread(
     // H3: the message is saved and shows; its turn waits while the bot is stuck or waits on the person
     let held = super::bot_status::hold_from(&state, &kwant, &thread.id, "message", &saved.id, from_person).await;
     let held_id = held.as_ref().map(|_| saved.id.clone());
+    let message_id = saved.id.clone();
     tokio::spawn(async move {
         let _job = job;
         // After the older messages the person held in this thread (27d)
@@ -6549,7 +6556,10 @@ async fn send_to_thread(
                 None => return,
             }
         }
-        run_kwant_turn(&scope, &target, prompt, opts).await;
+        let answered = run_kwant_turn(&scope, &target, prompt, opts).await.is_some();
+        if let (true, true, Some(thread_id)) = (answered, hand_off.is_some(), &scope.thread_id) {
+            super::thread_words::answered(&scope.state, &message_id, thread_id, &target.name).await;
+        }
     });
     let mut reply = json!({
         "status": "dispatched",
