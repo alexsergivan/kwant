@@ -2534,9 +2534,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onReach: (answered) => {
         link.reach(answered);
         if (!answered) return;
-        dropped = true; // when the stream opens, the chat is read once more
+        dropped = true; // when the stream is live, the chat is read once more
         void withoutLive.read();
       },
+      held: () => link.waiting(),
     });
 
     return () => {
