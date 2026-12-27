@@ -37,7 +37,7 @@ printf '%s' "$last" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
 file="$KWNT_TEST_BEHAVE/$me"
 case "$last" in
   *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
-  *"finished the task you delegated"*|*"tasks you delegated have ended"*) [ -f "$file.resume" ] && file="$file.resume" ;;
+  *"finished the task you delegated"*|*"tasks you delegated have ended"*|*"The task you delegated to "*" ended without a result"*) [ -f "$file.resume" ] && file="$file.resume" ;;
 esac
 if [ ! -f "$file" ]; then
   echo '{"type":"result","is_error":false,"num_turns":1,"result":"Done."}'
@@ -865,9 +865,16 @@ async fn a_teammate_still_on_the_same_task_is_waited_for() {
 
 // --- continue-knows-who-finished: what a held-back teammate waits for may be over by the time of Continue ---
 
+/// The prompts that resumed lead `name` with how its hand-offs ended, oldest first. One that ended
+/// alone without a result has an opening of its own.
+fn resumed_with(name: &str) -> Vec<String> {
+    let openings = ["tasks you delegated have ended", "finished the task you delegated", "ended without a result"];
+    prompts_of(name).into_iter().filter(|p| openings.iter().any(|o| p.contains(o))).collect()
+}
+
 /// How often lead `name` was resumed with results.
 fn resumes(name: &str) -> usize {
-    prompts_of(name).iter().filter(|p| p.contains("tasks you delegated have ended") || p.contains("finished the task you delegated")).count()
+    resumed_with(name).len()
 }
 
 /// The person asks `names[0]`, the lead, for something, and it answers with `reply` when this request
@@ -1092,8 +1099,11 @@ async fn a_refusal_before_the_pause_stays_one(n: u32, on_it: bool) {
     }
     older_task(&env, &channel, lead, an).await;
     wait_for("the older task to run", || async { !prompts_of(&an_name).is_empty() }).await;
+    // By its id: after the pause it isn't among the newest that `delegation_to` looks through
+    let older = delegation_to(&env, lead, an).await.unwrap().id;
+    let older_ended = || async { env.state.db.get_delegation(&older).await.unwrap().unwrap().status == "completed" };
     if !on_it {
-        wait_for("the older task to end", || async { delegation_to(&env, lead, an).await.is_some_and(|d| d.status == "completed") }).await;
+        wait_for("the older task to end", older_ended).await;
     }
     on_db(&env, &format!("CREATE TRIGGER refuse BEFORE INSERT ON delegations WHEN NEW.specialist_kwant_id = '{an}' BEGIN SELECT RAISE(ABORT, 'not now'); END")).await;
     let reply = format!("On it. @{an_name} please crunch the numbers. @{sc_name} please scan the market. @{wr_name}, once {an_name} has the numbers, write the summary.");
@@ -1112,7 +1122,7 @@ async fn a_refusal_before_the_pause_stays_one(n: u32, on_it: bool) {
         [refused, format!("Not sent to {wr_name}: it was to wait for {an_name}'s result, and {an_name} wasn't sent the task")]
     );
     std::fs::write(&release, "").unwrap();
-    wait_for("the older task to end", || async { delegation_to(&env, lead, an).await.is_some_and(|d| d.status == "completed") }).await;
+    wait_for("the older task to end", older_ended).await;
     settle(&env, &channel).await;
     assert!(delegation_to(&env, lead, wr).await.is_none() && prompts_of(&wr_name).is_empty(), "{wr_name} never ran");
 }
@@ -1212,10 +1222,16 @@ async fn starts_after_both(n: u32, own_ends_first: bool) {
         // Saved, so a restart now loses neither the result nor what it still waits for
         assert!(parked.task.contains(&format!("ANRESULT{n}")), "it has the result: {}", parked.task);
         assert_eq!(parked.after_delegation_id.as_deref(), Some(own.id.as_str()));
+        // The older task isn't part of this request, so it doesn't hold the numbers back from the lead,
+        // which hears that the summary still comes
+        wait_for("the lead to hear from the first", || async { resumes(&lead_name) == 1 }).await;
+        let told = &resumed_with(&lead_name)[0];
+        assert!(told.contains(&format!("Not started yet: {wr_name} has {an_name}'s result")) && told.contains("don't hand it on again"), "{told}");
     }
 
     std::fs::write(second_release, "").unwrap();
-    wait_for("the lead's resume", || async { lead_resumed(&lead_name) }).await;
+    let reports = if own_ends_first { 1 } else { 2 };
+    wait_for("the lead to hear of the new task", || async { resumes(&lead_name) == reports }).await;
     settle(&env, &channel).await;
     let prompts = prompts_of(&wr_name);
     assert_eq!(prompts.len(), 2, "{wr_name} ran each task once");
@@ -1223,7 +1239,9 @@ async fn starts_after_both(n: u32, own_ends_first: bool) {
         assert!(prompts[1].contains(&format!("{who}'s result, which this task waited for")) && prompts[1].contains(&result), "with {who}'s result: {}", prompts[1]);
     }
     assert_eq!(env.state.db.get_delegation(&new.id).await.unwrap().unwrap().status, "completed");
-    assert_eq!(resumes(&lead_name), 1, "the lead hears of both at once");
+    assert_eq!(resumes(&lead_name), reports, "how often the lead hears");
+    let last = resumed_with(&lead_name).pop().unwrap();
+    assert!(last.contains(&format!("### {wr_name}:")) && !last.contains("Not started yet"), "{last}");
 }
 
 /// It used to start right after its own older task, without An32's numbers.
