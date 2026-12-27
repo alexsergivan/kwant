@@ -118,7 +118,7 @@ test('the Finished line: a bot whose only item is Finished gets "Finished: <titl
 test('the App wires the Finished line from the chat it opened, and Open lands where the work finished', () => {
   const app = read('src/App.tsx');
   assert.match(app, /setChatOpenedFrom\(\{ kwantId: readChat, since: openedAtRef\.current\[readChat\] \?\? 0, until: Date\.now\(\) \}\)/);
-  assert.match(app, /chatWaits\(botWaits, \{ inStrip: [^}]*asks\.some\(\(x\) => x\.kwant_id === botWaits\.kwant\.id\), finished: openedFinished \}\)/);
+  assert.match(app, /chatWaits\(botWaits, \{ inStrip: rowInStrip\(botWaits, asks\), finished: openedFinished \}\)/);
   assert.match(app, /chatWait\.kind === 'finished'\s*\? finishedLine\(chatWait\.item\)/);
   assert.match(app, /openNeedsRow\(\{ kwant_id: botWaits\.kwant\.id, line: finishedLine\(chatWait\.item\), item: chatWait\.item \}\)/);
 });

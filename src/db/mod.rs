@@ -67,6 +67,7 @@ pub mod dev_worktrees;
 pub mod spend;
 pub mod bot_budget;
 pub mod sign_in_hold;
+pub mod kept_messages;
 pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;

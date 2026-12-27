@@ -1,0 +1,93 @@
+{
+  "version": "0.12.43",
+  "date": "2026-12-26",
+  "highlights": [
+    {
+      "id": "keep-your-place-at-sign-in",
+      "title": "Keep your place at sign-in",
+      "icon": "lock",
+      "text": "When kwant doesn't answer for a moment while you sign in, the form stays open with what you pasted and the code you're waiting on.",
+      "image": "keep-your-place-at-sign-in.webp",
+      "open": null
+    },
+    {
+      "id": "know-when-sign-in-is-stuck",
+      "title": "Know when sign-in is stuck",
+      "icon": "waiting",
+      "text": "When kwant doesn't answer a sign-in link for 15 seconds, the page says so. You can try again or sign in another way, and a late answer still signs you in.",
+      "image": "know-when-sign-in-is-stuck.webp",
+      "open": null
+    },
+    {
+      "id": "which-account-needs-you",
+      "title": "See which account needs you",
+      "icon": "model",
+      "text": "Press Draw again on a project map, or Start again on a Jira ticket, and kwant names the account that is signed out or out of usage.",
+      "image": "which-account-needs-you.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "A message you send while signed out is kept for a day, and its bot answers once you sign in again.",
+      "area": "chat"
+    },
+    {
+      "text": "An account whose API key was refused now says Key rejected, with a Replace key button.",
+      "area": "models"
+    },
+    {
+      "text": "When you remove your last API key, the chat asks you to add an account instead of blaming the old key.",
+      "area": "models"
+    },
+    {
+      "text": "In light mode, the words on amber buttons and notes are easier to read, also under the mouse.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot needs you in another chat, the line that takes you there also shows if something else waits here.",
+      "area": "chat"
+    },
+    {
+      "text": "When one message asks four teammates who wait for each other, all four start in the right order.",
+      "area": "bots"
+    },
+    {
+      "text": "Retry shows a bot's open question first when it asked you to check something before going on.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot was cut off while sending something, its row in the sidebar starts with what to check.",
+      "area": "chat"
+    },
+    {
+      "text": "When a code review still finds something after three rounds, the team fixes it or asks you.",
+      "area": "bots"
+    },
+    {
+      "text": "A routine that waits for you to sign in isn't shown in red as failed, and Open routine takes you to it.",
+      "area": "bots"
+    },
+    {
+      "text": "When a routine stops after a browser step, its row in Routines says what to check first.",
+      "area": "bots"
+    },
+    {
+      "text": "A routine you stop by hand now says when there is something to check before you run it again.",
+      "area": "bots"
+    },
+    {
+      "text": "With Reduce motion on, a bot's row in the sidebar stays readable when it starts to wait for you.",
+      "area": "chat"
+    },
+    {
+      "text": "When a space moves to another computer, its budget notices and tool lists keep their details.",
+      "area": "spaces"
+    },
+    {
+      "text": "Bots are more careful after a browser click that didn't get an answer.",
+      "area": "bots"
+    }
+  ],
+  "more": 2
+}
