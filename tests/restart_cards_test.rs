@@ -209,8 +209,9 @@ async fn a_tasks_cards_say_which_chat_answers_them() {
     assert_eq!(approval["chat"]["kwant_id"], env.b.as_str(), "{approval}");
     assert_eq!(approval["chat"]["channel_id"], Value::Null);
 
-    // A card left waiting (its turn stopped) still holds the task; answering it lets go
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // A card left waiting (its turn stopped) still holds the task; answering it lets go. The
+    // card's time limit runs out in its own task, which can be late on a busy machine
+    wait_for("the card to be waiting", || async { status_of(&env, &card).await == "waiting" }).await;
     assert_eq!(status_of(&env, &card).await, "waiting");
     env.state.db.close_question(&question.id, "answered", Some("red")).await.unwrap();
     listener::refresh_needs_you(&env.state).await;

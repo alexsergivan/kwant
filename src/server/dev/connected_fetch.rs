@@ -85,7 +85,7 @@ fn branch_name(w: &str) -> Option<String> {
 /// [`PinnedFetch::rest`]. `None` for anything else (another flag, a refspec, a pipe, `$`, `||`),
 /// which runs as the bot wrote it.
 pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
-    if command.contains(['\n', '\r']) || command.len() > 1000 {
+    if super::prepush::odd_space(command) || command.len() > 1000 {
         return None;
     }
     let root = folder.canonicalize().ok()?;
@@ -521,6 +521,10 @@ mod tests {
             "git ls-remote origin",
             "git push origin main",
             "git fetch origin main\ngit push",
+            "git fetch origin\u{a0}main",
+            "git fetch origin main\u{a0}",
+            "git fetch origin main\r",
+            "git fetch\u{c} origin main",
             "echo git fetch",
         ] {
             assert_eq!(parse(c, t.path()), None, "{c}");

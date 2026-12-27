@@ -448,7 +448,7 @@ kinds, never required:
 | `delete_ref` | deleting a protected branch or a release tag | no |
 | `deploy` | wrangler, fly, vercel `--prod`, netlify `--prod`, firebase, railway, kamal, serverless, kubectl, helm, terraform or pulumi apply, `docker compose up` or `restart` when the space deploys with Docker (or on another host, or over `ssh`), a push to a deploy remote (heroku, dokku, …), `make`, `npm` or `just` targets and scripts (`./deploy.sh`, `python release.py`, `node deploy.js`) named deploy, ship or release, deploy tools on infrastructure MCP servers; file uploads to a server: `lftp` `put`, `mput`, `mirror -R` and its `rm`, `mrm`, `rmdir`, `mv` (in `-e`, `-c` or a here-doc), `git ftp push`, `init` or `catchup`, `phploy` (not `--list`, `--dryrun`, `--help`), Deployer `dep deploy`, `deploy:*` and `rollback` (not `deploy:info`), `scp` or `rsync` to `host:path`, `user@host:path`, `rsync://` or `scp://` (not `rsync --dry-run`), `ncftpput`, `curl -T`/`--upload-file` to an `ftp`, `ftps`, `sftp` or `scp` URL. Their Where row names the server as written, a variable set earlier on the line read like `ssh`'s, with any password left out | no |
 | `deploy_migration` | a migration run against production: sqlx, diesel, prisma `migrate deploy`, rails `db:migrate`, alembic, `manage.py migrate` and others, when the command names a production database or environment (before or after it: `RAILS_ENV=production`, `--settings=app.prod`) | **yes** |
-| `destructive` | `DROP`, `TRUNCATE`, or `DELETE`/`UPDATE` with no `WHERE` through a database client, `rm -r` on data folders or database files, `docker volume rm`, `compose down -v`, `terraform destroy`, delete tools on infrastructure apps | **yes** |
+| `destructive` | `DROP`, `TRUNCATE`, or `DELETE`/`UPDATE` with no `WHERE` through a database client, `rm -r` on data folders, on a whole work folder (the bot's, another team's, or the folder that holds them), `rm` of database files (not of one below `/tmp`), `docker volume rm`, `compose down -v`, `terraform destroy`, delete tools on infrastructure apps | **yes** |
 | `prod_key` | any tool on a connection the person marked **production** (D10) | no |
 
 - The card's `details.prod_floor` is `{kind, why, blast, needs_backup, space_id, space_name, backup}`
@@ -524,6 +524,16 @@ deploy can cost a site.
   folder unknown, so it asks. So do a `cd` or `mkdir` after `||` or `|`, `builtin cd`, `popd`,
   `source` or `.`, `chroot`, `env -C`, `sudo -D`/`--chdir`, a command word from a variable or
   `$(…)`, and one with a quote, backslash or `$` inside it (`c"d"`, `cd$IFS/srv`). A symlink made in an earlier command isn't seen.
+- **What a folder holds.** A delete is judged by the names in its path, not by what is in the
+  folder. For a full path inside the bot's space, only the part below the team's folder counts, so
+  `/data/workspaces/<team>/.e2e-shots` doesn't ask and `/data/workspaces/<team>/uploads` does.
+  `rm -rf web` doesn't ask, even with an `uploads` folder in `web`. The words of the whole path
+  count when the floor can't tell where the delete lands: over `ssh` or in a container, inside
+  `sh -c` or after `xargs`, with a variable, `$(…)`, `..`, a wildcard, `{…}` or `~` in the path,
+  through a link, after an `ln`, `mount` or `mv` in the same command, for a path outside the space,
+  for a bot whose folder kwnt didn't make, for a shell tool of an MCP server, and on Windows. A
+  database file below `/tmp` asks in those cases too. A link made by another program in the same
+  command, or in the `/tmp` of an isolated agent, isn't seen.
 - **Indirection.** A command built from variables (`$CMD`, `git push origin $BRANCH`), piped into
   a shell (`curl … | sh`, `echo … | bash`), loaded from a file, or run through another language
   (`python -c "subprocess…"`) isn't seen. `eval '…'` with literal text is read, and so are
@@ -556,7 +566,7 @@ deploy can cost a site.
   A `git checkout` or `git switch` earlier in the same command is followed: `git switch main &&
   git push` asks. `git checkout x` could restore a file `x`, so unless `x` is protected the branch
   then counts as unknown, and a bare push after it asks. A `cd other-repo && git push` is judged by
-  the first repo's branch. A bare `git push` from a
+  the branch checked out in `other-repo`. A bare `git push` from a
   detached head, or from a folder that isn't a repo, counts as a push to a protected branch.
 
 ## The pre-push card (0.8.0)

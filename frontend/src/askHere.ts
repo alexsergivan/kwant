@@ -7,6 +7,7 @@ import { otherSenderLabel } from './agentConnections';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { parseInterruption, retryTargets, type RetryTarget } from './interruptions';
+import { isolationCard, parseIsolationFailed } from './isolationNotice';
 import { parseMetaObject } from './questions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
@@ -511,6 +512,25 @@ export const stripOnlyGaveUpNotice = (
   const notice = messages.find((m) => m.id === asks[0].message_id);
   return !!notice && !!parseInterruption(notice)?.account;
 };
+
+/**
+ * isolation-notice-once: the messages behind the strip's stopped asks whose "Claude's sealed box couldn't start" card in
+ * this chat says it all and is the place to retry. ChatView leaves such an ask out of the strip while its card is on
+ * screen. A card without a Retry of its own (`hasRetry`) doesn't count: the strip has the only one. Once the person has
+ * written after the card it does count again, since its Retry goes because it was used.
+ */
+export const isolationCardAsks = (
+  asks: Array<Pick<AwayItem, 'kind'> & { message_id?: string | null }>,
+  messages: ChatMessage[],
+  hasRetry: (messageId: string) => boolean,
+): string[] =>
+  asks.flatMap((a) => {
+    const at = a.kind === 'stopped' && a.message_id ? messages.findIndex((m) => m.id === a.message_id) : -1;
+    const meta = at < 0 ? null : parseIsolationFailed(messages[at]);
+    if (!meta) return [];
+    const retries = isolationCard(meta, messages[at].text).actions.includes('retry') && hasRetry(messages[at].id);
+    return retries || messages.slice(at + 1).some((m) => m.sender_role === 'user') ? [messages[at].id] : [];
+  });
 
 
 /**
