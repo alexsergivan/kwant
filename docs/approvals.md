@@ -42,7 +42,8 @@ a no (below). The person can let one such server follow each bot's own mode (`PU
 `{"approval": "bot"}`); the table above then holds for it. It goes back to asking, and every "Always
 allow" for its tools is taken back, when the share is switched off, when another program is behind it
 and when it moves to another space. An answer is for the server as it was when its card came up: an
-"Always allow" on a card whose server has changed since isn't kept, and the reply has no `grant_saved`.
+"Always allow" on a card whose server has changed since isn't kept, and the reply has no `grant_saved`. When a
+Mac's server has taken the name of the card's server since, no Allow counts: the call doesn't run.
 While the Mac isn't there no card is shown: the call fails and says so.
 
 Whatever the mode, a call that names kwnt's own secret files (the vault, its key, the API token)

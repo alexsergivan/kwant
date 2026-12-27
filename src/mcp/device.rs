@@ -31,6 +31,9 @@ pub struct ToCall<'a> {
     /// How long the tool may be silent; the Mac keeps this clock.
     pub timeout: Duration,
     pub caller: &'a DeviceCaller,
+    /// The server the call was allowed for (`DeviceShare::mark`): it isn't sent to another one.
+    /// `None` when nobody decided about it.
+    pub mark: Option<&'a str>,
 }
 
 #[async_trait]

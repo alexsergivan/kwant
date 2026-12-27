@@ -232,6 +232,9 @@ pub struct TurnSteps {
     /// mac-link: the ids of the turn's servers shared from a Mac, by the names the turn knows
     /// them under. The person can rename one in the meantime.
     on_a_mac: std::collections::HashMap<String, String>,
+    /// mac-link: the turn's servers whose name a Mac's server has taken since. The turn still has
+    /// the old one, so nothing more is run or asked about under that name.
+    replaced: std::collections::HashSet<String>,
 }
 
 impl TurnSteps {
@@ -516,10 +519,16 @@ impl BrokerApprover {
     }
 
     async fn asked_once(&self, req: ToolApprovalRequest) -> (ApprovalOutcome, &'static str, Option<String>) {
+        if self.steps.lock().unwrap_or_else(|e| e.into_inner()).replaced.contains(&req.server) {
+            return (ApprovalOutcome::ServerReplaced, "denied", None);
+        }
         // Approvals the person switched off: run, and keep a record of what ran. A setting that
         // can't be read asks, as before.
         let mode = self.db.kwant_approvals(&req.kwant_id).await.ok();
         let device = self.device_share(&req).await;
+        if let Some(share) = &device {
+            mcp::tell_device_mark(share.mark());
+        }
         // The floors look a server up by the name it has now. When that isn't the turn's name for it
         // any more, no "Always allow" counts or is saved: under the old name it would be for whatever
         // gets that name next
@@ -848,11 +857,20 @@ impl BrokerApprover {
         // The answer is for the server its card was about. With another program by now it asks again;
         // when it is gone or has moved, the call itself says so; with another name it runs, once
         let mut to_keep = !renamed;
-        if let (Some(asked), Ok(Ok(ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllowSession))) = (&device, &decision) {
-            match self.db.device_share(&asked.server_id).await {
-                Ok(Some(now)) if now.mark() == asked.mark() => to_keep = now.name == req.server && now.space_id == asked.space_id,
-                Ok(None) => to_keep = false,
-                Ok(Some(_)) | Err(_) => return (ApprovalOutcome::Denied, ASK_AGAIN, Some(ticket)),
+        if let Ok(Ok(ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllowSession)) = &decision {
+            match &device {
+                Some(asked) => match self.db.device_share(&asked.server_id).await {
+                    Ok(Some(now)) if now.mark() == asked.mark() => to_keep = now.name == req.server && now.space_id == asked.space_id,
+                    Ok(None) => to_keep = false,
+                    Ok(Some(_)) | Err(_) => return (ApprovalOutcome::Denied, ASK_AGAIN, Some(ticket)),
+                },
+                // A Mac's server has the name by now: the answer isn't for that one, and this turn
+                // has only the old one
+                None if req.builtin.is_none() && on_a_mac_now(&self.db, &req.kwant_id, &req.server).await => {
+                    self.steps.lock().unwrap_or_else(|e| e.into_inner()).replaced.insert(req.server.clone());
+                    return (ApprovalOutcome::ServerReplaced, "denied", Some(ticket));
+                }
+                None => {}
             }
         }
         let outcome = match decision {
@@ -1227,12 +1245,14 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
 }
 
 /// Whether the server a card was about is still the one its bots have under that name, with the same
-/// program behind it. Always so for a server that isn't shared from a Mac.
+/// program behind it. A card about any other server is no answer for one on a Mac that has its name
+/// by now. Always so for a card that isn't about a server at all.
 async fn same_mac_server(db: &Database, kwant_id: &str, details: &Value) -> bool {
+    let server = details["server"].as_str().unwrap_or("");
     if details.get("device").is_none() {
-        return true;
+        return !on_a_mac_now(db, kwant_id, server).await;
     }
-    match db.device_share_for_kwant(kwant_id, details["server"].as_str().unwrap_or("")).await {
+    match db.device_share_for_kwant(kwant_id, server).await {
         Ok(now) => now.is_some_and(|now| details["device_mark"] == now.mark()),
         Err(e) => {
             tracing::warn!(error = %e, "could not read a server shared from a Mac; its step asks again");
@@ -1241,11 +1261,27 @@ async fn same_mac_server(db: &Database, kwant_id: &str, details: &Value) -> bool
     }
 }
 
+/// Whether the bot's server of this name is one shared from a Mac by now. A lookup that fails counts
+/// as one, so an answer doesn't count for it.
+async fn on_a_mac_now(db: &Database, kwant_id: &str, server: &str) -> bool {
+    if server.is_empty() || server == mcp::SELF_SERVER_NAME {
+        return false;
+    }
+    db.device_share_for_kwant(kwant_id, server).await.map_or_else(
+        |e| {
+            tracing::warn!(error = %e, "could not tell whether a server is on the person's Mac; the answer doesn't count");
+            true
+        },
+        |now| now.is_some(),
+    )
+}
+
 /// team-always-allow: saves the grant a card offered ([`card_grant`]) the way the card said: for
 /// every bot in its team when it carries `grant_team` and that team still exists, else for this
 /// bot in every chat. The reply's `grant_saved`: the key's details, with `team {id, name}` when
 /// it was saved team-wide. `None`, with nothing saved, when the card was about a server on the
-/// person's Mac that has changed since ([`same_mac_server`]): the grant would be for what came after.
+/// person's Mac that has changed since, or its name is such a server's by now
+/// ([`same_mac_server`]): the grant would be for what came after.
 pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str, details: &Value) -> Option<Value> {
     if !same_mac_server(&state.db, kwant_id, details).await {
         tracing::info!(kwant = %kwant_id, tool = %tool_name, "an \"always allow\" isn't kept: the server on the person's Mac changed while its card was open");
@@ -2395,20 +2431,22 @@ async fn device_call(
     tool_use_id: Option<&str>,
 ) -> Result<Value, String> {
     let client = McpClient::connect_device(server, devices).await.map_err(|e| e.to_string())?;
-    let mark = device_ready(session, server).await?;
-    let pass = DevicePass { server_id: server.id.clone(), mark, tool: tool.into(), input: input.clone() };
+    let mut mark = device_ready(session, server).await?;
+    let pass = DevicePass { server_id: server.id.clone(), mark: mark.clone(), tool: tool.into(), input: input.clone() };
     if !session.take_device_pass(&pass) {
         let args = json!({
             "tool_name": mcp::namespaced_tool_name(&server.name, tool),
             "input": input,
             "tool_use_id": tool_use_id.unwrap_or(""),
         });
-        let decision = answer_permission(state, session, &args).await;
+        // The call goes to the server that was decided about, no other
+        let (decision, decided_for) = mcp::hear_device_mark(answer_permission(state, session, &args)).await;
         if decision["behavior"] != "allow" {
             return Err(decision["message"].as_str().unwrap_or(mcp::DENIED_TEXT).to_string());
         }
+        mark = decided_for.unwrap_or(mark);
     }
-    let result = client.call_tool(tool, input.clone()).await.map_err(|e| match e {
+    let result = client.call_allowed(tool, input.clone(), Some(&mark)).await.map_err(|e| match e {
         McpError::Device(_) => e.to_string(),
         e => format!("Tool call failed: {e}"),
     })?;
