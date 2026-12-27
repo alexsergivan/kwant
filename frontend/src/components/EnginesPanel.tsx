@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Cpu, ExternalLink, Key, Loader2, RefreshCw, Route, Server } from 'lucide-react';
-import { EngineInfo, INSTALL_URL, checkedAgo, engineSummary, isAbsent, isUsable, onlyCliReady, sortEngines, statusView, withoutKeylessAccount } from '../engines';
+import { EngineInfo, INSTALL_URL, checkedAgo, engineSummary, isAbsent, isUsable, onlyCliReady, sortEngines, statusView, withRefusedKey, withoutKeylessAccount } from '../engines';
 import { playSfx } from '../audio/chiptune';
 import type { EnginesApi } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -239,8 +239,8 @@ export const EnginesPanel: React.FC<{
   const { engines, error, rechecking, recheck, setEnabled, reload } = api;
   const [showAbsent, setShowAbsent] = useState(false);
   const profiles = accounts?.profiles ?? null;
-  // The cards count no account without its key; the routes below keep to what the server does.
-  const sorted = engines ? sortEngines(withoutKeylessAccount(engines, profiles, now)) : [];
+  // The cards count no account without its key, and say when a key was refused; the routes below keep to what the server does.
+  const sorted = engines ? sortEngines(withRefusedKey(withoutKeylessAccount(engines, profiles, now), profiles, null, now)) : [];
   const cardAccounts = (e: EngineInfo) => (profiles ? accountsForCard(profiles, e.id) : undefined);
   // An engine missing here but with accounts of its own (an API key account, say) still gets a card;
   // its "This machine" row alone doesn't count.

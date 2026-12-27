@@ -7,9 +7,10 @@
 //! and recorded ([`record_without_backup`]).
 
 use crate::db::Database;
-use crate::mcp::prod_floor::{self, DevCtx, Floor};
+use crate::mcp::prod_floor::{self, DevCtx, Floor, WorkFolders};
 use crate::mcp::risk_key::RiskKey;
 use crate::mcp::ToolApprovalRequest;
+use crate::server::dev::prepush::{pushes_in, quoted_cd, Parsed};
 use crate::server::gitfile::{self, plain_ref};
 use serde_json::{json, Value};
 use crate::sandbox::safe_fs::Dir;
@@ -46,6 +47,7 @@ pub async fn ctx_for_kwant(db: &Database, kwant_id: &str, at: Option<(&Path, &Pa
         prod_connections,
         head_branch: at.and_then(|(folder, cwd)| head_branch(folder, cwd)),
         migration: None,
+        work: at.and_then(|(folder, _)| WorkFolders::around(folder)),
     };
     Some((kwant.space_id, ctx))
 }
@@ -213,6 +215,49 @@ pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx)
     v
 }
 
+/// The branches checked out where the pushes in `command` run (`parsed` is [`pushes_in`] of it in
+/// `folder`, the bot's own), each once; the bot's folder's when there are none kwant can follow.
+/// Also whether `command` is one push after plain `cd`s joined by `&&`, so that it can run nowhere
+/// else.
+pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<String>>, bool) {
+    let Parsed::Pushes(list) = parsed else { return (vec![head_branch(folder, folder)], false) };
+    let mut heads: Vec<Option<String>> = Vec::new();
+    for push in list {
+        // A name the shell or git may read another way (`$APP`, `my\ app`) is no folder to look in
+        let dir = push.dir.to_str().filter(|d| !d.contains(['$', '~', '*', '?', '[', '{', '"', '\'']) && !(cfg!(unix) && d.contains('\\')));
+        let head = dir.and_then(|d| head_branch(folder, &folder.join(d)));
+        if !heads.contains(&head) {
+            heads.push(head);
+        }
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || " \t-_./@+:=\"'&".contains(c);
+    let steps: Vec<&str> = command.split("&&").collect();
+    let cds = steps[..steps.len() - 1].iter().all(|s| {
+        let w: Vec<&str> = s.split_whitespace().collect();
+        quoted_cd(s).is_some() || matches!(w.as_slice(), ["cd", d] if !d.starts_with('-') && !d.contains(['"', '\'']))
+    });
+    let one = steps.iter().all(|s| !s.contains('&')) && command.split_whitespace().filter(|w| w.contains("push")).count() == 1;
+    let git = steps.last().is_some_and(|s| s.split_whitespace().next().is_some_and(|w| w == "git"));
+    (heads, cds && one && git && command.chars().all(plain))
+}
+
+/// The branches a card judges `command` by: those of [`push_heads`], and the bot's own folder's
+/// (in `ctx`) unless the push can't run there.
+fn card_heads(command: &str, folder: &Path, ctx: &DevCtx) -> Vec<Option<String>> {
+    let (mut heads, only) = push_heads(&pushes_in(command, Some(folder)), command, folder);
+    if !only && !heads.contains(&ctx.head_branch) {
+        heads.push(ctx.head_branch.clone());
+    }
+    heads
+}
+
+/// What `judge` finds with each of `heads` as the checked-out branch, put together: a push asks
+/// when any folder it may run in is on a protected branch.
+pub fn over_heads(heads: &[Option<String>], ctx: &DevCtx, judge: impl Fn(&DevCtx) -> Option<Floor>) -> Option<Floor> {
+    let found = heads.iter().filter_map(|h| judge(&DevCtx { head_branch: h.clone(), ..ctx.clone() }));
+    found.reduce(Floor::merge)
+}
+
 /// The floor for a tool call (an MCP tool, or one of claude's own), with its payload.
 pub async fn for_call(db: &Database, req: &ToolApprovalRequest) -> Option<(Floor, Value)> {
     for_turn_call(db, req, None).await
@@ -232,7 +277,11 @@ pub async fn for_turn_call(db: &Database, req: &ToolApprovalRequest, server_id: 
             ctx.prod_connections.push(req.server.clone());
         }
     }
-    let floor = prod_floor::reason(req, &ctx)?;
+    let shell = if req.builtin.is_some() { req.tool == "Bash" } else { req.tool == "execute_shell" };
+    let floor = match (cwd, req.arguments["command"].as_str().filter(|_| shell)) {
+        (Some(cwd), Some(command)) => over_heads(&card_heads(command, cwd, &ctx), &ctx, |c| prod_floor::reason(req, c))?,
+        _ => prod_floor::reason(req, &ctx)?,
+    };
     let p = payload(db, &space_id, &floor, &ctx).await;
     Some((floor, p))
 }
@@ -241,7 +290,7 @@ pub async fn for_turn_call(db: &Database, req: &ToolApprovalRequest, server_id: 
 pub async fn for_shell(db: &Database, kwant_id: &str, command: &str, cwd: &Path) -> Option<(Floor, Value)> {
     // kwant's shell runs in the bot's own folder (`execute_tool` picks it), so it is both
     let (space_id, ctx) = ctx_for_kwant(db, kwant_id, Some((cwd, cwd))).await?;
-    let floor = prod_floor::shell_reason(command, &ctx)?;
+    let floor = over_heads(&card_heads(command, cwd, &ctx), &ctx, |c| prod_floor::shell_reason(command, c))?;
     let p = payload(db, &space_id, &floor, &ctx).await;
     Some((floor, p))
 }
@@ -343,12 +392,40 @@ pub async fn backup_state(db: &Database, space_id: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::prod_floor::FloorKind;
 
     #[test]
     fn marks_become_server_names_and_slugs() {
         let marked = vec!["mcp:srv_1".to_string(), "mcp:gone".into(), "composio:github".into(), "account:p1".into()];
         let names = prod_names(&marked, [("srv_1", "cloudflare"), ("srv_2", "notion")].into_iter());
         assert_eq!(names, ["cloudflare", "github"]);
+    }
+
+    /// The shell of a bot in a team folder: its own test folder goes without a question, the
+    /// team's uploads and the whole folder ask.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_delete_is_judged_from_the_bots_work_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(&tmp.path().join("db")).await.unwrap();
+        let space = crate::db::spaces::SpaceId::default_space();
+        let bot = serde_json::from_value(json!({
+            "name": "Demo", "title": "", "persona_prompt": "", "avatar_sprite": "a", "driver_type": "codex", "preferred_model": "m",
+        }))
+        .unwrap();
+        let id = db.create_kwant(&space, &bot).await.unwrap().id;
+        db.put_dev_mode(space.as_str(), true, "demo-org/demo-app", "main", None, None).await.unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("data");
+        let team = root.join("workspaces/Acme Studio");
+        std::fs::create_dir_all(&team).unwrap();
+        std::fs::create_dir_all(root.join("bot-workspaces")).unwrap();
+        for (below, asks) in [("/.e2e-shots", false), ("/uploads", true), ("", true)] {
+            let cmd = format!("rm -rf \"{}{below}\"", team.display());
+            assert_eq!(for_shell(&db, &id, &cmd, &team).await.is_some(), asks, "{cmd}");
+        }
+        // The whole folder is named with its space
+        let (floor, _) = for_shell(&db, &id, &format!("rm -rf '{}'", team.display()), &team).await.unwrap();
+        assert!(floor.why.contains("everything in") && floor.why.contains("Acme Studio"), "{}", floor.why);
     }
 
     #[test]
@@ -386,6 +463,121 @@ mod tests {
         std::fs::create_dir_all(root.join(".git/refs")).unwrap();
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/lin-dev-core\n").unwrap();
         (d, root)
+    }
+
+    /// `<tmp>/bot` on `bot`, with the repos `app` and `my app` on `app` and `side` on `feat/y` in it.
+    fn repos(bot: &str, app: &str) -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("bot");
+        for (at, branch) in [("", bot), ("app", app), ("my app", app), ("side", "feat/y")] {
+            let git = folder.join(at).join(".git");
+            std::fs::create_dir_all(git.join("objects")).unwrap();
+            std::fs::create_dir_all(git.join("refs")).unwrap();
+            std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+        }
+        (d, folder)
+    }
+
+    /// What the card asks about `command`, and what the check before a push leaves to it.
+    fn asked(command: &str, folder: &Path) -> (Option<FloorKind>, Option<FloorKind>) {
+        let ctx = DevCtx { branch: "main".into(), head_branch: head_branch(folder, folder), ..Default::default() };
+        let judge = |heads: &[Option<String>]| over_heads(heads, &ctx, |c| prod_floor::shell_reason(command, c)).map(|f| f.kind);
+        (judge(&card_heads(command, folder, &ctx)), judge(&push_heads(&pushes_in(command, Some(folder)), command, folder).0))
+    }
+
+    const MAIN: Option<FloorKind> = Some(FloorKind::PushMain);
+
+    #[test]
+    fn a_push_is_judged_where_it_runs() {
+        let (_d, folder) = repos("feat/x", "main");
+        for end in ["push origin HEAD", "push origin @", "push origin", "push", "push -u origin HEAD"] {
+            for cmd in [
+                format!("cd app && git {end}"),
+                format!("cd ./app/ && git {end}"),
+                format!("cd \"my app\" && git {end}"),
+                format!("cd 'my app' && git {end}"),
+                format!("git -C app {end}"),
+                format!("git -C \"my app\" {end}"),
+                format!("git -C 'my app' {end}"),
+                format!("cd side && cd ../app && git {end}"),
+                format!("cd app; git {end}"),
+                format!("(cd app && git {end})"),
+            ] {
+                assert_eq!(asked(&cmd, &folder), (MAIN, MAIN), "{cmd}");
+            }
+            for cmd in [format!("git {end}"), format!("cd side && git {end}"), format!("git -C side {end}")] {
+                assert_eq!(asked(&cmd, &folder), (None, None), "{cmd}");
+            }
+            // A folder only the shell can name could be on any branch
+            for cmd in [format!("cd $APP && git {end}"), format!("cd a* && git {end}")] {
+                assert_eq!(asked(&cmd, &folder).0, MAIN, "{cmd}");
+            }
+            if cfg!(unix) {
+                assert_eq!(asked(&format!("cd my\\ app && git {end}"), &folder).0, MAIN, "{end}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_push_elsewhere_is_not_about_the_bots_own_folder() {
+        let (_d, folder) = repos("main", "feat/x");
+        let f = folder.display();
+        let mut cmds = vec![];
+        for end in ["push origin HEAD", "push origin @", "push origin", "push"] {
+            cmds.extend([format!("cd app && git {end}"), format!("cd \"my app\" && git {end}"), format!("git -C app {end}"), format!("git -C 'my app' {end}")]);
+            if cfg!(unix) {
+                cmds.push(format!("cd {f}/app && git {end}"));
+            }
+            assert_eq!(asked(&format!("git {end}"), &folder), (MAIN, MAIN));
+            // `cd` may fail here and the push still run
+            assert_eq!(asked(&format!("cd app; git {end}"), &folder).0, MAIN);
+        }
+        for cmd in &cmds {
+            assert_eq!(asked(cmd, &folder), (None, None), "{cmd}");
+        }
+        assert_eq!(asked("cd app && git push origin main", &folder), (MAIN, MAIN));
+        assert_eq!(asked("cd app && git push origin HEAD:main", &folder), (MAIN, MAIN));
+    }
+
+    #[test]
+    fn each_of_two_pushes_is_judged_where_it_runs() {
+        let (_d, folder) = repos("feat/x", "main");
+        for cmd in [
+            "cd side && git push origin HEAD && cd ../app && git push origin HEAD",
+            "git -C side push origin HEAD && git -C app push origin HEAD",
+            "git -C app push && git -C side push",
+            "git push origin HEAD && git -C \"my app\" push origin HEAD",
+        ] {
+            assert_eq!(asked(cmd, &folder), (MAIN, MAIN), "{cmd}");
+        }
+        assert_eq!(asked("git push origin HEAD && git -C side push origin HEAD", &folder), (None, None));
+    }
+
+    /// One folder, nothing quoted: the card and the check give one answer.
+    #[test]
+    fn a_push_from_the_bots_own_folder() {
+        use FloorKind::*;
+        let (_d, folder) = repos("feat/x", "main");
+        for (cmd, want) in [
+            ("git push origin main", MAIN),
+            ("git push origin HEAD:main", MAIN),
+            ("git push -u origin master", MAIN),
+            ("git push --all origin", MAIN),
+            ("git push origin release/0.7", MAIN),
+            ("git push --force origin main", Some(ForcePush)),
+            ("git push origin --delete main", Some(DeleteRef)),
+            ("git push", None),
+            ("git push origin", None),
+            ("git push origin HEAD", None),
+            ("git push -u origin feat/x", None),
+            ("sleep 5; git push origin feat/x", None),
+            ("cd web && git push origin feat/x", None),
+            ("git status && git log -1", None),
+            ("git commit -m 'push it'", None),
+            ("echo done", None),
+        ] {
+            assert_eq!(asked(cmd, &folder), (want, want), "{cmd}");
+        }
     }
 
     /// `head_branch` on another thread, failing (not hanging) after 5 s.

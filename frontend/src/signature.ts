@@ -78,14 +78,16 @@ export type HeartWord = 'Steady' | 'Back to ok' | 'Fixing' | 'Failing' | 'Can’
  * the squares already show the history, so there is no "Flapping".
  * OK: Steady when the last 3 checks are ok, else Back to ok. Failing: Fixing while a bot works on it, else
  * Failing. Can't check: Can’t check. Any other badge (needs you, draft, checking, paused, waiting, fixing): none.
+ * `settled`: the person put the work off, stopped it or cancelled it, so nothing is being fixed, whatever the
+ * last square is.
  */
-export function heartbeatWord(status: string, dots: HeartDot[], fixing = false): HeartWord | null {
+export function heartbeatWord(status: string, dots: HeartDot[], fixing = false, settled = false): HeartWord | null {
   if (!dots.length) return null;
   switch (status) {
     case 'met':
       return dots.slice(-3).every((d) => d.tone === 'ok') ? 'Steady' : 'Back to ok';
     case 'not_met':
-      return fixing || dots[dots.length - 1].tone === 'fixing' ? 'Fixing' : 'Failing';
+      return !settled && (fixing || dots[dots.length - 1].tone === 'fixing') ? 'Fixing' : 'Failing';
     case 'unknown':
       return 'Can’t check';
     default:
