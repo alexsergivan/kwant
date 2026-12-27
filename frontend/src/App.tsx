@@ -196,6 +196,7 @@ import type { EditTab } from './components/NewAgentModal';
 import { Skill, applySkillEvent, pendingByKwant, skillsApi } from './skills';
 import { AttachmentRef, sendAttachmentErrorText } from './attachments';
 import {
+  AnswerOutcome,
   Question,
   QuestionMeta,
   applyQuestion,
@@ -3402,11 +3403,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
-  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<string | void> => {
+  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<AnswerOutcome> => {
     haptic('tap');
     try {
       const { question } = await questionsApi.answer(id, answer);
       setQuestions((prev) => applyQuestion(prev, question));
+      if (question.status === 'open') return { stillOpen: true };
     } catch (err) {
       // Answered from another tab, dismissed, or its turn was stopped: show what happened.
       try {

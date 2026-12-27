@@ -505,12 +505,17 @@ pub async fn answer_via(state: &AppState, id: &str, text: &str, via: Option<&str
 /// card, or their paired Telegram), so a yes to a bot's question about a push kwant holds lets
 /// that push go ([`super::dev::prepush::release_on_yes`]) before the bot hears the answer, and
 /// the bot hears what it let go. The bot and the saved message get the answer whole; only the
-/// question keeps no more than [`MAX_ANSWER_CHARS`] of it.
+/// question keeps no more than [`MAX_ANSWER_CHARS`] of it. Words on a review's card that pick
+/// neither choice leave it open, and the bot that asked answers them: the question comes back
+/// still "open" ([`super::stage_engine::keeps_open`]).
 pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Option<(Question, bool)> {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     // One that can't be read stays open: closed, its answer would reach nobody
     let asked = state.db.get_question(id).await.ok().flatten()?;
+    if asked.status == "open" && super::stage_engine::keeps_open(state, &asked, &text).await {
+        return Some((keep_open(state, asked, whole, via).await, false));
+    }
     // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
     let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
     let q = close_via(state, id, "answered", Some(&text), via, None).await?;
@@ -534,6 +539,24 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
         resume(state, &q, &told).await;
     }
     Some((q, live))
+}
+
+/// The person wrote `whole` on the open card of `q` without picking a choice: it goes in the chat
+/// as their message and the bot that asked answers it there, while the card waits on.
+async fn keep_open(state: &AppState, q: Question, whole: &str, via: Option<&str>) -> Question {
+    let mut meta = json!({ super::stage_engine::KEPT_KEY: q.id });
+    if let Some(via) = via {
+        meta["source"] = json!(via);
+    }
+    save_message(state, &q, "user", "user", whole.to_string(), meta).await;
+    let prompt = format!(
+        "[The user wrote this on your open question card, without picking an answer]\nQuestion: {}\nThey wrote: {whole}\n\n\
+         Answer them here in a few lines. The card is still open and they choose on it, so don't start or hand on any work, \
+         and end without a question of your own.",
+        q.question
+    );
+    resume_with(state, &q, prompt, whole).await;
+    q
 }
 
 /// The answer as the asking bot hears it: the person's `whole` text, plus the note on a held push
@@ -561,6 +584,9 @@ pub async fn answer_by_message(state: &AppState, id: &str, text: &str) -> bool {
 pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) -> (bool, Option<String>) {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
+    if typed_keeps_open(state, id, &text).await {
+        return (false, None);
+    }
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
@@ -573,10 +599,29 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     (live, note)
 }
 
+/// Whether what the person typed leaves the open card `id` waiting
+/// ([`super::stage_engine::keeps_open`]): no turn waits on such a card, so the caller has the bot
+/// that asked answer the message.
+pub(super) async fn typed_keeps_open(state: &AppState, id: &str, text: &str) -> bool {
+    match state.db.get_question(id).await {
+        Ok(Some(q)) => q.status == "open" && super::stage_engine::keeps_open(state, &q, text).await,
+        _ => false,
+    }
+}
+
 /// A late answer: a new turn in the question's chat, queued like any other turn. In an ended
 /// delegation's thread the result also goes back to the lead (see
 /// [`super::delegation::resume_after_answer`]).
 async fn resume(state: &AppState, q: &Question, answer: &str) {
+    let prompt = format!(
+        "[The user answered the question you asked earlier]\nQuestion: {}\nAnswer: {answer}\n\nContinue the task with this answer.",
+        q.question
+    );
+    resume_with(state, q, prompt, answer).await;
+}
+
+/// [`resume`] with its own `prompt`; `answer` is what the person wrote.
+async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &str) {
     let Ok(Some(kwant)) = state.db.get_kwant(&q.kwant_id).await else {
         return;
     };
@@ -584,10 +629,6 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
         None => None,
     };
-    let prompt = format!(
-        "[The user answered the question you asked earlier]\nQuestion: {}\nAnswer: {answer}\n\nContinue the task with this answer.",
-        q.question
-    );
     // The specialist of an ended delegation asked it: its new result goes back to the lead
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == q.kwant_id) {
         if super::delegation::resume_after_answer(state, d, &q.id, prompt.clone()).await {

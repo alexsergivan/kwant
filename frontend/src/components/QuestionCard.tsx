@@ -3,7 +3,7 @@ import { ArrowUp, Check, CheckCircle2, Clock, HelpCircle, Loader2, MinusCircle }
 import { ModernAvatar } from './ModernAvatar';
 import { BubbleFold } from './BubbleFold';
 import { ViaTelegram } from './TelegramMarks';
-import { ANSWER_MAX, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
+import { ANSWER_MAX, AnswerOutcome, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
 import { whyYouText } from '../decideFirst';
 import { askedAgo } from '../waitingState';
 import { longerAnswer } from '../questions';
@@ -17,8 +17,7 @@ export interface QuestionCardProps {
   live?: Question | null;
   /** A turn is paused on this question right now (else an answer starts a new reply). */
   waiting: boolean;
-  /** Resolves to an error message on failure. */
-  onAnswer: (questionId: string, answer: { choice: number } | { text: string }) => Promise<string | void>;
+  onAnswer: (questionId: string, answer: { choice: number } | { text: string }) => Promise<AnswerOutcome>;
   onDismiss: (questionId: string) => Promise<string | void>;
   flash?: boolean;
 }
@@ -69,9 +68,10 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
     setError(null);
     const err = await onAnswer(meta.question_id, 'text' in a ? { text: a.text.trim() } : a);
     setBusy(null);
-    if (err) setError(err);
+    if (typeof err === 'string') setError(err);
     else {
-      setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
+      // Their words are in the chat and the bot answers them there: the card waits on
+      if (!err?.stillOpen) setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
       setText('');
     }
   };
