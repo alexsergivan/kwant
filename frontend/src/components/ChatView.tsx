@@ -1488,6 +1488,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const writing = useStreamWriting(stream, shownWords) || (!streamProp && !!shownWords(streamingTextProp).trim());
   const thinking = useStreamThinking(stream) || (!streamProp && !!streamingThinkingProp);
   const lastScrollTopRef = useRef(0);
+  // The chat's box (width x height) when it last scrolled or changed size. A scroll that comes with another box is the
+  // resize's, unless a jump runs: a search hit's jump stops following by its own scroll.
+  const lastBoxRef = useRef('');
+  const boxOf = (el: HTMLElement) => `${el.clientWidth}x${el.clientHeight}`;
   // The empty chat's home and Get started open at their top: on a phone both are taller than the screen, and their heads come first (13d, 29u).
   const homeShowingRef = useRef(false);
   const pinToBottom = (el: HTMLDivElement) => {
@@ -1649,8 +1653,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         scrollTop: el.scrollTop,
         lastScrollTop: lastScrollTopRef.current,
         user: userScrolling(),
+        resized: !!lastBoxRef.current && boxOf(el) !== lastBoxRef.current && !jumpEndRef.current,
       });
       lastScrollTopRef.current = el.scrollTop;
+      lastBoxRef.current = boxOf(el);
       // A scroll event at the very position the place was taken at is one the chat made itself (33k's restore, a
       // hold) arriving late: rows that settled since must still be held against that place, not baked into a new one.
       const p = placeRef.current;
@@ -1812,6 +1818,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
+      lastBoxRef.current = boxOf(el);
       if (stickRef.current) pinToBottom(el);
       else holdPlace();
       checkApprovalVisible();
@@ -4007,11 +4014,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* new-look-composer C1: relative, so the composer floats over the end of the stream (data-composer-float) */}
         <div ref={columnRef} className="relative flex-1 flex flex-col h-full overflow-hidden min-w-0">
           {/* Messages Stream. Its bottom padding is the floating composer's measured height, so the last message
-              never sits under it. Behind a hidden chat (Hide chat) it is inert. */}
+              never sits under it. Behind a hidden chat (Hide chat) it is inert.
+              transition-none: with Reduce motion on, new padding would come a frame late, after the pin to the bottom. */}
           <div
             ref={scrollRef}
             onScroll={onScroll}
-            className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
+            className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 transition-none ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
             {...(chatHidden ? { inert: true, 'aria-hidden': true } : {})}

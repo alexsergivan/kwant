@@ -16,15 +16,17 @@ export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clie
  * - Reading, it follows again only at the very bottom, or when the person's own scroll (`user`) moves down into
  *   STICK_THRESHOLD. A move made by the page (the chat holding the reader's place, the browser's scroll anchoring)
  *   never starts following.
+ * - `resized`: the chat's box changed size since the last scroll event (a phone turned, a window resized). Its text wraps
+ *   anew and the browser moves the view up to hold a row in place: not reading. The person's own scroll still stops it.
  * `user` defaults to true (a scroll with no known source counts as the person's); `atBottom` to `gap <= 2`.
  */
 export const nextFollowing = (
   wasFollowing: boolean,
-  s: { nearBottom: boolean; scrollTop: number; lastScrollTop: number; user?: boolean; atBottom?: boolean },
+  s: { nearBottom: boolean; scrollTop: number; lastScrollTop: number; user?: boolean; atBottom?: boolean; resized?: boolean },
 ): boolean => {
   const user = s.user ?? true;
   const atBottom = s.atBottom ?? false;
-  if (s.scrollTop < s.lastScrollTop - 1) return wasFollowing && atBottom && !user;
+  if (s.scrollTop < s.lastScrollTop - 1) return wasFollowing && (atBottom || !!s.resized) && !user;
   if (wasFollowing || atBottom) return true;
   return user && s.nearBottom && s.scrollTop > s.lastScrollTop + 1;
 };
