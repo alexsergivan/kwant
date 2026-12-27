@@ -490,8 +490,7 @@ impl BrokerApprover {
         // whatever the bot's approvals, until they set that server to follow them. Not `forced`:
         // "Always allow" works here as it does for a bot that asks.
         let device = device_share(&self.db, &req).await;
-        let device_asks = device.as_ref().is_some_and(|d| d.approval == "ask");
-        let off = !forced && !device_asks && (!strict || audit_call) && mode.as_ref().is_some_and(|m| m.is_off());
+        let off = !forced && (!strict || audit_call) && mode.as_ref().is_some_and(|m| m.is_off());
         // "Ask only when risky": what the caller made of this call; nothing known asks. A turn that
         // always asks (kwant started it on its own) still lets claude's plain read tools through,
         // and a shell command that only reads (`git show`, `grep`) unless the turn is strict.
@@ -503,7 +502,7 @@ impl BrokerApprover {
             // lighter-approvals: a turn kwant started on its own follows the same rules; only a
             // strict one keeps asking for everything but claude's plain reads
             .filter(|_| !strict || plain_read(&req))
-            .filter(|_| !forced && !device_asks);
+            .filter(|_| !forced);
         let mut details = match &req.builtin {
             Some(b) => json!({
                 "source": "claude_builtin",
