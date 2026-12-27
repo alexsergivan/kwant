@@ -23,6 +23,7 @@ import {
   setupSnippets,
   shortDate,
   spacesLine,
+  usedAt,
 } from '../agentConnections';
 import { copyText } from '../copyText';
 import { READ_LIMIT_MS, readWithin } from '../readWithin';
@@ -513,7 +514,10 @@ export const CodingAgents: React.FC<{ send?: typeof fetch; currentSpace?: string
     const put = (got: Activity) => setActivity((a) => (a[id] === asking ? { ...a, [id]: got } : a));
     setActivity((a) => ({ ...a, [id]: asking }));
     try {
-      put({ kind: 'ready', calls: await read((s) => agentConnectionsApi(s).activity(id)) });
+      const calls = await read((s) => agentConnectionsApi(s).activity(id));
+      put({ kind: 'ready', calls });
+      // The list was read when the card opened, so a call can be newer than its row. Kept in the list: closing the activity drops the calls.
+      setList((l) => (l.kind === 'ready' ? { ...l, connections: l.connections.map((c) => (c.id === id ? { ...c, last_used_at: usedAt(c.last_used_at, calls) } : c)) } : l));
     } catch (e) {
       put({ kind: 'error', message: readErrText(e, 'Couldn’t load recent activity.') });
     }
