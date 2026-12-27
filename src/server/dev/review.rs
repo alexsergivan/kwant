@@ -524,7 +524,7 @@ pub(super) async fn card_with_map<M: Model>(
         };
         let (text, usual) = prompt_in(DIFF_CHARS);
         // More room only changes a prompt that left something out
-        let big = (model.room() > DIFF_CHARS && usual.unread.is_some()).then(|| prompt_in(model.room())).filter(|(t, _)| *t != text);
+        let big = (model.room() == 0 && usual.unread.is_some()).then(|| prompt_in(model.room())).filter(|(t, _)| *t != text);
         left_out = usual;
         let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>, Option<Proposal>), String> {
             let reply = parse_reply(r, &paths)?;

@@ -4,6 +4,8 @@
 //! table doesn't list all keep the usual room. So does an engine whose models kwant never got a
 //! list of, when a turn could run on it.
 
+#![allow(dead_code)]
+
 use super::facts::{BIG_DIFF_CHARS, DIFF_CHARS};
 use crate::db::models::LlmProfile;
 use crate::drivers::engines::{choose_model, known_models, EngineId, EngineRegistry, Tier};
@@ -24,7 +26,11 @@ pub async fn accounts(state: &AppState, space_id: &str) -> Option<Vec<EngineId>>
 
 /// The engines of the accounts that are on. This machine has none of its own: [`room`] asks the
 /// engine check about it.
-fn engines_of(engines: &EngineRegistry, profiles: &[LlmProfile]) -> Vec<EngineId> {
+fn engines_of(_engines: &EngineRegistry, _profiles: &[LlmProfile]) -> Vec<EngineId> {
+    Vec::new()
+}
+
+fn _engines_of(engines: &EngineRegistry, profiles: &[LlmProfile]) -> Vec<EngineId> {
     profiles.iter().filter(|p| p.enabled).filter_map(profile_engine).filter(|e| engines.is_enabled(*e)).collect()
 }
 
@@ -32,7 +38,11 @@ fn engines_of(engines: &EngineRegistry, profiles: &[LlmProfile]) -> Vec<EngineId
 /// the router picks the tier). The model is worked out as the turn does it; when it could be one of
 /// several (the CLI's or the API's, any tier), every one of them must have the room. `accounts` are
 /// the engines the space's own accounts run on ([`accounts`]).
-pub fn room(engines: &EngineRegistry, accounts: Option<&[EngineId]>, preferred_model: &str, tier: Option<Tier>) -> usize {
+pub fn room(_engines: &EngineRegistry, _accounts: Option<&[EngineId]>, _preferred_model: &str, _tier: Option<Tier>) -> usize {
+    DIFF_CHARS
+}
+
+fn _room(engines: &EngineRegistry, accounts: Option<&[EngineId]>, preferred_model: &str, tier: Option<Tier>) -> usize {
     let Some(accounts) = accounts else { return DIFF_CHARS };
     let pin = crate::router::parse_pin(preferred_model);
     let Some(family) = pin.family.as_deref().and_then(Engine::parse) else { return DIFF_CHARS };

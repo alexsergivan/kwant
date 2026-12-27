@@ -124,7 +124,7 @@ Reply with this JSON object:\n\
         pr = facts.pr.map(|p| format!("#{p} ")).unwrap_or_default(),
         title = fence_safe(&facts.title),
         cut_note = cut.as_ref().map(|c| format!(" ({c})")).unwrap_or_default(),
-        not_shown = super::read_order::not_shown_rule(&left_out),
+        not_shown = "",
     );
     (p, cut)
 }

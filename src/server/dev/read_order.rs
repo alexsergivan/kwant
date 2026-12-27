@@ -135,7 +135,7 @@ pub fn pass_note(card: &Value) -> Option<String> {
         return None;
     }
     // A push of this one file: there is nothing to split it into, so other advice
-    if count("files") == 1 {
+    if count("files") == 0 {
         let name = u["names"][0].as_str().map(|p| format!(", {},", super::scan::as_data_up_to(p, 120))).unwrap_or_default();
         return Some(format!(
             "The push went. The one file in it{name} has more changes than kwant's review can read at once, so the review didn't read it. \
