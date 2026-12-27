@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, Square } from 'lucide-react';
 import { formatElapsed } from '../workingStrip';
+import { HEAD_FIT_EVENT } from '../headerFit';
 import { monitorPillLabel, type MonitorRow } from '../monitor';
 import { ModernAvatar } from './ModernAvatar';
 
@@ -119,6 +120,13 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
     };
   }, [open]);
 
+  // The chat header gave way or got its words back: the pill is somewhere else now.
+  useEffect(() => {
+    const header = open ? btn.current?.closest('[data-chat-header]') : null;
+    header?.addEventListener(HEAD_FIT_EVENT, place);
+    return () => header?.removeEventListener(HEAD_FIT_EVENT, place);
+  }, [open]);
+
   if (n === 0) return null;
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -182,7 +190,7 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
           open ? 'border-sky-300/50 bg-sky-400/20 text-sky-100' : 'border-sky-300/30 bg-sky-400/10 text-sky-200 hover:bg-sky-400/15 hover:text-sky-100'
         }`}
       >
-        <span className="flex gap-0.5" aria-hidden="true">
+        <span className="flex gap-0.5" aria-hidden="true" data-fit-pill-faces="">
           {faces.map((r) => (
             <span key={r.kwant.id} className="inline-flex rounded-md">
               <ModernAvatar role={r.kwant.avatar_sprite} name={r.kwant.name} size={20} kwantId={r.kwant.id} />
@@ -190,8 +198,9 @@ export function WorkingMonitor<K extends MonitorBot>({ rows, onOpen, onStop, now
           ))}
         </span>
         <span className="whitespace-nowrap">
-          {monitorPillLabel(n)}
-          <span className="text-sky-300/80 [@media(max-width:767px)]:hidden"> · View</span>
+          {n}
+          <span data-fit-pill-word=""> working</span>
+          <span className="text-sky-300/80 [@media(max-width:767px)]:hidden" data-fit-pill-view=""> · View</span>
         </span>
         <ChevronDown size={12} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>

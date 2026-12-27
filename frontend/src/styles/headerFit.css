@@ -1,0 +1,44 @@
+/* chat-header-title-keeps-room: what the chat header hides at each step, so the chat's name keeps its room. The step is
+   data-fit on the header, set by src/headerFit.ts. A step keeps every step before it. Under 640 px there is no
+   data-fit, so none of this applies on a phone. */
+
+/* Under reduced motion look.css gives everything a 0.01ms transition, so a gap, padding or text size read right after a
+   change is still the old one, and the header would stop at the wrong step. */
+[data-motion='reduce'] [data-chat-header],
+[data-motion='reduce'] [data-chat-header] * { transition: none !important; }
+
+/* The "Working on …" badge beside the name shortens before the name does (SHORT_BADGE in headerFit.ts). */
+[data-chat-header][data-fit] [data-head-shrinks] { flex-shrink: 9999; min-width: 96px; }
+
+/* 1: the repo chip is just its icon. No border or colour: it isn't a button, and a lone amber folder reads as a warning. */
+[data-chat-header]:is([data-fit='1'], [data-fit='2'], [data-fit='3'], [data-fit='4'], [data-fit='5'], [data-fit='6'], [data-fit='7']) [data-fit-repo] { width: 24px; height: 24px; padding: 0; justify-content: center; border-color: transparent; background: none; }
+[data-chat-header]:is([data-fit='1'], [data-fit='2'], [data-fit='3'], [data-fit='4'], [data-fit='5'], [data-fit='6'], [data-fit='7']) [data-fit-repo] > svg { width: 14px; height: 14px; color: rgb(var(--kw-zinc-400)); }
+[data-chat-header]:is([data-fit='1'], [data-fit='2'], [data-fit='3'], [data-fit='4'], [data-fit='5'], [data-fit='6'], [data-fit='7']) [data-fit-repo] > span { display: none; }
+
+/* 2: the pill's "· View". */
+[data-chat-header]:is([data-fit='2'], [data-fit='3'], [data-fit='4'], [data-fit='5'], [data-fit='6'], [data-fit='7']) [data-fit-pill-view] { display: none; }
+
+/* 3: "Manage team" is "Team", the phone's word for it. Only here and at 4: from 5 on there is no word. */
+[data-chat-header]:is([data-fit='3'], [data-fit='4']) [data-fit-team] [data-head-word] { display: none; }
+[data-chat-header]:is([data-fit='3'], [data-fit='4']) [data-fit-team] [data-head-caption] { display: inline; line-height: inherit; }
+
+/* 4: the team's faces and the line before them. */
+[data-chat-header]:is([data-fit='4'], [data-fit='5'], [data-fit='6'], [data-fit='7']) [data-fit-faces] { display: none; }
+[data-chat-header]:is([data-fit='4'], [data-fit='5'], [data-fit='6'], [data-fit='7']) [data-fit-team] { padding-left: 0; border-left-width: 0; }
+
+/* 5: the buttons are icons: 32 px wide, 44 px under 768 px. The icon's margins keep the button as tall as its word did. */
+[data-chat-header]:is([data-fit='5'], [data-fit='6'], [data-fit='7']) .kw-head-btn > span { display: none; }
+[data-chat-header]:is([data-fit='5'], [data-fit='6'], [data-fit='7']) .kw-head-btn { width: 44px; min-width: 44px; padding-left: 0; padding-right: 0; }
+[data-chat-header]:is([data-fit='5'], [data-fit='6'], [data-fit='7']) .kw-head-btn > svg { width: 14px; height: 14px; margin: calc((var(--kw-lh-meta) - 14px) / 2) 0; }
+@media (min-width: 768px) {
+  [data-chat-header]:is([data-fit='5'], [data-fit='6'], [data-fit='7']) .kw-head-btn { width: 32px; min-width: 32px; }
+}
+
+/* 6: the pill is its faces and the number, and everything sits closer. */
+[data-chat-header]:is([data-fit='6'], [data-fit='7']) [data-fit-pill-word] { display: none; }
+[data-chat-header]:is([data-fit='6'], [data-fit='7']) [data-head-actions] { gap: 6px; }
+
+/* 7, the last resort: no repo icon, one face in the pill, narrower sides. */
+[data-chat-header][data-fit='7'] { padding-left: 12px; padding-right: 12px; }
+[data-chat-header][data-fit='7'] [data-fit-repo] { display: none; }
+[data-chat-header][data-fit='7'] [data-fit-pill-faces] > :nth-child(n + 2) { display: none; }
