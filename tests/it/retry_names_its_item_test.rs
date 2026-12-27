@@ -240,6 +240,8 @@ async fn a_message_that_cant_be_saved_leaves_the_item_open() {
         on_db(&env, "DROP TRIGGER no_save").await;
         let (s, v) = press(&env, chat, &asked.id, true).await;
         assert_eq!(s, StatusCode::OK, "{v}");
+        // Its turn starts after the answer to the send, so `idle` alone could be over before it
+        wait_reply(&env, chat.1, "answer rafagain").await;
         idle(&env).await;
         assert_eq!(times_sent(&env, chat.1).await, 1);
     }
