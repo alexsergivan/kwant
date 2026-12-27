@@ -359,7 +359,7 @@ async fn the_card_store_keeps_one_card_per_commit_and_its_rules() {
     let b = "b".repeat(40);
     let next = db.insert_prepush_card("spc_x", &env.a, "/f", "juno-x", &b, CHECKING, None, false).await.unwrap().unwrap();
     assert_eq!(next.tries, 2, "one more try after a blocked one");
-    assert!(db.insert_prepush_card("spc_x", &env.a, "/g", "juno-x", &b, CHECKING, None, false).await.unwrap().unwrap().tries == 1, "another folder counts apart");
+    assert!(db.insert_prepush_card("spc_x", &env.a, "/g", "juno-x", &b, CHECKING, None, false).await.unwrap().unwrap().tries == 1, "another folder counts apart in the store: the gate adds the repo's other checkouts");
     db.finish_prepush_card(&next.id, BLOCKED, "{}").await.unwrap().unwrap();
     let retried = db.retry_prepush_card(&next.id).await.unwrap().expect("retried");
     assert_eq!(retried.status, "retried");
@@ -799,6 +799,234 @@ async fn a_newer_push_kwant_cant_compare_ends_the_resumes_of_a_blocked_push() {
         assert_ne!(v["stopped_without_push"], true, "{v}");
         assert_ne!(v["needs_you"], true, "{v}");
     }
+}
+
+/// Another checkout of `folder`'s repo (a worktree), at commit or branch `at`.
+fn second_checkout(env: &Env, folder: &Path, name: &str, at: &str) -> std::path::PathBuf {
+    let other = env.tmp.path().join("folders").join(name);
+    git(folder, &["worktree", "add", "-q", "--detach", other.to_str().unwrap(), at]);
+    other
+}
+
+/// A push to `branch` from `folder` with no turn behind it, blocked on one finding titled `title`.
+async fn blocked_try(env: &Env, space: &str, folder: &Path, branch: &str, title: &str) -> kwnt::db::dev_prepush::PrepushRow {
+    let sha = commit_with_finding(folder, title);
+    assert!(prepush::gate(&env.state, &env.a, &format!("git push origin HEAD:{branch}"), folder).await.is_some());
+    let row = settled_sha(env, space, &sha).await;
+    assert_eq!(row.status, BLOCKED, "{row:?}");
+    row
+}
+
+/// A commit whose review finds nothing, pushed to `branch` from `folder` by `kwant`: its clear card.
+async fn clear_push(env: &Env, space: &str, kwant: &str, folder: &Path, branch: &str, marker: &str) -> kwnt::db::dev_prepush::PrepushRow {
+    if folder.join("src/widgets.rs").exists() {
+        // The finding before it is gone too
+        commit(folder, "src/widgets.rs", "pub fn count(w: &[u8]) -> usize { w.len() }\n", "Count the list");
+    }
+    let sha = commit(folder, "src/other.rs", &format!("{}pub fn other() {{}}\n", clean_review(marker)), "Something else");
+    assert!(prepush::gate(&env.state, kwant, &format!("git push origin HEAD:{branch}"), folder).await.is_some());
+    let row = settled_sha(env, space, &sha).await;
+    assert_eq!(row.status, CLEAR, "{row:?}");
+    row
+}
+
+async fn cards_of_commit(env: &Env, space: &str, sha: &str) -> usize {
+    env.state.db.prepush_cards(space, 50).await.unwrap().iter().filter(|r| r.head_sha == sha).count()
+}
+
+/// The commit of a card that waits for the person, pushed from another checkout of the repo, is
+/// the same push: it gets that card, and the next commit from there counts on.
+#[tokio::test]
+async fn the_same_commit_from_another_checkout_keeps_the_card_that_waits_for_the_person() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let one = repo(&env, "same-commit-one");
+    git(&one, &["checkout", "-q", "-b", "juno-same-commit"]);
+    let mut fifth = None;
+    for n in 1..=5 {
+        let row = blocked_try(&env, &space, &one, "juno-same-commit", &format!("count() ignores widget {n}")).await;
+        assert_eq!(row.tries, n, "{row:?}");
+        fifth = Some(row);
+    }
+    let fifth = fifth.unwrap();
+    assert_eq!(card_from_api(&env, &fifth.id).await["needs_you"], true);
+
+    let two = second_checkout(&env, &one, "same-commit-two", "juno-same-commit");
+    let why = prepush::gate(&env.state, &env.a, "git push origin HEAD:juno-same-commit", &two).await.expect("still held");
+    assert!(why.contains(&fifth.id) && why.contains("kwant has handed the push to the person"), "{why}");
+    assert_eq!(cards_of_commit(&env, &space, &fifth.head_sha).await, 1, "no second card for one commit");
+    let v = card_from_api(&env, &fifth.id).await;
+    assert_eq!((v["status"].as_str(), v["needs_you"].as_bool()), (Some(BLOCKED), Some(true)), "{v}");
+
+    let sixth = blocked_try(&env, &space, &two, "juno-same-commit", "count() ignores widget 6").await;
+    assert_eq!(sixth.tries, 6, "{sixth:?}");
+    assert_eq!(card_from_api(&env, &sixth.id).await["needs_you"], true);
+    assert_eq!(env.state.db.prepush_card(&fifth.id).await.unwrap().unwrap().superseded_by, Some(sixth.id));
+}
+
+/// A bot that pushes one branch from two checkouts in turn has five tries, not five in each.
+#[tokio::test]
+async fn pushes_from_two_checkouts_in_turn_reach_the_person_at_the_fifth_try() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let one = repo(&env, "in-turn-one");
+    git(&one, &["checkout", "-q", "-b", "juno-in-turn"]);
+    let two = second_checkout(&env, &one, "in-turn-two", "main");
+    for n in 1..=5 {
+        let folder = if n % 2 == 1 { &one } else { &two };
+        let row = blocked_try(&env, &space, folder, "juno-in-turn", &format!("count() ignores widget {n}")).await;
+        assert_eq!(row.tries, n, "{row:?}");
+        assert_eq!(card_from_api(&env, &row.id).await["needs_you"], n == 5, "try {n}");
+    }
+}
+
+/// A card handed over because its bot stopped stays handed over when its commit is pushed from
+/// another checkout. Another bot that pushes it isn't told that it stopped.
+#[tokio::test]
+async fn the_same_commit_from_another_checkout_keeps_a_card_whose_bot_stopped() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let one = repo(&env, "stopped-one");
+    let row = blocked_push_of_a_turn_that_ended(&env, &space, &one, "juno-stopped-two", "count() ignores the widgets").await;
+    waits_for_the_person(&env, &row.id).await;
+
+    let two = second_checkout(&env, &one, "stopped-two", "juno-stopped-two");
+    let push = "git push origin HEAD:juno-stopped-two";
+    let why = prepush::gate(&env.state, &env.a, push, &two).await.expect("still held");
+    assert!(why.contains(&row.id) && why.contains("You stopped without pushing a fix for it"), "{why}");
+    let why = prepush::gate(&env.state, &env.b, push, &two).await.expect("still held");
+    assert!(why.contains(&row.id) && why.contains("kwant has already handed the push to the person."), "{why}");
+    assert!(!why.contains("You stopped"), "{why}");
+
+    assert_eq!(cards_of_commit(&env, &space, &row.head_sha).await, 1);
+    let v = card_from_api(&env, &row.id).await;
+    assert_eq!((v["status"].as_str(), v["needs_you"].as_bool(), v["stopped_without_push"].as_bool()), (Some(BLOCKED), Some(true), Some(true)), "{v}");
+}
+
+/// Two bots share a branch, each from its own checkout. The second one's push of other work says
+/// nothing about the first one's card: that bot is followed as usual, and the card is handed over.
+#[tokio::test]
+async fn another_bots_unrelated_push_leaves_the_card_and_its_resumes_alone() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let one = repo(&env, "shared-one");
+    let row = blocked_push_of_a_turn_that_ended(&env, &space, &one, "juno-shared", "count() ignores widgets SLEEPONCE:heldshared:8000").await;
+    wait_for("the resumed turn", || async { resumes_of("juno-shared").0 > 0 }).await;
+
+    let two = second_checkout(&env, &one, "shared-two", "main");
+    let other = clear_push(&env, &space, &env.b, &two, "juno-shared", "HELDSHARED").await;
+    assert_eq!(other.tries, 1, "the first bot's tries aren't the second one's: {other:?}");
+    let now = env.state.db.prepush_card(&row.id).await.unwrap().unwrap();
+    assert_eq!((now.status.as_str(), now.superseded_by.as_deref()), (BLOCKED, None), "{now:?}");
+
+    let v = waits_for_the_person(&env, &row.id).await;
+    assert_eq!(v["stopped_without_push"], true, "{v}");
+    assert_eq!(resumes_of("juno-shared"), (1, 1));
+}
+
+/// Another bot's push that contains the blocked commit carries it on: it replaces the card.
+#[tokio::test]
+async fn another_bots_push_on_top_of_the_blocked_commit_replaces_its_card() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let one = repo(&env, "on-top-one");
+    git(&one, &["checkout", "-q", "-b", "juno-on-top"]);
+    let old = blocked_try(&env, &space, &one, "juno-on-top", "count() ignores the widgets").await;
+
+    let two = second_checkout(&env, &one, "on-top-two", "juno-on-top");
+    let newer = clear_push(&env, &space, &env.b, &two, "juno-on-top", "HELDONTOP").await;
+    let now = env.state.db.prepush_card(&old.id).await.unwrap().unwrap();
+    assert_eq!((now.status.as_str(), now.superseded_by), (SUPERSEDED, Some(newer.id)));
+}
+
+/// A push that comes back clear ends the count for the branch, whichever checkout it came from.
+#[tokio::test]
+async fn a_clear_push_from_another_checkout_starts_the_tries_again() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let one = repo(&env, "cleared-one");
+    git(&one, &["checkout", "-q", "-b", "juno-cleared"]);
+    for n in 1..=2 {
+        let row = blocked_try(&env, &space, &one, "juno-cleared", &format!("count() ignores widget {n}")).await;
+        assert_eq!(row.tries, n, "{row:?}");
+    }
+    let two = second_checkout(&env, &one, "cleared-two", "juno-cleared");
+    clear_push(&env, &space, &env.a, &two, "juno-cleared", "HELDCLEARED").await;
+    let next = blocked_try(&env, &space, &one, "juno-cleared", "count() ignores widget 3").await;
+    assert_eq!(next.tries, 1, "{next:?}");
+}
+
+/// A card kwant couldn't check says nothing about the commit, so another checkout's push of it is
+/// checked there.
+#[tokio::test]
+async fn a_commit_kwant_couldnt_check_is_checked_from_another_checkout() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let one = repo(&env, "unread-one");
+    git(&one, &["checkout", "-q", "-b", "juno-unread"]);
+    let sha = commit(&one, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("HELDUNREAD")), "Count widgets");
+    let key = one.canonicalize().unwrap().to_string_lossy().into_owned();
+    let why = "kwant couldn't check this push: this repo's git couldn't be read";
+    let card = json!({"branch": "juno-unread", "head_sha": sha, "kind": "prepush", "error": "this repo's git couldn't be read",
+        "blockers": [{"file": null, "line": null, "severity": "high", "source": "kwant", "title": why}]});
+    let db = &env.state.db;
+    let unread = db.insert_prepush_card(&space, &env.a, &key, "juno-unread", &sha, CHECKING, None, false).await.unwrap().unwrap();
+    db.finish_prepush_card(&unread.id, PREPUSH_FAILED, &card.to_string()).await.unwrap().unwrap();
+
+    let two = second_checkout(&env, &one, "unread-two", "juno-unread");
+    assert!(prepush::gate(&env.state, &env.a, "git push origin HEAD:juno-unread", &two).await.is_some(), "a new check");
+    let row = settled_sha(&env, &space, &sha).await;
+    assert_ne!(row.id, unread.id, "a card of its own");
+    assert_eq!((row.status.as_str(), row.folder.as_str()), (CLEAR, two.canonicalize().unwrap().to_str().unwrap()), "{row:?}");
+}
+
+/// Pushing an older commit of the branch again doesn't hand the bot new tries.
+#[tokio::test]
+async fn an_older_commit_pushed_again_keeps_the_tries_of_the_branch() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "older-again");
+    git(&folder, &["checkout", "-q", "-b", "juno-older-again"]);
+    let mut first = None;
+    for n in 1..=4 {
+        let row = blocked_try(&env, &space, &folder, "juno-older-again", &format!("count() ignores widget {n}")).await;
+        assert_eq!(row.tries, n, "{row:?}");
+        first.get_or_insert(row);
+    }
+    let first = first.unwrap();
+    git(&folder, &["reset", "-q", "--hard", &first.head_sha]);
+    let why = prepush::gate(&env.state, &env.a, "git push origin HEAD:juno-older-again", &folder).await.expect("still blocked");
+    assert!(why.contains(&first.id), "{why}");
+    let fifth = blocked_try(&env, &space, &folder, "juno-older-again", "count() ignores widget 5").await;
+    assert_eq!(fifth.tries, 5, "{fifth:?}");
+    assert_eq!(card_from_api(&env, &fifth.id).await["needs_you"], true);
+}
+
+/// A check kwant couldn't run gives back only its own try, also when the cards before it were
+/// replaced by newer ones.
+#[tokio::test]
+async fn a_check_kwant_couldnt_run_keeps_the_tries_of_replaced_cards() {
+    let env = setup().await;
+    let db = &env.state.db;
+    let sha = |c: char| c.to_string().repeat(40);
+    for (n, c) in [(1, 'a'), (2, 'b'), (3, 'c')] {
+        let row = db.insert_prepush_card("spc_r", &env.a, "/f", "juno-r", &sha(c), CHECKING, None, false).await.unwrap().unwrap();
+        assert_eq!(row.tries, n);
+        db.finish_prepush_card(&row.id, BLOCKED, "{}").await.unwrap().unwrap();
+    }
+    let cant_run = db.insert_prepush_card("spc_r", &env.a, "/f", "juno-r", &sha('d'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(cant_run.tries, 4);
+    db.finish_prepush_card(&cant_run.id, PREPUSH_FAILED, r#"{"check_couldnt_run": true}"#).await.unwrap().unwrap();
+    assert_eq!(db.collapse_prepush_cards().await.unwrap(), 3, "the three before it are replaced");
+    assert_eq!(db.prepush_uncount_try(&cant_run.id).await.unwrap().unwrap().tries, 3);
+    let next = db.insert_prepush_card("spc_r", &env.a, "/f", "juno-r", &sha('e'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(next.tries, 4, "{next:?}");
 }
 
 /// A push with no bot's turn behind it (the person's own): kwant starts nothing for it and never
