@@ -1956,8 +1956,9 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
     // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
     let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
     let tier = crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await);
+    let accounts = super::review_room::accounts(state, &row.space_id).await;
     let model_for = |p: &super::review::Picked| {
-        let room = super::review_room::room(&state.engines, &p.bot.preferred_model, tier);
+        let room = super::review_room::room(&state.engines, accounts.as_deref(), &p.bot.preferred_model, tier);
         super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap()).with_room(room)
     };
     let (status, mut card) = super::review::card_on_first_that_runs(&facts, &cands, model_for, None).await;
