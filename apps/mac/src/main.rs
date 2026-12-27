@@ -2104,7 +2104,9 @@ mod tests {
         }
         assert!(!share::store::path(&data_dir).exists(), "nothing was added or switched on");
 
-        let page = "tauri://localhost/share.html";
+        // the address the page really has here: http://tauri.localhost on Windows
+        let page = connect::bundled("share.html");
+        let page = page.as_str();
         let state = invoke(&window, "share_add", page, args.clone()).expect("the Share window adds");
         let rows = state["rows"].as_array().expect("rows");
         assert!(rows.iter().any(|r| r["name"] == "Notes"), "{state}");
