@@ -236,7 +236,8 @@ mod tests {
         let kept = db.keep_message(&turn("c1", "blue", at)).await.unwrap();
         assert_ne!(kept.id, waits.id);
         assert_eq!(kept.prompt, "blue");
-        assert_eq!(db.drop_parked_for_chat("ann", Some("c1"), None, None).await.unwrap(), ["usage_limit"]);
+        let dropped = db.drop_parked_for_chat("ann", Some("c1"), None, None).await.unwrap();
+        assert_eq!(dropped.iter().map(|p| (&p.id, p.reason.as_str())).collect::<Vec<_>>(), [(&waits.id, "usage_limit")]);
         assert_eq!(db.kept_messages().await.unwrap(), [kept]);
     }
 

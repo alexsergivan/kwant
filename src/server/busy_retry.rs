@@ -496,11 +496,17 @@ pub(super) async fn after_turn(
     }
 }
 
-/// A turn of `kwant` got through and dropped what waited in its chat (`reasons`). For a busy retry,
-/// which the chat was promised, it says so once, and the job's reply may be continued again.
-pub(super) async fn after_drop(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, reasons: &[String]) {
-    if !reasons.iter().any(|r| retries_of(r).is_some()) {
-        return;
+/// A turn of `kwant` got through and dropped what waited in its chat. For a busy retry, which the
+/// chat was promised, it says so once, and the job's reply may be continued again. For a usage
+/// limit's, see [`super::parked::after_drop`]; `newer` is the turn's prompt, `None` for a retry's.
+pub(super) async fn after_drop(
+    scope: &super::routes::TurnScope,
+    kwant: &crate::db::models::Kwant,
+    dropped: &[crate::db::parked::ParkedTurn],
+    newer: Option<&str>,
+) {
+    if !dropped.iter().any(|p| retries_of(&p.reason).is_some()) {
+        return super::parked::after_drop(scope, kwant, dropped, newer).await;
     }
     scope.state.turns.retry_dropped(&scope.job_id, &kwant.id);
     let note = scope.message("system", "kwnt", dropped_note(&kwant.name));

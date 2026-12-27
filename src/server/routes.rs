@@ -2850,6 +2850,14 @@ impl TurnOpts {
         persons && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
+    /// The turn's `prompt`, when it can be something newer than what waits in its chat. `None` for
+    /// kwant's own run of a turn that waited: that one is the older of the two. A message kept for
+    /// a sign-in has the person as its source, and is given up when they wrote again since.
+    fn newer_prompt<'a>(&self, prompt: &'a str) -> Option<&'a str> {
+        let persons = self.source.as_ref().is_some_and(|s| s.kind == "person");
+        (!self.retried || self.unsaved || persons).then_some(prompt)
+    }
+
     /// The link to open in the bot browser before the turn: only a full link in the person's own
     /// message, never one in a prompt kwnt or a bot wrote.
     fn nav_target(&self) -> Option<String> {
@@ -5143,7 +5151,7 @@ async fn run_kwant_turn_inner(
                 .await
                 .unwrap_or_default();
             // Boxed: this turn's future is large already (#1262). Before the reply, which stays last
-            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped)).await;
+            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped, opts.newer_prompt(&park_prompt))).await;
             // A bot reply never moves the browser: the first domain-like word in it (e.g. Docker's
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
