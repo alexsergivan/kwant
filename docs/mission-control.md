@@ -1033,11 +1033,19 @@ shows as a message in the challenger's or the owner's chat; what the person need
 task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
-The result is the routine run's reply or the hand-off's result message; otherwise the owner's latest
-reply in the task's chat since the task began. Only a real reply counts: a stop, a failed turn, a
-turn waiting for a usage limit, a shared file's line, a mission line and a card don't. With no reply,
-it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at most 3000
-characters. With none, the prompt says no result was saved.
+The result is the routine run's reply or the hand-off's result message; otherwise the reply of the turn
+that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
+or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
+mission line and a card are passed over, and a turn that was stopped, failed, went silent or said
+nothing leaves none. A mission task its runner did never uses the chat: that turn saves no reply there.
+With no reply, it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at
+most 3000 characters. With none, the prompt says no result was saved.
+
+**Waiting for the reply.** A turn's reply is saved when the turn ends, after the hand-in. So a check that
+would use a chat reply first waits for the owner's running turn in the task's chat, at most 2 minutes
+(`REPLY_WAIT`); then it goes on with the notes. A turn that is stopped or fails lets it go on at once.
+Meanwhile the audit stays `queued`, holds up no other audit and never moves the task; a task that left
+review by then is skipped.
 
 1. The challenger calls `audit_challenge {audit_id, risks: [{risk, evidence, evidence_ids?}]}` once:
    at most 5 risks, each with evidence (≤1000 chars); `evidence_ids` must be ids of the task's evidence. An empty list

@@ -13,6 +13,10 @@ pub const STATUSES: [&str; 7] = ["queued", "challenge", "rebuttal", "done", "ski
 /// Risk statuses; `open` and `disputed` are unresolved.
 pub const RISK_STATUSES: [&str; 4] = ["open", "disputed", "resolved", "dismissed"];
 
+/// The `meta.kind` of the line a turn leaves when it ends without an answer: the person stopped it,
+/// it failed, or it went silent.
+const NO_ANSWER: [&str; 3] = ["stopped_by_person", "turn_failed", "turn_stalled"];
+
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
 pub struct Audit {
     pub id: String,
@@ -419,24 +423,25 @@ impl Database {
         Ok(sqlx::query_as::<_, super::models::Message>(sql).bind(source_id).fetch_optional(&self.pool).await?)
     }
 
-    /// `kwant_id`'s latest replies in a chat (a thread, else a channel, else a direct chat), newest
-    /// first. Replies are saved under the bot's name, which a rename keeps current; a line under its
-    /// id counts too. While another bot of its space has the same name, a line under it could be
-    /// either's, so none counts.
+    /// What `kwant_id` answered in a chat (a thread, else a channel, else a direct chat) when its
+    /// first turn to end there since `since` ended. Replies are saved under the bot's name, which a
+    /// rename keeps current; a line under its id counts too. While another bot of its space has the
+    /// same name, a line under it could be either's, so none counts.
     ///
-    /// Only what the bot said as an answer, and `limit` counts only that. Not a line with a
-    /// `meta.kind` (a stop, a failed turn, a shared file, a mission line, a card, a hand-off's result:
-    /// that one is another task's), a turn parked behind a usage limit
-    /// ([`crate::server::stopped::PARKED`]), blank text (a turn that only shared a file), or the
-    /// brief the bot gave a teammate, which opens the hand-off's thread under the lead's name.
-    pub async fn latest_replies(
+    /// The first, not the newest: a later reply answers something else. So `None` too when that turn
+    /// ended without an answer ([`NO_ANSWER`], or blank text: it only shared a file). Passed over, as
+    /// they end no turn: any other line with a `meta.kind` (a shared file, a mission line, a card, a
+    /// hand-off's result: that one is another task's), a turn parked behind a usage limit, which
+    /// goes on later ([`crate::server::stopped::PARKED`]), and the brief the bot gave a teammate,
+    /// which opens the hand-off's thread under the lead's name.
+    pub async fn first_reply_since(
         &self,
         kwant_id: &str,
         thread_id: Option<&str>,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
-        limit: i64,
-    ) -> Result<Vec<super::models::Message>, DbError> {
+        since: DateTime<Utc>,
+    ) -> Result<Option<super::models::Message>, DbError> {
         let place = if thread_id.is_some() {
             "thread_id = ?2"
         } else if channel_id.is_some() {
@@ -444,24 +449,28 @@ impl Database {
         } else if direct_kwant_id.is_some() {
             "thread_id IS NULL AND channel_id IS NULL AND direct_kwant_id = ?4"
         } else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
-        Ok(sqlx::query_as::<_, super::models::Message>(&format!(
-            "SELECT * FROM messages WHERE sender_role = 'kwant' AND {place} \
+        let first = sqlx::query_as::<_, super::models::Message>(&format!(
+            "SELECT * FROM messages WHERE sender_role = 'kwant' AND {place} AND created_at >= ?5 \
              AND (sender_id = ?1 OR sender_id = (SELECT o.name FROM kwants o WHERE o.id = ?1 AND NOT EXISTS ( \
                  SELECT 1 FROM kwants k WHERE k.id <> o.id AND k.name = o.name AND k.space_id IS o.space_id))) \
-             AND (meta IS NULL OR (json_valid(meta) AND json_extract(meta, '$.kind') IS NULL AND json_extract(meta, '$.{PARKED}') IS NULL)) \
-             AND trim(text, char(9, 10, 13, 32)) <> '' \
+             AND (meta IS NULL OR (json_valid(meta) AND json_extract(meta, '$.{PARKED}') IS NULL \
+                 AND (json_extract(meta, '$.kind') IS NULL OR json_extract(meta, '$.kind') IN ('{}')))) \
              AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.thread_id = messages.thread_id AND d.lead_kwant_id = ?1 AND d.task = messages.text) \
-             ORDER BY rowid DESC LIMIT ?5"
+             ORDER BY rowid LIMIT 1",
+            NO_ANSWER.join("', '")
         ))
         .bind(kwant_id)
         .bind(thread_id)
         .bind(channel_id)
         .bind(direct_kwant_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?)
+        // As messages are stamped: in whole seconds, so one saved in the same second counts
+        .bind(since.format("%Y-%m-%d %H:%M:%S").to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let kind = |m: &super::models::Message| m.meta.as_deref().and_then(|j| serde_json::from_str::<Value>(j).ok()).map_or(Value::Null, |v| v["kind"].clone());
+        Ok(first.filter(|m| kind(m).is_null() && !m.text.trim().is_empty()))
     }
 
     /// Fresh input + output of `kwant_id`'s model calls between `from` and `to`.

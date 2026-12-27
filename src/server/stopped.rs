@@ -171,7 +171,7 @@ pub(super) fn for_turn(depth: i64, quiet_failure: bool, unsaved: bool, discussio
 }
 
 /// The `meta` key of a line that only says a turn waits for a usage limit to reset, never a reply
-/// ([`crate::db::Database::latest_replies`]).
+/// ([`crate::db::Database::first_reply_since`]).
 pub const PARKED: &str = "parked";
 
 /// The meta a gave-up reply is saved with when it has none of its own: marks it as a failure the
