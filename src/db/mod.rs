@@ -27,6 +27,7 @@ pub mod team_templates;
 pub mod approval_modes;
 pub mod always_allowed;
 pub mod mcp_server_facts;
+pub mod device_links;
 pub mod parked;
 pub mod waiting;
 pub mod decisions;
@@ -440,6 +441,9 @@ impl Database {
         // 0.9.21 26f: what each MCP server says it is (add-only). After every step that can
         // rebuild `mcp_servers`, which would drop its trigger
         db.migrate_mcp_server_facts().await?;
+        // mac-link: Macs linked to this kwant and what they share (add-only, outside exports). After
+        // every step that can rebuild `mcp_servers`, which would drop its trigger
+        db.migrate_device_links().await?;
         // pa1 Pocket apps (add-only; nothing reads them while the `pocket_apps` switch is off)
         db.migrate_pocket().await?;
         // df2 Frameworks: each team's Framework and stop choice, each space's default (add-only;
@@ -1415,7 +1419,7 @@ impl Database {
     /// connection, so the cascade is done here rather than trusted to SQLite.
     pub async fn delete_mcp_server(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
-        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts"] {
+        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts", "device_shares"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE server_id = ?"))
                 .bind(id)
                 .execute(&mut *tx)
@@ -1444,17 +1448,39 @@ impl Database {
     /// Makes `server_ids` the kwant's servers: every other server in its space is opted out, so
     /// ones added later start on. Callers validate that every id is a server in the kwant's space.
     pub async fn set_kwant_mcp_servers(&self, kwant_id: &str, server_ids: &[String]) -> Result<(), DbError> {
+        self.save_kwant_mcp_servers(kwant_id, server_ids, false).await
+    }
+
+    /// [`Self::set_kwant_mcp_servers`] for a list a bot made. A server shared from a Mac that it
+    /// doesn't name stays as it was: a bot that leaves one out hasn't decided against it.
+    pub async fn set_kwant_mcp_servers_for_bot(&self, kwant_id: &str, server_ids: &[String]) -> Result<(), DbError> {
+        self.save_kwant_mcp_servers(kwant_id, server_ids, true).await
+    }
+
+    async fn save_kwant_mcp_servers(&self, kwant_id: &str, server_ids: &[String], keep_shared: bool) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        let mut all: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, transport FROM mcp_servers WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?)")
+                .bind(kwant_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        all.retain(|(id, transport)| !(keep_shared && transport == device_links::DEVICE_TRANSPORT && !server_ids.contains(id)));
+        let kept: Vec<(String,)> = if keep_shared {
+            sqlx::query_as(
+                "SELECT d.server_id FROM kwant_mcp_disabled d JOIN mcp_servers s ON s.id = d.server_id WHERE d.kwant_id = ? AND s.transport = 'device'",
+            )
+            .bind(kwant_id)
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            Vec::new()
+        };
         sqlx::query("DELETE FROM kwant_mcp_disabled WHERE kwant_id = ?")
             .bind(kwant_id)
             .execute(&mut *tx)
             .await?;
-        let all: Vec<(String,)> =
-            sqlx::query_as("SELECT id FROM mcp_servers WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?)")
-                .bind(kwant_id)
-                .fetch_all(&mut *tx)
-                .await?;
-        for (server_id,) in all.into_iter().filter(|(id,)| !server_ids.contains(id)) {
+        let off = all.into_iter().map(|(id, _)| id).chain(kept.into_iter().map(|(id,)| id));
+        for server_id in off.filter(|id| !server_ids.contains(id)) {
             sqlx::query("INSERT OR IGNORE INTO kwant_mcp_disabled (kwant_id, server_id) VALUES (?, ?)")
                 .bind(kwant_id)
                 .bind(&server_id)
@@ -1466,9 +1492,12 @@ impl Database {
     }
 
     /// The enabled servers in the kwant's space it hasn't opted out of: what it may use on its next turn.
+    /// One shared from a Mac counts while it is switched on there, whether or not the Mac is online:
+    /// a call says why it can't be used now.
     pub async fn list_active_mcp_servers_for_kwant(&self, kwant_id: &str) -> Result<Vec<McpServer>, DbError> {
         let rows = sqlx::query_as::<_, McpServerRow>(
             "SELECT s.* FROM mcp_servers s WHERE s.enabled = 1 AND s.space_id = (SELECT space_id FROM kwants WHERE id = ?1) \
+             AND (s.transport <> 'device' OR EXISTS (SELECT 1 FROM device_shares h WHERE h.server_id = s.id AND h.shared = 1)) \
              AND NOT EXISTS (SELECT 1 FROM kwant_mcp_disabled d WHERE d.kwant_id = ?1 AND d.server_id = s.id) ORDER BY s.name ASC",
         )
         .bind(kwant_id)

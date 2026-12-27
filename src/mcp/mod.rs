@@ -8,6 +8,7 @@ pub mod client;
 pub mod composio;
 pub mod covers;
 pub mod declined;
+pub mod device;
 pub mod echo_server;
 pub mod fetch_risk;
 pub mod home_floor;
@@ -91,6 +92,9 @@ pub struct McpServerView {
     /// Kwants that have this server switched off; every other kwant gets it. Filled in by the routes.
     #[serde(default)]
     pub disabled_for_kwants: Vec<String>,
+    /// mac-link: the Mac that shares it, for transport `device` only. Filled in by the routes.
+    #[serde(default)]
+    pub device: Option<crate::device_link::DeviceView>,
 }
 
 impl From<&McpServer> for McpServerView {
@@ -110,6 +114,7 @@ impl From<&McpServer> for McpServerView {
             created_at: s.created_at,
             oauth: OAuthStatus::default(),
             disabled_for_kwants: Vec::new(),
+            device: None,
         }
     }
 }
@@ -180,6 +185,9 @@ fn merge_secrets(
     Ok(merged)
 }
 
+/// The answer to making, or changing the kind of, a server that a Mac shares.
+const FROM_A_MAC: &str = "Shared from a Mac. Change it there.";
+
 /// Validates a create/update body and turns it into a server, merging masked secrets with
 /// `existing` on update. The returned server keeps `existing`'s id and creation time.
 pub fn build_server(input: McpServerInput, existing: Option<&McpServer>) -> Result<McpServer, String> {
@@ -189,6 +197,10 @@ pub fn build_server(input: McpServerInput, existing: Option<&McpServer>) -> Resu
     }
     if name.eq_ignore_ascii_case(RESERVED_SERVER_NAME) || name.eq_ignore_ascii_case(SELF_SERVER_NAME) {
         return Err(format!("name '{name}' is reserved"));
+    }
+    let from_mac = existing.is_some_and(McpServer::is_device);
+    if (input.transport == crate::db::device_links::DEVICE_TRANSPORT) != from_mac {
+        return Err(FROM_A_MAC.into());
     }
     let timeout_secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
     if !(1..=MAX_TIMEOUT_SECS).contains(&timeout_secs) {
@@ -231,6 +243,12 @@ pub fn build_server(input: McpServerInput, existing: Option<&McpServer>) -> Resu
             }
             if let Some(bad) = headers.keys().find(|k| !valid_header_name(k)) {
                 return Err(format!("invalid header name '{bad}'"));
+            }
+        }
+        // mac-link: only its name, switch and time limit are kept here; how it starts stays on the Mac
+        crate::db::device_links::DEVICE_TRANSPORT => {
+            if command.is_some() || !args.is_empty() || url.is_some() || !env.is_empty() || !headers.is_empty() {
+                return Err(FROM_A_MAC.into());
             }
         }
         _ => return Err("transport must be 'stdio' or 'http'".into()),
@@ -735,6 +753,8 @@ pub struct McpTurnContext {
     /// turn's chat ([`media::MediaSink`]). `None` (no chat to post into): the model is told a
     /// file came back but couldn't be saved.
     pub media: Option<Arc<dyn media::MediaSink>>,
+    /// mac-link: how the turn reaches the servers shared from the person's Macs. `None`: not at all.
+    pub devices: Option<device::DeviceAccess>,
 }
 
 /// Where an agent CLI reaches this turn's MCP gateway. The token is sent as a bearer token.
@@ -748,6 +768,12 @@ impl GatewayAccess {
     /// The gateway's grok naming mode (`POST /api/mcp/gateway/grok`): no `__` in tool names.
     pub fn grok_url(&self) -> String {
         format!("{}/grok", self.url.trim_end_matches('/'))
+    }
+
+    /// Where claude reaches one server shared from a Mac (`POST /api/mcp/device/:server_id`).
+    pub fn device_url(&self, server_id: &str) -> String {
+        let gateway = self.url.trim_end_matches('/');
+        format!("{}/device/{server_id}", gateway.strip_suffix("/gateway").unwrap_or(gateway))
     }
 }
 

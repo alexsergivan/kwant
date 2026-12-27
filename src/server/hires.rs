@@ -693,7 +693,7 @@ async fn accept(state: &AppState, h: &Hire, auto: bool) -> Result<Hire, (StatusC
             .map(str::to_string)
             .collect();
         if !tools.is_empty() {
-            let _ = state.db.set_kwant_mcp_servers(&id, &tools).await;
+            let _ = state.db.set_kwant_mcp_servers_for_bot(&id, &tools).await;
         }
         ids.push(id);
     }

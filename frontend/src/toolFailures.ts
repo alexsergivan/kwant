@@ -3,7 +3,7 @@
 // connected again. Connect again". One per connection per turn; nothing when a retry fixed it.
 import { parseMetaObject } from './questions';
 
-export type ToolFailureCause = 'sign_in' | 'reconnect' | 'not_started' | 'down';
+export type ToolFailureCause = 'sign_in' | 'reconnect' | 'not_started' | 'down' | 'device_offline';
 
 export interface ToolFailureMeta {
   kind: 'tool_failure';
@@ -31,7 +31,7 @@ export interface ToolFailureMeta {
 export const fixLabel = (cause: string | null | undefined, label?: string | null): string =>
   cause === 'sign_in' ? 'Sign in again' : cause === 'reconnect' ? 'Connect again' : label || 'Check it';
 
-const CAUSES: readonly ToolFailureCause[] = ['sign_in', 'reconnect', 'not_started', 'down'];
+const CAUSES: readonly ToolFailureCause[] = ['sign_in', 'reconnect', 'not_started', 'down', 'device_offline'];
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
 export function parseToolFailureMeta(raw: unknown): ToolFailureMeta | null {

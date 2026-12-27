@@ -2,8 +2,8 @@ use super::*;
 
 fn servers() -> Vec<Server> {
     vec![
-        Server { id: "s-gh".into(), name: "github".into(), composio: false },
-        Server { id: "s-co".into(), name: "composio".into(), composio: true },
+        Server { id: "s-gh".into(), name: "github".into(), composio: false, device: false },
+        Server { id: "s-co".into(), name: "composio".into(), composio: true, device: false },
     ]
 }
 
@@ -17,6 +17,7 @@ fn down(key: &str) -> Failure {
         cause: Cause::Down,
         tool: None,
         detail: None,
+        device: None,
     }
 }
 
@@ -123,9 +124,9 @@ fn well_known_apps_are_named_properly() {
     let f = classify("mcp__composio__GOOGLECALENDAR_LIST_EVENTS", &json!({}), "Connected account not found", &servers()).unwrap();
     assert_eq!(line(&f, "Ben"), "Google Calendar stopped working for Ben: it needs to be connected again.");
     let servers = vec![
-        Server { id: "a".into(), name: "GitHub".into(), composio: false },
-        Server { id: "b".into(), name: "google_drive".into(), composio: false },
-        Server { id: "c".into(), name: "my-Wiki".into(), composio: false },
+        Server { id: "a".into(), name: "GitHub".into(), composio: false, device: false },
+        Server { id: "b".into(), name: "google_drive".into(), composio: false, device: false },
+        Server { id: "c".into(), name: "my-Wiki".into(), composio: false, device: false },
     ];
     let label = |n: &str| classify(&format!("mcp__{n}__x"), &json!({}), "503 Service Unavailable", &servers).unwrap().conn.label;
     assert_eq!(label("GitHub"), "GitHub");
@@ -377,4 +378,48 @@ fn prompt_names_stay_on_one_line() {
         signed_in_prompt("Tasklane"),
         "[You can use Tasklane again: the person signed in.]\nCarry on with what you were doing when it stopped. If it's already done or no longer needed, say so in one line."
     );
+}
+
+fn mac_server() -> Server {
+    Server { id: "s-mac".into(), name: "Photo_Desk".into(), composio: false, device: true }
+}
+
+fn mac_failure(why: Why) -> Option<Failure> {
+    device_failure("mcp__Photo_Desk__run_code", why, &mac_server(), "d1", "Studio Mac")
+}
+
+/// A Mac that is offline is one line, posted at once, about the Mac: nothing to sign in to, no
+/// button, and the words for when it is back are kept with it.
+#[test]
+fn an_offline_mac_is_one_line_at_once() {
+    let f = mac_failure(Why::Offline).unwrap();
+    let mut w = Watch::default();
+    assert_eq!(w.failed(f.clone()), Next::Post(f.clone()));
+    assert_eq!(w.failed(mac_failure(Why::Lost).unwrap()), Next::Nothing, "a second line about the same Mac");
+    assert_eq!(text(&f, "Ben"), "Ben couldn’t use Photo Desk: Studio Mac is offline. Open kwant on it.");
+    let m = meta(&f, "k1", "Ben", "t1");
+    assert_eq!((&m["cause"], &m["needs_you"], &m["fix"]), (&json!("device_offline"), &json!(false), &Value::Null));
+    assert_eq!(
+        m["device"],
+        json!({"id": "d1", "server_id": "s-mac", "why": "offline", "line_back": "Ben couldn’t use Photo Desk: Studio Mac was offline."})
+    );
+}
+
+/// What the person can do nothing about gets no line, and a call that may still finish keeps its
+/// words when the Mac is back.
+#[test]
+fn a_mac_line_only_says_what_helps() {
+    for why in [Why::Busy, Why::Stopped, Why::InputTooLarge, Why::ResultTooLarge, Why::Failed("bad input".into())] {
+        assert_eq!(mac_failure(why.clone()), None, "{why:?}");
+    }
+    let slow = meta(&mac_failure(Why::TooSlow(60)).unwrap(), "k1", "Ben", "t1");
+    assert_eq!(slow["device"]["line_back"], Value::Null);
+}
+
+/// A shared tool's own error is never called a sign-in or a server that is down.
+#[test]
+fn a_shared_tools_own_error_is_not_the_connections() {
+    for why in ["HTTP 401 Unauthorized", "connection refused", "503 service unavailable"] {
+        assert_eq!(classify("mcp__Photo_Desk__run_code", &json!({}), why, &[mac_server()]), None, "{why}");
+    }
 }

@@ -6729,8 +6729,9 @@ pub(crate) async fn resolve_approval_inner(
         if let Ok(Some(approval)) = state.db.get_approval(ticket_id).await {
             let details = serde_json::from_str::<serde_json::Value>(&approval.parameters).unwrap_or_default();
             if let Some(key) = super::mcp_runtime::card_grant(&details) {
-                // team-always-allow: for every bot in the team when the card was in its chat
-                grant_saved = Some(super::mcp_runtime::save_card_grant(state, &approval.kwant_id, &key, &approval.tool_name, &details).await);
+                // team-always-allow: for every bot in the team when the card was in its chat. Nothing
+                // when the server on the person's Mac changed while the card was open
+                grant_saved = super::mcp_runtime::save_card_grant(state, &approval.kwant_id, &key, &approval.tool_name, &details).await;
             }
         }
     }
