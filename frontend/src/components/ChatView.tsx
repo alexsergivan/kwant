@@ -132,6 +132,7 @@ import { chainBudgetApi, parseBudgetPaused, parseHandoffCapped } from '../chainB
 import { parseSpendStopped } from '../spendStop';
 import { SpendStoppedNotice } from './SpendStop';
 import { awayApi } from '../away';
+import { NOT_NOW } from '../checkFirst';
 import { parseBudgetNotice } from '../botBudget';
 import { BudgetNotice, BudgetPausedBanner, useBudgets } from './BotBudget';
 import { isSystemNotice, parseExpiredApproval, parseInterruption, retryTargets } from '../interruptions';
@@ -2599,7 +2600,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
   const handOffThread = threadKind === 'delegation';
   const retryFor = (id: string) => (stripRetry || (handOffThread && !handOffTaskId) ? null : retries.get(id));
-  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
+  const retryTaskHere = async () => {
+    if ((await awayApi.retryTask(handOffTaskId!)) === NOT_NOW) throw new Error('not sent');
+  };
+  const retryHere = handOffThread && handOffTaskId ? retryTaskHere : retrySend;
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -4331,6 +4335,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={botModel}
             profileId={chipBot.profile_id}
             fallbackRows={fallbackRows}
+            profiles={profilesProp}
             spaceId={spaceId}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}

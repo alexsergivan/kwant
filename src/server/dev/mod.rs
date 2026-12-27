@@ -27,6 +27,7 @@ pub mod poller;
 pub mod recipient;
 pub mod post;
 pub mod prepush;
+pub mod read_order;
 pub mod connected_push;
 pub mod connected_fetch;
 pub mod repo;

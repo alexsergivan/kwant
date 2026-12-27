@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 746 on GitHub
+- ★ 747 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -203,16 +203,16 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.42
+## Added in 0.12.43
 [All changes in 0.12.43 →](https://kwant.si/changelog#new-01243)
 
-- [Know before a sign-in ends kwant tells you some days before.](https://kwant.si/changelog#know-before-sign-in-ends)
+- [Keep your place at sign-in The form keeps what you pasted.](https://kwant.si/changelog#keep-your-place-at-sign-in)
 
-- [See what a bot waits for The sidebar says it on a line of its own.](https://kwant.si/changelog#what-a-bot-waits-for)
+- [Know when sign-in is stuck The page says so after 15 seconds.](https://kwant.si/changelog#know-when-sign-in-is-stuck)
 
-- [Keep what you typed The app stays open when the connection drops for a moment.](https://kwant.si/changelog#keep-what-you-typed)
+- [See which account needs you Draw and Start name the account.](https://kwant.si/changelog#which-account-needs-you)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01242). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01243). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.43 came out on Dec 26, one of [156 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 

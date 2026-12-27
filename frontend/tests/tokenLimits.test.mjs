@@ -101,7 +101,7 @@ test('the API: set or remove a limit is one PATCH; continuing is PATCH then unbl
     { url: '/api/tasks/t1', method: 'PATCH', body: { budget_tokens: 0 } },
     { url: '/api/missions/m1', method: 'PATCH', body: { budget_tokens: 0 } },
     { url: '/api/tasks/t1', method: 'PATCH', body: { budget_tokens: 0 } },
-    { url: '/api/tasks/t1/unblock', method: 'POST', body: {} },
+    { url: '/api/tasks/t1/unblock?ask_first=1', method: 'POST', body: {} },
   ]);
 });
 
