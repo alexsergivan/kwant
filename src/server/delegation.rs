@@ -932,7 +932,7 @@ async fn say_still_waiting(state: &AppState, after: &str) -> bool {
         m["after_delegation_id"] = json!(after);
         m["still_waiting"] = json!(d.id);
         let text = format!(
-            "{teammate} hasn't started “{}” yet: it waits for {}'s result, and kwant couldn't start it yet. kwant keeps trying by itself.",
+            "{teammate} hasn't started “{}” yet: kwant couldn't start it after {}'s task ended. kwant keeps trying by itself.",
             d.title,
             line.awaited.as_deref().unwrap_or("another bot")
         );

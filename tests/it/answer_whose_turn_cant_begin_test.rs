@@ -94,6 +94,30 @@ async fn a_chat_and_a_channel_say_that_the_bot_couldnt_start_on_the_answer() {
     assert_eq!(not_begun(&env, &channel).await, [named]);
 }
 
+/// In a channel the line gives the @name that reaches the bot, not its name with a space in it. When not
+/// even the name can be read, it still asks for one.
+#[tokio::test]
+async fn a_channel_gives_the_at_name_that_reaches_the_bot() {
+    let env = setup().await;
+    let other = add_bot(&env, "Shop helper").await;
+    let (s, channel) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "shop", "member_kwants": [env.a, other]}))).await;
+    assert!(s.is_success(), "{s} {channel}");
+    let channel = channel["id"].as_str().or(channel["channel"]["id"].as_str()).unwrap().to_string();
+    let desk = QuestionPlace { kwant_id: other.clone(), channel_id: Some(channel.clone()), ..Default::default() };
+    let first = env.state.db.create_question(&desk, "Which region?", &[]).await.unwrap();
+    let second = env.state.db.create_question(&desk, "Which colour?", &[]).await.unwrap();
+
+    garble_bot(&env, &other).await;
+    assert!(questions::answer_with(&env.state, &first.id, "eu").await.is_some());
+    let named = "Shop helper couldn't start on your answer. Please write it here again, starting with @ShopHelper.";
+    assert_eq!(not_begun(&env, &channel).await, [named]);
+
+    run_sql(&env, &format!("UPDATE kwants SET name = x'ff' WHERE id = '{other}'")).await;
+    assert!(questions::answer_with(&env.state, &second.id, "blue").await.is_some());
+    let unnamed = "The bot that asked couldn't start on your answer. Please write it here again, starting with that bot's @name.";
+    assert_eq!(not_begun(&env, &channel).await, [named, unnamed]);
+}
+
 /// The bot can be read, but not the list of bots its turn needs: the same line, in a hand-off's thread and
 /// in the bot's own chat.
 #[tokio::test]
@@ -206,7 +230,7 @@ async fn the_chat_says_what_is_true_when_the_start_cant_be_saved() {
     passes(&env.state, now, 20).await;
     never_ran("Acsave second");
     let said = format!(
-        "{who} hasn't started “Acsave second” yet: it waits for {who}'s result, and kwant couldn't start it yet. kwant keeps trying by itself."
+        "{who} hasn't started “Acsave second” yet: kwant couldn't start it after {who}'s task ended. kwant keeps trying by itself."
     );
     assert_eq!(lines(&env, "hasn't started “Acsave second”").await, 1);
     assert_eq!(lines(&env, &said).await, 1);

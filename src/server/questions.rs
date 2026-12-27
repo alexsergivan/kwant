@@ -580,14 +580,19 @@ pub(super) async fn say_not_started(state: &AppState, q: &Question, why: &str) {
     tracing::warn!(question = %q.id, kwant = %q.kwant_id, why, "the turn with the person's answer couldn't begin");
     let text = match state.db.asker_name(&q.kwant_id).await {
         Ok(Some(name)) if q.channel_id.is_some() => {
-            format!("{name} couldn't start on your answer. Please write it here again, starting with @{name}.")
+            let handle = crate::router::tags::mention_handle(&name);
+            format!("{name} couldn't start on your answer. Please write it here again, starting with @{handle}.")
         }
         Ok(Some(name)) => format!("{name} couldn't start on your answer. Please write it here again."),
         // Its own chats went with it; in a channel, somebody else can take it
         Ok(None) if q.channel_id.is_some() => {
-            "Nobody starts on your answer: the bot that asked was removed. Please write it here again for another bot.".into()
+            "The bot that asked was removed, so nobody starts on your answer. If you still need this, ask another bot here, starting with its @name.".into()
         }
         Ok(None) => return,
+        // Without an @name, a channel can give the answer to another bot
+        Err(_) if q.channel_id.is_some() => {
+            "The bot that asked couldn't start on your answer. Please write it here again, starting with that bot's @name.".into()
+        }
         Err(_) => "The bot that asked couldn't start on your answer. Please write it here again.".into(),
     };
     save_message(state, q, "system", "kwnt", text, json!({"kind": "answer_not_started", "question_id": q.id})).await;
