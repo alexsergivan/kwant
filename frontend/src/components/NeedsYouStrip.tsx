@@ -653,7 +653,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
             {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
             {/* errors-once IR-04/IR-18: one plain block; the strip's own button is its one retry, so the block has none. */}
             {error && (
-              <div data-strip-error className="mt-1">
+              <div data-strip-error className="mt-1 pb-px">
                 <PlainMessage error={error.plain} problem={error.problem} />
               </div>
             )}

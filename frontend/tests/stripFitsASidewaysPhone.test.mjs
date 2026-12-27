@@ -96,6 +96,13 @@ describe('the Needs you strip', { skip }, () => {
     await show('long', 844, 390);
     await page.locator('[data-strip-dismiss]').click();
     await page.locator('[data-strip-error]').waitFor();
+    // Scrolled to the end, the error box's bottom line is whole too.
+    await read(1);
+    const cut = await page.evaluate(() => {
+      const [text, box] = ['[data-strip-text]', '[data-strip-error] .kw-msg'].map((s) => document.querySelector(s).getBoundingClientRect());
+      return box.bottom - text.bottom;
+    });
+    assert.ok(cut <= 0.01, `${cut} px of the error box's bottom line is cut`);
     const s = await read();
     assert.ok(s.heading && s.handled.seen && s.action.seen, JSON.stringify(s));
     assert.ok(s.height <= 0.45 * 390 + 0.5, `${s.height} px high`);
