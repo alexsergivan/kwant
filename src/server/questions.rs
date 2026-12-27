@@ -517,7 +517,7 @@ pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, heade
 }
 
 /// The card's line when an answer wasn't taken.
-const NOT_SAVED: &str = "kwant couldn't save it. Try again.";
+const NOT_SAVED: &str = "kwant couldn't save it. Try again";
 
 /// An answer kwant couldn't take: the question couldn't be read, or its answer couldn't be saved.
 /// Nobody got it, and it says nothing about whether the question is still open.

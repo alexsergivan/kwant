@@ -540,7 +540,7 @@ async fn refuse_copies(env: &Env, state: &str) {
     run_sql(env, &sql).await;
 }
 
-const NOT_SAVED: &str = "kwant couldn't save your answer. The question is still open, so please answer again.";
+const NOT_SAVED: &str = "kwant couldn't save your answer. The question is still open: pick an answer above, or reply to the question's message.";
 const NOT_SAVED_HERE: &str = "kwant couldn't save your answer. Please answer in kwant.";
 
 /// Waits until kwant sent exactly `line` `n` times.
