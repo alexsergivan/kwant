@@ -927,6 +927,19 @@ impl Database {
         Ok(sqlx::query_scalar(sql).bind(chat).bind(mark).fetch_one(&self.pool).await?)
     }
 
+    /// Whether hand-off `id` waited for `after` when it was handed on, as its line in the chat says.
+    pub async fn first_waited_for(&self, id: &str, after: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE meta IS NOT NULL AND json_valid(meta) \
+               AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ? \
+               AND json_extract(meta, '$.after_delegation_id') = ?)",
+        )
+        .bind(id)
+        .bind(after)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Ends a delegation that is still parked behind `after`; `false` when it isn't any more (it
     /// started, it ended, or it was opened again).
     pub async fn end_parked_delegation(&self, id: &str, after: &str, status: &str, error: &str) -> Result<bool, DbError> {
