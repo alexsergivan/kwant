@@ -3,6 +3,7 @@
 //! changes a task's state or checks: only outcome checks verify. See docs/mission-control.md §18.
 
 use super::{Database, DbError};
+use crate::server::stopped::PARKED;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
@@ -419,7 +420,15 @@ impl Database {
     }
 
     /// `kwant_id`'s latest replies in a chat (a thread, else a channel, else a direct chat), newest
-    /// first.
+    /// first. Replies are saved under the bot's name, which a rename keeps current; a line under its
+    /// id counts too. While another bot of its space has the same name, a line under it could be
+    /// either's, so none counts.
+    ///
+    /// Only what the bot said as an answer, and `limit` counts only that. Not a line with a
+    /// `meta.kind` (a stop, a failed turn, a shared file, a mission line, a card, a hand-off's result:
+    /// that one is another task's), a turn parked behind a usage limit
+    /// ([`crate::server::stopped::PARKED`]), blank text (a turn that only shared a file), or the
+    /// brief the bot gave a teammate, which opens the hand-off's thread under the lead's name.
     pub async fn latest_replies(
         &self,
         kwant_id: &str,
@@ -438,7 +447,13 @@ impl Database {
             return Ok(Vec::new());
         };
         Ok(sqlx::query_as::<_, super::models::Message>(&format!(
-            "SELECT * FROM messages WHERE sender_role = 'kwant' AND sender_id = ?1 AND {place} ORDER BY rowid DESC LIMIT ?5"
+            "SELECT * FROM messages WHERE sender_role = 'kwant' AND {place} \
+             AND (sender_id = ?1 OR sender_id = (SELECT o.name FROM kwants o WHERE o.id = ?1 AND NOT EXISTS ( \
+                 SELECT 1 FROM kwants k WHERE k.id <> o.id AND k.name = o.name AND k.space_id IS o.space_id))) \
+             AND (meta IS NULL OR (json_valid(meta) AND json_extract(meta, '$.kind') IS NULL AND json_extract(meta, '$.{PARKED}') IS NULL)) \
+             AND trim(text, char(9, 10, 13, 32)) <> '' \
+             AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.thread_id = messages.thread_id AND d.lead_kwant_id = ?1 AND d.task = messages.text) \
+             ORDER BY rowid DESC LIMIT ?5"
         ))
         .bind(kwant_id)
         .bind(thread_id)

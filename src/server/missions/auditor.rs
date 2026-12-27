@@ -657,8 +657,9 @@ pub async fn challenge_prompt(state: &AppState, audit: &Audit, task: &Task, owne
 
 /// What `task`'s owner handed in, for the challenger: the routine run's reply or the hand-off's
 /// result, else the owner's latest reply in the task's chat since the task began; only when there
-/// is none, the owner's notes on the task (`task_update` notes, latest two). Secrets masked,
-/// clipped. `None` when none is saved.
+/// is none, the owner's notes on the task (`task_update` notes, latest two). Secrets masked (in a
+/// reply before it is clipped: half a key at the cut no longer looks like one), clipped. `None` when
+/// none is saved. What counts as a reply: [`crate::db::Database::latest_replies`].
 pub async fn owner_result(state: &AppState, task: &Task) -> Option<String> {
     let owner = task.owner_kwant_id.as_deref()?;
     let from_source = match task.source_id.as_deref() {
@@ -677,7 +678,7 @@ pub async fn owner_result(state: &AppState, task: &Task) -> Option<String> {
             replies.into_iter().find(|m| m.created_at.is_some_and(|at| at >= since) && !m.text.trim().is_empty())
         }
     };
-    let mut parts: Vec<String> = reply.map(|m| clip(&m.text, MAX_RESULT_CHARS)).into_iter().collect();
+    let mut parts: Vec<String> = reply.map(|m| clip(&super::autofix::redact(&m.text), MAX_RESULT_CHARS)).into_iter().collect();
     let notes: Vec<String> = state
         .db
         .task_events(&task.id, 200)
