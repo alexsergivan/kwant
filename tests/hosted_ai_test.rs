@@ -839,6 +839,19 @@ async fn a_hosted_space_counts_kwant_ai_as_its_one_ready_account() {
     assert_eq!(kwant.ready_accounts(&moved).await, 1);
 }
 
+/// Guard: "kwant AI" still counts after its last turn was refused: a hosted space has no other account.
+#[tokio::test]
+async fn kwant_ai_still_counts_after_a_refused_turn() {
+    let tmp = TempDir::new().unwrap();
+    let (url, _gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let space = kwant.space("Fresh").await;
+    assert_eq!(kwant.ready_accounts(&space).await, 1);
+    let ours = kwant.kwant_ai(&space).await.remove(0);
+    kwant.state.db.record_profile_failure(&ours, "auth", None).await.unwrap();
+    assert_eq!(kwant.ready_accounts(&space).await, 1);
+}
+
 /// An older account that works and comes first in the list is never asked: the draft runs on
 /// "kwant AI", as the space's bots do.
 #[tokio::test]
