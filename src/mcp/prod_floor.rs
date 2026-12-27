@@ -706,6 +706,9 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         let deletes = matches!(program.as_str(), "rm" | "shred" | "unlink");
         let read = if deletes && depth == 0 && !over_ssh && !dir.in_quote { delete_words(command, at, &program) } else { None };
         let place = read.as_ref().and_then(|(_, whole)| Some((ctx.work.as_ref()?, *whole && only_here(command))));
+        // `C:\app\data` without quotes loses its `\` in that reading, and another machine's shell may
+        // be PowerShell, which keeps it: such words are also read as written
+        let windows: Vec<&str> = args.iter().map(String::as_str).filter(|w| w.starts_with('-') || windows_path(w)).collect();
         let args: Vec<String> = read.map_or_else(|| args.to_vec(), |(words, _)| words);
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         // A `cd` or a plain `mkdir` here, on this machine, moves or makes the working folder
@@ -720,7 +723,7 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
             a
         };
         if deletes {
-            if let Some(f) = rm_reason(&program, &a, place) {
+            if let Some(f) = rm_reason(&program, &a, place).or_else(|| rm_reason(&program, &windows, None)) {
                 add(f);
             }
             continue;
@@ -1500,21 +1503,32 @@ fn link_to_data(t: &str, work: &WorkFolders) -> bool {
 fn delete_words(command: &str, at: usize, program: &str) -> Option<(Vec<String>, bool)> {
     let text = &command[at..];
     let end = command_end(text)?;
-    let mut words: Vec<String> = Vec::new();
-    let mut from = 0;
-    while from < end {
-        // `shell_words` stops at the `&` of a `2>&1`
-        let (more, n) = shell_words(&text[from..end]);
-        words.extend(more.into_iter().filter(|w| !w.is_empty()));
-        from += n + 1;
-    }
+    let words = command_words(&text[..end]);
     let i = command_word(&words)?;
     let name = words[i].rsplit('/').next().unwrap_or("").to_lowercase();
     (name == program).then(|| (words[i + 1..].to_vec(), !text[end..].starts_with(['(', '`'])))
 }
 
+/// All the words of one command: `shell_words` stops at the `&` of a `2>&1` and the `|` of a `>|`.
+fn command_words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let (more, n) = shell_words(&text[from..]);
+        words.extend(more.into_iter().filter(|w| !w.is_empty()));
+        from += n + 1;
+    }
+    words
+}
+
+/// Whether a word as written has a `\` right before a letter or digit, as in `C:\app` or
+/// `data\uploads`. Bash needs none there, and dropping it joins two names into one.
+fn windows_path(word: &str) -> bool {
+    word.split('\\').skip(1).any(|part| part.starts_with(char::is_alphanumeric))
+}
+
 /// Where the first command in `text` ends: a separator outside quotes that isn't escaped or part
-/// of a redirection (`2>&1`, `&>log`). `None` when a quote stays open.
+/// of a redirection (`2>&1`, `&>log`, `>|file`). `None` when a quote stays open.
 fn command_end(text: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     let mut last = ' ';
@@ -1530,6 +1544,7 @@ fn command_end(text: &str) -> Option<usize> {
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
             (None, '&') if matches!(last, '>' | '<') || it.peek().is_some_and(|(_, n)| *n == '>') => {}
+            (None, '|') if last == '>' => {}
             (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`') => return Some(i),
             _ => {}
         }
@@ -1569,7 +1584,7 @@ fn only_here(command: &str) -> bool {
     let mut from = 0;
     while from < command.len() {
         let Some(end) = command_end(&command[from..]) else { return false };
-        let (words, _) = shell_words(&command[from..from + end]);
+        let words = command_words(&command[from..from + end]);
         // The same names spelled with quotes in them, and a command from a variable
         if words.iter().any(|w| odd(w)) || command_word(&words).is_some_and(|i| words[i].contains('$')) {
             return false;
@@ -3266,6 +3281,45 @@ mod tests {
         // A tool that runs shell commands may run them on another machine
         let r = req("hosting", "execute_command", json!({"command": "rm -rf /data/workspaces/acme/.verify-main"}));
         assert_eq!(reason(&r, &c).map(|f| f.kind), Some(FloorKind::Destructive));
+    }
+
+    /// PowerShell's `rm` deletes too, and keeps the `\` that bash drops.
+    #[test]
+    fn a_windows_path_without_quotes_still_asks() {
+        let c = ctx();
+        for tool in ["execute_command", "run_powershell_command"] {
+            for cmd in [
+                r"rm -r C:\app\data",
+                r"rm -r -Force C:\inetpub\uploads",
+                r"rm -r D:\sites\shop\storage",
+                r"rm -r C:\temp\old D:\sites\shop\storage\",
+                r"rm -rf data\uploads",
+            ] {
+                let r = req("hosting", tool, json!({"command": cmd}));
+                assert_eq!(reason(&r, &c).map(|f| f.kind), Some(FloorKind::Destructive), "{tool}: {cmd}");
+            }
+            let r = req("hosting", tool, json!({"command": r"rm -r C:\app\dist"}));
+            assert_eq!(reason(&r, &c).map(|f| f.kind), None, "{tool}");
+        }
+        assert_eq!(kind(r"rm -rf data\uploads", &c), Some(FloorKind::Destructive));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_after_a_forced_redirect_still_asks() {
+        let c = at_work("acme");
+        for cmd in [
+            "rm -f /tmp/a.db >|x /srv/app.db",
+            "rm -f /tmp/a.db >| x /srv/app.db",
+            "rm -rf /data/workspaces/acme/.verify-main 2>|x /data/workspaces/acme/uploads",
+            ">|log l\"n\" -s /data /data/workspaces/acme/x && rm -rf /data/workspaces/acme/x/web",
+        ] {
+            assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
+        }
+        // A real pipe still ends the command
+        for cmd in ["rm -rf web >|/tmp/log", "rm -rf web | tee data", "rm -rf web || ls data"] {
+            assert_eq!(kind(cmd, &c), None, "{cmd}");
+        }
     }
 
     #[cfg(unix)]
