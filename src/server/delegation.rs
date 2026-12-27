@@ -552,8 +552,9 @@ pub(super) async fn create_after(state: &AppState, req: StartRequest, ended_coun
     emit_thread(state, &thread);
     emit_delegation(state, &d);
     tracing::info!(delegation = %d.id, lead = %req.lead.id, specialist = %req.specialist.id, depth = d.depth, after = ?d.after_delegation_id, "delegation started");
-    // Before it can start, so nothing it does is missed. Boxed: rarely more than one read, and
-    // everything that hands work on carries this future
+    // Before the caller starts it. One that waits itself may start and even end first: the scheduler
+    // then lets what moved behind it go on. Boxed: rarely more than one read, and everything that
+    // hands work on carries this future
     Box::pin(follow_newer(state, &d)).await;
     let next = match prereq {
         Some(p) => Next::Wait { over: !p.is_open(), after: p.id },
@@ -615,7 +616,7 @@ async fn task_with_earlier(state: &AppState, d: &Delegation, after: &str, new: &
     let (Some(_), result) = left_behind(state, &p).await? else { return Ok(None) };
     let who = name_of(state, &p.specialist_kwant_id).await;
     pause_point(&d.id).await;
-    Ok(Some(with_result(&d.task, &who, &result)))
+    Ok(Some(with_result(&d.task, &who, &earlier_result(&d.task, &who, &result))))
 }
 
 /// Whether `d` waits for one of `ids`, directly or down the chain, or may do so later: a parked task
@@ -854,6 +855,13 @@ fn waited_result(who: &str) -> String {
 /// `task` with the `result` of `who` that it waited for, both within their limits.
 fn with_result(task: &str, who: &str, result: &str) -> String {
     clip(&format!("{task}{}{}", waited_result(who), clip(result, WAITED_RESULT_CHARS)), MAX_TASK_CHARS)
+}
+
+/// The `result` of `who`'s earlier task for a `task` that waits for its newer one too: at most half of
+/// the room left, so the newer one, which counts more and is added last, isn't cut away.
+fn earlier_result(task: &str, who: &str, result: &str) -> String {
+    let taken = task.chars().count() + 2 * waited_result(who).chars().count();
+    clip(result, MAX_TASK_CHARS.saturating_sub(taken) / 2)
 }
 
 /// The tasks from `b`'s lead and chat that have the result of `b`'s bot `who` and are still parked,
@@ -3710,6 +3718,40 @@ mod clip_noted_tests {
         let short = "a whole result";
         assert_eq!(clip_noted(short, 3000, "x"), short);
         assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
+    }
+}
+
+#[cfg(test)]
+mod earlier_result_tests {
+    use super::*;
+
+    /// What a task that waited for `earlier` and then for `newer` starts with.
+    fn both(task: &str, earlier: &str, newer: &str) -> String {
+        let moved = with_result(task, "An", &earlier_result(task, "An", earlier));
+        with_result(&moved, "An", newer)
+    }
+
+    #[test]
+    fn a_long_earlier_result_leaves_room_for_the_newer_one() {
+        let (earlier, newer) = ("e".repeat(4000), "n".repeat(4000));
+        for (len, at_least) in [(2000, 2900), (3900, 1900), (5000, 1400), (7000, 400)] {
+            let text = both(&"t".repeat(len), &earlier, &newer);
+            let count = |c: char| text.chars().filter(|x| *x == c).count();
+            assert!(text.chars().count() <= MAX_TASK_CHARS, "{len}");
+            // The line above each result has a few of these letters too
+            assert!(count('n') >= at_least && count('e') >= at_least, "{len}: {} and {}", count('e'), count('n'));
+        }
+    }
+
+    #[test]
+    fn two_results_that_fit_are_whole_and_the_earlier_one_comes_first() {
+        assert_eq!(both("Write it up", "old", "new"), format!("Write it up{0}old{0}new", waited_result("An")));
+    }
+
+    #[test]
+    fn a_task_with_no_room_left_stays_within_the_limit() {
+        let task = "t".repeat(MAX_TASK_CHARS);
+        assert_eq!(both(&task, "old", "new").chars().count(), MAX_TASK_CHARS);
     }
 }
 
