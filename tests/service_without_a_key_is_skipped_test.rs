@@ -288,7 +288,8 @@ async fn keys_that_cant_be_read_fail_the_list_as_unreadable_accounts_do() {
 
     env.sql(KEYS_AWAY).await;
     let unreadable = env.call("GET", &list, None).await;
-    assert_eq!(unreadable, (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": "database error"})));
+    let body = json!({"code": "server_error", "error": "database error"});
+    assert_eq!(unreadable, (StatusCode::INTERNAL_SERVER_ERROR, body));
     // One account's own answer goes by the same rule
     assert_eq!(env.call("POST", &format!("/api/profiles/{own}/check"), None).await, unreadable);
     env.sql(KEYS_BACK).await;
