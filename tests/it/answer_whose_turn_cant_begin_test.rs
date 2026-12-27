@@ -165,6 +165,39 @@ async fn a_result_from_before_an_answer_that_was_cut_off_is_called_that() {
     ran_with_the_old_result(&env, &second, "The plan is ready.", &who, "May I push it?").await;
 }
 
+/// The waiting task's bot is still on an older task of its own, so the result is kept with the waiting task
+/// until that ends: it says there too that it is from before the answer.
+#[tokio::test]
+async fn an_old_result_kept_until_the_bots_own_task_ends_is_called_that() {
+    let env = setup().await;
+    let other = add_bot(&env, "Numbers").await;
+    let who = bot(&env, &env.b).await.name;
+    let (s, channel) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "acown", "member_kwants": [env.a, env.b, other]}))).await;
+    assert!(s.is_success(), "{s} {channel}");
+    let channel = channel["id"].as_str().or(channel["channel"]["id"].as_str()).unwrap().to_string();
+    let here = |title: &str, to: &str| NewDelegation {
+        specialist_kwant_id: to.into(),
+        origin_kwant_id: None,
+        origin_channel_id: Some(channel.clone()),
+        ..saved(&env, title, title)
+    };
+    let own = save(&env, here("Acown older", &other)).await;
+    let first = save(&env, here("Acown first", &env.b)).await;
+    let second = save(&env, here("Acown second", &other)).await;
+    run_sql(&env, &format!("UPDATE delegations SET after_delegation_id = '{}' WHERE id = '{}'", first.id, second.id)).await;
+    end_with(&env, &first, "The plan is ready.").await;
+    let question = asked_in(&env, &first, &env.b).await;
+    let (answer, _go) = answer_that_takes_long(&env, &question, "Yes").await;
+    answer.abort();
+    assert!(answer.await.is_err(), "it never got to the turn");
+    passes(&env.state, Utc::now(), 5).await;
+
+    let second = stored(&env, &second.id).await;
+    assert_eq!((second.status.as_str(), &second.after_delegation_id), ("queued", &Some(own.id)), "it waits for the older task now");
+    let kept = format!("{who}'s result, {WAITED}. {OLD_RESULT}: {who} asked them “May I push it?”");
+    assert!(second.task.contains(&kept) && second.task.ends_with(":\nThe plan is ready."), "{}", second.task);
+}
+
 /// As before: the answer's turn runs, and the task starts once, with the new result.
 #[tokio::test]
 async fn a_normal_answer_still_starts_the_task_once_with_the_new_result() {

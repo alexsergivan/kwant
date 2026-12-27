@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 747 on GitHub
+- ★ 748 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -203,16 +203,18 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.43
+## Added in 0.12.44
 [All changes in 0.12.44 →](https://kwant.si/changelog#new-01244)
 
-- [Keep your place at sign-in The form keeps what you pasted.](https://kwant.si/changelog#keep-your-place-at-sign-in)
+- [Buttons that stay in view Only the question scrolls.](https://kwant.si/changelog#buttons-stay-in-view)
 
-- [Know when sign-in is stuck The page says so after 15 seconds.](https://kwant.si/changelog#know-when-sign-in-is-stuck)
+- [Spot accounts without a key They sit under Not used.](https://kwant.si/changelog#spot-accounts-without-a-key)
 
-- [See which account needs you Draw and Start name the account.](https://kwant.si/changelog#which-account-needs-you)
+- [Waiting tasks go on by themselves No restart needed.](https://kwant.si/changelog#waiting-tasks-go-on)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01243). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+- [Critical findings reach you Also on a team that never stops.](https://kwant.si/changelog#critical-findings-reach-you)
+
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01244). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.44 came out on Dec 27, one of [157 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 

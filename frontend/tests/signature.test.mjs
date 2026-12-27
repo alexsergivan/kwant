@@ -58,6 +58,15 @@ test('heartbeat word follows the badge: never Flapping, never at odds with OK or
   for (const st of ['needs_you', 'draft', 'paused', 'checking']) assert.equal(s.heartbeatWord(st, run('met', 'met')), null, st);
 });
 
+test('heartbeat word: work the person settled reads Failing, whatever the last square is; other badges keep their word', () => {
+  const run = (...v) => s.heartbeatDots(v.map((x) => (x === 'fix' ? ev('fix_opened') : ev('checked', { verdict: x }))));
+  assert.equal(s.heartbeatWord('not_met', run('not_met', 'fix'), false, true), 'Failing');
+  assert.equal(s.heartbeatWord('not_met', run('fix', 'not_met'), true, true), 'Failing');
+  assert.equal(s.heartbeatWord('met', run('met', 'met', 'met'), false, true), 'Steady');
+  assert.equal(s.heartbeatWord('needs_you', run('not_met', 'fix'), true, true), null);
+  assert.equal(s.heartbeatWord('not_met', [], false, true), null);
+});
+
 test('lessons chip: the count comes from the lessons_shown keys; none, no chip', () => {
   const none = s.lessonsChip([ev('created')]);
   assert.equal(none, null);

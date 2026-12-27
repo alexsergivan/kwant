@@ -318,8 +318,9 @@ pub(super) struct Created {
 enum Next {
     /// The specialist's turn (lead, specialist)
     Run(Box<(Kwant, Kwant)>),
-    /// Nothing while it waits for this delegation, unless that already ended
-    Wait(String),
+    /// Nothing while it waits for this delegation, unless that already ended. `over`: it had before
+    /// this one was created
+    Wait { after: String, over: bool },
 }
 
 impl Created {
@@ -333,9 +334,14 @@ impl Created {
                 spawn_run(state, d.clone(), lead, specialist);
                 d
             }
-            Next::Wait(prereq) => {
-                if !state.db.get_delegation(&prereq).await.ok().flatten().is_some_and(|p| p.is_open()) {
-                    release_dependents(state, &prereq).await;
+            Next::Wait { after, over } => {
+                if !state.db.get_delegation(&after).await.ok().flatten().is_some_and(|p| p.is_open()) {
+                    let released = release_dependents(state, &after).await;
+                    // The lead heard of the one it waits for before this one existed, so no report of
+                    // that one follows to tell of those that ended with it
+                    if over {
+                        report_ended(state, &released).await;
+                    }
                 }
                 state.db.get_delegation(&d.id).await.ok().flatten().unwrap_or(d)
             }
@@ -352,6 +358,12 @@ fn in_team(team: &crate::db::models::Team, bot: &str) -> bool {
 /// runs, so one that finishes at once can't report to the lead while a sibling doesn't exist yet
 /// (see `finished_batch`).
 pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Created, (StatusCode, String)> {
+    create_after(state, req, false).await
+}
+
+/// [`create`]. `ended_counts`: [`StartRequest::after`] is waited for even if it already ended: the
+/// new one is created parked all the same, and [`Created::start`] lets it go on as any other end does.
+pub(super) async fn create_after(state: &AppState, req: StartRequest, ended_counts: bool) -> Result<Created, (StatusCode, String)> {
     let bad = |m: &str| Err((StatusCode::BAD_REQUEST, m.to_string()));
     if req.lead.id == req.specialist.id {
         return bad("A bot can't delegate to itself.");
@@ -480,7 +492,8 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
         depth: req.origin_depth + 1,
         follow_up_at: (minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(minutes)),
     };
-    // Waits for a sibling of the same lead and chat that is still open; anything else is ignored.
+    // Waits for a sibling of the same lead and chat that is still open (or ended, if that counts);
+    // anything else is ignored.
     // One that ends from here on is noticed when this one starts (see [`Created::start`]). One that
     // can't be read is an error, not "nothing to wait for": the task would run without its result
     let prereq = match &req.after {
@@ -489,7 +502,7 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
             .get_delegation(id)
             .await
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".into()))?
-            .filter(|p| p.lead_kwant_id == new.lead_kwant_id && p.origin_context() == new.origin_context() && p.is_open()),
+            .filter(|p| p.lead_kwant_id == new.lead_kwant_id && p.origin_context() == new.origin_context() && (ended_counts || p.is_open())),
         None => None,
     };
     // Saved with everything it is linked to, in one write: a restart never finds it without what it
@@ -540,7 +553,7 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     emit_delegation(state, &d);
     tracing::info!(delegation = %d.id, lead = %req.lead.id, specialist = %req.specialist.id, depth = d.depth, after = ?d.after_delegation_id, "delegation started");
     let next = match prereq {
-        Some(p) => Next::Wait(p.id),
+        Some(p) => Next::Wait { over: !p.is_open(), after: p.id },
         None => Next::Run(Box::new((req.lead, req.specialist))),
     };
     Ok(Created { delegation: d, next })
@@ -567,7 +580,9 @@ const WAITED_RESULT_CHARS: usize = 4000;
 
 /// The delegations parked until `prereq_id` ended (see [`StartRequest::after`]) go on, and so on
 /// down the chain:
-/// - it completed and asked the person nothing: each starts, with the result added to its task;
+/// - it completed and asked the person nothing: each starts, with the result added to its task. One
+///   whose bot was still on an older task of its own when it was handed this one gets the result too,
+///   and then waits for that task as it would have for that alone (see [`own_task_first`]);
 /// - it completed but waits for the person's answer: they stay parked, and the chat says so
 ///   (the answer continues it, and [`resume_after_answer`] calls this again);
 /// - it failed, was stopped or cut short: they don't start and end as failed, saying why;
@@ -667,8 +682,36 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                         ),
                         None => ("", String::new()),
                     };
-                    let task =
-                        clip(&format!("{}\n\n{who}'s result, which this task waited for{note}:\n{result}", d.task), MAX_TASK_CHARS);
+                    let task = clip(&format!("{}{}{note}:\n{result}", d.task, waited_result(&who)), MAX_TASK_CHARS);
+                    let own = match own_task_first(state, &d, &p).await {
+                        Ok(own) => own,
+                        Err(e) => {
+                            tracing::warn!(delegation = %d.id, after = %p.id, error = %e, "could not read whether its bot is still on an older task: it stays parked");
+                            continue;
+                        }
+                    };
+                    if let Some(own) = own {
+                        if held {
+                            ending.add(&own);
+                        }
+                        match state.db.park_delegation_on(&d.id, &p.id, &task, &own).await {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(e) => {
+                                tracing::warn!(delegation = %d.id, after = %p.id, error = %e, "could not save that a parked task has its result: it stays parked");
+                                continue;
+                            }
+                        }
+                        tracing::info!(delegation = %d.id, after = %p.id, own = %own, "parked delegation has its result and waits for its bot's older task");
+                        d.task = task;
+                        d.after_delegation_id = Some(own.clone());
+                        emit_delegation(state, &d);
+                        // Over already, it lets this one go on right away
+                        if !work.contains(&own) {
+                            work.push(own);
+                        }
+                        continue;
+                    }
                     match state.db.unpark_delegation(&d.id, &task).await {
                         Ok(true) => {}
                         Ok(false) => continue,
@@ -735,6 +778,41 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
         }
     }
     released
+}
+
+/// How a task's part with the result of `who` that it waited for begins. A colon and the result follow,
+/// or first that the result is from before the person's answer (see [`release`]).
+fn waited_result(who: &str) -> String {
+    format!("\n\n{who}'s result, which this task waited for")
+}
+
+/// The tasks from `b`'s lead and chat that have the result of `b`'s bot `who` and are still parked,
+/// now behind an older task of their own bot (see [`own_task_first`]).
+async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec<Delegation> {
+    let parked = match state.db.list_parked_delegations().await {
+        Ok(parked) => parked,
+        Err(e) => {
+            tracing::warn!(delegation = %b.id, error = %e, "could not read which tasks still wait: the lead isn't told of them");
+            return Vec::new();
+        }
+    };
+    let result = waited_result(who);
+    let same_chat = |d: &Delegation| d.lead_kwant_id == b.lead_kwant_id && d.origin_context() == b.origin_context();
+    parked.into_iter().filter(|d| same_chat(d) && d.after_delegation_id.as_deref() != Some(b.id.as_str()) && d.task.contains(&result)).collect()
+}
+
+/// The older hand-off of `d`'s own bot, from the same lead and channel, that it was still on when it
+/// was handed `d`, and that `d` waits for once the result of `p`, another bot's, is in: the newest one.
+/// Worked out from the saved rows, so it needs no second link and a restart changes nothing. `d` only
+/// ever waits for something older than itself, so no two wait for each other. Not the other lines of
+/// the message `d` is a line of: those run side by side.
+async fn own_task_first(state: &AppState, d: &Delegation, p: &Delegation) -> Result<Option<String>, crate::db::DbError> {
+    // Behind its own bot's task: that is the older one, or it never had another to wait for
+    if p.specialist_kwant_id == d.specialist_kwant_id {
+        return Ok(None);
+    }
+    let own = state.db.list_own_open_at(d).await?;
+    Ok(own.into_iter().find(|o| !super::routes::lines_of_one_message(&d.task, &o.task)).map(|o| o.id))
 }
 
 /// The tasks parked behind `after`. One that can't be read stays parked, and so do all of them when
@@ -885,11 +963,7 @@ async fn let_waiting_go_on(state: &AppState, now: DateTime<Utc>) {
             continue;
         }
         let released = release(state, &after, true).await;
-        for id in &released.ended {
-            if let Ok(Some(d)) = state.db.get_delegation(id).await {
-                spawn_report_to_lead(state, d);
-            }
-        }
+        report_ended(state, &released).await;
         if state.waiting_tries.should_say(&after) && say_still_waiting(state, &after).await {
             state.waiting_tries.said(&after);
         }
@@ -1008,7 +1082,9 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 /// Test hook (33s): the next [`release_dependents`] for hand-off `id` (right after `id` ended,
 /// before the tasks parked behind it move on and before its report) notifies the first `Notify`
 /// and waits for the second, so a test can run another report in that moment. With a question's id:
-/// the same once its answer is saved, before a push it lets go and before its bot hears it.
+/// the same once its answer is saved, before a push it lets go and before its bot hears it. With a
+/// chat's id (only with `test-seams`): the same once the person's next message there is saved,
+/// before its turn has a job.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
@@ -1470,6 +1546,15 @@ fn spawn_report_to_lead(state: &AppState, d: Delegation) {
     tokio::spawn(async move { report_to_lead(&state, &d, None, None).await });
 }
 
+/// Reports the tasks [`release_dependents`] ended, when no report of the one they waited for follows.
+async fn report_ended(state: &AppState, released: &Released) {
+    for id in &released.ended {
+        if let Ok(Some(d)) = state.db.get_delegation(id).await {
+            spawn_report_to_lead(state, d);
+        }
+    }
+}
+
 /// Reports the hand-offs a lead's turn held (see [`super::turns::TurnRegistry::hold`]) now that
 /// it ended or ran past the limit: the lead gets one turn with every hand-off of that turn once
 /// all of them ended; one still running reports when it ends. Called from the turn's end, so it
@@ -1812,7 +1897,8 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
         .await
         .ok()?
         .into_iter()
-        // A task parked behind one that waits for the person isn't running: the lead reports
+        // A task parked behind one that waits for the person, or behind its own bot's older one
+        // (see `own_task_first`), isn't running: the lead reports
         // the rest now, and that task comes back with its own batch once it ran. One whose wait
         // just ended is on its way and counts as running: the report of the task it waited for
         // follows once it started or ended (33s)
@@ -2026,6 +2112,14 @@ async fn continue_lead(
             };
             results.push_str(&format!(
                 "(Not started yet: {} waits for {who}'s result on “{}”. {when}; don't hand it on again.)\n",
+                name_of(state, &parked.specialist_kwant_id).await,
+                parked.title
+            ));
+        }
+        for parked in waiting_with_result(state, b, &who).await {
+            results.push_str(&format!(
+                "(Not started yet: {} has {who}'s result for “{}” and first finishes an earlier task of its own. It starts by itself \
+                then; don't hand it on again.)\n",
                 name_of(state, &parked.specialist_kwant_id).await,
                 parked.title
             ));
@@ -3038,7 +3132,7 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
             let d = &created.delegation;
             super::bot_status::hold(state, &pair.1, &d.thread_id, "handoff", &d.id).await.map(|h| (pair.1.name.clone(), h))
         }
-        Next::Wait(_) => None,
+        Next::Wait { .. } => None,
     };
     let d = created.start(state).await;
     match held {

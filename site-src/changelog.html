@@ -33,12 +33,34 @@ card_art: team
       <p class="kicker">New in 0.12.44</p>
       <h2>Buttons that stay in view while you read a long question, and accounts without a key under Not used</h2>
     </div>
-    <ul class="rel-hi">
-      <li id="buttons-stay-in-view">{{icon:wn-phone}}<h3>Buttons that stay in view</h3><p>When a bot's question above the message box is long, only its text scrolls. Who it's from and the buttons stay in view, on a small phone too.</p></li>
-      <li id="spot-accounts-without-a-key">{{icon:wn-model}}<h3>Spot accounts without a key</h3><p>In Settings, an account that needs an API key and has none sits under Not used, with Add key right on it. With a key it goes back to its old place.</p></li>
-      <li id="waiting-tasks-go-on">{{icon:wn-waiting}}<h3>Waiting tasks go on by themselves</h3><p>A task that waits for a teammate's result goes on once everything it needs can be read again, without a restart. If that takes more than a few minutes, the chat says so.</p></li>
-      <li id="critical-findings-reach-you">{{icon:wn-approval}}<h3>Critical findings reach you</h3><p>On a Framework team that never stops for you, kwant asks you about a critical finding left after the last review, also when it's written like "critical: 1".</p></li>
-    </ul>
+    <div class="row phone-grid">
+      <div class="row-copy">
+        <h3 id="buttons-stay-in-view">Buttons that stay in view</h3>
+        <p>When a bot's question above the message box is long, only its text scrolls. Who it's from and the buttons stay in view, on a small phone too.</p>
+      </div>
+      <div class="phone"><a class="zoom" href="{{root}}assets/media/phone-v01244-buttons-stay-in-view-780.webp" data-caption="A chat with the bot Ben on a small phone. Above the message box a strip says &quot;Ben needs you&quot;, with a long question about a shop window whose text fades out at the bottom. The buttons Mark handled and Answer Ben are in view under it."><img src="{{root}}assets/media/phone-v01244-buttons-stay-in-view-390.webp" srcset="{{root}}assets/media/phone-v01244-buttons-stay-in-view-390.webp 390w, {{root}}assets/media/phone-v01244-buttons-stay-in-view-780.webp 780w" sizes="300px" width="390" height="675" loading="lazy" decoding="async" alt="A chat with the bot Ben on a small phone. Above the message box a strip says &quot;Ben needs you&quot;, with a long question about a shop window whose text fades out at the bottom. The buttons Mark handled and Answer Ben are in view under it."></a></div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="spot-accounts-without-a-key">Spot accounts without a key</h3>
+        <p>In Settings, an account that needs an API key and has none sits under Not used, with Add key right on it. With a key it goes back to its old place.</p>
+      </div>
+      <div class="frame">{{shot:v01244-spot-accounts-without-a-key|The Apps & accounts page in kwant's Settings. Claude, under Used first, and Codex, under If it runs out, both say Ready. Under Not used, the Claude API key account "Workshop" says "No key" and has an Add key button.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="waiting-tasks-go-on">Waiting tasks go on by themselves</h3>
+        <p>A task that waits for a teammate's result goes on once everything it needs can be read again, without a restart. If that takes more than a few minutes, the chat says so.</p>
+      </div>
+      <div class="frame">{{shot:v01244-waiting-tasks-go-on|A team chat in kwant. Ben finished counting the tents, and under Ann's reply a line says "Cody hasn't started “Write the sale page” yet: it waits for Ben's result, and kwant couldn't read everything it needs to start it. kwant keeps trying by itself."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="critical-findings-reach-you">Critical findings reach you</h3>
+        <p>On a Framework team that never stops for you, kwant asks you about a critical finding left after the last review, also when it's written like "critical: 1".</p>
+      </div>
+      <div class="frame">{{shot:v01244-critical-findings-reach-you|A team chat in kwant with a card from Ann: "Code review still found 1 critical and 1 important thing to fix in “add a gift notes page”". It says the build went back 3 times already, and has the buttons Fix it and Don’t fix it.}}</div>
+    </div>
     <div class="rel-also" id="fixes-01244">
       <h3>Also improved</h3>
       <div class="rel-areas">

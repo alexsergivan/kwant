@@ -859,6 +859,17 @@ impl Database {
         .await?)
     }
 
+    /// Goals that wait for the person's check (`check_first`) with no open remediation: only an
+    /// earlier incident's task can be what they wait for.
+    pub async fn goals_checking_an_earlier_task(&self) -> Result<Vec<Goal>, DbError> {
+        Ok(sqlx::query_as::<_, Goal>(&format!(
+            "{GOAL_SELECT} WHERE status = 'needs_you' AND status_reason = 'check_first'
+             AND NOT EXISTS (SELECT 1 FROM goal_mission_links l WHERE l.goal_id = goals.id AND l.closed_at IS NULL) ORDER BY id"
+        ))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Goals with a fix task that is ready, not held and not running: the fix runner's work. A
     /// remediation mission's tasks are the mission runner's, so they are left out.
     pub async fn goals_with_ready_fix(&self) -> Result<Vec<(String, String)>, DbError> {
