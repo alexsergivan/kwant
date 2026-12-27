@@ -2613,11 +2613,12 @@ pub(super) struct TurnOpts {
     /// 13a: what the held turn this decided reply replaces left (a declined card, a failed last
     /// step), so the save step counts it like the turn's own (see [`super::decide::Held`]).
     pub(super) failed_before: super::delivery_check::FailedBefore,
-    /// The chat slot passed from a turn to its delivery continuation: the first turn leaves its
-    /// slot here when it holds the chat and the save step asked for a continuation, and the
-    /// continuation starts on it instead of queueing. So a message that arrived meanwhile (and
-    /// waits for the chat, P6) never gets in between the reply and its continuation. Empty for
-    /// every other turn, and for a decided reply (which holds no chat): that continuation queues.
+    /// The chat slot passed along the turns of one ask: a turn that holds its chat leaves its slot
+    /// here however it ends ([`TurnSlot`]), and the next one (a held reply's second go, the
+    /// delivery check's continuation) starts on it instead of queueing. So a message that arrived
+    /// meanwhile (and waits for the chat, P6) never gets in between. [`try_kwant_turn`] makes it and
+    /// drops it, and the slot left in it, once the ask has its last reply. Empty after a turn that
+    /// holds no chat: what follows that one queues.
     pub(super) chat_handover: Option<ChatHandover>,
     /// Who started the turn, for the status's `turn.source` (H4): the sender of a chat message, a
     /// bot's hand-off or a routine's run. `None`: no source is sent (kwant started the turn).
@@ -2662,6 +2663,47 @@ pub(super) struct TurnOpts {
 
 /// See [`TurnOpts::chat_handover`].
 pub(super) type ChatHandover = std::sync::Arc<std::sync::Mutex<Option<super::turns::Slot>>>;
+
+/// A running turn's slot. However the turn ends (a reply, an error, a stop), a slot that holds the
+/// chat goes back to the turn's [`TurnOpts::chat_handover`]; any other is freed.
+struct TurnSlot {
+    slot: Option<super::turns::Slot>,
+    handover: Option<ChatHandover>,
+}
+
+impl TurnSlot {
+    /// The slot an earlier turn of the ask left in `handover`, if any.
+    fn handed(handover: Option<ChatHandover>) -> Self {
+        let slot = handover.as_ref().and_then(|h| h.lock().ok()?.take());
+        Self { slot, handover }
+    }
+
+    /// The turn can run on it (see [`super::turns::Slot::free_share`]).
+    fn has_share(&self) -> bool {
+        self.slot.as_ref().is_some_and(|s| s.has_share())
+    }
+
+    fn add(&mut self, taken: super::turns::Slot) {
+        match &mut self.slot {
+            Some(slot) => slot.join(taken),
+            None => self.slot = Some(taken),
+        }
+    }
+
+    /// Nothing follows the turn in its chat: the slot is freed now.
+    fn free(&mut self) {
+        self.slot = None;
+    }
+}
+
+impl Drop for TurnSlot {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot.take().filter(|s| s.holds_chat()) else { return };
+        if let Some(Ok(mut left)) = self.handover.as_ref().map(|h| h.lock()) {
+            *left = Some(slot);
+        }
+    }
+}
 
 /// See [`TurnOpts::delivery_seen`].
 pub(super) type DeliverySeen = std::sync::Arc<std::sync::Mutex<super::delivery_check::Seen>>;
@@ -2860,10 +2902,11 @@ pub(super) async fn try_kwant_turn(
     // step leaves its prompt here when the reply missed what the person expected
     let next = opts.continuation_slot();
     opts.delivery_next = next.clone();
-    // ...and the first turn's chat slot, so the continuation runs on it, never queued behind it or
-    // behind a message that waits for the chat (P6's one turn per bot per chat)
-    let handover = next.as_ref().map(|_| ChatHandover::default());
-    opts.chat_handover = handover.clone();
+    // ...and the first turn's chat slot, so a held reply's second go and the continuation run on it,
+    // never queued behind it or behind a message that waits for the chat (P6's one turn per bot per
+    // chat). It is freed when this fn is done with it
+    let handover = ChatHandover::default();
+    opts.chat_handover = Some(handover.clone());
     // A new delivery: what this ask's turns share (see [`TurnOpts::delivery_seen`])
     opts.delivery_seen = Some(DeliverySeen::default());
     let carried = Carried::of(&opts);
@@ -3116,7 +3159,7 @@ impl Carried {
         self,
         plan: Option<crate::router::delivery::DeliveryPlan>,
         label: &'static str,
-        handover: Option<ChatHandover>,
+        handover: ChatHandover,
         first_id: Option<String>,
     ) -> TurnOpts {
         let delivery_seen = self.delivery_seen.clone();
@@ -3129,7 +3172,7 @@ impl Carried {
             extra_meta: Some(extra),
             delivery: plan.map(Box::new),
             delivery_continued: true,
-            chat_handover: handover,
+            chat_handover: Some(handover),
             delivery_seen,
             ..self.into_opts()
         }
@@ -3154,10 +3197,12 @@ async fn try_kwant_turn_once(
         ..Default::default()
     }));
     opts.hook = Some(hook.clone());
+    // A held reply's second go starts on this turn's chat slot
+    let handover = opts.chat_handover.clone();
     let reply = turn_once(scope, target_kwant, prompt, opts).await;
     let held = hook.lock().ok().and_then(|mut h| h.held.take());
     match (reply, held) {
-        (Ok(_), Some(held)) => Ok(super::decide::decide(scope, target_kwant, held).await),
+        (Ok(_), Some(held)) => Ok(super::decide::decide(scope, target_kwant, held, handover).await),
         (reply, _) => reply,
     }
 }
@@ -3235,23 +3280,24 @@ pub(super) async fn turn_once(
     // for that reply (queued, "agent_busy") instead of starting a parallel turn (P6, 2026-11-09).
     // Unsaved views and purpose turns (checks, audits) aren't replies in the chat.
     let one_per_chat = !opts.unsaved && opts.purpose.is_none() && !opts.beside_running;
-    // A delivery continuation starts on the slot its first turn handed over (see
+    // A second go or a delivery continuation starts on the slot the turn before it handed over (see
     // [`TurnOpts::chat_handover`]); every other turn takes one
-    let handed = opts.chat_handover.as_ref().and_then(|h| h.lock().ok()?.take());
+    let mut slot = TurnSlot::handed(opts.chat_handover.clone());
     // 27d: a released held message keeps its chat's line until this turn is in the bot's line
     let place = std::mem::take(&mut opts.held_place);
-    let slot = match handed {
-        Some(slot) => {
-            drop(place);
-            slot
-        }
+    if slot.has_share() {
+        drop(place);
+    } else {
+        // A slot handed over without its share (a teammate was asked first) already holds the chat:
+        // only the share is waited for, since waiting for that chat would never end
+        let takes_chat = one_per_chat && slot.slot.is_none();
         // Boxed, like the place itself: turn_once's future is part of every turn's (see
         // [`super::bot_status::HeldPlace`])
-        None => match Box::pin(turns.acquire_then(&tag, one_per_chat, &scope.cancel_token, &scope.state.event_sender, move || drop(place))).await {
-            Some(slot) => slot,
+        match Box::pin(turns.acquire_then(&tag, takes_chat, &scope.cancel_token, &scope.state.event_sender, move || drop(place))).await {
+            Some(taken) => slot.add(taken),
             None => return Err("stopped by the user".into()),
-        },
-    };
+        }
+    }
     channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
@@ -3308,7 +3354,9 @@ pub(super) async fn turn_once(
     // A discussion round's reply isn't saved as is, so it isn't followed up; nor is a held one
     let follow_up = opts.discussion.is_none() && !opts.unsaved;
     let hook = opts.hook.clone();
-    let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
+    let next = opts.delivery_next.clone();
+    // A second go that fails is followed by the held reply, saved as it was
+    let second_go = opts.purpose.as_deref() == Some(super::decide::PURPOSE);
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
@@ -3319,7 +3367,8 @@ pub(super) async fn turn_once(
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
         super::stage_engine::after_turn(scope, target_kwant, text, lead_resume).await;
     }
-    let follow_up = follow_up && !hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
+    let held = hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
+    let follow_up = follow_up && !held;
     if scope.cancel_token.is_cancelled() {
         super::questions::cancel_for_turn(&scope.state, &tag.turn_id).await;
         super::human_steps::cancel_for_turn(&scope.state, &tag.turn_id).await;
@@ -3363,12 +3412,11 @@ pub(super) async fn turn_once(
         let waiting = scope.state.db.parked_waiting_in(&target_kwant.id, scope.channel_id.as_deref(), scope.thread_id.as_deref()).await;
         ended.silent_failure = waiting.unwrap_or(false);
     }
-    // The save step asked for the delivery continuation: it starts on this turn's chat slot
-    let continues = next.is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
-    if let (true, false, Some(h)) = (continues && slot.holds_chat(), scope.cancel_token.is_cancelled(), handover) {
-        if let Ok(mut h) = h.lock() {
-            *h = Some(slot);
-        }
+    // The chat stays taken for what follows this turn (see [`TurnSlot`]). When nothing does, it is
+    // free before anyone hears that the turn ended
+    let continues = next.is_some_and(|n| n.lock().is_ok_and(|n| n.is_some())) && !scope.cancel_token.is_cancelled();
+    if !(held || second_go || continues) {
+        slot.free();
     }
     reply.map_err(|why| truncate_chars(&scrub_urls(why.trim()), MAX_FAILURE_CHARS).to_string())
 }

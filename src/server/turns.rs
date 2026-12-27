@@ -855,12 +855,15 @@ pub fn stall_stop_line(kwant_name: &str, secs: u64, retried: bool) -> String {
     }
 }
 
-/// One turn's place under the caps; frees it on drop.
+/// One turn's place: its share of the caps and, for a reply in a chat, that chat. Frees both on drop.
 pub struct Slot {
     limiter: Limiter,
     kwant_id: String,
     /// The bot-and-chat key it holds, if any (see [`chat_key`]).
     chat: Option<String>,
+    /// It counts toward the per-agent and server-wide caps. `false` between [`Self::free_share`]
+    /// and [`Self::join`]: only the chat is held then.
+    share: bool,
 }
 
 impl Slot {
@@ -868,11 +871,35 @@ impl Slot {
     pub fn holds_chat(&self) -> bool {
         self.chat.is_some()
     }
+
+    /// The slot counts toward the caps, so a turn can run on it.
+    pub fn has_share(&self) -> bool {
+        self.share
+    }
+
+    /// Gives back the share of the caps and keeps the chat, so another turn this one waits for can
+    /// run even with both caps at 1. A slot without a chat is left as it is.
+    pub fn free_share(&mut self) {
+        if self.chat.is_some() && std::mem::take(&mut self.share) {
+            self.limiter.release(&self.kwant_id, None, true);
+        }
+    }
+
+    /// Takes over the share of `other`, a slot of the same bot without a chat, after
+    /// [`Self::free_share`].
+    pub fn join(&mut self, mut other: Slot) {
+        if !self.share && other.kwant_id == self.kwant_id {
+            self.share = std::mem::take(&mut other.share);
+        }
+    }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.limiter.release(&self.kwant_id, self.chat.as_deref());
+        // A joined slot has nothing left to free
+        if self.share || self.chat.is_some() {
+            self.limiter.release(&self.kwant_id, self.chat.as_deref(), self.share);
+        }
     }
 }
 
@@ -921,9 +948,12 @@ impl LimiterState {
         }
     }
 
-    fn put_back(&mut self, kwant_id: &str, chat: Option<&str>) {
+    fn put_back(&mut self, kwant_id: &str, chat: Option<&str>, share: bool) {
         if let Some(c) = chat {
             self.busy_chats.remove(c);
+        }
+        if !share {
+            return;
         }
         self.total = self.total.saturating_sub(1);
         if let Some(n) = self.running.get_mut(kwant_id) {
@@ -1016,10 +1046,10 @@ impl Limiter {
         result.map_err(|(position, reason)| Wait { rx, position, reason })
     }
 
-    fn release(&self, kwant_id: &str, chat: Option<&str>) {
+    fn release(&self, kwant_id: &str, chat: Option<&str>, share: bool) {
         let returned = {
             let mut s = self.lock();
-            s.put_back(kwant_id, chat);
+            s.put_back(kwant_id, chat, share);
             self.dispatch(&mut s)
         };
         // Slots a waiter gave up on are dropped here, outside the lock (their drop releases again)
@@ -1042,7 +1072,7 @@ impl Limiter {
             }
             let Some(w) = s.waiting.remove(i) else { break };
             s.take(&kwant_id, w.chat.as_deref());
-            if let Err(slot) = w.tx.send(Slot { limiter: self.clone(), kwant_id, chat: w.chat }) {
+            if let Err(slot) = w.tx.send(Slot { limiter: self.clone(), kwant_id, chat: w.chat, share: true }) {
                 unclaimed.push(slot);
             }
         }
@@ -1564,6 +1594,57 @@ mod tests {
         drop(first);
         let _next = next.rx.await.unwrap();
         assert_eq!(l.load("a"), (1, 1, 0));
+    }
+
+    /// second-go-keeps-the-chats-place: with both caps at 1, a turn that waits for another bot's
+    /// turn gives back its share and keeps its chat; nobody else gets into the chat meanwhile.
+    #[tokio::test]
+    async fn a_freed_share_keeps_the_chat_and_joins_a_new_one() {
+        let l = Limiter::new(1, 1);
+        let mut held = l.try_acquire_in("a", Some("c1")).ok().unwrap();
+        let mut second = l.try_acquire_in("a", Some("c1")).err().unwrap();
+        assert!(l.try_acquire("b").is_err(), "no room while the share is held");
+        held.free_share();
+        assert!(held.holds_chat() && !held.has_share());
+        assert_eq!(l.load("a").0, 0);
+        assert!(second.rx.try_recv().is_err(), "the chat is still taken");
+
+        // The other bot's turn runs on the freed share; then this one takes a share again
+        let view = l.try_acquire("b").ok().unwrap();
+        let share = l.try_acquire("a").err().unwrap();
+        drop(view);
+        held.join(share.rx.await.unwrap());
+        assert!(held.holds_chat() && held.has_share());
+        assert_eq!((l.load("a").0, l.load("a").1), (1, 1), "one share, not two");
+        assert!(second.rx.try_recv().is_err(), "the chat is still taken");
+
+        drop(held);
+        let second = second.rx.await.unwrap();
+        assert!(second.holds_chat() && second.has_share());
+        assert_eq!(l.load("a"), (1, 1, 0));
+        drop(second);
+        assert_eq!(l.load("a"), (0, 0, 0));
+    }
+
+    /// ...and dropped while it holds only its chat, it frees that chat and no one's share.
+    #[tokio::test]
+    async fn a_slot_dropped_without_its_share_frees_only_the_chat() {
+        let l = Limiter::new(2, 2);
+        let mut held = l.try_acquire_in("a", Some("c1")).ok().unwrap();
+        let _elsewhere = l.try_acquire_in("a", Some("c2")).ok().unwrap();
+        held.free_share();
+        held.free_share();
+        assert_eq!((l.load("a").0, l.load("a").1), (1, 1), "freed once");
+        let second = l.try_acquire_in("a", Some("c1")).err().unwrap();
+        assert_eq!(second.reason, "agent_busy");
+        drop(held);
+        let _second = second.rx.await.unwrap();
+        assert_eq!(l.load("a"), (2, 2, 0));
+
+        // A slot without a chat keeps its share: nothing would be left of it
+        let mut plain = Limiter::new(1, 1).try_acquire("a").ok().unwrap();
+        plain.free_share();
+        assert!(plain.has_share());
     }
 
     /// The bug from 2026-11-09: two messages to one bot in one chat while its first turn ran. The
