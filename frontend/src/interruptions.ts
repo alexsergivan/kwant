@@ -25,6 +25,8 @@ export interface Interruption {
   account?: GaveUpAccount;
   /** The turn lost its sign-in before it did anything, and kwnt keeps the person's message (see {@link keptMessage}). */
   kept?: KeptMessage;
+  /** What else that message waits for (see {@link keptHold}). */
+  hold?: KeptHold;
 }
 
 /** What became of a message that met a signed-out account (`parked` in its card's meta, from
@@ -34,6 +36,21 @@ export type KeptMessage = 'waiting' | 'ran';
 /** `undefined`: nothing answers the message by itself, so the person can send it again. */
 export const keptMessage = (m: Record<string, unknown> | null | undefined): KeptMessage | undefined =>
   m?.parked === 'waiting' || m?.parked === 'ran' ? m.parked : undefined;
+
+/** What a waiting message waits for besides an account that works (`parked_for`, from the same place),
+ * as the end of "answers your message when …". */
+export const HELD_UNTIL = {
+  spend_stopped: "today's spending stop lifts",
+  bot_budget: 'you raise its monthly budget or continue',
+  space_moving: "this space's move ends",
+  space_moved: 'this space is back on this computer',
+} as const;
+export type KeptHold = keyof typeof HELD_UNTIL;
+
+export const keptHold = (m: Record<string, unknown> | null | undefined): KeptHold | undefined =>
+  keptMessage(m) === 'waiting' && typeof m?.parked_for === 'string' && Object.prototype.hasOwnProperty.call(HELD_UNTIL, m.parked_for)
+    ? (m.parked_for as KeptHold)
+    : undefined;
 
 export interface GaveUpAccount {
   profileId: string;
@@ -95,7 +112,8 @@ export function parseInterruption(msg: ChatMessage): Interruption | null {
       const detail = failedDetail(msg.text, name);
       const account = gaveUpAccount(m);
       const kept = keptMessage(m);
-      return { kind: 'failed', botName: name, detail: detail || undefined, ...(account ? { account } : {}), ...(kept ? { kept } : {}) };
+      const hold = keptHold(m);
+      return { kind: 'failed', botName: name, detail: detail || undefined, ...(account ? { account } : {}), ...(kept ? { kept } : {}), ...(hold ? { hold } : {}) };
     }
     const s = STALL_RE.exec(msg.text.trim());
     if (s) return { kind: 'stall', botName: s[1], secs: Number(s[2]) };
@@ -107,7 +125,7 @@ export function interruptionText(i: Interruption): string {
   if (i.kind === 'failed') {
     if (i.kept === 'ran') return `${pickedUp(i.botName)}. ${WAITED}`;
     const what = i.detail || `${i.botName} couldn't finish this reply.`;
-    return i.kept ? `${what} Your message is kept. ${i.botName} answers it when an account works again.` : what;
+    return i.kept ? `${what} Your message is kept. ${i.botName} answers it when an account works again${i.hold ? ` and ${HELD_UNTIL[i.hold]}` : ''}.` : what;
   }
   if (i.outwardStep) return i.detail || `${i.botName}'s reply was cut off when the app restarted, in the middle of a step that may already have gone out. Tell ${i.botName} in the chat whether to do it again.`;
   return i.kind === 'restart'

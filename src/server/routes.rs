@@ -3424,19 +3424,20 @@ pub(super) async fn turn_once(
 }
 
 /// Saves the card of a turn nothing could run. `keep`: the prompt to keep until an account works
-/// again, which the card then says.
-async fn save_stuck(scope: &TurnScope, kwant: &Kwant, keep: Option<&str>, msg: NewMessage, meta: serde_json::Value) {
+/// again, which the card then says. `turn_id`: the turn.
+async fn save_stuck(scope: &TurnScope, kwant: &Kwant, turn_id: &str, keep: Option<&str>, msg: NewMessage, meta: serde_json::Value) {
     let row = match keep {
         Some(prompt) => super::kept_messages::keep(scope, kwant, prompt, false).await,
         None => None,
     };
+    let fix = super::kept_messages::Fix::of(&meta);
     let meta = match &row {
         Some(id) => super::kept_messages::on_card(meta, id),
         None => meta,
     };
     scope.save(&msg, Some(meta)).await;
     if let Some(id) = &row {
-        super::kept_messages::card_saved(&scope.state, id).await;
+        super::kept_messages::card_saved(&scope.state, id, turn_id, fix).await;
     }
 }
 
@@ -3843,7 +3844,7 @@ async fn run_kwant_turn_inner(
                     reasoning_content: opts.label.clone(),
                     ..scope.message("kwant", &target_kwant.name, text.clone())
                 };
-                Box::pin(save_stuck(scope, target_kwant, keeps.then_some(prompt.as_str()), msg, meta)).await;
+                Box::pin(save_stuck(scope, target_kwant, &tag.turn_id, keeps.then_some(prompt.as_str()), msg, meta)).await;
             }
             return Err(text);
         }
@@ -5124,10 +5125,11 @@ async fn run_kwant_turn_inner(
                     reasoning_content: with_notices(opts.label.clone()),
                     ..scope.message("kwant", &target_kwant.name, text.clone())
                 };
+                let fix = gave_up_meta.as_ref().map_or(super::kept_messages::Fix::SignIn, super::kept_messages::Fix::of);
                 let meta = with_failure_meta(super::stopped::gave_up_meta(gave_up_meta, resumes_itself), &opts.failure_meta);
                 let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
                 if let Some(id) = &kept_row {
-                    Box::pin(super::kept_messages::card_saved(state, id)).await;
+                    Box::pin(super::kept_messages::card_saved(state, id, &tag.turn_id, fix)).await;
                 }
                 if !resumes_itself && failure_asks(scope, &opts, &tag.turn_id) {
                     let place = super::stopped::Place::of_turn(scope, &target_kwant.id);

@@ -21,6 +21,17 @@ pub const CARD_STATE: &str = "parked";
 pub const WAITING: &str = "waiting";
 /// The turn that answers the card's message has started.
 pub const RAN: &str = "ran";
+/// The meta key that says what else a waiting message waits for, besides an account that works: one
+/// of the four below. No key: nothing else.
+pub const CARD_HOLD: &str = "parked_for";
+/// A move job holds the space.
+pub const HOLD_MOVING: &str = "space_moving";
+/// The space runs on another kwant now.
+pub const HOLD_MOVED: &str = "space_moved";
+/// The space reached its daily spending stop.
+pub const HOLD_SPENDING: &str = "spend_stopped";
+/// The bot reached its monthly budget.
+pub const HOLD_BUDGET: &str = "bot_budget";
 
 impl Database {
     /// Keeps a turn until an account works again. A message already kept for that bot in that chat
@@ -107,15 +118,31 @@ impl Database {
     }
 
     /// Writes on the cards of kept turn `id` what became of it (`None`: nothing answers it by
-    /// itself), and returns the cards that changed.
+    /// itself), and returns the cards that changed. What the message waited for goes with it.
     pub async fn mark_kept_cards(&self, id: &str, state: Option<&str>) -> Result<Vec<Message>, DbError> {
         // The partial index `messages_by_meta_kind` finds them without reading every message
         Ok(sqlx::query_as::<_, Message>(&format!(
-            "UPDATE messages SET meta = CASE WHEN ?1 IS NULL THEN json_remove(meta, '$.{CARD_STATE}') ELSE json_set(meta, '$.{CARD_STATE}', ?1) END \
+            "UPDATE messages SET meta = CASE WHEN ?1 IS NULL THEN json_remove(meta, '$.{CARD_STATE}', '$.{CARD_HOLD}') \
+               ELSE json_set(json_remove(meta, '$.{CARD_HOLD}'), '$.{CARD_STATE}', ?1) END \
              WHERE meta IS NOT NULL AND json_valid(meta) AND json_extract(meta, '$.kind') IN ('setup_needed', 'turn_failed') \
              AND json_extract(meta, '$.{CARD_ROW}') = ?2 AND json_extract(meta, '$.{CARD_STATE}') IS NOT ?1 RETURNING *"
         ))
         .bind(state)
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Writes on the cards of kept turn `id`, while its message waits, what else it waits for
+    /// (`None`: nothing else), and returns the cards that changed.
+    pub async fn hold_kept_cards(&self, id: &str, hold: Option<&str>) -> Result<Vec<Message>, DbError> {
+        Ok(sqlx::query_as::<_, Message>(&format!(
+            "UPDATE messages SET meta = CASE WHEN ?1 IS NULL THEN json_remove(meta, '$.{CARD_HOLD}') ELSE json_set(meta, '$.{CARD_HOLD}', ?1) END \
+             WHERE meta IS NOT NULL AND json_valid(meta) AND json_extract(meta, '$.kind') IN ('setup_needed', 'turn_failed') \
+             AND json_extract(meta, '$.{CARD_ROW}') = ?2 AND json_extract(meta, '$.{CARD_STATE}') = '{WAITING}' \
+             AND json_extract(meta, '$.{CARD_HOLD}') IS NOT ?1 RETURNING *"
+        ))
+        .bind(hold)
         .bind(id)
         .fetch_all(&self.pool)
         .await?)
@@ -266,5 +293,31 @@ mod tests {
         let plain = db.mark_kept_cards("p1", None).await.unwrap();
         assert_eq!(plain.iter().map(state).collect::<Vec<_>>(), [Value::Null, Value::Null]);
         assert!(db.mark_kept_cards("p2", Some(WAITING)).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_card_says_what_else_it_waits_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let said = |cards: Vec<Message>| {
+            let meta = |m: &Message| serde_json::from_str::<Value>(m.meta.as_deref().unwrap()).unwrap();
+            cards.iter().map(|m| (meta(m)[CARD_STATE].clone(), meta(m)[CARD_HOLD].clone())).collect::<Vec<_>>()
+        };
+        say(&db, "ann", "kwant", "signed out", card("p1")).await;
+        say(&db, "ben", "kwant", "signed out", card("p2")).await;
+        let hold = |hold| db.hold_kept_cards("p1", hold);
+        assert!(hold(None).await.unwrap().is_empty(), "nothing to take off");
+        assert_eq!(said(hold(Some(HOLD_SPENDING)).await.unwrap()), [(json!("waiting"), json!("spend_stopped"))]);
+        assert!(hold(Some(HOLD_SPENDING)).await.unwrap().is_empty(), "said once");
+        assert_eq!(said(hold(Some(HOLD_BUDGET)).await.unwrap()), [(json!("waiting"), json!("bot_budget"))]);
+        assert_eq!(said(hold(None).await.unwrap()), [(json!("waiting"), Value::Null)]);
+
+        // Answered or given up: it waits for nothing any more, and nothing writes that again
+        for end in [Some(RAN), None] {
+            db.mark_kept_cards("p1", Some(WAITING)).await.unwrap();
+            assert_eq!(hold(Some(HOLD_MOVED)).await.unwrap().len(), 1);
+            assert_eq!(said(db.mark_kept_cards("p1", end).await.unwrap()), [(json!(end), Value::Null)]);
+            assert!(hold(Some(HOLD_MOVED)).await.unwrap().is_empty());
+        }
     }
 }
