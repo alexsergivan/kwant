@@ -60,6 +60,8 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const signedIn = useRef(false);
   // The opened link that had no answer after 15 seconds, and what the form says about it when it opens.
   const late = useRef<{ unanswered: string; says: string } | null>(null);
+  // Goes up when Continue is pressed or a sign-in works: a link opened before that no longer says it has no answer.
+  const triedSince = useRef(0);
   const left = useRef(new AbortController());
 
   useEffect(() => {
@@ -105,8 +107,10 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     }
   }, []);
 
-  // Continue was pressed or a sign-in worked: "hasn't answered this link yet" goes, and a late no to it says nothing.
+  // Continue was pressed or a sign-in worked: "hasn't answered this link yet" goes, or never comes when the link's 15
+  // seconds still run, and a late no to it says nothing.
   const dropLate = useCallback(() => {
+    triedSince.current++;
     const link = late.current;
     late.current = null;
     if (link) setState((prev) => (prev.kind === 'locked' && prev.notice === link.unanswered ? { ...prev, notice: null } : prev));
@@ -127,12 +131,15 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
       const mine = { unanswered: link.unanswered, says: link.unanswered };
       const sayOnForm = (says: string, instead?: string) =>
         setState((prev) => (prev.kind === 'locked' && (!instead || prev.notice === instead) ? { ...prev, notice: says } : prev));
+      const tried = triedSince.current;
       let isLate = false;
       // The request goes on: a late yes still opens the app. Only the check is asked, never the link a second time.
       const timer = setTimeout(() => {
         isLate = true;
-        late.current = mine;
-        sayOnForm(mine.says);
+        if (tried === triedSince.current) {
+          late.current = mine;
+          sayOnForm(mine.says);
+        }
         void check();
       }, READ_LIMIT_MS);
       timers.add(timer);
@@ -183,7 +190,8 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   // The live connection's own check said so: no second one, which could hang and leave the app open without live updates.
   useEffect(() => {
     const onSignedOut = () => {
-      signedIn.current = false;
+      // While a check runs, a sign-in may be newer than this "signed out": that check's answer decides.
+      if (!checking.current) signedIn.current = false;
       setState((prev) => (prev.kind === 'ready' ? { kind: 'locked', notice: SESSION_ENDED, deviceLogin: prev.deviceLogin, signinHint: prev.signinHint } : prev));
     };
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
