@@ -1003,7 +1003,7 @@ async fn the_challenge_prompt_quotes_the_owners_result() {
         channel_id: Some(e.general.clone()),
         direct_kwant_id: None,
         sender_role: "kwant".into(),
-        sender_id: who.id.clone(),
+        sender_id: who.name.clone(),
         text: text.into(),
         reasoning_content: None,
         tool_calls: None,
@@ -1061,6 +1061,221 @@ async fn the_challenge_prompt_quotes_the_owners_result() {
     let h = e.state.db.create_task(&SpaceId::default_space(), &h).await.unwrap();
     let r = auditor::owner_result(&e.state, &h).await.unwrap_or_default();
     assert!(r.contains("HANDOFF_RESULT exported 42 rows"), "{r}");
+}
+
+/// Where a chat task and its bot's lines are saved: channel, direct chat, thread.
+#[derive(Clone, Copy, Default)]
+struct Chat<'a> {
+    channel: Option<&'a str>,
+    direct: Option<&'a str>,
+    thread: Option<&'a str>,
+}
+
+impl Chat<'_> {
+    /// A task `owner` did here, handed in for review.
+    async fn task(&self, e: &Env, owner: &Kwant) -> Task {
+        let t = NewTask {
+            title: "Morning digest".into(),
+            acceptance: "Lists today's school run".into(),
+            state: "review".into(),
+            priority: 3,
+            owner_kwant_id: Some(owner.id.clone()),
+            max_attempts: 3,
+            source_kind: "chat".into(),
+            channel_id: self.channel.map(Into::into),
+            direct_kwant_id: self.direct.map(Into::into),
+            thread_id: self.thread.map(Into::into),
+            created_by: "person".into(),
+            ..Default::default()
+        };
+        e.state.db.create_task(&SpaceId::default_space(), &t).await.unwrap()
+    }
+
+    /// A line under `sender`, as a turn (its bot's name) or a mission line (its bot's id) saves it.
+    async fn line(&self, e: &Env, sender: &str, text: &str, meta: Option<Value>) -> String {
+        let msg = kwnt::db::models::NewMessage {
+            channel_id: self.channel.map(Into::into),
+            direct_kwant_id: self.direct.map(Into::into),
+            sender_role: "kwant".into(),
+            sender_id: sender.into(),
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        let extra = kwnt::db::models::MessageExtra { thread_id: self.thread.map(Into::into), meta };
+        e.state.db.insert_message_with(&msg, &extra).await.unwrap().id
+    }
+}
+
+/// What a normal reply is saved with: no `kind`.
+fn reply_meta() -> Option<Value> {
+    Some(json!({"ran_on": {"engine": "claude"}, "usage": {"output": 12}}))
+}
+
+/// The lines that are under the owner's name or id in its chat but aren't its answer.
+fn not_replies(owner: &Kwant) -> Vec<(String, &'static str, Option<Value>)> {
+    let name = || owner.name.clone();
+    vec![
+        (name(), "NOT_IT Stopped. You stopped this reply.", Some(json!({"kind": "stopped_by_person"}))),
+        (name(), "NOT_IT Couldn't finish this reply: boom", Some(json!({"kind": "turn_failed", "gave_up": true}))),
+        (name(), "NOT_IT Shared a file: digest.pdf", Some(json!({"kind": "file", "file": {"name": "digest.pdf"}}))),
+        (owner.id.clone(), "NOT_IT Verified: \"Morning digest\" passed its checks.", Some(json!({"kind": "mission", "state": "verified"}))),
+        (owner.id.clone(), "NOT_IT Which school?", Some(json!({"kind": "ask_user", "question_id": "q1"}))),
+        (name(), "NOT_IT Every model is out until 09:00 CET; I'll answer then.", kwnt::server::stopped::gave_up_meta(None, true)),
+        (name(), "NOT_IT another task's result", Some(json!({"kind": "delegation_result", "status": "completed"}))),
+        (name(), " \n\t", reply_meta()),
+    ]
+}
+
+/// The owner's reply is saved under its name: a reviewer reads it wherever the task was done, and
+/// never another bot's or one from another chat.
+#[tokio::test]
+async fn a_reviewer_reads_the_owners_reply_in_a_channel_a_thread_and_a_direct_chat() {
+    let e = setup().await;
+    let (owner, other) = (bot(&e, "Owner").await, bot(&e, "Other").await);
+    let thread = e.state.db.create_thread(&owner.id, "Digest", "chat", None, "person").await.unwrap().id;
+    let chats = [
+        ("CHANNEL", Chat { channel: Some(&e.general), ..Default::default() }),
+        ("DIRECT", Chat { direct: Some(&owner.id), ..Default::default() }),
+        ("THREAD", Chat { thread: Some(&thread), ..Default::default() }),
+    ];
+    let mut tasks = Vec::new();
+    for (place, chat) in &chats {
+        tasks.push((place, chat.task(&e, &owner).await));
+        chat.line(&e, &owner.name, &format!("{place}_REPLY school run 8:10"), reply_meta()).await;
+        chat.line(&e, &other.name, "OTHER_BOT_TEXT", reply_meta()).await;
+    }
+    for (place, t) in &tasks {
+        let r = auditor::owner_result(&e.state, t).await;
+        assert_eq!(r.as_deref(), Some(format!("{place}_REPLY school run 8:10").as_str()), "{place}");
+    }
+
+    // A renamed bot keeps its replies
+    let input = kwnt::db::models::UpdateKwant {
+        name: "Renamed".into(),
+        title: owner.title.clone(),
+        persona_prompt: owner.persona_prompt.clone(),
+        soul: owner.soul.clone(),
+        avatar_sprite: owner.avatar_sprite.clone(),
+        preferred_model: owner.preferred_model.clone(),
+    };
+    e.state.db.update_kwant(&owner.id, &input).await.unwrap().unwrap();
+    let r = auditor::owner_result(&e.state, &tasks[0].1).await;
+    assert_eq!(r.as_deref(), Some("CHANNEL_REPLY school run 8:10"));
+}
+
+/// A stop, a failed turn, a file, a mission line, a card, a turn waiting for a limit, another
+/// task's result or a blank line after the reply never stands in for it.
+#[tokio::test]
+async fn a_line_that_is_no_reply_never_replaces_the_owners_reply() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    for (sender, text, meta) in not_replies(&owner) {
+        let thread = e.state.db.create_thread(&owner.id, "Digest", "chat", None, "person").await.unwrap().id;
+        let chat = Chat { thread: Some(&thread), ..Default::default() };
+        let t = chat.task(&e, &owner).await;
+        chat.line(&e, &sender, text, meta.clone()).await;
+        assert_eq!(auditor::owner_result(&e.state, &t).await, None, "alone it is no result: {text:?} {meta:?}");
+        chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+        chat.line(&e, &sender, text, meta.clone()).await;
+        assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"), "{text:?} {meta:?}");
+    }
+}
+
+/// More such lines than the query reads don't hide the reply.
+#[tokio::test]
+async fn six_lines_after_the_reply_do_not_hide_it() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    for (sender, text, meta) in not_replies(&owner) {
+        for _ in 0..6 {
+            chat.line(&e, &sender, text, meta.clone()).await;
+        }
+    }
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+}
+
+/// A reply from before the task isn't its result; with no reply the owner's notes come as before.
+#[tokio::test]
+async fn a_reply_from_before_the_task_is_not_its_result() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let old = chat.line(&e, &owner.name, "OLD_REPLY yesterday's digest", reply_meta()).await;
+    let t = chat.task(&e, &owner).await;
+    // The reply above was saved a moment ago, within the minute of grace: it counts...
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("OLD_REPLY yesterday's digest"));
+    // ...and one from two minutes before the task doesn't
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", e._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?").bind(t.created_at - chrono::Duration::minutes(2)).bind(&old).execute(&pool).await.unwrap();
+    assert_eq!(auditor::owner_result(&e.state, &t).await, None);
+    e.state.db.log_task_event(&t.id, "note", &owner.id, &json!({"note": "Weather from the met office"})).await.unwrap();
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("Note on the task: Weather from the met office"));
+}
+
+/// A secret in the reply is masked, also one the cut at 3000 characters goes through.
+#[tokio::test]
+async fn a_secret_in_the_owners_reply_is_masked() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY key sk-ant-abcdefghijklmnopqrstuvwxyz0123 works", reply_meta()).await;
+    let r = auditor::owner_result(&e.state, &t).await.unwrap();
+    assert!(r.starts_with("THE_REPLY key") && r.ends_with("works") && !r.contains("sk-ant"), "{r}");
+
+    // Its first 8 characters are the last before the cut: too short to look like a key by themselves
+    let long = format!("{}a sk-ant-abcdefghijklmnopqrstuvwxyz0123 and more", "word ".repeat(598));
+    chat.line(&e, &owner.name, &long, reply_meta()).await;
+    let r = auditor::owner_result(&e.state, &t).await.unwrap();
+    assert!(r.starts_with("word word") && !r.contains("sk-ant"), "{}", &r[r.len() - 40..]);
+    assert!(r.chars().count() <= 3001, "still cut at 3000 characters: {}", r.chars().count());
+}
+
+/// Two bots of one space with the same name: a line under it could be either's, so none is quoted.
+#[tokio::test]
+async fn a_reply_two_bots_could_have_written_is_not_quoted() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+    let twin = bot(&e, "Owner").await;
+    chat.line(&e, &twin.name, "TWINS_REPLY", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await, None);
+}
+
+/// The brief a lead gave a teammate opens the hand-off's thread under the lead's name: it is the
+/// question, not the lead's answer.
+#[tokio::test]
+async fn a_brief_the_owner_gave_a_teammate_is_not_its_reply() {
+    let e = setup().await;
+    let (lead, helper) = (bot(&e, "Lead").await, bot(&e, "Helper").await);
+    let handed = NewDelegation {
+        lead_kwant_id: lead.id.clone(),
+        specialist_kwant_id: helper.id.clone(),
+        origin_channel_id: Some(e.general.clone()),
+        origin_kwant_id: None,
+        origin_thread_id: None,
+        team_id: None,
+        task: "THE_BRIEF export the rows".into(),
+        title: "Export".into(),
+        continue_lead: false,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let (thread, _) = e.state.db.create_delegation(&handed).await.unwrap();
+    let chat = Chat { thread: Some(&thread.id), ..Default::default() };
+    let t = chat.task(&e, &lead).await;
+    chat.line(&e, &lead.name, "THE_BRIEF export the rows", None).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await, None);
+    chat.line(&e, &lead.name, "THE_REPLY exported 42 rows", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY exported 42 rows"));
 }
 
 /// Audit cards nobody answers are closed when their stage ends or kwant restarts, so none sits

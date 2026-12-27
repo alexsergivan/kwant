@@ -246,7 +246,8 @@ mod tests {
 
     #[test]
     fn a_parked_turn_gets_no_retry_meta() {
-        assert_eq!(gave_up_meta(None, true), None);
+        let parked = gave_up_meta(None, true).unwrap();
+        assert_eq!((parked["kind"].is_null(), &parked["gave_up"], &parked["parked"]), (true, &Value::Null, &json!(true)), "{parked}");
         assert_eq!(gave_up_meta(None, false), Some(json!({"kind": "turn_failed", "gave_up": true})));
         let stall = json!({"kind": "turn_stalled"});
         assert_eq!(gave_up_meta(Some(stall.clone()), false), Some(stall));
