@@ -47,6 +47,7 @@ pub(super) async fn view(state: &AppState, server: &McpServer) -> McpServerView 
     view.oauth = mcp_oauth::statuses(state).await.remove(&server.id).unwrap_or_default();
     let space = state.db.space_of_mcp_server(&server.id).await.ok().flatten().unwrap_or_else(SpaceId::default_space);
     view.disabled_for_kwants = opt_outs(state, &space).await.remove(&server.id).unwrap_or_default();
+    state.device_links.fill_views(std::slice::from_mut(&mut view)).await;
     view
 }
 
@@ -54,16 +55,16 @@ pub async fn list_servers(State(state): State<AppState>, Scope(space): Scope) ->
     let servers = state.db.list_mcp_servers(&space).await.map_err(db_err)?;
     let mut statuses = mcp_oauth::statuses(&state).await;
     let mut opt_outs = opt_outs(&state, &space).await;
-    Ok(Json(
-        servers
-            .iter()
-            .map(|s| McpServerView {
-                oauth: statuses.remove(&s.id).unwrap_or_default(),
-                disabled_for_kwants: opt_outs.remove(&s.id).unwrap_or_default(),
-                ..McpServerView::from(s)
-            })
-            .collect(),
-    ))
+    let mut views: Vec<McpServerView> = servers
+        .iter()
+        .map(|s| McpServerView {
+            oauth: statuses.remove(&s.id).unwrap_or_default(),
+            disabled_for_kwants: opt_outs.remove(&s.id).unwrap_or_default(),
+            ..McpServerView::from(s)
+        })
+        .collect();
+    state.device_links.fill_views(&mut views).await;
+    Ok(Json(views))
 }
 
 pub async fn get_server(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<McpServerView> {
@@ -118,6 +119,10 @@ pub async fn update_server(
         check_name_free(&state, &space, &server.name, Some(&id)).await?;
     }
     let updated = state.db.update_mcp_server(&server).await.map_err(db_err)?;
+    if updated.is_some() && existing.is_device() && server.name != existing.name {
+        // "Always allow" is saved under the name: neither name's answers are for this server
+        state.device_links.renamed(&id, &existing.name, &server.name).await.map_err(db_err)?;
+    }
     if updated.is_some() && (server.url != existing.url || server.transport != existing.transport) {
         // Tokens and registrations belong to the old address
         state.db.clear_mcp_oauth(&id).await.map_err(db_err)?;
@@ -136,7 +141,9 @@ pub async fn update_server(
 }
 
 pub async fn delete_server(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
-    if state.db.delete_mcp_server(&id).await.map_err(db_err)? {
+    // One shared from a Mac also takes its "Always allow" answers with it, and its Mac is told
+    let deleted = state.device_links.forget_share(&id).await.map_err(db_err)? || state.db.delete_mcp_server(&id).await.map_err(db_err)?;
+    if deleted {
         mcp::home_floor::forget(&id);
         // 34g: its open lines close as "Removed." and leave Needs you; no chat carries on
         super::tool_failures::resolve_connection(&state, &format!("mcp:{id}"), super::tool_failures::Closed::Removed).await;
@@ -177,10 +184,31 @@ pub async fn test_server(State(state): State<AppState>, Path(id): Path<String>) 
     Ok(Json(run_test(&state, &stored).await))
 }
 
+/// `test_server` for a server shared from a Mac: the tools its Mac sent, while it is there. Nothing
+/// is started or called.
+async fn test_shared(state: &AppState, stored: &McpServer, start: Instant) -> Value {
+    let links = &state.device_links;
+    let answer = match (links.unavailable(&stored.id).await, links.saved_tools(&stored.id).await) {
+        (Ok(None), Ok(Some((server_info, tools)))) => json!({ "ok": true, "server_info": server_info, "tools": tools }),
+        (Ok(Some(why)), Ok(_)) => json!({ "ok": false, "error": why }),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::warn!(error = %e, server = %stored.name, "could not read a server shared from a Mac");
+            json!({ "ok": false, "error": "database error" })
+        }
+        (Ok(None), Ok(None)) => json!({ "ok": false, "error": "MCP server not found" }),
+    };
+    let mut answer = answer;
+    answer["duration_ms"] = json!(start.elapsed().as_millis() as u64);
+    answer
+}
+
 /// What `test_server` answers for `stored`.
 pub(super) async fn run_test(state: &AppState, stored: &McpServer) -> Value {
     let id = &stored.id;
     let start = Instant::now();
+    if stored.is_device() {
+        return test_shared(state, stored, start).await;
+    }
     let cwd = state.config.data_dir.join("workspace");
 
     let mut server = stored.clone();

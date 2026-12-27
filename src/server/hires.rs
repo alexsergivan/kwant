@@ -199,7 +199,9 @@ async fn resolve_tools(state: &AppState, space: &SpaceId, raw: Option<&Value>) -
     match raw {
         None | Some(Value::Null) => {}
         Some(Value::Array(list)) => {
-            let servers = state.db.list_mcp_servers(space).await.unwrap_or_default();
+            let mut servers = state.db.list_mcp_servers(space).await.unwrap_or_default();
+            // mac-link: bots don't see what a Mac shares yet
+            servers.retain(|s| !s.is_device());
             for item in list {
                 let r = item.as_str().unwrap_or("").trim();
                 match servers.iter().find(|s| s.id == r || s.name.eq_ignore_ascii_case(r)) {

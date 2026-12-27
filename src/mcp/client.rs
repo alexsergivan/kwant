@@ -97,7 +97,7 @@ pub struct ToolCallResult {
 }
 
 /// One `tools/list` entry, or `None` when it has no name.
-fn tool_from_list_entry(t: &Value) -> Option<McpTool> {
+pub(crate) fn tool_from_list_entry(t: &Value) -> Option<McpTool> {
     Some(McpTool {
         name: t["name"].as_str()?.to_string(),
         description: t["description"].as_str().map(str::to_string),

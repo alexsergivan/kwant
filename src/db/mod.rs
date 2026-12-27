@@ -27,6 +27,7 @@ pub mod team_templates;
 pub mod approval_modes;
 pub mod always_allowed;
 pub mod mcp_server_facts;
+pub mod device_links;
 pub mod parked;
 pub mod waiting;
 pub mod decisions;
@@ -440,6 +441,9 @@ impl Database {
         // 0.9.21 26f: what each MCP server says it is (add-only). After every step that can
         // rebuild `mcp_servers`, which would drop its trigger
         db.migrate_mcp_server_facts().await?;
+        // mac-link: Macs linked to this kwant and what they share (add-only, outside exports). After
+        // every step that can rebuild `mcp_servers`, which would drop its trigger
+        db.migrate_device_links().await?;
         // pa1 Pocket apps (add-only; nothing reads them while the `pocket_apps` switch is off)
         db.migrate_pocket().await?;
         // df2 Frameworks: each team's Framework and stop choice, each space's default (add-only;
@@ -1415,7 +1419,7 @@ impl Database {
     /// connection, so the cascade is done here rather than trusted to SQLite.
     pub async fn delete_mcp_server(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
-        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts"] {
+        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts", "device_shares"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE server_id = ?"))
                 .bind(id)
                 .execute(&mut *tx)
@@ -1466,9 +1470,10 @@ impl Database {
     }
 
     /// The enabled servers in the kwant's space it hasn't opted out of: what it may use on its next turn.
+    /// Servers shared from a Mac are left out until their tools can be called (mac-link S1b).
     pub async fn list_active_mcp_servers_for_kwant(&self, kwant_id: &str) -> Result<Vec<McpServer>, DbError> {
         let rows = sqlx::query_as::<_, McpServerRow>(
-            "SELECT s.* FROM mcp_servers s WHERE s.enabled = 1 AND s.space_id = (SELECT space_id FROM kwants WHERE id = ?1) \
+            "SELECT s.* FROM mcp_servers s WHERE s.enabled = 1 AND s.transport <> 'device' AND s.space_id = (SELECT space_id FROM kwants WHERE id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM kwant_mcp_disabled d WHERE d.kwant_id = ?1 AND d.server_id = s.id) ORDER BY s.name ASC",
         )
         .bind(kwant_id)

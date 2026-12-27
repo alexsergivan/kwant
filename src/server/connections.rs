@@ -159,12 +159,16 @@ async fn mcp_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]) ->
     let servers = state.db.list_mcp_servers(space).await.unwrap_or_default();
     let oauth = super::mcp_oauth::statuses(state).await;
     let opt_outs = state.db.list_mcp_kwant_opt_outs(space).await.unwrap_or_default();
+    let shared = if servers.iter().any(McpServer::is_device) { state.device_links.connection_states().await } else { HashMap::new() };
     let checks = mcp_checks().lock().unwrap_or_else(|e| e.into_inner()).clone();
     servers
         .iter()
         .map(|s| {
-            let (status, status_detail) =
-                mcp_status(s, oauth.get(&s.id).is_some_and(|o| o.connected), checks.get(&s.id));
+            let (status, status_detail) = match s.is_device() {
+                // Its Mac says so itself; there is nothing to test from here
+                true if s.enabled => (shared.get(&s.id).copied().unwrap_or("offline"), None),
+                _ => mcp_status(s, oauth.get(&s.id).is_some_and(|o| o.connected), checks.get(&s.id)),
+            };
             let off_for = opt_outs.get(&s.id).cloned().unwrap_or_default();
             let users: Vec<&Kwant> = if s.enabled { kwants.iter().filter(|k| !off_for.contains(&k.id)).collect() } else { Vec::new() };
             let detail = match s.transport.as_str() {
