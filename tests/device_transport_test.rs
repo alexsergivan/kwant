@@ -7,7 +7,8 @@ mod mac_bots;
 
 use http_body_util::BodyExt;
 use kwnt::{
-    broker::ApprovalDecision::{AllowOnce, AlwaysAllowSession, Deny},
+    broker::ApprovalDecision::{self, AllowOnce, AlwaysAllowSession, Deny},
+    db::models::Kwant,
     db::spaces::{NewSpace, SpaceId},
     device_link::proto::{call_error, CallError, MacFrame, MAX_CALLS_PER_LINK, MAX_CALLS_PER_SHARE, MAX_RESULT_BYTES},
     mcp::McpClient,
@@ -17,7 +18,7 @@ use kwnt::{
 use mac_bots::{
     env,
     fake_mac::{in_frames, AtWork, FakeMac, PATIENCE},
-    logs, Cards, Env, Turn, KWNT,
+    logs, Card, Cards, Env, Turn, KWNT,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -291,6 +292,25 @@ async fn allow_first(env: &Env, cards: &mut Cards, work: &AtWork, what: &str) {
     assert!(env.state.broker.resolve(&card.id, AllowOnce).await, "{what}");
 }
 
+/// Answers a card as the app does, and gives the route's reply.
+async fn press(env: &Env, card: &Card, decision: &ApprovalDecision, what: &str) -> Value {
+    let word = match decision {
+        AllowOnce => "allow_once",
+        AlwaysAllowSession => "always_allow",
+        Deny => "deny",
+    };
+    let (status, reply) = env.person("POST", &format!("/api/approvals/{}/resolve", card.id), Some(json!({ "decision": word }))).await;
+    assert_eq!((status, &reply["resolved"]), (200, &json!(true)), "{what}: {reply}");
+    reply
+}
+
+/// The bot's "Always allow" answers, its teams' too, as the person sees them.
+async fn kept(env: &Env, bot: &Kwant) -> Value {
+    let (status, body) = env.person("GET", &format!("/api/kwants/{}/always-allowed", bot.id), None).await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+
 #[tokio::test]
 async fn a_server_renamed_during_a_turn_still_asks() {
     let env = env().await;
@@ -376,9 +396,12 @@ async fn an_allow_doesnt_hold_for_a_server_that_moved_while_its_card_was_open() 
             let (done, _) = tokio::join!(echo_by(way, &turn, "mine"), async {
                 let card = cards.next().await;
                 move_to(&env, &id, &other).await;
-                assert!(env.state.broker.resolve(&card.id, decision).await, "{what}");
+                let reply = press(&env, &card, &decision, &what).await;
+                assert_eq!(reply["grant_saved"], Value::Null, "{what}: {reply}");
             });
             assert!(done.contains(NOT_SHARED), "{what}: {done}");
+            // Looked at before it comes back, which clears its name again
+            assert_eq!(kept(&env, &bot).await, json!([]), "{what}");
             cards.none(&what);
             assert_eq!(work.seen().len(), ran, "{what}: nothing ran on the Mac");
             turn.end().await;
@@ -434,10 +457,12 @@ async fn an_allow_is_for_the_program_its_card_was_about() {
             let (done, _) = tokio::join!(echo_by(way, &turn, "hi"), async {
                 let card = cards.next().await;
                 new_program(&env, &mac, &work, &id, programs).await;
-                assert!(env.state.broker.resolve(&card.id, decision).await, "{what}");
+                let reply = press(&env, &card, &decision, &what).await;
+                assert_eq!(reply["grant_saved"], Value::Null, "{what}: {reply}");
                 allow_first(&env, &mut cards, &work, &what).await;
             });
             assert_eq!(done, "hi", "{what}");
+            assert_eq!(kept(&env, &bot).await, json!([]), "{what}");
             // The first answer wasn't kept
             let (done, _) = tokio::join!(echo_by(way, &turn, "hi"), allow_first(&env, &mut cards, &work, &what));
             assert_eq!(done, "hi", "{what}");
@@ -455,6 +480,44 @@ async fn an_allow_is_for_the_program_its_card_was_about() {
     new_program(&env, &mac, &work, &id, programs + 1).await;
     let (done, _) = tokio::join!(echo_by("claude", &turn, "hi"), allow_first(&env, &mut cards, &work, "claude"));
     assert_eq!(done, "hi");
+}
+
+#[tokio::test]
+async fn always_allow_is_kept_only_for_the_name_its_card_had() {
+    let env = env().await;
+    let (_mac, work, id) = env.mac_with_echo(&[]).await;
+    let bot = env.bot("Ada", "ask").await;
+    for way in WAYS {
+        let turn = env.turn(&bot).await;
+        let mut cards = env.cards_in(way);
+        let ran = work.seen().len();
+        let (done, _) = tokio::join!(echo_by(way, &turn, "hi"), async {
+            let card = cards.next().await;
+            rename(&env, &id, "paper").await;
+            let reply = press(&env, &card, &AlwaysAllowSession, way).await;
+            assert_eq!(reply["grant_saved"], Value::Null, "{way}: {reply}");
+        });
+        assert_eq!(done, "hi", "{way}: that one step runs");
+        assert_eq!(work.seen().len(), ran + 1, "{way}");
+        assert_eq!(kept(&env, &bot).await, json!([]), "{way}: nothing for whatever is called echo next");
+        turn.end().await;
+        rename(&env, &id, "echo").await;
+    }
+
+    // Nothing changed while the card was open: kept, and the reply says so
+    let turn = env.turn(&bot).await;
+    let mut cards = env.cards_in("an unchanged server");
+    let (done, _) = tokio::join!(echo_by("kwant", &turn, "hi"), async {
+        let card = cards.next().await;
+        let reply = press(&env, &card, &AlwaysAllowSession, "unchanged").await;
+        assert_eq!(reply["grant_saved"]["target"], "mcp__echo__echo", "{reply}");
+    });
+    assert_eq!(done, "hi");
+    assert_eq!(kept(&env, &bot).await.as_array().map(Vec::len), Some(1));
+    for way in WAYS {
+        assert_eq!(echo_by(way, &turn, "again").await, "again", "{way}");
+    }
+    cards.none("always allowed");
 }
 
 // 4
