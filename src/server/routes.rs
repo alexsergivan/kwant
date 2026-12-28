@@ -2143,17 +2143,22 @@ pub(super) async fn delegate_mentions(
             continue;
         }
         let lines = handoff_lines(text, &specialist.name);
-        if lines.len() < 2 {
-            units.push((specialist, None));
-            continue;
-        }
+        let lines = if lines.len() < 2 { vec![None] } else { lines.into_iter().map(Some).collect() };
         for line in lines {
-            // Continue sends only the lines that weren't sent before the ceiling
-            let sent = |d: &crate::db::threads::Delegation| d.specialist_kwant_id == specialist.id && d.task.starts_with(&line_task(&line));
-            if resumed.is_some() && mine.iter().any(sent) {
-                continue;
+            if let Some(r) = resumed {
+                let unit_task = line.as_deref().map_or_else(|| task.clone(), line_task);
+                let sent = mine.iter().find(|d| d.specialist_kwant_id == specialist.id && d.task.starts_with(&unit_task));
+                // Continue sends only the lines that weren't sent before the ceiling, and nothing
+                // that a Continue before a restart sent
+                if let Some(d) = sent.filter(|d| r.sent_before(d)) {
+                    started.insert(specialist.id.clone(), d.id.clone());
+                    continue;
+                }
+                if sent.is_some() && line.is_some() {
+                    continue;
+                }
             }
-            units.push((specialist, Some(line)));
+            units.push((specialist, line));
         }
     }
     // (teammate, normalised task) handed out this round, so a line said twice goes once
@@ -2189,6 +2194,8 @@ pub(super) async fn delegate_mentions(
         let mut awaited = None;
         if let Some(p) = after_of.get(&specialist.id) {
             awaited = started.get(p).cloned();
+            // Sent by a Continue before a restart
+            before_the_pause = awaited.as_ref().is_some_and(|id| mine.iter().any(|d| &d.id == id));
             if let (None, Some(id)) = (&awaited, resumed.and_then(|r| r.waits_for(&specialist.id))) {
                 match scope.state.db.get_delegation(id).await {
                     Ok(d) => awaited = d.map(|d| d.id),
@@ -2246,6 +2253,9 @@ pub(super) async fn delegate_mentions(
     // Only now, with the whole round created: a teammate that finished while the next one was
     // being created resumed the lead without it (CI on 8f41657: the Continue notice left out SEO)
     let ids: Vec<String> = created.iter().map(|c| c.delegation.id.clone()).collect();
+    if let Some(r) = resumed {
+        r.handed_on(&scope.state).await;
+    }
     for c in created {
         c.start(&scope.state).await;
     }
@@ -2892,12 +2902,18 @@ impl TurnOpts {
             || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
+    /// The turn was started by the person's own message or answer, also when the chat's newest line is
+    /// something else by now: a message sent while the bot still answers waits for that reply, which is
+    /// saved after it.
+    pub(super) fn for_the_person(&self) -> bool {
+        self.persons_answer || (self.nav_prompt.is_some() && self.source.as_ref().is_some_and(|s| s.kind == "person"))
+    }
+
     /// The turn carries the person's own message or answer and shows its failure in their chat: when
     /// nothing can run it because of a lost sign-in, it is kept and answered after the next one (see
     /// [`super::kept_messages`]). Hand-offs, routines and kwant's own turns aren't.
     fn kept_for_sign_in(&self) -> bool {
-        let persons = self.persons_answer || (self.nav_prompt.is_some() && self.source.as_ref().is_some_and(|s| s.kind == "person"));
-        persons && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
+        self.for_the_person() && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -4225,6 +4241,10 @@ async fn run_kwant_turn_inner(
         if let Some(note) = super::reactions::feedback_note(&db, &context_id, &target_kwant.name).await {
             final_prompt.push_str(&note);
         }
+        // What the person told a teammate in a hand-off's thread. Boxed: this turn's future is large
+        let hears = super::thread_words::hears(&opts, stage_message.as_ref());
+        let (words, words_told) = Box::pin(super::thread_words::note(state, target_kwant, tag, hears)).await;
+        final_prompt.push_str(&words);
         // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
         // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
         let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
@@ -4589,6 +4609,7 @@ async fn run_kwant_turn_inner(
                 (true, Some(f)) => f.as_str().to_string(),
                 _ => target_model.clone(),
             };
+            let names_a_model = pinned_model.is_some();
             let (pinned_model, tier) = if cross {
                 (None, pinned_model.as_deref().and_then(crate::drivers::engines::tier_from_name).unwrap_or(tier))
             } else {
@@ -4655,12 +4676,16 @@ async fn run_kwant_turn_inner(
                     }
                 }),
             };
-            // An API account whose models weren't listed here picks its own from the tier
+            // An API account whose models weren't listed here picks its own: the bot's model when it names one, else
+            // from the tier
             let unlisted_api = custom.is_none()
                 && runs_on.is_some_and(|e| {
                     e.kind() == crate::drivers::engines::EngineKind::Api
                         && state.engines.report(e).models.is_empty()
                 });
+            if unlisted_api && names_a_model {
+                super::profile_turn::wish_model(driver.as_mut(), pinned_model.as_deref(), tier);
+            }
             let mut input = turn_input.clone();
             input.model = if unlisted_api { None } else { choice.as_ref().and_then(|c| c.run_id()).map(str::to_string) };
             if let Some(part) = part {
@@ -5526,6 +5551,7 @@ async fn run_kwant_turn_inner(
                 // 15 s: a covered site may test its MCP server first (bounded at 6 s)
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(15), probe).await;
             }
+            Box::pin(super::thread_words::told(state, &words_told)).await;
             return Ok(reply_text);
         }
         let why = match driver_result {
@@ -6184,6 +6210,12 @@ async fn send_chat_routed(
             }
             _ => team_decision,
         };
+        // One everyday word doesn't pick the bot for the person's new request: the lead takes it.
+        // Judged on what they wrote, not on kwant's notes (attachments) after it
+        let one_word = from_person
+            .then(|| crate::router::team::to_lead_for_one_word(&saved_user_msg.text, &team_decision, &team, &members))
+            .flatten();
+        let team_decision = one_word.unwrap_or(team_decision);
 
         match team_decision {
             TeamDecision::Direct { kwant_id, reason, basis, matched_terms } => {
@@ -6559,10 +6591,8 @@ async fn send_to_thread(
     if super::spaces::ensure_active(&state, &SpaceId::new(&kwant.space_id)).await.is_err() {
         return Err(StatusCode::CONFLICT);
     }
-    let depth = match state.db.delegation_for_thread(&thread.id).await.ok().flatten() {
-        Some(d) => d.depth,
-        None => 0,
-    };
+    let hand_off = state.db.delegation_for_thread(&thread.id).await.ok().flatten();
+    let depth = hand_off.as_ref().map_or(0, |d| d.depth);
     let user_msg = NewMessage {
         channel_id: None,
         direct_kwant_id: None,
@@ -6600,6 +6630,9 @@ async fn send_to_thread(
     }
 
     let job = state.turns.start_job([saved.id.clone(), thread.id.clone()]);
+    if hand_off.is_some() {
+        super::thread_words::sent(&state, &saved).await;
+    }
     let scope = scope_for(&state, &kwant, None, Some(thread.id.clone()), &job, depth).await.map_err(|_| StatusCode::NOT_FOUND)?;
     let mut opts = TurnOpts {
         nav_prompt: Some(payload.prompt.clone()),
@@ -6612,6 +6645,7 @@ async fn send_to_thread(
     // H3: the message is saved and shows; its turn waits while the bot is stuck or waits on the person
     let held = super::bot_status::hold_from(&state, &kwant, &thread.id, "message", &saved.id, from_person).await;
     let held_id = held.as_ref().map(|_| saved.id.clone());
+    let message_id = saved.id.clone();
     tokio::spawn(async move {
         let _job = job;
         // After the older messages the person held in this thread (27d)
@@ -6621,7 +6655,10 @@ async fn send_to_thread(
                 None => return,
             }
         }
-        run_kwant_turn(&scope, &target, prompt, opts).await;
+        let answered = run_kwant_turn(&scope, &target, prompt, opts).await.is_some();
+        if let (true, true, Some(thread_id)) = (answered, hand_off.is_some(), &scope.thread_id) {
+            super::thread_words::answered(&scope.state, &message_id, thread_id, &target.name).await;
+        }
     });
     let mut reply = json!({
         "status": "dispatched",
@@ -9672,6 +9709,7 @@ mod tests {
         let theirs = || TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..person_turn() };
         assert!(theirs().kept_for_sign_in());
         assert!(TurnOpts { persons_answer: true, ..Default::default() }.kept_for_sign_in());
+        assert!(!TurnOpts { source: Some(super::super::bot_status::TurnSource::sender(false)), ..person_turn() }.for_the_person(), "a bot's chat-API message");
         for (what, opts) in [
             ("a turn nobody typed", TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..Default::default() }),
             ("another source", person_turn()),

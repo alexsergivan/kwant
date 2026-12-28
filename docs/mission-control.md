@@ -363,6 +363,9 @@ Sent on every change. The board can patch its list from `data` or refetch. The c
 kwant line (`meta.kind = "mission"`) in the mission's chat when a mission is proposed, approved or done,
 and when a task is verified or failed.
 
+After 15 seconds without an event the stream sends `event: alive`, a named event whose data is the plain word `alive`,
+not JSON. `onmessage` doesn't hear it; `addEventListener('alive', …)` does.
+
 ## 8. Where tasks come from (one task universe, only while `mission_board` is on)
 
 | source | created when | state |
@@ -941,8 +944,10 @@ message in the channel with meta
 and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Continue or say
 "continue" to carry on." It works like the `budget_paused` notice: `POST
 /api/chains/:message_id/continue` (person only; 409 once continued, 410 if the lead is gone), or the
-person typing "continue" while it's the newest bot message. Continuing sets `resumed` true and hands
-only the waiting teammates the lead's reply, with a fresh allowance. `waits_for` says which hand-off
+person typing "continue" while it's the newest bot message. Of two presses at the same moment one
+carries it on. Continuing hands only the waiting teammates the lead's reply, with a fresh allowance.
+It counts `tries` in the meta first and sets `resumed` true once every hand-off is saved, so when a
+restart comes in between, Continue works again and sends only what is missing. `waits_for` says which hand-off
 from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
 then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
 wait. A notice from an older version has no `waits_for`.
@@ -1037,7 +1042,8 @@ shows as a message in the challenger's or the owner's chat; what the person need
 task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
-The result is the routine run's reply or the hand-off's result message; otherwise the reply of the turn
+The result is the routine run's reply, the hand-off's result message or, for a "worked ahead" task still in
+review as it was posted, that post (never a later reply in the chat); otherwise the reply of the turn
 that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
 or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
 mission line and a card are passed over, and a turn that was stopped, failed, went silent, hit a limit

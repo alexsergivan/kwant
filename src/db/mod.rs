@@ -68,6 +68,7 @@ pub mod spend;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;
+pub mod thread_words;
 pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
@@ -1397,26 +1398,38 @@ impl Database {
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
     }
 
+    /// Saves `server` over its row. When that makes it another entry ([`crate::mcp::entry_hash`]),
+    /// what the server said about itself goes in the same step: it may be another server now.
     pub async fn update_mcp_server(&self, server: &McpServer) -> Result<Option<McpServer>, DbError> {
-        let res = sqlx::query(
+        let (args, env, headers) =
+            (serde_json::to_string(&server.args)?, serde_json::to_string(&server.env)?, serde_json::to_string(&server.headers)?);
+        let mut tx = self.begin_write().await?;
+        let old: Option<McpServerRow> =
+            sqlx::query_as("SELECT * FROM mcp_servers WHERE id = ?").bind(&server.id).fetch_optional(&mut *tx).await?;
+        let Some(old) = old else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query(
             "UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, url = ?, env = ?, headers = ?, \
              enabled = ?, timeout_secs = ? WHERE id = ?",
         )
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
-        .bind(serde_json::to_string(&server.args)?)
+        .bind(args)
         .bind(&server.url)
-        .bind(serde_json::to_string(&server.env)?)
-        .bind(serde_json::to_string(&server.headers)?)
+        .bind(env)
+        .bind(headers)
         .bind(server.enabled)
         .bind(server.timeout_secs)
         .bind(&server.id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        if res.rows_affected() == 0 {
-            return Ok(None);
+        if crate::mcp::entry_hash(&McpServer::from_row(old)) != crate::mcp::entry_hash(server) {
+            sqlx::query("DELETE FROM mcp_server_facts WHERE server_id = ?").bind(&server.id).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         self.get_mcp_server(&server.id).await
     }
 
