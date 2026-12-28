@@ -191,6 +191,11 @@ pub struct TargetSignals {
     pub made_name: bool,
     /// Typing fills it in: a text box, a dropdown or an editor, or the label of one.
     pub takes_text: bool,
+    /// Enter there searches, filters or picks from an open list. Not for payments, like the next
+    /// one: for `busy_retry`, which asks whether a lost Enter may have sent something.
+    pub enter_looks_up: bool,
+    /// The names of the submit buttons of a one-line field's form, the one Enter presses first.
+    pub enter_presses: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, serde::Deserialize)]
@@ -228,7 +233,7 @@ fn payment_frame(frame: &FrameSignal) -> Option<String> {
 
 /// The name of a key that can submit or press what has focus: Enter submits a form, and Space
 /// presses a focused button. A missing key means Enter. Every other key is `None`.
-fn submit_key(key: Option<&str>) -> Option<&'static str> {
+pub(crate) fn submit_key(key: Option<&str>) -> Option<&'static str> {
     match key.unwrap_or("Enter").to_ascii_lowercase().as_str() {
         "enter" | "return" | "numpadenter" => Some("Enter"),
         " " | "space" | "spacebar" => Some("Space"),

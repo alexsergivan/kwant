@@ -397,6 +397,28 @@ async fn a_typed_reply_answers_the_open_question_in_a_direct_chat() {
     assert!(invocations_with("TYPED_DIRECT").is_empty(), "no second turn");
 }
 
+/// second-go-keeps-the-chats-place: the same for a question asked in a held reply's second go,
+/// which keeps the chat: the answer reaches it and doesn't wait behind it.
+#[tokio::test]
+async fn a_typed_reply_answers_a_question_asked_in_a_second_go() {
+    let env = setup().await;
+    // The held reply ends by asking the person to pick; its second go reads it and asks with a card
+    let held = format!(
+        "Two offers are ready. {} REPLYTAG:tg1\n\nA decision for you:\n1. Which layout do you want, A or B?",
+        ask_marker("Which offer should the shop run this month?", &["15% off", "Free shipping"])
+    );
+    send_direct(&env, &env.a, &format!("Prepare the offers. {}", reply_once_marker(&held)), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+    let asking = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a).expect("the asking turn");
+    assert_eq!(asking.purpose.as_deref(), Some("decide"), "asked in the second go");
+
+    let v = send_direct(&env, &env.a, "TYPED_SECOND_GO free shipping, please", json!({})).await;
+    assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &env.a, "answer tg1").await;
+    assert!(reply.text.contains("The user answered: TYPED_SECOND_GO free shipping, please]"), "{}", reply.text);
+}
+
 /// unknown-at-name-still-sends: a package name in the answer isn't a mention of someone else, so
 /// the message still answers the open question.
 #[tokio::test]

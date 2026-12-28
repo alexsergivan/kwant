@@ -604,12 +604,15 @@ jobs:
     needs: [version, dmg, linux, kwnt-linux]
     if: startsWith(github.ref, 'refs/tags/mac-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Usually under a minute (0.12.30 to 0.12.44: 23-63 s), but 0.12.45's checkout alone took 9.7 min and the old
+    # 10-min limit cut the job off right after it published. Twice that; more wouldn't fit in the 200 min that
+    # windows-release.yml waits for this release (version 5 + dmg 175 + this 20).
+    timeout-minutes: 20
     # the only job that can write: it creates the release and uploads the .dmg
     permissions:
       contents: write
     steps:
-      # for scripts/mac_latest_json.py and the CHANGELOG section it reads
+      # for scripts/mac_latest_json.py, the CHANGELOG section it reads, and scripts/publish_release.py
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -708,7 +711,8 @@ jobs:
           sed -i 's/^          //' notes.md
           flags=()
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
+          # Makes the release, or finishes the one a cut-off attempt left, so this job can be re-run
+          python3 scripts/publish_release.py --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
             --title "kwant $VERSION for Mac and Linux" --notes-file notes.md "${flags[@]}" \
             "${assets[@]}"
 

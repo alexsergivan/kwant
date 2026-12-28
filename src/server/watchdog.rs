@@ -1382,6 +1382,35 @@ mod tests {
         assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
     }
 
+    /// authorization-label-hides-its-value: the same after the scheme word of an `Authorization` value.
+    #[test]
+    fn a_key_behind_a_label_after_an_authorization_scheme_raises() {
+        for text in [
+            "The lamp list is now sent with Authorization: Bearer token: tulip7.",
+            "The lamp list is now sent with Authorization: Bearer value : tulip7.",
+            "The lamp list is now sent with Authorization: Basic password: tulip7.",
+            "The lamp list is now sent with Authorization: Bearer token:\n\ntulip7",
+        ] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+        let text = "Send it with Authorization: Bearer token: <token>";
+        assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
+    }
+
+    /// authorization-label-hides-its-value: a placeholder before a colon raises nothing.
+    #[test]
+    fn a_placeholder_after_an_authorization_scheme_stays_quiet() {
+        for text in [
+            "Set the header `Authorization: Bearer $TOKEN`:\nrestart the app after that.",
+            "Send it as `Authorization: Bearer <token>`:\n\n```bash\ncurl https://api.example.com\n```",
+            "Every call needs `Authorization: Bearer <key>`:\n- **Lists** come back as JSON",
+            "With `Authorization: Basic <base64>`: the server answers 200.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+    }
+
     #[test]
     fn short_numbers_are_not_keys() {
         for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {

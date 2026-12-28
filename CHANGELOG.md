@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.45] - 2026-12-27
+
+kwant 0.12.45: a line that says what waits in another chat, replies that catch up after a stall, goals that say what happened to their fix and reviews that read more of big pushes.
+
+### Changed
+- When a bot waits for you in another chat, the line that leads there says what waits, in the same words as the bot's row in the sidebar. It takes one line, or up to two on a phone, and Open is never cut. In a team chat, a member with something here and something newer elsewhere gets the line too (#3140)
+- The review before a push now reads up to four times as much of a big push, when the reviewer's model has room for it (#3120)
+
+### Fixed
+- When live updates stall during a reply, the chat usually catches up by itself, without a reload. That also helps when kwant runs behind two nginx proxies, where a long reply could leave the chat on "Working". It can take about 45 seconds (#3156)
+- A goal says whether its look or fix was cancelled, stopped or put off, and then shows Failing, not Fixing or Active. When a goal is looked into again, its open view follows the new look, not the older one's result (#3142)
+- When a provider rejects an account's API key, the AI's card in Settings says "Key rejected" and asks for a new key, not "Ready". The settings of a bot that needs that key usually say which account to fix, and the sidebar doesn't show the account as signed in (#3171, #3158)
+- When a bot can't use its model because an API key is missing, the chat's model picker now says so, on a phone too. The bot's settings also say it when no model is chosen, and no longer name another account beside "Custom API" (#3163)
+- When a reply can't start in Claude's sealed box, the notice in the chat says so once, with one Retry. Scroll away from it, and the box above the message box says it (#3148)
+- When you send a message while your AI account is signed out and then another one in the same chat, both wait, and one answer covers both once you sign in again (#3175)
+- Search (Ctrl K) shows the bot's name on mission lines and on suggested MCP servers, and the filter for one bot finds those lines in channels too (#3180)
+- When a bot replies in Telegram, the message starts with that bot's name (#3185)
+- On a small phone, the box for adding a routine no longer shows a cut-off text, and Run now keeps its room with larger text. (#3161)
+- In Dev mode, kwant asks less often about deleting data when a bot clears its own test files. Database files in the bot's folder still ask (#3138)
+- In Dev mode, kwant is better at telling which branch a push goes to when a bot works in another folder, so its question about main fits the push more often (#3144)
+- After the pause at 64 hand-offs, Continue also starts a bot whose teammate finished in the meantime, with that teammate's result. A bot that is still on an older task of its own gets the result it was told to wait for, too (#3165)
+- A goal that fails again waits for you while its last task still needs your check. It goes on once you put that task back and it ends, or when you cancel it (#3169)
+- Your other chats keep going while kwant packs a large space for its move to another computer (#3147)
+- When a project map or a Jira ticket can't run, kwant more often tells you the right thing to fix: the account that is signed out or out of usage, or the AI your team lead uses (#3151)
+
 ## [Mac 0.12.44] - 2026-12-27
 
 kwant 0.12.44: buttons that stay in view under a long question, accounts without a key under Not used, waiting tasks that go on by themselves and critical review findings that reach you.
