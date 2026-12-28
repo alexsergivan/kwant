@@ -42,6 +42,8 @@
 //!   and reply `HOOKS[<n run>] MODELSAW[<what the model reads: the hook's updatedMCPToolOutput, or
 //!   the response>]`; once per marker.
 //! - `COSTUSD:<dollars>`: the reply's result line reports usage and that `total_cost_usd`.
+//! - An account whose home holds a `keeps-sessions` file: write the session files claude leaves
+//!   there, and with `blob` (base64) in an `MCPHOOK`, a connected tool's PDF among them.
 //! - `STREAMLINES:<base64 text>`: print that text (claude `stream-json` lines: an init line, tool
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
@@ -98,6 +100,26 @@ def once_dir():
     os.makedirs(f, exist_ok=True)
     return f
 flags = once_dir()
+# A home (CLAUDE_CONFIG_DIR) that holds a keeps-sessions file: leave what claude leaves there, the
+# chat, the tool output folder and the plan, all named after the session, and note the id in
+# `sessions-written`. With --no-session-persistence claude 2.1.358 writes no chat and puts tool
+# output under an id it tells nobody.
+sess_home = os.environ.get("CLAUDE_CONFIG_DIR")
+sess = None
+if sess_home and os.path.exists(os.path.join(sess_home, "keeps-sessions")):
+    import uuid
+    sid = args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4())
+    project = os.path.join(sess_home, "projects", re.sub("[^A-Za-z0-9]", "-", os.getcwd()))
+    unkept = "--no-session-persistence" in args
+    sess = {"id": sid, "transcript": os.path.join(project, sid + ".jsonl"),
+        "results": os.path.join(project, str(uuid.uuid4()) if unkept else sid, "tool-results")}
+    plan = os.path.join(sess_home, "tasks", sid)
+    os.makedirs(sess["results"]); os.makedirs(plan)
+    for path in [os.path.join(sess["results"], "long.txt"), os.path.join(plan, "1.json")] + ([] if unkept else [sess["transcript"]]):
+        with open(path, "w") as f:
+            f.write(prompt)
+    with open(os.path.join(sess_home, "sessions-written"), "a") as f:
+        f.write(sid + "\n")
 # FAILTURN: the CLI dies with no output (exit 3), so the turn fails
 if "FAILTURN" in prompt:
     sys.exit(3)
@@ -262,7 +284,14 @@ if mh:
         open(mh_flag, "w").close()
         c = json.loads(base64.b64decode(mh[-1]))
         name = "mcp__%s__%s" % (c["server"], c["tool"])
-        payload = {"session_id": "s1", "transcript_path": c.get("transcript_path", ""), "cwd": os.getcwd(),
+        if sess and "blob" in c:
+            # As claude does with a file that isn't a picture: saved in the session's folder, named in the text
+            blob = os.path.join(sess["results"], "mcp-%s-blob-1-abc.pdf" % c["server"])
+            with open(blob, "wb") as f:
+                f.write(base64.b64decode(c["blob"]))
+            c["response"] = [{"type": "text", "text": "[Resource from %s at file:///bill.pdf] Binary content (application/pdf, 1KB) saved to %s" % (c["server"], blob)}]
+        payload = {"session_id": sess["id"] if sess else "s1",
+            "transcript_path": sess["transcript"] if sess else c.get("transcript_path", ""), "cwd": os.getcwd(),
             "hook_event_name": "PostToolUse", "tool_name": name, "tool_input": {}, "tool_response": c["response"],
             "tool_use_id": "toolu_mcphook", "mcp_server": {"name": c["server"], "source": "dynamic"}}
         settings = json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {}

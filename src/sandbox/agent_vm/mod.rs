@@ -1046,6 +1046,11 @@ impl IsolatedTurn {
         &self.workdir
     }
 
+    /// The bot's own Claude home as this computer sees it (`~/.claude` in the container).
+    pub fn claude_home(&self) -> PathBuf {
+        self.run_dir.with_file_name("home").join(".claude")
+    }
+
     /// Whether the turn asked for more model calls than its cap (the CLI then got a 429).
     pub fn cap_reached(&self) -> bool {
         self.lease.cap_reached()
@@ -1772,6 +1777,8 @@ mod tests {
         let vm = AgentVm::with_parts(d.path(), BrokerConfig::new(d.path().join("broker.log")), None, AgentsInVmConfig::default(), None);
         let mut turn = test_turn(&vm, None, d.path());
         let key = turn.lease.key().to_string();
+        // The folder mounted as the container's home holds claude's own (`home` next to `run`)
+        assert_eq!(turn.claude_home(), d.path().join("home/.claude"));
         let mut cmd = Command::new("/host/claude");
         cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1")
             .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")

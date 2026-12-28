@@ -49,6 +49,9 @@ mod dev_verified_test;
 mod dev_web_guidance_test;
 mod dev_worktrees_route_test;
 
+// Group 8: what a turn leaves on disk
+mod claude_session_files_test;
+
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
 
