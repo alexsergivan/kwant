@@ -643,6 +643,20 @@ mod follow_up_tests {
         }
     }
 
+    /// A question's card, a reminder and a line kwant left say nothing about a model, so a typed
+    /// follow-up after them still finds the reply before.
+    #[test]
+    fn previous_turn_looks_past_the_bots_cards_and_notes() {
+        let worked = serde_json::json!({"ran_on": {"tier": "deep", "effort": "high"}, "activity": {"steps": [{"title": "Running `ls`"}]}});
+        let mut recent = vec![msg("kwant", "Frontend", Some(worked), None)];
+        for kind in ["ask_user", "waiting_reminder", "setup_needed", "mission"] {
+            recent.push(msg("kwant", "Frontend", Some(serde_json::json!({ "kind": kind })), None));
+        }
+        recent.push(msg("kwant", "Frontend", None, None));
+        assert_eq!(previous_turn(&recent, "f", "Frontend"), Some(after_tools("high")));
+        assert_eq!(previous_turn(&recent[1..], "f", "Frontend"), None);
+    }
+
     #[test]
     fn previous_turn_reads_the_bots_last_reply() {
         let worked = serde_json::json!({"ran_on": {"tier": "deep", "effort": "high"}, "activity": {"steps": [{"title": "Running `ls`"}]}});
