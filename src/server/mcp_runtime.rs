@@ -1736,7 +1736,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
                 };
                 verdict = Some(match read_only {
                     Some(read_only) => mcp::session::app_tool_verdict(read_only, tool, &input),
-                    None => mcp::SmartVerdict::Ask("kwnt couldn't check whether this MCP tool is read-only".into()),
+                    None => mcp::SmartVerdict::Ask("kwant couldn't check whether this MCP tool is read-only".into()),
                 });
             }
             // 26f: a call that names a lock, a door or an alarm needs to know what the server is;
@@ -1804,7 +1804,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
                 }
                 mcp::builtin_tools::BuiltinDecision::Ask { outside_folder } => {
                     if smart {
-                        verdict = Some(smart_verdict.unwrap_or_else(|| mcp::SmartVerdict::Ask("kwnt couldn't finish checking this call".into())));
+                        verdict = Some(smart_verdict.unwrap_or_else(|| mcp::SmartVerdict::Ask("kwant couldn't finish checking this call".into())));
                     }
                     let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());
                     ("", tool_name, Some(mcp::BuiltinCall { cwd, outside_folder }))

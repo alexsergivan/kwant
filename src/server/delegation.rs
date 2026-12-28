@@ -2540,7 +2540,7 @@ pub async fn interrupt_open(state: &AppState) {
             &done,
             "system",
             "kwnt",
-            format!("kwnt restarted again before {specialist} finished “{}”, after one retry. Ask again to restart it.", done.title),
+            format!("kwant restarted again before {specialist} finished “{}”, after one retry. Ask again to restart it.", done.title),
             meta("delegation_result", &done, &specialist),
         )
         .await;
@@ -2573,7 +2573,7 @@ pub async fn interrupt_open(state: &AppState) {
             &d,
             "system",
             "kwnt",
-            format!("kwnt restarted before {specialist} finished “{}”: retrying it once now.", d.title),
+            format!("kwant restarted before {specialist} finished “{}”: retrying it once now.", d.title),
             meta("delegation_started", &d, &specialist),
         )
         .await;
