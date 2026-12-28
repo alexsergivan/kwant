@@ -148,7 +148,7 @@ impl FakeBrowser {
 
     /// Takes the page away when `cmd` is the read a step makes before it acts.
     fn vanishes(&self, cmd: &Value) -> bool {
-        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("document.body.innerText"));
+        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("// The rendered text"));
         let gone = reads && self.page_vanishes.swap(false, Ordering::SeqCst);
         if gone {
             self.targets.lock().unwrap().clear();

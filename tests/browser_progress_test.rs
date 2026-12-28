@@ -37,6 +37,25 @@ const COUNTER_PAGE: &str = "<!doctype html><title>counter</title><p id=n>Count 0
 const OTHER_PAGE: &str = "<!doctype html><title>other</title><p>Elsewhere</p>";
 
 /// A small HTTP server for the pages above on 127.0.0.1, so the test needs no network.
+/// A page with a few words, a form and its script. `/read/img/{name}` and the like give it one such
+/// element of that name, `/read/field/{name}` gives its form a hidden field of that name, and
+/// `/read/around/{name}` is a page with `/read/img/{name}` in a frame.
+fn read_page(path: &str) -> Option<String> {
+    let (kind, name) = path.strip_prefix("/read/")?.split_once('/')?;
+    let first = match kind {
+        "img" => format!("<img name={name} width=9 height=9>"),
+        "form" => format!("<form name={name}></form>"),
+        "iframe" => format!("<iframe name={name} width=9 height=9></iframe>"),
+        "around" => format!("<iframe src='/read/img/{name}'></iframe>"),
+        _ => String::new(),
+    };
+    let own = if kind == "field" { name } else { "plain" };
+    Some(format!(
+        "<!doctype html><title>Garden shop</title>{first}<p>Garden tools for sale</p>\
+         <form id=order tabindex=0><input type=hidden name={own} value=x><input name=q value=abc><script>1</script><button>Go</button></form>"
+    ))
+}
+
 async fn serve() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -48,8 +67,8 @@ async fn serve() -> String {
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let page = match path.as_str() {
-                    "/counter" => COUNTER_PAGE,
-                    _ => OTHER_PAGE,
+                    "/counter" => COUNTER_PAGE.to_string(),
+                    p => read_page(p).unwrap_or_else(|| OTHER_PAGE.to_string()),
                 };
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
@@ -114,6 +133,113 @@ async fn act(e: &Env, body: Value) -> Value {
 
 fn click(label: &str) -> Value {
     json!({"action": "click_text", "text": label})
+}
+
+/// What the bot is told of `/read/{page}`: title, text and focus after an action, the text of the
+/// page and its frame for citing, its text for reading, and the title kept for the live view.
+async fn read(e: &Env, base: &str, page: &str) -> Value {
+    let ctrl = open(e, &format!("{base}/read/{page}")).await;
+    let focus = "HTMLElement.prototype.focus.call(Document.prototype.getElementById.call(document, 'order'))";
+    ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": focus})).await.unwrap();
+    let after = ctrl.snapshot().await.map(|s| json!([s.title, s.text, s.focus]));
+    let cited: Option<Vec<String>> = ctrl.frame_texts().await.map(|frames| {
+        // an empty frame of the page has no address, so it isn't listed
+        frames.into_iter().map(|f| f.text).collect()
+    });
+    let title = ctrl.sync_location().await.map(|(_, title)| title);
+    *ctrl.current_title.lock().await = None;
+    ctrl.refresh_location().await.unwrap();
+    let kept = ctrl.current_title.lock().await.clone();
+    json!({"after": after, "cited": cited, "read": ctrl.extract_content().await.unwrap(), "title": title, "kept": kept})
+}
+
+fn as_ever() -> Value {
+    json!({
+        "after": ["Garden shop", "Garden tools for sale\n\nGo", "FORM#order"],
+        "cited": ["Garden tools for sale\n\nGo"],
+        "read": "Garden tools for saleGo",
+        "title": "Garden shop",
+        "kept": "Garden shop",
+    })
+}
+
+/// The pages of `kinds` and `names` that don't read [`as_ever`], and what they read.
+async fn read_wrong(kinds: &[&str], names: &[&str]) -> Option<Vec<(String, Value)>> {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return None;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    for kind in kinds {
+        for name in names {
+            let page = format!("{kind}/{name}");
+            let got = read(&e, &base, &page).await;
+            if got != as_ever() {
+                wrong.push((page, got));
+            }
+        }
+    }
+    Some(wrong)
+}
+
+#[tokio::test]
+async fn an_ordinary_page_reads_as_ever() {
+    if let Some(wrong) = read_wrong(&["img", "form", "iframe", "field"], &["plain"]).await {
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_page_gives_its_text() {
+    if let Some(wrong) = read_wrong(&["img", "form", "iframe"], &["body"]).await {
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_page_gives_its_title() {
+    if let Some(wrong) = read_wrong(&["img", "form", "iframe"], &["title"]).await {
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_page_gives_its_fields_and_focus() {
+    if let Some(wrong) = read_wrong(&["img", "form", "iframe"], &["querySelectorAll", "activeElement"]).await {
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_form_on_a_page_reads_as_ever() {
+    if let Some(wrong) = read_wrong(&["field"], &["tagName", "id", "removeChild"]).await {
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_frame_on_a_page_gives_its_text() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/read/around/body")).await;
+    let words = "Garden tools for sale\n\nGo";
+    let mut texts = Vec::new();
+    for _ in 0..40 {
+        texts = ctrl.frame_texts().await.unwrap_or_default().into_iter().map(|f| f.text).collect();
+        if texts == [words, words] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(texts, [words, words]);
 }
 
 #[tokio::test]
