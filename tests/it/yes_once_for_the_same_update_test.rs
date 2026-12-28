@@ -242,6 +242,21 @@ async fn taken_back_between_two_questions_the_next_one_brings_a_card() {
     let row = rows.as_array().unwrap().iter().find(|r| r["kind"] == "update").unwrap_or_else(|| panic!("{rows}")).clone();
     assert_eq!((&row["id"], &row["scope"], &row["label"]), (&standing["id"], &json!("team"), &json!("updating Sky Harbor")));
     assert_eq!((&row["name"], &row["address"]), (&json!("Sky Harbor"), &json!("roblox.com/games/7315550142")));
+    assert!(standing["until"].is_string() && row["until"] == standing["until"], "the same end as on the card: {row}");
+
+    // No other row ends by itself. The list that taking one back returns says the same
+    env.state.db.save_bot_wide_allowed(&b, "host", "a.example", "web_fetch").await.unwrap();
+    env.state.db.save_bot_wide_allowed(&b, "program", "docker ps", "Bash").await.unwrap();
+    env.state.db.save_always_allowed(&b, &b, "web_fetch").await.unwrap();
+    let ends = |rows: &Value| -> Vec<(String, Value)> {
+        rows.as_array().unwrap().iter().filter_map(|r| Some((r["kind"].as_str().unwrap_or("chat").to_string(), r.get("until")?.clone()))).collect()
+    };
+    let only_the_update = vec![("update".to_string(), standing["until"].clone())];
+    let (_, rows) = call(&env.app, "GET", &format!("/api/kwants/{b}/always-allowed"), None).await;
+    assert_eq!((rows.as_array().unwrap().len(), ends(&rows)), (4, only_the_update.clone()), "{rows}");
+    let (s, v) = call(&env.app, "DELETE", &format!("/api/kwants/{b}/always-allowed"), Some(json!({"id": "bot:host:a.example"}))).await;
+    let left = &v["always_allowed"];
+    assert_eq!((s.as_u16(), left.as_array().unwrap().len(), ends(left)), (200, 3, only_the_update), "{v}");
 
     let (s, v) = call(&env.app, "DELETE", &format!("/api/kwants/{b}/always-allowed"), Some(json!({"id": standing["id"]}))).await;
     assert_eq!((s.as_u16(), &v["revoked"]), (200, &json!(1)), "{v}");
@@ -434,6 +449,8 @@ async fn the_sixth_in_a_day_and_one_after_thirty_days_bring_a_card() {
     let standing = standing_yes(&env, &a, &a, GAME).await;
     let time = |v: &Value| chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap();
     assert_eq!(time(&standing["until"]) - time(&standing["since"]), chrono::Duration::days(30), "{standing}");
+    let (_, rows) = call(&env.app, "GET", &format!("/api/kwants/{a}/always-allowed"), None).await;
+    assert_eq!((&rows[0]["scope"], &rows[0]["until"]), (&json!("bot"), &standing["until"]), "settings say when it ends: {rows}");
     for _ in 0..5 {
         assert!(ask(&env, &turn(&env, &a, direct(&a), false).await, question(GAME, json!({}))).await.unwrap().starts_with("The person allowed"));
     }

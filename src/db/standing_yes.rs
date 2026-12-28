@@ -102,8 +102,13 @@ pub struct StandingYes {
 impl StandingYes {
     /// When it ends by itself.
     pub fn until(&self) -> DateTime<Utc> {
-        self.since + Duration::days(LASTS_DAYS)
+        ends(self.since)
     }
+}
+
+/// When a standing yes given at `since` ends by itself.
+pub fn ends(since: DateTime<Utc>) -> DateTime<Utc> {
+    since + Duration::days(LASTS_DAYS)
 }
 
 /// A standing yes given before this has ended.

@@ -25,13 +25,13 @@
 //! back for the whole team; `{}` also takes back the team rows that cover this bot.
 //!
 //! yes-once-for-the-same-update: kind `"update"` is no tool's. It is the person's standing yes to
-//! updates of one public address ([`super::standing_yes`]), as a team or a bot row with `name` and
-//! `address` too: `{id: "team:<team_id>:update:<address>", kind: "update", target: <address>, name,
-//! address, label: "updating <name>", tool_name: "ask_user", …}`. It is taken back like the others,
-//! and then the lines in the chat about it say so.
+//! updates of one public address ([`super::standing_yes`]), as a team or a bot row with `name`,
+//! `address` and `until` (when it ends by itself) too: `{id: "team:<team_id>:update:<address>",
+//! kind: "update", target: <address>, name, address, until, label: "updating <name>", tool_name:
+//! "ask_user", …}`. It is taken back like the others, and then the lines in the chat about it say so.
 
 use super::AppState;
-use crate::db::standing_yes::{Who, KIND as UPDATE};
+use crate::db::standing_yes::{ends, Who, KIND as UPDATE};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -39,6 +39,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -123,11 +124,13 @@ async fn grant_label(state: &AppState, kind: &str, value: &str, name: Option<&st
     label
 }
 
-/// Adds `name` and `address` to the row of a standing yes to updates.
-fn name_update(row: &mut Value, kind: &str, address: &str, name: Option<&str>) {
+/// Adds `name`, `address` and `until` to the row of a standing yes to updates: the only kind that
+/// ends by itself.
+fn name_update(row: &mut Value, kind: &str, address: &str, name: Option<&str>, since: DateTime<Utc>) {
     if kind == UPDATE {
         row["name"] = json!(name.unwrap_or(address));
         row["address"] = json!(address);
+        row["until"] = json!(ends(since));
     }
 }
 
@@ -161,7 +164,7 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
                 "conversation_label": format!("every bot in {}", row.team_name),
                 "created_at": row.created_at,
             });
-            name_update(&mut v, &row.kind, &row.value, row.label.as_deref());
+            name_update(&mut v, &row.kind, &row.value, row.label.as_deref(), row.created_at);
             out.push(v);
         }
         for row in state.db.list_bot_wide_allowed(id).await? {
@@ -179,7 +182,7 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
                 "conversation_label": "every chat and routine",
                 "created_at": row.created_at,
             });
-            name_update(&mut v, &row.kind, &row.value, row.label.as_deref());
+            name_update(&mut v, &row.kind, &row.value, row.label.as_deref(), row.created_at);
             out.push(v);
         }
         for row in state.db.list_always_allowed(id).await? {
