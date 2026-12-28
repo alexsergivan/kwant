@@ -444,6 +444,10 @@ pub(super) async fn stopped_items(state: &AppState, space: &SpaceId, by_request:
         // check-question-comes-first: the bot's row shows this one before its other open items
         if w.check_question {
             card["check_question"] = json!(true);
+            // row-names-the-step-to-check: one of a few fixed words for what may have gone out
+            if let Some(noun) = w.check_step.as_deref().and_then(super::tool_words::noun) {
+                card["check_noun"] = json!(noun);
+            }
         }
         out.push(card);
     }

@@ -623,6 +623,7 @@ mod tests {
             kind: kind.map(Into::into),
             retry: None,
             check_question: false,
+            check_step: None,
         };
         let card = crate::db::questions::Question {
             id: "q".into(),
