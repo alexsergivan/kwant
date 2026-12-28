@@ -19,6 +19,29 @@
 
 use super::{Database, DbError};
 
+/// The chat an approval's card is in, from its row's `resume`. The index [`APPROVAL_INDEXES`] makes on
+/// it is used only by a statement with exactly this expression, so it is written once. SQLite works
+/// it out at every save of an approval: `json_valid` comes first, or a broken `resume` would be an
+/// error there and the approval wouldn't be saved.
+macro_rules! card_chat {
+    ($resume:literal) => {
+        concat!("CASE WHEN json_valid(", $resume, ") THEN json_extract(", $resume, ", '$.thread_id') END")
+    };
+}
+
+/// The approvals of the chats `?1`: found by their turn or by the chat their card is in. Both sides
+/// of the OR need their index, or SQLite reads every approval ever saved.
+macro_rules! chats_approvals {
+    () => {
+        concat!(
+            "approvals WHERE turn_id IN (SELECT turn_id FROM outsider_thread_turns WHERE thread_id IN (SELECT value FROM json_each(?1))) \
+             OR ",
+            card_chat!("resume"),
+            " IN (SELECT value FROM json_each(?1))"
+        )
+    };
+}
+
 /// Undoes the migration; the triggers go first, because they read the table.
 pub const DELETED_CHATS_DOWN: &str = "DROP TRIGGER IF EXISTS deleted_chats_comes_back; \
     DROP TRIGGER IF EXISTS deleted_chats_api_contexts; DROP TRIGGER IF EXISTS deleted_chats_waiting_on_person; \
@@ -30,6 +53,7 @@ pub const DELETED_CHATS_DOWN: &str = "DROP TRIGGER IF EXISTS deleted_chats_comes
     DROP TRIGGER IF EXISTS deleted_chats_outsider_thread_turns; DROP TRIGGER IF EXISTS deleted_chats_bot_actions; \
     DROP TRIGGER IF EXISTS deleted_chats_bot_plans; DROP TRIGGER IF EXISTS deleted_chats_hire_proposals; \
     DROP TRIGGER IF EXISTS deleted_chats_mcp_suggestions; DROP TABLE IF EXISTS deleted_chats; \
+    DROP INDEX IF EXISTS approvals_by_turn; DROP INDEX IF EXISTS approvals_by_card_chat; \
     DELETE FROM settings WHERE key = 'deleted_chats_cleanup_v1'";
 
 /// Why a message for a deleted chat isn't saved.
@@ -46,6 +70,16 @@ const CREATE: &str = "CREATE TABLE IF NOT EXISTS deleted_chats (
     deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 )";
 
+/// Approvals are never tidied up, and a deletion holds the one write lock: without these it reads
+/// all of them three times (`chats_approvals!`). No `WHERE resume IS NOT NULL` on the second:
+/// SQLite then doesn't use it for that statement. In this order: the first reads whole rows, one
+/// after the other, and the second then finds them in memory. The other way round a big database's
+/// first start takes several times as long, as `turn_id` alone means skipping through the file.
+const APPROVAL_INDEXES: [&str; 2] = [
+    concat!("CREATE INDEX IF NOT EXISTS approvals_by_card_chat ON approvals (", card_chat!("resume"), ")"),
+    "CREATE INDEX IF NOT EXISTS approvals_by_turn ON approvals (turn_id)",
+];
+
 /// Each table a turn writes a chat's words into, and which of a new row's values name the chat (or
 /// its turn, or its card). The row goes again right after it is written, so the writer still gets
 /// what it asked to be returned.
@@ -56,7 +90,7 @@ const GUARDS: [(&str, &str); 17] = [
     ("questions", "NEW.thread_id"),
     ("human_steps", "NEW.thread_id"),
     ("running_turns", "NEW.thread_id"),
-    ("approvals", "NEW.turn_id, CASE WHEN json_valid(NEW.resume) THEN json_extract(NEW.resume, '$.thread_id') END"),
+    ("approvals", concat!("NEW.turn_id, ", card_chat!("NEW.resume"))),
     ("attachments", "NEW.thread_id"),
     ("bot_plan_items", "NEW.scope_id"),
     ("watchdog_findings", "NEW.thread_id"),
@@ -79,23 +113,21 @@ const REMEMBER: [&str; 2] = [
      UNION SELECT turn_id FROM running_turns WHERE thread_id IN (SELECT value FROM json_each(?1)) \
      UNION SELECT id FROM questions WHERE thread_id IN (SELECT value FROM json_each(?1)) \
      UNION SELECT id FROM human_steps WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "INSERT OR IGNORE INTO deleted_chats (id) SELECT id FROM approvals \
-     WHERE turn_id IN (SELECT turn_id FROM outsider_thread_turns WHERE thread_id IN (SELECT value FROM json_each(?1))) \
-        OR CASE WHEN json_valid(resume) THEN json_extract(resume, '$.thread_id') END IN (SELECT value FROM json_each(?1))",
+    concat!("INSERT OR IGNORE INTO deleted_chats (id) SELECT id FROM ", chats_approvals!()),
 ];
 
 /// Everything a guest's chat leaves, in order: a row goes before what it is found by. An approval
 /// has no thread column, so it is found by its turn or by the chat its card is in.
 const FORGET: [&str; 24] = [
     // The copies of its questions and cards on the person's own Telegram
-    "DELETE FROM telegram_asks WHERE ref_id IN (SELECT id FROM questions WHERE thread_id IN (SELECT value FROM json_each(?1)) \
-     UNION SELECT id FROM human_steps WHERE thread_id IN (SELECT value FROM json_each(?1)) \
-     UNION SELECT id FROM approvals \
-       WHERE turn_id IN (SELECT turn_id FROM outsider_thread_turns WHERE thread_id IN (SELECT value FROM json_each(?1))) \
-          OR CASE WHEN json_valid(resume) THEN json_extract(resume, '$.thread_id') END IN (SELECT value FROM json_each(?1)))",
-    "DELETE FROM approvals \
-     WHERE turn_id IN (SELECT turn_id FROM outsider_thread_turns WHERE thread_id IN (SELECT value FROM json_each(?1))) \
-        OR CASE WHEN json_valid(resume) THEN json_extract(resume, '$.thread_id') END IN (SELECT value FROM json_each(?1))",
+    concat!(
+        "DELETE FROM telegram_asks WHERE ref_id IN (SELECT id FROM questions WHERE thread_id IN (SELECT value FROM json_each(?1)) \
+         UNION SELECT id FROM human_steps WHERE thread_id IN (SELECT value FROM json_each(?1)) \
+         UNION SELECT id FROM ",
+        chats_approvals!(),
+        ")"
+    ),
+    concat!("DELETE FROM ", chats_approvals!()),
     "DELETE FROM decision_notes WHERE message_id IN (SELECT id FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1)))",
     "DELETE FROM delivery_notes WHERE message_id IN (SELECT id FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1)))",
     "DELETE FROM delivery_notes WHERE context_id IN (SELECT value FROM json_each(?1))",
@@ -172,8 +204,8 @@ pub(super) async fn forget_bots_chats(conn: &mut sqlx::SqliteConnection, kwant_i
 }
 
 impl Database {
-    /// Add-only: one table and its triggers. After every step that can rebuild a table in [`GUARDS`],
-    /// which would drop its trigger.
+    /// Add-only: one table, its triggers and two indexes. After every step that can rebuild a table in
+    /// [`GUARDS`], which would drop its trigger.
     pub(super) async fn migrate_deleted_chats(&self) -> Result<(), DbError> {
         sqlx::query(CREATE).execute(&self.pool).await?;
         // A thread that exists is never a deleted one, whatever made it
@@ -196,6 +228,12 @@ impl Database {
             ))
             .execute(&self.pool)
             .await?;
+        }
+        // Only for speed, so never a reason not to start (a full disk): the next start tries again
+        for sql in APPROVAL_INDEXES {
+            if let Err(e) = sqlx::query(sql).execute(&self.pool).await {
+                tracing::warn!(error = %e, "couldn't make an index on approvals; deleting a guest's chat is slower until the next start");
+            }
         }
         Ok(())
     }
@@ -267,5 +305,85 @@ impl Database {
             tracing::info!(rows, guest_chats = guests.len(), "removed what chats deleted earlier had left behind");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn fresh() -> (tempfile::TempDir, Database) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        (tmp, db)
+    }
+
+    /// On one connection and prepared anew each time: an EXPLAIN isn't told when an index went.
+    async fn plan(conn: &mut sqlx::SqliteConnection, sql: &str) -> Vec<String> {
+        let sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(&sql).bind(r#"["t"]"#).persistent(false).fetch_all(conn).await.unwrap();
+        rows.into_iter().map(|r| r.3).collect()
+    }
+
+    #[tokio::test]
+    async fn a_deletion_never_reads_every_approval() {
+        let (_tmp, db) = fresh().await;
+        let mut conn = db.pool.acquire().await.unwrap();
+        let about: Vec<&str> = REMEMBER.into_iter().chain(FORGET).filter(|sql| sql.contains("approvals")).collect();
+        assert_eq!(about.len(), 3, "{about:?}");
+        for sql in about {
+            let steps = plan(&mut conn, sql).await;
+            assert!(!steps.iter().any(|s| s.starts_with("SCAN approvals")), "reads all approvals: {sql}\n{steps:?}");
+            for index in ["approvals_by_turn", "approvals_by_card_chat"] {
+                assert!(steps.iter().any(|s| s.starts_with(&format!("SEARCH approvals USING INDEX {index} "))), "{index} isn't used: {sql}\n{steps:?}");
+            }
+        }
+        // The check itself: without one of the two, SQLite reads them all
+        sqlx::query("DROP INDEX approvals_by_turn").execute(&mut *conn).await.unwrap();
+        let steps = plan(&mut conn, FORGET[1]).await;
+        assert!(steps.iter().any(|s| s.starts_with("SCAN approvals")), "{steps:?}");
+    }
+
+    /// `resume` as nothing kwant writes: the index is worked out at every save, and none may fail.
+    #[tokio::test]
+    async fn a_broken_card_place_stops_no_save_no_index_and_no_deletion() {
+        let (tmp, db) = fresh().await;
+        let deep = format!("'{}{}'", "[".repeat(5000), "]".repeat(5000));
+        let broken = [
+            "NULL", "''", "' '", "'not json'", "'{\"thread_id\":\"t'", "5", "1.5", "'5'", "'null'", "'[]'", "'{\"thread_id\":null}'",
+            "'{\"thread_id\":{\"a\":1}}'", "'{thread_id:1}'", "x''", "x'00ff'", "x'fcffffffff'", "x'2c13'", "CAST(x'ff7b' AS TEXT)",
+            deep.as_str(),
+        ];
+        let save = |id: String, value: &str| {
+            format!("INSERT INTO approvals (id, turn_id, kwant_id, tool_name, parameters, resume) VALUES ('{id}', 'u-{id}', 'k', 'shell', '{{}}', {value})")
+        };
+        for (n, value) in broken.iter().enumerate() {
+            sqlx::query(&save(format!("new-{n}"), value)).execute(&db.pool).await.unwrap_or_else(|e| panic!("saving {value:.40}: {e}"));
+            sqlx::query(&save(format!("later-{n}"), "NULL")).execute(&db.pool).await.unwrap();
+            let parked = format!("UPDATE approvals SET status = 'waiting', resume = {value} WHERE id = 'later-{n}'");
+            sqlx::query(&parked).execute(&db.pool).await.unwrap_or_else(|e| panic!("parking {value:.40}: {e}"));
+        }
+        // A database from before the indexes gets them at its next start, whatever it holds
+        for index in ["approvals_by_turn", "approvals_by_card_chat"] {
+            sqlx::query(&format!("DROP INDEX {index}")).execute(&db.pool).await.unwrap();
+        }
+        drop(db);
+        let db = Database::init(tmp.path()).await.unwrap();
+        let made: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'approvals' AND sql IS NOT NULL ORDER BY name")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(made, ["approvals_by_card_chat", "approvals_by_turn"]);
+
+        // Only the deleted chat's own approval goes
+        let bot = db.list_kwants(&crate::db::spaces::SpaceId::default_space()).await.unwrap()[0].id.clone();
+        let chat = db.create_thread(&bot, "x", "chat", None, crate::server::desk_turns::SOURCE).await.unwrap().id;
+        sqlx::query(&save("its".into(), &format!("'{{\"thread_id\":\"{chat}\"}}'"))).execute(&db.pool).await.unwrap();
+        assert!(db.delete_thread_with_messages(&chat).await.unwrap());
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(left, 2 * broken.len() as i64);
+        let its: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE id = 'its'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(its, 0);
     }
 }
