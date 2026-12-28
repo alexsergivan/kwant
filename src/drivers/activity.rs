@@ -799,10 +799,11 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     None
 }
 
-/// Where a bare `Bearer` in `head`, or an `Authorization` with its scheme, starts whose value, also one
-/// behind a label (`Bearer token: …`), reaches into `next`. Only the part of `head` that can still be held is read.
+/// Where a bare `Bearer` in `head`, or an `Authorization` with its scheme or a label, starts whose value,
+/// also one behind a label (`Bearer token: …`), reaches into `next`. Only the part of `head` that can
+/// still be held is read.
 fn bearer_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::{scheme_end, words_after_bearer, words_after_scheme};
+    use crate::profiles::classify::{scheme_end, words_after_bearer, words_of_authorization};
     let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
     // `next` starts a word of its own
     let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
@@ -825,10 +826,10 @@ fn bearer_pending(head: &str, next: &str) -> Option<usize> {
         let rest = &text[at + word.len()..];
         let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
         let value = rest.strip_prefix([':', '=']).unwrap_or(rest).trim_start_matches(' ');
-        let scheme = scheme_end(&text, text.len() - value.len())?;
+        let value_at = text.len() - value.len();
         // a `Bearer` behind the scheme word is looked at on its own above
-        let word = text[scheme..].trim_start_matches(' ').get(..7).unwrap_or("");
-        (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_after_scheme(&text, scheme)))?
+        let word = scheme_end(&text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
+        (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_of_authorization(&text, value_at)))?
     });
     bearer.into_iter().chain(authorization).min()
 }
