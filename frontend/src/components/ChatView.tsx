@@ -4361,7 +4361,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* 22i: below the working line, right above the box (design.md §2 order). */}
         {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen.
             Its line to another place (data-needs-elsewhere) stays: nothing else in the chat leads there. Only over an
-            open phone keyboard and in a very low window it goes too, so the card's buttons have the room. */}
+            open phone keyboard and in a low window it goes too, so the card's buttons and command have the room. */}
         <div ref={stripSlotRef} className={lineAside ? 'hidden' : stripAside ? 'contents [&>:not([data-needs-elsewhere])]:hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
           {stripNode}
         </div>

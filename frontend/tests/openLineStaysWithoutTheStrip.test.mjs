@@ -194,6 +194,11 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     const r = b.getBoundingClientRect();
     return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
   });
+  /** What the ask is about can be read: nothing covers it, and it isn't scrolled under the header. */
+  const readable = (page, words) => page.locator('.kw-chat-log').getByText(words, { exact: true }).last().evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    return [r.top + 2, r.bottom - 2].every((y) => e.contains(document.elementFromPoint(r.left + 20, y)));
+  });
   /** A phone with a touch screen, its box tapped: the keyboard takes the lower part of the screen. */
   const typing = async (t, width, height) => {
     const page = await openApp({ newContext: (o) => browser.newContext({ ...o, hasTouch: true, isMobile: true }) }, built, { chat: 'art', width, height: 667, api: app(APPROVAL) });
@@ -245,21 +250,33 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       assert.deepEqual([seen.slot, seen.strip, seen.line, seen.height], ['aside', false, null, 0]);
     });
 
-  for (const [width, height] of [[667, 375], [740, 360], [1440, 340]])
-    test(`${width}x${height}, a low window with room for it: the line stays`, async (t) => {
+  // A phone on its side: with the line there, "Allow once" could be seen but not what it would allow.
+  for (const [width, height] of [[667, 345], [667, 375], [740, 360], [1440, 399]])
+    test(`${width}x${height}, a low window: the line goes with the strip, and the buttons and the command are in view`, async (t) => {
+      const page = await open(t, { width, height, api: app(APPROVAL) });
+      const seen = await look(page);
+      assert.deepEqual([seen.slot, seen.strip, seen.line, seen.height], ['aside', false, null, 0]);
+      for (const button of ['Allow once', 'Deny']) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+    });
+
+  for (const [width, height] of [[667, 400], [740, 410], [1440, 400]])
+    test(`${width}x${height}, a window with room for both: the line stays, and the buttons and the command are in view`, async (t) => {
       const page = await open(t, { width, height, api: app(APPROVAL) });
       const seen = await look(page);
       assert.deepEqual([seen.slot, seen.strip], ['aside', false]);
       assert.ok(seen.line);
+      for (const button of ['Allow once', 'Deny']) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
     });
 
-  test('focus on the line’s Open goes to the box when the window gets very low and the line goes', async (t) => {
-    const page = await open(t, { width: 740, height: 360, api: app(APPROVAL) });
+  test('focus on the line’s Open goes to the box when the window gets low and the line goes', async (t) => {
+    const page = await open(t, { width: 740, height: 400, api: app(APPROVAL) });
     await look(page);
     await page.keyboard.press('Tab');
     await page.locator('[data-elsewhere-open]').focus();
     assert.equal(await focused(page), 'the line');
-    await page.setViewportSize({ width: 740, height: 320 });
+    await page.setViewportSize({ width: 740, height: 360 });
     assert.equal((await look(page)).line, null);
     assert.equal(await focused(page), 'the box');
   });
