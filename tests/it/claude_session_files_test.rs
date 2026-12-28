@@ -14,12 +14,15 @@ use std::path::{Path, PathBuf};
 /// A session of the person's own, there before any turn.
 const OWN: &str = "0b0e7a52-0000-4000-8000-000000000001";
 
-/// Turns run on a sign-in of their own whose claude keeps sessions. Returns its home, with one
-/// session of the person's own in it.
+/// Turns run on a sign-in of their own whose claude keeps sessions: This machine's sign-in is first
+/// in the Accounts list, so it is switched off. Returns the home, with one session of the person's
+/// own in it.
 async fn account(env: &Env) -> PathBuf {
     let body = json!({ "engine": "claude", "name": "Work", "kind": "cli_home", "priority": 1, "is_default": true });
     let (s, p) = call(&env.app, "POST", "/api/profiles", Some(body)).await;
     assert!(s.is_success(), "{p}");
+    let (s, v) = call(&env.app, "PATCH", "/api/profiles/prf_system_claude", Some(json!({ "enabled": false }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     env.state.profiles.set_status(p["id"].as_str().unwrap(), ProfileStatus { signed_in: Some(true), ..Default::default() });
     let home = PathBuf::from(p["home_dir"].as_str().unwrap());
     std::fs::create_dir_all(home.join("projects/-w").join(OWN)).unwrap();
