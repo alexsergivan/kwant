@@ -483,6 +483,12 @@ fn calls_it_off(text: &str) -> bool {
         })
 }
 
+/// Whether an answer to a bot's question is a plain no: it calls the work off ([`calls_it_off`]) or
+/// is nothing but a no ("No.", "not today"). One that says what to do instead isn't ("no, use B").
+pub fn says_no(answer: &str) -> bool {
+    calls_it_off(answer) || ["no", "nope", "no thanks", "no thank you", "not now", "not yet", "not today"].contains(&tokens(answer).join(" ").as_str())
+}
+
 /// Whether `text` names something the person looks at (see [`VISIBLE_WORDS`]).
 fn names_something_visible(text: &str) -> bool {
     let words = tokens(text);
@@ -1437,6 +1443,19 @@ mod tests {
         // expected_kind agrees with the plan's kind
         assert_eq!(expected_kind(complaint, &[]), Change);
         assert_eq!(expected_kind("Fix differences!", &[complaint]), Change);
+    }
+
+    #[test]
+    fn a_plain_no_is_told_from_an_answer_with_work_in_it() {
+        for no in ["No", "no.", "No, leave it", "Not today", "not now", "No thanks!", "never mind", "cancel it", "Stop"] {
+            assert!(says_no(no), "{no}");
+        }
+        for work in [
+            "Yes", "Yes, close it with Never mind and go on", "No, use the other account and publish", "no, B", "Not the blue one, the red one",
+            "Don’t fix it", "Approve", "accept", "eu", "",
+        ] {
+            assert!(!says_no(work), "{work}");
+        }
     }
 
     /// A short "stop" or "never mind" after a firm Change (say one the person stopped) calls it

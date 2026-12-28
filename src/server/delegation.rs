@@ -1622,7 +1622,8 @@ async fn read_open_question(state: &AppState, d: &Delegation) -> Result<Option<Q
 /// stopped, and the lead isn't resumed. One that a limit stopped before it did anything opens the
 /// delegation again until its retry has run ([`wait_late`]). `false` when the delegation can't
 /// continue (a bot is gone, or it is still running and the answer is just a new turn in its thread).
-pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &str, prompt: String) -> bool {
+/// `asked_by`: what they answered, so the turn keeps to the tier of the one that asked.
+pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &str, prompt: String, asked_by: Option<Box<super::routes::AskedBy>>) -> bool {
     if d.is_open() {
         return false;
     }
@@ -1650,6 +1651,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
             // turn, so it's posted as "Couldn't finish … after your reply", never as the result
             opts.error_result_fails = true;
+            opts.asked_by = asked_by.clone().filter(|_| follow.is_own());
             follow.apply(&mut opts);
             let (scope, specialist, follow) = (&scope, &specialist, &follow);
             async move {

@@ -47,7 +47,7 @@
 //! carries on with B, not with what the card was opened for ([`resume`]).
 
 use super::continuity::{notify, Notification, SelfScope};
-use super::routes::{scope_for, truncate_chars, try_kwant_turn, TurnOpts, CONTINUE_PROMPT};
+use super::routes::{scope_for, truncate_chars, try_kwant_turn, AskedBy, TurnOpts, CONTINUE_PROMPT};
 use super::AppState;
 use crate::db::human_steps::{clean_request, BlockedJob, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES, LET_GO_ENDING};
 use crate::db::models::{McpServer, MessageExtra, NewMessage};
@@ -664,7 +664,7 @@ fn on_site(s: &HumanStep) -> String {
 }
 
 /// How long ago, in words: "just now", "5 minutes ago", "1 hour ago", "3 days ago".
-fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(super) fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let minutes = (now - at).num_minutes();
     let (n, unit) = match minutes {
         ..=0 => return "just now".into(),
@@ -1595,10 +1595,16 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     if state.turns.has_job(&once) {
         return;
     }
+    // It carries on with the work the step stopped; a Skip or a step nobody did is no go-ahead
+    let asked_by = matches!(outcome, Outcome::Done | Outcome::ResolvedAuto).then(|| {
+        // The step kwant raises for a turn that ended on a sign-in page comes after that turn's reply
+        let after_its_reply = s.source == "auto" && s.kind != "captcha";
+        AskedBy::new(s.message_id.as_deref(), s.turn_id.is_some() && !after_its_reply)
+    });
     // The specialist of an ended delegation asked for the step: its new result goes back to the
     // lead (a late Done in the thread used to end there, so the task just stalled for the person)
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone(), asked_by.clone()).await {
             return;
         }
     }
@@ -1607,7 +1613,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
-    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone(), persons);
+    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone(), persons, asked_by);
 }
 
 /// Starts a new turn of `kwant` in the background, holding `job` until it ends: Done on a step
@@ -1627,7 +1633,8 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 ///
 /// `asked_in` is the turn this one goes on from: in a customer's or a guest's thread it has that
 /// turn's options, and its reply goes to them ([`super::outsider_turns::Follow`]). `persons`: it
-/// carries the person's own answer (see [`TurnOpts::persons_answer`]).
+/// carries the person's own answer (see [`TurnOpts::persons_answer`]). `asked_by`: the step it goes
+/// on from, for [`TurnOpts::asked_by`].
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
@@ -1635,6 +1642,7 @@ pub(super) fn spawn_turn(
     job: super::turns::JobGuard,
     asked_in: Option<String>,
     persons: bool,
+    asked_by: Option<Box<AskedBy>>,
 ) {
     tokio::spawn(async move {
         let _job = job;
@@ -1642,6 +1650,7 @@ pub(super) fn spawn_turn(
         let mut opts = TurnOpts::default();
         follow.apply(&mut opts);
         opts.persons_answer = persons && follow.is_own();
+        opts.asked_by = asked_by.filter(|_| follow.is_own());
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
         if scope.thread_id.is_some() {
