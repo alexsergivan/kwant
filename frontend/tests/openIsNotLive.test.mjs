@@ -40,12 +40,13 @@ async function tick(ms) {
   await settle();
 }
 
-/** The open space's stream as App.tsx opens it; `plain`: as the other spaces' stream and the browser window do. */
-function live(t, { plain = false } = {}) {
+/** The open space's stream as App.tsx opens it; `plain`: as the other spaces' stream and the browser window do;
+ * `blind`: without saying whether a reply runs. */
+function live(t, { plain = false, blind = false } = {}) {
   now = 0;
   slept = 0;
   timers = new Map();
-  const app = { streams: [], shown: [], opened: 0, errors: 0, checks: 0, reads: 0 };
+  const app = { streams: [], shown: [], opened: 0, errors: 0, checks: 0, reads: 0, busy: false, says: 'in' };
   const link = ui.watchConnection((s) => app.shown.push(s));
   const kept = ui.keepStreamOpen({
     open: () => {
@@ -67,10 +68,11 @@ function live(t, { plain = false } = {}) {
     clock: () => now + slept,
     signedIn: async () => {
       app.checks++;
-      return 'in';
+      return app.says;
     },
     ...(plain ? {} : {
       held: () => link.waiting?.() ?? false,
+      ...(blind ? {} : { busy: () => app.busy }),
       onReach: (answered) => {
         link.reach(answered);
         if (answered) app.reads++;
@@ -304,6 +306,134 @@ test('Leaving the page while an open stream is in doubt, or live, leaves no time
     app.leave();
     assert.equal(timers.size, 0);
   }
+});
+
+const MINUTE = 60_000;
+/** How many checks were asked in the next `ms`. */
+async function asked(app, ms) {
+  const from = app.checks;
+  await tick(ms);
+  return app.checks - from;
+}
+/** An older server: the stream opens at once, brings a reply and never sends a sign of life. */
+async function older(t, how) {
+  const app = live(t, how);
+  await tick(100);
+  app.last().onopen();
+  for (let i = 0; i < 5; i++) app.last().hear('message');
+  await tick(QUIET);
+  return app;
+}
+
+test('An older server: after a few quiet minutes the checks come once a minute, not every 5 seconds', async (t) => {
+  const app = await older(t);
+  const first = await asked(app, 3 * MINUTE);
+  assert.ok(first >= 30, `${first} checks in the first 3 minutes`);
+  const later = await asked(app, 57 * MINUTE);
+  assert.ok(later >= 45 && later <= 60, `${later} checks in the 57 minutes after`);
+  assert.equal(app.errors, 0);
+  assert.equal(app.streams.length, 1);
+  assert.deepEqual(app.shown, []);
+});
+
+test('An older server whose stream was slow to open: the checks slow down as well', async (t) => {
+  const app = live(t);
+  await tick(12_000);
+  app.last().onopen();
+  await tick(4 * MINUTE);
+  const later = await asked(app, 30 * MINUTE);
+  assert.ok(later >= 20 && later <= 31, `${later} checks in 30 minutes`);
+});
+
+test('A reply that starts after the checks slowed down brings the quick pace back, for a few minutes after it too', async (t) => {
+  const app = await older(t);
+  await tick(20 * MINUTE + 12_000);
+  app.busy = true;
+  assert.ok(await asked(app, ui.CHECK_MS) >= 1, 'asked at the next beat');
+  const during = await asked(app, 10 * MINUTE);
+  assert.ok(during >= 118, `${during} checks in 10 minutes of a reply`);
+  app.busy = false;
+  const behind = await asked(app, 2 * MINUTE);
+  assert.ok(behind >= 23, `${behind} checks in the 2 minutes after it`);
+  await tick(2 * MINUTE);
+  const later = await asked(app, 10 * MINUTE);
+  assert.ok(later <= 11, `${later} checks in 10 quiet minutes`);
+});
+
+test('Held back while a reply runs: the quick pace stays for as long as it runs (guard)', async (t) => {
+  const app = await older(t);
+  app.busy = true;
+  const n = await asked(app, 20 * MINUTE);
+  assert.ok(n >= 235, `${n} checks in 20 minutes`);
+});
+
+test('While the line shows, the quick pace stays, reply or not (guard)', async (t) => {
+  const app = await waiting(t);
+  app.last().onopen();
+  app.last().hear('message');
+  const n = await asked(app, 20 * MINUTE);
+  assert.ok(n >= 235, `${n} checks in 20 minutes`);
+  assert.deepEqual(app.shown, ['waiting']);
+});
+
+test('A stream that sends signs of life, but none on time, keeps the quick pace (guard)', async (t) => {
+  const app = live(t);
+  await tick(12_000);
+  app.last().onopen();
+  const from = app.checks;
+  for (let i = 0; i < 40; i++) {
+    await tick(30_000);
+    app.last().hear('message');
+    app.last().hear('alive');
+  }
+  assert.ok(app.checks - from >= 235, `${app.checks - from} checks in 20 minutes`);
+  assert.equal(app.streams.length, 1);
+});
+
+test('A stream that has not opened yet keeps the quick pace, after a sleep too (guard)', async (t) => {
+  const app = live(t);
+  await tick(6000);
+  slept += 3_600_000;
+  assert.ok(await asked(app, 20_000) >= 4);
+});
+
+test('A sign of life that comes on time ends the slow checks for good (guard)', async (t) => {
+  const app = await older(t);
+  await tick(20 * MINUTE);
+  app.last().hear('alive');
+  assert.equal(app.opened, 2);
+  let n = 0;
+  for (let i = 0; i < 40; i++) {
+    n += await asked(app, SIGN);
+    app.last().hear('alive');
+  }
+  assert.equal(n, 0);
+});
+
+test('A slow check without an answer is asked again soon, as ever (guard)', async (t) => {
+  const app = await older(t);
+  await tick(20 * MINUTE);
+  app.says = 'unknown';
+  await tick(65_000);
+  const n = await asked(app, MINUTE);
+  assert.ok(n >= 11, `${n} checks in a minute`);
+});
+
+test('A caller that cannot tell whether a reply runs keeps the quick pace (guard)', async (t) => {
+  const app = await older(t, { blind: true });
+  assert.ok(await asked(app, 10 * MINUTE) >= 115);
+});
+
+test('A clock set back does not stop the slow checks (guard)', async (t) => {
+  const app = await older(t);
+  await tick(40 * MINUTE);
+  slept -= 20 * MINUTE;
+  assert.ok(await asked(app, 2 * MINUTE) >= 1);
+});
+
+test('App.tsx tells the stream whether a reply runs or waits, in any chat', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /busy: \(\) => openChatBusy\(\) \|\| sendingRef\.current > 0 \|\| Object\.keys\(turnsRef\.current\)\.length > 0 \|\| Object\.keys\(liveRef\.current\)\.length > 0/);
 });
 
 test('App.tsx tells the stream whether the line shows', () => {
