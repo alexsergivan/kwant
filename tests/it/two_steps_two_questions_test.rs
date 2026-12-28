@@ -71,8 +71,11 @@ async fn notices(env: &Env) -> Vec<Message> {
 async fn a_click_on_send_and_one_on_pay_are_two_questions_that_name_them() {
     let env = setup().await;
     ends_on(&env, "ttqsend", &click("Send")).await;
-    let items = ends_on(&env, "ttqpay", &click("Pay now")).await;
-    let asked = [asks_about(&env, "click on \"Send\"").await, asks_about(&env, "click on \"Pay now\"").await];
+    ends_on(&env, "ttqpay", &click("Pay now")).await;
+    // "(field)" is kwant's own mark for a text field: the page doesn't show it, so the question leaves it out
+    let items = ends_on(&env, "ttqfield", &click("Send (field)")).await;
+    let send = asks_about(&env, "click on \"Send\"").await;
+    let asked = [send.clone(), asks_about(&env, "click on \"Pay now\"").await, send];
     assert_eq!(questions(&items), asked);
     let said: Vec<String> = notices(&env).await.into_iter().map(|m| m.text).collect();
     assert_eq!(said, asked, "the chat says the same");

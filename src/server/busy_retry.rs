@@ -618,11 +618,15 @@ const MAX_CONTROL_CHARS: usize = 40;
 /// What a control reads, as the question may quote it: one short line, with keys and passwords
 /// masked like in anything a tool returns. It comes from a page, so nothing is left in it that could
 /// close the quote, end a sentence (the row looks for "Check whether" after one) or format the
-/// chat's line. `None` when no word is left.
+/// chat's line. kwant's own mark at the end of a field's name isn't quoted: the page doesn't show
+/// it. `None` when no word is left.
 fn control_name(reads: &str) -> Option<String> {
     const MASKED: &str = "[redacted]";
+    const FIELD_MARK: &str = " (field)";
     let visible: String = crate::mail::safety::clean_text(reads).chars().filter(|c| !crate::drivers::is_format_char(*c)).collect();
-    let masked = super::away::mask_words(&super::watchdog::mask(&words(&visible)));
+    let line = words(&visible);
+    let shown = line.strip_suffix(FIELD_MARK).unwrap_or(&line);
+    let masked = super::away::mask_words(&super::watchdog::mask(shown));
     let parts: Vec<String> = masked.split(MASKED).map(plain).collect();
     let named = parts.iter().any(|p| p.chars().any(char::is_alphanumeric));
     named.then(|| super::questions::clip_at_word(&parts.join(&format!(" {MASKED} ")), MAX_CONTROL_CHARS))
@@ -1317,7 +1321,12 @@ mod tests {
         let key = format!("sk-{}", "a1B2".repeat(10));
         for (reads, quoted) in [
             ("Pay $12.50 & ship (2)".to_string(), "Pay $12.50 & ship (2)"),
-            ("Reply (field)".into(), "Reply (field)"),
+            // only kwant's own mark goes, and only at the end
+            ("Reply (field)".into(), "Reply"),
+            ("Reply (field) (field)".into(), "Reply (field)"),
+            ("Send (field) notes".into(), "Send (field) notes"),
+            (format!("{} (field)", "x".repeat(40)), &"x".repeat(40)),
+            (format!("Pay with {key} (field)"), "Pay with [redacted]"),
             ("Za\u{17e}eni pla\u{10d}ilo".into(), "Za\u{17e}eni pla\u{10d}ilo"),
             ("Send\n  now\u{200b}\u{202e}!".into(), "Send now"),
             ("Say \"yes\" \u{201c}now\u{201d}".into(), "Say 'yes' 'now'"),
@@ -1371,6 +1380,8 @@ mod tests {
         let mut others = vec![
             send,
             mark(&act(json!({"action": "click", "text": "Pay now"}))),
+            // reads the same in the question, and is still another step
+            number(3, Some("Send (field) / Send (field)")),
             number(3, Some("Go / Go / Submit order")),
             number(3, Some("Go / Go / Send")),
             number(3, None),
