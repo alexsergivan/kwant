@@ -66,7 +66,8 @@ const PAGES = {
   // focus-shows-where-its-switched-off: controls that switch their outline off.
   search: () => <SearchModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} onJump={noop} />,
   names: () => <Split />,
-  plus: () => <div className="absolute bottom-6 right-6"><ComposerPlusMenu phone={innerWidth < 768} toolClass="h-11 w-11" attachDisabled={false} attachTitle="Attach files" onAttach={noop} onNewPocketApp={noop} teaser="Quiz, Secret Santa, Split costs" /></div>,
+  // In a flex row, as in the message box. In a plain box Chrome 159 measures the menu from the other edge of "+".
+  plus: () => <div className="absolute flex" style={{ bottom: 24, right: 24 }}><ComposerPlusMenu phone={innerWidth < 768} toolClass="h-11 w-11" attachDisabled={false} attachTitle="Attach files" onAttach={noop} onNewPocketApp={noop} teaser="Quiz, Secret Santa, Split costs" /></div>,
   switcher: () => <div className="p-6"><BrowserSwitcherMenu title="@Ann" current="k1" onPick={noop} entries={[['k1', 'Ann', 'example.com'], ['k2', 'Ben', 'example.org']].map(([owner, label, host]) => ({ kind: 'bot', owner, label, host, url: '', at: 0, needsYou: false, sprite: 'cat' }))} /></div>,
   rename: () => <TeamPreviewSheet open space="spc" mode={{ kind: 'template', templateId: TEMPLATES_FIXTURE[0].id }} templates={TEMPLATES_FIXTURE} takenNames={[]} takenHandles={[]} onClose={noop} onCreated={noop} />,
   charts: () => <div className="p-4 max-w-2xl"><Chart block={FIXTURES.chartBar.results.blocks[0]} /><Chart block={FIXTURES.chartLine.results.blocks[0]} /></div>,
