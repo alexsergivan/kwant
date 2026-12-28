@@ -775,7 +775,14 @@ async fn send_ask(state: &AppState, r: &Runner, chat: i64, mut ask: TelegramAsk,
         return;
     }
     let markup = (!rows.is_empty()).then(|| json!({"inline_keyboard": rows}));
-    r.enqueue(chat, Out::Send { parts: vec![ask.text], markup, reply_to: None, ask_id: Some(ask.id), message_id: None });
+    // A question without choices says how to answer it. The line isn't in the stored text, which
+    // every edit starts from, so it goes once the question is answered or closed
+    let html = if ask.kind == "question" && ask.choices == "[]" {
+        format!("{}\n\n<i>{}</i>", ask.text, text::escape(copy::REPLY_TO_ANSWER))
+    } else {
+        ask.text
+    };
+    r.enqueue(chat, Out::Send { parts: vec![html], markup, reply_to: None, ask_id: Some(ask.id), message_id: None });
 }
 
 /// A card was answered in kwant (or from Telegram): its Telegram copy loses its buttons.
@@ -806,11 +813,12 @@ async fn close_and_edit(state: &AppState, ask: &TelegramAsk, line: &str) {
 }
 
 /// kwant couldn't take the person's answer to `ask`, which it had closed for it: the card keeps its
-/// text and buttons, takes an answer again, and a line of its own says so. When it can't take one
-/// again, the line sends them to kwant.
+/// text and buttons, takes an answer again, and a line of its own says so, as a Telegram reply to
+/// the card, so one tap jumps to it (without the link when the card was deleted). When it can't take
+/// one again, the line sends them to kwant.
 async fn answer_not_saved(state: &AppState, r: &Runner, ask: &TelegramAsk) {
     if state.db.telegram_reopen_ask(&ask.id).await.is_err() {
-        return r.enqueue(ask.chat_id, plain(copy::ANSWER_NOT_SAVED_HERE));
+        return r.enqueue(ask.chat_id, plain_reply(copy::ANSWER_NOT_SAVED_HERE, ask.message_id));
     }
     // Answered or dismissed in kwant while the card was closed: `on_question` left it alone then
     if let Ok(Some(q)) = state.db.get_question(&ask.ref_id).await {
@@ -822,7 +830,7 @@ async fn answer_not_saved(state: &AppState, r: &Runner, ask: &TelegramAsk) {
             return close_and_edit(state, ask, &line).await;
         }
     }
-    r.enqueue(ask.chat_id, plain(copy::ANSWER_NOT_SAVED));
+    r.enqueue(ask.chat_id, plain_reply(copy::ANSWER_NOT_SAVED, ask.message_id));
 }
 
 /// The line a question's Telegram copy gets once the question isn't open; `None` when it was
@@ -1151,6 +1159,11 @@ async fn sweep_replies(state: &AppState, runner: &Runner, link: &TelegramLink, n
 
 fn plain(s: &str) -> Out {
     html(text::escape(s))
+}
+
+/// [`plain`] as a Telegram reply to the message `reply_to`.
+fn plain_reply(s: &str, reply_to: Option<i64>) -> Out {
+    Out::Send { parts: vec![text::escape(s)], markup: None, reply_to, ask_id: None, message_id: None }
 }
 
 fn html(s: String) -> Out {
