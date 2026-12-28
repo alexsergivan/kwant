@@ -713,6 +713,9 @@ const AccountRow: React.FC<{
   const hasKeySlot = p.kind === 'api_key' || isCustom;
   const isSystem = p.kind === 'system';
   const nameId = `account-${p.id}-name`;
+  // One main button at a time: with a refused or missing key that's the key's, since checking again can't help until
+  // it's fixed. A key is optional only on servers not known to need one.
+  const keyIsMain = p.custom?.status === 'key_rejected' || status.label === 'Key rejected' || lacksKey(p);
 
   useEffect(() => setName(p.name), [p.name]);
   useEffect(() => setPriority(String(p.priority)), [p.priority]);
@@ -772,8 +775,9 @@ const AccountRow: React.FC<{
         inUse ? 'border-ok/35 bg-ok/[0.05]' : off ? 'border-zinc-800/70 bg-zinc-950/30' : 'border-zinc-800 bg-zinc-950/50'
       }`}
     >
-      <div className="flex items-start gap-2">
-        <div className={`flex-1 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
+      {/* On phones the name has the full width, with the chip and the switch on the next line. */}
+      <div className="flex flex-wrap items-start gap-2">
+        <div className={`grow basis-full sm:basis-0 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {editingName ? (
               <form
@@ -801,7 +805,7 @@ const AccountRow: React.FC<{
               </form>
             ) : (
               <span className="inline-flex items-center gap-1 min-w-0">
-                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate sm:max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
                   {isSystem ? systemTitle(p, status) : p.name}
                 </span>
                 {!isSystem && (
@@ -893,8 +897,7 @@ const AccountRow: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => run(() => profilesApi.check(p.id))}
-              // Checking again can't help while the key it needs is missing: Add key is the main button then.
-              className={p.custom?.status && p.custom.status !== 'ready' && !lacksKey(p) ? primaryBtn : quietBtn}
+              className={p.custom?.status && p.custom.status !== 'ready' && !keyIsMain ? primaryBtn : quietBtn}
             >
               <RefreshCw size={11} aria-hidden="true" /> Check again
             </button>
@@ -908,8 +911,7 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
-            // The main button when the key is refused or missing. A key is optional only on servers not known to need one.
-            className={p.custom?.status === 'key_rejected' || lacksKey(p) || (!isCustom && status.label === 'Key rejected') ? primaryBtn : quietBtn}
+            className={keyIsMain ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >

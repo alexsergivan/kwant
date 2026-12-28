@@ -299,7 +299,8 @@ export const EnginesPanel: React.FC<{
       <div className="flex items-center gap-2">
         <Cpu size={15} className="shrink-0 text-sky-400" aria-hidden="true" />
         <h3 id="engines-title" className="text-meta font-semibold text-zinc-200 whitespace-nowrap">AIs &amp; accounts</h3>
-        {ago && <span className="ml-auto min-w-0 truncate text-meta text-zinc-500" title={`Checked ${ago}`}><span className="hidden sm:inline">Checked </span>{ago}</span>}
+        {/* Below 375 px "10 min ago" doesn't fit beside Re-check, so it's left out instead of cut. */}
+        {ago && <span className="ml-auto min-w-0 truncate text-meta text-zinc-500 max-[374px]:hidden" title={`Checked ${ago}`}><span className="hidden sm:inline">Checked </span>{ago}</span>}
         <button
           type="button"
           onClick={() => {
@@ -308,7 +309,7 @@ export const EnginesPanel: React.FC<{
             accounts?.reload();
           }}
           disabled={rechecking || engines === null}
-          className={`${ago ? '' : 'ml-auto '}shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-800 hover:text-sky-200 hover:border-sky-500/40 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+          className={`${ago ? 'max-[374px]:ml-auto ' : 'ml-auto '}shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-800 hover:text-sky-200 hover:border-sky-500/40 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
         >
           {rechecking ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw size={12} aria-hidden="true" />}
           {rechecking ? 'Checking…' : 'Re-check'}
