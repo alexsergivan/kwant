@@ -732,7 +732,8 @@ fn hold_from(text: &str) -> usize {
 /// whole, so the key is held with it. The same pairs [`crate::profiles::classify::mask_credentials`]
 /// masks: `password:` or `password =` with the value still to come (`next`, the held text, starts
 /// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is no prose (so
-/// "Bearer tokens expire" goes out), and `password = "` with the closing quote still to come.
+/// "Bearer tokens expire" goes out), `--password` before the word it takes as its value, and
+/// `password = "` with the closing quote still to come.
 /// A credential word on its own ("the password field") is not held.
 fn value_pending(head: &str, next: &str) -> Option<usize> {
     use crate::profiles::classify::{is_credential_key, is_prose_after_bearer};
@@ -799,11 +800,11 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     None
 }
 
-/// Where a bare `Bearer` in `head`, or an `Authorization` with its scheme or a label, starts whose value,
-/// also one behind a label (`Bearer token: …`), reaches into `next`. Only the part of `head` that can
-/// still be held is read.
+/// Where a bare `Bearer` in `head`, an `Authorization` with its scheme or a label, or a `--flag` before a
+/// space starts whose value, also one behind a label (`Bearer token: …`), reaches into `next`. Only the
+/// part of `head` that can still be held is read.
 fn bearer_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::{scheme_end, words_after_bearer, words_of_authorization};
+    use crate::profiles::classify::{flag_value_end, scheme_end, words_after_bearer, words_of_authorization};
     let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
     // `next` starts a word of its own
     let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
@@ -811,12 +812,12 @@ fn bearer_pending(head: &str, next: &str) -> Option<usize> {
     let next_at = head.len() - from + gap.len();
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     let lower = text[..next_at].to_ascii_lowercase();
-    let reaches = |at: usize, words: Option<Vec<(usize, usize)>>| {
-        let value_end = words?.last()?.1;
+    let reaches_to = |at: usize, value_end: usize| {
         // held from the start of its word, so `secret=(Bearer` is not cut in two
         let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
         (value_end >= next_at).then_some(from + start)
     };
+    let reaches = |at: usize, words: Option<Vec<(usize, usize)>>| reaches_to(at, words?.last()?.1);
     let bearer = lower.match_indices("bearer").find_map(|(at, word)| {
         let end = at + word.len();
         let whole = (at == 0 || !is_name(lower.as_bytes()[at - 1])) && !is_name(lower.as_bytes()[end]);
@@ -831,7 +832,12 @@ fn bearer_pending(head: &str, next: &str) -> Option<usize> {
         let word = scheme_end(&text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
         (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_of_authorization(&text, value_at)))?
     });
-    bearer.into_iter().chain(authorization).min()
+    let flag = lower.match_indices("--").find_map(|(at, _)| {
+        let end = at + lower[at..].bytes().take_while(|&b| is_name(b)).count();
+        let whole = at == 0 || !is_name(lower.as_bytes()[at - 1]);
+        whole.then(|| reaches_to(at, flag_value_end(&text, at, end)?))?
+    });
+    bearer.into_iter().chain(authorization).chain(flag).min()
 }
 
 enum Field {
@@ -1645,6 +1651,69 @@ mod tests {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {
                 assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// The live text says what the saved text says, wherever it is cut in two or three.
+    #[test]
+    fn live_text_reads_like_the_saved_text_in_more_cases() {
+        for (text, want) in [
+            ("A --token tulip7 now and more", "A --token [redacted] now and more"),
+            ("A --db-password  tulip7, then more of it", "A --db-password  [redacted], then more of it"),
+            ("A --password \"tulip7 x y z\" now and more", "A --password \"[redacted]\" now and more"),
+            ("A --pass 'tulip7 x' --api-key tulip8 now and more", "A --pass '[redacted]' --api-key [redacted] now and more"),
+            ("A (--token tulip7) now and more", "A (--token [redacted]) now and more"),
+            ("A `--token tulip7` now and more", "A `--token [redacted]` now and more"),
+            ("A --cookie a=tulip7; b=tulip8 c\nnow and more", "A --cookie [redacted]\nnow and more"),
+            ("A --authorization tulip7 now and more", "A --authorization [redacted] now and more"),
+            ("A --authorization Basic tulip7 now and more", "A --authorization Basic [redacted] now and more"),
+            ("A 日本 --token étulip7é 日本 and more", "A 日本 --token [redacted] 日本 and more"),
+            ("Then --token tulip7", "Then --token [redacted]"),
+            ("A --token Bearer tulip7 now and more", "A --token [redacted] [redacted] now and more"),
+            ("A --token api_key: tulip7 now and more", "A --token [redacted] [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+            let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            for (n, &a) in ends.iter().enumerate() {
+                for &b in &ends[n..] {
+                    assert_eq!(streamed(&[&text[..a], &text[a..b], &text[b..]]), want, "{text} at {a} and {b}");
+                }
+            }
+        }
+    }
+
+    /// An option that takes no secret, or no value, isn't held longer than any other word, and what is
+    /// held at the end of the turn comes out.
+    #[test]
+    fn ordinary_options_go_out_live_as_soon_as_other_words() {
+        for (head, next) in [
+            ("A --password-file", "notes.txt now"),
+            ("A --no-password", "notes now"),
+            ("A --token-limit", "4000 now"),
+            ("A --verbose", "notes now"),
+            ("A x--token", "notes now"),
+            ("A --token", "--verbose now"),
+            ("A --token\n", "notes now"),
+            ("A --token tulip7", "now and"),
+            ("A --password \"tulip7 x\"", "now and"),
+        ] {
+            assert_eq!(value_pending(head, next), None, "{head}");
+        }
+        for text in [
+            "A --password-file notes.txt now and more",
+            "A --no-password notes now and more",
+            "A --token-limit 4000 now and more",
+            "A --token --verbose now and more",
+            "It takes --token",
+            "It takes --password ",
+        ] {
+            assert_eq!(redact(text, &[]), text);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, text);
             }
         }
     }
