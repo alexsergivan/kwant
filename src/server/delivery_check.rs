@@ -3307,7 +3307,7 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         const FIRST: &str = "The new page is live, as version 7 of [the item](https://www.example.com/items/7).";
         const SECOND: &str = "Version 7 of [the item](https://www.example.com/items/7) is live. I read its saved versions: version 7, published.";
         let mut delivery = NOTHING;
-        let first = shipped(json!([used("Edit", "/work/item/page.txt"), bash("ok", "python3 upload.py")]), &[]).with_earlier(&mut delivery);
+        let first = shipped(json!([used("Edit", "/work/item/page.txt"), bash("ok", "python3 save_page.py")]), &[]).with_earlier(&mut delivery);
         assert!(check(FIRST, None, false, &first).continue_with.is_some(), "sent back once");
         let second = shipped(
             json!([
@@ -3381,6 +3381,102 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         }
         // near miss: only a state
         assert!(!line_after("The page is live.", &[bash("ok", LOOK)]));
+    }
+
+    /// What a first go that says `reply` after these steps is sent back for, if anything.
+    fn sent_back(reply: &str, steps: &[Value]) -> bool {
+        check(reply, None, false, &shipped(json!(steps), &[])).continue_with.is_some()
+    }
+
+    /// own-upload-backs-its-live: the project's own upload script puts the work out though the floor
+    /// calls it no deploy, so "it's live" after it is one reply: no second go and no line.
+    #[test]
+    fn a_state_after_the_projects_own_upload_is_backed() {
+        for command in [
+            "python3 tools/upload.py --all site.zip",
+            "node scripts/publish.js",
+            "./upload.sh",
+            "bash tools/upload.sh --all",
+            "tools/publish_site.py",
+            "scripts/uploadSite.js",
+            "python3 -m tools.upload --all site.zip",
+            ".venv/bin/python -u tools/upload.py",
+            "TOKEN=$(cat token.txt) timeout 60 python3 tools/upload.py --all 2>&1 | tail -5",
+            "npm run build && python3 tools/upload.py --all && echo done",
+            "bash -c 'cd shop && ./upload.sh'",
+            // saved without its line breaks
+            "cd /work/shop npm run build python3 tools/upload.py --all site.zip",
+            "cat notes.txt python3 tools/upload.py --all",
+            "# put the new build out python3 tools/upload.py --all",
+            "python3 tools/upload.py --all python3 - <<'E' import json print(json.load(open('live.json'))) E",
+        ] {
+            let steps = [bash("ok", command)];
+            for reply in ["Version 6 is live.", "The fix is now live.", "The page is live at https://example.com/shop"] {
+                assert!(!sent_back(reply, &steps) && !line_after(reply, &steps), "{command}: {reply}");
+            }
+            // An act still needs a deploy step
+            for act in ["Deployed to production.", "Version 6 is live. I deployed it to production."] {
+                assert!(sent_back(act, &steps) && line_after(act, &steps), "{command}: {act}");
+            }
+        }
+        // It counts for the whole delivery...
+        let mut delivery = NOTHING;
+        let _ = shipped(json!([bash("ok", "./upload.sh")]), &[]).with_earlier(&mut delivery);
+        let then = shipped(json!([]), &[]).with_earlier(&mut delivery);
+        assert!(check("Version 6 is live.", None, true, &then).missing.is_empty());
+        // ...and doesn't make up for a deploy that ran and failed
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), bash("ok", "./upload.sh")]), &["c1"]);
+        assert_eq!(check("Version 6 is live.", None, true, &failed).deploy_line, Some(true));
+    }
+
+    /// ...while a script that is only read, added, imported, checked or named uploads nothing, nor
+    /// does one that failed or was stopped. Passes before and after own-upload-backs-its-live.
+    #[test]
+    fn a_state_with_no_upload_is_still_sent_back() {
+        for command in [
+            "cat tools/upload.py",
+            "sed -n 1,80p tools/upload.py",
+            "grep x tools/upload.py",
+            "grep -n python3 tools/upload.py",
+            "git grep -n python3 tools/upload.py",
+            "which python3 tools/upload.py",
+            "# python3 tools/upload.py --all",
+            "echo 'python3 tools/upload.py --all'",
+            "python3 - <<'E' import sys sys.path.insert(0, 'tools') import upload print(upload.VERSION) E",
+            "python3 -c 'import upload; print(upload.VERSION)'",
+            "cat > run.md <<'E' ./upload.sh E",
+            "git add tools/upload.py",
+            "git commit -m 'Run ./upload.sh; python3 tools/upload.py'",
+            "chmod +x tools/upload.sh",
+            "bash -n tools/upload.sh",
+            "node --check scripts/publish.js",
+            "python3 -m py_compile tools/upload.py",
+            "python3 tools/upload.py --help",
+            "python3 tools/upload.py --all --dry-run",
+            "python3 tests/test_upload.py",
+            "python3 tools/upload/build.py",
+            "cd tools/upload && python3 build.py",
+            "python3 tools/uploads_report.py",
+        ] {
+            assert!(sent_back("Version 6 is live.", &[bash("ok", command)]), "{command}");
+            assert!(line_after("Version 6 is live.", &[bash("ok", command)]), "{command}");
+        }
+        for status in ["failed", "stopped", "declined", "running", "unanswered"] {
+            assert!(sent_back("Version 6 is live.", &[bash(status, "python3 tools/upload.py --all")]), "{status}");
+        }
+        // The name a saved command is cut in isn't known
+        assert!(sent_back("Version 6 is live.", &[bash("ok", &cut_in_the_name())]));
+        assert!(sent_back("Version 6 is live.", &[used("Read", "/work/shop/tools/upload.py")]));
+    }
+
+    /// A long command, saved as the step log saves it: cut at 500 characters, here inside the name of
+    /// the script it runs.
+    fn cut_in_the_name() -> String {
+        let start = format!("npm run build:all && echo '{}' && python3 tools/", "checked ".repeat(56));
+        let whole = format!("{start}upload.py --all site.zip");
+        let kept: String = whole.chars().take(crate::drivers::activity::MAX_DETAIL - 1).collect();
+        assert!(kept.len() > start.len() && kept.len() < start.len() + "upload.py".len(), "the cut is in the name: {kept}");
+        format!("{kept}…")
     }
 
     #[test]
