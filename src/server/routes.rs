@@ -4589,6 +4589,7 @@ async fn run_kwant_turn_inner(
                 (true, Some(f)) => f.as_str().to_string(),
                 _ => target_model.clone(),
             };
+            let names_a_model = pinned_model.is_some();
             let (pinned_model, tier) = if cross {
                 (None, pinned_model.as_deref().and_then(crate::drivers::engines::tier_from_name).unwrap_or(tier))
             } else {
@@ -4655,12 +4656,16 @@ async fn run_kwant_turn_inner(
                     }
                 }),
             };
-            // An API account whose models weren't listed here picks its own from the tier
+            // An API account whose models weren't listed here picks its own: the bot's model when it names one, else
+            // from the tier
             let unlisted_api = custom.is_none()
                 && runs_on.is_some_and(|e| {
                     e.kind() == crate::drivers::engines::EngineKind::Api
                         && state.engines.report(e).models.is_empty()
                 });
+            if unlisted_api && names_a_model {
+                super::profile_turn::wish_model(driver.as_mut(), pinned_model.as_deref(), tier);
+            }
             let mut input = turn_input.clone();
             input.model = if unlisted_api { None } else { choice.as_ref().and_then(|c| c.run_id()).map(str::to_string) };
             if let Some(part) = part {
