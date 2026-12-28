@@ -1462,6 +1462,7 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
             Ok(ctrl) => tokio::time::timeout(LABEL_WAIT, ctrl.ref_label(n)).await.ok().and_then(Result::ok).flatten(),
             Err(_) => None,
         };
+        step.clicks_on(label.as_deref());
         step.reads(label.as_deref());
     }
     // Nor does Enter: what has focus, or the field that typing clicks first, is read the way the

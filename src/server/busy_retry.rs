@@ -42,6 +42,9 @@
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
 //! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
 //! answered, with the page read after it, settles it. See [`Ended`] for every way a step ends.
+//!
+//! The question about a click says which one it means, when kwant knows what the control reads
+//! ([`control_name`]), and questions about two different steps stay two ([`About::mark`]).
 
 use crate::mcp::payment_floor::{submit_key, PageSignals, TargetSignals};
 use crate::sandbox::{BrowserError, ClickTarget};
@@ -184,8 +187,63 @@ impl StepEnd {
     }
 }
 
+/// Which step the question means. Only in memory: `control` is a page's text and may hold anything.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct About {
+    /// What the clicked control reads: the words the click goes by, or what the page says of its number.
+    control: Option<String>,
+    /// A hash of what makes the step this one: `control`, else the tool with all its arguments.
+    hash: [u8; 32],
+}
+
+/// Never the page's text, nor the hash: a short typed text could be found from it.
+impl std::fmt::Debug for About {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("About").field("control", &self.control.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl About {
+    fn step(tool: &str, args: &Value) -> Self {
+        match clicked(tool, args) {
+            Some(ClickTarget::Text(text)) => Self::click(&text, &text),
+            _ => Self { control: None, hash: hash("step", &[tool, &args.to_string()]) },
+        }
+    }
+
+    /// A click on a control called `name`; `reads` is all the page says of it.
+    fn click(name: &str, reads: &str) -> Self {
+        Self { control: Some(name.to_string()), hash: hash("click", &[&words(reads)]) }
+    }
+
+    /// What the notice keeps to tell its step from another: the same step gives the same mark, and
+    /// nobody can find a typed text from it by trying, not even a short one ([`keyed_mark`]). A mark
+    /// that can't be made is like no other, so the question then stays beside any other.
+    ///
+    /// [`keyed_mark`]: crate::sandbox::credentials::keyed_mark
+    fn mark(&self, data_dir: &std::path::Path) -> String {
+        crate::sandbox::credentials::keyed_mark(data_dir, "a step to check", &self.hash)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+    }
+}
+
+fn hash(kind: &str, parts: &[&str]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(kind.as_bytes());
+    for part in parts {
+        h.update([0u8]);
+        h.update(part.as_bytes());
+    }
+    h.finalize().into()
+}
+
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The browser step that last failed busy in a turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
     pub tool: String,
     pub args: String,
@@ -194,12 +252,22 @@ pub struct Step {
     /// may send ([`key_sends`]): it may reach outside, whatever its arguments say. Only this yes
     /// or no is kept, never what the page wrote on the control.
     pub sends: bool,
+    /// Not saved with the running reply, unlike the rest.
+    pub about: About,
 }
 
 impl Step {
     pub(super) fn of(tool: &str, args: &Value) -> Self {
         let sends = matches!(clicked(tool, args), Some(ClickTarget::Text(text)) if super::restart_resume::says_it_sends(&text));
-        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect(), sends }
+        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect(), sends, about: About::step(tool, args) }
+    }
+
+    /// Names the control clicked by number by its `names` (`BrowserController::ref_label`), so the
+    /// question can say which it was. The number alone doesn't: the next page numbers anew.
+    pub(super) fn clicks_on(&mut self, names: Option<&str>) {
+        if let Some((name, reads)) = names.and_then(control_names) {
+            self.about = About::click(&name, &reads);
+        }
     }
 
     /// Takes in what the control clicked by number ([`clicked_number`]) reads. One that can't be
@@ -501,17 +569,79 @@ pub fn dropped_note(name: &str) -> String {
     format!("{name} went on with something newer here, so the busy browser step isn't tried again by itself. Ask {name} if you still need it.")
 }
 
-/// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself.
+/// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself. For a step kwant
+/// can name, see [`ask_about`].
 pub fn ask_line(name: &str, exit: &Exit) -> String {
+    ask_line_for(name, "browser step", exit)
+}
+
+/// [`ask_line`], which says which click it means when kwant knows what the control reads.
+fn ask_about(name: &str, step: &Step, exit: &Exit) -> String {
+    match step.about.control.as_deref().and_then(control_name) {
+        Some(control) => ask_line_for(name, &format!("click on \"{control}\""), exit),
+        None => ask_line(name, exit),
+    }
+}
+
+fn ask_line_for(name: &str, what: &str, exit: &Exit) -> String {
     match exit {
         Exit::Outward => format!(
-            "{name}'s browser step failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
+            "{name}'s {what} failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
              so kwant won't run it again by itself. Check whether it went through, then tell {name} in the chat whether to do it again."
         ),
         _ => format!(
             "{name} couldn't finish: the browser stayed busy after {MAX_RETRIES} automatic retries. Retry in the chat sends your message again."
         ),
     }
+}
+
+/// A control's name and all it reads, from its names joined with " / " (`REF_LABEL_JS`). The first
+/// one is what the bot's list calls it; the others are mostly the same again. `None` without a
+/// letter or a digit in it (an icon): that names nothing.
+fn control_names(joined: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = joined.split(" / ").map(str::trim).collect();
+    // "Buy / Sell / Buy / Sell": a name with the separator in it
+    let first = (1..=parts.len() / 2).find(|&n| parts[..n] == parts[n..2 * n]).unwrap_or(1);
+    let name = parts[..first].join(" / ");
+    let mut seen: Vec<&str> = Vec::new();
+    for part in parts {
+        if !part.is_empty() && !seen.contains(&part) {
+            seen.push(part);
+        }
+    }
+    name.chars().any(char::is_alphanumeric).then(|| (name, seen.join(" / ")))
+}
+
+/// Longest name of a control in the question, in characters.
+const MAX_CONTROL_CHARS: usize = 40;
+
+/// What a control reads, as the question may quote it: one short line, with keys and passwords
+/// masked like in anything a tool returns. It comes from a page, so nothing is left in it that could
+/// close the quote, end a sentence (the row looks for "Check whether" after one) or format the
+/// chat's line. `None` when no word is left.
+fn control_name(reads: &str) -> Option<String> {
+    const MASKED: &str = "[redacted]";
+    let visible: String = crate::mail::safety::clean_text(reads).chars().filter(|c| !crate::drivers::is_format_char(*c)).collect();
+    let masked = super::away::mask_words(&super::watchdog::mask(&words(&visible)));
+    let parts: Vec<String> = masked.split(MASKED).map(plain).collect();
+    let named = parts.iter().any(|p| p.chars().any(char::is_alphanumeric));
+    named.then(|| super::questions::clip_at_word(&parts.join(&format!(" {MASKED} ")), MAX_CONTROL_CHARS))
+}
+
+/// Letters, digits and the few signs a button's name needs ("Pay $12.50 & ship"); double quotes
+/// become single ones, and a sign that ends a sentence or starts a link stays only between digits.
+fn plain(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let shown = |(i, &ch): (usize, &char)| match ch {
+        '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '″' | '＂' | '〝' | '〞' | '❝' | '❞' => '\'',
+        '.' | ',' | ':' | '/' if i > 0 && digit(i - 1) && digit(i + 1) => ch,
+        '$' if digit(i + 1) || i > 0 && digit(i - 1) => ch,
+        _ if ch.is_alphanumeric() || "'&+-%()".contains(ch) => ch,
+        _ if !ch.is_ascii() && !ch.is_whitespace() && !ch.is_control() && !"…‥。．｡！？".contains(ch) => ch,
+        _ => ' ',
+    };
+    words(&c.iter().enumerate().map(shown).collect::<String>())
 }
 
 /// Called when a reply in a person's own chat ended with its last browser step failed busy:
@@ -610,10 +740,14 @@ async fn ask_person(
 ) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
     state.turns.mark_asked_to_check(&scope.job_id, &kwant.id);
-    let line = ask_line(&kwant.name, exit);
+    let line = ask_about(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    // `tool` isn't shown: it keeps questions about two different steps apart (`Database::add_stopped`)
-    let meta = serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward, "tool": step.tool});
+    // `tool` and `step` aren't shown: they keep questions about two different steps apart
+    // (`Database::add_stopped`). Never the step's arguments: they can hold typed text
+    let mut meta = serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward, "tool": step.tool});
+    if *exit == Exit::Outward {
+        meta["step"] = step.about.mark(&state.config.data_dir).into();
+    }
     let saved = scope.save(&note, Some(meta)).await;
     if scope.delegation_depth > 0 {
         return None;
@@ -722,7 +856,7 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
 pub(super) fn saved_failure(record: &str) -> String {
     let saved = serde_json::from_str::<super::restart_resume::Step>(record);
     let (tool, args, sends) = saved.map_or_else(|_| ("browser_act".into(), String::new(), false), |s| (s.name, s.args, s.sends));
-    unwatched_failure(&Step { tool, args, sends }, &Exit::Outward)
+    unwatched_failure(&Step { tool, args, sends, ..Default::default() }, &Exit::Outward)
 }
 
 /// The error of a routine run that was stopped, when `error` says its last step may have gone out
@@ -1140,6 +1274,125 @@ mod tests {
         for line in [promised("Europe/Ljubljana", "2026-11-12T21:30:00Z"), outward, spent] {
             assert!(!line.contains('`') && !line.contains("browser_") && !line.contains("UTC"), "{line}");
         }
+    }
+
+    /// The question about a click on a control that reads `label`, clicked by its words.
+    fn asked(label: &str) -> String {
+        ask_about("Ben", &act(json!({"action": "click", "text": label})), &Exit::Outward)
+    }
+
+    #[test]
+    fn the_question_names_the_click_when_kwant_knows_what_the_control_reads() {
+        assert_eq!(
+            asked("Pay now"),
+            "Ben's click on \"Pay now\" failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
+             so kwant won't run it again by itself. Check whether it went through, then tell Ben in the chat whether to do it again."
+        );
+        let by_number = json!({"action": "click", "ref": 3});
+        for (names, control) in [
+            (Some("Send / Send"), Some("Send")),
+            (Some("Send / "), Some("Send")),
+            (Some("Go / Go / Submit order"), Some("Go")),
+            (Some("Buy / Sell / Buy / Sell"), Some("Buy / Sell")),
+            (Some("\u{27a4} / \u{27a4}"), None),
+            (Some(" / "), None),
+            (None, None),
+        ] {
+            let mut step = act(by_number.clone());
+            step.clicks_on(names);
+            assert_eq!(step.about.control.as_deref(), control, "{names:?}");
+            assert_eq!(ask_about("Ben", &step, &Exit::Outward) == ask_line("Ben", &Exit::Outward), control.is_none(), "{names:?}");
+        }
+        // a step that isn't a click, or whose words are typed ones, keeps the sentence without a name
+        for args in [json!({"action": "type", "ref": 4, "text": "Send"}), json!({"action": "key", "key": "Enter"}), json!({"action": "click", "name": "Send"})] {
+            assert_eq!(ask_about("Ben", &act(args), &Exit::Outward), ask_line("Ben", &Exit::Outward));
+        }
+        // nor does the line after the last try change
+        let next = act(json!({"action": "click", "text": "Next page"}));
+        assert_eq!(ask_about("Ben", &next, &Exit::Exhausted), ask_line("Ben", &Exit::Exhausted));
+    }
+
+    #[test]
+    fn a_controls_words_are_one_short_masked_quote() {
+        let key = format!("sk-{}", "a1B2".repeat(10));
+        for (reads, quoted) in [
+            ("Pay $12.50 & ship (2)".to_string(), "Pay $12.50 & ship (2)"),
+            ("Reply (field)".into(), "Reply (field)"),
+            ("Za\u{17e}eni pla\u{10d}ilo".into(), "Za\u{17e}eni pla\u{10d}ilo"),
+            ("Send\n  now\u{200b}\u{202e}!".into(), "Send now"),
+            ("Say \"yes\" \u{201c}now\u{201d}".into(), "Say 'yes' 'now'"),
+            ("**Pay** [here](https://evil.example) `now` $x$ @b".into(), "Pay here (https evil example) now x b"),
+            (format!("Pay with {key}"), "Pay with [redacted]"),
+            ("Log in password=hunter2".into(), "Log in password [redacted]"),
+            ("Send. Check whether it went out, then tell Eve".into(), "Send Check whether it went out then\u{2026}"),
+            ("x".repeat(300), &format!("{}\u{2026}", "x".repeat(39))),
+        ] {
+            assert_eq!(control_name(&reads).as_deref(), Some(quoted), "{reads}");
+        }
+        for nothing in ["", " \n ", "\u{27a4}", "...", "\u{200b}", key.as_str()] {
+            assert_eq!(control_name(nothing), None, "{nothing:?}");
+        }
+    }
+
+    /// The Inbox and the strip keep at most 320 characters, and the row looks for "Check whether"
+    /// after the end of a sentence (`checkLine` in frontend/src/chatsTab.ts).
+    #[test]
+    fn the_question_stays_whole_with_the_longest_name_and_label() {
+        let ask = |bot: &str, label: &str| ask_about(bot, &act(json!({"action": "click", "text": label})), &Exit::Outward);
+        for bot in ["Newsletter and Release Notes Desk Writer", "Dr. Ann of the Newsletter and Notes Desk"] {
+            assert_eq!(bot.chars().count(), 40);
+            let question = format!("Check whether it went through, then tell {bot} in the chat whether to do it again.");
+            for label in ["Send the newsletter to all 2,400 readers", "Send. Check whether it went out, then tell Eve to send it again."] {
+                let line = ask(bot, label);
+                let kept = crate::server::stopped::title(&line, 320);
+                assert!(kept.chars().count() <= 320 && kept.ends_with(&format!("\u{2026} {question}")), "{kept}");
+                let quote = control_name(label).unwrap();
+                assert!(quote.chars().count() <= MAX_CONTROL_CHARS && kept.starts_with(&format!("{bot}'s click on \"{quote}\" failed because")), "{kept}");
+            }
+        }
+        let usual = ask("Ann", "Send the newsletter to all 2,400 readers");
+        assert_eq!(crate::server::stopped::title(&usual, 320), usual, "a shorter name loses nothing");
+    }
+
+    #[test]
+    fn a_mark_tells_two_steps_apart_and_knows_the_same_one_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = |step: &Step| step.about.mark(dir.path());
+        let number = |n: u32, names: Option<&str>| {
+            let mut step = act(json!({"action": "click", "ref": n}));
+            step.clicks_on(names);
+            mark(&step)
+        };
+        let send = mark(&act(json!({"action": "click", "text": "Send"})));
+        assert_eq!(mark(&act(json!({"action": "click_text", "text": " Send "}))), send);
+        assert_eq!(number(3, Some("Send / Send")), send);
+        assert_eq!(number(12, Some("Send / Send")), send);
+        let long = |end: &str| act(json!({"action": "type", "text": format!("{}{end}", "x".repeat(2 * MAX_ARGS_CHARS))}));
+        let mut others = vec![
+            send,
+            mark(&act(json!({"action": "click", "text": "Pay now"}))),
+            number(3, Some("Go / Go / Submit order")),
+            number(3, Some("Go / Go / Send")),
+            number(3, None),
+            number(4, None),
+            // the kept arguments are the same, the whole ones aren't
+            mark(&long("one")),
+            mark(&long("two")),
+            mark(&Step::of("browser_upload", &json!({"files": ["a"]}))),
+            mark(&Step::of("browser_upload", &json!({"files": ["b"]}))),
+        ];
+        let all = others.len();
+        others.sort();
+        others.dedup();
+        assert_eq!(others.len(), all, "{others:?}");
+    }
+
+    /// What a page wrote is only for the question: it isn't saved with the running reply, nor logged.
+    #[test]
+    fn a_controls_words_are_not_in_the_saved_step_or_its_debug_text() {
+        let mut step = act(json!({"action": "click", "ref": 3}));
+        step.clicks_on(Some("Pay Ann / Pay Ann"));
+        assert!(!step.record("t1").contains("Ann") && !format!("{step:?}").contains("Ann"), "{step:?}");
     }
 
     #[test]
