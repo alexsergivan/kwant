@@ -585,6 +585,10 @@ fn address_page(path: &str) -> Option<&'static str> {
         "/enter/component" => "<!doctype html><title>enter</title><div id=host></div><script>\
             host.attachShadow({mode: 'open', delegatesFocus: true}).innerHTML = `<form action='/save'>\
             <input aria-label=Email><button formaction='/shop/checkout/confirm'>Continue</button></form>`</script>",
+        // this button's script answers for one of its functions itself
+        "/enter/own-parts" => "<!doctype html><title>enter</title><form action='/save'><input aria-label=Email>\
+            <button formaction='/shop/checkout/confirm'>Continue</button></form>\
+            <script>document.querySelector('button').getAttribute = () => null</script>",
         // what Enter does in a box of many lines is up to the page
         "/notes" => "<!doctype html><title>notes</title><form action='/save'><textarea aria-label=Email></textarea>\
             <button>Save</button><button formaction='/shop/checkout/confirm'>Continue</button></form>",
@@ -602,6 +606,22 @@ fn address_page(path: &str) -> Option<&'static str> {
         "/other/login" => "<!doctype html><title>other</title><form action='/login'><input aria-label=Email>\
             <input type=password name=p><button formaction='/login/two'>Sign in</button></form>\
             <button formaction='/shop/checkout/confirm'>Continue</button>",
+        // buttons that keep their form or their name on themselves
+        "/own/form" => "<!doctype html><title>own</title><form id=order action='/shop/checkout/confirm'><input aria-label=Email></form>\
+            <x-pay role=button tabindex=0>Continue</x-pay><script>customElements.define('x-pay', class extends HTMLElement {\
+            form = document.getElementById('order') })</script>",
+        "/own/value" => "<!doctype html><title>own</title><x-pay role=button tabindex=0 style='display:block;width:90px;height:30px'></x-pay>\
+            <script>customElements.define('x-pay', class extends HTMLElement { value = 'Buy now' })</script>",
+        "/own/plain-form" => "<!doctype html><title>own</title><form id=order action='/shop/checkout/confirm'><input aria-label=Email></form>\
+            <div role=button tabindex=0>Continue</div>\
+            <script>document.querySelector('div').form = document.getElementById('order')</script>",
+        "/own/plain-value" => "<!doctype html><title>own</title><div role=button tabindex=0 style='width:90px;height:30px'></div>\
+            <script>document.querySelector('div').value = 'Buy now'</script>",
+        "/own/form-value" => "<!doctype html><title>own</title><form role=button tabindex=0 style='width:90px;height:30px'></form>\
+            <script>document.querySelector('form').value = 'Buy now'</script>",
+        // the only card field can't be read
+        "/own/card-field" => "<!doctype html><title>own</title><form action='/save'><input autocomplete=cc-number><button>Continue</button></form>\
+            <script>Object.defineProperty(document.querySelector('input'), 'tagName', { get() { throw new Error('unreadable') } })</script>",
         // the page's own change to a built-in stops kwnt's script from reading it
         "/unread" | "/checkout/unread" => "<!doctype html><title>unread</title><button>Continue</button>\
             <script>Array.prototype.slice = function () { throw new Error('unreadable') }</script>",
@@ -664,16 +684,17 @@ fn address_page(path: &str) -> Option<&'static str> {
 /// A shop page with forms of every kind on it: around a checkout, clickable, a button itself,
 /// beside a box, and around two buttons of one name. `/read/field/{name}` gives each form a hidden
 /// field of that name; `/read/img/{name}` and the like give the page one such element. On
-/// `/read/part` one control can't be read at all.
+/// `/read/part/{name}` one control can't be read: it throws when asked for that.
 fn read_page(path: &str) -> Option<String> {
-    let (kind, name) = path.strip_prefix("/read/")?.split_once('/').unwrap_or(("part", ""));
+    let (kind, name) = path.strip_prefix("/read/")?.split_once('/').unwrap_or_default();
     let first = match kind {
         "img" => format!("<img name={name} width=20 height=20>"),
         "form" => format!("<form name={name}></form>"),
         "iframe" => format!("<iframe name={name} width=20 height=20></iframe>"),
-        "part" => "<script>customElements.define('x-part', class extends HTMLElement { get innerText() { throw new Error('unreadable') } })</script>\
-            <x-part role=button>Part</x-part>"
-            .into(),
+        "part" => format!(
+            "<script>customElements.define('x-part', class extends HTMLElement {{ get {name}() {{ throw new Error('unreadable') }} }})</script>\
+             <x-part role=button>Part</x-part>"
+        ),
         _ => String::new(),
     };
     let own = format!("<input type=hidden name={} value=x>", if kind == "field" { name } else { "plain" });
@@ -943,6 +964,7 @@ async fn a_line_break_typed_alone_by_number_asks_like_enter_there() {
 /// The forms of [`address_page`] where Enter in the first field sends to a checkout.
 const PAY_FORMS: &[&str] = &[
     "enter/inside", "enter/input", "enter/outside", "enter/image", "enter/relative", "enter/named", "enter/after-others", "enter/date", "enter/component",
+    "enter/own-parts",
 ];
 /// The ones where it doesn't.
 const OTHER_FORMS: &[&str] = &["other/second", "other/disabled", "other/search", "other/newsletter", "other/login"];
@@ -1089,7 +1111,54 @@ async fn a_control_that_cannot_be_read_costs_only_itself() {
     let e = setup().await;
     let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
     let base = serve().await;
-    assert_eq!(read_wrong(&e, &base, "part").await, Vec::<String>::new());
+    let mut wrong = Vec::new();
+    for name in ["innerText", "tagName", "shadowRoot"] {
+        wrong.extend(read_wrong(&e, &base, &format!("part/{name}")).await);
+    }
+    wrong.extend(own_wrong(&e, &base, "card-field", r#"button "Continue""#, "card fields").await);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Opens `/own/{page}` and says what is wrong with it: its button isn't listed as `line`, or a
+/// click on it doesn't ask.
+async fn own_wrong(e: &Env, base: &str, page: &str, line: &str, says: &str) -> Vec<String> {
+    open(e, &format!("{base}/own/{page}")).await;
+    let list = listed(e).await;
+    let mut lines = list["clickable"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let Some(at) = lines.position(|l| l.contains(line)) else {
+        return vec![format!("{page} lists {}", list["clickable"])];
+    };
+    let label = line.split('"').nth(1).unwrap();
+    let mut wrong = Vec::new();
+    for args in [json!({"action": "click", "ref": at + 1}), json!({"action": "click_text", "text": label})] {
+        let why = pay(e, args.clone()).await;
+        if !why.as_deref().is_some_and(|w| w.contains(says)) {
+            wrong.push(format!("{page} {args}: {why:?}"));
+        }
+    }
+    wrong
+}
+
+#[tokio::test]
+async fn a_shop_page_with_its_own_kind_of_button_lists_it_and_asks() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    for (page, line, says) in [
+        ("form", r#"button "Continue""#, "sends a checkout form"),
+        ("value", r#"button "Buy now""#, "a \"buy\" button"),
+        ("plain-form", r#"button "Continue""#, "sends a checkout form"),
+        ("plain-value", r#"button "Buy now""#, "a \"buy\" button"),
+        ("form-value", r#"button "Buy now""#, "a \"buy\" button"),
+    ] {
+        wrong.extend(own_wrong(&e, &base, page, line, says).await);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[tokio::test]
