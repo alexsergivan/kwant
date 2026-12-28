@@ -4032,7 +4032,7 @@ mod tests {
         assert_eq!(drive_call(&c, t0, at, false, false, false), DriveCall::Stuck);
         mark_stuck(&mut c, kwant(), at, false, None);
         assert_eq!(c.drive.stuck_at, Some(at));
-        assert_eq!(c.drive.stuck_line.as_deref(), Some("The s1 step isn't finished after 3 more tries. To go on, write in the chat and say what's missing."));
+        assert_eq!(c.drive.stuck_line.as_deref(), Some("The s1 step isn't done after 3 more tries. To go on, write in the chat what's missing."));
         assert_eq!(drive_call(&c, t0, at + min(60), false, false, false), DriveCall::Wait, "nudging stops");
         // The step moves on: the count starts again
         complete(&mut c, 1);
@@ -4058,7 +4058,7 @@ mod tests {
         assert_eq!(drive_call(&c, t0 + min(2), t0 + min(12), true, false, false), DriveCall::Nudge { retry: false });
         let mut stuck = change(&["now"]);
         mark_stuck(&mut stuck, kwant(), t0, true, None);
-        assert_eq!(stuck.drive.stuck_line.as_deref(), Some("The s0 step failed after 3 more tries. To go on, write in the chat."));
+        assert_eq!(stuck.drive.stuck_line.as_deref(), Some("The s0 step isn't done: the last of 3 more tries failed. To go on, write in the chat."));
     }
 
     /// Needs you cuts a line at 200 characters: the reason and how to go on stay whole.

@@ -1438,7 +1438,7 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     let c = env.state.db.framework_change(&change_id).await.unwrap().unwrap();
     assert_eq!(c.drive.nudges, 3);
     assert!(c.drive.stuck_at.is_some());
-    let line = "The Brainstorm step isn't finished after 3 more tries. To go on, write in the chat and say what's missing.";
+    let line = "The Brainstorm step isn't done after 3 more tries. To go on, write in the chat what's missing.";
     assert_eq!(c.drive.stuck_line.as_deref(), Some(line));
     assert!(c.closed_at.is_none());
     let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
