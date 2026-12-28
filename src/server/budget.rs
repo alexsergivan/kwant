@@ -347,8 +347,9 @@ async fn resume_capped(
     };
     let lead = state.db.get_kwant(&lead_id).await.map_err(unread)?.ok_or((StatusCode::GONE, "the lead of this chat is gone"))?;
     if button {
-        // The same list `delegate_mentions` reads
-        state.db.list_delegations(Some(&lead.id), None, 4 * super::routes::MAX_DELEGATIONS_PER_REQUEST as i64).await.map_err(unread)?;
+        // The same list `delegate_mentions` reads: this chat's, so a row in another chat that can't be
+        // read doesn't stop this one
+        state.db.list_delegations_from_channel(&lead.id, &channel_id, 4 * super::routes::MAX_DELEGATIONS_PER_REQUEST as i64).await.map_err(unread)?;
     }
     let tries = meta["tries"].as_i64();
     let held_back = HeldBack {

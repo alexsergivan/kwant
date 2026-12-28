@@ -1884,6 +1884,38 @@ async fn a_continue_for_a_teammate_that_is_gone_is_used_up() {
     assert!(prompts_of("Wr64").is_empty());
 }
 
+/// A hand-off in the lead's first chat can't be read: Continue in its second chat works, and Bo65
+/// gets its work once.
+#[tokio::test]
+async fn a_continue_works_while_another_chats_hand_off_cant_be_read() {
+    let env = setup().await;
+    let ([first, second], [lead, an, bo, _]) = two_chats(&env, 65).await;
+    done_in_the_first(&env, &first, &lead, &an).await;
+    let release = release_file("bo65-release");
+    behave("Bo65", &format!("WAIT:{}\nRevenue is 42k.", release.display()));
+    behave("Ld65.resume", "The report is ready.");
+    let notice = json!({
+        "kind": kwnt::server::budget::CAPPED_KIND, "lead": lead, "waiting": ["Bo65"], "waiting_ids": [bo], "sent": 64,
+        "text": "On it. @Bo65 please crunch the numbers.", "user_prompt": "get me the report", "resumed": false,
+    });
+    on_db(&env, &format!("INSERT INTO messages (id, channel_id, sender_role, sender_id, text, tokens_used, meta) VALUES ('notice65', '{second}', 'system', 'kwnt', 'Paused', 0, '{notice}')")).await;
+    garble(&env, &lead, &an).await;
+
+    let (s, v) = call(&env.app, "POST", "/api/chains/notice65/continue", None).await;
+    assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("continued")), "{v}");
+    wait_for("Bo65 to run, or a refusal", || async { !prompts_of("Bo65").is_empty() || lines_starting(&env, &second, "Not sent to").await > 0 }).await;
+    assert_eq!(not_sent(&env, &second).await, [""; 0]);
+    assert!(env.state.db.list_delegations(Some(&lead), None, 20).await.is_err(), "the first chat's row is still unreadable");
+
+    // The lead's report goes by its whole list
+    on_db(&env, MEND).await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld65") }).await;
+    settle(&env, &second).await;
+    assert_eq!((delegations_to(&env, &lead, &bo).await.len(), prompts_of("Bo65").len()), (1, 1), "one task, and it ran once");
+    assert_eq!(press_continue(&env, "notice65").await, StatusCode::CONFLICT, "once it is done, it is done");
+}
+
 // --- F5: one list of what the team needs from the person ---
 
 #[tokio::test]
