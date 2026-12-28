@@ -1362,6 +1362,21 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
         None => first_part(text.trim()),
     };
     match super::questions::answer_via(state, qid, &picked, Some("email")).await {
+        // They asked something or wait: the question stays open, and so does this address
+        Some((q, _)) if q.status == "open" => {
+            log("answer", Some("still_open")).await;
+            let bot = bot_name(state, &q.kwant_id).await;
+            reply_to(
+                state,
+                r,
+                tag,
+                from,
+                &subject,
+                outgoing::still_open_text(&bot, &choices, link.as_deref()),
+                "still_open",
+            )
+            .await;
+        }
         Some(_) => {
             log("answer", None).await;
             let _ = state.db.bot_email_use_tag(&tag.tag).await;
