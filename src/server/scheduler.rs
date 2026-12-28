@@ -1675,6 +1675,8 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
         // A kept message that was about to be answered when kwant stopped waits again
         let _ = state.db.keep_unstarted_messages().await;
         hb.step(Step::StartupRescheduleAll);
+        // Throwaway, never merge: a slow start, to show which tests don't wait for it
+        tokio::time::sleep(Duration::from_secs(2)).await;
         reschedule_all(&state, Utc::now()).await;
         let mut sleep_watch = SleepWatch::new();
         loop {
