@@ -1649,6 +1649,69 @@ mod tests {
         }
     }
 
+    /// The live text says what the saved text says, wherever it is cut in two or three.
+    #[test]
+    fn live_text_reads_like_the_saved_text_in_more_cases() {
+        for (text, want) in [
+            ("A --token tulip7 now and more", "A --token [redacted] now and more"),
+            ("A --db-password  tulip7, then more of it", "A --db-password  [redacted], then more of it"),
+            ("A --password \"tulip7 x y z\" now and more", "A --password \"[redacted]\" now and more"),
+            ("A --pass 'tulip7 x' --api-key tulip8 now and more", "A --pass '[redacted]' --api-key [redacted] now and more"),
+            ("A (--token tulip7) now and more", "A (--token [redacted]) now and more"),
+            ("A `--token tulip7` now and more", "A `--token [redacted]` now and more"),
+            ("A --cookie a=tulip7; b=tulip8 c\nnow and more", "A --cookie [redacted]\nnow and more"),
+            ("A --authorization tulip7 now and more", "A --authorization [redacted] now and more"),
+            ("A --authorization Basic tulip7 now and more", "A --authorization Basic [redacted] now and more"),
+            ("A 日本 --token étulip7é 日本 and more", "A 日本 --token [redacted] 日本 and more"),
+            ("Then --token tulip7", "Then --token [redacted]"),
+            ("A --token Bearer tulip7 now and more", "A --token [redacted] [redacted] now and more"),
+            ("A --token api_key: tulip7 now and more", "A --token [redacted] [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+            let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            for (n, &a) in ends.iter().enumerate() {
+                for &b in &ends[n..] {
+                    assert_eq!(streamed(&[&text[..a], &text[a..b], &text[b..]]), want, "{text} at {a} and {b}");
+                }
+            }
+        }
+    }
+
+    /// An option that takes no secret, or no value, isn't held longer than any other word, and what is
+    /// held at the end of the turn comes out.
+    #[test]
+    fn ordinary_options_go_out_live_as_soon_as_other_words() {
+        for (head, next) in [
+            ("A --password-file", "notes.txt now"),
+            ("A --no-password", "notes now"),
+            ("A --token-limit", "4000 now"),
+            ("A --verbose", "notes now"),
+            ("A x--token", "notes now"),
+            ("A --token", "--verbose now"),
+            ("A --token\n", "notes now"),
+            ("A --token tulip7", "now and"),
+            ("A --password \"tulip7 x\"", "now and"),
+        ] {
+            assert_eq!(value_pending(head, next), None, "{head}");
+        }
+        for text in [
+            "A --password-file notes.txt now and more",
+            "A --no-password notes now and more",
+            "A --token-limit 4000 now and more",
+            "A --token --verbose now and more",
+            "It takes --token",
+            "It takes --password ",
+        ] {
+            assert_eq!(redact(text, &[]), text);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, text);
+            }
+        }
+    }
+
     /// authorization-label-hides-its-value: what follows a padded key or a placeholder there stays readable.
     #[test]
     fn what_follows_a_key_or_placeholder_after_an_authorization_scheme_stays_live_and_saved() {

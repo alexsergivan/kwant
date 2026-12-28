@@ -1514,6 +1514,38 @@ mod tests {
         }
     }
 
+    /// A value is hidden in more cases, once cleaned and twice.
+    #[test]
+    fn a_value_is_hidden_in_more_cases() {
+        for (text, want) in [
+            ("run --token Bearer tulip7 --id 3", "run --token [redacted] [redacted] --id 3"),
+            ("run --token Basic tulip7 --id 3", "run --token [redacted] [redacted] --id 3"),
+            ("run --token api_key: tulip7 --id 3", "run --token [redacted] [redacted] --id 3"),
+            ("run --token api_key = tulip7 --id 3", "run --token [redacted] = [redacted] --id 3"),
+            ("run --token token: cookie: a=tulip7; b=tulip8", "run --token [redacted] cookie: [redacted]"),
+            ("run --authorization Basic Bearer tulip7 now", "run --authorization Basic [redacted] [redacted] now"),
+            ("run `x --token Bearer tulip7` now", "run `x --token [redacted] [redacted]` now"),
+        ] {
+            assert_eq!(mask_credentials(text), want);
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    /// What follows an ordinary value stays readable.
+    #[test]
+    fn what_follows_an_option_s_value_stays_as_it_was() {
+        for (text, want) in [
+            ("run --token tulip7 the rest", "run --token [redacted] the rest"),
+            ("run --token Bearer", "run --token [redacted]"),
+            ("run --token Bearer --id 3", "run --token [redacted] --id 3"),
+            ("run --token tulip7: no access", "run --token [redacted] no access"),
+            ("run --no-token Basic access", "run --no-token Basic access"),
+            ("run --authorization Basic tulip7 now", "run --authorization Basic [redacted] now"),
+        ] {
+            assert_eq!(mask_credentials(text), want);
+        }
+    }
+
     #[test]
     fn space_separated_secret_flags_are_masked() {
         for (text, want) in [
