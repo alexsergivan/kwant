@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { whatsNewModule } from './bundle.mjs';
+import { standStill } from './standStill.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const chrome = [process.env.CHROMIUM, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
@@ -102,8 +103,7 @@ export async function readAddBox(page) {
 
 /** Every row's four buttons, in px: where they are, how much room their words have, and the icons that show. */
 export async function readRows(page) {
-  return page.evaluate(async () => {
-    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+  return standStill(page, () => {
     const px = (n) => Math.round(n * 100) / 100, box = (e) => e.getBoundingClientRect();
     return Object.fromEntries([...document.querySelectorAll('[data-routine-run]')].map((run) => {
       const group = run.parentElement, card = box(run.closest('li')), buttons = [...group.querySelectorAll(':scope > button')];
