@@ -937,6 +937,22 @@ impl Database {
         Ok(sqlx::query_scalar(sql).bind(chat).bind(mark).fetch_one(&self.pool).await?)
     }
 
+    /// Whether hand-off `id` waited for `after`, as its line in the chat says: since it was handed on, or
+    /// moved behind it later (see [`Self::move_parked_delegation`]).
+    pub async fn waited_for(&self, id: &str, after: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE meta IS NOT NULL AND json_valid(meta) \
+               AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ? \
+               AND (json_extract(meta, '$.after_delegation_id') = ? \
+                 OR EXISTS (SELECT 1 FROM json_each(meta, '$.moved_behind') WHERE value = ?)))",
+        )
+        .bind(id)
+        .bind(after)
+        .bind(after)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Ends a delegation that is still parked behind `after`; `false` when it isn't any more (it
     /// started, it ended, or it was opened again).
     pub async fn end_parked_delegation(&self, id: &str, after: &str, status: &str, error: &str) -> Result<bool, DbError> {
@@ -980,6 +996,32 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// [`Self::park_delegation_on`] for one that waits for `next` instead of `after`, not after it. Its
+    /// line in the chat, which says what it waited for first, notes `next` too, in the same write.
+    pub async fn move_parked_delegation(&self, id: &str, after: &str, task: &str, next: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let res = sqlx::query("UPDATE delegations SET task = ?, after_delegation_id = ? WHERE id = ? AND status = 'queued' AND after_delegation_id = ?")
+            .bind(task)
+            .bind(next)
+            .bind(id)
+            .bind(after)
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE messages SET meta = json_insert(meta, '$.moved_behind[#]', ?) WHERE meta IS NOT NULL AND json_valid(meta) \
+             AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ?",
+        )
+        .bind(next)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// The older delegations from `d`'s lead to `d`'s specialist in the same channel that were open
@@ -1251,12 +1293,42 @@ mod tests {
 
         // Moved, it can't be started for what it waited for before
         let old = one.after_delegation_id.clone().unwrap();
-        assert!(db.park_delegation_on(&one.id, &old, "with the old result", &new.id).await.unwrap());
+        let line = |d: &Delegation| {
+            let meta = serde_json::json!({"kind": "delegation_started", "delegation_id": d.id, "after_delegation_id": d.after_delegation_id});
+            let msg = crate::db::models::NewMessage {
+                channel_id: Some("c1".into()),
+                direct_kwant_id: None,
+                sender_role: "system".into(),
+                sender_id: "kwnt".into(),
+                text: "asked".into(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            };
+            let db = &db;
+            async move { db.insert_message_with(&msg, &crate::db::models::MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap() }
+        };
+        line(&one).await;
+        line(&two).await;
+        assert!(db.waited_for(&one.id, &old).await.unwrap() && !db.waited_for(&one.id, &new.id).await.unwrap());
+        assert!(db.move_parked_delegation(&one.id, &old, "with the old result", &new.id).await.unwrap());
+        assert!(!db.move_parked_delegation(&one.id, &old, "again", "another").await.unwrap());
         assert!(!db.unpark_delegation(&one.id, &old, "started early").await.unwrap());
         let now = db.get_delegation(&one.id).await.unwrap().unwrap();
         assert_eq!((now.task.as_str(), now.after_delegation_id.as_deref()), ("with the old result", Some(new.id.as_str())));
-        assert_eq!(found(new.clone()).await, [two.id], "and isn't moved twice");
-        assert!(db.unpark_delegation(&one.id, &new.id, "with both").await.unwrap());
+        assert_eq!(found(new.clone()).await, [two.id.clone()], "and isn't moved twice");
+
+        // It waited for each it was moved behind, and for nothing else
+        let newest = db.create_delegation(&task("lead", "an", Some("c1"))).await.unwrap().1;
+        assert!(db.move_parked_delegation(&one.id, &new.id, "with both", &newest.id).await.unwrap());
+        for (after, waited) in [(old.as_str(), true), (new.id.as_str(), true), (newest.id.as_str(), true), ("another", false)] {
+            assert_eq!(db.waited_for(&one.id, after).await.unwrap(), waited, "{after}");
+        }
+        assert!(!db.waited_for(&two.id, &new.id).await.unwrap(), "only the one that was moved");
+        // Its own bot's older task comes first, which is no move
+        assert!(db.park_delegation_on(&one.id, &newest.id, "with all", "own").await.unwrap());
+        assert!(!db.waited_for(&one.id, "own").await.unwrap());
+        assert!(db.unpark_delegation(&one.id, "own", "with all").await.unwrap());
     }
 
     #[tokio::test]
