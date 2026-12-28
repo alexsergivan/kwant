@@ -163,7 +163,8 @@ async fn too_late(state: &AppState, p: &ParkedTurn) {
         direct_kwant_id: p.direct_kwant_id.clone(),
         thread_id: p.thread_id.clone(),
     };
-    let line = stopped::reply_line(&format!("Your message waited {KEEP_HOURS} hours without an answer."));
+    // Names no button, unlike `stopped::reply_line`: the card may say Send again, Retry or Sign in again
+    let line = format!("Your message waited {KEEP_HOURS} hours without an answer. Send it again in the chat.");
     stopped::ask(state, &place, Some(&card.id), &line, Resume::ResendMessage).await;
 }
 

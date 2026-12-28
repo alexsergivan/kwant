@@ -269,8 +269,8 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
   return bare(title);
 }
 
-/** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
-const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
+/** The advice a stopped notice ends with (`src/server/stopped.rs`, `too_late` in `kept_messages.rs`), which the band's hint already gives by its button. */
+const RETRY_IN_CHAT = /\s*(?:Retry in the chat sends your message again|Send it again in the chat)\.\s*$/;
 
 /**
  * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).

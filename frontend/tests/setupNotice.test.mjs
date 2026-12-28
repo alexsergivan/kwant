@@ -197,8 +197,8 @@ test('a card whose message is not kept, or no longer, still offers Send again', 
 // kept-message-loose-ends: `parked_for`, from the same place, and how each hold ends
 const HOLDS = {
   spend_stopped: "today's spending stop lifts",
-  bot_budget: 'you raise its monthly budget or continue',
-  space_moving: "this space's move ends",
+  bot_budget: 'you raise its monthly budget or press Continue this month',
+  space_moving: "this space's move is over, if the space still runs here",
   space_moved: 'this space is back on this computer',
 };
 const plain = (html) => html.replace(/&#x27;/g, "'");
@@ -219,7 +219,7 @@ test('a card whose message something else holds too says what it waits for', () 
     assert.match(out, /<button[^>]*>.*Sign in again<\/button>/s, hold);
   }
   const key = held('bot_budget', false, { account: { ...SIGNED_OUT.account, fix: 'update_key' } });
-  assert.match(key, / Update it\. Architect answers your message when you raise its monthly budget or continue\./);
+  assert.match(key, / Update it\. Architect answers your message when you raise its monthly budget or press Continue this month\./);
 });
 
 test('a hold this app does not know, or on a card whose message no longer waits, changes nothing', () => {
