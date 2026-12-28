@@ -83,6 +83,8 @@ pub struct AuditTurn {
 #[derive(Default)]
 struct Inner {
     jobs: HashMap<String, Job>,
+    /// What is being saved and has no job yet (see [`TurnRegistry::arriving`]).
+    arriving: HashSet<String>,
     /// The Needs-you item a reply opened itself, by job and bot (see [`TurnRegistry::keep_ask`]).
     asks: HashMap<(String, String), String>,
     /// Whose busy browser step kwant follows up on, by job and bot (see [`TurnRegistry::mark_followed_up`]).
@@ -96,6 +98,8 @@ struct Inner {
     holds: HashMap<String, Hold>,
     /// [`HOLD_LIMIT`] unless a test shortened it.
     hold_limit: Option<Duration>,
+    /// [`REPLY_WAIT`] unless a test shortened it.
+    reply_wait: Option<Duration>,
     /// The pictures of a running turn, by turn id (see [`TurnRegistry::note_screenshot`]).
     pictures: HashMap<String, TurnPictures>,
     /// Why each bot has its status, its held sends and recent client message ids (H4/H3).
@@ -143,6 +147,10 @@ pub struct TurnPictures {
 /// person's answer ends within 5 minutes.
 pub const HOLD_LIMIT: Duration = Duration::from_secs(600);
 
+/// How long the check of a task waits at most for the turn that handed it in to end: that turn's
+/// reply is saved only then (see `missions::auditor::drive`).
+pub const REPLY_WAIT: Duration = Duration::from_secs(120);
+
 /// A lead's turn that started hand-offs with the `delegate` tool.
 enum Hold {
     /// Running: the hand-offs that ended meanwhile wait for it, by delegation id.
@@ -185,6 +193,18 @@ pub struct JobGuard {
 impl Drop for JobGuard {
     fn drop(&mut self) {
         self.registry.finish_job(&self.id);
+    }
+}
+
+/// Ends its note when dropped (see [`TurnRegistry::arriving`]).
+pub struct Arriving {
+    inner: Arc<Mutex<Inner>>,
+    key: String,
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).arriving.remove(&self.key);
     }
 }
 
@@ -400,6 +420,21 @@ impl TurnRegistry {
 
     pub fn has_job(&self, key: &str) -> bool {
         self.lock().jobs.values().any(|j| j.keys.iter().any(|k| k == key))
+    }
+
+    /// Notes that the person's message (or answer) `key` is about to be saved. Hold it until the job
+    /// of its turn has started: in between nothing else says that a turn is coming. Not a job, so
+    /// Stop and everything that asks for a chat's jobs see what they saw before.
+    pub fn arriving(&self, key: &str) -> Arriving {
+        self.lock().arriving.insert(key.to_string());
+        Arriving { inner: self.inner.clone(), key: key.to_string() }
+    }
+
+    /// Whether the turn of `key` is still to come or not over yet: [`Self::arriving`], or a job
+    /// holds it. Read at once, so the step from the one to the other is never seen as neither.
+    pub fn on_its_way(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner.arriving.contains(key) || inner.jobs.values().any(|j| j.keys.iter().any(|k| k == key))
     }
 
     /// Every key of the job holding `key`, its turns' ids among them; empty when no job holds it.
@@ -669,6 +704,16 @@ impl TurnRegistry {
         self.lock().hold_limit = Some(limit);
     }
 
+    /// How long a check waits for the owner's reply (see [`REPLY_WAIT`]).
+    pub fn reply_wait(&self) -> Duration {
+        self.lock().reply_wait.unwrap_or(REPLY_WAIT)
+    }
+
+    /// Shortens that wait (tests).
+    pub fn set_reply_wait(&self, limit: Duration) {
+        self.lock().reply_wait = Some(limit);
+    }
+
     /// Notes the fresh tokens a running turn used so far, as its engine reports them.
     pub fn saw_usage(&self, turn_id: &str, fresh: u64) {
         let mut inner = self.lock();
@@ -855,12 +900,15 @@ pub fn stall_stop_line(kwant_name: &str, secs: u64, retried: bool) -> String {
     }
 }
 
-/// One turn's place under the caps; frees it on drop.
+/// One turn's place: its share of the caps and, for a reply in a chat, that chat. Frees both on drop.
 pub struct Slot {
     limiter: Limiter,
     kwant_id: String,
     /// The bot-and-chat key it holds, if any (see [`chat_key`]).
     chat: Option<String>,
+    /// It counts toward the per-agent and server-wide caps. `false` between [`Self::free_share`]
+    /// and [`Self::join`]: only the chat is held then.
+    share: bool,
 }
 
 impl Slot {
@@ -868,11 +916,35 @@ impl Slot {
     pub fn holds_chat(&self) -> bool {
         self.chat.is_some()
     }
+
+    /// The slot counts toward the caps, so a turn can run on it.
+    pub fn has_share(&self) -> bool {
+        self.share
+    }
+
+    /// Gives back the share of the caps and keeps the chat, so another turn this one waits for can
+    /// run even with both caps at 1. A slot without a chat is left as it is.
+    pub fn free_share(&mut self) {
+        if self.chat.is_some() && std::mem::take(&mut self.share) {
+            self.limiter.release(&self.kwant_id, None, true);
+        }
+    }
+
+    /// Takes over the share of `other`, a slot of the same bot without a chat, after
+    /// [`Self::free_share`].
+    pub fn join(&mut self, mut other: Slot) {
+        if !self.share && other.kwant_id == self.kwant_id {
+            self.share = std::mem::take(&mut other.share);
+        }
+    }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.limiter.release(&self.kwant_id, self.chat.as_deref());
+        // A joined slot has nothing left to free
+        if self.share || self.chat.is_some() {
+            self.limiter.release(&self.kwant_id, self.chat.as_deref(), self.share);
+        }
     }
 }
 
@@ -921,9 +993,12 @@ impl LimiterState {
         }
     }
 
-    fn put_back(&mut self, kwant_id: &str, chat: Option<&str>) {
+    fn put_back(&mut self, kwant_id: &str, chat: Option<&str>, share: bool) {
         if let Some(c) = chat {
             self.busy_chats.remove(c);
+        }
+        if !share {
+            return;
         }
         self.total = self.total.saturating_sub(1);
         if let Some(n) = self.running.get_mut(kwant_id) {
@@ -1016,10 +1091,10 @@ impl Limiter {
         result.map_err(|(position, reason)| Wait { rx, position, reason })
     }
 
-    fn release(&self, kwant_id: &str, chat: Option<&str>) {
+    fn release(&self, kwant_id: &str, chat: Option<&str>, share: bool) {
         let returned = {
             let mut s = self.lock();
-            s.put_back(kwant_id, chat);
+            s.put_back(kwant_id, chat, share);
             self.dispatch(&mut s)
         };
         // Slots a waiter gave up on are dropped here, outside the lock (their drop releases again)
@@ -1042,7 +1117,7 @@ impl Limiter {
             }
             let Some(w) = s.waiting.remove(i) else { break };
             s.take(&kwant_id, w.chat.as_deref());
-            if let Err(slot) = w.tx.send(Slot { limiter: self.clone(), kwant_id, chat: w.chat }) {
+            if let Err(slot) = w.tx.send(Slot { limiter: self.clone(), kwant_id, chat: w.chat, share: true }) {
                 unclaimed.push(slot);
             }
         }
@@ -1368,6 +1443,26 @@ mod tests {
         assert!(r.has_job("thread-9"));
     }
 
+    /// kept-message-survives-a-check-in-between: a message is on its way from before it is saved until
+    /// its job ends, with no gap when the job takes over, and it is no job before that.
+    #[test]
+    fn a_message_is_on_its_way_from_its_save_to_the_end_of_its_job() {
+        let r = TurnRegistry::default();
+        assert!(!r.on_its_way("m1"));
+        let arriving = r.arriving("m1");
+        assert!(r.on_its_way("m1") && !r.on_its_way("m2"));
+        assert!(!r.has_job("m1"), "nothing for Stop to end yet");
+        assert_eq!(r.stop("m1"), 0);
+        let job = r.start_job(["m1", "chat"]);
+        drop(arriving);
+        assert!(r.on_its_way("m1"));
+        drop(job);
+        assert!(!r.on_its_way("m1"));
+        // A send that ends without a turn leaves nothing behind
+        drop(r.arriving("m1"));
+        assert!(!r.on_its_way("m1"));
+    }
+
     /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.
     #[test]
     fn a_persons_stop_wins_over_the_sweeps_in_either_order() {
@@ -1564,6 +1659,57 @@ mod tests {
         drop(first);
         let _next = next.rx.await.unwrap();
         assert_eq!(l.load("a"), (1, 1, 0));
+    }
+
+    /// second-go-keeps-the-chats-place: with both caps at 1, a turn that waits for another bot's
+    /// turn gives back its share and keeps its chat; nobody else gets into the chat meanwhile.
+    #[tokio::test]
+    async fn a_freed_share_keeps_the_chat_and_joins_a_new_one() {
+        let l = Limiter::new(1, 1);
+        let mut held = l.try_acquire_in("a", Some("c1")).ok().unwrap();
+        let mut second = l.try_acquire_in("a", Some("c1")).err().unwrap();
+        assert!(l.try_acquire("b").is_err(), "no room while the share is held");
+        held.free_share();
+        assert!(held.holds_chat() && !held.has_share());
+        assert_eq!(l.load("a").0, 0);
+        assert!(second.rx.try_recv().is_err(), "the chat is still taken");
+
+        // The other bot's turn runs on the freed share; then this one takes a share again
+        let view = l.try_acquire("b").ok().unwrap();
+        let share = l.try_acquire("a").err().unwrap();
+        drop(view);
+        held.join(share.rx.await.unwrap());
+        assert!(held.holds_chat() && held.has_share());
+        assert_eq!((l.load("a").0, l.load("a").1), (1, 1), "one share, not two");
+        assert!(second.rx.try_recv().is_err(), "the chat is still taken");
+
+        drop(held);
+        let second = second.rx.await.unwrap();
+        assert!(second.holds_chat() && second.has_share());
+        assert_eq!(l.load("a"), (1, 1, 0));
+        drop(second);
+        assert_eq!(l.load("a"), (0, 0, 0));
+    }
+
+    /// ...and dropped while it holds only its chat, it frees that chat and no one's share.
+    #[tokio::test]
+    async fn a_slot_dropped_without_its_share_frees_only_the_chat() {
+        let l = Limiter::new(2, 2);
+        let mut held = l.try_acquire_in("a", Some("c1")).ok().unwrap();
+        let _elsewhere = l.try_acquire_in("a", Some("c2")).ok().unwrap();
+        held.free_share();
+        held.free_share();
+        assert_eq!((l.load("a").0, l.load("a").1), (1, 1), "freed once");
+        let second = l.try_acquire_in("a", Some("c1")).err().unwrap();
+        assert_eq!(second.reason, "agent_busy");
+        drop(held);
+        let _second = second.rx.await.unwrap();
+        assert_eq!(l.load("a"), (2, 2, 0));
+
+        // A slot without a chat keeps its share: nothing would be left of it
+        let mut plain = Limiter::new(1, 1).try_acquire("a").ok().unwrap();
+        plain.free_share();
+        assert!(plain.has_share());
     }
 
     /// The bug from 2026-11-09: two messages to one bot in one chat while its first turn ran. The

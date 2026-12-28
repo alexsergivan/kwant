@@ -462,6 +462,26 @@ async fn the_newest_lost_sign_in_is_named() {
     }
 }
 
+/// signed-out-asks-per-account, guard: of several lost sign-ins the space still names the newest
+/// refusal, whatever the engine, and without one the first that the check found.
+#[tokio::test]
+async fn of_several_lost_sign_ins_the_same_one_is_named_as_before() {
+    let env = setup("good", &[EngineId::Claude, EngineId::Codex]).await;
+    let work = env.own_folder_account("claude").await;
+    let codex = env.own_folder_account_named("codex", "Second").await;
+    assert_eq!(env.named().await, None, "every account is signed in");
+    env.check_finds_in(&codex, "out").await;
+    env.check_finds_in(&work, "out").await;
+    env.check_finds("out").await;
+    assert_eq!(env.named().await.as_deref(), Some("prf_system_claude"), "nothing refused: the first one the check found");
+    env.refused(&codex, 2).await;
+    assert_eq!(env.named().await.as_ref(), Some(&codex), "a refusal goes before what the check found");
+    env.refused("prf_system_claude", 3).await;
+    assert_eq!(env.named().await.as_ref(), Some(&codex), "an older refusal changes nothing");
+    env.refused(&work, 1).await;
+    assert_eq!(env.named().await.as_ref(), Some(&work), "the newest refusal");
+}
+
 /// The night the sign-in runs out: the run fails, and nobody reads or hears about it.
 #[tokio::test]
 async fn an_overnight_run_on_an_expired_sign_in_posts_and_sends_nothing() {

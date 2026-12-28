@@ -68,12 +68,23 @@ function live(t, kwant = 'in') {
   });
   const kept = ui.keepStreamOpen({
     open: () => {
-      const s = { onopen: null, onerror: null, closed: false, close() { this.closed = true; } };
+      const heard = {};
+      const s = {
+        onopen: null,
+        onerror: null,
+        closed: false,
+        close() { this.closed = true; },
+        addEventListener: (type, fn) => (heard[type] = fn),
+        /** The server's `alive`, or any other `message`. */
+        hear: (type) => heard[type]?.({}),
+      };
       app.streams.push(s);
       return s;
     },
     onOpen: () => link.open(),
     onError: () => link.error(),
+    held: () => link.waiting(),
+    clock: () => now,
     signedIn: (left) => ui.streamSignInCheck(undefined, left),
     onSignedOut: () => app.out++,
     onReach: (answered) => {
@@ -119,7 +130,8 @@ test('The stream opens after all: the waiting line goes away, with no "Back onli
   const app = await waiting(t);
   await tick(FIRST);
   app.last().onopen();
-  await tick(60_000);
+  await tick(15_000);
+  app.last().hear('alive');
   assert.deepEqual(app.shown, ['waiting', 'online']);
 });
 
@@ -262,7 +274,7 @@ test('A blip shows nothing (guard)', async (t) => {
 
 test('An open stream asks nothing and leaves no timer (guard)', async (t) => {
   const app = live(t);
-  await tick(12_000);
+  await tick(2000);
   app.last().onopen();
   const n = app.checks.length;
   assert.equal(timers.size, 0);

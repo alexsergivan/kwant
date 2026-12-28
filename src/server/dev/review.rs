@@ -2,10 +2,10 @@
 //! isn't the author (D7). Rules give the risk, the test-tamper flags and the security tiles; the
 //! reviewer's one turn gives the intent check and the findings.
 
-use super::facts::{Author, DevFacts};
+use super::facts::{Author, DevFacts, DIFF_CHARS};
 use super::tickets::brief::TicketCheck;
 use super::map::cards::{self as map_cards, MapView, Proposal};
-use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, text_field, Model, DATA_RULES};
+use super::generate::{ask_json, ask_json_big_first, cut_of, diff_text_in, fence_safe, json_object, text_field, Model, DATA_RULES};
 use super::risk::{self, Inputs, Risk};
 use super::tamper::{self, Flag};
 use crate::db::dev_mode::{FAILED, READY};
@@ -394,8 +394,8 @@ struct LeftOut {
     unread: Option<Value>,
 }
 
-fn prompt(facts: &DevFacts, reviewer: &Kwant, rules: &Risk, flags: &[Flag], ticket: Option<&TicketCheck>) -> (String, LeftOut) {
-    let (diff, unread) = diff_text(&facts.files);
+fn prompt(facts: &DevFacts, reviewer: &Kwant, rules: &Risk, flags: &[Flag], ticket: Option<&TicketCheck>, room: usize) -> (String, LeftOut) {
+    let (diff, unread) = diff_text_in(&facts.files, room);
     let cut = cut_of(facts, unread.len());
     // Nothing from the PR or the task can close the <pr> or <task> fence
     let diff = fence_safe(&diff);
@@ -515,11 +515,17 @@ pub(super) async fn card_with_map<M: Model>(
     let mut proposal = None;
     let mut left_out = LeftOut { cut: facts.cut.clone(), unread: None };
     if let (Some(p), Some(model)) = (picked, model) {
-        let (mut text, c) = prompt(facts, &p.bot, &rules, &flags, ticket);
-        if let Some(view) = map {
-            text = format!("{text}\n\n{}", map_cards::prompt(view, true));
-        }
-        left_out = c;
+        let prompt_in = |room: usize| {
+            let (text, c) = prompt(facts, &p.bot, &rules, &flags, ticket, room);
+            match map {
+                Some(view) => (format!("{text}\n\n{}", map_cards::prompt(view, true)), c),
+                None => (text, c),
+            }
+        };
+        let (text, usual) = prompt_in(DIFF_CHARS);
+        // More room only changes a prompt that left something out
+        let big = (model.room() > DIFF_CHARS && usual.unread.is_some()).then(|| prompt_in(model.room())).filter(|(t, _)| *t != text);
+        left_out = usual;
         let parse = |r: &str| -> Result<(Reply, Vec<TicketRow>, Option<Proposal>), String> {
             let reply = parse_reply(r, &paths)?;
             let rows = match ticket {
@@ -533,7 +539,16 @@ pub(super) async fn card_with_map<M: Model>(
             };
             Ok((reply, rows, proposal))
         };
-        match ask_json(model, &text, parse).await {
+        let answer = match big {
+            None => ask_json(model, &text, parse).await,
+            Some((big, c)) => ask_json_big_first(model, &big, &text, parse).await.map(|(a, from_big)| {
+                if from_big {
+                    left_out = c;
+                }
+                a
+            }),
+        };
+        match answer {
             Ok((r, t, m)) => (reply, ticket_rows, proposal) = (Some(r), t, m),
             Err(e) => (status, error) = (FAILED, Some(e)),
         }
@@ -888,6 +903,69 @@ mod tests {
         }
     }
 
+    /// A push of 150,000 characters: 5 code files and a test, 25,000 each.
+    fn big_push() -> DevFacts {
+        let patch = "+x\n".repeat(8_333);
+        let paths = ["src/server/reactions.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "tests/a.rs"];
+        let files = paths.iter().map(|p| super::super::facts::FileDiff { path: p.to_string(), status: "added".into(), additions: 8_333, deletions: 0, patch: Some(patch.clone()), previous_path: None }).collect();
+        DevFacts { files, cut: None, ..review_facts(303) }
+    }
+
+    async fn reviewed(facts: &DevFacts, room: usize, replies: Vec<Result<String, String>>) -> (&'static str, Value, Stub) {
+        let picked = Picked { bot: bot("kw_demo_rigel", "Rigel", "codex"), engine: Some("codex".into()), same_engine: false };
+        let mut m = Stub::new(replies);
+        m.room = room;
+        let (status, c) = card(facts, Some(&picked), Some(&mut m)).await;
+        (status, c, m)
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_with_room_reads_a_big_push_whole() {
+        use super::super::facts::BIG_DIFF_CHARS;
+        let f = big_push();
+        let (status, c, m) = reviewed(&f, BIG_DIFF_CHARS, vec![Ok(GOOD.into())]).await;
+        assert_eq!((status, m.prompts.len()), (READY, 1));
+        assert!(f.files.iter().all(|x| m.prompts[0].contains(&format!("--- {} (added", x.path))));
+        assert!(!m.prompts[0].contains("Not shown"));
+        assert!(c["cut"].is_null() && c.get("unread").is_none(), "{c}");
+        // The usual room reads two of the six, as before
+        let (_, c, m) = reviewed(&f, DIFF_CHARS, vec![Ok(GOOD.into())]).await;
+        assert!(m.prompts[0].len() < 70_000 && m.limits == [None]);
+        assert_eq!((c["unread"]["read"].as_u64(), c["unread"]["files"].as_u64()), (Some(2), Some(6)), "{c}");
+    }
+
+    #[tokio::test]
+    async fn a_big_review_that_fails_is_tried_once_more_in_the_usual_room() {
+        use super::super::facts::BIG_DIFF_CHARS;
+        let f = big_push();
+        let (_, _, usual) = reviewed(&f, DIFF_CHARS, vec![Ok(GOOD.into())]).await;
+        for first in [Err("prompt is too long".to_string()), Ok("Here is my review".to_string())] {
+            let (status, c, m) = reviewed(&f, BIG_DIFF_CHARS, vec![first, Ok(GOOD.into())]).await;
+            assert_eq!((status, m.prompts.len()), (READY, 2), "{c}");
+            assert!(m.prompts[0].len() > 150_000);
+            assert!(m.prompts[1].starts_with(&usual.prompts[0]), "the second try is the usual prompt");
+            // The card says what the review that answered read, not the one that failed
+            assert_eq!((c["unread"]["read"].as_u64(), c["cut"].as_str()), (Some(2), Some("diff cut, 4 files not read")), "{c}");
+            // Both tries fit in a push's 12 minutes
+            assert!(m.limits.iter().all(|l| l.is_some_and(|l| l.as_secs() * 2 <= 12 * 60)) && m.limit.is_none());
+        }
+        // Both fail: the card fails, after two turns and no more
+        let (status, _, m) = reviewed(&f, BIG_DIFF_CHARS, vec![Err("down".into()), Err("down".into())]).await;
+        assert_eq!((status, m.prompts.len()), (FAILED, 2));
+    }
+
+    #[tokio::test]
+    async fn a_push_under_the_limit_sends_the_same_prompt_in_any_room() {
+        use super::super::facts::BIG_DIFF_CHARS;
+        let mut f = big_push();
+        f.files.truncate(2);
+        let (_, a, usual) = reviewed(&f, DIFF_CHARS, vec![Ok(GOOD.into())]).await;
+        let (_, b, big) = reviewed(&f, BIG_DIFF_CHARS, vec![Ok(GOOD.into())]).await;
+        assert_eq!(usual.prompts, big.prompts);
+        assert_eq!(a, b);
+        assert_eq!(big.limits, [None], "and the usual time");
+    }
+
     #[tokio::test]
     async fn a_reviewer_that_errored_is_not_swapped_for_another() {
         // A flaky turn isn't a refusal: the card fails as before, and the pre-push check's own
@@ -1180,7 +1258,7 @@ mod tests {
         let rigel = bot("kw_demo_rigel", "Rigel", "codex");
         let flags = tamper::check(&f.files);
         let rules = risk::assess(&Inputs { files: &f.files, first_edit_files: &f.first_edit_files, tamper: &flags, ..Default::default() });
-        let (p, _) = prompt(&f, &rigel, &rules, &flags, None);
+        let (p, _) = prompt(&f, &rigel, &rules, &flags, None, DIFF_CHARS);
         // The fence's own tags; the rules text that names them is left out
         let lower = p[..p.find(DATA_RULES).unwrap()].to_lowercase();
         assert_eq!((lower.matches("</pr>").count(), lower.matches("</task>").count(), lower.matches("<pr>").count()), (1, 1, 1), "{p}");

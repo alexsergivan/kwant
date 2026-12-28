@@ -73,7 +73,7 @@ test('page: title, today\'s Routines content, the add row, and no This space / A
   // The phone gets Back to Pinned; the desktop shows the icon instead.
   const ph = ui.page({ kwants, channels: [], phone: true, onBack: noop });
   assert.match(ph, /aria-label="Back to Pinned"/);
-  assert.match(ph, /placeholder="Add a routine, press Enter"/, 'the phone mockup\'s short add row');
+  assert.match(ph, /placeholder="Add a routine"/, 'the phone\'s short add row: whole at every width');
   assert.match(ph, /class="group -mr-1\.5 flex min-h-11/, 'the Enter keycap is a 44 px target');
 });
 

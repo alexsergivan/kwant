@@ -2009,8 +2009,8 @@ pub(super) struct Relay<'a> {
 /// doesn't hand it more, and the lead's same line again isn't sent ([`STILL_ON_IT`]).
 /// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
 /// the channel says "database error" for each teammate asked.
-/// `resumed`: the person pressed Continue on such a notice: only these teammates are handed the
-/// work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
+/// `resumed`: the person pressed Continue on such a notice: only the teammates it held back are
+/// handed the work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
 /// see [`super::mention_push`]).
 pub(super) async fn delegate_mentions(
     scope: &TurnScope,
@@ -2018,7 +2018,7 @@ pub(super) async fn delegate_mentions(
     text: &str,
     user_prompt: &str,
     just_reported: &[String],
-    resumed: Option<&[String]>,
+    resumed: Option<&super::budget::HeldBack>,
     relay: Option<&Relay<'_>>,
 ) -> Vec<String> {
     let Some(cid) = scope.channel_id.clone() else { return Vec::new() };
@@ -2038,7 +2038,7 @@ pub(super) async fn delegate_mentions(
         report_skipped(scope, skipped).await;
         return Vec::new();
     }
-    let earlier = scope.state.db.list_delegations(Some(&lead.id), None, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
+    let earlier = scope.state.db.list_delegations_from_channel(&lead.id, &cid, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
     // When the request started; a Continue has a fresh allowance, so it counts nothing
     let since = match resumed {
         Some(_) => Ok(None),
@@ -2051,11 +2051,7 @@ pub(super) async fn delegate_mentions(
         tracing::warn!(lead = %lead.id, context = %cid, "the earlier hand-offs can't be read, so nothing is handed on: {why}");
     }
     let since = since.ok().flatten();
-    let mine: Vec<_> = earlier
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| d.origin_channel_id.as_deref() == Some(cid.as_str()))
-        .collect();
+    let mine = earlier.unwrap_or_default();
     let open: Vec<&str> = mine.iter().filter(|d| d.is_open()).map(|d| d.specialist_kwant_id.as_str()).collect();
     // Delegations this user message already started, counting earlier follow-up rounds
     let mut this_request: Vec<_> = match resumed {
@@ -2074,7 +2070,7 @@ pub(super) async fn delegate_mentions(
     let mut wait_on: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for &i in &found.targets {
         let k = &scope.teammates[i];
-        if not_a_handoff(&k.id) || targets.iter().any(|t| t.id == k.id) || resumed.is_some_and(|ids| !ids.contains(&k.id)) {
+        if not_a_handoff(&k.id) || targets.iter().any(|t| t.id == k.id) || resumed.is_some_and(|r| !r.waiting.contains(&k.id)) {
             continue;
         }
         if relay.is_some() && crate::router::only_credited(text, &k.name) {
@@ -2135,7 +2131,7 @@ pub(super) async fn delegate_mentions(
     // 2026-10-30: five "@Frontend, please …" lines made one card)
     let line_task = |line: &str| {
         format!(
-            "{task}\n\nYour task is this line of {lead}'s message only:\n{line}\n{lead} sent each line that mentions you as a \
+            "{task}{LINE_TASK}{lead}'s message only:\n{line}\n{lead} sent each line that mentions you as a \
             task of its own, so the other lines are not part of this one.",
             lead = lead.name,
         )
@@ -2185,28 +2181,39 @@ pub(super) async fn delegate_mentions(
             }
             continue;
         }
-        // Waits for its own earlier task still open here, else for a teammate started here, or
-        // for one still on an earlier task from this chat
-        let after = match (wait_on.get(&specialist.id), after_of.get(&specialist.id)) {
-            (Some(own), _) => Some(own.clone()),
-            (None, Some(p)) => {
-                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
-                let asked = targets_mentioned(&found.targets, scope, p);
-                // Asked in this message and refused: an older task it is still on isn't the one meant,
-                // unless that is why it was refused, or the message only credited it
-                let refused = asked && skipped.iter().any(|(n, why)| *n == name && why != STILL_ON_IT && why != CREDIT_ONLY);
-                let earlier = || mine.iter().find(|d| !refused && d.is_open() && &d.specialist_kwant_id == p).map(|d| d.id.clone());
-                match started.get(p).cloned().or_else(earlier) {
-                    Some(id) => Some(id),
-                    None if asked => {
-                        skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
+        // Waits for a teammate started here, or before the pause this carries on from, or for one
+        // still on an earlier task from this chat; else for its own earlier task still open here.
+        // With both, its own is waited for once the teammate's result is in (delegation.rs `release`)
+        let own = wait_on.get(&specialist.id).cloned();
+        let mut before_the_pause = false;
+        let mut awaited = None;
+        if let Some(p) = after_of.get(&specialist.id) {
+            awaited = started.get(p).cloned();
+            if let (None, Some(id)) = (&awaited, resumed.and_then(|r| r.waits_for(&specialist.id))) {
+                match scope.state.db.get_delegation(id).await {
+                    Ok(d) => awaited = d.map(|d| d.id),
+                    Err(why) => {
+                        tracing::warn!(delegation = %id, specialist = %specialist.id, "what a held-back task waits for can't be read, so it isn't sent: {why}");
+                        skipped.push((specialist.name.clone(), "database error".to_string()));
                         continue;
                     }
-                    None => None,
                 }
+                before_the_pause = awaited.is_some();
             }
-            (None, None) => None,
-        };
+            let asked = targets_mentioned(&found.targets, scope, p);
+            let refused = asked && (refused_here(scope, &skipped, p) || resumed.is_some_and(|r| r.wasnt_sent(p, &specialist.id)));
+            if awaited.is_none() && !refused {
+                awaited = still_on(&mine, p);
+            }
+            if awaited.is_none() && asked && own.is_none() {
+                let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
+                continue;
+            }
+        }
+        // One that ended meanwhile would be nothing to wait for, and then neither would its own task
+        let ended_counts = before_the_pause || (awaited.is_some() && own.is_some());
+        let after = awaited.or(own);
         let req = super::delegation::StartRequest {
             lead: lead.clone(),
             specialist: specialist.clone(),
@@ -2223,7 +2230,7 @@ pub(super) async fn delegate_mentions(
             relayed_from: relay.map(|r| r.source.id.clone()),
             lead_turn: None,
         };
-        match super::delegation::create(&scope.state, req).await {
+        match super::delegation::create_after(&scope.state, req, ended_counts).await {
             Ok(c) => {
                 started.insert(specialist.id.clone(), c.delegation.id.clone());
                 asked_now.push((specialist.id.clone(), key));
@@ -2242,11 +2249,42 @@ pub(super) async fn delegate_mentions(
     for c in created {
         c.start(&scope.state).await;
     }
+    // Whom each held-back one waits for is settled now, while this request's hand-offs are known: by
+    // the time the person presses Continue, that one may have finished
+    let mut waits_for = std::collections::HashMap::new();
+    for c in &capped {
+        let Some(p) = after_of.get(&c.id) else { continue };
+        let asked = targets_mentioned(&found.targets, scope, p);
+        let held_too = capped.iter().any(|k| &k.id == p);
+        let finished = || this_request.iter().rev().find(|d| &d.specialist_kwant_id == p && (asked || d.status == "completed")).map(|d| d.id.clone());
+        let id = match started.get(p).map(String::as_str).or_else(|| resumed.and_then(|r| r.waits_for(&c.id))) {
+            Some(id) => Some(id.to_string()),
+            // It gets its own task on Continue, or it was refused: an older one isn't the one meant
+            None if held_too || (asked && refused_here(scope, &skipped, p)) => None,
+            None => still_on(&mine, p).or_else(finished),
+        };
+        if let Some(id) = id {
+            waits_for.insert(c.id.clone(), id);
+        }
+    }
     report_skipped(scope, skipped).await;
     if !capped.is_empty() {
-        super::budget::pause_capped(scope, lead, &capped, this_request.len() + sent, text, user_prompt).await;
+        super::budget::pause_capped(scope, lead, &capped, &waits_for, this_request.len() + sent, text, user_prompt).await;
     }
     ids
+}
+
+/// Whether teammate `id`, asked in this message, was refused: an older task it is still on isn't the
+/// one another teammate is to wait for then, unless that is why it was refused, or the message only
+/// credited it.
+fn refused_here(scope: &TurnScope, skipped: &[(String, String)], id: &str) -> bool {
+    let name = scope.teammates.iter().find(|k| k.id == id).map(|k| k.name.as_str());
+    skipped.iter().any(|(n, why)| Some(n.as_str()) == name && why != STILL_ON_IT && why != CREDIT_ONLY)
+}
+
+/// The newest hand-off among `mine` (newest first) teammate `id` is still on.
+fn still_on(mine: &[crate::db::threads::Delegation], id: &str) -> Option<String> {
+    mine.iter().find(|d| d.is_open() && d.specialist_kwant_id == id).map(|d| d.id.clone())
 }
 
 /// When the current request's hand-offs are counted from: the later of the person's last message
@@ -2267,6 +2305,15 @@ fn request_start(messages: &[crate::db::models::Message]) -> Option<chrono::Date
     user.max(resumed).or_else(|| messages.first().and_then(|m| m.created_at))
 }
 
+/// Starts what a teammate given one line of several reads after the message they are all from.
+const LINE_TASK: &str = "\n\nYour task is this line of ";
+
+/// Whether hand-off task `other` is another line of the message `task` is a line of: those run side
+/// by side.
+pub(super) fn lines_of_one_message(task: &str, other: &str) -> bool {
+    task.rfind(LINE_TASK).is_some_and(|at| other.starts_with(&task[..at + LINE_TASK.len()]))
+}
+
 /// What a hand-off asks of `name`, normalised (trimmed, lowercased, whitespace collapsed), for the
 /// exact-repeat guard: the line it was given when it was sent one line of several, else the lines
 /// that @mention it in what the lead (or a relaying teammate) said, after the last "mentioned you".
@@ -2274,8 +2321,7 @@ fn request_start(messages: &[crate::db::models::Message]) -> Option<chrono::Date
 /// there, so it grows each round. The same lead line asked twice matches; a reworded one doesn't.
 /// Earlier hand-offs that ended `failed` are not compared, so an identical retry goes out.
 pub fn repeat_key(task: &str, name: &str) -> String {
-    const LINE: &str = "\n\nYour task is this line of ";
-    let asked = match task.rfind(LINE).and_then(|at| task[at..].split_once("only:\n")) {
+    let asked = match task.rfind(LINE_TASK).and_then(|at| task[at..].split_once("only:\n")) {
         Some((_, rest)) => rest.lines().next().unwrap_or_default().to_string(),
         None => {
             let said = task.rfind(" mentioned you").map_or(task, |at| &task[at..]);
@@ -2625,11 +2671,12 @@ pub(super) struct TurnOpts {
     /// 13a: what the held turn this decided reply replaces left (a declined card, a failed last
     /// step), so the save step counts it like the turn's own (see [`super::decide::Held`]).
     pub(super) failed_before: super::delivery_check::FailedBefore,
-    /// The chat slot passed from a turn to its delivery continuation: the first turn leaves its
-    /// slot here when it holds the chat and the save step asked for a continuation, and the
-    /// continuation starts on it instead of queueing. So a message that arrived meanwhile (and
-    /// waits for the chat, P6) never gets in between the reply and its continuation. Empty for
-    /// every other turn, and for a decided reply (which holds no chat): that continuation queues.
+    /// The chat slot passed along the turns of one ask: a turn that holds its chat leaves its slot
+    /// here however it ends ([`TurnSlot`]), and the next one (a held reply's second go, the
+    /// delivery check's continuation) starts on it instead of queueing. So a message that arrived
+    /// meanwhile (and waits for the chat, P6) never gets in between. [`try_kwant_turn`] makes it and
+    /// drops it, and the slot left in it, once the ask has its last reply. Empty after a turn that
+    /// holds no chat: what follows that one queues.
     pub(super) chat_handover: Option<ChatHandover>,
     /// Who started the turn, for the status's `turn.source` (H4): the sender of a chat message, a
     /// bot's hand-off or a routine's run. `None`: no source is sent (kwant started the turn).
@@ -2674,6 +2721,47 @@ pub(super) struct TurnOpts {
 
 /// See [`TurnOpts::chat_handover`].
 pub(super) type ChatHandover = std::sync::Arc<std::sync::Mutex<Option<super::turns::Slot>>>;
+
+/// A running turn's slot. However the turn ends (a reply, an error, a stop), a slot that holds the
+/// chat goes back to the turn's [`TurnOpts::chat_handover`]; any other is freed.
+struct TurnSlot {
+    slot: Option<super::turns::Slot>,
+    handover: Option<ChatHandover>,
+}
+
+impl TurnSlot {
+    /// The slot an earlier turn of the ask left in `handover`, if any.
+    fn handed(handover: Option<ChatHandover>) -> Self {
+        let slot = handover.as_ref().and_then(|h| h.lock().ok()?.take());
+        Self { slot, handover }
+    }
+
+    /// The turn can run on it (see [`super::turns::Slot::free_share`]).
+    fn has_share(&self) -> bool {
+        self.slot.as_ref().is_some_and(|s| s.has_share())
+    }
+
+    fn add(&mut self, taken: super::turns::Slot) {
+        match &mut self.slot {
+            Some(slot) => slot.join(taken),
+            None => self.slot = Some(taken),
+        }
+    }
+
+    /// Nothing follows the turn in its chat: the slot is freed now.
+    fn free(&mut self) {
+        self.slot = None;
+    }
+}
+
+impl Drop for TurnSlot {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot.take().filter(|s| s.holds_chat()) else { return };
+        if let Some(Ok(mut left)) = self.handover.as_ref().map(|h| h.lock()) {
+            *left = Some(slot);
+        }
+    }
+}
 
 /// See [`TurnOpts::delivery_seen`].
 pub(super) type DeliverySeen = std::sync::Arc<std::sync::Mutex<super::delivery_check::Seen>>;
@@ -2872,10 +2960,11 @@ pub(super) async fn try_kwant_turn(
     // step leaves its prompt here when the reply missed what the person expected
     let next = opts.continuation_slot();
     opts.delivery_next = next.clone();
-    // ...and the first turn's chat slot, so the continuation runs on it, never queued behind it or
-    // behind a message that waits for the chat (P6's one turn per bot per chat)
-    let handover = next.as_ref().map(|_| ChatHandover::default());
-    opts.chat_handover = handover.clone();
+    // ...and the first turn's chat slot, so a held reply's second go and the continuation run on it,
+    // never queued behind it or behind a message that waits for the chat (P6's one turn per bot per
+    // chat). It is freed when this fn is done with it
+    let handover = ChatHandover::default();
+    opts.chat_handover = Some(handover.clone());
     // A new delivery: what this ask's turns share (see [`TurnOpts::delivery_seen`])
     opts.delivery_seen = Some(DeliverySeen::default());
     let carried = Carried::of(&opts);
@@ -3128,7 +3217,7 @@ impl Carried {
         self,
         plan: Option<crate::router::delivery::DeliveryPlan>,
         label: &'static str,
-        handover: Option<ChatHandover>,
+        handover: ChatHandover,
         first_id: Option<String>,
     ) -> TurnOpts {
         let delivery_seen = self.delivery_seen.clone();
@@ -3141,7 +3230,7 @@ impl Carried {
             extra_meta: Some(extra),
             delivery: plan.map(Box::new),
             delivery_continued: true,
-            chat_handover: handover,
+            chat_handover: Some(handover),
             delivery_seen,
             ..self.into_opts()
         }
@@ -3166,10 +3255,12 @@ async fn try_kwant_turn_once(
         ..Default::default()
     }));
     opts.hook = Some(hook.clone());
+    // A held reply's second go starts on this turn's chat slot
+    let handover = opts.chat_handover.clone();
     let reply = turn_once(scope, target_kwant, prompt, opts).await;
     let held = hook.lock().ok().and_then(|mut h| h.held.take());
     match (reply, held) {
-        (Ok(_), Some(held)) => Ok(super::decide::decide(scope, target_kwant, held).await),
+        (Ok(_), Some(held)) => Ok(super::decide::decide(scope, target_kwant, held, handover).await),
         (reply, _) => reply,
     }
 }
@@ -3247,23 +3338,24 @@ pub(super) async fn turn_once(
     // for that reply (queued, "agent_busy") instead of starting a parallel turn (P6, 2026-11-09).
     // Unsaved views and purpose turns (checks, audits) aren't replies in the chat.
     let one_per_chat = !opts.unsaved && opts.purpose.is_none() && !opts.beside_running;
-    // A delivery continuation starts on the slot its first turn handed over (see
+    // A second go or a delivery continuation starts on the slot the turn before it handed over (see
     // [`TurnOpts::chat_handover`]); every other turn takes one
-    let handed = opts.chat_handover.as_ref().and_then(|h| h.lock().ok()?.take());
+    let mut slot = TurnSlot::handed(opts.chat_handover.clone());
     // 27d: a released held message keeps its chat's line until this turn is in the bot's line
     let place = std::mem::take(&mut opts.held_place);
-    let slot = match handed {
-        Some(slot) => {
-            drop(place);
-            slot
-        }
+    if slot.has_share() {
+        drop(place);
+    } else {
+        // A slot handed over without its share (a teammate was asked first) already holds the chat:
+        // only the share is waited for, since waiting for that chat would never end
+        let takes_chat = one_per_chat && slot.slot.is_none();
         // Boxed, like the place itself: turn_once's future is part of every turn's (see
         // [`super::bot_status::HeldPlace`])
-        None => match Box::pin(turns.acquire_then(&tag, one_per_chat, &scope.cancel_token, &scope.state.event_sender, move || drop(place))).await {
-            Some(slot) => slot,
+        match Box::pin(turns.acquire_then(&tag, takes_chat, &scope.cancel_token, &scope.state.event_sender, move || drop(place))).await {
+            Some(taken) => slot.add(taken),
             None => return Err("stopped by the user".into()),
-        },
-    };
+        }
+    }
     channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
@@ -3320,7 +3412,9 @@ pub(super) async fn turn_once(
     // A discussion round's reply isn't saved as is, so it isn't followed up; nor is a held one
     let follow_up = opts.discussion.is_none() && !opts.unsaved;
     let hook = opts.hook.clone();
-    let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
+    let next = opts.delivery_next.clone();
+    // A second go that fails is followed by the held reply, saved as it was
+    let second_go = opts.purpose.as_deref() == Some(super::decide::PURPOSE);
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let busy_slot = opts.busy_slot.clone();
@@ -3331,7 +3425,8 @@ pub(super) async fn turn_once(
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
         super::stage_engine::after_turn(scope, target_kwant, text, lead_resume).await;
     }
-    let follow_up = follow_up && !hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
+    let held = hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
+    let follow_up = follow_up && !held;
     if scope.cancel_token.is_cancelled() {
         super::questions::cancel_for_turn(&scope.state, &tag.turn_id).await;
         super::human_steps::cancel_for_turn(&scope.state, &tag.turn_id).await;
@@ -3375,12 +3470,11 @@ pub(super) async fn turn_once(
         let waiting = scope.state.db.parked_waiting_in(&target_kwant.id, scope.channel_id.as_deref(), scope.thread_id.as_deref()).await;
         ended.silent_failure = waiting.unwrap_or(false);
     }
-    // The save step asked for the delivery continuation: it starts on this turn's chat slot
-    let continues = next.is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
-    if let (true, false, Some(h)) = (continues && slot.holds_chat(), scope.cancel_token.is_cancelled(), handover) {
-        if let Ok(mut h) = h.lock() {
-            *h = Some(slot);
-        }
+    // The chat stays taken for what follows this turn (see [`TurnSlot`]). When nothing does, it is
+    // free before anyone hears that the turn ended
+    let continues = next.is_some_and(|n| n.lock().is_ok_and(|n| n.is_some())) && !scope.cancel_token.is_cancelled();
+    if !(held || second_go || continues) {
+        slot.free();
     }
     reply.map_err(|why| truncate_chars(&scrub_urls(why.trim()), MAX_FAILURE_CHARS).to_string())
 }
@@ -5695,6 +5789,9 @@ async fn send_chat_routed(
     mut payload: SendChatPayload,
     from_person: bool,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    // Until this returns: by then its turn has a job, if it gets one (see `kept_messages::moved_on`)
+    let message_id = payload.message_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+    let _arriving = state.turns.arriving(message_id);
     let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
@@ -6549,6 +6646,10 @@ async fn show_sent(state: &AppState, saved: &Message) {
     let mut m = state.db.get_message(&saved.id).await.ok().flatten().unwrap_or_else(|| saved.clone());
     state.db.attach_chat_fields(std::slice::from_mut(&mut m)).await;
     let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or_default() });
+    #[cfg(feature = "test-seams")]
+    if let Some(chat) = m.channel_id.as_deref().or(m.thread_id.as_deref()).or(m.direct_kwant_id.as_deref()) {
+        super::delegation::pause_point(chat).await;
+    }
 }
 
 /// The chat a channel or 1:1 send's turn runs in, as its turn's origin names it
@@ -9503,7 +9604,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
+        Carried, ChatHandover, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -9672,7 +9773,7 @@ mod tests {
         assert!(first.continuation_slot().is_some());
         let ideas = turn_plan(&first, Some(&saved("user", "user", "What cool feature can we add?", None)), &[], true, "").unwrap();
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]);
-        let next = Carried::of(&first).continuation(Some(ideas.clone()), label, None, Some("msg-first".into()));
+        let next = Carried::of(&first).continuation(Some(ideas.clone()), label, ChatHandover::default(), Some("msg-first".into()));
         assert_eq!(next.delivery.as_deref(), Some(&ideas));
         // one-ask-one-reply (S2): its reply names the reply it continues
         assert_eq!(
@@ -9693,7 +9794,7 @@ mod tests {
     #[test]
     fn a_follow_through_continuation_has_no_plan_and_never_continues_again() {
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::FollowThrough]);
-        let next = Carried::of(&person_turn()).continuation(None, label, None, None);
+        let next = Carried::of(&person_turn()).continuation(None, label, ChatHandover::default(), None);
         assert_eq!(next.delivery, None);
         // No first reply was saved: nothing to fold under, but it still says why it runs
         assert_eq!(

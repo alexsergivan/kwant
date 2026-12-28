@@ -934,6 +934,7 @@ message in the channel with meta
 
 ```json
 {"kind": "handoff_capped", "lead": "<lead id>", "waiting": ["<name>"], "waiting_ids": ["<id>"],
+ "waits_for": {"<id>": "<hand-off id>"},
  "sent": 64, "text": "<the lead's reply>", "user_prompt": "<the person's message>", "resumed": false}
 ```
 
@@ -941,7 +942,10 @@ and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Co
 "continue" to carry on." It works like the `budget_paused` notice: `POST
 /api/chains/:message_id/continue` (person only; 409 once continued, 410 if the lead is gone), or the
 person typing "continue" while it's the newest bot message. Continuing sets `resumed` true and hands
-only the waiting teammates the lead's reply, with a fresh allowance.
+only the waiting teammates the lead's reply, with a fresh allowance. `waits_for` says which hand-off
+from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
+then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
+wait. A notice from an older version has no `waits_for`.
 
 ## 17. Performance Market (Phase D1, report-only)
 
@@ -1033,10 +1037,19 @@ shows as a message in the challenger's or the owner's chat; what the person need
 task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
-The result is the routine run's reply or the hand-off's result message; otherwise the owner's latest
-reply in the task's chat since the task began. The owner's last two `task_update` notes are added.
-It is quoted as data, secrets masked, at most 3000 characters. With none, the prompt says no result
-was saved.
+The result is the routine run's reply or the hand-off's result message; otherwise the reply of the turn
+that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
+or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
+mission line and a card are passed over, and a turn that was stopped, failed, went silent, hit a limit
+or said nothing leaves none. A mission task its runner did never uses the chat: that turn saves no reply there.
+With no reply, it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at
+most 3000 characters. With none, the prompt says no result was saved.
+
+**Waiting for the reply.** A turn's reply is saved when the turn ends, after the hand-in. So a check that
+would use a chat reply first waits for the owner's running turn in the task's chat, at most 2 minutes
+(`REPLY_WAIT`); then it goes on with the notes. A turn that is stopped or fails lets it go on at once.
+Meanwhile the audit stays `queued`, holds up no other audit and never moves the task; a task that left
+review by then is skipped.
 
 1. The challenger calls `audit_challenge {audit_id, risks: [{risk, evidence, evidence_ids?}]}` once:
    at most 5 risks, each with evidence (≤1000 chars); `evidence_ids` must be ids of the task's evidence. An empty list
@@ -1471,9 +1484,11 @@ A goal that stops being met opens a **remediation mission** on the Mission Contr
 
 At most 2 attempts per incident (`MAX_ATTEMPTS`), a 10 minute cooldown between them (`COOLDOWN_MS`), `max_fixes_per_day` (default 3; an Investigate plus its Fix counts as one) and the goal's token budget. Past any bound the goal goes `needs_you` with a reason: `budget`, `max_fixes`, `max_attempts`, `fix_failed`, `conflict`, `declined` or `fix_ready` (diagnosis ready, Fix held). A replan logs `replanned`.
 
-When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. That is read from the task's own history, so it holds when they cancel before the next tick or over a pause. An Investigate or Fix they cancel without stopping it first closes the link as `cancelled` (reason `declined`), and no other attempt opens in this incident either. If that history can't be read, the tick closes and opens nothing for the goal or its folder and looks again on the next one. The same goes for the rest of what a goal goes by: its incident's start, its earlier attempts and when the last one ended, what it spent, and a re-check still to come. If it can't be read which attempts are open, no goal opens one in that tick; if it can't be read who shares a mission, that mission isn't cancelled (only deleting the goal still withdraws it). Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
+When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. That is read from the task's own history, so it holds when they cancel before the next tick or over a pause. An Investigate or Fix they cancel without stopping it first closes the link as `cancelled` (reason `declined`), and no other attempt opens in this incident either. If that history can't be read, the tick closes and opens nothing for the goal or its folder and looks again on the next one. The same goes for the rest of what a goal goes by: its incident's start, its earlier attempts and when the last one ended, what it spent, and a re-check still to come. An open attempt that can't be read holds only its own folder, or its space when its goal can't be read either; a goal that can't be read and has no open attempt holds no other. The log names each once until it could be read in between. Only when the list of open attempts itself can't be read does no goal open one in that tick. If it can't be read who shares a mission, that mission isn't cancelled. Deleting a goal then, or while its own attempts can't be read, fails and changes nothing. A task is withdrawn only from the state the tick read; one tried again meanwhile goes on. Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
 
-When the Investigate or the Fix ends on a browser step that may have reached outside (§13), `failed` or, on its last attempt, `blocked`, only the person can tell whether it went through. The goal goes `needs_you` with the reason `check_first`. No other attempt opens and kwant doesn't cancel that task; its own Needs you item asks, so the goal sends no notice. The remediation stays open, also over a pause, until the person acts: once they put the task back (Retry, or the backlog for a blocked one) the goal follows the same attempt, and a task or mission they cancel closes the link as `cancelled`. If the checks pass again, the link closes as `not_needed`, but the task stays as it is and its mission stays active and on the board. Goals that share the mission wait with it; other goals of the folder don't. Deleting the goal still withdraws everything. While the goal, its mission, its tasks or how their last run ended can't be read, the tick closes and opens nothing for it.
+When the Investigate or the Fix ends on a browser step that may have reached outside (§13), `failed` or, on its last attempt, `blocked`, only the person can tell whether it went through. The goal goes `needs_you` with the reason `check_first`. No other attempt opens and kwant doesn't cancel that task; its own Needs you item asks, so the goal sends no notice. The remediation stays open, also over a pause, until the person acts: once they put the task back (Retry, or the backlog for a blocked one) the goal follows the same attempt, and a task or mission they cancel closes the link as `cancelled`. If the checks pass again, the link closes as `not_needed`, but the task stays as it is and its mission stays active and on the board. Goals that share the mission wait with it; other goals of the folder don't. While the goal, its mission, its tasks or how their last run ended can't be read, the tick closes and opens nothing for it.
+
+A goal that breaks again while such a task of an earlier incident still waits goes back to `needs_you` with `check_first`: no attempt opens, and no notice goes out. Once the person puts the task back, the goal is `not_met` and nothing opens beside it while it is queued, running or under review. When it has ended, whichever way, or they cancel it, the new incident gets its own attempts within the usual bounds. An earlier mission with nothing left that waits or runs is cancelled; one with another unfinished task, one added later for example, stays. Always fix on a goal that waits this way only saves the mode and lifts the hold; the status stays until the person has acted. Deleting the goal withdraws everything, an earlier incident's task too, except a mission another goal still has: its task to check stays until that goal is deleted as well.
 
 ### Priority and conflicts
 

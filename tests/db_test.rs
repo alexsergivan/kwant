@@ -1,3 +1,4 @@
+use kwnt::db::spaces::{NewSpace, SpaceId};
 use kwnt::db::{Database, models::*};
 use tempfile::tempdir;
 
@@ -112,6 +113,188 @@ async fn test_db_init_and_crud() {
     db.update_approval_status(&app.id, "allowed").await.unwrap();
     let updated = db.get_approval(&app.id).await.unwrap().unwrap();
     assert_eq!(updated.status, "allowed");
+}
+
+/// Two spaces that each have a bot called Vega with a teammate, Ben, and lines of both in a channel,
+/// a direct chat and a chat continued from that channel.
+struct TwoVegas {
+    _tmp: tempfile::TempDir,
+    db: Database,
+    here: VegaSpace,
+    there: VegaSpace,
+}
+
+struct VegaSpace {
+    vega: Kwant,
+    ben: Kwant,
+    channel: String,
+    fork: String,
+}
+
+async fn say(db: &Database, channel: Option<&str>, direct: Option<&str>, thread: Option<&str>, role: &str, sender: &str) -> String {
+    let line = NewMessage {
+        channel_id: channel.map(Into::into),
+        direct_kwant_id: direct.map(Into::into),
+        sender_role: role.into(),
+        sender_id: sender.into(),
+        text: "The report is ready.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    db.insert_message_with(&line, &MessageExtra { thread_id: thread.map(Into::into), meta: None }).await.unwrap().id
+}
+
+/// Who wrote each line of a chat, as stored, oldest first.
+async fn senders(db: &Database, chat: &str) -> Vec<String> {
+    db.list_messages(chat, 50).await.unwrap().into_iter().map(|m| m.sender_id).collect()
+}
+
+async fn rename(db: &Database, bot: &Kwant, name: &str) {
+    let edit = UpdateKwant {
+        name: name.into(),
+        title: bot.title.clone(),
+        persona_prompt: bot.persona_prompt.clone(),
+        soul: bot.soul.clone(),
+        avatar_sprite: bot.avatar_sprite.clone(),
+        preferred_model: bot.preferred_model.clone(),
+    };
+    assert_eq!(db.update_kwant(&bot.id, &edit).await.unwrap().unwrap().name, name);
+}
+
+async fn vega_space(db: &Database, space: &SpaceId) -> VegaSpace {
+    let mut bots = Vec::new();
+    for name in ["Vega", "Ben"] {
+        let bot = NewKwant {
+            name: name.into(),
+            title: "Helper".into(),
+            persona_prompt: "You help.".into(),
+            soul: String::new(),
+            avatar_sprite: "cyber_mage".into(),
+            driver_type: "api".into(),
+            preferred_model: "auto".into(),
+        };
+        bots.push(db.create_kwant(space, &bot).await.unwrap());
+    }
+    let (ben, vega) = (bots.pop().unwrap(), bots.pop().unwrap());
+    let channel = NewChannel {
+        name: "reports".into(),
+        description: None,
+        lead_kwant_id: ben.id.clone(),
+        member_kwants: vec![ben.id.clone(), vega.id.clone()],
+        routing_mode: "auto".into(),
+    };
+    let channel = db.create_channel(space, &channel).await.unwrap().id;
+    // The direct chat is Ben's: Vega writes there as a guest, so only the chat tells the space
+    let mut last = String::new();
+    for sender in ["Vega", "Ben"] {
+        say(db, None, Some(&ben.id), None, "kwant", sender).await;
+        last = say(db, Some(&channel), None, None, "kwant", sender).await;
+    }
+    let fork = db.continue_chat(&ben.id, "Go on", None, &channel, &last).await.unwrap();
+    assert_eq!(fork.copied, 2);
+    VegaSpace { vega, ben, channel, fork: fork.thread.id }
+}
+
+async fn two_vegas() -> TwoVegas {
+    let tmp = tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    let side = NewSpace { name: "Side".into(), icon: "S".into(), color: None, this_machine_enabled: true };
+    let side = SpaceId::new(db.create_space(&side).await.unwrap().id);
+    let here = vega_space(&db, &SpaceId::default_space()).await;
+    let there = vega_space(&db, &side).await;
+    TwoVegas { _tmp: tmp, db, here, there }
+}
+
+#[tokio::test]
+async fn a_rename_leaves_another_spaces_channel_alone() {
+    let t = two_vegas().await;
+    rename(&t.db, &t.here.vega, "Nova").await;
+    assert_eq!(senders(&t.db, &t.there.channel).await, ["Vega", "Ben"]);
+}
+
+#[tokio::test]
+async fn a_rename_leaves_another_spaces_direct_chat_alone() {
+    let t = two_vegas().await;
+    rename(&t.db, &t.here.vega, "Nova").await;
+    assert_eq!(senders(&t.db, &t.there.ben.id).await, ["Vega", "Ben"]);
+}
+
+#[tokio::test]
+async fn a_rename_leaves_another_spaces_continued_chat_alone() {
+    let t = two_vegas().await;
+    rename(&t.db, &t.here.vega, "Nova").await;
+    assert_eq!(senders(&t.db, &t.there.fork).await, ["Vega", "Ben"]);
+}
+
+#[tokio::test]
+async fn a_rename_leaves_a_line_whose_space_cant_be_found() {
+    let t = two_vegas().await;
+    let gone = [
+        say(&t.db, Some("gone"), None, None, "kwant", "Vega").await,
+        say(&t.db, None, Some("gone"), None, "kwant", "Vega").await,
+        say(&t.db, None, None, Some("gone"), "kwant", "Vega").await,
+        say(&t.db, None, None, None, "kwant", "Vega").await,
+        // Its channel counts, not the direct chat it also names
+        say(&t.db, Some("gone"), Some(&t.here.ben.id), None, "kwant", "Vega").await,
+    ];
+    rename(&t.db, &t.here.vega, "Nova").await;
+    for id in gone {
+        let line = t.db.get_message(&id).await.unwrap().unwrap();
+        assert_eq!(line.sender_id, "Vega", "{line:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_rename_changes_the_bots_own_lines_in_every_kind_of_chat() {
+    // In either space: the default one and one the person made
+    for in_side in [false, true] {
+        let t = two_vegas().await;
+        let own = if in_side { &t.there } else { &t.here };
+        rename(&t.db, &own.vega, "Nova").await;
+        for chat in [&own.channel, &own.ben.id, &own.fork] {
+            assert_eq!(senders(&t.db, chat).await, ["Nova", "Ben"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rename_leaves_lines_saved_with_an_id_and_the_persons_lines() {
+    let t = two_vegas().await;
+    let chat = say(&t.db, Some(&t.here.channel), None, None, "kwant", &t.here.vega.id).await;
+    let person = say(&t.db, Some(&t.here.channel), None, None, "user", "Vega").await;
+    rename(&t.db, &t.here.vega, "Nova").await;
+    assert_eq!(t.db.get_message(&chat).await.unwrap().unwrap().sender_id, t.here.vega.id);
+    assert_eq!(t.db.get_message(&person).await.unwrap().unwrap().sender_id, "Vega");
+}
+
+#[tokio::test]
+async fn a_rename_of_only_upper_and_lower_case_changes_the_bots_own_lines() {
+    let t = two_vegas().await;
+    rename(&t.db, &t.here.vega, "VEGA").await;
+    for chat in [&t.here.channel, &t.here.ben.id, &t.here.fork] {
+        assert_eq!(senders(&t.db, chat).await, ["VEGA", "Ben"]);
+    }
+}
+
+/// Every write to a line fails here, so an edit that keeps the name goes through only if it writes
+/// none, and a rename whose lines can't be changed doesn't happen either.
+#[tokio::test]
+async fn an_edit_without_a_new_name_writes_no_line_and_a_rename_is_all_or_nothing() {
+    let t = two_vegas().await;
+    t.db.exec_raw_for_test("CREATE TRIGGER no_line_writes BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'no'); END").await.unwrap();
+    rename(&t.db, &t.here.vega, "Vega").await;
+    let edit = UpdateKwant {
+        name: "Nova".into(),
+        title: t.here.vega.title.clone(),
+        persona_prompt: t.here.vega.persona_prompt.clone(),
+        soul: String::new(),
+        avatar_sprite: t.here.vega.avatar_sprite.clone(),
+        preferred_model: t.here.vega.preferred_model.clone(),
+    };
+    assert!(t.db.update_kwant(&t.here.vega.id, &edit).await.is_err());
+    assert_eq!(t.db.get_kwant(&t.here.vega.id).await.unwrap().unwrap().name, "Vega");
+    assert_eq!(senders(&t.db, &t.here.channel).await, ["Vega", "Ben"]);
 }
 
 #[tokio::test]
