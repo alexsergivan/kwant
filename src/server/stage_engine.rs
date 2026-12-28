@@ -2659,8 +2659,8 @@ fn mark_stuck(c: &mut Change, method: &Method, at: chrono::DateTime<chrono::Utc>
     let step = stage(method, &c.steps[i].id).map_or_else(|| c.steps[i].id.clone(), |s| s.label.clone());
     let line = match declined {
         Some(bot) => format!("{bot}'s model declined the {step} step. To go on, write in the chat and word it differently."),
-        None if failed => format!("The {step} step failed after {MAX_NUDGES} more tries. To go on, write in the chat."),
-        None => format!("The {step} step isn't finished after {MAX_NUDGES} more tries. To go on, write in the chat and say what's missing."),
+        None if failed => format!("The {step} step isn't done: the last of {MAX_NUDGES} more tries failed. To go on, write in the chat."),
+        None => format!("The {step} step isn't done after {MAX_NUDGES} more tries. To go on, write in the chat what's missing."),
     };
     c.drive.step_id = Some(c.steps[i].id.clone());
     c.drive.stuck_at = Some(at);
@@ -4030,7 +4030,7 @@ mod tests {
         assert_eq!(drive_call(&c, t0, at, false, false, false), DriveCall::Stuck);
         mark_stuck(&mut c, kwant(), at, false, None);
         assert_eq!(c.drive.stuck_at, Some(at));
-        assert_eq!(c.drive.stuck_line.as_deref(), Some("The s1 step isn't finished after 3 more tries. To go on, write in the chat and say what's missing."));
+        assert_eq!(c.drive.stuck_line.as_deref(), Some("The s1 step isn't done after 3 more tries. To go on, write in the chat what's missing."));
         assert_eq!(drive_call(&c, t0, at + min(60), false, false, false), DriveCall::Wait, "nudging stops");
         // The step moves on: the count starts again
         complete(&mut c, 1);
@@ -4056,7 +4056,7 @@ mod tests {
         assert_eq!(drive_call(&c, t0 + min(2), t0 + min(12), true, false, false), DriveCall::Nudge { retry: false });
         let mut stuck = change(&["now"]);
         mark_stuck(&mut stuck, kwant(), t0, true, None);
-        assert_eq!(stuck.drive.stuck_line.as_deref(), Some("The s0 step failed after 3 more tries. To go on, write in the chat."));
+        assert_eq!(stuck.drive.stuck_line.as_deref(), Some("The s0 step isn't done: the last of 3 more tries failed. To go on, write in the chat."));
     }
 
     /// Needs you cuts a line at 200 characters: the reason and how to go on stay whole.
