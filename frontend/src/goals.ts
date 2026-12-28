@@ -34,6 +34,7 @@ export type GoalEventKind =
   | 'replanned'
   | 'conflict'
   | 'waiting'
+  | 'no_new_fix'
   | 'notified'
   | 'notice_capped';
 export type GoalOperator = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'contains';
@@ -720,6 +721,13 @@ export function goalEventText(e: Pick<GoalEvent, 'kind' | 'actor' | 'detail'>, n
     case 'waiting': {
       const other = s(d.waiting_title) ?? s(d.goal_title);
       return other ? `Waiting for “${other}” to finish its fix` : 'Waiting for another fix in the same folder';
+    }
+    case 'no_new_fix': {
+      // The goal to delete is named only when the server checked that deleting it lets fixes start again.
+      const other = s(d.goal_title);
+      return other
+        ? `kwant can’t read an earlier fix attempt for “${other}” in the same folder, so no new fix starts here for now. If you delete that goal, fixes can start again.`
+        : 'kwant can’t read an earlier fix attempt, so no new fix starts here for now';
     }
     case 'withdrawn':
     case 'not_needed':
