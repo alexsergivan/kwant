@@ -24,9 +24,9 @@ text, can't do these things while it runs inside the VM:
   container starts (`unsafe_folder`).
 - **Send your key or files anywhere.** The container runs with `--network none`. The broker
   forwards only `POST /v1/messages`, the one call Gate 0 saw the real CLI make (Claude Code 2.1.316; the
-  2.1.354 in the image makes the same one). It refuses
-  `..`, `%2e`, `//`, absolute-form targets, smuggled or oversized requests, server-side tools,
-  `mcp_servers` and bodies with repeated keys, and drops unknown `anthropic-beta` values.
+  2.1.358 in the image makes the same one). It refuses
+  `..`, `%2e`, `//`, absolute-form targets, smuggled or oversized requests, server-side tools
+  (in the `tools` list or defined in a message), `mcp_servers` and bodies with repeated keys, and drops unknown `anthropic-beta` values.
 - **Run up an unbounded bill in one reply.** Each reply may make 200 model requests (configurable);
   the next one gets a 429 and the chat says the reply hit its limit.
 - **Leave a trap for kwnt on this computer.** Every folder an isolated reply used is recorded.
