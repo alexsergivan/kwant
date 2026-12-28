@@ -1298,6 +1298,47 @@ mod tests {
         assert!(page_reason("type", None, &stripe).is_none(), "typing alone doesn't pay; the submit does");
     }
 
+    /// A page as kwnt's browser reads it, with the focus in a field of a form.
+    fn in_form(form_action: &str, enter_sends_to: &[&str]) -> PageSignals {
+        let on = json!({"label": "Email", "kind": "field", "in_form": true, "takes_text": true, "form_action": form_action, "enter_sends_to": enter_sends_to});
+        serde_json::from_value(json!({ "target": on })).unwrap()
+    }
+
+    #[test]
+    fn enter_on_payment_forms_is_checked() {
+        let (plain, checkout) = ("https://example.com/save", "https://shop.example.com/checkout/confirm");
+        for (form, buttons) in [
+            (checkout, &[][..]),
+            (checkout, &[plain][..]),
+            ("", &[checkout][..]),
+            (plain, &[checkout][..]),
+            (plain, &["https://checkout.stripe.com/c/pay/x"][..]),
+            (plain, &[plain, checkout][..]),
+        ] {
+            let page = in_form(form, buttons);
+            let why = page_reason("key", Some("Enter"), &page);
+            assert!(why.as_deref().is_some_and(|w| w.starts_with("Enter in a form that sends to a checkout (")), "{why:?} on {page:?}");
+            for by_number in [false, true] {
+                let typing = json!({"action": "type", "text": "\n"});
+                assert_eq!(typing_reason(&typing, by_number, Some("https://example.com/"), &page), why, "by number {by_number}, on {page:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn enter_on_ordinary_forms_is_left_alone() {
+        let (plain, checkout) = ("https://example.com/save", "https://shop.example.com/checkout/confirm");
+        for (form, buttons) in [("", &[][..]), (plain, &[][..]), (plain, &[plain][..]), (plain, &["https://example.com/search", ""][..])] {
+            assert_eq!(page_reason("key", Some("Enter"), &in_form(form, buttons)), None, "{form} {buttons:?}");
+        }
+        // Only Enter presses a form's button from a field: not Space, a click into it or other text
+        let page = in_form(plain, &[checkout]);
+        for (action, key) in [("key", Some(" ")), ("key", Some("Tab")), ("click", None)] {
+            assert_eq!(page_reason(action, key, &page), None, "{action} {key:?}");
+        }
+        assert_eq!(typing_reason(&json!({"action": "type", "text": "hello\n"}), true, Some("https://example.com/"), &page), None);
+    }
+
     #[test]
     fn a_line_break_typed_alone_is_enter_on_a_checkout_page() {
         let act = |a: Value, url: &str| self_reason("browser_act", &a, Some(url));

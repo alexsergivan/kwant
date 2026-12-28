@@ -317,6 +317,28 @@ mod tests {
     }
 
     #[test]
+    fn a_control_that_checks_out_says_it_sends_whatever_follows_about_the_order() {
+        for label in [
+            "Check out now", "CHECK OUT NOW \u{2192}", "Check out with PayPal", "Check out with Shop Pay", "Check out with a credit card",
+            "Check out as guest", "Check out as a guest", "Check out your cart", "Check out my bag", "Check out your basket",
+            "Check out your order", "Check out securely", "Check out securely with Klarna", "Check out your cart now", "Continue to check out now",
+        ] {
+            assert!(says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_shows_something_to_look_at_does_not_say_it_sends() {
+        for label in [
+            "Check out our blog", "Check out the new collection", "Check out what's new", "Check out now trending", "Check out with our guide",
+            "Check out with", "Check out as seen on TV", "Check out your order history", "Check out our bags", "Check out my bag collection",
+            "Check out your basketball stats", "Check out secure payments", "Check in now", "Checked out now",
+        ] {
+            assert!(!says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
     fn reads_are_told_apart_from_steps_that_act() {
         for name in ["Read", "Grep", "WebFetch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "mcp__browser__agent_browser_snapshot", "mcp__kwnt_tools__memory_search", "mcp__x__list_issues", "mcp__browser__agent_browser_get_text", "mcp__gh__get_file"] {
             assert!(read_only(name), "{name}");
