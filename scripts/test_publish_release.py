@@ -1,6 +1,6 @@
 """Tests for how mac.yml publishes a release: python3 -m unittest discover -s scripts -p 'test_*.py'
 
-They run the workflow's own "Publish the release" step in a scratch folder, with small stand-ins for the built
+They run the workflow's own steps ("Publish the release", the image's "Tags", the Docker Hub copy) in a scratch folder, with small stand-ins for the built
 files and a stand-in for `gh` that keeps its releases in a folder. Nothing here reaches GitHub.
 """
 
@@ -107,9 +107,9 @@ save()
 '''
 
 
-def publish_step() -> str:
-    """The script of mac.yml's "Publish the release" step."""
-    block = (WF / "mac.yml").read_text().split("      - name: Publish the release\n", 1)[1].split("        run: |\n", 1)[1]
+def step_script(workflow: str, name: str) -> str:
+    """The script of a workflow's step."""
+    block = (WF / workflow).read_text().split(f"      - name: {name}\n", 1)[1].split("        run: |\n", 1)[1]
     lines = []
     for line in block.split("\n"):
         if line.strip() and not line.startswith(" " * 10):
@@ -118,7 +118,9 @@ def publish_step() -> str:
     return "\n".join(lines)
 
 
-class PublishRelease(unittest.TestCase):
+class Job(unittest.TestCase):
+    """A scratch GitHub and the built files, to run steps against."""
+
     maxDiff = None
 
     def setUp(self):
@@ -127,6 +129,7 @@ class PublishRelease(unittest.TestCase):
         self.tmp = pathlib.Path(tmp.name)
         self.home = self.tmp / "github"
         self.home.mkdir()
+        self.tag = TAG
         self.save({"releases": [], "latest": None, "next": 0})
         (self.tmp / "bin").mkdir()
         (self.tmp / "bin" / "gh").write_text(FAKE_GH)
@@ -190,28 +193,34 @@ class PublishRelease(unittest.TestCase):
 
     # the job
 
-    def attempt(self, prerelease=False):
-        """One attempt of the job's step, on a fresh runner with the same built files."""
+    def run_step(self, workflow, name, **env):
+        """One attempt of a step, on a fresh runner with the same built files."""
         work = self.tmp / "work"
         shutil.rmtree(work, ignore_errors=True)
         (work / "scripts").mkdir(parents=True)
         for script in ROOT.glob("scripts/*.py"):
             shutil.copy(script, work / "scripts")
-        (work / "CHANGELOG.md").write_text("## [Mac 9.9.9] - 2026-12-28\n\n### Fixed\n- A thing.\n")
+        version = self.tag.removeprefix("mac-v")
+        (work / "CHANGELOG.md").write_text(f"## [Mac {version}] - 2026-12-28\n\n### Fixed\n- A thing.\n")
         shutil.copytree(self.dist, work / "dist")
         (self.home / "calls").write_text("")
         env = {"PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp), "LC_ALL": "C.UTF-8",
-               "FAKE_GH": str(self.home), "GH_TOKEN": "none", "TAG": TAG, "VERSION": "9.9.9",
-               "PRERELEASE": "true" if prerelease else "false", "GITHUB_REPOSITORY": "o/kwant", "GITHUB_REPOSITORY_OWNER": "o"}
-        run = subprocess.run(["bash", "-e", "-c", publish_step()], cwd=work, env=env, text=True,
+               "FAKE_GH": str(self.home), "GH_TOKEN": "none", "TAG": self.tag, "VERSION": version, "PRERELEASE": "false",
+               "GITHUB_REPOSITORY": "o/kwant", "GITHUB_REPOSITORY_OWNER": "o", "GITHUB_OUTPUT": str(work / "output"), **env}
+        run = subprocess.run(["bash", "-e", "-c", step_script(workflow, name)], cwd=work, env=env, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, run.stdout
+
+    def attempt(self, prerelease=False):
+        return self.run_step("mac.yml", "Publish the release", PRERELEASE="true" if prerelease else "false")
 
     def publish(self, **kw):
         code, out = self.attempt(**kw)
         self.assertEqual(code, 0, out)
         return out
 
+
+class PublishRelease(Job):
     def assert_finished_without_a_change(self, before):
         code, out = self.attempt()
         self.assertEqual(code, 0, out)
@@ -338,6 +347,113 @@ class PublishRelease(unittest.TestCase):
         self.publish()
         self.assertEqual([r["id"] for r in self.db()["releases"] if r["draft"]], [500, 600])
         self.assertEqual(len(self.assets()), 17)
+
+
+class Latest(Job):
+    """An older version's job, run again once a newer version is out, never moves `latest` back."""
+
+    def out(self, tag, **fields):
+        """Another version's release, on GitHub before this job runs."""
+        db = self.db()
+        db["next"] += 1
+        db["releases"].append({"id": db["next"], "tag_name": tag, "draft": False, "prerelease": False, "name": tag, "body": "",
+                               "author": {"login": BOT}, "assets": [], **fields})
+        self.save(db)
+
+    def image_tags(self, **env):
+        """The outputs of the image job's "Tags" step, and its log."""
+        code, log = self.run_step("mac.yml", "Tags", **env)
+        self.assertEqual(code, 0, log)
+        lines = (self.tmp / "work" / "output").read_text().splitlines()
+        return dict(line.split("=", 1) for line in lines), log
+
+    def assert_takes_latest(self, tag):
+        self.tag = tag
+        version = tag.removeprefix("mac-v")
+        self.publish()
+        self.assertEqual(self.db()["latest"], tag)
+        self.assertEqual(self.image_tags()[0]["tags"], f"ghcr.io/o/kwnt:{version},ghcr.io/o/kwnt:latest")
+
+    def assert_leaves_latest(self, tag, newer):
+        self.tag = tag
+        version = tag.removeprefix("mac-v")
+        self.save({**self.db(), "latest": newer})
+        line = f"{version} doesn't take latest: {newer.removeprefix('mac-v')} is out"
+        log = self.publish()
+        self.assertEqual(self.db()["latest"], newer)
+        self.assertIn(line, log)
+        # published all the same, as a full release with every file
+        (ours,) = [r for r in self.db()["releases"] if r["tag_name"] == tag]
+        self.assertEqual((ours["draft"], ours["prerelease"], len(ours["assets"])), (False, False, 17))
+        outputs, log = self.image_tags()
+        self.assertEqual(outputs, {"tags": f"ghcr.io/o/kwnt:{version}", "latest": "false"})
+        self.assertIn(line, log)
+
+    def test_the_newest_version_takes_latest(self):
+        self.out("mac-v0.12.45")
+        self.out("mac-v0.12.9")
+        self.assert_takes_latest("mac-v0.12.46")
+
+    def test_the_newest_version_says_so(self):
+        self.out("mac-v0.12.45")
+        self.tag = "mac-v0.12.46"
+        self.assertIn("0.12.46 takes latest: no newer full release is out", self.publish())
+        outputs, log = self.image_tags()
+        self.assertEqual(outputs["latest"], "true")
+        self.assertIn("0.12.46 takes latest: no newer full release is out", log)
+
+    def test_an_older_version_leaves_latest_with_the_newer_one(self):
+        self.out("mac-v0.12.46")
+        self.out("mac-v0.12.44")
+        self.assert_leaves_latest("mac-v0.12.45", "mac-v0.12.46")
+
+    def test_versions_are_compared_as_numbers(self):
+        self.out("mac-v0.12.46")
+        self.assert_leaves_latest("mac-v0.12.9", "mac-v0.12.46")
+
+    def test_a_newer_draft_prerelease_or_other_tag_does_not_count(self):
+        self.out("mac-v0.12.47", draft=True)
+        self.out("mac-v0.12.48", prerelease=True)
+        self.out("mac-v0.13.0-rc.1", prerelease=True)
+        self.out("v1.0.0")
+        self.assert_takes_latest("mac-v0.12.46")
+
+    def test_a_prerelease_image_is_never_latest(self):
+        self.tag = "mac-v0.13.0-rc.1"
+        self.assertEqual(self.image_tags(PRERELEASE="true")[0]["tags"], "ghcr.io/o/kwnt:0.13.0-rc.1")
+
+    def test_a_failed_lookup_stops_the_image(self):
+        (self.home / "broken").touch()
+        code, log = self.run_step("mac.yml", "Tags")
+        self.assertNotEqual(code, 0, log)
+        self.assertRegex(log, r"::error::can't tell whether mac-v9\.9\.9 may be latest: .*HTTP 502")
+        self.assertFalse((self.tmp / "work" / "output").exists())
+
+    def test_docker_hub_gets_the_images_answer(self):
+        jobs = (WF / "mac.yml").read_text().split("\njobs:\n", 1)[1]
+        job = {name: re.search(rf"^  {name}:\n(?:(?!  \w).*\n)*", jobs, re.M)[0] for name in ("image", "dockerhub")}
+        self.assertIn("    outputs:\n      latest: ${{ steps.tags.outputs.latest }}\n", job["image"])
+        self.assertIn("      latest: ${{ needs.image.outputs.latest == 'true' }}\n", job["dockerhub"])
+
+    def docker_hub_copies(self, latest):
+        docker = self.tmp / "bin" / "docker"
+        docker.write_text('#!/bin/sh\necho "$@" >> "$FAKE_GH/docker"\n')
+        docker.chmod(0o755)
+        (self.home / "docker").write_text("")
+        code, log = self.run_step("dockerhub-mirror.yml", "Copy the multi-arch image", TAG="0.12.45", LATEST=latest)
+        self.assertEqual(code, 0, log)
+        return [line.removeprefix("buildx imagetools create ") for line in (self.home / "docker").read_text().splitlines()
+                if " create " in line]
+
+    def test_docker_hubs_latest_is_a_copy_of_ghcrs_latest(self):
+        # only the dockerhub job run again keeps the first attempt's answer, which may be out of date
+        ours = "--tag docker.io/alexsergivan/kwnt:0.12.45 ghcr.io/alexsergivan/kwnt:0.12.45"
+        self.assertEqual(self.docker_hub_copies("true"), [
+            ours, "--tag docker.io/alexsergivan/kwnt:latest ghcr.io/alexsergivan/kwnt:latest"])
+
+    def test_docker_hub_without_latest_gets_only_the_version(self):
+        self.assertEqual(self.docker_hub_copies("false"), [
+            "--tag docker.io/alexsergivan/kwnt:0.12.45 ghcr.io/alexsergivan/kwnt:0.12.45"])
 
 
 class TimeLimits(unittest.TestCase):

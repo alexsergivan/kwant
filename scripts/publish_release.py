@@ -13,6 +13,9 @@ server image, Docker Hub, the Helm chart) never ran. What this does instead:
 - Files only the release has (the Windows installer, from windows-release.yml), its notes and what `latest`
   points to are left alone.
 
+A new full release becomes GitHub's `latest` unless a newer one is already out (an older version's job, run
+again). takes_latest.py gives the image job the same answer for `kwnt:latest`.
+
     python3 scripts/publish_release.py --repo OWNER/NAME --tag mac-v0.1.2 --title "..." --notes-file notes.md \\
         --latest kwant_universal.dmg latest.json ...
 """
@@ -21,6 +24,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -51,9 +55,34 @@ def public_release(repo: str, tag: str):
         raise
 
 
-def leftover_drafts(repo: str, tag: str) -> list:
+def all_releases(repo: str) -> list:
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
-    return [r for page in pages for r in page
+    return [r for page in pages for r in page]
+
+
+def full_version(tag: str):
+    """mac-v0.12.46 as (0, 12, 46), so 0.12.9 is older; None for a prerelease's tag and anything else."""
+    m = re.fullmatch(r"mac-v([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
+    return tuple(map(int, m.groups())) if m else None
+
+
+def takes_latest(tag: str, releases: list) -> bool:
+    """The one rule for every `latest`: a full release takes it unless a newer full release is public."""
+    ours = full_version(tag)
+    if ours is None:
+        raise ValueError(f"{tag} is not a full release's tag (mac-vX.Y.Z)")
+    public = [full_version(r["tag_name"]) for r in releases if not r["draft"] and not r["prerelease"]]
+    newest = max((v for v in public if v), default=ours)
+    name = tag.removeprefix("mac-v")
+    if newest > ours:
+        print(f"{name} doesn't take latest: {'.'.join(map(str, newest))} is out", file=sys.stderr)
+        return False
+    print(f"{name} takes latest: no newer full release is out", file=sys.stderr)
+    return True
+
+
+def leftover_drafts(releases: list, tag: str) -> list:
+    return [r for r in releases
             if r["draft"] and r["tag_name"] == tag and (r.get("author") or {}).get("login") == WORKFLOW_BOT]
 
 
@@ -128,11 +157,16 @@ def finish(repo: str, tag: str, release: dict, files: list) -> int:
 
 
 def create(args) -> int:
-    for draft in leftover_drafts(args.repo, args.tag):
+    releases = all_releases(args.repo)
+    if args.prerelease:
+        kind = "--prerelease"
+    else:
+        kind = "--latest" if takes_latest(args.tag, releases) else "--latest=false"
+    for draft in leftover_drafts(releases, args.tag):
         print(f"deleting the draft a cut-off attempt left for {args.tag} ({len(draft['assets'])} files, never public)")
         gh("api", "-X", "DELETE", f"repos/{args.repo}/releases/{draft['id']}")
     out = gh("release", "create", args.tag, "-R", args.repo, "--verify-tag", "--title", args.title,
-             "--notes-file", args.notes_file, "--prerelease" if args.prerelease else "--latest", *args.files)
+             "--notes-file", args.notes_file, kind, *args.files)
     print(out.decode(errors="replace").strip())
     return 0
 
@@ -144,7 +178,7 @@ def main(argv=None) -> int:
     ap.add_argument("--title", required=True)
     ap.add_argument("--notes-file", required=True)
     kind = ap.add_mutually_exclusive_group(required=True)
-    kind.add_argument("--latest", action="store_true")
+    kind.add_argument("--latest", action="store_true", help="a full release: latest, unless a newer one is out")
     kind.add_argument("--prerelease", action="store_true")
     ap.add_argument("files", nargs="+")
     args = ap.parse_args(argv)
@@ -153,7 +187,7 @@ def main(argv=None) -> int:
         if release is not None:
             return finish(args.repo, args.tag, release, args.files)
         return create(args)
-    except (GhError, OSError) as e:
+    except (GhError, OSError, ValueError) as e:
         print(f"::error::publishing {args.tag}: {e}")
         return 1
 
