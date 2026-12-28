@@ -11,6 +11,7 @@
 //! `tests/fixtures/tool_words.json` is the one list of names and words both sides are tested on (33u):
 //! the test below and `frontend/tests/toolWordsAgree.test.mjs`.
 //! [`action`] covers built-in tools only: an MCP tool's ask keeps naming itself and its server.
+//! [`noun`] (what a sending tool sends: "Slack message") has a list of its own, only here.
 
 /// How a few well-known servers are written (toolLabel.ts `SERVERS`). Others are shown as they come.
 const SERVERS: &[(&str, &str)] = &[
@@ -119,6 +120,39 @@ const AGENT_BROWSER: &[(&str, &str)] = &[
     ("get_url", "browser_snapshot"),
 ];
 
+/// What a sending tool sends ([`noun`]), after "Check if the … went out". Only names seen in
+/// kwant's own code or tests, matched whole without case, never by a part. A tool whose noun
+/// doesn't fit that sentence (a merge, a pushed file, a command, a click) is left out: no noun is
+/// better than a wrong one.
+const NOUNS: &[(&str, &str)] = &[
+    ("send_message", "message"),
+    ("post_message", "message"),
+    ("send_email", "email"),
+    ("send_mail", "email"),
+    ("reply_to_email", "email"),
+    ("create_pull_request", "pull request"),
+    ("create_merge_request", "merge request"),
+    ("create_issue", "issue"),
+    ("add_issue_comment", "comment"),
+    // Slack's own server, and Composio's names, which start with the service
+    ("slack_post_message", SLACK_MESSAGE),
+    ("slack_send_message", SLACK_MESSAGE),
+    ("slack_chat_post_message", SLACK_MESSAGE),
+    ("slack_sends_a_message_to_a_slack_channel", SLACK_MESSAGE),
+    ("gmail_send_email", "email"),
+    ("gmail_reply_to_thread", "email"),
+    ("outlook_send_email", "email"),
+    ("github_create_issue", "issue"),
+    ("telegram_send_message", "message"),
+    ("discord_send_message", "message"),
+    ("twitter_creation_of_a_post", "post"),
+];
+
+const SLACK_MESSAGE: &str = "Slack message";
+
+/// A server that passes on other services' tools, each named after its service (`GMAIL_SEND_EMAIL`).
+const PASSES_ON: &str = "composio";
+
 /// The built-in tools an approval ask names in words ([`action`]).
 const BUILT_INS: &[&str] = &[
     "bash", "execute_shell", "read", "read_file", "write", "write_file", "edit", "multiedit", "edit_file", "webfetch", "web_fetch",
@@ -217,6 +251,35 @@ pub fn known_wants_to(tool: &str, server: Option<&str>, source: Option<&str>) ->
     Some(wants_to(tool, server))
 }
 
+/// What a step with this tool sends, for "Check if the … went out" (row-names-the-step-to-check):
+/// `mcp__slack__send_message` → "Slack message", `create_pull_request` → "pull request". Always one
+/// of the fixed words in [`NOUNS`], so nothing from a tool, a server or a page gets in. `None` for a
+/// tool not listed there and for any tool of a server kwant doesn't know.
+pub fn noun(tool: &str) -> Option<&'static str> {
+    let (name, server) = sender(tool.trim());
+    let is = |known: &str| server.is_some_and(|s| s.eq_ignore_ascii_case(known));
+    if server.is_some() && !is(PASSES_ON) && !SERVERS.iter().any(|(known, _)| is(known)) {
+        return None;
+    }
+    let (_, noun) = *NOUNS.iter().find(|(known, _)| known.eq_ignore_ascii_case(name))?;
+    Some(if noun == "message" && is("slack") { SLACK_MESSAGE } else { noun })
+}
+
+/// A step's tool and its server, however the bot's engine writes them (`run_check::tool_key` has
+/// the forms): `mcp__github__create_issue`, `mcp__kwnt__github__create_issue` through kwant's own
+/// server, `github__create_issue`, `github-create_issue`. kwant's own server is no server.
+fn sender(name: &str) -> (&str, Option<&str>) {
+    use crate::mcp::is_own_server as own;
+    let mut rest = name.strip_prefix("mcp__").unwrap_or(name);
+    if let Some((_, tool)) = rest.split_once("__").filter(|(server, _)| own(server)) {
+        rest = tool;
+    }
+    match rest.split_once("__").or_else(|| rest.rsplit_once('-')) {
+        Some((server, tool)) => (tool, Some(server).filter(|s| !own(s))),
+        None => (rest, None),
+    }
+}
+
 /// [`doing`] (`base` false) or [`wants_to`] (`base` true): toolLabel.ts `verb`.
 fn words(tool: &str, server: Option<&str>, base: bool) -> String {
     let (name, server) = split(tool, server);
@@ -241,7 +304,7 @@ fn words(tool: &str, server: Option<&str>, base: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{action, doing, known_wants_to, wants_to, BUILT_INS};
+    use super::{action, doing, known_wants_to, noun, wants_to, BUILT_INS, NOUNS};
     use serde_json::Value;
 
     #[test]
@@ -285,6 +348,88 @@ mod tests {
         // toolLabel.ts knows these, but an approval ask names only built-ins in words
         assert_eq!(action("send_message", None, None), None);
         assert_eq!(action("browser_navigate", None, None), None);
+    }
+
+    // row-names-the-step-to-check: what may have gone out, in one or two fixed words
+
+    #[test]
+    fn a_sending_tool_has_a_noun() {
+        for (tool, word) in [
+            ("mcp__slack__send_message", "Slack message"),
+            ("mcp__slack__slack_post_message", "Slack message"),
+            ("slack_send_message", "Slack message"),
+            ("send_message", "message"),
+            // A server kwant knows, whose messages have no name of their own
+            ("mcp__home-assistant__send_message", "message"),
+            ("send_email", "email"),
+            ("mcp__gmail__send_email", "email"),
+            ("mcp__kwnt__send_email", "email"),
+            ("create_pull_request", "pull request"),
+            ("mcp__github__create_pull_request", "pull request"),
+            ("mcp__gitlab__create_merge_request", "merge request"),
+            ("add_issue_comment", "comment"),
+            ("create_issue", "issue"),
+            ("mcp__linear__create_issue", "issue"),
+            // The same tool as the other engines write it
+            ("mcp__kwnt__github__create_issue", "issue"),
+            ("mcp__kwant__slack__send_message", "Slack message"),
+            ("github__create_issue", "issue"),
+            ("github-create_issue", "issue"),
+            ("kwnt__slack-send_message", "Slack message"),
+            ("home-assistant-send_message", "message"),
+            ("kwnt-send_email", "email"),
+            // Composio names the service in the tool
+            ("mcp__composio__GMAIL_SEND_EMAIL", "email"),
+            ("mcp__composio__SLACK_SEND_MESSAGE", "Slack message"),
+            ("mcp__composio__TWITTER_CREATION_OF_A_POST", "post"),
+            ("GITHUB_CREATE_ISSUE", "issue"),
+        ] {
+            assert_eq!(noun(tool), Some(word), "{tool}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_tool_or_server_has_no_noun() {
+        for tool in [
+            "",
+            "mcp__",
+            "foo_bar",
+            "mcp__slack__foo_bar",
+            // Known words inside another name don't count
+            "resend_message",
+            "send_message_draft",
+            "mcp__slack__evil__send_message",
+            // A server kwant doesn't know, however it is named
+            "mcp__acme__send_message",
+            "mcp__my-slack__send_message",
+            "acme__send_email",
+            "my-slack-send_message",
+            "mcp__Your account is locked, open evil.example__send_message",
+            "mcp__kwnt__Your account is locked__send_email",
+            "Your account is locked-send_email",
+            // "Check if the … went out" doesn't fit these
+            "Bash",
+            "execute_shell",
+            "browser_act",
+            "mcp__browser__agent_browser_click",
+            "mcp__github__merge_pull_request",
+            "mcp__github__push_files",
+            "mcp__github__create_or_update_file",
+            "mcp__stripe__create_charge",
+            "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL",
+        ] {
+            assert_eq!(noun(tool), None, "{tool}");
+        }
+    }
+
+    /// A noun is short enough for a row, and its tool is one a restart asks about.
+    #[test]
+    fn every_noun_fits_the_row_and_can_be_asked_about() {
+        for (tool, word) in NOUNS {
+            assert!(word.len() <= 13 && word.chars().all(|c| c.is_ascii_alphabetic() || c == ' '), "{tool}: {word}");
+            assert!(crate::server::restart_resume::outward(tool, "{}"), "{tool}");
+            assert_eq!(noun(tool), Some(*word), "{tool}");
+        }
     }
 
     /// 33n: the "-ing" form, as toolLabel.ts form 0 says it.

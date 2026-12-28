@@ -6,6 +6,7 @@
 //! No foreign keys: `foreign_keys` is on for one pooled connection only, so deleting a goal
 //! removes its rows itself, in one transaction.
 
+use super::goal_missions::BadRow;
 use super::{Database, DbError};
 use serde_json::{json, Value};
 use sqlx::{FromRow, SqliteConnection};
@@ -848,15 +849,30 @@ impl Database {
     }
 
     /// Approved goals that are not met and may be remediated (suggest or fix mode; watch mode
-    /// never investigates), highest priority first, then the longest broken.
-    pub async fn remediation_candidates(&self) -> Result<Vec<Goal>, DbError> {
-        Ok(sqlx::query_as::<_, Goal>(&format!(
+    /// never investigates), highest priority first, then the longest broken. Each is read by itself.
+    pub async fn remediation_candidates(&self) -> Result<Vec<Result<Goal, BadRow>>, DbError> {
+        self.goals_one_by_one(&format!(
             "{GOAL_SELECT} WHERE status IN ('not_met', 'fixing', 'waiting') AND approved_at IS NOT NULL AND paused_at IS NULL
              AND mode IN ('suggest', 'fix') AND NOT EXISTS (SELECT 1 FROM goal_mission_links l WHERE l.goal_id = goals.id AND l.closed_at IS NULL)
              ORDER BY priority, updated_at, id"
         ))
-        .fetch_all(&self.pool)
-        .await?)
+        .await
+    }
+
+    /// The goals `sql` selects; one that can't be read says so and takes no other with it.
+    async fn goals_one_by_one(&self, sql: &str) -> Result<Vec<Result<Goal, BadRow>>, DbError> {
+        let rows = sqlx::query(sql).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(|r| Goal::from_row(r).map_err(|e| BadRow::goal(r, &e))).collect())
+    }
+
+    /// Goals that wait for the person's check (`check_first`) with no open remediation: only an
+    /// earlier incident's task can be what they wait for. Each is read by itself.
+    pub async fn goals_checking_an_earlier_task(&self) -> Result<Vec<Result<Goal, BadRow>>, DbError> {
+        self.goals_one_by_one(&format!(
+            "{GOAL_SELECT} WHERE status = 'needs_you' AND status_reason = 'check_first'
+             AND NOT EXISTS (SELECT 1 FROM goal_mission_links l WHERE l.goal_id = goals.id AND l.closed_at IS NULL) ORDER BY id"
+        ))
+        .await
     }
 
     /// Goals with a fix task that is ready, not held and not running: the fix runner's work. A

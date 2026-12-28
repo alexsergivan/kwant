@@ -1,7 +1,7 @@
 /**
- * send-works-without-live-updates: the open chat while kwant answers but the event stream isn't open. A sent message's
+ * send-works-without-live-updates: the open chat while kwant answers but the event stream isn't live. A sent message's
  * answer, the bot's steps and its questions come over that stream, so `read()` fetches them instead. `keepStreamOpen`
- * calls it (through `onReach`) about every 5 s, and never while the stream is open.
+ * calls it (through `onReach`) about every 5 s, and never while the stream is known to be live.
  */
 
 /** Every how many reads the chat and the cards are read even when nothing seems to run. */

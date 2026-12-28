@@ -254,6 +254,33 @@ async fn the_continue_button_carries_a_paused_chain_on() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
+/// Two presses at the same moment: the database is busy until both have read the notice. Bob takes
+/// the turn once; both used to be told yes, and he took it twice.
+#[tokio::test]
+async fn of_two_continues_on_a_paused_chain_one_wins() {
+    let env = setup().await;
+    ok(&env.app, "POST", "/api/settings", Some(json!({"chain_token_budget": 1}))).await;
+    env.say("@Ann look at this MENTION:Bob").await;
+    env.wait_for("the notice", || async { !env.notices().await.is_empty() }).await;
+    env.settle().await;
+    let uri = format!("/api/chains/{}/continue", env.notices().await[0].id);
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("kwnt.db").display())).await.unwrap();
+    let mut busy = pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *busy).await.unwrap();
+    let free = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sqlx::query("COMMIT").execute(&mut *busy).await.unwrap();
+    };
+    let ((one, _), (two, _), ()) = tokio::join!(call(&env.app, "POST", &uri, None), call(&env.app, "POST", &uri, None), free);
+    let mut answers = [one, two];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::OK, StatusCode::CONFLICT]);
+    env.wait_for("Bob's turn", || async { env.replies_from("Bob").await > 0 }).await;
+    env.settle().await;
+    assert_eq!(env.replies_from("Bob").await, 1, "Bob takes the turn once");
+}
+
 #[tokio::test]
 async fn a_budget_of_zero_never_pauses() {
     let env = setup().await;

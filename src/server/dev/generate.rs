@@ -23,6 +23,9 @@ use serde_json::Value;
 /// Shown as the turn's purpose, and marks any card the turn raised.
 pub const PURPOSE: &str = "dev_card";
 const TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// The longest a review's first turn may take when its prompt holds more than [`DIFF_CHARS`]: half
+/// of a push's 12 minutes, so the smaller prompt has the other half.
+const BIG_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6 * 60);
 /// The tools a card turn may use: none. The text is read from the prompt alone.
 pub const NO_TOOLS: &[&str] = &[];
 
@@ -170,6 +173,12 @@ pub(super) trait Model {
     fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
         None
     }
+    /// How many diff characters a review's prompt may hold ([`super::review_room`]).
+    fn room(&self) -> usize {
+        DIFF_CHARS
+    }
+    /// The longest the next turns may take; `None` puts the usual limit back.
+    fn limit_turns(&mut self, _limit: Option<std::time::Duration>) {}
 }
 
 pub(super) struct TurnModel {
@@ -179,12 +188,19 @@ pub(super) struct TurnModel {
     cap: i64,
     /// Filled by the turn when it ran elsewhere (see [`Model::ran_elsewhere`]).
     ran: std::sync::Arc<std::sync::Mutex<Option<crate::profiles::no_tools::Ran>>>,
+    room: usize,
+    limit: std::time::Duration,
 }
 
 impl TurnModel {
     /// A reviewer turn by `bot` in space `space_id`, taking calls from a daily cap of `cap`.
     pub(super) fn new(state: AppState, bot: Kwant, space_id: String, cap: i64) -> Self {
-        TurnModel { state, bot, space_id, cap, ran: Default::default() }
+        TurnModel { state, bot, space_id, cap, ran: Default::default(), room: DIFF_CHARS, limit: TURN_TIMEOUT }
+    }
+
+    /// The same turn with `room` diff characters in a review's prompt.
+    pub(super) fn with_room(self, room: usize) -> Self {
+        TurnModel { room, ..self }
     }
 }
 
@@ -217,9 +233,9 @@ impl Model for TurnModel {
                     *slot = None;
                 }
                 opts.no_tools_ran = Some(self.ran.clone());
-                match tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, bot, prompt, opts)).await {
+                match tokio::time::timeout(self.limit, turn_once(&scope, bot, prompt, opts)).await {
                     Ok(r) => r,
-                    Err(_) => Err("the card's turn took longer than 10 minutes".into()),
+                    Err(_) => Err(format!("the card's turn took longer than {} minutes", self.limit.as_secs() / 60)),
                 }
             }
             Err(e) => Err(e),
@@ -236,6 +252,14 @@ impl Model for TurnModel {
 
     fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
         self.ran.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn room(&self) -> usize {
+        self.room
+    }
+
+    fn limit_turns(&mut self, limit: Option<std::time::Duration>) {
+        self.limit = limit.unwrap_or(TURN_TIMEOUT);
     }
 }
 
@@ -300,8 +324,24 @@ pub(super) async fn ask_json<M: Model, T>(model: &mut M, prompt: &str, parse: im
 
 /// [`ask_json`] for `job`.
 pub(super) async fn ask_json_as<M: Model, T>(model: &mut M, prompt: &str, parse: impl Fn(&str) -> Result<T, String>, job: Job) -> Result<T, String> {
+    ask_json_in(model, [prompt, prompt], parse, job).await.map(|(t, _)| t)
+}
+
+/// [`ask_json`] for a review whose diff is longer than [`DIFF_CHARS`], on a model with room for more:
+/// `big` first, and `small` when that turn fails or its reply doesn't read. Also says whether the
+/// answer is from `big`. The big turn has [`BIG_TURN_TIMEOUT`], so the small one still fits in a
+/// push's check.
+pub(super) async fn ask_json_big_first<M: Model, T>(model: &mut M, big: &str, small: &str, parse: impl Fn(&str) -> Result<T, String>) -> Result<(T, bool), String> {
+    model.limit_turns(Some(BIG_TURN_TIMEOUT));
+    let out = ask_json_in(model, [big, small], parse, CARD).await;
+    model.limit_turns(None);
+    out.map(|(t, attempt)| (t, attempt == 0))
+}
+
+/// Asks for `prompts[0]`, then once more for `prompts[1]`; the answer, and which of the two it's to.
+async fn ask_json_in<M: Model, T>(model: &mut M, prompts: [&str; 2], parse: impl Fn(&str) -> Result<T, String>, job: Job) -> Result<(T, usize), String> {
     let mut last = String::new();
-    for attempt in 0..2 {
+    for (attempt, prompt) in prompts.into_iter().enumerate() {
         if !model.take_call().await {
             return Err(cap_reason(model.cap()));
         }
@@ -312,7 +352,7 @@ pub(super) async fn ask_json_as<M: Model, T>(model: &mut M, prompt: &str, parse:
         };
         match model.ask(p, NO_TOOLS).await {
             Ok(reply) => match parse(&reply) {
-                Ok(t) => return Ok(t),
+                Ok(t) => return Ok((t, attempt)),
                 Err(e) => last = e,
             },
             Err(e) => {
@@ -354,20 +394,54 @@ pub(super) fn text_field(m: &serde_json::Map<String, Value>, key: &str, max: usi
     Ok(s.to_string())
 }
 
+/// How many times its limit a text for people may be and still be shortened. A longer one is no
+/// slip but a runaway answer, and is refused like any other bad field.
+const TOO_LONG_TIMES: usize = 10;
+
+/// A required text that is only ever read by people: over `max` characters it is shortened
+/// ([`cut_at_word`]) rather than refused, so one long line doesn't lose the whole reply. Never for
+/// a field that decides something, or that names a file: those are read with [`text_field`].
+pub(super) fn people_text(m: &serde_json::Map<String, Value>, key: &str, max: usize) -> Result<String, String> {
+    text_field(m, key, max * TOO_LONG_TIMES).map(|s| cut_at_word(&s, max))
+}
+
+/// `text`, or when it is longer than `max` characters its whole words that fit, ending in "…" (at
+/// most `max` characters with it). A word is only cut when it is the first and doesn't fit.
+pub(super) fn cut_at_word(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let room = max.saturating_sub(1);
+    let end = text.char_indices().nth(room).map_or(text.len(), |(i, _)| i);
+    let head = &text[..end];
+    // A space right after the cut: `head` already ends on a whole word
+    let whole = text[end..].starts_with(char::is_whitespace);
+    let kept = match head.rfind(char::is_whitespace) {
+        Some(i) if !whole && !head[..i].trim().is_empty() => &head[..i],
+        _ => head,
+    };
+    format!("{}…", kept.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':')))
+}
+
 // ---------------------------------------------------------------------------------------------
 // The prompt's diff
 
-/// The PR's patches for the prompt, at most [`DIFF_CHARS`] in all, in reading order
+/// [`diff_text_in`] with the usual room, [`DIFF_CHARS`].
+pub(super) fn diff_text(files: &[FileDiff]) -> (String, Vec<&FileDiff>) {
+    diff_text_in(files, DIFF_CHARS)
+}
+
+/// The PR's patches for the prompt, at most `room` characters in all, in reading order
 /// ([`super::read_order`]), then the names of the files left out; and those files. A file the
 /// forge or [`super::poller::cut_diffs`] sent no patch for, with changed lines, is left out too.
-pub(super) fn diff_text(files: &[FileDiff]) -> (String, Vec<&FileDiff>) {
+pub(super) fn diff_text_in(files: &[FileDiff], room: usize) -> (String, Vec<&FileDiff>) {
     let mut out = String::new();
     let mut unread = Vec::new();
     for f in super::read_order::read_order(files).into_iter().map(|i| &files[i]) {
         let head = format!("--- {} ({}, +{} -{})\n", f.path, f.status, f.additions, f.deletions);
         let body = f.patch.as_deref().unwrap_or("(no text diff)\n");
         let no_patch = f.patch.is_none() && f.additions + f.deletions > 0;
-        if no_patch || out.len() + head.len() + body.len() + 1 > DIFF_CHARS {
+        if no_patch || out.len() + head.len() + body.len() + 1 > room {
             unread.push(f);
             continue;
         }
@@ -422,7 +496,7 @@ const REFUSAL: &str = "this turn must run with no tools, and kwnt can't switch o
 pub(super) mod stub {
     //! A stand-in for the model in tests: canned replies, a call cap, and each call's prompt and
     //! the tool list it was offered.
-    use super::Model;
+    use super::{Model, DIFF_CHARS};
     use crate::db::models::Kwant;
 
     pub struct Stub {
@@ -435,11 +509,16 @@ pub(super) mod stub {
         pub tools: Vec<Vec<String>>,
         /// What [`Model::ran_elsewhere`] says after a call that answered.
         pub ran: Option<crate::profiles::no_tools::Ran>,
+        /// What [`Model::room`] says.
+        pub room: usize,
+        /// The turn limit each call ran under (one entry per prompt).
+        pub limits: Vec<Option<std::time::Duration>>,
+        pub limit: Option<std::time::Duration>,
     }
 
     impl Stub {
         pub fn new(replies: Vec<Result<String, String>>) -> Self {
-            Stub { bot: bot("kw_demo_rigel", "Rigel", "codex"), replies, cap: 30, calls_left: 30, prompts: Vec::new(), tools: Vec::new(), ran: None }
+            Stub { bot: bot("kw_demo_rigel", "Rigel", "codex"), replies, cap: 30, calls_left: 30, prompts: Vec::new(), tools: Vec::new(), ran: None, room: DIFF_CHARS, limits: Vec::new(), limit: None }
         }
     }
 
@@ -481,6 +560,7 @@ pub(super) mod stub {
         }
         async fn ask(&mut self, prompt: String, tools: &[&str]) -> Result<String, String> {
             self.prompts.push(prompt);
+            self.limits.push(self.limit);
             self.tools.push(tools.iter().map(|t| t.to_string()).collect());
             if self.replies.is_empty() {
                 return Err("no reply left".into());
@@ -490,6 +570,12 @@ pub(super) mod stub {
         fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
             self.ran.clone()
         }
+        fn room(&self) -> usize {
+            self.room
+        }
+        fn limit_turns(&mut self, limit: Option<std::time::Duration>) {
+            self.limit = limit;
+        }
     }
 }
 
@@ -497,6 +583,7 @@ pub(super) mod stub {
 mod tests {
     use super::stub::Stub;
     use super::*;
+    use serde_json::json;
 
     fn parse(r: &str) -> Result<String, String> {
         text_field(&json_object(r)?, "headline", 20)
@@ -518,6 +605,37 @@ mod tests {
         assert_eq!(e, "Rigel couldn't write the card's text twice in a row (`headline` is longer than 20 characters).");
         let mut m = Stub::new(vec![Err("engine down".into()), Ok("{\"headline\": \"ok\"}".into())]);
         assert_eq!(ask_json(&mut m, "P", parse).await, Ok("ok".into()));
+    }
+
+    #[test]
+    fn a_long_text_for_people_is_cut_at_a_word() {
+        assert_eq!(cut_at_word("one two", 7), "one two", "at the limit nothing changes");
+        assert_eq!(cut_at_word("one two three four", 10), "one two…");
+        // The cut falls right after a word: that word stays
+        assert_eq!(cut_at_word("one two three", 8), "one two…");
+        assert_eq!(cut_at_word("one, two, three", 10), "one, two…");
+        // A short first word is kept whole, whatever follows it
+        assert_eq!(cut_at_word(&format!("see {}", "x".repeat(50)), 20), "see…");
+        // No space to cut at
+        assert_eq!(cut_at_word("abcdefghijklmnop", 6), "abcde…");
+        // Characters, not bytes
+        assert_eq!(cut_at_word("Кнопка не работает", 12), "Кнопка не…");
+        assert_eq!(cut_at_word(&"😀".repeat(30), 5), "😀😀😀😀…");
+        assert_eq!(cut_at_word("line one\nline two", 12), "line one…");
+        for max in 1..60 {
+            assert!(cut_at_word("Ряд 😀 текста, который длиннее, чем можно, и ещё немного", max).chars().count() <= max, "{max}");
+        }
+    }
+
+    #[test]
+    fn a_text_for_people_is_still_required_and_a_runaway_one_is_refused() {
+        let read = |v: Value| people_text(json!({"text": v}).as_object().unwrap(), "text", 20);
+        assert_eq!(read(json!("a line that is a bit too long")), Ok("a line that is a…".into()));
+        assert_eq!(read(json!("a ".repeat(100))).unwrap().chars().count(), 20);
+        assert_eq!(read(json!("a".repeat(201))), Err("`text` is longer than 200 characters".into()));
+        for v in [json!(""), json!("  "), json!(null), json!(7)] {
+            assert_eq!(read(v), Err("`text` is missing or empty".into()));
+        }
     }
 
     #[tokio::test]
