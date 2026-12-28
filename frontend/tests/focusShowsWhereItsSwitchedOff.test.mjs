@@ -22,6 +22,11 @@ const CHANGED = [
   { place: 'a row of the browser switcher', view: 'switcher', at: '[data-switch-owner="k2"]', ring: '-2px', go: (page) => openMenu(page, '[data-browser-switcher]') },
   { place: "a bot's new name that can't be used", view: 'rename', at: '[data-bot] input', ring: '2px', go: async (page) => { await page.locator('[data-bot] button').first().focus(); await page.keyboard.press('Enter'); await page.locator('[data-bot] input').fill('no spaces!'); } },
   { place: 'the name of a new space, left empty', view: 'space', at: '#space-name', ring: '2px', go: async (page) => { await page.locator('#space-name').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab'); } },
+  { place: 'what your bots should do, while there is a problem with it', view: 'need', at: 'textarea', ring: '2px', go: async (page) => { await page.locator('textarea').focus(); await page.keyboard.press('Enter'); await page.locator('textarea[aria-invalid]').waitFor(); } },
+  { place: 'a note on a line of code, on a phone', view: 'note', at: 'textarea[data-ln-text]', widths: [390], go: async (page) => { await page.locator('[data-ln-point] button').first().focus(); await page.keyboard.press('Enter'); } },
+  { place: 'a row of "Not now"', view: 'later', at: '[role="menuitem"]:nth-of-type(2)', ring: '-2px', go: (page) => openMenu(page, '[aria-haspopup="menu"]') },
+  { place: 'a row of the menu of a recorded step', view: 'steps', at: '.so-menu .bad', ring: '-2px', widths: [390], go: async (page) => { await page.locator('.so-more').first().focus(); await page.keyboard.press('Enter'); await page.locator('.so-menu').waitFor(); await page.keyboard.press('Tab'); } },
+  { place: "the repo to watch, while it isn't one", view: 'repo', at: '[data-dv-link-form] input', ring: '2px', go: async (page) => { await page.locator('button').first().focus(); await page.keyboard.press('Enter'); await page.locator('[data-dv-link-form] input').fill('no repo'); } },
   { place: 'a bar of a chart', view: 'charts', at: 'svg rect[tabindex]', edge: true },
 ];
 /** Drawn from the source alone these can't show it. Each says what does. */
@@ -94,7 +99,8 @@ describe('focus without an outline', { skip, concurrency: 3 }, () => {
   }
 
   test('guard: with the mouse, a menu row and a bar of a chart show no ring, also right after typing', async () => {
-    for (const [view, open, at] of [['plus', '[aria-label="Add"]', '[role="menuitem"]'], ['switcher', '[data-browser-switcher]', '[data-switch-owner="k1"]'], ['charts', 'svg rect[tabindex]', 'svg rect[tabindex]']]) await on(view, { width: 1440 }, async (page) => {
+    for (const [view, open, at, width = 1440] of [['plus', '[aria-label="Add"]', '[role="menuitem"]'], ['switcher', '[data-browser-switcher]', '[data-switch-owner="k1"]'], ['charts', 'svg rect[tabindex]', 'svg rect[tabindex]'],
+      ['later', '[aria-haspopup="menu"]', '[role="menuitem"]'], ['steps', '.so-more', '.so-menu button', 390]]) await on(view, { width }, async (page) => {
       await page.evaluate(() => document.body.prepend(Object.assign(document.createElement('input'), { id: 'typed' })));
       await page.locator('#typed').pressSequentially('hi');
       await page.locator(open).first().click();

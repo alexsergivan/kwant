@@ -30,6 +30,16 @@ import { TeamPreviewSheet } from './src/components/TeamPreviewSheet';
 import { Chart } from './src/components/results/Chart';
 import { FIXTURES } from './src/components/results/fixtures';
 import { TEMPLATES_FIXTURE } from './src/teams/templateFixtures';
+import { ReadyTeamsProvider } from './src/components/ReadyTeams';
+import { TeamNeedBox } from './src/components/TeamNeedBox';
+import { ChangesSection } from './src/components/dev/LineNotes';
+import { parseChanges } from './src/dev/lineNotes';
+import { NotNowMenu } from './src/components/life/PrepSheets';
+import { StepReview } from './src/components/ShowOnce';
+import { showOnceStore } from './src/showOnce';
+import { rec, STEPS } from './tests/fixtures/showOnce.mjs';
+import { DevStatusLine } from './src/components/DevStatusLine';
+import { parseDevMode } from './src/devMode';
 import { applyAppearance } from './src/appearance';
 const q = new URLSearchParams(location.search), noop = () => {};
 localStorage.setItem('kwant_theme', q.get('theme'));
@@ -38,6 +48,8 @@ window.EventSource = class { addEventListener() {} removeEventListener() {} clos
 const pages = [{ id: 'a1', name: 'water-bill.pdf', mime: 'application/pdf', url: '/bill.pdf' }, { id: 'a2', name: 'page-2.png', mime: 'image/png', url: '/page-2.png' }];
 const Loose = () => { const [tab, setTab] = useState('open'); return <LooseEndsView cases={[]} loading={false} running={false} error={null} tab={tab} sources={null} onTab={setTab} onRefresh={noop} onScan={noop} onAction={noop} />; };
 const Split = () => { const [x, set] = useState({ kit: 'split', a: { title: 'Lisbon', people: ['Ben'], currency: 'EUR' } }); return <div className="mx-auto max-w-lg p-4"><Questions x={x} set={set} now={new Date(2026, 11, 28)} lang="en" /></div>; };
+const CHANGES = parseChanges({ card_id: 'c1', repo: 'ann/shop', pr: 7, head_sha: 'c3d9a18f', pr_url: null, pr_state: 'open', author_bot: { id: 'k1', name: 'Ann' }, files: [{ path: 'orders.js', status: 'modified', additions: 1, deletions: 0, hunks: [{ header: '@@ -1 +1,2 @@', lines: [{ kind: 'ctx', old: 1, new: 1, text: 'const paid = [];' }, { kind: 'add', new: 2, text: 'let total = 0;' }] }] }] });
+const Steps = () => { useState(() => showOnceStore.set({ kwantId: 'k_rook', botName: 'Rook', stage: 'k_rook', rec: rec({ state: 'stopped', stop_reason: 'stop' }), steps: STEPS.slice(0, 5), phase: 'review', pending: null, handBackAfter: false, syncedAt: 0, error: null })); return <StepReview />; };
 const PAGES = {
   space: () => <NewSpaceModal spaces={[]} onClose={noop} onCreated={noop} />,
   tools: () => <McpServersModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} />,
@@ -56,6 +68,11 @@ const PAGES = {
   charts: () => <div className="p-4 max-w-2xl"><Chart block={FIXTURES.chartBar.results.blocks[0]} /><Chart block={FIXTURES.chartLine.results.blocks[0]} /></div>,
   popup: () => <div className="relative h-screen"><SelectPopover request={{ multiple: false, rect: null, options: ['Small', 'Medium', 'Large'].map((label, i) => ({ label, value: label, disabled: false, selected: i === 1 })) }} anchor={{ left: 40, top: 40, width: 200, height: 30 }} stage={{ width: innerWidth, height: innerHeight }} onPick={noop} onClose={noop} /></div>,
   sandbox: () => <SandboxViewer teamId="t1" />,
+  need: () => <ReadyTeamsProvider space="spc" bots={[]} teams={[]} onChanged={noop} onOpenTeam={noop} onUndone={noop} readyAccounts={1} onOpenAccounts={noop}><TeamNeedBox className="p-6" label="What should your bots do?" /></ReadyTeamsProvider>,
+  note: () => <div className="p-4"><ChangesSection cardId="c1" defaultOpen phone stat={{ files: 1, additions: 1, deletions: 0 }} api={{ changes: async () => CHANGES, notes: async () => ({ notes: [], summary: null }) }} /></div>,
+  later: () => <div className="absolute" style={{ bottom: 24, right: 24 }}><NotNowMenu card={{ kind: 'birthday_theirs' }} onPick={noop} /></div>,
+  steps: () => <Steps />,
+  repo: () => <DevStatusLine spaceId="spc" state={parseDevMode({ on: true, repo: null, status: 'no_repo', sources: [] })} />,
   // The shared button (a ring of its own) and a dialog's own panel, which takes focus and shows none.
   kit: () => <div className="p-6 space-y-6"><Button id="own">Save</Button><button id="own-near" type="button" className="block rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">Near</button>
     <input id="own-field" aria-label="Name" className="block border border-zinc-700 focus:border-sky-500 focus:outline-none" /><div id="panel" tabIndex={-1} data-escape-focus="">Panel</div></div>,
@@ -69,12 +86,13 @@ export const buildRings = () => buildPage(ENTRY);
 
 const mcp = (id, name, over = {}) => ({ id, name, transport: 'stdio', command: 'npx', args: ['-y', `${id}-mcp`], url: null, env: {}, headers: {}, enabled: true, timeout_secs: 60, created_at: null, disabled_for_kwants: [], ...over });
 const API = {
-  '/api/settings': {}, '/api/skills': [], '/api/mcp/servers': [mcp('files', 'Files'), mcp('shop', 'Shop'), mcp('calendar', 'Calendar', { enabled: false })],
+  '/api/team-templates': { templates: [] }, '/api/settings': {}, '/api/skills': [], '/api/mcp/servers': [mcp('files', 'Files'), mcp('shop', 'Shop'), mcp('calendar', 'Calendar', { enabled: false })],
   '/api/sandbox/t1/screenshot': { image_base64: 'R0lGODlhAQABAIAAAMLCwgAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==', url: 'https://example.com', title: 'Example' },
   '/api/system/directories': { current_path: '/home/ann/shop', parent_path: '/home/ann', directories: ['orders', 'prices'], quick_paths: [{ name: 'Home', path: '/home/ann' }] },
 };
 const READY = { space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
-  search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]' };
+  search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]',
+  need: 'textarea', note: '[data-ln-point] button', later: '[aria-haspopup="menu"]', steps: '.so-rv', repo: 'button' };
 
 /** One screen. */
 export async function openRings(browser, { js, css }, { view, width, height = 900, theme = 'dark', scale = 1, touch = false }) {

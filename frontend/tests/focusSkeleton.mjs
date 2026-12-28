@@ -80,7 +80,8 @@ export function controlsWithoutOutline() {
   for (const p of parsed) if (p.f.endsWith('x')) walk(p.ast, (n, up) => {
     if (n.type !== 'JSXOpeningElement' || !host(n.name.name)) return;
     const tag = n.name.name, a = attrs(n), tab = a.tabIndex ? p.code.slice(a.tabIndex.start, a.tabIndex.end) : '';
-    if (tab === '{-1}' || !(['a', 'button', 'input', 'select', 'textarea', 'summary'].includes(tag) || /\b0\b/.test(tab))) return;
+    const arrows = /^(menuitem|option|tab|radio|treeitem|gridcell)/.test(text(p, a.role)); // Tab skips it, the arrow keys don't
+    if (!arrows && (tab === '{-1}' || !(['a', 'button', 'input', 'select', 'textarea', 'summary'].includes(tag) || /\b0\b/.test(tab)))) return;
     const classes = [false, true].map((no) => text(p, a.className, no)).join(' ').split(/\s+/);
     if (!classes.some((c) => /^(focus:|focus-visible:)?outline-none$/.test(c)) || classes.some((c) => /^focus(-visible)?:(ring|shadow|border|outline(?!-none|-offset))/.test(c))) return;
     const around = up.filter((u) => u.type === 'JSXElement'), boxes = around.slice(0, -1).filter((u) => host(nameOf(u))), top = boxes.slice(-3)[0] ?? around.at(-1);
