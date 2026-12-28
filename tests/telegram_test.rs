@@ -10,8 +10,9 @@ use axum::http::StatusCode;
 use common::{call, call_with, setup, Env};
 use kwnt::broker::{ApprovalDecision, ApprovalRequest};
 use kwnt::db::human_steps::HumanStepPlace;
-use kwnt::db::models::NewApproval;
+use kwnt::db::models::{NewApproval, NewKwant, NewMessage};
 use kwnt::db::questions::QuestionPlace;
+use kwnt::db::spaces::{NewSpace, SpaceId};
 use kwnt::drivers::events::RuntimeEvent;
 use mock_telegram::{Bot, MockTelegram, PERSON, STRANGER};
 use serde_json::{json, Value};
@@ -315,10 +316,11 @@ async fn messages_go_to_general_and_replies_come_back() {
     let bot = paired(&env, tg, 20).await;
     let general = general(&env).await;
     let name = first_name(&env, &env.a).await;
+    let full_name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
 
     tg.text(&bot, &PERSON, &format!("@{name} hello from the train REPLYTAG:tg20"));
     let reply = tg.wait_send(&bot, |c| c.text().contains("answer tg20")).await;
-    assert!(reply.text().contains("· #general"), "{}", reply.text());
+    assert!(reply.text().starts_with(&format!("<b>{full_name}</b> · #general\n")), "who answered: {}", reply.text());
     assert_eq!(reply.chat(), PERSON.id);
     let msgs = env.state.db.list_messages(&general, 100).await.unwrap();
     let mine = msgs.iter().find(|m| m.sender_role == "user" && m.text.contains("hello from the train")).expect("in #general");
@@ -353,6 +355,91 @@ async fn messages_go_to_general_and_replies_come_back() {
     })
     .await;
     assert!(tg.sent(&bot).iter().all(|c| !c.text().contains("answer desk20")), "A19: only replies to Telegram messages go there");
+}
+
+/// Writes to a bot from Telegram, so replies go back there, then saves one bot line per sender in
+/// #general and returns how each line starts in Telegram.
+async fn headers_of(env: &Env, tg: &MockTelegram, bot: &Bot, senders: &[&str]) -> Vec<String> {
+    let name = first_name(env, &env.a).await;
+    tg.text(bot, &PERSON, &format!("@{name} hello"));
+    tg.wait_send(bot, |c| c.text().contains(" · #general\nanswer ")).await;
+    let general = general(env).await;
+    for (i, sender) in senders.iter().enumerate() {
+        let line = NewMessage {
+            channel_id: Some(general.clone()),
+            direct_kwant_id: None,
+            sender_role: "kwant".into(),
+            sender_id: sender.to_string(),
+            text: format!("saved line {i}"),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        env.state.db.insert_message(&line).await.unwrap();
+    }
+    let mut headers = Vec::new();
+    for i in 0..senders.len() {
+        let end = format!("\nsaved line {i}");
+        let sent = tg.wait_send(bot, |c| c.text().ends_with(&end)).await;
+        headers.push(sent.text().strip_suffix(&end).unwrap().to_string());
+    }
+    headers
+}
+
+/// telegram-replies-name-the-bot: replies are saved under the bot's name and some lines under its
+/// id. Every one of them read "A bot" in Telegram when it was saved under the name.
+#[tokio::test]
+async fn each_bots_line_carries_its_own_name() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 24).await;
+    let a = env.state.db.get_kwant(&env.a).await.unwrap().unwrap();
+    let b = env.state.db.get_kwant(&env.b).await.unwrap().unwrap();
+    let (is_a, is_b) = (format!("<b>{}</b> · #general", a.name), format!("<b>{}</b> · #general", b.name));
+    assert_ne!(is_a, is_b);
+    let got = headers_of(&env, tg, &bot, &[&a.name, &b.name, &a.id, &b.id]).await;
+    assert_eq!(got, [is_a.clone(), is_b.clone(), is_a, is_b]);
+}
+
+/// Guard: a line saved with the bot's id already carried its name.
+#[tokio::test]
+async fn a_line_saved_with_the_bots_id_carries_its_name() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 25).await;
+    let b = env.state.db.get_kwant(&env.b).await.unwrap().unwrap();
+    let got = headers_of(&env, tg, &bot, &[&b.id]).await;
+    assert_eq!(got, [format!("<b>{}</b> · #general", b.name)]);
+}
+
+/// A sender no bot here matches: a name stays as it was saved (that bot is gone), a raw id is never
+/// shown, and a bot of another space is never looked up.
+#[tokio::test]
+async fn a_sender_that_is_no_bot_here_keeps_its_name_and_never_shows_an_id() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 26).await;
+    let db = &env.state.db;
+    let new_space = NewSpace { name: "Side project".into(), icon: "S".into(), color: None, this_machine_enabled: true };
+    let side = SpaceId::new(db.create_space(&new_space).await.unwrap().id);
+    let new_bot = |name: &str| NewKwant {
+        name: name.into(),
+        title: "Tester".into(),
+        persona_prompt: "Test persona".into(),
+        soul: String::new(),
+        avatar_sprite: "s".into(),
+        driver_type: "api".into(),
+        preferred_model: "claude".into(),
+    };
+    let elsewhere = db.create_kwant(&side, &new_bot("Sidekick")).await.unwrap();
+    // The API refuses a second bot of one name, the database doesn't
+    for _ in 0..2 {
+        db.create_kwant(&SpaceId::default_space(), &new_bot("Twin")).await.unwrap();
+    }
+    let gone = "00000000-0000-0000-0000-000000000000";
+    let got = headers_of(&env, tg, &bot, &["Gone <i> & co", "Twin", gone, &elsewhere.id, ""]).await;
+    let want = ["Gone &lt;i&gt; &amp; co", "Twin", "A bot", "A bot", "A bot"].map(|who| format!("<b>{who}</b> · #general"));
+    assert_eq!(got, want);
 }
 
 /// unknown-at-name-still-sends, guard: Telegram tells the person about an unknown @name itself, so
