@@ -1708,13 +1708,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (from !== 'resize' || !cards.length) setIsolationInView(inView.join(' '));
     setComposerRoom((was) => (Math.abs(was - room) >= 1 ? Math.ceil(room) : was));
   };
+  /** How much taller rows are now than when last measured (px): one drawn at its estimate again, until it settles. */
+  const rowsGrown = (el: HTMLElement) => {
+    let px = 0;
+    el.querySelectorAll('[data-message-id]').forEach((r) => {
+      const h = r.getBoundingClientRect().height;
+      px += Math.max(0, h - (rowHeightsRef.current.get(r) ?? h));
+    });
+    return px;
+  };
   const onScroll = () => {
     const el = scrollRef.current;
     if (el) {
       // 33q: during a jump up, a move down at the bottom is the reader taking over (the jump itself only goes up).
       const backDown = jumpingRef.current && jumpUpRef.current && isNearBottom(el) && el.scrollTop > lastScrollTopRef.current + 1;
       // The chat got shorter under a reader who follows it, and that moved the view: back to the newest message.
-      if (stickRef.current && !jumpingRef.current && movedByShrinking({ scrollTop: lastScrollTopRef.current, scrollHeight: lastHeightRef.current }, el)) pinToBottom(el);
+      const was = { scrollTop: lastScrollTopRef.current, scrollHeight: lastHeightRef.current };
+      if (stickRef.current && !jumpingRef.current && el.scrollTop < was.scrollTop - 1 && movedByShrinking(was, el, rowsGrown(el))) pinToBottom(el);
       lastHeightRef.current = el.scrollHeight;
       stickRef.current = nextFollowing(stickRef.current, {
         // The strip leaves once the chat follows its card, and takes its room along: that much is no distance to scroll.
