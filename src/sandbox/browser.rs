@@ -720,10 +720,11 @@ const REF_JS: &str = r#"function (ref, probe) {
 }"#;
 
 /// `refLabel(ref)` evaluated in the page: what control `ref` of the last list reads, by both of the
-/// names [`CLICKABLES_JS`] keeps for it, or null. One lookup: no page walk, nothing is touched.
+/// names [`CLICKABLES_JS`] keeps for it and its name for screen readers, or null. One lookup: no
+/// page walk, nothing is touched.
 const REF_LABEL_JS: &str = r#"function refLabel(ref) {
   var reg = window[Symbol.for('kwnt.refs')], item = reg && reg.items && reg.items[ref - 1];
-  return item ? item.label + ' / ' + (item.old || '') : null;
+  return item ? [item.label, item.old || '', Element.prototype.getAttribute.call(item.el, 'aria-label') || ''].join(' / ') : null;
 }"#;
 
 /// `function(target)`: a label or a ref to hover. Finds it (as a click would), keeps what is
@@ -884,7 +885,12 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
   if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
     var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
-    if (m) target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+    if (m) {
+      target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+      // What the bot's list calls it, and its name for screen readers ("Go" may be "Submit order")
+      target.also_reads = [listed ? listed.items[needle - 1].label : m.item.label, Element.prototype.getAttribute.call(m.el, 'aria-label')]
+        .map(function (n) { return (n || '').replace(/\s+/g, ' ').trim().slice(0, 80); }).filter(Boolean);
+    }
   } else {
     var a = document.activeElement;
     try { while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; } catch (e) {}

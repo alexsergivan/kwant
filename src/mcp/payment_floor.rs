@@ -196,6 +196,9 @@ pub struct TargetSignals {
     pub enter_looks_up: bool,
     /// The names of the submit buttons of a one-line field's form, the one Enter presses first.
     pub enter_presses: Vec<String>,
+    /// What else a control from the list reads: its label there, and its name for screen readers.
+    /// Not for payments either.
+    pub also_reads: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, serde::Deserialize)]
