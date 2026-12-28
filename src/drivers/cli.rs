@@ -3907,6 +3907,69 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             }
         }
 
+        /// A claude (or other CLI) that leaves a session file, tool output and a plan in its home,
+        /// under the id it was given or one of its own (`own-id`), then runs `end`.
+        fn keeps_sessions(kind: &'static str, end: &str) -> Fake {
+            let body = r#"
+                id=own-id; prev=
+                for a in "$@"; do [ "$prev" = --session-id ] && id=$a; prev=$a; done
+                h={dir}/home
+                mkdir -p "$h/projects/-w/$id/tool-results" "$h/tasks/$id"
+                echo said > "$h/projects/-w/$id.jsonl"; echo long > "$h/projects/-w/$id/tool-results/a.txt"; echo plan > "$h/tasks/$id/1.json"
+                echo "$id" >> {dir}/ids
+            "#;
+            Fake::new(kind, &format!("{RECORD}\n{READ_PROMPT}\n{body}\n{end}"))
+        }
+
+        /// claude-keeps-no-session-files: claude's own copy of the turn goes when the turn ends,
+        /// after a reply, an error result or a crash; a session that was there before stays
+        #[tokio::test]
+        async fn a_claude_turn_leaves_no_session_files_however_it_ends() {
+            let error = r#"echo '{"type":"result","is_error":true,"num_turns":2,"result":"API Error: 400"}'"#;
+            let reply = format!("echo '{CLAUDE_RESULT}'");
+            for end in [reply.as_str(), error, "exit 3"] {
+                let fake = keeps_sessions("claude", end);
+                let home = fake.path("home");
+                std::fs::create_dir_all(home.join("projects/-w")).unwrap();
+                std::fs::write(home.join("projects/-w/mine.jsonl"), "mine").unwrap();
+                let driver = fake.driver().with_profile_home(crate::profiles::Engine::Claude, home.clone());
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let _ = driver.stream_turn(turn(false), tx).await;
+                drain.await.unwrap();
+                assert!(fake.path("ids").exists(), "it ran and wrote its files: {end}");
+                let left = |d: &str| -> Vec<_> { std::fs::read_dir(home.join(d)).unwrap().flatten().map(|e| e.file_name()).collect() };
+                assert_eq!(left("projects/-w"), ["mine.jsonl"], "{end}");
+                assert!(left("tasks").is_empty(), "{end}: {:?}", left("tasks"));
+            }
+        }
+
+        /// Each claude run gets an id of its own. Never `--no-session-persistence`: with it claude
+        /// 2.1.358 saves a connected tool's files where kwnt can't find them
+        #[tokio::test]
+        async fn each_claude_run_gets_a_session_id_of_its_own() {
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..2 {
+                let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
+                fake.run(turn(false)).await.unwrap();
+                let argv = fake.argv();
+                let at = argv.iter().position(|a| a == "--session-id").unwrap_or_else(|| panic!("no session id: {argv:?}"));
+                assert!(uuid::Uuid::parse_str(&argv[at + 1]).is_ok(), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--no-session-persistence"), "{argv:?}");
+                ids.insert(argv[at + 1].clone());
+            }
+            assert_eq!(ids.len(), 2, "{ids:?}");
+        }
+
+        /// Another CLI started the same way may not know the option, and its files are its own
+        #[tokio::test]
+        async fn another_cli_gets_no_session_id_and_keeps_its_files() {
+            let fake = keeps_sessions("other", "echo hello");
+            fake.run(turn(false)).await.unwrap();
+            assert!(!fake.argv().iter().any(|a| a == "--session-id"), "{:?}", fake.argv());
+            assert!(fake.path("home/projects/-w/own-id.jsonl").exists());
+        }
+
         /// 21d: a claude turn with kwnt's tools gets the repeat guard's three hooks in its one
         /// `--settings`; their curl config holds the turn's hook URL while claude runs, never argv,
         /// and is gone after. A turn without claude's own tools (customer, no tools) gets none.
